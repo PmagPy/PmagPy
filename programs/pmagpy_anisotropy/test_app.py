@@ -18,7 +18,7 @@ import pytest
 
 pn = pytest.importorskip("panel")
 
-from pmagpy import anisotropy  # noqa: E402
+from pmagpy import anisotropy, pmag  # noqa: E402
 from pmagpy_anisotropy import app, session as ss  # noqa: E402
 from pmagpy_anisotropy.views import (DataView, EigenvectorsView, ReduceView, SelectionView,  # noqa: E402
                                      ShapeView, SpecimensView)
@@ -415,8 +415,12 @@ class TestReduceView:
         d = str(tmp_path)
         assert reg.convert_files(reg.FORMATS["k15"], [k15], {"location": "Trinidad"}, d, record=False).ok
         stored = pd.read_csv(os.path.join(d, "specimens.txt"), sep="\t", skiprows=1)
-        stored = stored[stored["aniso_tilt_correction"] == -1].set_index("specimen")
-        os.remove(os.path.join(d, "specimens.txt"))
+        # k15 writes the tensor and its eigen-parameters as separate rows; the tensor rows have aniso_s
+        stored = stored[(stored["aniso_tilt_correction"] == -1) & stored["aniso_s"].notna()].set_index("specimen")
+        # the tensors taken away, the names kept: data model 3 measurements name only the specimen, so
+        # the specimens table is where its sample is found
+        names = stored.reset_index()[["specimen", "sample"]].drop_duplicates()
+        pmag.magic_write(os.path.join(d, "specimens.txt"), names.to_dict("records"), "specimens")
         assert ss.can_open(d)
         s = ss.Session(d)
         assert s.status == f"{d}: no tensors yet — 8 specimens with AMS measurements (Reduce)"
@@ -435,6 +439,7 @@ class TestReduceView:
         assert row["aniso_s_unit"] == "SI" and row["aniso_type"] == "AMS"
         path = view.save.save()
         specimens = pd.read_csv(path, sep="\t", skiprows=1)
+        specimens = specimens[specimens["aniso_s"].notna()]                  # the rows naming them stay as they were
         assert len(specimens) == 8 and set(specimens["aniso_type"]) == {"AMS"}
         assert set(specimens["method_codes"]) == {"LP-AN-MS:AE-H"} and set(specimens["aniso_s_unit"]) == {"SI"}
         assert list(specimens["sample"]) == list(specimens["specimen"])      # k15 names the sample on each row

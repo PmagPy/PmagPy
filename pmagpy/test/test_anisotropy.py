@@ -405,25 +405,27 @@ class TestReduce:
         with pytest.raises(ValueError, match="no LP-AN-TRM"):
             aniso.specimen_tensor(rows, "ATRM")
 
-    def test_atrm_without_baseline_matches_atrm_magic_and_with_it_gains_its_scatter(self, tmp_path):
+    def test_atrm_matches_atrm_magic_and_without_the_baseline_loses_its_fit(self, tmp_path):
         measurements = pd.read_csv(os.path.join(ATRM, "measurements.txt"), sep="\t", header=1, low_memory=False)
-        # what ipmag.atrm_magic makes of the example (its output is not kept in the repository)
+        # what ipmag.atrm_magic makes of the example (its output is not kept in the repository); since #1034
+        # it subtracts the zero-field baseline, as reduce_measurements does by default
         for name in ("measurements.txt", "orig_specimens.txt"):
             shutil.copy(os.path.join(ATRM, name), tmp_path)
         with contextlib.redirect_stdout(io.StringIO()):
             ipmag.atrm_magic("measurements.txt", dir_path=str(tmp_path), input_spec_file="orig_specimens.txt",
                              output_spec_file="specimens.txt")
         stored = pd.read_csv(tmp_path / "specimens.txt", sep="\t", header=1).set_index("specimen")
-        legacy, problems = aniso.reduce_measurements(measurements, "ATRM", baseline=False)
-        assert problems == {} and len(legacy) == 30
-        for _, row in legacy.iterrows():
+        tensors, problems = aniso.reduce_measurements(measurements, "ATRM", baseline=True)
+        assert problems == {} and len(tensors) == 30
+        for _, row in tensors.iterrows():
             assert_allclose(aniso.parse_s(row["aniso_s"]), aniso.parse_s(stored.loc[row["specimen"], "aniso_s"]),
                             atol=1e-7)
-            assert row["aniso_ftest"] == pytest.approx(float(stored.loc[row["specimen"], "aniso_ftest"]), abs=1e-3)
-        assert "aniso_alt" not in legacy.columns and (stored["aniso_alt"] == 0).all()   # no checks: nothing to report
-        assert legacy.iloc[0]["method_codes"] == "LP-AN-TRM:AE-H" and legacy.iloc[0]["aniso_s_n_measurements"] == 6
-        # the six antipodal positions cancel a constant offset in the tensor but not in the residuals
-        tensors, _ = aniso.reduce_measurements(measurements, "ATRM", baseline=True)
+            assert row["aniso_ftest"] == pytest.approx(float(stored.loc[row["specimen"], "aniso_ftest"]), rel=1e-3)
+        assert "aniso_alt" not in tensors.columns
+        assert tensors.iloc[0]["method_codes"] == "LP-AN-TRM:AE-H" and tensors.iloc[0]["aniso_s_n_measurements"] == 6
+        # the six antipodal positions cancel a constant offset in the tensor but not in the residuals: without
+        # the baseline the tensor is the same and the scatter much larger (ak01a: F 15.8 against 0.86)
+        legacy, _ = aniso.reduce_measurements(measurements, "ATRM", baseline=False)
         a, b = tensors.set_index("specimen").loc["ak01a"], legacy.set_index("specimen").loc["ak01a"]
         assert_allclose(aniso.parse_s(a["aniso_s"]), aniso.parse_s(b["aniso_s"]), atol=1e-7)
         assert a["aniso_s_sigma"] < b["aniso_s_sigma"] / 3 and a["aniso_ftest"] > b["aniso_ftest"]
@@ -505,7 +507,7 @@ class TestSusceptibility:
     def test_k15_measurements_reduce_to_the_tensors_dok15_s_wrote(self, k15_tables):
         m, sp = k15_tables
         assert aniso.protocol_counts(m) == {"AMS": 8}
-        assert list(m["experiment"].unique()[:2]) == ["tr245f:LP-AN-MS", "tr245g:LP-AN-MS"]     # not "998.:LP-AN-MS"
+        assert list(m["experiment"].unique()[:2]) == ["tr245f_LP-AN-MS", "tr245g_LP-AN-MS"]     # not "998._LP-AN-MS"
         tensors, problems = aniso.reduce_measurements(m, "AMS")
         assert problems == {} and len(tensors) == 8
         stored = sp[sp["aniso_s"].notna() & (sp["aniso_tilt_correction"] == "-1")].set_index("specimen")

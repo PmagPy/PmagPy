@@ -5723,7 +5723,7 @@ def upload_magic(concat=False, dir_path='.',input_dir_path='.',validate=True,ver
                 print(
                     '-I- dropping these columns: {} from the {} table'.format(', '.join(DropKeys), file_type))
                 df.drop(DropKeys, axis=1, inplace=True)
-            ftype=file_type.split('/')[-1].split('.')[0]
+            ftype = os.path.splitext(os.path.basename(file_type))[0]
             if ftype in list(extra_RmKeys.keys()):
                 DropKeys = list(extra_RmKeys[ftype])
                 DropKeys = set(DropKeys).intersection(df.columns)
@@ -5778,7 +5778,6 @@ def upload_magic(concat=False, dir_path='.',input_dir_path='.',validate=True,ver
                 df.replace('-9999','',inplace=True)
                 #for col in df.columns:
                 #    df.loc[df[col]=='-9999',col]=""
-                ftype=file_type.split('/')[-1].split('.')[0] #
                 if first_file:
                     pmag.magic_write(up, df, ftype, dataframe=True)
                     first_file=False
@@ -7770,207 +7769,6 @@ def read_core_csv_file(sum_file):
         return False, False, []
 
 
-class Site(object):
-
-    ''' This Site class is for use within Jupyter/IPython notebooks. It reads in
-    MagIC-formatted data (text files) and compiles fits, separates them by type,
-    and plots equal-area projections inline. If means were not taken and output
-    within the Demag GUI, it should automatically compute the Fisher mean for each
-    fit type. Code is still a work in progress, but it is currently useful for
-    succinctly computing/displaying data in notebook format.
-    '''
-
-    def __init__(self, site_name, data_path, data_format="MagIC"):
-        '''
-        site_name: the name of the site
-        data_path: put all MagIC data (text files) in a single directory and
-        provide its path
-        data_format: MagIC-formatted data is necessary in this code, but future
-        compatibility with other formats possible (built-in CIT_magic conversion?)
-        *other keyword arguments not necessary*
-        '''
-        # import necessary functions to be used in the notebook
-        import os
-        from matplotlib import pyplot as plt
-        import pandas as pd
-        import re
-        dir_name = os.path.relpath(data_path)
-        self.all_file_names = os.listdir(dir_name)
-        os.path.join
-        self.file_names = []
-        for file_name in self.all_file_names:
-            if re.match('.*txt', file_name) is not None:
-                self.file_names.append(file_name)
-        for i in self.file_names:
-            path_to_open = os.path.join(dir_name, i)
-            text_file = open(path_to_open, 'r')
-            first_line = text_file.readlines()[0]
-            text_file.close()
-            if 'er_sites' in first_line:
-                self.er_sites_path = path_to_open
-            elif 'pmag_sites' in first_line:
-                self.mean_path = path_to_open
-            elif 'pmag_specimens' in first_line:
-                self.data_path = path_to_open
-        self.name = site_name
-        # self.data_path = data_path # default name of 'pmag_specimens'
-        self.data_format = data_format  # default name of 'pmag_sites'
-        # self.mean_path = mean_path # default name of 'er_sites'
-        #self.er_sites_path = er_sites_path
-        if self.data_format == "MagIC":
-            self.fits = pd.read_csv(self.data_path, sep="\t", skiprows=1)
-            if self.mean_path is not None:
-                self.means = pd.read_csv(self.mean_path, sep="\t", skiprows=1)
-            if self.er_sites_path is not None:
-                self.location = pd.read_csv(
-                    self.er_sites_path, sep="\t", skiprows=1)
-        else:
-            raise Exception("Please convert data to MagIC format")
-        self.parse_all_fits()
-        self.lat = float(self.location.site_lat)
-        self.lon = float(self.location.site_lon)
-        # the following exception won't be necessary if parse_all_fits is
-        # working properly
-        if self.mean_path is None:
-            raise Exception(
-                'Make fisher means within the demag GUI - functionality for handling this is in progress')
-
-    def parse_fits(self, fit_name):
-        '''USE PARSE_ALL_FITS unless otherwise necessary
-        Isolate fits by the name of the fit; we also set 'specimen_tilt_correction' to zero in order
-        to only include data in geographic coordinates - THIS NEEDS TO BE GENERALIZED
-        '''
-        fits = self.fits.loc[self.fits.specimen_comp_name ==
-                             fit_name].loc[self.fits.specimen_tilt_correction == 0]
-        fits.reset_index(inplace=True)
-        means = self.means.loc[self.means.site_comp_name ==
-                               fit_name].loc[self.means.site_tilt_correction == 0]
-        means.reset_index(inplace=True)
-        mean_name = str(fit_name) + "_mean"
-        setattr(self, fit_name, fits)
-        setattr(self, mean_name, means)
-
-    def parse_all_fits(self):
-        # This is run upon initialization of the Site class
-        self.fit_types = self.fits.specimen_comp_name.unique().tolist()
-        for fit_type in self.fit_types:
-            self.parse_fits(fit_type)
-        print("Data separated by ", self.fit_types,
-              "fits and can be accessed by <site_name>.<fit_name>")
-
-    def get_fit_names(self):
-        return self.fit_types
-
-    def get_fisher_mean(self, fit_name):
-        mean_name = str(fit_name) + "_mean"
-        if self.mean_path is not None:
-            self.fisher_dict = {'dec': float(getattr(self, mean_name).site_dec),
-                                'inc': float(getattr(self, mean_name).site_inc),
-                                'alpha95': float(getattr(self, mean_name).site_alpha95),
-                                'k': float(getattr(self, mean_name).site_k),
-                                'r': float(getattr(self, mean_name).site_r),
-                                'n': float(getattr(self, mean_name).site_n)}
-            return self.fisher_dict
-
-        else:
-            self.directions = []
-            for fit_num in range(0, len(getattr(self, fit_name))):
-                self.directions.append([list(getattr(self, fit_name).specimen_dec)[fit_num],
-                                        list(getattr(self, fit_name).specimen_inc)[fit_num], 1.])
-            #fish_mean = pmag.fisher_mean(directions)
-            self.fisher_dict = pmag.fisher_mean(self.directions)
-            # setattr(self,fisher_dict,fish_mean)
-            #self.fisher_dict = getattr(self,mean_name)
-            return self.fisher_dict
-
-    def get_lat(self):
-        return self.lat
-
-    def get_lon(self):
-        return self.lon
-
-    def get_site_coor(self):
-        return [self.lat, self.lon]
-
-    def get_name(self):
-        return self
-
-    def eq_plot_everything(self, title=None, clrs=None, size=(5, 5), **kwargs):
-        fignum = 0
-        plt.figure(num=fignum, figsize=size, dpi=200)
-        plot_net(fignum)
-        clr_idx = 0
-        for fits in self.fit_types:
-            mean_code = str(fits) + "_mean"
-            print(mean_code)
-            if clrs is not None:
-                plot_di(getattr(self, fits).specimen_dec,
-                        getattr(self, fits).specimen_inc, color=clrs[clr_idx], label=fits + ' directions')
-                print(float(getattr(self, mean_code).site_dec),
-                      float(getattr(self, mean_code).site_inc))
-                plot_di_mean(float(getattr(self, mean_code).site_dec),
-                             float(getattr(self, mean_code).site_inc),
-                             float(getattr(self, mean_code).site_alpha95),
-                             color=clrs[clr_idx], marker='s', label=fits + ' mean')
-                clr_idx += 1
-
-            else:
-                self.random_color = np.random.rand(3)
-                plot_di(getattr(self, fits).specimen_dec,
-                        getattr(self, fits).specimen_inc, color=self.random_color, label=fits + ' directions')
-                print(float(getattr(self, mean_code).site_dec),
-                      float(getattr(self, mean_code).site_inc))
-                plot_di_mean(float(getattr(self, mean_code).site_dec),
-                             float(getattr(self, mean_code).site_inc),
-                             float(getattr(self, mean_code).site_alpha95),
-                             color=self.random_color, marker='s', label=fits + ' mean')
-        plt.legend(**kwargs)
-        if title is not None:
-            plt.title(title)
-        plt.show()
-
-    def eq_plot(self, fit_name, title=None, clr=None, size=(5, 5), **kwargs):
-        fignum = 0
-        plt.figure(num=fignum, figsize=size, dpi=200)
-        plot_net(fignum)
-        mean_code = str(fit_name) + "_mean"
-        if clr is not None:
-            self.random_color = clr
-        else:
-            self.random_color = np.random.rand(3)
-        plot_di(getattr(self, fit_name).specimen_dec,
-                getattr(self, fit_name).specimen_inc,
-                color=self.random_color, label=fit_name + ' directions')
-        plot_di_mean(float(getattr(self, mean_code).site_dec),
-                     float(getattr(self, mean_code).site_inc),
-                     float(getattr(self, mean_code).site_alpha95), marker='s', label=fit_name + ' mean')
-        plt.legend(**kwargs)
-        if title is not None:
-            plt.title(title)
-        plt.show()
-
-    # def eq_plot_sidebyside(self, fit_name):
-    #     fig,ax = plt.subplots(1,2)
-    #     ax[0].plot(self.eq_plot_everything())
-    #     ax[1].plot(self.eq_plot(fit_name))
-    #     plt.show()
-
-    def get_site_data(self, description, fit_name, demag_type='Thermal', cong_test_result=None):
-        self.site_data = pd.Series({'site_type': str(description),
-                                    'site_lat': self.get_lat(),
-                                    'site_lon': self.get_lon(),
-                                    'demag_type': demag_type,
-                                    'dec': float(self.get_fisher_mean(fit_name)['dec']),
-                                    'inc': float(self.get_fisher_mean(fit_name)['inc']),
-                                    'a_95': float(self.get_fisher_mean(fit_name)['alpha95']),
-                                    'n': int(self.get_fisher_mean(fit_name)['n']),
-                                    'kappa': float(self.get_fisher_mean(fit_name)['k']),
-                                    'R': float(self.get_fisher_mean(fit_name)['r']),
-                                    'cong_test_result': cong_test_result},
-                                   name=str(self.name))
-        return self.site_data
-
-
 def dayplot_magic(path_to_file='.', hyst_file="specimens.txt", rem_file='',
                   save=True, save_folder='.', fmt='svg', data_model=3,
                   interactive=False, contribution=None, image_records=False):
@@ -8799,176 +8597,6 @@ def pmag_results_extract(res_file="pmag_results.txt", crit_file="", spec_file=""
         print('Selection criteria saved in: ', Critout)
         outfiles.append(Critout)
     return True, outfiles
-
-
-def demag_magic(path_to_file='.', file_name='magic_measurements.txt',
-                save=False, save_folder='.', fmt='svg', plot_by='loc',
-                treat=None, XLP="", individual=None, average_measurements=False,
-                single_plot=False):
-    '''
-    Takes demagnetization data (from magic_measurements file) and outputs
-    intensity plots (with optional save).
-
-    Parameters:
-        path_to_file : path to directory that contains files (default is current directory, '.')
-        file_name : name of measurements file (default is 'magic_measurements.txt')
-        save : boolean argument to save plots (default is False)
-        save_folder : relative directory where plots will be saved (default is current directory, '.')
-        fmt : format of saved figures (default is 'svg')
-        plot_by : specifies what sampling level you wish to plot the data at
-            ('loc' -- plots all samples of the same location on the same plot
-            'exp' -- plots all samples of the same expedition on the same plot
-            'site' -- plots all samples of the same site on the same plot
-            'sample' -- plots all measurements of the same sample on the same plot
-            'spc' -- plots each specimen individually)
-        treat : treatment step
-            'T' = thermal demagnetization
-            'AF' = alternating field demagnetization
-            'M' = microwave radiation demagnetization
-            (default is 'AF')
-        XLP : filter data by a particular method
-        individual : This function outputs all plots by default. If plotting by sample
-            or specimen, you may not wish to see (or wait for) every single plot. You can
-            therefore specify a particular plot by setting this keyword argument to
-            a string of the site/sample/specimen name.
-        average_measurements : Option to average demagnetization measurements by
-            the grouping specified with the 'plot_by' keyword argument (default is False)
-        single_plot : Option to output a single plot with all measurements (default is False)
-    '''
-
-    FIG = {}  # plot dictionary
-    FIG['demag'] = 1  # demag is figure 1
-    in_file, plot_key, LT = os.path.join(
-        path_to_file, file_name), 'er_location_name', "LT-AF-Z"
-    XLP = ""
-    norm = 1
-    units, dmag_key = 'T', 'treatment_ac_field'
-    plot_num = 0
-
-    if plot_by == 'loc':
-        plot_key = 'er_location_name'
-    elif plot_by == 'exp':
-        plot_key = 'er_expedition_name'
-    elif plot_by == 'site':
-        plot_key = 'er_site_name'
-    elif plot_by == 'sam':
-        plot_key = 'er_sample_name'
-    elif plot_by == 'spc':
-        plot_key = 'er_specimen_name'
-
-    if treat is not None:
-        LT = 'LT-' + treat + '-Z'  # get lab treatment for plotting
-        if LT == 'LT-T-Z':
-            units, dmag_key = 'K', 'treatment_temp'
-        elif LT == 'LT-AF-Z':
-            units, dmag_key = 'T', 'treatment_ac_field'
-        elif LT == 'LT-M-Z':
-            units, dmag_key = 'J', 'treatment_mw_energy'
-        else:
-            units = 'U'
-    else:
-        LT = 'LT-AF-Z'
-
-    plot_dict = {}
-    data, file_type = pmag.magic_read(in_file)
-    sids = pmag.get_specs(data)
-    plt.figure(num=FIG['demag'], figsize=(5, 5))
-    print(len(data), ' records read from ', in_file)
-    #
-    #
-    # find desired intensity data
-    #
-    # get plotlist
-    #
-    plotlist, intlist = [], ['measurement_magnitude', 'measurement_magn_moment',
-                             'measurement_magn_volume', 'measurement_magn_mass']
-    IntMeths = []
-    FixData = []
-    for rec in data:
-        meths = []
-        methcodes = rec['magic_method_codes'].split(':')
-        for meth in methcodes:
-            meths.append(meth.strip())
-        for key in list(rec.keys()):
-            if key in intlist and rec[key] != "":
-                if key not in IntMeths:
-                    IntMeths.append(key)
-                if rec[plot_key] not in plotlist and LT in meths:
-                    plotlist.append(rec[plot_key])
-                if 'measurement_flag' not in list(rec.keys()):
-                    rec['measurement_flag'] = 'g'
-                FixData.append(rec)
-        plotlist.sort()
-    if len(IntMeths) == 0:
-        print('No intensity information found')
-    data = FixData
-    # plot first intensity method found - normalized to initial value anyway -
-    # doesn't matter which used
-    int_key = IntMeths[0]
-    # print plotlist
-    if individual is not None:
-        if isinstance(individual, (list, tuple)):
-            plotlist = list(individual)
-        else:
-            plotlist = []
-            plotlist.append(individual)
-    for plot in plotlist:
-        print(plot, 'plotting by: ', plot_key)
-        # fish out all the data for this type of plot
-        PLTblock = pmag.get_dictitem(data, plot_key, plot, 'T')
-        # fish out all the dmag for this experiment type
-        PLTblock = pmag.get_dictitem(PLTblock, 'magic_method_codes', LT, 'has')
-        # get all with this intensity key non-blank
-        PLTblock = pmag.get_dictitem(PLTblock, int_key, '', 'F')
-        if XLP != "":
-            # reject data with XLP in method_code
-            PLTblock = pmag.get_dictitem(
-                PLTblock, 'magic_method_codes', XLP, 'not')
-    # for plot in plotlist:
-        if len(PLTblock) > 2:
-            title = PLTblock[0][plot_key]
-            spcs = []
-            for rec in PLTblock:
-                if rec['er_specimen_name'] not in spcs:
-                    spcs.append(rec['er_specimen_name'])
-            if average_measurements is False:
-                for spc in spcs:
-                    # plot specimen by specimen
-                    SPCblock = pmag.get_dictitem(
-                        PLTblock, 'er_specimen_name', spc, 'T')
-                    INTblock = []
-                    for rec in SPCblock:
-                        INTblock.append([float(rec[dmag_key]), 0, 0, float(
-                            rec[int_key]), 1, rec['measurement_flag']])
-                    if len(INTblock) > 2:
-                        pmagplotlib.plot_mag(
-                            FIG['demag'], INTblock, title, 0, units, norm)
-            else:
-                AVGblock = {}
-                for spc in spcs:
-                    # plot specimen by specimen
-                    SPCblock = pmag.get_dictitem(
-                        PLTblock, 'er_specimen_name', spc, 'T')
-                    for rec in SPCblock:
-                        if rec['measurement_flag'] == 'g':
-                            if float(rec[dmag_key]) not in list(AVGblock.keys()):
-                                AVGblock[float(rec[dmag_key])] = [
-                                    float(rec[int_key])]
-                            else:
-                                AVGblock[float(rec[dmag_key])].append(
-                                    float(rec[int_key]))
-                INTblock = []
-                for step in sorted(AVGblock.keys()):
-                    INTblock.append([float(step), 0, 0,
-                        float(sum(AVGblock[step]))/float(len(AVGblock[step])), 1, 'g'])
-                pmagplotlib.plot_mag(FIG['demag'], INTblock,
-                                     title, 0, units, norm)
-        if save:
-            plt.savefig(os.path.join(save_folder, title) + '.' + fmt)
-        if single_plot is False:
-            plt.show()
-    if single_plot is True:
-        plt.show()
 
 
 def iplot_hys(fignum, B, M, s):
@@ -11512,7 +11140,8 @@ def aarm_magic(meas_file, dir_path=".", input_dir_path="",
             output specimen file name, default "specimens.txt"
 
     Returns:
-            True or False indicating if conversion was successful and output file name written
+        Tuple : (True or False indicating if conversion was successful, output file name written
+        or, if unsuccessful, an error message)
 
     Info:
         Input for is a series of baseline, ARM pairs.
@@ -11546,7 +11175,7 @@ def aarm_magic(meas_file, dir_path=".", input_dir_path="",
             print(
                 "-E- {} is not a valid measurements file, {}".format(meas_file, file_type))
             print ('if you are using data model 2.0 please upgrade to data model 3.0')
-            return False
+            return False, "{} is not a valid measurements file".format(meas_file)
     old_specs=False
     old_spec_recs, file_type = pmag.magic_read(input_spec_file)
     if file_type != 'specimens':
@@ -11583,7 +11212,7 @@ def aarm_magic(meas_file, dir_path=".", input_dir_path="",
 
         if n_pos!= 6 and n_pos != 9 and n_pos != 15:
             print( 'aarm_magic only available for n=6,9,15')
-            return
+            return False, "{} has {} in-field (LT-AF-I) steps; aarm_magic is only available for n=6,9,15".format(spec, n_pos)
         else:
             aarm_df=meas_df[meas_df['method_codes'].str.contains('LP-AN-ARM')]
             aarm_df['treat_step_num']=range(len(aarm_df))
@@ -11635,6 +11264,7 @@ def aarm_magic(meas_file, dir_path=".", input_dir_path="",
     old_spec_df = old_spec_df.astype(object).fillna("")
     spec_dicts=old_spec_df.to_dict('records')
     pmag.magic_write(output_spec_file,spec_dicts,'specimens')
+    return True, output_spec_file
 
 
 def calculate_aniso_parameters(K,n_pos=6):
@@ -11655,16 +11285,10 @@ def calculate_aniso_parameters(K,n_pos=6):
     s_vec=[s1,s2,s3,s4,s5,s6]
     # calculate eigen vector,
     t, evectors = eig(s_matrix)
-    # sort vectors
-    t = list(t)
-    t1 = max(t)
-    ix_1 = t.index(t1)
-    t3 = min(t)
-    ix_3 = t.index(t3)
-    for tt in range(3):
-        if t[tt] != t1 and t[tt] != t3:
-            t2 = t[tt]
-            ix_2 = t.index(t2)
+    # sort vectors, from the largest eigenvalue to the smallest (equal
+    # eigenvalues, as in a uniaxial or isotropic tensor, keep their eig order)
+    ix_1, ix_2, ix_3 = np.argsort(-t.real, kind='stable')
+    t1, t2, t3 = t[ix_1], t[ix_2], t[ix_3]
     v1 = [evectors[0][ix_1], evectors[1][ix_1], evectors[2][ix_1]]
     v2 = [evectors[0][ix_2], evectors[1][ix_2], evectors[2][ix_2]]
     v3 = [evectors[0][ix_3], evectors[1][ix_3], evectors[2][ix_3]]
@@ -11695,8 +11319,7 @@ def calculate_aniso_parameters(K,n_pos=6):
             d = K[i] / trace - comp[i]  # del values
             S += d * d
         nf = float(n_pos * 3 - 6)  # number of degrees of freedom
-        if S > 0:
-            sigma = np.sqrt(S / nf)
+        sigma = np.sqrt(S / nf)  # 0 if the tensor fits the measurements exactly
         hpars = pmag.dohext(nf, sigma, [s1, s2, s3, s4, s5, s6])
         aniso_parameters['aniso_tilt_correction']=-1
         aniso_parameters['aniso_s_sigma'] = "%f" % sigma
@@ -11731,7 +11354,8 @@ def atrm_magic(meas_file, dir_path=".", input_dir_path="",
 
 
     Returns:
-        Tuple : (True or False indicating if conversion was successful, output file name written)
+        Tuple : (True or False indicating if conversion was successful, output file name written
+        or, if unsuccessful, an error message)
 
     Info:
         Input for is a series of ATRM measurements with optional alteration check
@@ -11745,6 +11369,16 @@ def atrm_magic(meas_file, dir_path=".", input_dir_path="",
                - labfield anti-parallel to Y
                - labfield anti-parallel to Z
                - optional: labfield parallel to X
+
+        The zero-field step (LT-T-Z) of the experiment is the baseline: its
+        remanence (the part not unblocked at the treatment temperature)
+        is subtracted from each in-field step before the tensor is fit, so
+        that it is not counted as misfit in sigma and the F tests. If there
+        is more than one zero-field step, their mean is the baseline; if
+        there is none, the in-field steps are fit as measured. The
+        alteration check (aniso_alt) is the percent difference between the
+        magnitudes of the check and of the in-field step in the same
+        position, both less the baseline.
 
     """
     # fix up file names
@@ -11762,7 +11396,7 @@ def atrm_magic(meas_file, dir_path=".", input_dir_path="",
             print(
                 "-E- {} is not a valid measurements file, {}".format(meas_file, file_type))
             print ('if you are using data model 2.0 please upgrade to data model 3.0')
-            return False
+            return False, "{} is not a valid measurements file".format(meas_file)
     old_specs=False
     old_spec_recs, file_type = pmag.magic_read(input_spec_file)
     if file_type != 'specimens':
@@ -11814,7 +11448,18 @@ def atrm_magic(meas_file, dir_path=".", input_dir_path="",
             atrm_df.sort_values(by=['order'],inplace=True)
             if np.array_equal(atrm_df['order'].values[0:6],np.arange(6)):
                 atrm_dirs=atrm_df[['dir_dec','dir_inc','magn_moment']].astype('float').values
-                M=pmag.dir2cart(atrm_dirs)
+                # the zero-field step is the baseline (remanence not unblocked at the
+                # treatment temperature), subtracted from each in-field step
+                baseline_df=meas_df[meas_df['method_codes'].str.contains('LT-T-Z')]
+                if len(baseline_df)>0:
+                    baseline_dirs=baseline_df[['dir_dec','dir_inc','magn_moment']].astype('float').values
+                    baseline=np.mean(pmag.dir2cart(baseline_dirs).reshape(-1,3),axis=0)
+                    if len(baseline_df)>1:
+                        print ('-I- using the mean of %i zero-field (LT-T-Z) baseline steps for '%(len(baseline_df)),spec)
+                else:
+                    baseline=np.zeros(3)
+                    print ('-W- no zero-field (LT-T-Z) baseline step for ',spec,'; fitting the in-field steps without baseline subtraction')
+                M=pmag.dir2cart(atrm_dirs)-baseline
                 K = np.zeros(3 * n_pos, 'f')
                 for i in range(n_pos):
                     K[i * 3] = M[i][0]
@@ -11829,8 +11474,10 @@ def atrm_magic(meas_file, dir_path=".", input_dir_path="",
                     base1=atrm_df[atrm_df['treat_dc_field_phi'].astype('float')==anis_alt_phi]
                     base1=base1[base1['treat_dc_field_theta']==anis_alt_theta]
                     if len(base1)>0:
-                        base1_M=base1[['magn_moment']].astype('float').values[0]
-                        base2_M=alt_check_df[['magn_moment']].astype('float').values[0]
+                        # magnitudes of the TRM acquired in the in-field step and in the
+                        # (last) check, both less the baseline
+                        base1_M=np.linalg.norm(pmag.dir2cart(base1[['dir_dec','dir_inc','magn_moment']].astype('float').values[0])-baseline)
+                        base2_M=np.linalg.norm(pmag.dir2cart(alt_check_df[['dir_dec','dir_inc','magn_moment']].astype('float').values[-1])-baseline)
                         aniso_alt=100*np.abs(base1_M-base2_M)/np.mean([base1_M,base2_M]) # anisotropy alteration percent
                 new_spec_df=pd.DataFrame.from_dict([aniso_parameters])
                 new_spec_df['specimen']=spec
@@ -11858,6 +11505,7 @@ def atrm_magic(meas_file, dir_path=".", input_dir_path="",
     old_spec_df = old_spec_df.astype(object).fillna("")
     spec_dicts=old_spec_df.to_dict('records')
     pmag.magic_write(output_spec_file,spec_dicts,'specimens')
+    return True, output_spec_file
 
 
 
@@ -12088,45 +11736,62 @@ def zeq_magic(meas_file='measurements.txt', spec_file='',crd='s', dir_path = "."
         datablock = None
         if (not len(spec_df_th.index) > 1) and (not len(spec_df_af.index) > 1):
             return False, False
+        # the magnetization column of this specimen: a table can combine specimens that have
+        # magn_moment with specimens that have only magn_volume or magn_mass
+        int_key = cb.get_intensity_col(pd.concat([spec_df_nrm, spec_df_th, spec_df_af]), require_complete=True)
+        if not int_key:
+            print('-W- No magnetization data for specimen {}, skipping'.format(s))
+            return False, False
+        # geographic or tilt-corrected coordinates need the sample's azimuth and dip; without them the
+        # specimen is drawn in specimen coordinates, with one warning
+        rotate = coord != "-1"
+        if rotate:
+            oriented = len(samp_df) > 0 and all(
+                col in samp_df.columns and samp_df[col].apply(cb.not_null, args=(False,)).any()
+                for col in ('azimuth', 'dip'))
+            if not oriented:
+                print('-W- No orientation for sample {} of specimen {}: plotted in specimen coordinates'.format(
+                    samp if len(samp_df) else '(none)', s))
+                rotate = False
         if len(spec_df_th.index) > 1:  # this is a thermal run
             this_spec_meas_df = pd.concat([spec_df_nrm, spec_df_th])
             # make sure all decs/incs are filled in
             n_rows = len(this_spec_meas_df)
-            this_spec_meas_df = this_spec_meas_df.dropna(how='any', subset=['dir_dec', 'dir_inc', 'magn_moment'])
+            this_spec_meas_df = this_spec_meas_df.dropna(how='any', subset=['dir_dec', 'dir_inc', int_key])
             if n_rows > len(this_spec_meas_df):
                 print('-W- Some dec/inc/moment data were missing for specimen {}, so {} measurement row(s) were excluded'.format(s, n_rows - len(this_spec_meas_df)))
             # geographic transformation
-            if coord != "-1" and len(samp_df):
+            if rotate:
                 this_spec_meas_df = transform_to_geographic(this_spec_meas_df, samp_df, samp, coord)
             units = 'K'  # units are kelvin
             try:
-                this_spec_meas_df['magn_moment'] = this_spec_meas_df['magn_moment'].astype(float)
+                this_spec_meas_df[int_key] = this_spec_meas_df[int_key].astype(float)
                 this_spec_meas_df['treat_temp'] = this_spec_meas_df['treat_temp'].astype(float)
             except (ValueError, KeyError):
                 print('-W- There are malformed or missing data for specimen {}, skipping'.format(spec))
                 return False, False
             datablock = this_spec_meas_df[['treat_temp', 'dir_dec', 'dir_inc',
-                                 'magn_moment', 'blank', 'quality']].values.tolist()
+                                 int_key, 'blank', 'quality']].values.tolist()
             ZED = pmagplotlib.plot_zed(ZED, datablock, angle, s, units)
         if len(spec_df_af.index) > 1:  # this is an af run
             this_spec_meas_df = pd.concat([spec_df_nrm, spec_df_af])
             # make sure all decs/incs are filled in
             n_rows = len(this_spec_meas_df)
-            this_spec_meas_df = this_spec_meas_df.dropna(how='any', subset=['dir_dec', 'dir_inc', 'magn_moment'])
+            this_spec_meas_df = this_spec_meas_df.dropna(how='any', subset=['dir_dec', 'dir_inc', int_key])
             if n_rows > len(this_spec_meas_df):
                 print('-W- Some dec/inc/moment data were missing for specimen {}, so {} measurement row(s) were excluded'.format(s, n_rows - len(this_spec_meas_df)))
             # geographic transformation
-            if coord != "-1" and len(samp_df):
+            if rotate:
                 this_spec_meas_df = transform_to_geographic(this_spec_meas_df, samp_df, samp, coord)
             units = 'T'  # these are AF data
             try:
-                this_spec_meas_df['magn_moment'] = this_spec_meas_df['magn_moment'].astype(float)
+                this_spec_meas_df[int_key] = this_spec_meas_df[int_key].astype(float)
                 this_spec_meas_df['treat_ac_field'] = this_spec_meas_df['treat_ac_field'].astype(float)
             except Exception:
                 print('-W- There are malformed or missing data for specimen {}, skipping'.format(spec))
                 return False, False
             datablock = this_spec_meas_df[['treat_ac_field', 'dir_dec', 'dir_inc',
-                                 'magn_moment', 'blank', 'quality']].values.tolist()
+                                 int_key, 'blank', 'quality']].values.tolist()
             ZED = pmagplotlib.plot_zed(ZED, datablock, angle, s, units)
         return plot_interpretations(ZED, spec_container, s, this_spec_meas_df, datablock, coord)
 
@@ -12192,16 +11857,15 @@ def zeq_magic(meas_file='measurements.txt', spec_file='',crd='s', dir_path = "."
             return False, [], []
         return False, []
     # check measurement table for req'd fields
-    missing = []
-    reqd_cols_present = meas_df.columns.intersection(['dir_dec', 'dir_inc', 'magn_moment'])
-    for col in ['dir_dec', 'dir_inc', 'magn_moment']:
-        if col not in reqd_cols_present:
-            missing.append(col)
-        if missing:
-            print('-W- Missing required column(s) {}, cannot run zeq_magic'.format(', '.join(missing)))
-            if image_records:
-                return False, [], []
-            return False, []
+    # directions, and a magnetization column (chosen for each specimen in make_plots)
+    missing = [col for col in ['dir_dec', 'dir_inc'] if col not in meas_df.columns]
+    if not cb.get_intensity_col(meas_df):
+        missing.append('magn_moment, magn_volume, magn_mass or magn_uncal')
+    if missing:
+        print('-W- Missing required column(s) {}, cannot run zeq_magic'.format(', '.join(missing)))
+        if image_records:
+            return False, [], []
+        return False, []
 
     cnt = fignum
     if n_plots != "all":
@@ -12217,7 +11881,7 @@ def zeq_magic(meas_file='measurements.txt', spec_file='',crd='s', dir_path = "."
         if not ZED:
             if pmagplotlib.verbose:
                 print('No plots could be created for specimen:', s)
-                continue
+            continue
         titles = {key: s + "_" + key + "." + fmt for key in ZED}
         # try to get the full hierarchy for plot names
         df_slice = meas_container.df[meas_container.df['specimen'] == s]
@@ -12282,6 +11946,8 @@ def transform_to_geographic(this_spec_meas_df, samp_df, samp, coord="0"):
     # transform geographic
     decs = this_spec_meas_df['dir_dec'].values.tolist()
     incs = this_spec_meas_df['dir_inc'].values.tolist()
+    if not len(decs):
+        return this_spec_meas_df
     or_info, az_type = pmag.get_orient(samp_df,samp,data_model=3)
     if 'azimuth' in or_info.keys() and cb.not_null(or_info['azimuth'], False):
         azimuths=len(decs)*[or_info['azimuth']]
@@ -12369,6 +12035,15 @@ def thellier_magic(meas_file="measurements.txt", dir_path=".", input_dir_path=""
         #cnt += 4  # increment the figure counter
         spec_df = thel_data[thel_data.specimen ==
                             this_specimen]  # get data for this specimen
+        # the magnetization column of this specimen: a table can combine specimens that have
+        # magn_moment with specimens that have only magn_volume or magn_mass. The other
+        # magnetization columns are left out, so that sortarai and find_dmag_rec read this one.
+        int_key = cb.get_intensity_col(spec_df, require_complete=True)
+        if not int_key:
+            return zed
+        spec_df = spec_df[spec_df[int_key].notnull() & (spec_df[int_key].astype(str).str.strip() != "")]
+        spec_df = spec_df.drop(columns=[col for col in ['magn_moment', 'magn_volume', 'magn_mass', 'magn_uncal']
+                                        if col in spec_df.columns and col != int_key])
         # get the data block for Arai plot
         if len(spec_df) >= 3:
             # just skip specimen if arai data is malformed
@@ -12423,16 +12098,12 @@ def thellier_magic(meas_file="measurements.txt", dir_path=".", input_dir_path=""
     # try to get contribution id for server plotting
     if pmagplotlib.isServer:
         con_id = contribution.get_con_id()
-    # get key for intensity records
-    int_key = cb.get_intensity_col(meas_df)
     # list for saved figs
     saved = []
-    # get all the records with measurement data
-    meas_data = meas_df[meas_df[int_key].notnull()]
-    # get all the Thellier data
-    thel_data = meas_data.dropna(subset=['method_codes'])
+    # get all the Thellier data; the magnetization column is chosen for each specimen (make_plots)
+    thel_data = meas_df.dropna(subset=['method_codes'])
     thel_data = thel_data[thel_data['method_codes'].str.contains('LP-PI-TRM')]
-    specimens = meas_data.specimen.unique()  # list of specimen names
+    specimens = thel_data.specimen.unique()  # list of specimen names
     if len(specimens) == 0:
         print('there are no data for plotting')
         if image_records:
@@ -12888,18 +12559,40 @@ def hysteresis_magic(output_dir_path=".", input_dir_path="", spec_file="specimen
         return True, [spec_file]
 
 
-def _to_excel(df, path):
-    """Write a publication table as .xlsx (the .xls writer left pandas in 1.2); returns the path written."""
-    if path.endswith('.xls'):
-        path = path + 'x'
-    try:
-        df.to_excel(path, index=False)
-    except ImportError as ex:                       # no openpyxl: say so and leave a tab-delimited table instead
-        # .tsv, not .txt: specimens.txt or criteria.txt here would overwrite the MagIC table of that name
-        path = os.path.splitext(path)[0] + '.tsv'
-        print("-W- {}; writing {} as tab-delimited text instead".format(ex, path))
-        df.to_csv(path, sep='\t', index=False)
-    return path
+def _excel_file_name(file_name):
+    """
+    Get the name to write an Excel table to, switching a legacy .xls name to .xlsx.
+
+    pandas (2.0 and later) can no longer write the old .xls format, so a .xls
+    name is changed to .xlsx, which pandas writes with openpyxl.
+
+    Args:
+        file_name (str): requested output file name
+
+    Returns:
+        str: file_name, with a .xls extension replaced by .xlsx
+    """
+    root, ext = os.path.splitext(file_name)
+    if ext.lower() == '.xls':
+        print('pandas cannot write .xls files; writing', root + '.xlsx', 'instead')
+        return root + '.xlsx'
+    return file_name
+
+
+def _latex_file_name(file_name):
+    """
+    Get the name to write a LaTeX table to, switching an Excel extension to .tex.
+
+    Args:
+        file_name (str): requested output file name
+
+    Returns:
+        str: file_name, with a .xls or .xlsx extension replaced by .tex
+    """
+    root, ext = os.path.splitext(file_name)
+    if ext.lower() in ('.xls', '.xlsx'):
+        return root + '.tex'
+    return file_name
 
 
 def sites_extract(site_file='sites.txt', directions_file='directions.xlsx',
@@ -12907,7 +12600,7 @@ def sites_extract(site_file='sites.txt', directions_file='directions.xlsx',
                   output_dir_path='.', input_dir_path='', latex=False):
     """
     Extracts directional and/or intensity data from a MagIC 3.0 format sites.txt file.
-    Default output format is an Excel file.
+    Default output format is an Excel (.xlsx) file, written with openpyxl.
     Optional latex format longtable file which can be uploaded to Overleaf or
     typeset with latex on your own computer.
 
@@ -12946,8 +12639,7 @@ def sites_extract(site_file='sites.txt', directions_file='directions.xlsx',
     dir_file = pmag.resolve_file_name(directions_file, output_dir_path)
     if len(dir_df):
         if latex:
-            if dir_file.endswith(('.xls', '.xlsx')):
-                dir_file = os.path.splitext(dir_file)[0] + ".tex"
+            dir_file = _latex_file_name(dir_file)
             directions_out = open(dir_file, 'w+', errors="backslashreplace")
             directions_out.write('\\documentclass{article}\n')
             directions_out.write('\\usepackage{booktabs}\n')
@@ -12958,7 +12650,8 @@ def sites_extract(site_file='sites.txt', directions_file='directions.xlsx',
             directions_out.write('\\end{document}\n')
             directions_out.close()
         else:
-            dir_file = _to_excel(dir_df, dir_file)
+            dir_file = _excel_file_name(dir_file)
+            dir_df.to_excel(dir_file, index=False)
     else:
         print("No directional data for output.")
         dir_file = None
@@ -12966,8 +12659,7 @@ def sites_extract(site_file='sites.txt', directions_file='directions.xlsx',
     int_df = map_magic.convert_site_dm3_table_intensity(sites_df)
     if len(int_df):
         if latex:
-            if intensity_file.endswith(('.xls', '.xlsx')):
-                intensity_file = os.path.splitext(intensity_file)[0] + ".tex"
+            intensity_file = _latex_file_name(intensity_file)
             intensities_out = open(intensity_file, 'w+',
                                    errors="backslashreplace")
             intensities_out.write('\\documentclass{article}\n')
@@ -12979,7 +12671,8 @@ def sites_extract(site_file='sites.txt', directions_file='directions.xlsx',
             intensities_out.write('\\end{document}\n')
             intensities_out.close()
         else:
-            intensity_file = _to_excel(int_df, intensity_file)
+            intensity_file = _excel_file_name(intensity_file)
+            int_df.to_excel(intensity_file, index=False)
     else:
         print("No intensity data for output.")
         intensity_file = None
@@ -13005,8 +12698,7 @@ def sites_extract(site_file='sites.txt', directions_file='directions.xlsx',
         nfo_df.columns = SiteCols
         nfo_df = nfo_df.astype(object).fillna("")
         if latex:
-            if info_file.endswith(('.xls', '.xlsx')):
-                info_file = os.path.splitext(info_file)[0] + ".tex"
+            info_file = _latex_file_name(info_file)
             info_out = open(info_file, 'w+', errors="backslashreplace")
             info_out.write('\\documentclass{article}\n')
             info_out.write('\\usepackage{booktabs}\n')
@@ -13017,7 +12709,8 @@ def sites_extract(site_file='sites.txt', directions_file='directions.xlsx',
             info_out.write('\\end{document}\n')
             info_out.close()
         else:
-            info_file = _to_excel(nfo_df, info_file)
+            info_file = _excel_file_name(info_file)
+            nfo_df.to_excel(info_file, index=False)
     else:
         print("No location information for output.")
         info_file = None
@@ -13028,14 +12721,14 @@ def specimens_extract(spec_file='specimens.txt', output_file='specimens.xlsx', l
                       longtable=False, output_dir_path='.', input_dir_path='', latex=False):
     """
     Extracts specimen results  from a MagIC 3.0 format specimens.txt file.
-    Default output format is an Excel file.
+    Default output format is an Excel (.xlsx) file, written with openpyxl.
     typeset with latex on your own computer.
 
     Parameters
     ___________
     spec_file : str, default "specimens.txt"
          input file name
-    output_file : str, default "specimens.xls"
+    output_file : str, default "specimens.xlsx"
          output file name
     landscape : boolean, default False
            if True output latex landscape table
@@ -13052,7 +12745,7 @@ def specimens_extract(spec_file='specimens.txt', output_file='specimens.xlsx', l
         [True,False],  data table error type : True if successful
 
     Effects :
-        writes xls or latex formatted tables for use in publications
+        writes Excel (.xlsx) or latex formatted tables for use in publications
     """
     input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, output_dir_path)
     try:
@@ -13070,8 +12763,7 @@ def specimens_extract(spec_file='specimens.txt', output_file='specimens.xlsx', l
         table_df = map_magic.convert_specimen_dm3_table(spec_df)
         out_file = pmag.resolve_file_name(output_file, output_dir_path)
         if latex:
-            if out_file.endswith(('.xls', '.xlsx')):
-                out_file = os.path.splitext(out_file)[0] + ".tex"
+            out_file = _latex_file_name(out_file)
             info_out = open(out_file, 'w+', errors="backslashreplace")
             info_out.write('\\documentclass{article}\n')
             info_out.write('\\usepackage{booktabs}\n')
@@ -13089,7 +12781,8 @@ def specimens_extract(spec_file='specimens.txt', output_file='specimens.xlsx', l
             info_out.write('\\end{document}\n')
             info_out.close()
         else:
-            out_file = _to_excel(table_df, out_file)
+            out_file = _excel_file_name(out_file)
+            table_df.to_excel(out_file, index=False)
 
     else:
         print("No specimen data for output.")
@@ -13101,13 +12794,13 @@ def criteria_extract(crit_file='criteria.txt', output_file='criteria.xlsx',
                      output_dir_path='.', input_dir_path='', latex=False):
     """
     Extracts criteria  from a MagIC 3.0 format criteria.txt file.
-    Default output format is an Excel file.
+    Default output format is an Excel (.xlsx) file, written with openpyxl.
     typeset with latex on your own computer.
 
     Parameters:
         crit_file : str, default "criteria.txt"
             input file name
-        output_file : str, default "criteria.xls"
+        output_file : str, default "criteria.xlsx"
             output file name
         output_dir_path : str, default "."
             output file directory
@@ -13120,7 +12813,7 @@ def criteria_extract(crit_file='criteria.txt', output_file='criteria.xlsx',
         [True,False],  data table error type : True if successful
 
     Notes:
-        writes xls or latex formatted tables for use in publications
+        writes Excel (.xlsx) or latex formatted tables for use in publications
     """
     input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, output_dir_path)
     try:
@@ -13141,8 +12834,7 @@ def criteria_extract(crit_file='criteria.txt', output_file='criteria.xlsx',
         crit_df.columns = ['Table', 'Statistic', 'Threshold', 'Operation']
 
         if latex:
-            if out_file.endswith(('.xls', '.xlsx')):
-                out_file = os.path.splitext(out_file)[0] + ".tex"
+            out_file = _latex_file_name(out_file)
             crit_df.loc[crit_df['Operation'].str.contains(
                 '<'), 'operation'] = 'maximum'
             crit_df.loc[crit_df['Operation'].str.contains(
@@ -13160,14 +12852,15 @@ def criteria_extract(crit_file='criteria.txt', output_file='criteria.xlsx',
             info_out.write('\\end{document}\n')
             info_out.close()
         else:
-            out_file = _to_excel(crit_df, out_file)
+            out_file = _excel_file_name(out_file)
+            crit_df.to_excel(out_file, index=False)
 
     else:
         print("No criteria for output.")
     return True, [out_file]
 
 
-_MEAN_FIT_CODES = ('DE-BFL', 'DE-BFL-A', 'DE-BFL-O', 'DE-BFP', 'DE-FM')
+_MEAN_FIT_CODES = ('DE-BFL', 'DE-BFL-A', 'DE-BFL-O', 'DE-BFP', 'DE-FM', 'DE-VM')
 # the columns of a site or location row that hold results rather than what the row describes
 _RESULT_PREFIXES = ('dir_', 'vgp_', 'pole_', 'int_', 'paleolat')
 _RESULT_COLUMNS = ('specimens', 'samples', 'sites', 'result_type', 'result_quality', 'method_codes',
@@ -13247,7 +12940,19 @@ def _mean_merge(existing, new, level, key_columns):
         keys = {_mean_key(row, key_columns) for _, row in mine.iterrows()}
         kept = group[group.apply(_mean_is_result, axis=1)]
         if len(kept):
-            kept = kept[[_mean_key(row, key_columns) not in keys for _, row in kept.iterrows()]]
+            retained = []
+            for _, row in kept.iterrows():
+                if _mean_key(row, key_columns) not in keys:
+                    retained.append(row)
+                    continue
+                if any(str(row.get(col, '')).strip() not in ('', 'nan')
+                       for col in row.index if col.startswith(('int_', 'paleolat'))):
+                    row = row.copy()
+                    for col in row.index:
+                        if col.startswith(('dir_', 'vgp_', 'pole_')) and col not in key_columns:
+                            row[col] = ''
+                    retained.append(row)
+            kept = pd.DataFrame(retained, columns=kept.columns)
         rows.extend([kept, mine])
     rows.append(new[~new[level].isin(set(existing[level]))])
     out = pd.concat([r for r in rows if len(r)], ignore_index=True, sort=False)
@@ -13256,7 +12961,7 @@ def _mean_merge(existing, new, level, key_columns):
 
 def site_means_magic(dir_path=".", input_dir_path="", spec_file="specimens.txt", samp_file="samples.txt",
                      site_file="sites.txt", out_file="", coords=(0, 100), components=None,
-                     include_bad=False, write=True):
+                     include_bad=False, write=True, average_by="specimens"):
     """
     Average the directions of the specimens table into the site means of the sites table.
 
@@ -13264,9 +12969,11 @@ def site_means_magic(dir_path=".", input_dir_path="", spec_file="specimens.txt",
     lab-format converter or from a Paleomagnetism.org .col file) are taken as
     they are in the specimens table, without fitting again. For each site,
     component (dir_comp) and coordinate system, the mean is that of McFadden
-    and McElhinny (1988) for lines and planes (pmag.dolnp); a site with a
-    single plane has no mean direction. Where the sites table gives the site
-    latitude and longitude, the VGP is calculated with pmag.dia_vgp.
+    and McElhinny (1988) for lines and planes (pmag.dolnp). Optionally, first
+    calculate a mean for each sample and average those equally at the site.
+    A sample with only one plane contributes that plane to the site mean; a
+    site with a single plane has no mean direction. Where the sites table gives
+    the site latitude and longitude, the VGP is calculated with pmag.dia_vgp.
 
     Parameters
     ----------
@@ -13291,6 +12998,11 @@ def site_means_magic(dir_path=".", input_dir_path="", spec_file="specimens.txt",
         include specimen directions with result_quality "b", default False
     write : bool
         write the sites table, default True
+    average_by : {"specimens", "samples"}
+        Average specimen directions directly (default), or average specimens
+        within each sample and give each sample equal weight at the site.
+        Sample identifiers are required for sample-weighted means. The
+        intermediate sample means are not written to the samples table.
 
     Returns
     -------
@@ -13300,7 +13012,13 @@ def site_means_magic(dir_path=".", input_dir_path="", spec_file="specimens.txt",
     dir_n_specimens_planes), dir_n_samples, the specimens and samples
     averaged, the VGP (vgp_lat, vgp_lon, vgp_dp, vgp_dm) where the site has a
     position, and method_codes DE-FM (or DE-FM-LP with planes), DE-DI with a
-    VGP, and the lab protocol codes of the specimens.
+    VGP, and the lab protocol codes of the specimens. Specimen counts always
+    describe the underlying specimen directions, even when averaging samples.
+
+    Raises
+    ------
+    ValueError
+        If average_by is invalid or a sample-weighted input lacks a sample name.
 
     Info
     ----
@@ -13310,6 +13028,8 @@ def site_means_magic(dir_path=".", input_dir_path="", spec_file="specimens.txt",
     (position, ages, geology, lithology ...) are copied to the new rows.
     Other result rows of the site (e.g. intensities) are kept.
     """
+    if average_by not in ('specimens', 'samples'):
+        raise ValueError("average_by must be 'specimens' or 'samples'")
     input_dir_path, dir_path = pmag.fix_directories(input_dir_path, dir_path)
     specimens = _mean_read(pmag.resolve_file_name(spec_file, input_dir_path), 'specimens')
     if specimens is None or not len(specimens):
@@ -13360,17 +13080,32 @@ def site_means_magic(dir_path=".", input_dir_path="", spec_file="specimens.txt",
 
     means = []
     directions = pd.DataFrame(rows).drop_duplicates(subset=['specimen', 'dir_comp_name', 'dir_tilt_correction'])
+    if average_by == 'samples' and (directions['sample'].astype(str).str.strip() == '').any():
+        missing = directions.loc[directions['sample'].astype(str).str.strip() == '', 'specimen']
+        raise ValueError("Sample identifiers required for sample-weighted means: {}".format(
+            ', '.join(missing.astype(str))))
     for (site, component, tilt), group in directions.groupby(['site', 'dir_comp_name', 'dir_tilt_correction'],
                                                             sort=False):
         records = group[['dir_dec', 'dir_inc', 'dir_tilt_correction', 'dir_type']].to_dict('records')
+        specimen_lines = sum(rec['dir_type'] == 'l' for rec in records)
+        specimen_planes = len(records) - specimen_lines
+        if average_by == 'samples':
+            records = []
+            for _, sample in group.groupby('sample', sort=False):
+                sample_records = sample[['dir_dec', 'dir_inc', 'dir_tilt_correction', 'dir_type']].to_dict('records')
+                sample_mean = pmag.dolnp(sample_records, 'dir_type')
+                single_plane = int(sample_mean['n_lines']) == 0 and int(sample_mean['n_planes']) == 1
+                records.append({'dir_dec': float(sample_mean['dec']), 'dir_inc': float(sample_mean['inc']),
+                                'dir_tilt_correction': tilt, 'dir_type': 'p' if single_plane else 'l'})
         lnp = pmag.dolnp(records, 'dir_type')
         n_lines, n_planes = int(lnp['n_lines']), int(lnp['n_planes'])
         if n_lines == 0 and n_planes == 1:
             continue  # the pole of a single plane is not a direction
         mean = {'site': site, 'dir_comp_name': component, 'dir_tilt_correction': str(tilt),
                 'dir_dec': round(float(lnp['dec']), 1), 'dir_inc': round(float(lnp['inc']), 1),
-                'dir_n_specimens': str(n_lines + n_planes), 'dir_n_specimens_lines': str(n_lines),
-                'dir_n_specimens_planes': str(n_planes),
+                'dir_n_specimens': str(specimen_lines + specimen_planes),
+                'dir_n_specimens_lines': str(specimen_lines),
+                'dir_n_specimens_planes': str(specimen_planes),
                 'dir_n_samples': str(len(set(group['sample']) - {''})),
                 'specimens': ':'.join(group['specimen']),
                 'samples': ':'.join(dict.fromkeys(s for s in group['sample'] if s)),
@@ -13449,7 +13184,7 @@ def location_means_magic(dir_path=".", input_dir_path="", site_file="sites.txt",
     VGPs, the pole (pole_lat, pole_lon, pole_alpha95, pole_k, pole_r,
     pole_n_sites, pole_reversed_perc); pole_comp_name and the description name
     the component. Method codes: DE-FM, DE-VGP with a pole, and the lab
-    protocol codes of the sites.
+    protocol codes of the sites. Infinite k values are omitted, as for site means.
 
     Info
     ----
@@ -13508,17 +13243,22 @@ def location_means_magic(dir_path=".", input_dir_path="", site_file="sites.txt",
                 'citations': 'This study', 'software_packages': pmag.get_version(),
                 'description': '{} component'.format(component) if component else ''}
         if len(block) > 1:
-            mean.update(dir_alpha95=round(fpars['alpha95'], 1), dir_k=round(fpars['k'], 1),
-                        dir_r=round(fpars['r'], 4))
+            mean.update(dir_alpha95=round(fpars['alpha95'], 1), dir_r=round(fpars['r'], 4))
+            k = _mean_number(fpars['k'])
+            if k is not None and np.isfinite(k):
+                mean['dir_k'] = round(k, 1)
         codes = _mean_codes([':'.join(c) for c in group['codes']]) + ['DE-FM']
         vgps = [list(v) for v in group['vgp'] if v[0] is not None and v[1] is not None]
         if len(vgps) > 1:
             vgps, inverted = unify(vgps)
             ppars = pmag.fisher_mean(vgps)
             mean.update(pole_lat=round(ppars['inc'], 1), pole_lon=round(ppars['dec'] % 360., 1),
-                        pole_alpha95=round(ppars['alpha95'], 1), pole_k=round(ppars['k'], 1),
-                        pole_r=round(ppars['r'], 4), pole_n_sites=str(len(vgps)), pole_comp_name=component,
+                        pole_alpha95=round(ppars['alpha95'], 1), pole_r=round(ppars['r'], 4),
+                        pole_n_sites=str(len(vgps)), pole_comp_name=component,
                         pole_reversed_perc=round(100. * inverted / len(vgps), 1))
+            k = _mean_number(ppars['k'])
+            if k is not None and np.isfinite(k):
+                mean['pole_k'] = round(k, 1)
             codes.append('DE-VGP')
         elif component:
             mean['pole_comp_name'] = component

@@ -102,7 +102,7 @@ class TestOrientationCodes:
         field = next(f for f in cit.fields if f.name == "methods")
         form = Form(cit.fields)
         w = form.widgets["methods"]
-        assert isinstance(w, pn.widgets.MultiChoice) and w.value == ["SO-MAG"]
+        assert isinstance(w, pn.widgets.MultiChoice) and w.value == []      # none by default: the converter adds SO-CMD-NORTH
         assert all(v.startswith("SO-") for v in w.options.values()) and "SO-SUN" in w.options.values()
         w.value = ["SO-SUN", "SO-CMD-NORTH"]
         assert build_kwargs(cit, form.values(), "x.sam", ".", ".")["methods"] == "SO-SUN:SO-CMD-NORTH"

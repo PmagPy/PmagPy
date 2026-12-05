@@ -552,7 +552,8 @@ class TestOnlyTheNewFilesOfADirectory:
         assert [e["files"] for e in reg.read_conversions(str(lab))] == [["Krasa_MGH1.tdt"], ["Krasa_MGH1_noAC.tdt"]]
         whole = reg.convert_files(tdt, [str(lab)], {}, str(tmp_path / "whole"), record=False)
         assert len(read_table(lab / "measurements.txt")) == len(read_table(tmp_path / "whole" / "measurements.txt"))
-        assert sorted(os.listdir(lab)) == sorted(["Krasa_MGH1.tdt", "Krasa_MGH1_noAC.tdt", reg.CONVERSION_LOG,
+        # the files only: the example folder also holds subfolders of other tdt studies
+        assert sorted(n for n in os.listdir(lab) if os.path.isfile(lab / n)) == sorted(["Krasa_MGH1.tdt", "Krasa_MGH1_noAC.tdt", reg.CONVERSION_LOG,
                                                   "measurements.txt", "specimens.txt", "samples.txt", "sites.txt",
                                                   "locations.txt"])
 

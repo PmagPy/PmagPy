@@ -1,705 +1,739 @@
 """
-pmagpy.contribution_builder: MagicDataFrame and Contribution over the
-Osler, McMurdo and Megiddo example contributions.
+Tests for pmagpy.contribution_builder: the MagicDataFrame that holds one MagIC
+table and the Contribution that links the tables of a study.
 
-Moved here from ``pmagpy_tests/`` (whose package imports wx) so the tests
-run in a headless environment.  Paths are taken from the repository, not the
-working directory; the few tests that write into it chdir to a scratch
-directory first.
+Most tests build small tables by hand, written to a temporary directory and read
+back, so that blank cells arrive the way they do from a real MagIC file and the
+expected result can be worked out by eye. data_files is used only where the
+real files matter. Name propagation down the hierarchy is covered in
+test_contribution_builder_propagation.py.
+
+Blank cells read from a file are NaN in numeric columns (and, under pandas 3,
+in text columns as well), while the GUIs hold blanks as ''. The propagation
+tests cover both.
 """
-import unittest
 import os
+
 import numpy as np
 import pandas as pd
-from pmagpy import pmag
-from pmagpy import ipmag
+import pytest
+
 from pmagpy import contribution_builder as cb
-from pmagpy import data_model3 as data_model
-from pmagpy import controlled_vocabularies3 as cv
-
-# set constants
-
-WD = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-PROJECT_WD = os.path.join(WD, 'data_files', '3_0', 'Osler')
-#vocab = cv.Vocabulary()
-#VOCABULARY, possible_vocabulary = vocab.get_controlled_vocabularies()
-DMODEL = data_model.DataModel()
 
 
-class TestMagicDataFrame(unittest.TestCase):
+@pytest.fixture(autouse=True)
+def work_in_tmp_path(tmp_path, monkeypatch):
+    """Run every test in tmp_path: some methods write tables to the working directory."""
+    monkeypatch.chdir(tmp_path)
 
-    def setUp(self):
-        pass
 
-    def tearDown(self):
-        os.chdir(WD)
+def write_table(directory, dtype, records, fname=None):
+    """
+    Write records as a MagIC 3 tab-delimited table.
 
-    def test_init_with_data(self):
+    Args:
+        directory (str or Path): directory to write into
+        dtype (str): MagIC table name, e.g. 'sites'
+        records (list of dict): one dict per row; '' leaves a blank cell
+        fname (str, optional): file name, default '<dtype>.txt'
+
+    Returns:
+        str: path of the written file
+    """
+    path = os.path.join(str(directory), fname or dtype + '.txt')
+    with open(path, 'w') as f:
+        f.write('tab\t{}\n'.format(dtype))
+        pd.DataFrame(records).to_csv(f, sep='\t', index=False)
+    return path
+
+
+# ----------------------------------------------------------------------------
+# MagicDataFrame
+
+
+@pytest.fixture
+def sites(tmp_path):
+    """
+    A sites table read from file: s1 has a geographic and a tilt-corrected
+    row, s2 a row without a tilt correction, s3 a row without a direction.
+    """
+    fname = write_table(tmp_path, 'sites', [
+        {'site': 's1', 'location': 'L', 'dir_dec': 10., 'dir_inc': 20.,
+         'dir_tilt_correction': 0, 'lat': 5.0, 'method_codes': 'LP-DIR-AF:DE-BFL'},
+        {'site': 's1', 'location': 'L', 'dir_dec': 15., 'dir_inc': 25.,
+         'dir_tilt_correction': 100, 'lat': '', 'method_codes': 'LP-DIR-AF:DE-BFL'},
+        {'site': 's2', 'location': 'L', 'dir_dec': 30., 'dir_inc': 40.,
+         'dir_tilt_correction': '', 'lat': '', 'method_codes': 'LP-DIR-T:DE-BFP'},
+        {'site': 's3', 'location': 'L', 'dir_dec': '', 'dir_inc': '',
+         'dir_tilt_correction': 100, 'lat': 7.0, 'method_codes': 'LP-DIR-T'},
+    ])
+    return cb.MagicDataFrame(fname)
+
+
+class TestMagicDataFrameInit:
+
+    @pytest.mark.parametrize('how', ['constructor', 'add_data'])
+    def test_from_data_list(self, how):
+        """A list of dicts becomes a table indexed by the item name."""
         data = [{'specimen': 'spec1', 'sample': 'samp1'},
                 {'specimen': 'spec2', 'sample': 'samp2'}]
-        magic_df = cb.MagicDataFrame(dtype='specimens', data=data)
-        self.assertEqual(len(magic_df.df), 2)
-        self.assertEqual(magic_df.dtype, 'specimens')
-        self.assertEqual('specimen name', magic_df.df.index.name)
-        self.assertEqual(['spec1', 'spec2'], sorted(magic_df.df.index))
+        if how == 'constructor':
+            magic_df = cb.MagicDataFrame(dtype='specimens', data=data)
+        else:
+            magic_df = cb.MagicDataFrame(dtype='specimens')
+            magic_df.add_data(data)
+        assert magic_df.dtype == 'specimens'
+        assert magic_df.df.index.name == 'specimen name'
+        assert sorted(magic_df.df.index) == ['spec1', 'spec2']
+        assert magic_df.df.loc['spec2', 'sample'] == 'samp2'
 
-    def test_init_then_add_data(self):
-        magic_df = cb.MagicDataFrame(dtype='specimens')
-        data = [{'specimen': 'spec1', 'sample': 'samp1'},
-                {'specimen': 'spec2', 'sample': 'samp2'}]
-        magic_df.add_data(data)
-        self.assertEqual(len(magic_df.df), 2)
-        self.assertEqual(magic_df.dtype, 'specimens')
-        self.assertEqual('specimen name', magic_df.df.index.name)
-        self.assertEqual(['spec1', 'spec2'], sorted(magic_df.df.index))
+    def test_empty_table_of_a_dtype(self):
+        magic_df = cb.MagicDataFrame(dtype='samples', columns=['site', 'lat'])
+        assert magic_df.dtype == 'samples'
+        assert len(magic_df.df) == 0
+        assert {'sample', 'site', 'lat'} <= set(magic_df.df.columns)
+
+    def test_column_groups_from_the_data_model(self):
+        """groups= adds every column of that data model group."""
+        magic_df = cb.MagicDataFrame(dtype='sites', groups=['Age'])
+        assert {'age', 'age_low', 'age_high', 'age_unit'} <= set(magic_df.df.columns)
+
+    def test_from_file(self, sites):
+        """The dtype comes from the header line and the index holds the names as strings."""
+        assert sites.dtype == 'sites'
+        assert list(sites.df.index) == ['s1', 's1', 's2', 's3']
+        assert list(sites.df['site']) == list(sites.df.index)
+        assert pd.isnull(sites.df.loc['s2', 'lat'])
+
+    def test_integer_names_become_strings(self, tmp_path):
+        fname = write_table(tmp_path, 'sites', [{'site': 1, 'lat': 10.}, {'site': 2, 'lat': 11.}])
+        assert list(cb.MagicDataFrame(fname).df.index) == ['1', '2']
+
+    def test_integer_names_with_a_blank_name(self, tmp_path):
+        """A blank in the name column makes pandas read it as floats; names stay '1', not '1.0'."""
+        fname = write_table(tmp_path, 'sites', [{'site': 1, 'lat': 10.}, {'site': 2, 'lat': 11.},
+                                                {'site': '', 'lat': 12.}])
+        assert list(cb.MagicDataFrame(fname).df.index)[:2] == ['1', '2']
+
+    def test_empty_file(self, tmp_path):
+        fname = tmp_path / 'sites.txt'
+        fname.write_text('')
+        assert cb.MagicDataFrame(str(fname)).dtype == 'empty'
+
+    def test_measurement_names_and_sequence_are_added(self, tmp_path):
+        """
+        A measurements table without measurement and sequence columns gets
+        them, built from experiment + treat_step_num. (Reading such a table
+        also rewrites the file with them, which is not asserted here.)
+        """
+        fname = write_table(tmp_path, 'measurements', [
+            {'experiment': 'a1-LP-DIR-AF', 'specimen': 'a1', 'treat_step_num': 1, 'magn_moment': 1e-5},
+            {'experiment': 'a1-LP-DIR-AF', 'specimen': 'a1', 'treat_step_num': 2, 'magn_moment': 5e-6}])
+        meas = cb.MagicDataFrame(fname)
+        assert list(meas.df['measurement']) == ['a1-LP-DIR-AF1', 'a1-LP-DIR-AF2']
+        assert list(meas.df['sequence']) == [1, 2]
 
 
-    def test_init_blank(self):
-        magic_df = cb.MagicDataFrame()
-        self.assertFalse(magic_df.df)
+class TestMagicDataFrameEdit:
 
-    def test_init_with_dtype(self):
-        magic_df = cb.MagicDataFrame(dtype='specimens',
-                                     dmodel=DMODEL)
-        self.assertEqual('specimens', magic_df.dtype)
+    def test_add_row(self, sites):
+        """A new key adds a column; a repeated name adds a row rather than replacing one."""
+        sites.add_row('s4', {'site': 's4', 'new_col': 'new_val'})
+        assert sites.df.iloc[-1]['new_col'] == 'new_val'
+        sites.add_row('s4', {'site': 's4', 'lat': 9.0})
+        assert len(sites.df.loc['s4']) == 2
+        assert len(sites.df) == 6
 
-    def test_init_with_file(self):
-        magic_df = cb.MagicDataFrame(os.path.join(PROJECT_WD, 'sites.txt'),
-                                     dmodel=DMODEL)
-        self.assertEqual('sites', magic_df.dtype)
-        self.assertEqual('1', magic_df.df.index[1])
+    def test_add_blank_row(self, sites):
+        sites.add_blank_row('blank')
+        assert 'blank' in sites.df.index
+        assert sites.df.loc['blank'].isnull().all()
 
-    def test_update_row(self):
-        magic_df = cb.MagicDataFrame(os.path.join(PROJECT_WD, 'sites.txt'),
-                                     dmodel=DMODEL)
-        self.assertEqual('Lava Flow', magic_df.df.iloc[3]['geologic_types'])
-        magic_df.update_row(3, {'geologic_types': 'other type',
+    def test_update_row_by_column_name(self):
+        magic_df = cb.MagicDataFrame(dtype='sites', data=[
+            {'site': 'a', 'lat': 1.0, 'lithologies': 'Basalt'},
+            {'site': 'b', 'lat': 2.0, 'lithologies': 'Gabbro'}])
+        magic_df.update_row(1, {'lithologies': 'Diabase', 'site': 'b', 'lat': 2.5,
                                 'new_col': 'new_val'})
-        self.assertEqual('other type', magic_df.df.iloc[3]['geologic_types'])
-        self.assertIn('new_col', magic_df.df.columns)
-        self.assertEqual('new_val', magic_df.df.iloc[3]['new_col'])
+        row = magic_df.df.iloc[1]
+        assert (row['site'], row['lat'], row['lithologies'], row['new_col']) == \
+            ('b', 2.5, 'Diabase', 'new_val')
 
+    def test_update_row_with_text_from_the_grid(self, sites):
+        """The GUI grids give every value as text, also for a numeric column."""
+        row_data = {col: '' for col in sites.df.columns}
+        row_data.update({'site': 's2', 'location': 'L', 'lat': '6.5', 'dir_dec': '31'})
+        sites.update_row(2, row_data)
+        row = sites.df.iloc[2]
+        assert (row['site'], row['lat'], row['dir_dec'], row['method_codes']) == \
+            ('s2', '6.5', '31', '')
+        assert sites.df.iloc[1]['dir_dec'] == 15.
 
-    def test_add_row(self):
-        magic_df = cb.MagicDataFrame(os.path.join(PROJECT_WD, 'sites.txt'),
-                                     dmodel=DMODEL)
-        old_len = len(magic_df.df)
-        magic_df.add_row('new_site', {'new_col': 'new_val'})
-        self.assertEqual('new_val', magic_df.df.iloc[-1]['new_col'])
-        self.assertEqual(old_len + 1, len(magic_df.df))
+    def test_update_row_out_of_range(self, sites):
+        """A row number past the end changes nothing and gives False, as the grid expects."""
+        assert sites.update_row(4, {'site': 's4'}) is False
+        assert len(sites.df) == 4
 
+    def test_delete_row_by_position(self, sites):
+        sites.delete_row(2)
+        assert list(sites.df.index) == ['s1', 's1', 's3']
 
-    def test_add_blank_row(self):
-        magic_df = cb.MagicDataFrame(os.path.join(PROJECT_WD, 'sites.txt'),
-                                     dmodel=DMODEL)
-        old_len = len(magic_df.df)
-        magic_df.add_blank_row('blank_site')
-        self.assertIn('blank_site', magic_df.df.index)
-        self.assertEqual(old_len + 1, len(magic_df.df))
+    def test_delete_rows_by_condition(self, sites):
+        sites.delete_rows(sites.df['dir_dec'].isnull())
+        assert list(sites.df.index) == ['s1', 's1', 's2']
 
+    def test_update_record(self, sites):
+        """
+        The first record that matches the name and condition is updated and
+        the other matching records are removed; with no match a record is
+        added unless update_only is set.
+        """
+        is_af = sites.df['method_codes'].str.contains('LP-DIR-AF').fillna(False)
+        sites.update_record('s1', {'lat': 6.0}, is_af)
+        assert len(sites.df.loc[['s1']]) == 1
+        assert sites.df.loc['s1', 'lat'] == 6.0
+        assert sites.df.loc['s1', 'dir_dec'] == 10.
+        is_af = sites.df['method_codes'].str.contains('LP-DIR-AF').fillna(False)
+        sites.update_record('s2', {'lat': 1.0}, is_af, update_only=True)
+        assert len(sites.df.loc[['s2']]) == 1
+        assert pd.isnull(sites.df.loc['s2', 'lat'])
+        sites.update_record('s2', {'site': 's2', 'lat': 1.0}, is_af)
+        assert len(sites.df.loc[['s2']]) == 2
 
-    def test_delete_row(self):
-        magic_df = cb.MagicDataFrame(os.path.join(PROJECT_WD, 'sites.txt'),
-                                     dmodel=DMODEL)
-        old_len = len(magic_df.df)
-        magic_df.delete_row(5)
-        self.assertEqual(old_len - 1, len(magic_df.df))
-        self.assertEqual('3', magic_df.df.iloc[5].name)
+    def test_drop_stub_rows(self, sites):
+        """Rows holding nothing but names are dropped."""
+        sites.add_row('s1', {'site': 's1', 'location': 'L'})
+        sites.drop_stub_rows(['site', 'location'])
+        assert len(sites.df.loc[['s1']]) == 2
 
+    def test_front_and_backfill(self, sites):
+        """Values are filled among the rows of one item only."""
+        unchanged = sites.front_and_backfill(['lat'], inplace=False)
+        assert pd.isnull(sites.df.iloc[1]['lat'])
+        assert list(unchanged['lat'].fillna(-1)) == [5.0, 5.0, -1, 7.0]
+        sites.front_and_backfill(['lat'])
+        assert list(sites.df['lat'].fillna(-1)) == [5.0, 5.0, -1, 7.0]
 
-    def test_delete_rows(self):
-        magic_df = cb.MagicDataFrame(os.path.join(PROJECT_WD, 'sites.txt'),
-                                     dmodel=DMODEL)
-        cond = magic_df.df['description'].str.contains('VGP').astype(bool)
-        # delete all rows that aren't described as VGPs
-        magic_df.delete_rows(-cond)
-        for descr in magic_df.df['description'].values:
-            self.assertTrue('VGP' in descr)
-
-    def test_update_record(self):
-        magic_df = cb.MagicDataFrame(os.path.join(PROJECT_WD, 'sites.txt'),
-                                     dmodel=DMODEL)
-        cond = magic_df.df['lithologies'] == 'Basalt'
-        magic_df.update_record('2', new_data={'description': 'updated'},
-                               condition=cond)
-        self.assertIn('updated', magic_df.df.loc['2', 'description'].values)
-
-    def test_sort_dataframe_cols(self):
-        magic_df = cb.MagicDataFrame(os.path.join(PROJECT_WD, 'sites.txt'),
-                                     dmodel=DMODEL)
-        self.assertEqual('bed_dip', magic_df.df.columns[0])
-        magic_df.sort_dataframe_cols()
-        self.assertEqual('site', magic_df.df.columns[0])
-
-    def test_convert_to_pmag_data_list(self):
-        magic_df = cb.MagicDataFrame(os.path.join(PROJECT_WD, 'sites.txt'),
-                                     dmodel=DMODEL)
-        lst = magic_df.convert_to_pmag_data_list('lst')
-        self.assertEqual(list, type(lst))
-        self.assertEqual(dict, type(lst[0]))
-        self.assertEqual('1', str(lst[0]['site']))
-        #
-        dct = magic_df.convert_to_pmag_data_list("dict")
-        self.assertEqual(dict, type(dct))
-        self.assertEqual(dict, type(dct[list(dct.keys())[0]]))
-        self.assertEqual('1', str(dct['1']['site']))
-
-    def test_get_name(self):
-        magic_df = cb.MagicDataFrame(os.path.join(PROJECT_WD, 'sites.txt'),
-                                     dmodel=DMODEL)
-        val = magic_df.get_name('description')
-        self.assertEqual('VGP:Site 1', val)
-        df_slice = magic_df.df.iloc[10:20]
-        val = magic_df.get_name('description', df_slice)
-        self.assertEqual('VGP:Site 4', val)
-        index_names = ['21', '22']
-        val = magic_df.get_name('description', index_names=index_names)
-        self.assertEqual('VGP:Site 21', val)
-
-    def test_get_di_block(self):
-        magic_df = cb.MagicDataFrame(os.path.join(PROJECT_WD, 'sites.txt'),
-                                     dmodel=DMODEL)
-        di_block = magic_df.get_di_block(df_slice='all')
-        self.assertEqual([289.8, 43.6], di_block[0])
-        di_block = magic_df.get_di_block(do_index=True, item_names=['1', '2'])
-        self.assertEqual([289.8, 43.6], di_block[0])
-        self.assertEqual(4, len(di_block))
-        magic_df.df.loc['2', 'method_codes'] = 'fake_code'
-        di_block = magic_df.get_di_block(do_index=True, item_names=['1', '2'],
-                                         excl=['fake_code'])
-        self.assertEqual(2, len(di_block))
-
-    def test_get_records_for_code(self):
-        magic_df = cb.MagicDataFrame(os.path.join(PROJECT_WD, 'sites.txt'),
-                                     dmodel=DMODEL)
-        results = magic_df.get_records_for_code('LP-DC2')
-        self.assertEqual(87, len(results))
-        #
-        magic_df.df.loc['1', 'method_codes'] = 'LP-NEW'
-        results = magic_df.get_records_for_code('LP', strict_match=False)
-        self.assertEqual(89, len(results))
-        #
-        df_slice = magic_df.df.head()
-        results = magic_df.get_records_for_code('LP-DC2', use_slice=True,
-                                                sli=df_slice)
-        self.assertEqual(1, len(results))
-
-
-    def test_get_first_non_null_value(self):
-        magic_df = cb.MagicDataFrame(os.path.join(PROJECT_WD, 'sites.txt'),
-                                     dmodel=DMODEL)
-        res = magic_df.get_first_non_null_value('1', 'bed_dip_direction')
-        self.assertEqual(135, res)
-        magic_df.df.loc['1', 'bed_dip_direction'] = None
-        res = magic_df.get_first_non_null_value('1', 'bed_dip_direction')
-        self.assertTrue(pd.isnull(res))
-
-
-    def test_front_and_backfill(self):
-        magic_df = cb.MagicDataFrame(os.path.join(PROJECT_WD, 'sites.txt'),
-                                     dmodel=DMODEL)
-        directions = magic_df.df.loc['1', 'bed_dip_direction']
-        self.assertEqual(sorted(directions, key=lambda x: -1 if pd.isnull(x) else x)[1:], [135, 135])
-        self.assertTrue(pd.isnull(directions).sum() == 1)
-        magic_df.front_and_backfill(cols=['bed_dip_direction'])
-        directions = magic_df.df.loc['1', 'bed_dip_direction']
-        self.assertEqual(sorted(directions), [135, 135, 135])
-
-    def test_drop_stub_rows(self):
-        magic_df = cb.MagicDataFrame(os.path.join(PROJECT_WD, 'sites.txt'),
-                                     dmodel=DMODEL)
-        self.assertEqual(3, len(magic_df.df.loc['1']))
-        magic_df.add_row('1', {'site': '1', 'location': 'new_loc'})
-        magic_df.add_row('1', {'site': '1', 'location': 'new_loc',
-                               'citations': 'real citation'})
-        self.assertEqual(5, len(magic_df.df.loc['1']))
-        magic_df.drop_stub_rows(['site', 'location'])
-        self.assertEqual(4, len(magic_df.df.loc['1']))
-
-    def test_meas_dataframe(self):
-        meas_file = os.path.join(WD, "data_files", "3_0", "McMurdo", "measurements.txt")
-        df = pd.read_table(meas_file, skiprows=[0])
-        self.assertNotIn('sequence', df.columns)
-        magic_df = cb.MagicDataFrame(meas_file)
-        self.assertIn('sequence', magic_df.df.columns)
-
-
-    def test_convert_to_pmag_list(self):
-        # np.nan and None should both be converted to a string
-        directory = os.path.join(WD, 'data_files', '3_0', 'Megiddo')
-        fname = os.path.join(directory, "sites.txt")
-        df = cb.MagicDataFrame(fname)
-
-        df.df.loc['mgq04t1', 'age_high'] = np.nan
-        df.df.loc['mgq04t1', 'age_low'] = None
-        for val in df.df.loc['mgq04t1', 'age_high'].values:
-            self.assertTrue(np.isnan(val))
-
-        for val in df.df.loc['mgq04t1', 'age_low'].values:
-            self.assertTrue(pd.isnull(val))                 # None becomes NaN in a str column
-
-        lst = df.convert_to_pmag_data_list()
-        relevant_lst = pmag.get_dictitem(lst, 'site', 'mgq04t1', 'T')
-        # make sure np.nan/None values are converted to ''
-        for i in relevant_lst:
-            self.assertEqual(i['age_high'], '')
-            self.assertEqual(i['age_low'], '')
-        # make sure numeric values are string-i-fied
-        self.assertEqual(str, type(relevant_lst[0]['age']))
-
+    def test_sort_dataframe_cols(self, sites):
+        """The name column comes first, then the columns by data model group."""
+        sites.df = sites.df[['method_codes', 'dir_inc', 'site', 'lat', 'location', 'dir_dec',
+                             'dir_tilt_correction']]
+        sites.sort_dataframe_cols()
+        assert list(sites.df.columns) == ['site', 'location', 'dir_dec', 'dir_inc',
+                                          'dir_tilt_correction', 'lat', 'method_codes']
 
     def test_all_to_str(self):
-        directory = os.path.join(WD, 'data_files', '3_0', 'McMurdo')
-        fname = os.path.join(directory, "sites.txt")
-        sites = cb.MagicDataFrame(fname)
-        sites.df.loc['mc01', 'age'] = 1.18003000000000001
-        sites.all_to_str()
-        self.assertEqual('1.18003', sites.df.loc['mc01', 'age'].values[0])
+        """Numbers become strings without a trailing .0 or floating point noise."""
+        magic_df = cb.MagicDataFrame(dtype='sites', data=[
+            {'site': 'x', 'age': 0.1 + 0.2, 'n': 3.0, 'k': 2,
+             'kept': '2.50', 'trimmed': '4.0', 'noise': '0.1000000000001'}])
+        magic_df.all_to_str()
+        assert magic_df.df.iloc[0].to_dict() == {
+            'site': 'x', 'age': '0.3', 'n': '3', 'k': '2',
+            'kept': '2.50', 'trimmed': '4', 'noise': '0.1'}
+
+    def test_write_and_read_back(self, sites, tmp_path):
+        """A written table reads back the same, without the temporary num column."""
+        sites.df['num'] = range(len(sites.df))
+        outfile = sites.write_magic_file(custom_name='out_sites.txt', dir_path=str(tmp_path))
+        with open(outfile) as f:
+            assert f.readline().split('\t')[:2] == ['tab', 'sites\n']
+        reread = cb.MagicDataFrame(outfile)
+        assert 'num' not in reread.df.columns
+        cols = ['site', 'dir_dec', 'dir_inc', 'lat', 'method_codes']
+        pd.testing.assert_frame_equal(reread.df[cols], sites.df[cols], check_dtype=False)
 
 
+class TestMagicDataFrameQueries:
+
+    def test_convert_to_pmag_data_list(self, sites):
+        """Every value is a string, with '' for blanks, as pmag.magic_read gives."""
+        records = sites.convert_to_pmag_data_list('lst')
+        assert len(records) == 4
+        assert records[2]['site'] == 's2'
+        assert records[2]['lat'] == ''
+        assert records[2]['dir_dec'] == '30.0'
+        by_name = sites.convert_to_pmag_data_list('dict')
+        assert set(by_name) == {'s1', 's2', 's3'}
+        assert by_name['s3']['dir_dec'] == ''
+
+    def test_get_name(self, sites):
+        """The first non-null value in the table, a slice, or the rows for some names."""
+        assert sites.get_name('method_codes') == 'LP-DIR-AF:DE-BFL'
+        assert sites.get_name('method_codes', index_names=['s2']) == 'LP-DIR-T:DE-BFP'
+        assert sites.get_name('method_codes', df_slice=sites.df.iloc[3:]) == 'LP-DIR-T'
+        assert sites.get_name('not_a_column') == ''
+
+    def test_get_first_non_null_value(self, sites):
+        assert sites.get_first_non_null_value('s1', 'lat') == 5.0
+        assert sites.get_first_non_null_value('s1', 'dir_tilt_correction') == 0
+
+    def test_get_di_block(self, sites):
+        """Directions in the requested coordinates, without codes in excl or blank directions."""
+        assert sites.get_di_block(df_slice='all') == [[15., 25.]]
+        assert sites.get_di_block(df_slice='all', ignore_tilt=True) == \
+            [[10., 20.], [15., 25.], [30., 40.]]
+        assert sites.get_di_block(df_slice='all', ignore_tilt=True, excl=['DE-BFP']) == \
+            [[10., 20.], [15., 25.]]
+        assert sites.get_di_block(do_index=True, item_names=['s1'], tilt_corr='0') == [[10., 20.]]
+
+    def test_get_di_block_geographic_includes_blank_tilt_correction(self, sites):
+        assert sites.get_di_block(df_slice='all', tilt_corr='0') == [[10., 20.], [30., 40.]]
+
+    def test_get_di_block_geographic_includes_empty_string_tilt_correction(self, sites):
+        blank_to_empty_string(sites, ['dir_tilt_correction'])
+        assert sites.get_di_block(df_slice='all', tilt_corr='0') == [[10., 20.], [30., 40.]]
+
+    def test_get_di_block_with_tilt_correction_as_text(self, sites):
+        """The GUIs hold dir_tilt_correction as text: '0' and '100' match 0 and 100."""
+        sites.df['dir_tilt_correction'] = ['0', '100', '', '100']
+        assert sites.get_di_block(df_slice='all') == [[15., 25.]]
+        assert sites.get_di_block(df_slice='all', tilt_corr='0') == [[10., 20.], [30., 40.]]
+
+    def test_get_records_for_code(self, sites):
+        """Exact code match by default, partial match on request, or records without the code."""
+        assert list(sites.get_records_for_code('LP-DIR').index) == []
+        assert list(sites.get_records_for_code('LP-DIR-T').index) == ['s2', 's3']
+        assert list(sites.get_records_for_code('LP-DIR', strict_match=False).index) == \
+            ['s1', 's1', 's2', 's3']
+        assert list(sites.get_records_for_code('DE-BFL', incl=False).index) == ['s2', 's3']
+        assert list(sites.get_records_for_code('LP-DIR-T', use_slice=True,
+                                               sli=sites.df.iloc[:3]).index) == ['s2']
 
 
-class TestContribution(unittest.TestCase):
-
-    def setUp(self):
-        self.directory = os.path.join(WD, 'data_files', '3_0', 'Megiddo')
-        self.con = cb.Contribution(self.directory, dmodel=DMODEL)
-
-    def tearDown(self):
-        os.chdir(WD)
-
-    def test_init_empty(self):
-        tables = ['measurements', 'specimens', 'samples',
-                  'sites', 'locations', 'ages', 'criteria',
-                  'contribution']
-        files = os.listdir(WD)
-        for table in tables:
-            fname = table + ".txt"
-            if fname in files:
-                try:
-                    print(os.path.join(WD, fname))
-                    os.remove(os.path.join(WD, fname))
-                except OSError:
-                    print("error when removing files for empty directory test in test_contribution_builder")
-        con = cb.Contribution(WD, dmodel=DMODEL)
-        self.assertEqual(0, len(con.tables))
-
-    def test_init(self):
-        self.assertEqual(type(self.con), cb.Contribution)
-        self.assertEqual(set(self.con.tables),
-                         set(['measurements', 'specimens', 'samples',
-                              'sites', 'locations', 'ages', 'criteria',
-                              'contribution']))
-
-    def test_vocabulary_is_created(self):
-        """
-        Make sure all expected components of vocabulary are initialized
-        """
-        self.assertEqual(type(self.con.vocab), cv.Vocabulary)
-        for item in [self.con.vocab.vocabularies, self.con.vocab.suggested,
-                     self.con.vocab.all_codes, self.con.vocab.code_types,
-                     self.con.vocab.methods, self.con.vocab.age_methods]:
-            self.assertTrue(len(item))
+# ----------------------------------------------------------------------------
+# Contribution
 
 
-    def test_add_custom_filenames(self):
-        self.con.add_custom_filenames({'specimens': 'custom_specimens.txt'})
-        self.assertEqual('custom_specimens.txt', self.con.filenames['specimens'])
+@pytest.fixture
+def study(tmp_path):
+    """
+    A small study written to file: two locations, three sites, samples with
+    lat/lon and lithologies, specimens, and an ages table.
 
-    def test_add_magic_table_from_data(self):
-        data = [{'specimen': 'spec1', 'sample': 'samp1'},
-                {'specimen': 'spec2', 'sample': 'samp2'}]
-        self.con.add_magic_table_from_data('specimens', data)
-        magic_df = self.con.tables['specimens']
-        self.assertEqual(len(magic_df.df), 2)
-        self.assertEqual(magic_df.dtype, 'specimens')
-        self.assertEqual('specimen name', magic_df.df.index.name)
-        self.assertEqual(['spec1', 'spec2'], sorted(magic_df.df.index))
+    s1 has two samples (lat 10 and 20, lon 20 and 40) and a blank lat/lon;
+    s2 has its own lat/lon; s3 has a blank age that the ages table supplies.
+    """
+    d = tmp_path / 'study'
+    d.mkdir()
+    write_table(d, 'locations', [{'location': 'L1'}, {'location': 'L2', 'age_high': 999}])
+    write_table(d, 'sites', [
+        {'site': 's1', 'location': 'L1', 'lat': '', 'lon': '', 'age': 100, 'age_unit': 'Ma',
+         'lithologies': '', 'geologic_types': 'Lava Flow', 'geologic_classes': 'Extrusive'},
+        {'site': 's2', 'location': 'L1', 'lat': 45.0, 'lon': 10.0, 'age': 300, 'age_unit': 'Ma',
+         'lithologies': 'Gabbro', 'geologic_types': 'Intrusion', 'geologic_classes': 'Intrusive'},
+        {'site': 's3', 'location': 'L2', 'lat': 50.0, 'lon': 15.0, 'age': '', 'age_unit': '',
+         'lithologies': 'Basalt', 'geologic_types': 'Lava Flow', 'geologic_classes': 'Extrusive'}])
+    write_table(d, 'samples', [
+        {'sample': 'a', 'site': 's1', 'lat': 10.0, 'lon': 20.0, 'lithologies': 'basalt'},
+        {'sample': 'b', 'site': 's1', 'lat': 20.0, 'lon': 40.0, 'lithologies': 'diabase:basalt'},
+        {'sample': 'c', 'site': 's2', 'lat': 0.0, 'lon': 0.0, 'lithologies': ''},
+        {'sample': 'd', 'site': 's3', 'lat': 50.0, 'lon': 15.0, 'lithologies': 'Basalt'}])
+    write_table(d, 'specimens', [{'specimen': 'a1', 'sample': 'a'}, {'specimen': 'c1', 'sample': 'c'}])
+    write_table(d, 'ages', [
+        {'site': 's3', 'location': 'L2', 'age': 50, 'age_unit': 'Ma'},
+        {'site': 's1', 'location': 'L1', 'age': 111, 'age_unit': 'Ma'}])
+    return str(d)
 
 
+def blank_to_empty_string(magic_df, cols):
+    """Hold the blanks of cols as '' in object columns, as the GUIs do."""
+    for col in cols:
+        values = magic_df.df[col].astype(object)
+        magic_df.df[col] = values.where(values.notnull(), '')
 
-    def test_add_empty_magic_table(self):
-        con = cb.Contribution(self.directory, read_tables=['specimens'],
-                              dmodel=DMODEL)
-        self.assertEqual(set(['specimens']), set(con.tables.keys()))
+
+class TestContributionTables:
+
+    def test_reads_the_tables_present(self, study):
+        con = cb.Contribution(study)
+        assert set(con.tables) == {'locations', 'sites', 'samples', 'specimens', 'ages'}
+        assert len(con.tables['samples'].df) == 4
+
+    def test_custom_filenames(self, study):
+        os.rename(os.path.join(study, 'samples.txt'), os.path.join(study, 'my_samples.txt'))
+        con = cb.Contribution(study, custom_filenames={'samples': 'my_samples.txt'})
+        assert con.filenames['samples'] == 'my_samples.txt'
+        assert len(con.tables['samples'].df) == 4
+
+    def test_add_magic_table(self, study):
+        """By dtype, by file name with the dtype read from the file, and failures."""
+        con = cb.Contribution(study, read_tables=['specimens'])
+        assert con.add_magic_table('samples')[0] == 'samples'
+        dtype, sites = con.add_magic_table('unknown', 'sites.txt')
+        assert dtype == 'sites'
+        assert set(con.tables) == {'specimens', 'samples', 'sites'}
+        assert con.add_magic_table('criteria') == (False, False)
+        assert con.add_magic_table('not_a_table') == (False, False)
+
+    def test_add_magic_table_from_data(self, study):
+        """A measurements table is given a sequence number for each record."""
+        con = cb.Contribution(study, read_tables=[])
+        dtype, meas = con.add_magic_table_from_data('measurements', [
+            {'measurement': 'm1', 'experiment': 'e1', 'specimen': 'a1', 'magn_moment': 1e-5},
+            {'measurement': 'm2', 'experiment': 'e1', 'specimen': 'a1', 'magn_moment': 5e-6}])
+        assert dtype == 'measurements'
+        sequence = list(meas.df['sequence'])
+        assert sequence == [sequence[0], sequence[0] + 1]
+
+    def test_add_empty_magic_table(self, study):
+        con = cb.Contribution(study, read_tables=['specimens'])
         con.add_empty_magic_table('samples')
-        self.assertEqual(set(['specimens', 'samples']), set(con.tables.keys()))
-        self.assertEqual(0, len(con.tables['samples'].df))
+        assert len(con.tables['samples'].df) == 0
+        con.add_empty_magic_table('not_a_table')
+        assert set(con.tables) == {'specimens', 'samples'}
 
-    def test_add_magic_table(self):
-        con = cb.Contribution(self.directory, read_tables=['specimens'],
-                              dmodel=DMODEL)
-        self.assertEqual(set(['specimens']), set(con.tables.keys()))
-        con.add_magic_table('samples')
-        self.assertEqual(set(['specimens', 'samples']), set(con.tables.keys()))
-        self.assertGreater(len(con.tables['samples'].df), 0)
-        con.add_magic_table('unknown', 'sites.txt')
-        self.assertEqual(set(['specimens', 'samples', 'sites']),
-                         set(con.tables.keys()))
-        self.assertGreater(len(con.tables['sites'].df), 0)
+    @pytest.mark.parametrize('table, expected', [
+        ('measurements', ('specimens', None)),
+        ('samples', ('sites', 'specimens')),
+        ('locations', (None, 'sites')),
+        ('ages', (None, None))])
+    def test_get_parent_and_child(self, study, table, expected):
+        con = cb.Contribution(study, read_tables=[])
+        assert con.get_parent_and_child(table) == expected
 
-    def test_get_parent_and_child(self):
-        parent_name, child_name = self.con.get_parent_and_child("samples")
-        self.assertEqual("sites", parent_name)
-        self.assertEqual("specimens", child_name)
-        # handle incorrect input table name
-        parent_name, child_name = self.con.get_parent_and_child("fake")
-        self.assertIsNone(parent_name)
-        self.assertIsNone(child_name)
 
-    def test_propagate_all_tables_info_missing_tables(self):
-        self.con.tables.pop("specimens")
-        self.con.tables.pop("locations")
-        self.con.propagate_all_tables_info(write=False)
+class TestContributionMissingItems:
 
-    def test_propagate_all_tables_info_missing_row(self):
-        # test by removing a value
-        self.con.tables['sites'].delete_rows(self.con.tables['sites'].df.index == 'hz06')
-        self.assertNotIn("hz06", self.con.tables['sites'].df.index)
-        self.con.propagate_all_tables_info(write=False)
-        self.assertIn("hz06", self.con.tables['sites'].df.index)
-        self.assertEqual("hz06", self.con.tables['sites'].df.loc['hz06']['site'])
+    @pytest.fixture
+    def con(self, tmp_path):
+        """Samples name a site s2 that is not in sites; specimens name a sample x not in samples."""
+        write_table(tmp_path, 'sites', [{'site': 's1', 'location': 'L'}])
+        write_table(tmp_path, 'samples', [{'sample': 'a', 'site': 's1'}, {'sample': 'b', 'site': 's2'}])
+        write_table(tmp_path, 'specimens', [{'specimen': 'a1', 'sample': 'a'},
+                                            {'specimen': 'x1', 'sample': 'x'}])
+        return cb.Contribution(str(tmp_path))
 
-    def test_get_min_max_lat_lon(self):
-        site_container = cb.MagicDataFrame(dtype='sites')
-        site_container.add_row('site1', {'lat': 10, 'lon': 4, 'location': 'location1'})
-        site_container.add_row('site2', {'lat': 10.2, 'lon': 5, 'location': 'location1'})
-        site_container.add_row('site3', {'lat': 20, 'lon': '15', 'location': 'location2'})
-        site_container.add_row('site4', {'lat': None, 'location': 'location1'})
-        loc_container = cb.MagicDataFrame(dtype='locations', columns=['lat_n', 'lat_s', 'lon_e', 'lon_w', 'location'])
-        site_container.df
-        loc_container.add_row('location1', {})
-        loc_container.add_row('location2', {})
-        con = cb.Contribution(".", read_tables=['images'])
-        con.tables['sites'] = site_container
-        con.tables['locations'] = loc_container
+    def test_find_missing_items(self, con):
+        assert con.find_missing_items('sites') == {'s2'}
+        assert con.find_missing_items('samples') == {'x'}
+        assert con.find_missing_items('specimens') == set()
+
+    def test_propagate_all_tables_info(self, con, tmp_path):
+        """
+        Missing items get a row in their own table, with the parent where it is
+        known, and a missing locations table is made from sites; nothing is
+        written when write=False.
+        """
+        con.propagate_all_tables_info(write=False)
+        assert sorted(con.tables['sites'].df.index) == ['s1', 's2']
+        assert sorted(con.tables['samples'].df.index) == ['a', 'b', 'x']
+        assert con.tables['sites'].df.loc['s2', 'site'] == 's2'
+        assert list(con.tables['locations'].df.index) == ['L']
+        assert not os.path.exists(os.path.join(str(tmp_path), 'locations.txt'))
+        for table in ['sites', 'samples']:
+            assert con.find_missing_items(table) == set()
+
+    def test_propagate_all_tables_info_writes_tables(self, con, tmp_path):
+        con.propagate_all_tables_info()
+        assert len(cb.MagicDataFrame(os.path.join(str(tmp_path), 'locations.txt')).df) == 1
+        assert len(cb.MagicDataFrame(os.path.join(str(tmp_path), 'sites.txt')).df) == 2
+
+    def test_child_table_from_a_list_of_names(self, tmp_path):
+        write_table(tmp_path, 'sites', [{'site': 's1', 'location': 'L', 'samples': 'a:b'}])
+        con = cb.Contribution(str(tmp_path))
+        con.propagate_all_tables_info(write=False)
+        samples = con.tables['samples'].df
+        assert sorted(samples.index) == ['a', 'b']
+        assert list(samples['site']) == ['s1', 's1']
+
+    def test_numeric_parent_names_with_a_blank_link(self, tmp_path):
+        """A blank in the samples' site column (read as floats) adds no site '1.0'."""
+        write_table(tmp_path, 'sites', [{'site': 1, 'location': 'L'}, {'site': 2, 'location': 'L'}])
+        write_table(tmp_path, 'samples', [{'sample': 'a', 'site': 1}, {'sample': 'b', 'site': 2},
+                                          {'sample': 'c', 'site': ''}])
+        con = cb.Contribution(str(tmp_path), read_tables=['sites', 'samples'])
+        con.propagate_all_tables_info(write=False)
+        assert sorted(con.tables['sites'].df.index) == ['1', '2']
+
+    def test_children_from_a_list_of_names_fill_an_existing_table(self, tmp_path):
+        write_table(tmp_path, 'sites', [{'site': 's1', 'location': 'L', 'samples': 'a:b'}])
+        write_table(tmp_path, 'samples', [{'sample': 'a', 'site': 's1'}])
+        con = cb.Contribution(str(tmp_path))
+        con.propagate_all_tables_info(write=False)
+        assert con.tables['samples'].df.loc['b', 'site'] == 's1'
+
+
+class TestContributionPropagation:
+
+    def test_get_min_max_lat_lon(self, tmp_path):
+        """
+        Location bounds from the site coordinates, with coordinates given as
+        strings or missing, written to locations.txt.
+        """
+        sites = cb.MagicDataFrame(dtype='sites')
+        sites.add_row('site1', {'lat': 10, 'lon': 4, 'location': 'location1'})
+        sites.add_row('site2', {'lat': 10.2, 'lon': 5, 'location': 'location1'})
+        sites.add_row('site3', {'lat': 20, 'lon': '15', 'location': 'location2'})
+        sites.add_row('site4', {'lat': None, 'location': 'location1'})
+        locations = cb.MagicDataFrame(dtype='locations', columns=['lat_n', 'lat_s', 'lon_e', 'lon_w'])
+        locations.add_row('location1', {})
+        locations.add_row('location2', {})
+        con = cb.Contribution(str(tmp_path), read_tables=[])
+        con.tables['sites'] = sites
+        con.tables['locations'] = locations
         con.get_min_max_lat_lon()
-        self.assertEqual(10., con.tables['locations'].df.loc['location1', 'lat_s'])
-        self.assertEqual(15., con.tables['locations'].df.loc['location2', 'lon_e'])
-        os.remove(os.path.join(".", "locations.txt"))
+        bounds = con.tables['locations'].df[['lat_s', 'lat_n', 'lon_w', 'lon_e']].astype(float)
+        assert list(bounds.loc['location1']) == [10., 10.2, 4., 5.]
+        assert list(bounds.loc['location2']) == [20., 20., 15., 15.]
+        assert os.path.exists(os.path.join(str(tmp_path), 'locations.txt'))
 
-    def test_propagate_lithology_cols(self):
-        self.con.tables['specimens'].df.loc[:, 'geologic_classes'] = None
-        res = self.con.tables['specimens'].df['geologic_classes'].unique()
-        self.assertEqual(1, len(res))
-        self.assertTrue(pd.isnull(res[0]))
-        self.con.propagate_lithology_cols()
-        res = self.con.tables['specimens'].df['geologic_classes'].unique()
-        self.assertEqual(res, ['Archeologic'])
-        #
-        self.con.tables['specimens'].df.loc[:, 'geologic_types'] = ""
-        res = self.con.tables['specimens'].df['geologic_types'].unique()
-        self.assertEqual([""], res)
-        self.con.tables['samples'].df.loc['mgh12t101', 'geologic_types'] = "Oven"
-        self.con.propagate_lithology_cols()
-        res = self.con.tables['specimens'].df['geologic_types'].unique()
-        self.assertEqual(sorted(res), ['Mixed Archeological Objects', 'Oven'])
-        res = self.con.tables['specimens'].df.loc['mgh12t101', 'geologic_types']
-        self.assertEqual('Oven', res)
-
-
-    def test_sites_only_propagation(self):
+    def test_propagate_average_up(self, study):
         """
-        Make sure propagation works correclty with limited tables provided
+        A blank site lat/lon is the mean of its samples; a site that has
+        coordinates keeps them.
         """
-        directory = os.path.join(WD, 'data_files', '3_0', 'McMurdo')
-        con = cb.Contribution(directory, dmodel=DMODEL, read_tables=['sites'],
-                              custom_filenames={'locations': '_locations.txt',
-                                                'samples': '_samples.txt'})
-        self.assertEqual(['sites'], list(con.tables.keys()))
-        con.propagate_all_tables_info()
-        self.assertEqual(sorted(['samples', 'sites', 'locations']), sorted(con.tables.keys()))
-        for fname in ['_locations.txt', '_samples.txt']:
-            os.remove(os.path.join(directory, fname))
-        #
-        con = cb.Contribution(directory, dmodel=DMODEL, read_tables=['sites'],
-                              custom_filenames={'locations': '_locations.txt',
-                                                'samples': '_samples.txt'})
-        samp_df = pd.DataFrame(index=['mc01b'], columns=['sample', 'site'], data=[['mc01b', 'fake site']])
-        samp_df = cb.MagicDataFrame(dtype='samples', df=samp_df)
-        con.tables['samples'] = samp_df
-        self.assertEqual('fake site', con.tables['samples'].df.loc['mc01b', 'site'])
-        con.propagate_all_tables_info()
-        self.assertEqual(sorted(['samples', 'sites', 'locations']), sorted(con.tables.keys()))
-        # mc01b does not update b/c sample_df value trumps value from sites table
-        self.assertEqual('fake site', con.tables['samples'].df.loc['mc01b', 'site'])
-        # however, additional samples should be added
-        self.assertIn('mc01d', con.tables['samples'].df.index)
-        for fname in ['_locations.txt', '_samples.txt']:
-            os.remove(os.path.join(directory, fname))
-        #
-        con = cb.Contribution(self.directory, dmodel=DMODEL, read_tables=['sites'],
-                              custom_filenames={'locations': '_locations.txt',
-                                                'samples': '_samples.txt'})
-        self.assertEqual(['sites'], list(con.tables.keys()))
-        con.propagate_all_tables_info()
-        self.assertEqual(sorted(['sites', 'locations']), sorted(con.tables.keys()))
-        for fname in ['_locations.txt']: # no samples available this time
-            os.remove(os.path.join(self.directory, fname))
-
-    def test_propagate_cols_up_old(self):
-        directory = os.path.join(WD, 'data_files', '3_0', 'McMurdo')
-        con = cb.Contribution(directory, dmodel=DMODEL,
-                              read_tables=['sites', 'samples'])
-        con.tables['sites'].df.loc[:, 'lithologies'] = None
-        con.tables['sites'].df.loc[:, 'geologic_types'] = 'your type'
-        con.tables['samples'].df.loc[:, 'geologic_types'] = 'my_type'
-        con.propagate_cols(['lithologies', 'geologic_types'], 'sites',
-                           'samples', down=False)
-        self.assertEqual('Basalt', con.tables['sites'].get_first_non_null_value('mc50', 'lithologies'))
-        self.assertEqual('your type', con.tables['sites'].get_first_non_null_value('mc50', 'geologic_types'))
-
-    def test_propagate_cols_up(self):
-        directory = os.path.join('data_files', '3_0', 'McMurdo')
-        con = cb.Contribution(directory, read_tables=['sites', 'samples'],
-                              custom_filenames={'locations': '_locations.txt'})
-        con.tables['samples'].df.loc['mc01a', 'lithologies'] = 'other:Trachyte'
-        ind = con.tables['samples'].df.columns.get_loc('lithologies')
-        con.tables['samples'].df.iloc[2, ind] = None
-        con.tables['samples'].df.iloc[3, ind] = np.nan
-        con.tables['samples'].df.iloc[4, ind] = ''
-        con.tables['sites'].df.loc['mc01', 'lithologies'] = ''
-        con.tables['sites'].df[:10][['lithologies', 'geologic_types']]
-        cols = ['lithologies', 'geologic_types']
-        con.propagate_cols_up(cols, 'sites', 'samples')
-        self.assertEqual('Other:Trachyte', con.tables['sites'].df.loc['mc01', 'lithologies'].unique()[0])
-        self.assertEqual('Basalt', con.tables['sites'].df.loc['mc02', 'lithologies'].unique()[0])
-        self.assertTrue(all(con.tables['sites'].df['lithologies']))
-        # fail gracefully
-        con = cb.Contribution(directory, read_tables=['sites'])
-        con.propagate_cols_up(cols, 'sites', 'samples')
-
-
-    def test_propagate_average_up(self):
-        directory = os.path.join('data_files', '3_0', 'McMurdo')
-        con = cb.Contribution(directory, read_tables=['sites', 'samples'])
-        con.tables['sites'].df.drop(['lat', 'lon'], axis='columns',
-                                    inplace=True)
-        con.tables['samples'].df.loc['mc01a', 'lat'] = -60.
-        # test basic function
+        con = cb.Contribution(study, read_tables=['sites', 'samples'])
         con.propagate_average_up()
-        self.assertTrue(all(con.tables['sites'].df[['lat', 'lon']].values.ravel()))
-        self.assertEqual([-75.61875], con.tables['sites'].df.loc['mc01', 'lat'].unique())
-        # make sure does not overwrite existing values
-        con = cb.Contribution(directory, read_tables=['sites', 'samples'])
-        con.tables['sites'].df.loc['mc01', 'lon'] = 12
+        coords = con.tables['sites'].df[['lat', 'lon']]
+        assert list(coords.loc['s1']) == [15.0, 30.0]
+        assert list(coords.loc['s2']) == [45.0, 10.0]
+        assert not {'new_lat', 'new_lon'} & set(con.tables['sites'].df.columns)
+
+    def test_propagate_average_up_keeps_zero(self, tmp_path):
+        """A site at lat 0 keeps it; only its blank lon is the mean of its samples."""
+        write_table(tmp_path, 'sites', [{'site': 's1', 'location': 'L', 'lat': 0.0, 'lon': ''}])
+        write_table(tmp_path, 'samples', [{'sample': 'a', 'site': 's1', 'lat': 10.0, 'lon': 20.0}])
+        con = cb.Contribution(str(tmp_path), read_tables=['sites', 'samples'])
         con.propagate_average_up()
-        self.assertEqual([12], con.tables['sites'].df.loc['mc01', 'lon'].unique())
-        self.assertNotIn('new_lat', con.tables['sites'].df.columns)
-        self.assertNotIn('new_lon', con.tables['sites'].df.columns)
-        # make sure works with only some sample data available
-        con = cb.Contribution(directory, read_tables=['sites', 'samples'])
-        con.tables['samples'].df.drop(['lon'], axis='columns', inplace=True)
+        assert list(con.tables['sites'].df.loc['s1', ['lat', 'lon']]) == [0.0, 20.0]
+
+    def test_propagate_average_up_with_numeric_site_names(self, tmp_path):
+        """Sites named 1 and 2 take the mean of samples whose site column is float."""
+        write_table(tmp_path, 'sites', [{'site': 1, 'location': 'L', 'lat': '', 'lon': ''},
+                                        {'site': 2, 'location': 'L', 'lat': '', 'lon': ''}])
+        write_table(tmp_path, 'samples', [
+            {'sample': 'a', 'site': 1, 'lat': 10.0, 'lon': 20.0},
+            {'sample': 'b', 'site': 1, 'lat': 20.0, 'lon': 40.0},
+            {'sample': 'c', 'site': 2, 'lat': 30.0, 'lon': 50.0},
+            {'sample': 'd', 'site': '', 'lat': 80.0, 'lon': 80.0}])
+        con = cb.Contribution(str(tmp_path), read_tables=['sites', 'samples'])
         con.propagate_average_up()
-        # fails gracefully?
-        con = cb.Contribution(directory, read_tables=['sites', 'samples'])
-        con.tables['samples'].df.drop(['site'], axis='columns', inplace=True)
-        con.tables['sites'].df.loc['mc01', 'lat'] = np.nan
-        con.propagate_average_up()
-        # fails gracefully?
-        con = cb.Contribution(directory, read_tables=['sites', 'samples'],
-                              custom_filenames={'samples': '_samples.txt'})
-        res = con.propagate_average_up()
-        self.assertIsNone(res)
-        # fails gracefully?
-        res = con.propagate_average_up(target_df_name='samples', source_df_name='sites')
-        self.assertIsNone(res)
-        # fails gracefully?
-        res = con.propagate_average_up(target_df_name='sites', source_df_name='specimens')
-        self.assertIsNone(res)
+        coords = con.tables['sites'].df[['lat', 'lon']]
+        assert list(coords.loc['1']) == [15.0, 30.0]
+        assert list(coords.loc['2']) == [30.0, 50.0]
 
-
-    def test_get_age_levels(self):
-        # mess with data
-        self.con.tables['ages'].df['sample'] = None
-        self.con.tables['ages'].df['specimen'] = None
-        self.con.tables['ages'].df.loc['1', 'sample'] = 'a_sample'
-        self.con.tables['ages'].df.loc['2', 'specimen'] = 'a_specimen'
-        self.con.tables['ages'].df.loc['3', 'sample'] = 'a_sample'
-        self.con.tables['ages'].df.loc['3', 'specimen'] = 'a_specimen'
-        self.con.tables['ages'].df.loc['5', 'site'] = ''
-        self.con.tables['ages'].df.loc['6', 'site'] = None
-        # do level calculation
-        self.con.get_age_levels()
-        # results
-        self.assertEqual('sample', self.con.tables['ages'].df.loc['1', 'level'])
-        self.assertEqual('specimen', self.con.tables['ages'].df.loc['2', 'level'])
-        self.assertEqual('specimen', self.con.tables['ages'].df.loc['3', 'level'])
-        self.assertEqual('site', self.con.tables['ages'].df.loc['4', 'level'])
-        self.assertEqual('location', self.con.tables['ages'].df.loc['5', 'level'])
-        self.assertEqual('location', self.con.tables['ages'].df.loc['6', 'level'])
-
-    def test_propagate_ages(self):
-        # mess up data
-        self.con.tables['ages'].df['sample'] = None
-        self.con.tables['ages'].df['specimen'] = ''
-        self.con.tables['ages'].df.loc['1', 'site'] = None
-        self.con.tables['ages'].df.loc['2', 'sample'] = 'mgq05t2a2'
-        self.con.tables['ages'].df.loc['3', 'sample'] = 'mgq05t2a2'
-        self.con.tables['ages'].df.loc['3', 'specimen'] = 'hz05a1'
-        self.con.tables['sites'].df.loc['hz10', 'age'] = 999
-        self.con.tables['sites'].df.loc['hz11', 'age'] = np.nan       # pandas 3: no '' in a float column
-        # do propagation
-        self.con.propagate_ages()
-        # results
-        res = self.con.tables['locations'].df.loc['Tel Hazor', 'age_high']
-        self.assertEqual(-732, res)
-        res = self.con.tables['sites'].df.loc['hz05', 'age']
-        self.assertEqual(-740, res)
-        # these two are checks failing.
-        # this is because there are no valid age headers at the
-        # sample/specimen level
-        # fails b/c this line in propagate_ages:
-        # age_headers = self.data_model.get_group_headers(table_name, 'Age')
-        #res = self.con.tables['samples'].df.loc['mgq05t2a2', 'age_unit']
-        #self.assertEqual('Years Cal AD (+/-)', res)
-        #res = self.con.tables['specimens'].df.loc['hz05a1', 'age'].unique()[0]
-        #self.assertEqual(-950, res)
-        res = self.con.tables['sites'].df.loc['hz10', 'age']
-        self.assertEqual(999, res)
-        res = self.con.tables['sites'].df.loc['hz11', 'age']
-        self.assertEqual(-1050, res)
-
-    def test_propagate_ages_other_contribution(self):
-        directory = os.path.join(WD, 'data_files', '3_0', 'McMurdo')
-        con = cb.Contribution(directory)
-        con.propagate_ages()
-
-    def test_propagate_ages_location_component(self):
-        self.con.propagate_min_max_up(min_suffix='lowest', max_suffix='highest')
-        res = self.con.tables['locations'].df.loc[['Tel Hazor'], 'age_lowest'].values[0]
-        self.assertEqual(-2700, res)
-        res = self.con.tables['locations'].df.loc[['Tel Megiddo'], 'age_highest'].values[0]
-        self.assertEqual(-740, res)
-        # test don't overwrite
-        self.con.tables['locations'].df.loc['Tel Hazor', 'age_high'] = 10
-        self.con.propagate_min_max_up()
-        res = self.con.tables['locations'].df.loc[['Tel Hazor'], 'age_high'].values[0]
-        self.assertEqual(10, res)
-        res = self.con.tables['locations'].df.loc[['Tel Megiddo'], 'age_high'].values[0]
-        self.assertEqual(-740, res)
-        res = self.con.tables['locations'].df.loc[['Tel Megiddo'], 'age_low'].values[0]
-        self.assertEqual(-3000, res)
-        # test graceful fail
-        self.con.tables['sites'].df.drop(['age'], axis='columns', inplace=True)
-        res = self.con.propagate_min_max_up(min_suffix='lowest', max_suffix='highest')
-
-    def test_propagate_ages_extra_location_rows(self):
-        directory = os.path.join(WD, 'data_files', '3_0', 'McMurdo')
-        con = cb.Contribution(directory)
-        con.tables['locations'].add_row('McMurdo2', {})
-        con.tables['sites'].df.loc['mc01', 'location'] = 'McMurdo2'
-        con.propagate_ages()
-
-    def test_propagate_name_down(self):
-        directory = os.path.join(WD, 'data_files', 'convert_2_magic', 'cit_magic', 'PI47')
-        con = cb.Contribution(directory)
-        self.assertNotIn('location', con.tables['measurements'].df.columns)
-        # need to actually test this
-        con.propagate_name_down('sample', 'measurements')
-        con.propagate_name_down('site', 'measurements')
-        con.propagate_name_down('location', 'measurements')
-        self.assertIn('location', con.tables['measurements'].df.columns)
-
-    def test_propagate_name_down_fail(self):
-        """fail gracefully"""
-        directory = os.path.join(WD, 'data_files', 'convert_2_magic', 'cit_magic', 'PI47')
-        con = cb.Contribution(directory)
-        self.assertNotIn('sample', con.tables['measurements'].df.columns)
-        self.assertNotIn('location', con.tables['measurements'].df.columns)
-        # missing link:
+    def test_propagate_average_up_cannot_run(self, study):
+        """Tables that are not neighbours, or samples without a site column, change nothing."""
+        con = cb.Contribution(study, read_tables=['sites', 'samples'])
+        assert con.propagate_average_up(target_df_name='sites', source_df_name='specimens') is None
+        assert con.propagate_average_up(target_df_name='samples', source_df_name='sites') is None
         del con.tables['samples'].df['site']
-        meas_df = con.propagate_location_to_measurements()
-        self.assertIn('sample', con.tables['measurements'].df.columns)
-        self.assertNotIn('location', meas_df.columns)
+        sites = con.propagate_average_up()
+        assert pd.isnull(sites.df.loc['s1', 'lat'])
+
+    def test_propagate_cols_up(self, study):
+        """
+        A blank site value becomes the capitalized, sorted, colon-delimited
+        list of its sample values; filled values are kept.
+        """
+        con = cb.Contribution(study, read_tables=['sites', 'samples'])
+        blank_to_empty_string(con.tables['sites'], ['lithologies'])
+        con.propagate_cols_up(['lithologies'], 'sites', 'samples')
+        assert dict(con.tables['sites'].df['lithologies']) == \
+            {'s1': 'Basalt:Diabase', 's2': 'Gabbro', 's3': 'Basalt'}
+
+    def test_propagate_cols_up_blank_from_file(self, study):
+        con = cb.Contribution(study, read_tables=['sites', 'samples'])
+        con.propagate_cols_up(['lithologies'], 'sites', 'samples')
+        assert con.tables['sites'].df.loc['s1', 'lithologies'] == 'Basalt:Diabase'
+
+    def test_propagate_cols_up_reads_the_source_table(self, study):
+        """A source table not yet read is read from the directory and used."""
+        con = cb.Contribution(study, read_tables=['sites'])
+        con.propagate_cols_up(['lithologies'], 'sites', 'samples')
+        assert con.tables['sites'].df.loc['s1', 'lithologies'] == 'Basalt:Diabase'
+
+    def test_propagate_cols_up_with_numeric_site_names(self, tmp_path):
+        """Sites named 1 and 2 take the lithologies of samples whose site column is float."""
+        write_table(tmp_path, 'sites', [{'site': 1, 'location': 'L', 'lithologies': ''},
+                                        {'site': 2, 'location': 'L', 'lithologies': ''}])
+        write_table(tmp_path, 'samples', [
+            {'sample': 'a', 'site': 1, 'lithologies': 'basalt'},
+            {'sample': 'b', 'site': 2, 'lithologies': 'gabbro'},
+            {'sample': 'c', 'site': '', 'lithologies': 'diabase'}])
+        con = cb.Contribution(str(tmp_path), read_tables=['sites', 'samples'])
+        con.propagate_cols_up(['lithologies'], 'sites', 'samples')
+        assert dict(con.tables['sites'].df['lithologies']) == {'1': 'Basalt', '2': 'Gabbro'}
+
+    def test_propagate_cols_up_without_a_link(self, study):
+        """Samples without a site column leave the sites table as it was."""
+        con = cb.Contribution(study, read_tables=['sites', 'samples'])
+        del con.tables['samples'].df['site']
+        sites = con.propagate_cols_up(['lithologies'], 'sites', 'samples')
+        assert pd.isnull(sites.df.loc['s1', 'lithologies'])
+        assert sites.df.loc['s2', 'lithologies'] == 'Gabbro'
+
+    def test_propagate_lithology_cols(self, study):
+        """Blank sample and specimen lithology columns take the values of their site."""
+        con = cb.Contribution(study, read_tables=['sites', 'samples', 'specimens'])
+        blank_to_empty_string(con.tables['samples'], ['lithologies'])
+        con.propagate_lithology_cols()
+        samples = con.tables['samples'].df
+        assert samples.loc['c', 'lithologies'] == 'Gabbro'
+        assert samples.loc['b', 'lithologies'] == 'diabase:basalt'
+        assert samples.loc['a', 'geologic_classes'] == 'Extrusive'
+        specimens = con.tables['specimens'].df
+        assert dict(specimens['geologic_types']) == {'a1': 'Lava Flow', 'c1': 'Intrusion'}
+
+    def test_propagate_lithology_cols_blank_from_file(self, study):
+        con = cb.Contribution(study, read_tables=['sites', 'samples', 'specimens'])
+        con.propagate_lithology_cols()
+        assert con.tables['samples'].df.loc['c', 'lithologies'] == 'Gabbro'
+
+    def test_propagate_lithology_cols_up_to_a_blank_site(self, study):
+        """A site with a blank lithology read from file takes those of its samples."""
+        con = cb.Contribution(study, read_tables=['sites', 'samples', 'specimens'])
+        con.propagate_lithology_cols()
+        assert con.tables['sites'].df.loc['s1', 'lithologies'] == 'Basalt:Diabase'
+
+    def test_propagate_cols_leaves_a_blank_link_blank(self, tmp_path):
+        """A sample without a site keeps a blank site, not the text 'None' or 'nan'."""
+        write_table(tmp_path, 'sites', [{'site': 's1', 'location': 'L', 'lithologies': 'Basalt'}])
+        write_table(tmp_path, 'samples', [{'sample': 'a', 'site': 's1', 'lithologies': ''},
+                                          {'sample': 'b', 'site': '', 'lithologies': ''}])
+        con = cb.Contribution(str(tmp_path), read_tables=['sites', 'samples'])
+        con.propagate_cols(['lithologies'], 'samples', 'sites')
+        samples = con.tables['samples'].df
+        assert samples.loc['a', 'lithologies'] == 'Basalt'
+        assert pd.isnull(samples.loc['b', 'site'])
+
+    def test_propagate_cols_reads_the_source_table(self, study):
+        """A source table not yet read is read from the directory and used."""
+        con = cb.Contribution(study, read_tables=['samples'])
+        con.propagate_cols(['lithologies'], 'samples', 'sites')
+        assert con.tables['samples'].df.loc['c', 'lithologies'] == 'Gabbro'
+
+    def test_propagate_cols_with_numeric_site_names(self, tmp_path):
+        """
+        Sites named 1 and 2: a blank in the samples' site column makes it a
+        float column (1.0), which must still match the site named '1'.
+        """
+        write_table(tmp_path, 'sites', [
+            {'site': 1, 'location': 'L', 'lithologies': 'Basalt'},
+            {'site': 2, 'location': 'L', 'lithologies': 'Gabbro'}])
+        write_table(tmp_path, 'samples', [
+            {'sample': 'a', 'site': 1, 'lithologies': ''},
+            {'sample': 'b', 'site': 2, 'lithologies': ''},
+            {'sample': 'c', 'site': '', 'lithologies': ''}])
+        con = cb.Contribution(str(tmp_path), read_tables=['sites', 'samples'])
+        con.propagate_cols(['lithologies'], 'samples', 'sites')
+        samples = con.tables['samples'].df
+        assert (samples.loc['a', 'lithologies'], samples.loc['b', 'lithologies']) == \
+            ('Basalt', 'Gabbro')
+        assert list(samples['site'][:2]) == ['1', '2']
+        assert pd.isnull(samples.loc['c', 'site'])
+
+    def test_propagate_cols_keeps_zero(self, tmp_path):
+        """A depth of zero is a value: only blank depths take the depth of the site."""
+        write_table(tmp_path, 'sites', [{'site': 's1', 'location': 'L', 'core_depth': 5.0}])
+        write_table(tmp_path, 'samples', [{'sample': 'a', 'site': 's1', 'core_depth': 0.0},
+                                          {'sample': 'b', 'site': 's1', 'core_depth': ''}])
+        con = cb.Contribution(str(tmp_path), read_tables=['sites', 'samples'])
+        con.propagate_cols(['core_depth'], 'samples', 'sites')
+        assert dict(con.tables['samples'].df['core_depth'].astype(float)) == {'a': 0., 'b': 5.}
+
+    def test_propagate_min_max_up(self, study):
+        """Location age bounds from its sites, without replacing a bound already given."""
+        con = cb.Contribution(study, read_tables=['sites', 'locations'])
+        con.propagate_min_max_up()
+        locations = con.tables['locations'].df
+        assert (locations.loc['L1', 'age_low'], locations.loc['L1', 'age_high']) == (100, 300)
+        assert locations.loc['L2', 'age_high'] == 999
+        con.propagate_min_max_up(min_suffix='lowest', max_suffix='highest')
+        assert locations.loc['L1', 'age_lowest'] == 100
+        assert con.propagate_min_max_up(source_df_name='samples') is None
+
+    def test_propagate_min_max_up_keeps_zero(self, tmp_path):
+        """A location with age_low 0 keeps it; only its blank age_high comes from the sites."""
+        write_table(tmp_path, 'locations', [{'location': 'L1', 'age_low': 0, 'age_high': ''}])
+        write_table(tmp_path, 'sites', [{'site': 's1', 'location': 'L1', 'age': 100},
+                                        {'site': 's2', 'location': 'L1', 'age': 300}])
+        con = cb.Contribution(str(tmp_path), read_tables=['sites', 'locations'])
+        con.propagate_min_max_up()
+        locations = con.tables['locations'].df
+        assert (locations.loc['L1', 'age_low'], locations.loc['L1', 'age_high']) == (0, 300)
+
+    def test_propagate_min_max_up_with_numeric_site_names(self, tmp_path):
+        """Sites named 1 and 2 take the age bounds of samples whose site column is float."""
+        write_table(tmp_path, 'sites', [{'site': 1, 'location': 'L'}, {'site': 2, 'location': 'L'}])
+        write_table(tmp_path, 'samples', [
+            {'sample': 'a', 'site': 1, 'age': 100},
+            {'sample': 'b', 'site': 1, 'age': 300},
+            {'sample': 'c', 'site': 2, 'age': 50},
+            {'sample': 'd', 'site': '', 'age': 999}])
+        con = cb.Contribution(str(tmp_path), read_tables=['sites', 'samples'])
+        con.propagate_min_max_up(target_df_name='sites', source_df_name='samples')
+        sites = con.tables['sites'].df
+        assert (sites.loc['1', 'age_low'], sites.loc['1', 'age_high']) == (100, 300)
+        assert (sites.loc['2', 'age_low'], sites.loc['2', 'age_high']) == (50, 50)
+
+    def test_get_age_levels(self, tmp_path):
+        """An age belongs to the lowest level named in its row."""
+        write_table(tmp_path, 'ages', [
+            {'location': 'L', 'site': 's1', 'sample': '', 'specimen': '', 'age': 1},
+            {'location': 'L', 'site': 's1', 'sample': 'a', 'specimen': '', 'age': 2},
+            {'location': 'L', 'site': 's1', 'sample': 'a', 'specimen': 'a1', 'age': 3},
+            {'location': 'L', 'site': '', 'sample': '', 'specimen': '', 'age': 4}])
+        con = cb.Contribution(str(tmp_path), read_tables=['ages'])
+        assert list(con.get_age_levels().df['level']) == ['site', 'sample', 'specimen', 'location']
+
+    def test_propagate_ages(self, study):
+        """
+        Ages fill blank site ages without replacing ages already there, and
+        the location bounds include them.
+        """
+        con = cb.Contribution(study)
+        blank_to_empty_string(con.tables['sites'], ['age', 'age_unit'])
+        con.propagate_ages()
+        sites = con.tables['sites'].df
+        assert dict(sites['age'].astype(float)) == {'s1': 100., 's2': 300., 's3': 50.}
+        assert sites.loc['s3', 'age_unit'] == 'Ma'
+        assert con.tables['locations'].df.loc['L2', 'age_low'] == 50
+
+    def test_propagate_ages_blank_from_file(self, study):
+        con = cb.Contribution(study)
+        con.propagate_ages()
+        assert con.tables['sites'].df.loc['s3', 'age'] == 50
+
+    def test_propagate_ages_from_text_ages(self, study):
+        """
+        Ages held as text (the GUI grids, or an ages table already written
+        out) fill a blank site age read from file; the location bounds are
+        then compared as numbers, not as text.
+        """
+        con = cb.Contribution(study)
+        con.tables['ages'].df['age'] = ['50', '111']
+        con.tables['sites'].df.loc['s1', 'age'] = np.nan
+        con.propagate_ages()
+        assert con.tables['sites'].df.loc['s1', 'age'] == '111'
+        assert (con.tables['locations'].df.loc['L1', 'age_low'],
+                con.tables['locations'].df.loc['L1', 'age_high']) == (111, 300)
 
 
-    def test_find_missing_items(self):
-        for table in self.con.tables:
-            self.assertEqual(set(), self.con.find_missing_items(table))
-
-        self.con.tables['sites'].delete_row(0)
-        missing = self.con.find_missing_items('sites')
-        self.assertEqual(set(['hz05']), missing)
-
-        con = cb.Contribution(PROJECT_WD)
-        for table in con.tables:
-            self.assertEqual(set(), con.find_missing_items(table))
-
-        directory = os.path.join(WD, 'data_files', '3_0', 'McMurdo')
-        con = cb.Contribution(directory)
-        for table in con.tables:
-            self.assertEqual(set(), con.find_missing_items(table))
+# ----------------------------------------------------------------------------
+# module functions
 
 
-
-class TestNotNull(unittest.TestCase):
-
-    def test_values(self):
-        vals = [1, 0, True, False, 'string', '', ['a'], [], ('t',), (),
-                pd.DataFrame(['val1']), pd.DataFrame([]),
-                pd.Series(['s']), pd.Series([]),
-                3., np.nan]
-        for num, val in enumerate(vals):
-            res = cb.not_null(val)
-            # all evens should be True, all odds should be False
-            correct = (num % 2) == 0
-            self.assertEqual(correct, res)
-        self.assertTrue(cb.not_null(0, False))
+@pytest.mark.parametrize('value, expected', [
+    (1, True), (0, False), (True, True), (False, False),
+    ('string', True), ('', False), (['a'], True), ([], False),
+    (('t',), True), ((), False),
+    (pd.DataFrame(['val1']), True), (pd.DataFrame([]), False),
+    (pd.Series(['s']), True), (pd.Series([], dtype=object), False),
+    (3., True), (np.nan, False), (None, False)])
+def test_not_null(value, expected):
+    assert cb.not_null(value) is expected
 
 
-class TestMungeForPlotting(unittest.TestCase):
-
-    def setUp(self):
-        pass
-
-    def tearDown(self):
-        #dmag_dir = os.path.join(WD, 'data_files', 'dmag_magic')
-        #tables = ['specimens.txt', 'samples.txt',
-        #          'sites.txt', 'locations.txt', 'ages.txt', 'criteria.txt',
-        #          'contribution.txt', 'images.txt']
-        #pmag.remove_files(tables, dmag_dir)
-        orientation_dir = os.path.join(WD, 'data_files', 'orientation_magic')
-        pmag.remove_files(['samples.txt', 'sites.txt'], orientation_dir)
-        os.chdir(WD)
-
-    def test_group_by_site(self):
-        dmag_dir = os.path.join(WD, 'data_files', 'dmag_magic')
-        status, meas_data = cb.add_sites_to_meas_table(dmag_dir)
-        self.assertTrue(status)
-        self.assertIn('site', meas_data.columns)
-        osler_dir = os.path.join(WD, 'data_files', '3_0', 'Osler')
-        status, warning = cb.add_sites_to_meas_table(osler_dir)
-        self.assertFalse(status)
-        self.assertEqual(warning, "You are missing measurements, specimens, samples tables")
-        mcmurdo_dir = os.path.join(WD, 'data_files', '3_0', 'McMurdo')
-        status, meas_data = cb.add_sites_to_meas_table(mcmurdo_dir)
-        self.assertTrue(status)
-        self.assertIn('site', meas_data.columns)
-        orientation_dir = os.path.join(WD, 'data_files', 'orientation_magic')
-        ipmag.orientation_magic(orient_file='orient_example.txt',
-                                output_dir_path=orientation_dir,
-                                input_dir_path=orientation_dir)
-        status, warning = cb.add_sites_to_meas_table(orientation_dir)
-        self.assertFalse(status)
-        self.assertEqual(warning, "You are missing measurements, specimens tables")
+def test_not_null_zero_as_value():
+    assert cb.not_null(0, zero_as_null=False)
 
 
-    def test_prep_for_intensity_plot(self):
-        dmag_dir = os.path.join(WD, 'data_files', 'dmag_magic')
-        # method code to plot
-        meth_code = "LT-AF-Z"
-        # columns that must not be null
-        dropna = ['treat_ac_field'] #, magn_col]
-        # columns that must be present for plotting
-        reqd_cols = ['specimen', 'site', 'treat_ac_field','quality']
-        # add site column to measurement data
-        status, meas_data = cb.add_sites_to_meas_table(dmag_dir)
-        # do the test
-        status, meas_data = cb.prep_for_intensity_plot(meas_data, meth_code, dropna, reqd_cols)
-        self.assertTrue(status)
-        self.assertTrue(all(meas_data['method_codes'].str.contains('LT-AF-Z')))
-
-
-if __name__ == '__main__':
-    unittest.main()
+def test_get_intensity_col():
+    """magn_moment is preferred when it has data, otherwise the first filled column."""
+    data = pd.DataFrame({'magn_volume': [1., 2.], 'magn_moment': [3., np.nan]})
+    assert cb.get_intensity_col(data) == 'magn_moment'
+    data['magn_moment'] = np.nan
+    assert cb.get_intensity_col(data) == 'magn_volume'
+    assert cb.get_intensity_col(data[[]]) == ''

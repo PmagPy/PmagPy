@@ -959,8 +959,9 @@ _add(Format(
             Field("noave", "bool", "Replicate measurements", NOAVE.help, default=True, choices=REPLICATES),
             USER,
             Field("methods", "codes", "Orientation method codes",
-                  "How the samples were oriented. A specimen file whose first line says \"sun compass\" turns "
-                  "SO-MAG into SO-SUN; SO-CMD-NORTH is added when a declination correction applies.", default="SO-MAG",
+                  "How the samples were oriented. SO-CMD-NORTH (the .sam header's declination correction) is "
+                  "always added; a specimen file whose first line says \"sun compass\" gets SO-SUN in place "
+                  "of SO-MAG.", default="",
                   choices=ORIENTATION_CODES),
             Field("meas_n_orient", "int", "Orientations per measurement", "Number of positions the specimen was measured in.",
                   default=8),

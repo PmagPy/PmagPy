@@ -145,12 +145,24 @@ class TestColMagic(unittest.TestCase):
         self.assertAlmostEqual(float(last['treat_temp']), 140 + 273)
 
     def test_col_unreadable_step_label(self):
+        # a step whose label gives no treatment is left out, with a warning and a note
         def label(specimens):
-            specimens[0]['steps'][3]['step'] = 'x'
-        path = self.changed('28E.col', label)
-        program_ran, error_message = convert.col(mag_file=path)
-        self.assertFalse(program_ran)
-        self.assertEqual(error_message, '28E1A (changed): the treatment of step x could not be read')
+            specimens[0]['steps'][3]['step'] = 'x'      # 15, outside the fit of 28E1A
+            specimens[1]['steps'][6]['step'] = 'nrn'
+        printed = self.convert(mag_file=self.changed('28E.col', label))
+        self.assertIn('in 2 specimen(s) steps whose label gives no treatment are left out', printed)
+        self.assertIn('28E1A (x)', printed)
+        self.assertEqual(len(self.measurements('28E1A')), 14)
+        specimens = self.read('specimens')
+        rows = specimens[specimens['specimen'] == '28E1A']
+        self.assertTrue(rows['description'].str.contains('steps left out, as their labels give no treatment: x').all())
+        # a specimen with no readable step is skipped
+        def unreadable(specimens):
+            for step in specimens[0]['steps']:
+                step['step'] = 'x'
+        printed = self.convert(mag_file=self.changed('28E.col', unreadable))
+        self.assertIn('1 specimen(s) have no readable steps and are skipped: 28E1A', printed)
+        self.assertNotIn('28E1A', list(self.read('specimens')['specimen']))
 
     def test_col_measurements(self):
         with contextlib.redirect_stdout(io.StringIO()):
@@ -210,6 +222,36 @@ class TestColMagic(unittest.TestCase):
         self.assertEqual(list(rows['quality'][:7]), ['b', 'b', 'g', 'g', 'g', 'b', 'g'])
         self.assertEqual(int(self.fit('28E1A', -1)['dir_n_measurements']), 11)
 
+    def test_col_quality_of_a_repeat_after_the_fit(self):
+        # a visible repeat of 60 mT measured after the last step: within the treatment range of
+        # the fit (20 to 140 mT) but not used by it, so b, as the fit is given by that range
+        def repeat(specimens):
+            steps = specimens[0]['steps']
+            steps.append(dict(steps[9], step='60 rep', visible=True))
+        self.convert(mag_file=self.changed('28E.col', repeat))
+        rows = self.measurements('28E1A')
+        self.assertEqual(len(rows), 16)
+        self.assertEqual(rows.iloc[-1]['quality'], 'b')
+        self.assertAlmostEqual(float(rows.iloc[-1]['treat_ac_field']), 0.06)
+        fit = self.fit('28E1A', -1)
+        in_range = rows[(rows['treat_ac_field'].astype(float) >= float(fit['meas_step_min']) - 1e-9) &
+                        (rows['treat_ac_field'].astype(float) <= float(fit['meas_step_max']) + 1e-9) &
+                        (rows['quality'] == 'g')]
+        self.assertEqual(len(in_range), int(fit['dir_n_measurements']))
+        self.assertEqual(int(fit['dir_n_measurements']), 11)
+
+    def test_col_fit_step_not_among_the_measurements(self):
+        # a step of the fit relabelled: the fit counts the steps found, with a warning
+        def relabel(specimens):
+            for step in specimens[0]['steps']:
+                if step['step'] == '140':
+                    step['step'] = '140mT'
+        printed = self.convert(mag_file=self.changed('28E.col', relabel))
+        self.assertIn('in 1 specimen(s) a step stored with a fit is not among the measurements', printed)
+        self.assertEqual(int(self.fit('28E1A', -1)['dir_n_measurements']), 10)
+        self.assertIn('1 of the 11 steps stored with the fit are not among the measurements',
+                      self.fit('28E1A', -1)['description'])
+
     def test_col_skipped_step_used_by_another_fit(self):
         def second_fit(specimens):
             fit = dict(specimens[0]['interpretations'][0], steps=['30', '40', '50'], group='second')
@@ -220,6 +262,8 @@ class TestColMagic(unittest.TestCase):
         self.assertIn('28E1A', printed)
         # the step is used by the second fit, so it stays good
         self.assertTrue((self.measurements('28E1A')['quality'][2:] == 'g').all())
+        # every fit of the specimen is noted, so the full list is in the tables
+        self.assertTrue(self.fits('28E1A')['description'].str.contains('cannot be re-made').all())
 
     def test_col_assumed_volumes(self):
         def assumed(specimens):
@@ -229,7 +273,11 @@ class TestColMagic(unittest.TestCase):
             specimens[1].update(volume=10, volumeAssumed=True)
             # Utrecht files imported by 2.0.0-2.0.1 hold moments (pAm2)
             specimens[2].update(format='UTRECHT', version='2.0.1', volume=10.5)
+            # an assumed volume that cannot be read: neither the moment nor the magnetization
+            specimens[3].update(volume=' ', volumeAssumed=True)
         self.convert(mag_file=self.changed('28E.col', assumed))
+        self.assertTrue(self.measurements('28E5B')['magn_moment'].isna().all())
+        self.assertTrue(self.measurements('28E5B')['magn_volume'].isna().all())
         steps = self.stored('28E.col')
         length = pmag.cart2dir([steps['28E1A']['steps'][0][k] for k in 'xyz'])[2]
         nrm = self.measurements('28E1A').iloc[0]
@@ -274,6 +322,11 @@ class TestColMagic(unittest.TestCase):
         self.assertFalse(program_ran)
         self.assertIn('28E1A (changed): a fit rotated with the converted orientation differs from the '
                       'geographic direction stored in the file by 8.1 degrees', error_message)
+        # without interpretations the fits are neither written nor checked
+        self.convert(mag_file=path, interpretations=False)
+        self.assertTrue(self.read('specimens')['dir_dec'].isna().all() if 'dir_dec' in self.read('specimens')
+                        else True)
+        self.assertEqual(len(self.measurements('28E1A')), 15)
 
     def test_col_fits(self):
         self.convert()
@@ -422,6 +475,8 @@ class TestColMagic(unittest.TestCase):
         printed = self.convert(mag_file=self.changed('28E.col', same_sample))
         self.assertIn('1 sample(s) have specimens (or copies of a specimen) with different orientations', printed)
         self.assertEqual(len(self.read('samples')), 3)
+        samples = self.read('samples').set_index('sample')
+        self.assertIn('different orientations', samples.loc['28E1A', 'description'])
 
     def test_col_same_specimen_in_two_files(self):
         # the same file twice: each specimen and fit is written once
@@ -432,11 +487,24 @@ class TestColMagic(unittest.TestCase):
         def remeasured(specimens):
             for step in specimens[0]['steps']:
                 step['x'] *= 2
-        self.convert(mag_file=['28E.col', self.changed('28E.col', remeasured)])
+        printed = self.convert(mag_file=['28E.col', self.changed('28E.col', remeasured)])
         meas = self.measurements('28E1A')
         self.assertEqual(sorted(set(meas['experiment'])), ['28E1A_LP-DIR-AF', '28E1A_LP-DIR-AF_2'])
         self.assertEqual(len(self.read('measurements')), 59 + 15)
         self.assertEqual(len(self.read('measurements')['measurement'].unique()), 59 + 15)
+        # ... and since the copy is in another collection, its sample is in two sites: written in
+        # the first, with a warning
+        self.assertIn('-W- 1 sample(s) belong to more than one site: 28E1A (28E, changed)', printed)
+        self.assertEqual(list(self.read('sites')['site']), ['28E'])
+        samples = self.read('samples').set_index('sample')
+        self.assertIn('also in site(s) changed', samples.loc['28E1A', 'description'])
+        # the same names in another collection with other measurements: every sample is in two sites
+        def all_remeasured(specimens):
+            for spec in specimens:
+                for step in spec['steps']:
+                    step['x'] *= 2
+        printed = self.convert(mag_file=['28E.col', self.changed('28E.col', all_remeasured)])
+        self.assertIn('-W- 4 sample(s) belong to more than one site', printed)
 
 
 if __name__ == '__main__':

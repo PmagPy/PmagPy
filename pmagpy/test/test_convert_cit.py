@@ -156,6 +156,47 @@ class TestCitOrientationRange:
         assert float(samp_df.loc['BL9001-1', 'bed_dip']) == pytest.approx(20.0)
 
 
+class TestCitMethodCodesAndInstrument:
+    """Sample method codes keep the user's codes; the line-end text is a timestamp, not an instrument code."""
+
+    def test_sample_method_codes_include_user_codes(self, tmp_cwd):
+        _run_bl9(methods='SO-SUN')
+        codes = cb.MagicDataFrame('samples.txt').df['method_codes']
+        assert (codes == 'SO-CMD-NORTH:SO-SUN').all()
+
+    def test_default_sample_method_code_is_declination_only(self, tmp_cwd):
+        _run_bl9(methods='')
+        codes = cb.MagicDataFrame('samples.txt').df['method_codes']
+        assert (codes == 'SO-CMD-NORTH').all()
+
+    def test_sun_compass_only_does_not_add_magnetic_compass(self, tmp_cwd):
+        _run_bl9(methods='SO-SUN')
+        codes = cb.MagicDataFrame('samples.txt').df['method_codes']
+        assert (codes == 'SO-CMD-NORTH:SO-SUN').all()
+
+    def test_magnetic_and_sun_compass_both_kept(self, tmp_cwd):
+        _run_bl9(methods='SO-MAG:SO-SUN')
+        codes = cb.MagicDataFrame('samples.txt').df['method_codes']
+        assert (codes == 'SO-CMD-NORTH:SO-MAG:SO-SUN').all()
+
+    def test_lone_magnetic_compass_is_kept(self, tmp_cwd):
+        _run_bl9(methods='SO-MAG')
+        codes = cb.MagicDataFrame('samples.txt').df['method_codes']
+        assert (codes == 'SO-CMD-NORTH:SO-MAG').all()
+
+    def test_instrument_codes_are_the_given_code(self, tmp_cwd):
+        _run_bl9(instrument='LAB-mag')
+        meas_df = cb.MagicDataFrame('measurements.txt').df
+        assert (meas_df['instrument_codes'] == 'LAB-mag').all()
+
+    def test_instrument_codes_blank_by_default_and_timestamp_set(self, tmp_cwd):
+        _run_bl9()
+        meas_df = cb.MagicDataFrame('measurements.txt').df
+        assert 'instrument_codes' not in meas_df.columns or meas_df['instrument_codes'].fillna('').eq('').all()
+        stamps = meas_df['timestamp'].dropna()
+        assert len(stamps) and stamps.str.match(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$').all()
+
+
 class TestCitFailureModes:
     """convert.cit reports actionable failures for invalid inputs rather than raising."""
 
@@ -233,15 +274,24 @@ class TestSamples:
             ("T1-3a", "", FLAT, DEMAG)])
         convert_study(str(tmp_path))
         codes = read(tmp_path, "samples").set_index("sample")["method_codes"]
-        assert codes["T1-1"] == "SO-SUN"
-        assert codes["T1-2"] == "SO-MAG:SO-CMD-NORTH"
-        assert codes["T1-3"] == "SO-MAG", "no correction in the header and none claimed: the caller's code alone"
+        # SO-CMD-NORTH always (#1064); a specimen whose first line says "sun compass" adds SO-SUN
+        assert codes["T1-1"] == "SO-CMD-NORTH:SO-SUN"
+        assert codes["T1-2"] == "SO-CMD-NORTH"
+        assert codes["T1-3"] == "SO-CMD-NORTH"
+
+    def test_sun_compass_comment_replaces_a_magnetic_compass_code(self, tmp_path):
+        write_study(tmp_path, specimens=[("T1-1a", "sun compass orientation", FLAT, DEMAG),
+                                         ("T1-2a", "", FLAT, DEMAG)])
+        convert_study(str(tmp_path), methods="SO-MAG")
+        codes = read(tmp_path, "samples").set_index("sample")["method_codes"]
+        assert codes["T1-1"] == "SO-CMD-NORTH:SO-SUN"
+        assert codes["T1-2"] == "SO-CMD-NORTH:SO-MAG"
 
     def test_header_declination_correction_is_applied_and_recorded(self, tmp_path):
         write_study(tmp_path, header_latlon=" 47.7 -85.8   5.0", specimens=[("T1-1a", "", FLAT, DEMAG)])
         convert_study(str(tmp_path), methods="SO-SM")
         samp = read(tmp_path, "samples").iloc[0]
-        assert samp["method_codes"] == "SO-SM:SO-CMD-NORTH" and float(samp["azimuth_dec_correction"]) == 5.0
+        assert samp["method_codes"] == "SO-CMD-NORTH:SO-SM" and float(samp["azimuth_dec_correction"]) == 5.0
         assert abs(float(samp["azimuth"]) - (153.3 + 5 - 90)) < 1e-6
 
     def test_site_coordinates_come_from_the_header(self, tmp_path):
