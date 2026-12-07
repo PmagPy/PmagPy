@@ -4908,6 +4908,7 @@ def pike_rho_from_grid(
     uncertainty_method: Optional[str] = None,
     noise: Optional[float] = None,
     return_fit: bool = False,
+    engine: str = "auto",
 ):
     """FORC distribution by conventional processing (Pike et al., 1999).
 
@@ -4933,6 +4934,8 @@ def pike_rho_from_grid(
         estimate_uncertainty, uncertainty_method, noise: As for
             :func:`loess_rho_from_grid_fast`.
         return_fit: Also return the fitted surface.
+        engine: ``"auto"``, ``"numpy"`` or ``"numba"``; see
+            :func:`loess_rho_from_grid_fast`.
 
     Returns:
         As :func:`loess_rho_from_grid_fast`.
@@ -4950,7 +4953,7 @@ def pike_rho_from_grid(
         min_pts=min_pts, return_fit=return_fit,
         estimate_uncertainty=estimate_uncertainty,
         uncertainty_method=uncertainty_method, noise=noise,
-        Hb_grid=Hb_grid, _square_sf=sf,
+        Hb_grid=Hb_grid, engine=engine, _square_sf=sf,
     )
 
 
