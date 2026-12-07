@@ -2042,6 +2042,47 @@ def regrid_forcs_in_hysteresis_space(
 
     return out
 
+_EMBEDDED_LOOP_RE = re.compile(r"Includes\s+(hysteresis\s+loop|Msi\(H\))\?\s+Yes", re.IGNORECASE)
+
+
+def _drop_embedded_loop_segments(path: PathLike, segs: List[Segment],
+                                 verbose: bool = True) -> List[Segment]:
+    """Remove a hysteresis loop or Msi(H) curve embedded before the FORCs.
+
+    MicroMag Series 0016 FORC exports can include the major hysteresis loop
+    and the initial magnetization curve Msi(H), measured (each after a
+    calibration reading) before the reversal curves. Neither is a reversal
+    curve -- the Msi(H) curve, starting near zero field, would otherwise be
+    read as a reversal curve at Ha = 0. Both run out to the saturation field,
+    whereas reversal curves end well below it, so when the header declares
+    them, the leading non-calibration segments that reach 90% of the largest
+    field in the file are removed, up to the first segment that does not.
+    """
+    try:
+        header = _read_text_normalized(path)[:20000]
+    except OSError:
+        return segs
+    if not _EMBEDDED_LOOP_RE.search(header):
+        return segs
+    curves = [seg for seg in segs if seg.kind != "cal" and np.size(seg.H)]
+    if not curves:
+        return segs
+    h_top = max(float(np.nanmax(np.abs(seg.H))) for seg in curves)
+    drop = set()
+    for k, seg in enumerate(segs):
+        if seg.kind == "cal":
+            continue
+        if np.size(seg.H) and float(np.nanmax(np.abs(seg.H))) >= 0.9 * h_top:
+            drop.add(k)
+            continue
+        break
+    if verbose and drop:
+        n_points = sum(np.size(segs[k].H) for k in drop)
+        print(f"Removed {len(drop)} segment(s) ({n_points} readings) of the hysteresis "
+              f"loop / Msi(H) curve that the file includes before its FORCs.")
+    return [seg for k, seg in enumerate(segs) if k not in drop]
+
+
 def phase1_prepare_segments_dual(
     path: str,
     cal_tol_T: float = 2e-3,
@@ -2113,6 +2154,7 @@ def phase1_prepare_segments_dual(
                     print(f"Warning: MagIC export failed for {path}: {e}")
 
         segs = split_cal_first_point(segs, HCal=HCal, tol_T=cal_tol_T)
+        segs = _drop_embedded_loop_segments(path, segs, verbose=verbose)
 
     cal_segs = [s for s in segs if s.kind == "cal"]
     if len(cal_segs) >= 2:
@@ -2666,7 +2708,10 @@ def build_forc_grid(forcs: List[Segment], Hb_min=None, Hb_max=None, verbose: boo
         H = np.asarray(s.H, dtype=float)
         M = np.asarray(s.M, dtype=float)
         finite = np.isfinite(H) & np.isfinite(M)
-        if finite.sum() >= 3:
+        # Every reading is a point on the M(Ha, Hb) surface, so short curves
+        # (the first few, near the top of the reversal-field range, hold one
+        # or two readings) are kept.
+        if finite.sum() >= 1:
             s._Hf = H[finite]
             s._Mf = M[finite]
             if getattr(s, "Ha", None) is None or not np.isfinite(s.Ha):
@@ -2675,10 +2720,10 @@ def build_forc_grid(forcs: List[Segment], Hb_min=None, Hb_max=None, verbose: boo
 
     if verbose:
         print(f"FORC segments provided: {len(forcs)}")
-        print(f"FORC segments usable (>=3 finite pts): {len(good)}")
+        print(f"FORC segments usable: {len(good)}")
 
     if len(good) == 0:
-        raise ValueError("No usable FORC segments (need >=3 finite points each).")
+        raise ValueError("No usable FORC segments (no finite readings).")
 
     all_dH = []
     for s in good:
@@ -2843,7 +2888,7 @@ def build_forc_grid_regridded(
             good.append((Ha, Hf, Mf))
 
     if len(good) == 0:
-        raise ValueError("No usable FORC segments (need >=3 finite pts).")
+        raise ValueError("No usable FORC segments (no finite readings).")
 
     # sort by Ha
     good.sort(key=lambda t: t[0])

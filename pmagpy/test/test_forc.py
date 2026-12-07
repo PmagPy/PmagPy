@@ -2003,3 +2003,29 @@ def test_field_grid_keeps_every_reading():
     # Every cell carries its own measured field.
     for i, s in enumerate(sorted(segs, key=lambda s: s.Ha)):
         assert_allclose(np.sort(Hbg[i][np.isfinite(M[i])]), np.sort(s.H))
+
+
+def test_embedded_hysteresis_loop_and_msi_are_not_read_as_curves(tmp_path):
+    """Series 0016 exports can include the loop and Msi(H) before the FORCs."""
+    header = tmp_path / "with_loop.forc"
+    header.write_text("MicroMag 2900/3900 Data File (Series 0016.002)\n"
+                      "Includes hysteresis loop?       Yes\n"
+                      "Includes Msi(H)?                Yes\n")
+    cal = lambda: forc.Segment(H=np.array([0.24]), M=np.array([1.0]), idx=0, kind="cal")
+    loop = np.r_[np.linspace(1.0, -1.0, 201), np.linspace(-1.0, 1.0, 201)]
+    msi = np.linspace(0.0, 1.0, 101)
+    segs = [cal(), forc.Segment(H=loop, M=np.tanh(loop), idx=1, kind="forc", Ha=-1.0),
+            cal(), forc.Segment(H=msi, M=np.tanh(msi), idx=2, kind="forc", Ha=0.0),
+            cal(), cal()]
+    curves = [forc.Segment(H=np.linspace(Ha, 0.2, 20), M=np.zeros(20), idx=3 + k,
+                           kind="forc", Ha=Ha) for k, Ha in enumerate(np.linspace(0.05, -0.2, 6))]
+    for c in curves:
+        segs += [c, cal()]
+    kept = forc._drop_embedded_loop_segments(header, segs, verbose=False)
+    kept_curves = [s for s in kept if s.kind == "forc"]
+    assert len(kept_curves) == len(curves)
+    assert all(np.max(np.abs(s.H)) <= 0.2 + 1e-12 for s in kept_curves)
+    # Without the header declaration nothing is removed.
+    plain = tmp_path / "plain.forc"
+    plain.write_text("MicroMag 2900/3900 Data File (Series 0016.002)\n")
+    assert len(forc._drop_embedded_loop_segments(plain, segs, verbose=False)) == len(segs)
