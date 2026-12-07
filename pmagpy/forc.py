@@ -3580,14 +3580,14 @@ def steep_field_half_width(Ha_vals, Hb_vals, M_grid, threshold: float = 0.56) ->
 # own windows. That overhead grows with the smoothing-factor growth rate,
 # because the spread of window sizes within a band grows with it. A compiled
 # per-node loop has no candidate list and walks only the window it needs, so
-# the advantage widens exactly where the calculation is most expensive:
-# measured at 3.5x for constant smoothing, 9.6x at lambda = 0.1 and 10.5x at
-# lambda = 0.2, agreeing with the NumPy result to about 1e-11 of peak.
+# the advantage widens exactly where the calculation is most expensive (about
+# 100x for variable smoothing on a 300-curve grid). The LOESS and conventional
+# estimators have a compiled kernel too (about 25x), so that reprocessing over
+# a range of smoothing levels is cheap. All kernels agree with the NumPy
+# engines to about 1e-11 of peak and share their Cholesky rank test.
 #
-# numba is therefore an optional dependency: present, it is used by default;
-# absent, everything still works. It is deliberately NOT used for the LOESS
-# estimator, where the same comparison gave a 6x speedup on a calculation that
-# takes 0.35 s and is not the bottleneck.
+# numba is an optional dependency: present, it is used by default; absent,
+# everything still works through NumPy.
 
 _NUMBA_KERNEL = None
 _NUMBA_UNAVAILABLE = False
@@ -3963,10 +3963,10 @@ def _get_numba_loess_kernel():
 
 
 def numba_available() -> bool:
-    """Report whether the compiled VARIFORC fast path can be used.
+    """Report whether the compiled kernels (LOESS, conventional and VARIFORC) can be used.
 
     Returns:
-        True when numba is installed and its kernel compiles. The result is
+        True when numba is installed and the kernels compile. The result is
         cached, so the compilation cost is paid at most once per session.
     """
     return _get_numba_kernel() is not None
@@ -4160,8 +4160,8 @@ def variforc_rho_from_grid(
         engine: ``"auto"`` uses the compiled kernel when numba is installed and
             falls back to NumPy otherwise; ``"numpy"`` and ``"numba"`` select
             one explicitly. The two agree to about 1e-11 of peak; the compiled
-            kernel is roughly 3x faster for constant smoothing and 10x faster
-            at a growth rate of 0.2, where it matters most.
+            kernel is about 100x faster for variable smoothing on a
+            300-curve grid.
         noise: Standard deviation of the measurement noise on magnetization,
             used only with ``uncertainty_method="noise"``. Estimated from the
             data with :func:`estimate_measurement_noise` when None.
@@ -7736,8 +7736,10 @@ def process_forc(
                 ``"first_measured"``.
         Regridding:
             do_regrid: Interpolate the curves onto a regular field grid before
-                gridding (default False); recommended for consistency across
-                specimens.
+                gridding (default False). Not needed for accuracy: by default
+                every measurement is kept at its measured fields, which is the
+                exact regression of the raw data; interpolation changes rho
+                by up to a few per cent near Bc = 0.
             B_step: Field step of that grid in tesla; inferred when None.
             regrid_method: ``"linear"`` (default) or ``"pchip"``.
         Smoothing:
@@ -7800,10 +7802,10 @@ def process_forc(
         list of such dicts, one per file or specimen.
 
     Examples:
-        A raw instrument file, regridded onto a 5 mT lattice::
+        A raw instrument file, with a standard error for every cell::
 
             out = forc.process_forc(mode='i', path='specimen.frc',
-                                    do_regrid=True, B_step=0.005)
+                                    estimate_uncertainty=True)
 
         A MagIC measurements table, with VARIFORC variable smoothing::
 
