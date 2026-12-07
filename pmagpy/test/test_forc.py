@@ -387,9 +387,12 @@ def test_reference_subtraction_leaves_rho_unchanged(micromag_file):
     radius = int(np.ceil(plain["loess_params"]["ry"])) + 1
     interior = binary_erosion(both, structure=np.ones((3, 3)), iterations=radius)
     assert interior.sum() > 50
-    # Parts per million of the peak; the residual is double-precision
-    # cancellation between two different arithmetic paths, not physics.
-    assert np.max(np.abs(plain["rho"][interior] - subtracted["rho"][interior])) < 1e-6 * peak
+    # A baseline f(Hb) has no mixed derivative, and on a common field lattice
+    # the local quadratic cancels it exactly. The pipeline keeps measurements
+    # at their measured applied fields, which differ by sub-step offsets from
+    # curve to curve; the non-quadratic part of a curved baseline then leaks
+    # into the cross term at a small level (about 5e-5 of rho here).
+    assert np.max(np.abs(plain["rho"][interior] - subtracted["rho"][interior])) < 1e-4 * peak
 
     # Both paths must also recover the analytic value. The fixture surface has
     # a mixed coefficient of 0.7e-6, so rho = -0.5 * 0.7e-6 = -3.5e-7.
@@ -1663,3 +1666,340 @@ def test_rho_is_invariant_to_a_paramagnetic_slope():
         assert both.sum() > 100
         scale = np.nanmax(np.abs(reference[both]))
         assert np.max(np.abs(perturbed[both] - reference[both])) < 1e-8 * scale
+
+
+# ------------------------------------------------- review additions (2026-12)
+
+def _segments_with_drift(factor_fn, offset_fn, step=0.002):
+    """Calibration and curve segments from a Preisach model with drift.
+
+    ``factor_fn(t)`` scales and ``offset_fn(t)`` adds to every reading, where
+    ``t`` is the reading's position in the measurement sequence.
+    """
+    sigma, bc0, Ms = 0.008, 0.030, 1.0e-5
+
+    def model(Ha, Hb):
+        p_up = (norm.cdf(Ha, -bc0, sigma)
+                + (1 - norm.cdf(Ha, -bc0, sigma)) * norm.cdf(Hb, bc0, sigma))
+        return Ms * (2 * p_up - 1)
+
+    Hcal, segs, t, idx = 0.1, [], 0, 0
+    for Ha in np.arange(0.06, -0.08, -step):
+        segs.append(forc.Segment(H=np.array([Hcal]),
+                                 M=np.array([model(Hcal, Hcal) * factor_fn(t) + offset_fn(t)]),
+                                 idx=idx, kind="cal"))
+        t += 1
+        idx += 1
+        H = np.arange(Ha, 0.1 + step / 2, step)
+        tt = t + np.arange(H.size)
+        segs.append(forc.Segment(H=H, M=model(Ha, H) * factor_fn(tt) + offset_fn(tt),
+                                 idx=idx, kind="forc", Ha=float(Ha)))
+        t += H.size
+        idx += 1
+    return segs
+
+
+def _rho_from_segments(segs):
+    Ha, Hb, M, _, _ = forc.build_forc_grid([s for s in segs if s.kind == "forc"],
+                                           verbose=False)
+    return forc.loess_rho_from_grid_fast(Ha, Hb, M, span_Hb_T=0.008,
+                                         span_Ha_T=0.008, min_pts=20)
+
+
+def test_multiplicative_drift_correction_recovers_rho():
+    """A sensitivity drift scales rho and is undone by the ratio correction."""
+    clean = _rho_from_segments(_segments_with_drift(lambda t: 1.0, lambda t: 0.0))
+    drift = _segments_with_drift(lambda t: 1.0 + 0.08 * np.asarray(t) / 6000.0,
+                                 lambda t: 0.0)
+    raw = _rho_from_segments(drift)
+    corrected, record = forc.drift_correct_segments(drift, model="multiplicative")
+    fixed = _rho_from_segments(corrected)
+    peak = np.nanmax(clean)
+    assert record["model"] == "multiplicative"
+    assert np.nanmax(np.abs(raw - clean)) / peak > 0.02
+    assert np.nanmax(np.abs(fixed - clean)) / peak < 2e-3
+
+
+def test_additive_drift_is_annihilated_by_the_mixed_derivative():
+    """An offset drift slowly varying in time does not reach rho at all."""
+    clean = _rho_from_segments(_segments_with_drift(lambda t: 1.0, lambda t: 0.0))
+    drifted = _rho_from_segments(_segments_with_drift(
+        lambda t: 1.0, lambda t: 4e-7 * np.asarray(t, float) / 6000.0))
+    peak = np.nanmax(clean)
+    assert np.nanmax(np.abs(drifted - clean)) / peak < 1e-6
+
+
+def test_multiplicative_drift_falls_back_when_the_calibration_is_near_zero():
+    segs = _segments_with_drift(lambda t: 1.0, lambda t: 0.0)
+    for k, s in enumerate(s for s in segs if s.kind == "cal"):
+        s.M = np.array([(-1) ** k * 1e-9])
+    with pytest.warns(RuntimeWarning, match="additive"):
+        _, record = forc.drift_correct_segments(segs, model="multiplicative")
+    assert record["model"] == "additive"
+
+
+def test_loess_span_is_continuous_and_recorded_exactly():
+    """A span between two grid multiples is honoured, not rounded up."""
+    Ha, Hb, M, _ = preisach_grid(step=0.001)
+    kw = dict(min_pts=10)
+    r25 = forc.loess_rho_from_grid_fast(Ha, Hb, M, span_Hb_T=0.0025, span_Ha_T=0.0025, **kw)
+    r30 = forc.loess_rho_from_grid_fast(Ha, Hb, M, span_Hb_T=0.0030, span_Ha_T=0.0030, **kw)
+    ok = np.isfinite(r25) & np.isfinite(r30)
+    assert np.max(np.abs(r25[ok] - r30[ok])) > 0
+    # Whole multiples of the step reproduce the index-space neighbourhood.
+    assert_allclose(forc.loess_offsets_field(0.005, 0.005, 0.001, 0.001),
+                    forc.loess_offsets(5, 5))
+
+
+def test_min_pts_follows_smooth_strength(micromag_file):
+    """Shrinking the window must not leave the threshold above its size."""
+    full = forc.process_forc(mode="i", path=str(micromag_file), plot_hyst=False,
+                             plot_rho=False, verbose=False, export_magic=False)
+    half = forc.process_forc(mode="i", path=str(micromag_file), plot_hyst=False,
+                             plot_rho=False, verbose=False, export_magic=False,
+                             smooth_strength=0.5)
+    assert half["loess_params"]["min_pts_used"] < full["loess_params"]["min_pts_used"]
+    phys = np.isfinite(half["M_grid_used"])
+    assert np.isfinite(half["rho"]).sum() / phys.sum() > 0.95
+
+
+@pytest.mark.parametrize("engine", ["numpy", "numba"])
+def test_hc3_uncertainty_matches_monte_carlo_scatter(engine):
+    """HC3W tracks the actual scatter of rho, including heteroscedastic noise."""
+    if engine == "numba" and not forc.numba_available():
+        pytest.skip("numba not installed")
+    Ha, Hb, M0, _ = preisach_grid(step=0.001)
+    A, B = np.meshgrid(Ha, Hb, indexing="ij")
+    # Noise growing with |H|, large enough to dominate the local misfit of
+    # the quadratic (a residual-based estimator counts misfit as error too).
+    sd = 4e-7 * (0.3 + 2 * np.abs(B) / 0.12)
+    rng = np.random.default_rng(5)
+    kw = dict(sc0=4, sc1=4, sb0=4, sb1=4, lambda_c=0.0, lambda_b=0.0,
+              min_pts=10, engine=engine, estimate_uncertainty=True)
+    rhos, sigmas = [], []
+    for _ in range(24):
+        out = forc.variforc_rho_from_grid(Ha, Hb, M0 + sd * rng.standard_normal(M0.shape), **kw)
+        rhos.append(out["rho"])
+        sigmas.append(out["rho_sigma"])
+    mc = np.nanstd(rhos, axis=0, ddof=1)
+    Bc, Bu = 0.5 * (B - A), 0.5 * (B + A)
+    interior = (Bc > 0.01) & (Bc < 0.06) & (np.abs(Bu) < 0.03)
+    ratio = (np.nanmean(sigmas, axis=0) / mc)[interior]
+    assert 0.85 < np.nanmedian(ratio) < 1.3
+
+
+def test_variforc_engines_agree_on_hc3_uncertainty():
+    if not forc.numba_available():
+        pytest.skip("numba not installed")
+    Ha, Hb, M, _ = preisach_grid(step=0.001, noise=2e-8)
+    kw = dict(sc0=3, sc1=6, sb0=3, sb1=6, lambda_c=0.1, lambda_b=0.1,
+              min_pts=10, estimate_uncertainty=True)
+    a = forc.variforc_rho_from_grid(Ha, Hb, M, engine="numpy", **kw)
+    b = forc.variforc_rho_from_grid(Ha, Hb, M, engine="numba", **kw)
+    ok = np.isfinite(a["rho_sigma"]) & np.isfinite(b["rho_sigma"])
+    assert ok.sum() > 1000
+    assert_allclose(a["rho_sigma"][ok], b["rho_sigma"][ok], rtol=1e-8)
+
+
+def test_loess_uncertainty_regular_and_irregular_grids():
+    """LOESS returns a finite, positive standard error on both grid types."""
+    Ha, Hb, M, _ = preisach_grid(step=0.001, noise=2e-8)
+    out = forc.loess_rho_from_grid_fast(Ha, Hb, M, span_Hb_T=0.004, span_Ha_T=0.004,
+                                        min_pts=10, estimate_uncertainty=True)
+    assert set(out) >= {"rho", "rho_sigma", "snr"}
+    ok = np.isfinite(out["rho"])
+    assert np.all(out["rho_sigma"][ok][np.isfinite(out["rho_sigma"][ok])] > 0)
+    rng = np.random.default_rng(2)
+    Ha_irr = Ha + rng.uniform(-1e-4, 1e-4, Ha.size)
+    out2 = forc.loess_rho_from_grid_fast(np.sort(Ha_irr), Hb, M, span_Hb_T=0.004,
+                                         span_Ha_T=0.004, min_pts=10,
+                                         estimate_uncertainty=True,
+                                         uncertainty_method="noise", noise=2e-8)
+    assert np.isfinite(out2["rho_sigma"]).sum() > 0.9 * np.isfinite(out2["rho"]).sum()
+
+
+def test_limit_cap_follows_the_variforc_manual_form():
+    """w = 0 recovers Egli (2013) Eq. 14; w > 0 widens the held band."""
+    dH = 0.0005
+    d = np.linspace(-0.01, 0.01, 401)
+    assert_allclose(forc._limit_cap(d, 4.0, dH, None),
+                    np.maximum(4.0, np.abs(d) / dH))
+    held = forc._limit_cap(d, 4.0, dH, 0.0005) <= 4.0 + 1e-12
+    # Held at the limit for |d| <= s0 dH + w = 2.5 mT.
+    assert np.max(np.abs(d[held])) == pytest.approx(0.0025, abs=5e-5)
+
+
+def test_automatic_diagonal_limits_are_local(micromag_file):
+    """The automatic limit must bite near the coercive diagonals only."""
+    out = forc.process_forc(mode="i", path=str(micromag_file), plot_hyst=False,
+                            plot_rho=False, verbose=False, export_magic=False)
+    Ha, Hb, M = out["Ha_vals_used"], out["Hb_vals_used"], out["M_grid_used"]
+    dH = float(np.median(np.diff(Hb)))
+    hc = forc.find_coercive_field(Ha, Hb, M)
+    w = forc.steep_field_half_width(Ha, Hb, M)
+    assert np.isfinite(w) and w >= 0
+    Bc = 0.5 * (Hb[None, :] - Ha[:, None])
+    Bu = 0.5 * (Hb[None, :] + Ha[:, None])
+    tr = forc.diagonal_truncation_factors(Bc, Bu, dH, [("H", hc, 3.0, w), ("Hr", -hc, 3.0, w)])
+    cap = np.minimum(tr["H"], tr["Hr"])[np.isfinite(M)]
+    assert np.mean(cap <= 3.0 + 1e-9) < 0.6
+    assert cap.max() > 3.0 + 1e-9
+
+
+def test_growth_laws_differ_by_lambda_times_s1():
+    Bc = np.linspace(0.0, 0.1, 50)[None, :]
+    Bu = np.zeros_like(Bc)
+    kw = dict(dH=0.001, sc0=7, sc1=7, sb0=7, sb1=7, lambda_c=0.1, lambda_b=0.1)
+    eq14 = forc.variforc_smoothing_factors(Bc, Bu, growth_law="eq14", **kw)[0]
+    lin = forc.variforc_smoothing_factors(Bc, Bu, growth_law="linear", **kw)[0]
+    away = Bc / 0.001 > 7
+    assert_allclose((lin - eq14)[away], 0.7, atol=1e-12)
+
+
+def test_pike_estimator_equals_the_savitzky_golay_convolution():
+    """Conventional processing is a fixed linear filter on a regular grid.
+
+    An unweighted quadratic fit over the (2 SF + 1)^2 square gives the same
+    mixed coefficient as convolution with the corresponding Savitzky-Golay
+    kernel (Heslop and Muxworthy, 2005), which is how pyforc computes it.
+    """
+    from scipy.ndimage import correlate
+    Ha, Hb, M, _ = preisach_grid(step=0.001, noise=1e-8)
+    sf = 3
+    rho = forc.pike_rho_from_grid(Ha, Hb, M, sf)
+    off = np.arange(-sf, sf + 1, dtype=float)
+    dy, dx = np.meshgrid(off, off, indexing="ij")
+    X = np.column_stack([np.ones(dx.size), dx.ravel(), dy.ravel(), dx.ravel() ** 2,
+                         dx.ravel() * dy.ravel(), dy.ravel() ** 2])
+    kernel = np.linalg.pinv(X)[4].reshape(dx.shape) / (0.001 * 0.001)
+    sg = -0.5 * correlate(M, kernel, mode="constant", cval=np.nan)
+    ok = np.isfinite(rho) & np.isfinite(sg)
+    assert ok.sum() > 1000
+    assert np.max(np.abs(rho[ok] - sg[ok])) < 1e-9 * np.nanmax(np.abs(sg))
+    # The classic definition needs the full square of measurements.
+    assert np.isfinite(rho).sum() == ok.sum()
+
+
+def test_pipeline_runs_conventional_processing(micromag_file):
+    out = forc.process_forc(mode="i", path=str(micromag_file), plot_hyst=False,
+                            plot_rho=False, verbose=False, export_magic=False,
+                            smoothing="pike", smoothing_factor=2)
+    assert out["smoothing_params"] == {"method": "pike", "smoothing_factor": 2}
+    assert np.isfinite(out["rho"]).sum() > 100
+
+
+def _write_foreign_magic_table(path, cal_after=False, field_column="treat_dc_field",
+                               shuffle_names=False):
+    """A MagIC FORC table in the layouts other labs have archived."""
+    rows = []
+    k = 0
+    Hcal = 0.2
+    for Ha in np.arange(0.05, -0.05, -0.005):
+        curve = [(H, np.tanh(H / 0.02) + 0.1 * np.tanh((H - Ha) / 0.01))
+                 for H in np.arange(Ha, 0.1 + 1e-9, 0.005)]
+        cal = [(Hcal, 1.0 + 1e-4 * k)]
+        for H, m in (curve + cal if cal_after else cal + curve):
+            k += 1
+            rows.append((H, m * 1e-6, k))
+    order = list(range(len(rows)))
+    if shuffle_names:
+        order = sorted(order, key=lambda i: str(rows[i][2]))   # "1", "10", "100", ...
+    with open(path, "w") as fh:
+        fh.write("tab\tmeasurements\n")
+        fh.write(f"specimen\tmeasurement\texperiment\tmethod_codes\t{field_column}\tmagn_moment\n")
+        for i in order:
+            H, m, n = rows[i]
+            fh.write(f"sp1\tsp1_LP-FORC-{n}\tsp1_LP-FORC\tLP-FORC\t{float(H)!r}\t{float(m)!r}\n")
+    return path
+
+
+@pytest.mark.parametrize("cal_after", [False, True])
+@pytest.mark.parametrize("field_column", ["treat_dc_field", "meas_field_dc"])
+def test_magic_reader_handles_foreign_layouts(tmp_path, cal_after, field_column):
+    """Tables not written by pmagpy: field column, calibration placement, order."""
+    p = _write_foreign_magic_table(tmp_path / "m.txt", cal_after=cal_after,
+                                   field_column=field_column, shuffle_names=True)
+    runs = forc.read_magic_forc_runs(p)
+    assert len(runs) == 1
+    blocks = forc._split_magic_curves(runs[0]["rows"])
+    assert len(blocks) == 20
+    cals = [c for c, _ in blocks if c is not None]
+    assert len(cals) >= 19
+    assert all(abs(c["_field"] - 0.2) < 1e-9 for c in cals)
+    # No calibration reading may be left inside a curve.
+    assert all(abs(r["_field"] - 0.2) > 1e-9 for _, curve in blocks for r in curve)
+
+
+@pytest.mark.parametrize("engine", ["numpy", "numba"])
+def test_loess_matches_a_direct_implementation_on_an_irregular_grid(engine):
+    """Tricube weights and basis both use true field offsets.
+
+    A direct, node-by-node weighted least-squares fit, written independently
+    of the vectorized and compiled engines, must give the same rho on a grid
+    with unevenly spaced reversal fields and per-cell applied fields.
+    """
+    if engine == "numba" and not forc.numba_available():
+        pytest.skip("numba not installed")
+    rng = np.random.default_rng(11)
+    Ha = np.cumsum(rng.uniform(0.8e-3, 1.2e-3, 40)) - 0.03
+    Hb = np.arange(-0.03, 0.03, 0.001)
+    A = Ha[:, None] * np.ones((1, Hb.size))
+    Hbg = Hb[None, :] + rng.uniform(-3e-4, 3e-4, (Ha.size, Hb.size))
+    M = np.tanh(Hbg / 0.01) + 0.3 * np.tanh((Hbg - A) / 0.008) + 1e-3 * rng.standard_normal(Hbg.shape)
+    M[Hbg < A] = np.nan
+    span = 0.0042
+    rho = forc.loess_rho_from_grid_fast(Ha, Hb, M, span_Hb_T=span, span_Ha_T=span,
+                                        min_pts=12, Hb_grid=Hbg, engine=engine)
+    ok = np.isfinite(M) & (Hbg >= A)
+    pts = np.column_stack([A[ok], Hbg[ok], M[ok]])
+    checked = 0
+    for i, j in zip(*np.nonzero(ok)):
+        if (i * 7 + j) % 11:
+            continue
+        da = pts[:, 0] - A[i, j]
+        db = pts[:, 1] - Hbg[i, j]
+        u = np.sqrt((da / span) ** 2 + (db / span) ** 2)
+        sel = u <= 1.0
+        if sel.sum() < 12 or not np.isfinite(rho[i, j]):
+            continue
+        w = (1 - u[sel] ** 3) ** 3
+        X = np.column_stack([np.ones(sel.sum()), db[sel], da[sel], db[sel] ** 2,
+                             db[sel] * da[sel], da[sel] ** 2])
+        coef = np.linalg.lstsq(X * np.sqrt(w)[:, None], pts[sel, 2] * np.sqrt(w), rcond=None)[0]
+        assert rho[i, j] == pytest.approx(-0.5 * coef[4], rel=1e-7, abs=1e-9 * np.nanmax(np.abs(rho)))
+        checked += 1
+    assert checked > 50
+
+
+def test_loess_engines_agree_with_uncertainty_and_measured_fields():
+    if not forc.numba_available():
+        pytest.skip("numba not installed")
+    Ha, Hb, M, _ = preisach_grid(step=0.001, noise=2e-8)
+    Hbg = Hb[None, :] + np.random.default_rng(4).uniform(-2e-4, 2e-4, M.shape)
+    kw = dict(span_Hb_T=0.0037, span_Ha_T=0.0041, min_pts=12, Hb_grid=Hbg,
+              estimate_uncertainty=True)
+    a = forc.loess_rho_from_grid_fast(Ha, Hb, M, engine="numpy", **kw)
+    b = forc.loess_rho_from_grid_fast(Ha, Hb, M, engine="numba", **kw)
+    assert np.array_equal(np.isfinite(a["rho"]), np.isfinite(b["rho"]))
+    ok = np.isfinite(a["rho_sigma"]) & np.isfinite(b["rho_sigma"])
+    assert_allclose(a["rho"][ok], b["rho"][ok], rtol=0, atol=1e-10 * np.nanmax(np.abs(a["rho"])))
+    assert_allclose(a["rho_sigma"][ok], b["rho_sigma"][ok], rtol=1e-8)
+
+
+def test_field_grid_keeps_every_reading():
+    """Uneven steps and readings past the nominal lattice end are all kept."""
+    rng = np.random.default_rng(8)
+    segs = []
+    for k, Ha in enumerate(np.arange(0.05, -0.08, -0.0023)):
+        # Steps alternating 2 and 3 mT (fields archived rounded to 1 mT) on a
+        # nominal 2.3 mT lattice, ending a little beyond the others.
+        steps = np.where(np.arange(80) % 3 == 0, 0.003, 0.002)
+        H = np.round(Ha + np.concatenate([[0.0], np.cumsum(steps)]), 3)
+        H = H[H <= 0.12 + 0.0007 * (k % 2)]
+        segs.append(forc.Segment(H=H, M=np.tanh(H / 0.02) + 0.01 * rng.standard_normal(H.size),
+                                 idx=k, kind="forc", Ha=float(H[0])))
+    Ha, Hb, M, _, _, Hbg = forc.build_forc_grid(segs, verbose=False, field_grid=True)
+    assert np.isfinite(M).sum() == sum(s.H.size for s in segs)
+    # Every cell carries its own measured field.
+    for i, s in enumerate(sorted(segs, key=lambda s: s.Ha)):
+        assert_allclose(np.sort(Hbg[i][np.isfinite(M[i])]), np.sort(s.H))
