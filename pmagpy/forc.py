@@ -49,6 +49,7 @@ Feinberg and others.
 from __future__ import annotations
 
 import csv
+import math
 import os
 import re
 import tempfile
@@ -71,7 +72,6 @@ from scipy.integrate import trapezoid
 # ============================================================
 
 _FLOAT = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
-_NUM_LINE = re.compile(rf"^\s*({_FLOAT})\s*,\s*({_FLOAT})\s*$")
 # Header tags come in two MicroMag styles: "HCal<tab>1.1" on current Lake Shore
 # exports and "HCal           = +4.610101E+03" on older Series 0015 files.
 # Names may contain spaces ("Field range"), so the value anchor does the work.
@@ -175,11 +175,7 @@ def get_forc_output_base_dir(out: Dict[str, object]) -> Path:
 
     input_files = out.get("input_files", None)
     if input_files and len(input_files) > 0:
-        try:
-            first_input = as_path(input_files[0])
-            return first_input.parent
-        except Exception:
-            pass
+        return as_path(input_files[0]).parent
 
     return Path.cwd()
 
@@ -226,50 +222,9 @@ def _magic_timestamp_now() -> str:
     """Return the current time as an ISO-8601 timestamp, as MagIC expects."""
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
 
-def _read_numeric_groups_by_blanklines(path: PathLike, data_start_idx: Optional[int] = None) -> List[List[Tuple[float, float]]]:
-    """
-    Read the raw FORC numeric section and split it into contiguous numeric groups
-    separated by one or more blank lines.
-
-    This matches the export structure described by the user:
-      group 1 = calibration line for block 1
-      group 2 = FORC measurement lines for block 1
-      group 3 = calibration line for block 2
-      group 4 = FORC measurement lines for block 2
-      etc.
-    """
-    txt = _read_text_normalized(path)
-    lines = txt.split("\n")
-
-    if data_start_idx is None:
-        _, data_start_idx = read_header_tags_and_data_start(path)
-
-    units = read_file_units(path)
-    field_scale = float(units["field_scale"])
-    moment_scale = float(units["moment_scale"])
-
-    groups: List[List[Tuple[float, float]]] = []
-    cur: List[Tuple[float, float]] = []
-
-    for line in lines[data_start_idx:]:
-        s = line.strip()
-        if s == "":
-            if cur:
-                groups.append(cur)
-                cur = []
-            continue
-        parsed = _parse_first_two_numeric_columns(s)
-        if parsed is not None:
-            cur.append((parsed[0] * field_scale, parsed[1] * moment_scale))
-
-    if cur:
-        groups.append(cur)
-
-    return groups
-
-def build_magic_rows_from_raw_groups(
+def build_magic_rows_from_segments(
     path: PathLike,
-    groups: List[List[Tuple[float, float]]],
+    segments: List[Segment],
     meas_temp_k: Optional[float] = None,
     specimen: Optional[str] = None,
     experiment: Optional[str] = None,
@@ -278,18 +233,18 @@ def build_magic_rows_from_raw_groups(
     analysts: str = "",
     timestamp: Optional[str] = None,
 ) -> List[Dict[str, object]]:
-    """Convert blank-line-delimited raw groups into MagIC measurement rows.
+    """Convert calibration and curve segments into MagIC measurement rows.
 
-    The raw file alternates a one-point calibration group with the points of
-    the FORC that follows it. Calibration points are written as measurement
-    ``...-n-0`` and the curve points as ``...-n-1``, ``...-n-2`` and so on, so
-    the block structure survives the round trip and the drift record is
-    preserved.
+    Each calibration reading opens a block, written as measurement
+    ``<experiment>-n-0``, and the points of the curve that follows it are
+    ``...-n-1``, ``...-n-2`` and so on, so the block structure and the drift
+    record survive the round trip. A curve with no calibration reading
+    before it opens a block of its own.
 
     Args:
         path: Source file, used to derive default names.
-        groups: Numeric groups from
-            :func:`_read_numeric_groups_by_blanklines`.
+        segments: Segments in measurement order, each of kind ``"cal"`` or
+            ``"forc"``, with raw (not drift-corrected) moments.
         meas_temp_k: Measurement temperature in kelvin.
         specimen: Specimen name. Defaults to the file stem.
         experiment: Experiment name. Defaults to ``LP-FORC-<stem>``.
@@ -308,15 +263,10 @@ def build_magic_rows_from_raw_groups(
     source_file = as_path(path).name
 
     rows: List[Dict[str, object]] = []
-    treat_step_num = 0
-
-    def blank_row() -> Dict[str, str]:
-        return {h: "" for h in MAGIC_MEASUREMENT_HEADERS}
 
     def append_row(measurement_name: str, hval: float, mval: float) -> None:
-        nonlocal treat_step_num
-        treat_step_num += 1
-        row = blank_row()
+        step = len(rows) + 1
+        row = {h: "" for h in MAGIC_MEASUREMENT_HEADERS}
         row["measurement"] = measurement_name
         row["experiment"] = experiment
         row["specimen"] = specimen
@@ -326,11 +276,11 @@ def build_magic_rows_from_raw_groups(
         # MagIC uses sequence to preserve measurement order.  Populating it also
         # lets the importer distinguish repeated experiments whose sequence
         # restarts within one specimen.
-        row["sequence"] = str(treat_step_num)
+        row["sequence"] = str(step)
         row["standard"] = "u"
         row["quality"] = "g"
         row["method_codes"] = "LP-FORC"
-        row["treat_step_num"] = str(treat_step_num)
+        row["treat_step_num"] = str(step)
         row["meas_temp"] = "" if meas_temp_k is None else f"{float(meas_temp_k):.12g}"
         # 17 significant digits round-trip a double exactly, so archiving the
         # measurements loses nothing relative to the instrument file.
@@ -343,33 +293,23 @@ def build_magic_rows_from_raw_groups(
         rows.append(row)
 
     block_num = 0
-    i = 0
-    while i < len(groups):
-        cal_group = groups[i]
-        if len(cal_group) == 0:
-            i += 1
-            continue
-
-        block_num += 1
-
-        # calibration group: write every row as block-0 if somehow more than one point,
-        # but in normal files this should be exactly one row.
-        for k, (h, m) in enumerate(cal_group):
-            if k == 0:
+    block_has_curve = True
+    for seg in segments:
+        if seg.kind == "cal":
+            for h, m in zip(seg.H, seg.M):
+                block_num += 1
                 append_row(f"{experiment}-{block_num}-0", h, m)
-            else:
-                # defensive fallback: additional rows in the calibration group
-                append_row(f"{experiment}-{block_num}-{k}", h, m)
-
-        if i + 1 < len(groups):
-            forc_group = groups[i + 1]
-            for j, (h, m) in enumerate(forc_group, start=1):
+            block_has_curve = False
+        elif seg.kind == "forc":
+            if block_has_curve:
+                block_num += 1
+            for j, (h, m) in enumerate(zip(seg.H, seg.M), start=1):
                 append_row(f"{experiment}-{block_num}-{j}", h, m)
-            i += 2
+            block_has_curve = True
         else:
-            i += 1
-
+            raise ValueError(f"Cannot export a segment of kind {seg.kind!r} to MagIC.")
     return rows
+
 
 def export_magic_measurements_from_raw(
     path: PathLike,
@@ -377,14 +317,21 @@ def export_magic_measurements_from_raw(
     meas_temp_k: Optional[float] = None,
     out_dir: Optional[PathLike] = None,
     filename: Optional[str] = None,
+    cal_tol_T: float = 2e-3,
+    blank_sep: int = 2,
+    jump_T: float = 0.05,
+    cal_drop_T: float = 0.02,
     **row_metadata,
 ) -> Path:
     """Write the raw FORC measurements as a MagIC measurements table.
 
-    The raw file is reparsed into its blank-line-delimited calibration and
-    curve groups, so the export does not depend on the segmentation used for
-    the distribution calculation. Calibration measurements are preserved,
-    since the drift correction depends on them.
+    The file is split into calibration readings and curves by the same
+    reader the pipeline uses (:func:`read_segments_raw`), whatever its
+    blank-line layout, and every reading is written with its raw moment:
+    nothing is drift-corrected or replaced, and the calibration readings,
+    on which the drift correction depends, are kept. A hysteresis loop or
+    Msi(H) curve that the header declares is included in the file is not a
+    reversal curve and is left out (see :func:`_drop_embedded_loop_segments`).
 
     Args:
         path: Raw MicroMag FORC file to convert.
@@ -394,24 +341,38 @@ def export_magic_measurements_from_raw(
         out_dir: Directory to write into. Defaults to a ``MagIC``
             subdirectory beside the input file.
         filename: Output file name. Defaults to ``<stem>_measurements.txt``.
-        **row_metadata: Passed to :func:`build_magic_rows_from_raw_groups`,
+        cal_tol_T, blank_sep, jump_T, cal_drop_T: Segmentation settings, as
+            for :func:`process_forc`.
+        **row_metadata: Passed to :func:`build_magic_rows_from_segments`,
             for example ``specimen``, ``experiment``, ``instrument_codes``,
             ``citations``, ``analysts`` or ``timestamp``.
 
     Returns:
         Path to the written measurements table.
+
+    Raises:
+        ValueError: If the header has no ``HCal`` tag.
     """
     p = as_path(path)
+    tags, start = read_header_tags_and_data_start(path)
+    if data_start_idx is None:
+        data_start_idx = start
+    if "HCal" not in tags:
+        raise ValueError("Header tag HCal not found; cannot identify calibration readings.")
+    HCal = float(tags["HCal"])
+    segs = read_segments_raw(
+        path, data_start_idx=data_start_idx, min_block_len=1,
+        blank_sep=blank_sep, jump_T=jump_T, HCal=HCal,
+        cal_tol_T=cal_tol_T, cal_drop_T=cal_drop_T, verbose=False)
+    segs = split_cal_first_point(segs, HCal=HCal, tol_T=cal_tol_T)
+    segs = _drop_embedded_loop_segments(path, segs, verbose=False)
+    rows = build_magic_rows_from_segments(path, segs, meas_temp_k=meas_temp_k,
+                                          **row_metadata)
+
     out_dir = (p.parent / "MagIC") if out_dir is None else as_path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-
     out_path = out_dir / safe_filename(
         filename or f"{_magic_basename(path)}_measurements.txt")
-
-    groups = _read_numeric_groups_by_blanklines(path, data_start_idx=data_start_idx)
-    rows = build_magic_rows_from_raw_groups(path, groups, meas_temp_k=meas_temp_k,
-                                            **row_metadata)
-
     with open(out_path, "w", encoding="utf-8", newline="") as f:
         writer = csv.writer(f, delimiter="\t", lineterminator="\n")
         # The "tab delimited" preamble is what makes the file a MagIC table
@@ -459,6 +420,8 @@ def _iter_magic_forc_rows(path: PathLike):
                 "and an applied-field column (meas_field_dc or treat_dc_field)."
             )
 
+        n_unusable = 0
+        moment_columns = set()
         for source_order, values in enumerate(reader):
             if not values or not any(str(v).strip() for v in values):
                 continue
@@ -480,8 +443,10 @@ def _iter_magic_forc_rows(path: PathLike):
                 candidate = _magic_float(row.get(name))
                 if candidate is not None:
                     moment = candidate
+                    moment_columns.add(name)
                     break
             if field is None or moment is None:
+                n_unusable += 1
                 continue
 
             measurement = row.get("measurement", "")
@@ -494,6 +459,15 @@ def _iter_magic_forc_rows(path: PathLike):
             number = _MAGIC_TRAILING_NUMBER_RE.search(measurement)
             row["_number"] = int(number.group(1)) if number else None
             yield row
+
+    if n_unusable:
+        warnings.warn(f"{p.name}: skipped {n_unusable} LP-FORC row(s) with no "
+                      "field or moment value.", RuntimeWarning, stacklevel=2)
+    other = sorted(moment_columns - {"magn_moment"})
+    if other:
+        warnings.warn(f"{p.name}: moments read from {', '.join(other)} rather than "
+                      "magn_moment; rho is in the units of that column.",
+                      RuntimeWarning, stacklevel=2)
 
 
 def read_magic_forc_runs(path: PathLike) -> List[Dict[str, object]]:
@@ -939,22 +913,23 @@ def read_forc_header_limits(path: PathLike) -> Tuple[Optional[float], Optional[f
     if Bu_max is not None or Bc_max is not None:
         return Bu_max, Bc_max
 
-    hdr_Bu_max = Bu_max
-    hdr_Bc_max = Bc_max
-
     if is_multi_segment_forc_file(path):
-        try:
-            HCal, HSat, _, _, _ = infer_multi_segment_metadata(path)
-            if HSat is not None:
-                hdr_Bu_max = float(abs(HSat))
-                hdr_Bc_max = float(abs(HSat))
-            elif HCal is not None:
-                hdr_Bu_max = float(abs(HCal))
-                hdr_Bc_max = float(abs(HCal))
-        except Exception:
-            pass
+        HCal, HSat = infer_multi_segment_metadata(path)[:2]
+        field = HSat if HSat is not None else HCal
+        if field is not None:
+            scale = float(read_file_units(path)["field_scale"])
+            Bu_max = Bc_max = float(abs(field)) * scale
 
-    return hdr_Bu_max, hdr_Bc_max
+    return Bu_max, Bc_max
+
+
+def _read_header_Bu_min(path: PathLike) -> Optional[float]:
+    """Lower bias-axis display limit (``Hb1``) from the header, if recorded."""
+    try:
+        tags, _ = read_header_tags_and_data_start(path)
+    except ValueError:
+        return None
+    return float(tags["Hb1"]) if "Hb1" in tags else None
 
 
 def is_multi_segment_forc_file(path: PathLike) -> bool:
@@ -1081,25 +1056,34 @@ def read_multi_segment_segments(
 
     The SCRIPT table's cumulative Final Index is used to slice the numeric
     data section. Leading setup / major-loop data are ignored until the first
-    calibration point is reached.
+    calibration point is reached. Fields and moments are converted to tesla
+    and A m^2 from the units declared in the header.
     """
     txt = _read_text_normalized(path)
     lines = txt.split("\n")
     data_start_idx = _find_multi_segment_data_start(lines)
+
+    units = read_file_units(path)
+    field_scale = float(units["field_scale"])
+    moment_scale = float(units["moment_scale"])
 
     data_rows: List[Tuple[float, float]] = []
     for line in lines[data_start_idx:]:
         s = line.strip()
         parsed = _parse_first_two_numeric_columns(s)
         if parsed is not None:
-            data_rows.append(parsed)
+            data_rows.append((parsed[0] * field_scale, parsed[1] * moment_scale))
 
     if not data_rows:
         raise ValueError("No numeric field/moment data were found in the multi-segment file.")
+    _check_field_magnitude(max(abs(h) for h, _ in data_rows), units, path)
 
-    HCal, HSat, Ha_min, Ha_max, script = infer_multi_segment_metadata(path)
+    HCal, HSat, _, _, script = infer_multi_segment_metadata(path)
     if HCal is None:
         raise ValueError("Could not infer calibration field from the multi-segment SCRIPT table.")
+    # The SCRIPT table is in the file's field units.
+    HCal = float(HCal) * field_scale
+    HSat = float(HSat) * field_scale if HSat is not None else float("nan")
 
     segments: List[Segment] = []
     cursor = 0
@@ -1159,7 +1143,8 @@ def read_multi_segment_segments(
         # zero-increment, single-point, stationary rows. Distinguish them
         # using the modal calibration field.
         is_zero_single = is_zero_increment and is_single_point and is_stationary
-        is_calibration = is_zero_single and abs(float(row["init"]) - float(HCal)) <= float(cal_tol_T)
+        is_calibration = (is_zero_single and
+                          abs(float(row["init"]) * field_scale - HCal) <= float(cal_tol_T))
 
         if is_calibration:
             # A calibration point marks the start of a new FORC cycle.
@@ -1216,7 +1201,7 @@ def read_multi_segment_segments(
         if forc_lens:
             print(
                 f"Multi-segment FORC detected | cal field≈{HCal:.6g} T | "
-                f"sat field≈{HSat:.6g} T | Ha≈{Ha_min:.6g}→{Ha_max:.6g} T | "
+                f"sat field≈{HSat:.6g} T | "
                 f"cal points={n_cal} | FORCs={n_forc} | "
                 f"FORC length min/median/max={min(forc_lens)}/{int(np.median(forc_lens))}/{max(forc_lens)}"
             )
@@ -1371,10 +1356,19 @@ def split_cal_first_point(
     HCal: float,
     tol_T: float = 2e-3
 ) -> List[Segment]:
-    """
-    Split ONLY when the FIRST point of a block is at ~HCal:
-      [cal] = first point
-      [forc] = remaining points
+    """Classify blocks as calibration readings or curves.
+
+    A block whose first reading sits at ``HCal`` is split into that
+    calibration reading and the curve that follows it. Any other block is a
+    curve, unless it is a single reading at ``HCal``.
+
+    Args:
+        segments: Blocks from :func:`read_segments_raw`.
+        HCal: Calibration field in tesla.
+        tol_T: Tolerance for matching a reading to ``HCal``.
+
+    Returns:
+        Segments of kind ``"cal"`` or ``"forc"``, in file order.
     """
     out: List[Segment] = []
     next_idx = 0
@@ -1393,7 +1387,10 @@ def split_cal_first_point(
                                idx=next_idx, kind="forc", Ha=Ha))
             next_idx += 1
         else:
-            kind = "forc" if H.size > 1 else "cal"
+            # A lone reading is a calibration point only if it sits at HCal;
+            # otherwise it is a curve of one reading.
+            is_cal = H.size == 1 and abs(float(H[0]) - float(HCal)) <= float(tol_T)
+            kind = "cal" if is_cal else "forc"
             Ha = float(np.nanmin(H)) if (kind == "forc") else None
             out.append(Segment(H=H.copy(), M=M.copy(),
                                idx=next_idx, kind=kind, Ha=Ha))
@@ -1404,55 +1401,6 @@ def split_cal_first_point(
 # ============================================================
 # Drift correction + conditioning
 # ============================================================
-
-def compute_drift_from_cals(
-    segments: List[Segment],
-    fit: str = "linear"
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Returns drift_at_seg, cal_pos, cal_M."""
-    cal_segs = [s for s in segments if s.kind == "cal"]
-    if len(cal_segs) < 2:
-        kinds: Dict[str, int] = {}
-        for s in segments:
-            kinds[s.kind] = kinds.get(s.kind, 0) + 1
-        raise ValueError(f"Need >=2 calibration points; found {len(cal_segs)}. Kind counts: {kinds}.")
-
-    cal_pos = np.array([float(s.idx) for s in cal_segs], dtype=float)
-    cal_M = np.array([float(s.M[0]) for s in cal_segs], dtype=float)
-    drift = cal_M - cal_M[0]
-
-    seg_pos = np.array([float(s.idx) for s in segments], dtype=float)
-
-    if fit == "linear":
-        drift_at_seg = np.interp(seg_pos, cal_pos, drift)
-    elif fit == "pchip":
-        from scipy.interpolate import PchipInterpolator
-        drift_at_seg = PchipInterpolator(cal_pos, drift)(seg_pos)
-    else:
-        raise ValueError("fit must be 'linear' or 'pchip'.")
-    return drift_at_seg, cal_pos, cal_M
-
-def apply_drift_correction(segments: List[Segment], drift_at_seg: np.ndarray) -> List[Segment]:
-    """Subtract one additive drift value from every point of each segment.
-
-    This is the additive, per-curve form of the correction. Note that an
-    offset that is constant along each curve is a function of the reversal
-    field alone and is annihilated by the mixed derivative, so this form
-    changes the displayed curves but leaves rho essentially unchanged; see
-    :func:`drift_correct_segments` for the multiplicative correction.
-    """
-    out: List[Segment] = []
-    for i, seg in enumerate(segments):
-        d = float(drift_at_seg[i])
-        out.append(Segment(
-            H=seg.H.copy(),
-            M=seg.M - d,
-            idx=seg.idx,
-            kind=seg.kind,
-            Ha=seg.Ha,
-        ))
-    return out
-
 
 def drift_correct_segments(
     segments: List[Segment],
@@ -1933,12 +1881,11 @@ def infer_B_step_from_forcs(forcs):
     Robustly infer a typical B step from many FORC segments.
     Uses the median of finite, positive |dB| values.
     """
-    import numpy as np
     dB_all = []
     for s in forcs:
         if getattr(s, "kind", None) != "forc":
             continue
-        B = np.asarray(s.H, float)  # your code uses H for field in T
+        B = np.asarray(s.H, float)  # field in T
         ok = np.isfinite(B)
         B = B[ok]
         if B.size < 3:
@@ -1958,7 +1905,6 @@ def regrid_segment_BM(seg, B_grid, method="linear", extrapolate=False):
     Interpolate seg.M(seg.H) onto a common B_grid.
     Returns new Segment with H=B_grid and M=interp.
     """
-    import numpy as np
 
     B = np.asarray(seg.H, float)
     M = np.asarray(seg.M, float)
@@ -2007,7 +1953,6 @@ def regrid_forcs_in_hysteresis_space(
     """
     Returns new list of segments where every FORC has identical B_grid.
     """
-    import numpy as np
 
     forcs_only = [s for s in forcs if getattr(s, "kind", None) == "forc"]
     if not forcs_only:
@@ -2102,19 +2047,33 @@ def phase1_prepare_segments_dual(
     verbose: bool = True,
     drift_record: Optional[Dict[str, object]] = None,
 ) -> Tuple[List[Segment], List[Segment]]:
-    """
-    If ``drift_record`` is a dict, it is filled with the record returned by
-    :func:`drift_correct_segments` (the model actually applied, and the
-    calibration moments).
+    """Read a FORC file and condition its curves for the distribution calculation.
+
+    The file is split into calibration readings and curves, drift is
+    corrected from the calibration readings, an optional first-point
+    correction and endpoint replacement are applied, and a reference curve
+    is optionally subtracted. The keyword arguments are documented in
+    :func:`process_forc`. ``correct_first_point`` turns off replacement of
+    the first point, which would otherwise discard the correction.
+
+    Args:
+        path: MicroMag FORC file (single- or multi-segment format).
+        require_calibration: Raise instead of warning when fewer than two
+            calibration readings are found.
+        drift_record: If a dict, it is filled with the record returned by
+            :func:`drift_correct_segments` (the model actually applied and
+            the calibration moments) and, with ``correct_first_point``, the
+            ``first_point_report``.
 
     Returns:
-      segs_display: drift-corrected + optional endpoint replacement (no reference subtraction)
-      segs_rho:     segs_display, optionally reference-curve-subtracted
+        tuple: ``(segs_display, segs_rho)``: the conditioned segments, and
+        the same with the reference curve subtracted when
+        ``do_reference_subtract`` is set (otherwise the same list).
     """
 
     if is_multi_segment_forc_file(path):
-        tags = {}
-        segs = read_multi_segment_segments(path, dtype=np.float64, verbose=verbose)
+        segs = read_multi_segment_segments(path, dtype=np.float64,
+                                           cal_tol_T=cal_tol_T, verbose=verbose)
 
         if export_magic and verbose:
             print("MagIC export is currently skipped for multi-segment FORC files.")
@@ -2138,20 +2097,19 @@ def phase1_prepare_segments_dual(
             verbose=verbose,
         )
 
-        # Export MagIC directly from the raw file structure using blank-line-
-        # delimited numeric groups. This is independent of later internal FORC
-        # segmentation and drift correction.
+        # Archive the raw readings (before any correction) as a MagIC table.
         if export_magic:
             try:
-                meas_temp_k = float(tags["Temperature"]) if "Temperature" in tags else None
-                export_magic_measurements_from_raw(
-                    path,
-                    data_start_idx=data_start_idx,
-                    meas_temp_k=meas_temp_k,
-                )
-            except Exception as e:
+                out_path = export_magic_measurements_from_raw(
+                    path, data_start_idx=data_start_idx, cal_tol_T=cal_tol_T,
+                    blank_sep=blank_sep, jump_T=jump_T, cal_drop_T=cal_drop_T)
                 if verbose:
-                    print(f"Warning: MagIC export failed for {path}: {e}")
+                    print(f"MagIC measurements written to {out_path}")
+            except (OSError, ValueError) as e:
+                # The export is a by-product; report it without stopping
+                # the processing.
+                warnings.warn(f"MagIC export failed for {path}: {e}",
+                              RuntimeWarning, stacklevel=2)
 
         segs = split_cal_first_point(segs, HCal=HCal, tol_T=cal_tol_T)
         segs = _drop_embedded_loop_segments(path, segs, verbose=verbose)
@@ -2176,10 +2134,14 @@ def phase1_prepare_segments_dual(
     # replacement, since it is the better-targeted of the two: it subtracts a
     # trend fitted across the whole family rather than discarding each first
     # measurement individually.
-    first_point_report = None
     if correct_first_point:
         segs, first_point_report = correct_first_point_anomaly(
             segs, verbose=verbose)
+        if drift_record is not None:
+            drift_record["first_point_report"] = first_point_report
+        # Replacing the first point by extrapolation would discard the
+        # correction just made.
+        replace_first = False
 
     # endpoint conditioning (FORCs only)
     if endpoint_replace_n > 0 and (replace_first or replace_last):
@@ -2271,6 +2233,7 @@ def _prepare_single_input_for_rho(
     """
 
     hdr_Bu_max, hdr_Bc_max = read_forc_header_limits(path)
+    hdr_Bu_min = _read_header_Bu_min(path)
 
     drift_record: Dict[str, object] = {}
     segs_display, segs_rho = phase1_prepare_segments_dual(
@@ -2310,7 +2273,8 @@ def _prepare_single_input_for_rho(
     n_cal = sum(1 for s in segs_display if s.kind == "cal")
     return {
         "path": as_path(path),
-        "header_limits": {"Bu_max": hdr_Bu_max, "Bc_max": hdr_Bc_max},
+        "header_limits": {"Bu_min": hdr_Bu_min, "Bu_max": hdr_Bu_max,
+                          "Bc_max": hdr_Bc_max},
         "n_calibration_points": n_cal,
         "drift_corrected": n_cal >= 2,
         "drift_model_applied": drift_record.get("model"),
@@ -2472,9 +2436,9 @@ def _stack_nan_grids(
         grids: Magnetization grids of identical shape, one per measurement set.
         method: ``"mean"``, ``"median"``, or ``"weighted"``. The weighted
             option combines sets in inverse proportion to their noise variance,
-            which is the right thing when the sets differ in quality but agree
-            within their errors. ``"median"`` is the safer default when a
-            minority of sets are outliers.
+            which suits sets that differ in quality but agree within their
+            errors. ``"median"`` is safer than the mean when a minority of
+            sets are outliers.
         verbose: Report the consistency assessment and warn when the sets
             disagree by far more than their measurement noise.
 
@@ -2526,10 +2490,15 @@ def _stack_nan_grids(
         if report is None:
             return arr[0].copy(), counts
         w = report["weights"]
-        if not np.all(np.isfinite(w)):
+        noise = report["noise"]
+        failed = [k + 1 for k in range(noise.size)
+                  if not (np.isfinite(noise[k]) and noise[k] > 0)]
+        if failed:
+            # A set whose noise cannot be estimated would get zero weight,
+            # that is, be dropped from the stack without notice.
             raise ValueError(
-                "Could not estimate per-set noise, so weighted stacking is "
-                "unavailable; use 'median' instead."
+                f"Could not estimate the noise of set(s) {failed}, so weighted "
+                "stacking is unavailable; use 'mean' or 'median' instead."
             )
         weights = w[:, np.newaxis, np.newaxis] * np.isfinite(arr)
         total = weights.sum(axis=0)
@@ -2684,9 +2653,10 @@ def build_forc_grid(forcs: List[Segment], Hb_min=None, Hb_max=None, verbose: boo
       estimators then regress on the measurements at their own fields, as
       FORCsensei and VARIFORC do, with no interpolation. Where uneven steps
       round two readings into one column, a reading moves to the next free
-      column (at most one away); a curve that cannot be placed that way is
+      column (at most three away); a curve that cannot be placed that way is
       interpolated instead, and its row of ``Hb_grid`` holds the lattice
-      values.
+      values. The lattice is extended if needed so that no reading falls
+      off its end.
 
     Args:
         forcs: Curve segments.
@@ -3067,9 +3037,10 @@ def loess_offsets_field(span_Hb_T: float, span_Ha_T: float,
 #   2. In those coordinates the distribution is not a mixed derivative. Egli's
 #      Eq. 1 gives rho = (1/8) (d2M/dBc^2 - d2M/dBu^2), so it is read from the
 #      difference of the two pure second-order coefficients of the local fit.
-#   3. The smoothing factors grow with distance from the diagram origin,
-#      following Eq. 11-12, with Eq. 14 holding them at a floor over the
-#      vertical range occupied by a central ridge.
+#   3. The smoothing factors grow with distance from the diagram origin and
+#      are held at a floor across ridges (Eq. 14 by default, Eqs. 11-12 as an
+#      option), with the limits of the VARIFORC manual across ridges away
+#      from the axes and along the diagonals through the coercive field.
 
 
 def variforc_weight_1d(u: np.ndarray, s: float) -> np.ndarray:
@@ -3333,11 +3304,12 @@ def variforc_settings(
             zero intrinsic width, as in Egli (2013) Eq. 14.
         diagonal_limit: Smoothing-factor cap along the diagonals
             ``H = +H_coerc`` and ``Hr = -H_coerc``, placed automatically at
-            the field of steepest magnetization change (see
-            :func:`find_coercive_field`). Use for samples with near-
-            rectangular hysteresis loops, where large windows would otherwise
-            smear regression artefacts along those diagonals. None disables
-            it.
+            the field of steepest magnetization change
+            (:func:`find_coercive_field`) and held over the range where the
+            curves are steep (:func:`steep_field_half_width`) unless
+            ``ridge_width`` is given. Use for samples with near-rectangular
+            hysteresis loops, where large windows would otherwise smear
+            regression artefacts along those diagonals. None disables it.
         growth_law: ``"eq14"`` (default) or ``"linear"``; see
             :func:`variforc_smoothing_factors`.
 
@@ -3427,7 +3399,7 @@ def estimate_measurement_noise(M_grid: np.ndarray, order: int = 4) -> float:
         units of ``M_grid``. NaN if there are too few usable differences.
     """
     M = np.asarray(M_grid, dtype=np.float64)
-    coefficients = np.array([(-1.0) ** k * _binomial(order, k)
+    coefficients = np.array([(-1.0) ** k * math.comb(int(order), k)
                              for k in range(order + 1)])
     norm = np.sqrt(np.sum(coefficients ** 2))
 
@@ -3440,11 +3412,6 @@ def estimate_measurement_noise(M_grid: np.ndarray, order: int = 4) -> float:
     # 1.4826 converts a median absolute deviation to a Gaussian sigma.
     mad = np.median(np.abs(finite - np.median(finite)))
     return float(1.4826 * mad / norm)
-
-
-def _binomial(n: int, k: int) -> float:
-    from math import comb
-    return float(comb(int(n), int(k)))
 
 
 def diagonal_truncation_factors(
@@ -3499,6 +3466,20 @@ def diagonal_truncation_factors(
     return out
 
 
+def _mean_slope_profile(Hb_vals, M_grid) -> np.ndarray:
+    """Mean of ``|dM/dHb|`` over the curves at each applied field (NaN-aware)."""
+    M = np.asarray(M_grid, dtype=np.float64)
+    Hb_vals = np.asarray(Hb_vals, dtype=np.float64)
+    if M.shape[1] < 3:
+        return np.full(Hb_vals.shape, np.nan)
+    with np.errstate(invalid="ignore"):
+        slope = np.abs(np.gradient(M, Hb_vals, axis=1))
+    with warnings.catch_warnings():
+        # All-NaN columns are expected outside the measured half-plane.
+        warnings.simplefilter("ignore", RuntimeWarning)
+        return np.nanmean(slope, axis=0)
+
+
 def find_coercive_field(Ha_vals, Hb_vals, M_grid) -> float:
     """Locate the coercive field at which regression artefacts are expected.
 
@@ -3517,15 +3498,8 @@ def find_coercive_field(Ha_vals, Hb_vals, M_grid) -> float:
         The estimated coercive field in tesla, as a positive number. NaN if it
         cannot be determined.
     """
-    M = np.asarray(M_grid, dtype=np.float64)
     Hb_vals = np.asarray(Hb_vals, dtype=np.float64)
-    if M.shape[1] < 3:
-        return float("nan")
-    with np.errstate(invalid="ignore"):
-        slope = np.abs(np.gradient(M, Hb_vals, axis=1))
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", RuntimeWarning)
-        profile = np.nanmean(slope, axis=0)
+    profile = _mean_slope_profile(Hb_vals, M_grid)
     if not np.any(np.isfinite(profile)):
         return float("nan")
     return float(abs(Hb_vals[int(np.nanargmax(profile))]))
@@ -3549,15 +3523,8 @@ def steep_field_half_width(Ha_vals, Hb_vals, M_grid, threshold: float = 0.56) ->
     Returns:
         Half the width of that range in tesla; NaN if it cannot be found.
     """
-    M = np.asarray(M_grid, dtype=np.float64)
     Hb_vals = np.asarray(Hb_vals, dtype=np.float64)
-    if M.shape[1] < 3:
-        return float("nan")
-    with np.errstate(invalid="ignore"):
-        slope = np.abs(np.gradient(M, Hb_vals, axis=1))
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", RuntimeWarning)
-        profile = np.nanmean(slope, axis=0)
+    profile = _mean_slope_profile(Hb_vals, M_grid)
     if not np.any(np.isfinite(profile)):
         return float("nan")
     k = int(np.nanargmax(profile))
@@ -4197,8 +4164,10 @@ def variforc_rho_from_grid(
 
     Returns:
         The FORC distribution, NaN where a node could not be fitted. If
-        ``return_fit`` or ``return_factors`` is set, a dict is returned with
-        key ``rho`` plus the requested extras (``M_fit``, ``s_c``, ``s_b``).
+        ``return_fit``, ``return_factors`` or ``estimate_uncertainty`` is
+        set, a dict is returned with key ``rho`` plus the requested extras
+        (``M_fit``; ``s_c`` and ``s_b``; ``rho_sigma``, ``snr`` and
+        ``noise``).
 
     Raises:
         ValueError: If the axes are not strictly increasing, the shapes do not
@@ -4523,6 +4492,20 @@ def variforc_rho_from_grid(
                             return_fit, return_factors, estimate_uncertainty)
 
 
+def _loess_result(rho, M_fit, rho_sigma):
+    """Assemble the return value of :func:`loess_rho_from_grid_fast`."""
+    if rho_sigma is not None:
+        result = {"rho": rho, "rho_sigma": rho_sigma}
+        with np.errstate(divide="ignore", invalid="ignore"):
+            result["snr"] = np.abs(rho) / rho_sigma
+        if M_fit is not None:
+            result["M_fit"] = M_fit
+        return result
+    if M_fit is not None:
+        return rho, M_fit
+    return rho
+
+
 def loess_rho_from_grid_fast(
     Ha_vals, Hb_vals, M_grid,
     span_Hb_T: float = 0.005,
@@ -4537,86 +4520,62 @@ def loess_rho_from_grid_fast(
     engine: str = "auto",
     _square_sf: Optional[int] = None,
 ):
-    """
-    Calculate a LOESS-smoothed FORC distribution on a field grid.
+    """Estimate the FORC distribution by LOESS (Harrison & Feinberg, 2008).
 
-    A weighted quadratic surface is fitted around every finite grid cell using
-    a tricube-weighted elliptical neighborhood.  The FORC distribution is
-    ``-0.5 * d2M / (dHb dHa)``, obtained from the mixed term of each local fit.
+    A quadratic surface is fitted by weighted least squares around every
+    finite grid cell, with tricube weights over an ellipse of fixed field
+    extent, and rho is ``-0.5 * d2M / (dHa dHb)`` from the mixed coefficient
+    of each local fit. The weights and the polynomial basis use the true
+    field offsets of each neighbour (with ``Hb_grid``, its measured applied
+    field), so the estimate is correct on unevenly spaced grids.
 
-    With numba installed the local systems are solved by a compiled,
-    parallel kernel; otherwise they are assembled and solved in NumPy
-    batches, in chunks that keep memory use bounded for large grids. The two
-    engines are held to agreement in the test suite.
+    Args:
+        Ha_vals: Reversal-field coordinates in tesla, strictly increasing.
+        Hb_vals: Applied-field coordinates in tesla, strictly increasing.
+        M_grid: Magnetization with shape ``(len(Ha_vals), len(Hb_vals))``,
+            NaN where unmeasured.
+        span_Hb_T: Semi-axis of the ellipse along the applied field, in
+            tesla. Spans need not be whole multiples of the field step.
+        span_Ha_T: Semi-axis along the reversal field, in tesla.
+        min_pts: Minimum number of measurements inside the ellipse for a
+            node to be fitted; at least six are always required.
+        chunk_size: Nodes assembled and solved in one batch by the NumPy
+            engine, bounding its memory use.
+        return_fit: Also return the fitted surface, each local quadratic
+            evaluated at its own centre. The residual ``M_grid - M_fit`` is
+            the basis of FORCinel's criterion for choosing the smoothing
+            level (Harrison & Feinberg, 2008).
+        estimate_uncertainty: Also compute a standard error for rho at every
+            node; a dict is then returned.
+        uncertainty_method: ``"hc3"`` (the default unless ``noise`` is given)
+            is the heteroscedasticity-consistent HC3W estimator that Heslop
+            and Roberts (2012, their Eq. 16) recommend for this regression.
+            Built from residuals, it also counts local misfit of the
+            quadratic, and so is conservative where the surface is sharply
+            curved relative to the noise. ``"noise"`` propagates a single
+            noise level, ``noise`` or, when None, the value from
+            :func:`estimate_measurement_noise`.
+        noise: Noise standard deviation for ``uncertainty_method="noise"``.
+        Hb_grid: Measured applied field of every cell, from
+            :func:`build_forc_grid` with ``field_grid=True``. Nodes and
+            neighbours are then placed at their own measured fields, so no
+            interpolation enters the estimate.
+        engine: ``"auto"`` uses the compiled kernel when numba is installed;
+            ``"numpy"`` and ``"numba"`` select one. The two agree to about
+            1e-11 of peak.
+        _square_sf: Private; used by :func:`pike_rho_from_grid` to apply
+            unit weights over a ``(2 SF + 1)**2`` square instead.
 
-    Parameters
-    ----------
-    Ha_vals, Hb_vals : array-like
-        Strictly increasing reversal- and applied-field coordinates in tesla.
-        Regularly spaced axes use a shared design matrix; measured irregular
-        spacing is handled using the actual local coordinates.
-    M_grid : array-like
-        Magnetization values with shape ``(len(Ha_vals), len(Hb_vals))``.
-        Missing or nonphysical cells should contain ``NaN``.
-    span_Hb_T, span_Ha_T : float, optional
-        Semi-axis lengths of the elliptical smoothing neighborhood in tesla.
-    min_pts : int, optional
-        Minimum number of finite neighboring measurements required for a fit.
-        At least six points are always required for the six quadratic terms.
-    chunk_size : int, optional
-        Maximum number of grid cells assembled and solved in one batch.
-        Smaller values reduce peak memory use; larger values may be faster.
+    Returns:
+        The distribution, with the shape of ``M_grid`` and NaN where a node
+        lacks enough measurements or a full-rank fit. With ``return_fit``
+        alone, a tuple ``(rho, M_fit)``; with ``estimate_uncertainty``, a
+        dict with ``rho``, ``rho_sigma``, ``snr`` and, if requested,
+        ``M_fit``.
 
-    return_fit : bool, optional
-        Also return the locally fitted magnetization surface, the value of
-        each local quadratic evaluated at its own centre.  The residual
-        ``M_grid - M_fit`` is the basis of the FORCinel-style criterion for
-        choosing a smoothing level (Harrison & Feinberg, 2008): the smoothing
-        factor is increased until the residuals indicate that signal, rather
-        than noise, is being removed.
-
-    estimate_uncertainty : bool, optional
-        Also compute a standard error for rho at every cell. A dict is then
-        returned (see Returns).
-    uncertainty_method : {"hc3", "noise"}, optional
-        Defaults to ``"noise"`` when ``noise`` is given and ``"hc3"``
-        otherwise. ``"hc3"``: the heteroscedasticity-consistent HC3W estimator
-        recommended by Heslop and Roberts (2012, their Eq. 16) for exactly
-        this tricube-weighted regression; built from residuals, it also
-        counts local misfit of the quadratic and so is conservative where the
-        surface is sharply curved relative to the noise. ``"noise"``:
-        propagate a single
-        noise level ``noise`` (estimated with
-        :func:`estimate_measurement_noise` when None).
-    noise : float, optional
-        Noise standard deviation for ``uncertainty_method="noise"``.
-    Hb_grid : array-like, optional
-        Measured applied field of every cell (see :func:`build_forc_grid`
-        with ``field_grid=True``). Nodes and neighbours are then placed at
-        their own measured fields, so no interpolation enters the estimate.
-    engine : {"auto", "numpy", "numba"}, optional
-        ``"auto"`` uses the compiled kernel when numba is installed. The two
-        engines are held to agreement in the test suite.
-
-    Returns
-    -------
-    numpy.ndarray or tuple or dict
-        The FORC distribution with the same shape as ``M_grid``.  Cells that
-        lack enough measurements or a full-rank quadratic fit are ``NaN``.
-        When ``return_fit`` is True, a ``(rho, M_fit)`` tuple is returned.
-        When ``estimate_uncertainty`` is True, a dict with ``rho``,
-        ``rho_sigma``, ``snr`` and, if requested, ``M_fit`` is returned.
-
-    Notes
-    -----
-    The tricube weight and the polynomial basis both use the true field
-    offsets of each neighbour (with ``Hb_grid``, its measured applied
-    field), so the estimate is correct on unevenly spaced grids. Local
-    coordinates are expressed relative to the median field steps when
-    the quadratic systems are solved.  This improves numerical conditioning
-    for both regular and irregular measured grids.  The mixed coefficient is
-    converted back to inverse tesla squared before returning the FORC
-    distribution.
+    Notes:
+        Local coordinates are expressed in units of the median field steps
+        when the systems are solved, which keeps them well conditioned.
     """
     Ha_vals = np.asarray(Ha_vals, dtype=np.float64)
     Hb_vals = np.asarray(Hb_vals, dtype=np.float64)
@@ -4764,19 +4723,8 @@ def loess_rho_from_grid_fast(
             -1 if _square_sf is None else int(_square_sf), int(min_pts),
             bool(return_fit), int(sigma_mode),
             float(noise) if sigma_mode == 1 else 1.0)
-        if return_fit:
-            M_fit = fit_k
-        rho_sigma = sigma_k if estimate_uncertainty else None
-        if estimate_uncertainty:
-            result = {"rho": rho, "rho_sigma": rho_sigma}
-            with np.errstate(divide="ignore", invalid="ignore"):
-                result["snr"] = np.abs(rho) / rho_sigma
-            if return_fit:
-                result["M_fit"] = M_fit
-            return result
-        if return_fit:
-            return rho, M_fit
-        return rho
+        return _loess_result(rho, fit_k if return_fit else None,
+                             sigma_k if estimate_uncertainty else None)
 
     for start in range(0, center_flat.size, chunk_size):
         stop = min(start + chunk_size, center_flat.size)
@@ -4888,16 +4836,7 @@ def loess_rho_from_grid_fast(
                 normal_matrices[full_rank], design_fr, weighted_valid[full_rank],
                 values[full_rank], coefficients, a_rho, method_u, noise)
 
-    if estimate_uncertainty:
-        result = {"rho": rho, "rho_sigma": rho_sigma}
-        with np.errstate(divide="ignore", invalid="ignore"):
-            result["snr"] = np.abs(rho) / rho_sigma
-        if return_fit:
-            result["M_fit"] = M_fit
-        return result
-    if return_fit:
-        return rho, M_fit
-    return rho
+    return _loess_result(rho, M_fit, rho_sigma)
 
 def pike_rho_from_grid(
     Ha_vals, Hb_vals, M_grid,
@@ -4962,7 +4901,7 @@ def pike_rho_from_grid(
 # ============================================================
 
 def forc_colormap_v1():
-    # your current “attached” map
+    """Default colour scale: blue (negative), white (0), yellow, red, magenta."""
     colors = [
         (0.00, "#1f4aa8"),
         (0.22, "#86a6da"),
@@ -4975,27 +4914,19 @@ def forc_colormap_v1():
     return LinearSegmentedColormap.from_list("forc_v1_attached", colors)
 
 def forc_colormap_v2():
-    """
-    New colorscale (approx. from your attached colorbar):
-    light blue -> white (0) -> green -> yellow/orange -> red -> purple
-    (You can tweak hex values to taste.)
-    """
+    """Light blue (negative), white (0), green, yellow, red, purple."""
     colors = [
         (0.00, "#8fb3ff"),  # light blue (negative)
         (0.50, "#ffffff"),  # white (0)
         (0.55, "#558D36"),  # green
         (0.65, "#f2e85c"),  # yellow
-        (0.82, "#e84d3c"),  # magenta-ish
+        (0.82, "#e84d3c"),  # red
         (1.00, "#5b1e73"),  # purple (high positive)
     ]
     return LinearSegmentedColormap.from_list("forc_v2_rainbowish", colors)
 
 def forc_colormap_v3():
-    """
-    New colorscale (approx. from your attached colorbar):
-    light blue -> white (0) -> green -> yellow/orange -> red -> purple
-    (You can tweak hex values to taste.)
-    """
+    """Pale blue-grey (negative), white (0), green, yellow, red, magenta, purple."""
     colors = [
         (0.00, "#bfc6e8"),  # very pale blue-grey (strong negative)
         (0.35, "#e6e9f5"),  # lighter negative
@@ -5016,7 +4947,12 @@ FORC_CMAP_REGISTRY = {
 }
 
 def get_forc_cmap(color_scale_version: int = 1):
-    fn = FORC_CMAP_REGISTRY.get(int(color_scale_version), forc_colormap_v1)
+    """Return built-in FORC colour scale 1, 2 or 3."""
+    try:
+        fn = FORC_CMAP_REGISTRY[int(color_scale_version)]
+    except KeyError:
+        raise ValueError(f"color_scale_version must be one of "
+                         f"{sorted(FORC_CMAP_REGISTRY)}; got {color_scale_version!r}.") from None
     return fn()
 
 def _rho_norm(rho, pct=100, normalize_to_unit: bool = False):
@@ -5261,17 +5197,33 @@ def plot_forc_diagram_ha_hb(
     figsize: Tuple[float, float] = (7, 6),
     dpi: int = 120,
     add_origin_axes: bool = True,
-    add_ha_eq_hb_line: bool = True,
+    add_bu_zero_line: bool = True,
     normalize_to_unit: bool = True,
-
     color_scale_version: int = 1,
-
     show_low_level_contours: bool = True,
-    low_level_frac: float = 0.05,        # +/- 1%
-    low_level_color: str = "0.5",        # gray
+    low_level_frac: float = 0.05,
+    low_level_color: str = "0.5",
     low_level_alpha: float = 0.8,
     low_level_lw: float = 0.8,
 ):
+    """Plot the FORC distribution in measurement coordinates (Hb across, Ha up).
+
+    Args:
+        Ha_vals: Reversal-field grid coordinates in tesla.
+        Hb_vals: Applied-field grid coordinates in tesla.
+        rho: FORC distribution on the ``(Ha, Hb)`` grid.
+        title: Axes title.
+        show_contours: Overlay contours at ``contour_frac_step`` of the
+            colour limit, with ``contour_alpha`` and ``contour_lw``.
+        pct: Percentile of |rho| setting the colour limit.
+        figsize, dpi: Figure geometry.
+        add_origin_axes: Draw the Ha = 0 and Hb = 0 axes.
+        add_bu_zero_line: Draw the Bu = 0 line, Ha = -Hb.
+        normalize_to_unit: Scale the colour axis to run from -1 to 1.
+        color_scale_version: Built-in colour scale, 1-3.
+        show_low_level_contours: Add contours at +/- ``low_level_frac`` of
+            the colour limit, drawn with the ``low_level_*`` style.
+    """
     cmap = get_forc_cmap(color_scale_version)
     
     norm, vmax = _rho_norm(rho, pct=pct, normalize_to_unit=normalize_to_unit)
@@ -5323,11 +5275,11 @@ def plot_forc_diagram_ha_hb(
         ax.axhline(0, ls="-", lw=0.8, color="k", alpha=0.8)
         ax.axvline(0, ls="-", lw=0.8, color="k", alpha=0.8)
 
-    if add_ha_eq_hb_line:
-        hb_min = float(Ha_vals[0])
-        ha_max = float(Hb_vals[-1])
-        if hb_min < 0 and ha_max > 0:
-            hi = float(min(ha_max, -hb_min))
+    if add_bu_zero_line:
+        ha_min = float(Ha_vals[0])
+        hb_max = float(Hb_vals[-1])
+        if ha_min < 0 and hb_max > 0:
+            hi = float(min(hb_max, -ha_min))
             ax.plot([0, hi], [0, -hi], ls="--", lw=0.9, color="k", alpha=0.6)
 
     ax.set_xlabel("Hb (T)")
@@ -5386,7 +5338,7 @@ def rho_window_vmax(
     if Bc_min is not None:
         win &= (Bc >= float(Bc_min))
     else:
-        win &= (Bc >= 0.0)  # matches your default x_left behavior
+        win &= (Bc >= 0.0)
 
     if Bc_max is not None:
         win &= (Bc <= float(Bc_max))
@@ -5400,48 +5352,6 @@ def rho_window_vmax(
         win &= (Bu >= (-float(Bu_max) * float(bu_expand))) & (Bu <= float(Bu_max))
 
     # compute vmax in window; fallback to global if window has nothing
-    vals = np.abs(rho[win])
-    if vals.size:
-        vmax = float(np.nanpercentile(vals, float(pct)))
-    else:
-        vmax = float(np.nanpercentile(np.abs(rho), float(pct)))
-
-    if (not np.isfinite(vmax)) or vmax <= 0:
-        vmax = 1.0
-    return vmax
-
-
-def _rho_window_vmax_bu_bc(
-    Ha_vals, Hb_vals, rho,
-    pct: float = 99.0,
-    Bu_min=None, Bu_max=None,
-    Bc_min: float = 0.0,
-    Bc_max=None,
-) -> float:
-    """
-    Compute vmax from |rho| using ONLY points within the Bu/Bc window.
-    Intended to keep profile normalization consistent with the Bu–Bc plot window.
-    """
-    rho = np.asarray(rho, float)
-
-    Ha2D, Hb2D = np.meshgrid(np.asarray(Ha_vals, float), np.asarray(Hb_vals, float), indexing="ij")
-    Bu = 0.5 * (Hb2D + Ha2D)
-    Bc = 0.5 * (Hb2D - Ha2D)
-
-    win = np.isfinite(rho) & np.isfinite(Bu) & np.isfinite(Bc)
-
-    # Bc window
-    if Bc_min is not None:
-        win &= (Bc >= float(Bc_min))
-    if Bc_max is not None:
-        win &= (Bc <= float(Bc_max))
-
-    # Bu window
-    if (Bu_min is not None) and (Bu_max is not None):
-        win &= (Bu >= float(Bu_min)) & (Bu <= float(Bu_max))
-    elif Bu_max is not None:
-        win &= (Bu >= -abs(float(Bu_max))) & (Bu <= abs(float(Bu_max)))
-
     vals = np.abs(rho[win])
     if vals.size:
         vmax = float(np.nanpercentile(vals, float(pct)))
@@ -5759,7 +5669,7 @@ def guess_loess_params(
     }
 
 # ============================================================
-# One-call pipeline (THIS is what you use in the notebook)
+# Pipeline (called through process_forc)
 # ============================================================
 
 def _process_forc_single(
@@ -5824,22 +5734,20 @@ def _process_forc_single(
     # NEW: stacking controls
     stack: bool = False,
     stack_glob: Optional[str] = None,
-    stack_method: str = "mean",   # "mean" or "median",
+    stack_method: str = "mean",   # "mean", "median" or "weighted"
     export_magic: bool = True,
 ) -> Dict[str, object]:
-    """
-    Single-file mode
-    ----------------
-    - path is a file
-    - stack=False
+    """Run the pipeline on one file, or on a directory of repeat runs to stack.
 
-    Stacked mode
-    ------------
-    - path is a directory
-    - stack=True
-    - all matching files in that directory are prepared independently,
-      gridded onto one common Ha–Hb grid, then stacked in M-space
-      before LOESS rho calculation.
+    Called by :func:`process_forc`, whose docstring documents the keyword
+    arguments. With ``stack=False`` ``path`` is a file, and every
+    measurement is kept at its measured applied field. With ``stack=True``
+    ``path`` is a directory: each matching file is prepared independently,
+    interpolated onto one common Ha-Hb lattice and combined in magnetization
+    space (``stack_method``) before rho is estimated.
+
+    Returns:
+        dict: See :func:`process_forc`.
     """
 
     input_files = _list_stack_input_files(
@@ -5875,10 +5783,18 @@ def _process_forc_single(
     ]
 
     # Use header limits from first file for default plot bounds
+    hdr_Bu_min = prepared[0]["header_limits"]["Bu_min"]
     hdr_Bu_max = prepared[0]["header_limits"]["Bu_max"]
     hdr_Bc_max = prepared[0]["header_limits"]["Bc_max"]
 
-    Bu_min_lim = Bu_min if Bu_min is not None else (-hdr_Bu_max if hdr_Bu_max is not None else None)
+    # The header records an asymmetric bias window (Hb1, Hb2) when the
+    # operator set one; otherwise the window is symmetric about Bu = 0.
+    if Bu_min is not None:
+        Bu_min_lim = Bu_min
+    elif hdr_Bu_min is not None:
+        Bu_min_lim = hdr_Bu_min
+    else:
+        Bu_min_lim = -hdr_Bu_max if hdr_Bu_max is not None else None
     Bu_max_lim = Bu_max if Bu_max is not None else ( hdr_Bu_max if hdr_Bu_max is not None else None)
 
     Bc_min_lim = 0.0 if Bc_min is None else float(Bc_min)
@@ -6142,7 +6058,8 @@ def _process_forc_single(
         "dHb_used": dHb_used,
         "dHa_used": dHa_used,
 
-        "header_limits": {"Bu_max": hdr_Bu_max, "Bc_max": hdr_Bc_max},
+        "header_limits": {"Bu_min": hdr_Bu_min, "Bu_max": hdr_Bu_max,
+                          "Bc_max": hdr_Bc_max},
         "n_calibration_points": first_item["n_calibration_points"],
         "drift_corrected": first_item["drift_corrected"],
         "drift_fit": drift_fit if first_item["drift_corrected"] else None,
@@ -6475,10 +6392,11 @@ def coercivity_distribution(
     peak amplitude of the two-dimensional diagram, because integrating over Bu
     undoes much of what vertical smoothing does.
 
-    The integral is evaluated on the measurement grid, whose cells have area
+    The integral is evaluated on the measurement grid: each cell has area
     ``dHa * dHb / 2`` in the rotated coordinates -- the Jacobian of the
-    rotation is one half -- so the sum over cells in a coercivity bin is scaled
-    by that area and divided by the bin width.
+    rotation is one half -- with ``dHa`` and ``dHb`` its own extent (the
+    reversal fields need not be evenly spaced), so the area-weighted sum over
+    the cells in a coercivity bin is divided by the bin width.
 
     Args:
         Ha_vals: Reversal-field grid coordinates in tesla.
@@ -6534,13 +6452,15 @@ def coercivity_distribution(
     if not np.any(window):
         raise ValueError("No finite rho values inside the requested window.")
 
-    dHa = float(np.median(np.diff(Ha_vals))) if Ha_vals.size > 1 else np.nan
-    dHb = float(np.median(np.diff(Hb_vals))) if Hb_vals.size > 1 else np.nan
-    if not np.isfinite(dHa) or dHa <= 0:
-        dHa = dHb
-    if not np.isfinite(dHb) or dHb <= 0:
-        dHb = dHa
-    cell_area = 0.5 * dHa * dHb          # Jacobian of the 45-degree rotation
+    # Area of each cell in (Bc, Bu): the Jacobian of the 45-degree rotation
+    # is one half. Cell extents come from the midpoints between grid values,
+    # so uneven reversal-field steps are weighted correctly.
+    if Ha_vals.size > 1:
+        dHa_cell = np.diff(centers_to_edges(Ha_vals))
+    else:
+        dHa_cell = np.array([float(np.median(np.diff(Hb_vals)))])
+    dHb_cell = np.diff(centers_to_edges(Hb_vals))
+    cell_area = 0.5 * np.outer(dHa_cell, dHb_cell)
 
     if bin_width is None:
         _, bin_width = estimate_steps(Ha_vals, Hb_vals)
@@ -6548,25 +6468,27 @@ def coercivity_distribution(
     if not np.isfinite(bin_width) or bin_width <= 0:
         raise ValueError("bin_width must be a positive finite value.")
 
+    # Bins of exactly bin_width; the last may extend past Bc_max, which only
+    # the cells inside the window contribute to.
     span = bounds["Bc_max"] - bounds["Bc_min"]
-    n_bins = max(2, int(round(span / bin_width)))
-    edges = np.linspace(bounds["Bc_min"], bounds["Bc_max"], n_bins + 1)
+    n_bins = max(2, int(np.ceil(span / bin_width - 1e-9)))
+    edges = bounds["Bc_min"] + bin_width * np.arange(n_bins + 1)
     centres = 0.5 * (edges[:-1] + edges[1:])
-    width = float(edges[1] - edges[0])
+    width = bin_width
 
     index = np.digitize(Bc[window], edges) - 1
     keep = (index >= 0) & (index < n_bins)
     index = index[keep]
-    values = rho[window][keep]
+    values = (rho * cell_area)[window][keep]
 
     totals = np.zeros(n_bins, dtype=float)
     counts = np.zeros(n_bins, dtype=float)
     np.add.at(totals, index, values)
     np.add.at(counts, index, 1.0)
 
-    # Sum of rho over the cells in a bin, times the area each cell occupies in
-    # (Bc, Bu), divided by the bin width, is the integral over Bu.
-    f = totals * cell_area / width
+    # The area-weighted sum of rho over the cells in a bin, divided by the
+    # bin width, is the integral over Bu.
+    f = totals / width
     f[counts == 0] = np.nan
     if smooth_sigma_bins:
         f = gaussian_smooth_1d_nan(f, sigma_bins=smooth_sigma_bins)
@@ -6738,7 +6660,7 @@ def track_bu_offset_vs_bc(
     Bc_max=None,
     bc_window=None,
     rho_frac_cutoff=0.001,
-    n_centers=100,
+    n_centers=None,
 ):
     """Locate the crest of the FORC distribution in each coercivity bin.
 
@@ -6763,7 +6685,9 @@ def track_bu_offset_vs_bc(
         rho_frac_cutoff: Bins whose maximum falls below this fraction of the
             distribution maximum are skipped, so the crest is not tracked
             into noise.
-        n_centers: Number of coercivity bins.
+        n_centers: Number of coercivity bins. None, the default, spaces
+            the bins by ``bc_window`` so that they tile the range. A cell
+            that is the maximum of more than one bin is recorded once.
 
     Returns:
         dict: ``bc``, ``bu`` and ``rho`` arrays giving the crest coordinates
@@ -6800,9 +6724,12 @@ def track_bu_offset_vs_bc(
     # back to tracking the least-negative cell in each bin instead.
     band_max = float(np.nanmax(np.where(in_band, rho, np.nan)))
     rho_cut = float(rho_frac_cutoff) * band_max if band_max > 0 else -np.inf
-    centers = np.linspace(Bc_min, Bc_max, int(n_centers))
+    if n_centers is None:
+        n_centers = int(np.floor((Bc_max - Bc_min) / bc_window + 1e-9)) + 1
+    centers = np.linspace(Bc_min, Bc_max, max(1, int(n_centers)))
 
     out_bc, out_bu, out_rho = [], [], []
+    seen = set()
     for bc0 in centers:
         sel = (
             in_band
@@ -6812,7 +6739,10 @@ def track_bu_offset_vs_bc(
         )
         if not np.any(sel):
             continue
-        idx = np.nanargmax(np.where(sel, rho, np.nan))
+        idx = int(np.nanargmax(np.where(sel, rho, np.nan)))
+        if idx in seen:
+            continue
+        seen.add(idx)
         out_bc.append(float(Bc.ravel()[idx]))
         out_bu.append(float(Bu.ravel()[idx]))
         out_rho.append(float(rho.ravel()[idx]))
@@ -6838,7 +6768,7 @@ def ridge_profile(
     Bc_max=None,
     bc_window=None,
     rho_frac_cutoff: float = 0.01,
-    n_centers: int = 150,
+    n_centers: Optional[int] = None,
     smooth_sigma_bins: Optional[float] = 2.5,
     amplitude_cutoff: float = 0.02,
 ) -> Dict[str, object]:
@@ -6864,7 +6794,8 @@ def ridge_profile(
         Bc_max: Highest coercivity bin centre.
         bc_window: Width in tesla of each coercivity bin.
         rho_frac_cutoff: Per-bin amplitude floor passed to the tracker.
-        n_centers: Number of coercivity bins along the crest.
+        n_centers: Number of coercivity bins along the crest; by default
+            they are spaced by ``bc_window``.
         smooth_sigma_bins: Gaussian sigma, in bins, applied to the tracked
             crest position and amplitude. The grid quantizes the per-bin
             maximum, so a little smoothing is usually wanted; pass None to
@@ -6937,12 +6868,10 @@ def build_bounded_peak_profile_bundle(
     Bc_min=None,
     Bc_max=None,
     bc_window=None,
-    bu_window=None,
     rho_frac_cutoff=0.02,
-    n_centers=120,
+    n_centers=None,
     smooth_sigma_bins=2.0,
     bin_width=None,
-    dpi: int = 120,
 ):
     """Assemble the peak profiles and the tracked ridge into one result.
 
@@ -6955,16 +6884,15 @@ def build_bounded_peak_profile_bundle(
         Bc_min: Lower ``Bc`` bound.
         Bc_max: Upper ``Bc`` bound.
         bc_window: Coercivity bin width for ridge tracking, in tesla.
-        bu_window: Retained for call compatibility; unused.
         rho_frac_cutoff: Per-bin amplitude floor for ridge tracking.
-        n_centers: Number of coercivity bins along the ridge.
+        n_centers: Number of coercivity bins along the ridge; spaced by
+            ``bc_window`` when None.
         smooth_sigma_bins: Gaussian sigma, in bins, for the profiles.
         bin_width: Profile bin width in tesla. Defaults to the grid step.
-        dpi: Display resolution recorded for downstream plotting.
 
     Returns:
         dict: the :func:`bounded_peak_profiles` result with ``track``,
-        ``ridge``, ``ranges``, ``meta`` and ``dpi`` added.
+        ``ridge`` and ``ranges`` added.
     """
     bundle = bounded_peak_profiles(
         Ha_vals, Hb_vals, rho,
@@ -6988,14 +6916,10 @@ def build_bounded_peak_profile_bundle(
         "Bu_min": Bu_min, "Bu_max": Bu_max,
         "Bc_min": Bc_min, "Bc_max": Bc_max,
     }
-    bundle["meta"] = {
-        "smooth_sigma_bins": smooth_sigma_bins,
-        "bin_width": bin_width,
-    }
-    bundle["dpi"] = {"dpi": dpi}
     return bundle
 
 def print_bounded_peak_summary(bundle):
+    """Print the peak location and profile metrics of a bounded-peak bundle."""
     pk = bundle["peak"]
     print("Peak rho point inside bounded plot area:")
     print(f"  Bu = {pk['bu']:.6f} T")
@@ -7022,15 +6946,21 @@ def plot_bounded_peak_profiles(
     dpi: int = 120,
     show_plot: bool = True,
     return_figure: bool = False,
+    ylabel: str = r"$\rho$",
 ):
-    """
-    Two-panel plot:
-      left  = rho vs Bc at Bu = bounded peak Bu
-      right = rho vs Bu at Bc = bounded peak Bc
+    """Plot the horizontal and vertical profiles through the bounded peak.
 
-    New options:
-      show_plot=False      -> do not call plt.show()
-      return_figure=True -> return the figure handle for export
+    Args:
+        bundle: Result of :func:`build_bounded_peak_profile_bundle`.
+        title_prefix: Prefix of the panel titles.
+        figsize: Figure size.
+        dpi: Figure resolution.
+        show_plot: Call ``plt.show()``.
+        return_figure: Return the figure.
+        ylabel: Label of the distribution axis.
+
+    Returns:
+        The figure when ``return_figure`` is set, otherwise None.
     """
     prof_bc = bundle["horizontal"]
     prof_bu = bundle["vertical"]
@@ -7046,7 +6976,7 @@ def plot_bounded_peak_profiles(
     ax.axvline(0, ls="--", lw=0.8, color="0.4", alpha=0.8)
     ax.set_xlim(float(prof_bc["x_min"]), float(prof_bc["x_max"]))
     ax.set_xlabel("Bc (T)")
-    ax.set_ylabel(r"$\rho$")
+    ax.set_ylabel(ylabel)
     ax.set_title(f"{title_prefix}Horizontal at Bu = {float(prof_bc['target']):.6g} T".strip(), fontsize=10)
 
     pk = prof_bc.get("peak", {})
@@ -7070,7 +7000,7 @@ def plot_bounded_peak_profiles(
     ax.axvline(0, ls="--", lw=0.8, color="0.4", alpha=0.8)
     ax.set_xlim(float(prof_bu["x_min"]), float(prof_bu["x_max"]))
     ax.set_xlabel("Bu (T)")
-    ax.set_ylabel(r"$\rho$")
+    ax.set_ylabel(ylabel)
     ax.set_title(f"{title_prefix}Vertical at Bc = {float(prof_bu['target']):.6g} T".strip(), fontsize=10)
 
     pk = prof_bu.get("peak", {})
@@ -7130,55 +7060,55 @@ def plot_bu_offset_tracking(bundle, title="Tracking Bu offset with coercivity", 
 # Figure Export Utilities (cross-platform)
 # ============================================================
 
+def _as_out_list(out):
+    """Return ``(outs, was_list)`` for a single ``process_forc`` result or a list."""
+    return (out, True) if isinstance(out, list) else ([out], False)
+
+
 def export_current_figure_from_out(
     out,
     filename: Optional[str] = None,
     dpi: Optional[int] = None,
     close: bool = False,
 ):
+    """Export the FORC diagram(s) drawn by :func:`process_forc`.
+
+    Args:
+        out: A :func:`process_forc` result, or a list of them (batch mode).
+        filename: Output file name; used only for a single result.
+        dpi: Resolution; ``out['export_dpi']`` (default 300) when None.
+        close: Close the figure after saving.
+
+    Returns:
+        The path written, or a list of paths for a list of results.
     """
-    Export the main FORC figure(s) from process_forc(...) output.
+    outs, was_list = _as_out_list(out)
+    paths = [_export_current_figure_single(
+                 one, filename=filename if len(outs) == 1 else None,
+                 dpi=dpi, close=close)
+             for one in outs]
+    return paths if was_list else paths[0]
 
-    Accepts either:
-      - a single output dict
-      - a list of output dicts (batch mode)
-
-    If dpi is None, uses out['export_dpi'] when present, otherwise 300.
-    """
-    if isinstance(out, list):
-        paths = []
-        for one_out in out:
-            one_filename = None
-            if filename is not None and len(out) == 1:
-                one_filename = filename
-            paths.append(
-                _export_current_figure_single(
-                    one_out,
-                    filename=one_filename,
-                    dpi=dpi,
-                    close=close,
-                )
-            )
-        return paths
-
-    return _export_current_figure_single(
-        out,
-        filename=filename,
-        dpi=dpi,
-        close=close,
-    )
 
 def export_forc_profiles_txt(
     bundle,
     specimen_name: str = "specimen",
     out_dir: Optional[PathLike] = None,
-    drop_last_tracking_point: bool = True,
+    drop_last_tracking_point: bool = False,
+    rho_label: str = "rho",
 ):
-    """
-    Export the three bounded-peak workflow curves:
-      1) horizontal profile: rho vs Bc
-      2) vertical profile:   rho vs Bu
-      3) tracking curve:     Bu vs Bc
+    """Write the profiles of a bounded-peak bundle as tab-delimited text.
+
+    Three files are written: rho against Bc at the peak Bu, rho against Bu at
+    the peak Bc, and the tracked crest (Bc, Bu, rho).
+
+    Args:
+        bundle: Result of :func:`build_bounded_peak_profile_bundle`.
+        specimen_name: Prefix of the file names.
+        out_dir: Output directory; ``profile_exports`` when None.
+        drop_last_tracking_point: Omit the last tracked crest point.
+        rho_label: Column name for the distribution values, ``"rho_norm"``
+            when they have been normalized.
     """
     export_dir = as_path(out_dir) if out_dir is not None else Path("profile_exports")
     export_dir.mkdir(parents=True, exist_ok=True)
@@ -7188,23 +7118,24 @@ def export_forc_profiles_txt(
         np.savetxt(path, arr, fmt="%.10g", delimiter="\t", header=header, comments="")
         print(f"Saved: {path}")
 
+    def _cut(value):
+        return f"{value:.6f}".rstrip("0").rstrip(".") if np.isfinite(value) else "unknown"
+
     prof_bc = bundle.get("horizontal", None)
     if prof_bc is not None:
         x = np.asarray(prof_bc.get("x", []), float)
         y = np.asarray(prof_bc.get("y", []), float)
-        target_bu = float(prof_bc.get("target", np.nan))
-        cut_str = f"{target_bu:.6f}".rstrip("0").rstrip(".") if np.isfinite(target_bu) else "unknown"
-        fname = safe_filename(f"{specimen_name}_rho_vs_Bc_at_Bu_{cut_str}") + ".txt"
-        _write_xy(export_dir / fname, "Bc_T\trho", np.column_stack([x, y]))
+        fname = safe_filename(
+            f"{specimen_name}_rho_vs_Bc_at_Bu_{_cut(float(prof_bc.get('target', np.nan)))}") + ".txt"
+        _write_xy(export_dir / fname, f"Bc_T\t{rho_label}", np.column_stack([x, y]))
 
     prof_bu = bundle.get("vertical", None)
     if prof_bu is not None:
         x = np.asarray(prof_bu.get("x", []), float)
         y = np.asarray(prof_bu.get("y", []), float)
-        target_bc = float(prof_bu.get("target", np.nan))
-        cut_str = f"{target_bc:.6f}".rstrip("0").rstrip(".") if np.isfinite(target_bc) else "unknown"
-        fname = safe_filename(f"{specimen_name}_rho_vs_Bu_at_Bc_{cut_str}") + ".txt"
-        _write_xy(export_dir / fname, "Bu_T\trho", np.column_stack([x, y]))
+        fname = safe_filename(
+            f"{specimen_name}_rho_vs_Bu_at_Bc_{_cut(float(prof_bu.get('target', np.nan)))}") + ".txt"
+        _write_xy(export_dir / fname, f"Bu_T\t{rho_label}", np.column_stack([x, y]))
 
     track = bundle.get("track", None)
     if track is not None:
@@ -7218,77 +7149,75 @@ def export_forc_profiles_txt(
         bu = bu[ok]
         rho = rho[ok] if rho.shape == ok.shape else np.full(bc.shape, np.nan)
         if drop_last_tracking_point and bc.size > 1:
-            bc = bc[:-1]
-            bu = bu[:-1]
-            rho = rho[:-1]
+            bc, bu, rho = bc[:-1], bu[:-1], rho[:-1]
         fname = safe_filename(f"{specimen_name}_Bu_vs_Bc_tracking") + ".txt"
-        _write_xy(export_dir / fname, "Bc_T\tBu_T\trho", np.column_stack([bc, bu, rho]))
+        _write_xy(export_dir / fname, f"Bc_T\tBu_T\t{rho_label}",
+                  np.column_stack([bc, bu, rho]))
+
+
+def _normalized_rho_in_window(out, pct):
+    """rho of a process_forc result scaled by a percentile of |rho| in its plot window."""
+    Ha_vals = np.asarray(out["Ha_vals_used"], float)
+    Hb_vals = np.asarray(out["Hb_vals_used"], float)
+    rho = np.asarray(out["rho"], float)
+    lim = out["plot_limits"]
+    vmax_win = rho_window_vmax(
+        Ha_vals, Hb_vals, rho, pct=float(pct),
+        Bu_min=lim["Bu_min_lim"], Bu_max=lim["Bu_max_lim"],
+        Bc_min=lim["Bc_min_lim"], Bc_max=lim["Bc_max_lim"],
+    )
+    return Ha_vals, Hb_vals, rho / vmax_win, vmax_win
+
 
 def _plot_auto_forc_profiles_single(
     out: Dict[str, object],
     smooth_sigma_bins: Optional[float] = 1.0,
     pct: float = 100.0,
     rho_frac_cutoff: float = 0.01,
-    n_centers: int = 200,
+    n_centers: Optional[int] = None,
     export_txt: bool = True,
     export_png: bool = True,
     print_summary: bool = True,
     title_prefix: Optional[str] = None,
     figsize: Tuple[float, float] = (10.5, 4.5),
     dpi=120,
-    export_dpi=300,
+    export_dpi=None,
     return_data: bool = False,
 ):
-    Ha_vals = np.asarray(out.get("Ha_vals_used"), float)
-    Hb_vals = np.asarray(out.get("Hb_vals_used"), float)
-    rho = np.asarray(out["rho"], float)
-
-    Bu_min_lim = out["plot_limits"]["Bu_min_lim"]
-    Bu_max_lim = out["plot_limits"]["Bu_max_lim"]
-    Bc_min_lim = out["plot_limits"]["Bc_min_lim"]
-    Bc_max_lim = out["plot_limits"]["Bc_max_lim"]
-
+    Ha_vals, Hb_vals, rho_u, vmax_win = _normalized_rho_in_window(out, pct)
+    lim = out["plot_limits"]
     sample_title = out.get("sample_title", "Sample")
+    export_dpi = int(out.get("export_dpi", 300)) if export_dpi is None else int(export_dpi)
     # Resolve (and create) the output directory only when something will
     # actually be written there, so a plot-only call leaves no empty folders.
     profiles_dir = get_forc_profiles_dir(out) if (export_txt or export_png) else None
 
-    vmax_win = _rho_window_vmax_bu_bc(
-        Ha_vals, Hb_vals, rho,
-        pct=float(pct),
-        Bu_min=Bu_min_lim,
-        Bu_max=Bu_max_lim,
-        Bc_min=Bc_min_lim,
-        Bc_max=Bc_max_lim,
-    )
-    rho_u = rho / vmax_win
-
     bundle = build_bounded_peak_profile_bundle(
         Ha_vals, Hb_vals, rho_u,
-        Bu_min=Bu_min_lim,
-        Bu_max=Bu_max_lim,
-        Bc_min=Bc_min_lim,
-        Bc_max=Bc_max_lim,
+        Bu_min=lim["Bu_min_lim"], Bu_max=lim["Bu_max_lim"],
+        Bc_min=lim["Bc_min_lim"], Bc_max=lim["Bc_max_lim"],
         rho_frac_cutoff=float(rho_frac_cutoff),
-        n_centers=int(n_centers),
+        n_centers=n_centers,
         smooth_sigma_bins=smooth_sigma_bins,
-        dpi=dpi,
     )
 
     if print_summary:
         print_bounded_peak_summary(bundle)
-
     if export_txt:
-        export_forc_profiles_txt(bundle, specimen_name=sample_title, out_dir=profiles_dir)
+        export_forc_profiles_txt(bundle, specimen_name=sample_title,
+                                 out_dir=profiles_dir, rho_label="rho_norm")
 
     if title_prefix is None:
         title_prefix = f"{sample_title} — "
-
-    fig = plot_bounded_peak_profiles(bundle, title_prefix=title_prefix, show_plot=False, return_figure=True)
+    fig = plot_bounded_peak_profiles(bundle, title_prefix=title_prefix,
+                                     figsize=figsize, dpi=dpi,
+                                     ylabel=r"Normalized $\rho$",
+                                     show_plot=False, return_figure=True)
 
     png_path = None
     if export_png:
-        png_path = export_figure(fig, filename=f"{sample_title}_auto_profiles.png", out_dir=profiles_dir, dpi=export_dpi, close=False)
+        png_path = export_figure(fig, filename=f"{sample_title}_auto_profiles.png",
+                                 out_dir=profiles_dir, dpi=export_dpi, close=False)
         print(f"Saved: {png_path}")
 
     plt.show()
@@ -7303,6 +7232,7 @@ def _plot_auto_forc_profiles_single(
         }
     return None
 
+
 def _plot_custom_forc_profiles_single(
     out: Dict[str, object],
     user_Bu: float = 0.0,
@@ -7310,8 +7240,7 @@ def _plot_custom_forc_profiles_single(
     smooth_sigma_bins: Optional[float] = 1.0,
     pct: float = 100.0,
     rho_frac_cutoff: float = 0.01,
-    n_centers: int = 200,
-    n_profile_pts: int = 400,
+    n_centers: Optional[int] = None,
     export_txt: bool = False,
     export_custom_txt: bool = True,
     export_png: bool = True,
@@ -7321,216 +7250,95 @@ def _plot_custom_forc_profiles_single(
     export_dpi: Optional[int] = None,
     return_data: bool = False,
 ):
-    Ha_vals = np.asarray(out.get("Ha_vals_used"), float)
-    Hb_vals = np.asarray(out.get("Hb_vals_used"), float)
-    rho = np.asarray(out["rho"], float)
-
-    Bu_min_lim = out["plot_limits"]["Bu_min_lim"]
-    Bu_max_lim = out["plot_limits"]["Bu_max_lim"]
-    Bc_min_lim = out["plot_limits"]["Bc_min_lim"]
-    Bc_max_lim = out["plot_limits"]["Bc_max_lim"]
-
+    Ha_vals, Hb_vals, rho_u, vmax_win = _normalized_rho_in_window(out, pct)
+    lim = out["plot_limits"]
+    Bu_min_lim, Bu_max_lim = lim["Bu_min_lim"], lim["Bu_max_lim"]
+    Bc_min_lim, Bc_max_lim = lim["Bc_min_lim"], lim["Bc_max_lim"]
     sample_title = out.get("sample_title", "Sample")
-    # Resolve (and create) the output directory only when something will
-    # actually be written there, so a plot-only call leaves no empty folders.
+    export_dpi = int(out.get("export_dpi", 300)) if export_dpi is None else int(export_dpi)
     profiles_dir = (get_forc_profiles_dir(out)
                     if (export_txt or export_custom_txt or export_png) else None)
-    export_dpi = int(out.get("export_dpi", 300)) if export_dpi is None else int(export_dpi)
 
-    def _export_xy_profile_txt(x, y, specimen_name, suffix, xlabel, ylabel="rho_norm", out_dir=None) -> Path:
-        filename = safe_filename(f"{specimen_name}_{suffix}") + ".txt"
-        out_path = as_path(out_dir) / filename if out_dir is not None else as_path(filename)
-        ensure_parent_dir(out_path)
-        arr = np.column_stack([np.asarray(x, float), np.asarray(y, float)])
-        np.savetxt(out_path, arr, fmt="%.10g", delimiter="	", header=f"{xlabel}	{ylabel}", comments="")
-        return out_path
+    # Profiles are extracted exactly as in the automatic path: grid cells
+    # within one step of the cut, binned at the grid step and smoothed by
+    # smooth_sigma_bins bins.
+    prof_bc = slice_profile_smoothed(
+        Ha_vals, Hb_vals, rho_u, mode="Bu", target=float(user_Bu),
+        x_min=Bc_min_lim, x_max=Bc_max_lim, smooth_sigma_bins=smooth_sigma_bins)
+    prof_bu = slice_profile_smoothed(
+        Ha_vals, Hb_vals, rho_u, mode="Bc", target=float(user_Bc),
+        x_min=Bu_min_lim, x_max=Bu_max_lim, smooth_sigma_bins=smooth_sigma_bins)
+    user_profile_Bc = float(prof_bc["peak"].get("peak_x", np.nan))
+    user_profile_Bu = float(prof_bu["peak"].get("peak_x", np.nan))
+    user_profile_FWHM = float(prof_bu["peak"].get("fwhm", np.nan))
 
-    vmax_win = _rho_window_vmax_bu_bc(
-        Ha_vals, Hb_vals, rho,
-        pct=float(pct),
-        Bu_min=Bu_min_lim,
-        Bu_max=Bu_max_lim,
-        Bc_min=Bc_min_lim,
-        Bc_max=Bc_max_lim,
-    )
-    rho_u = rho / vmax_win
-
-    bundle = build_bounded_peak_profile_bundle(
-        Ha_vals, Hb_vals, rho_u,
-        Bu_min=Bu_min_lim,
-        Bu_max=Bu_max_lim,
-        Bc_min=Bc_min_lim,
-        Bc_max=Bc_max_lim,
-        rho_frac_cutoff=float(rho_frac_cutoff),
-        n_centers=int(n_centers),
-        smooth_sigma_bins=smooth_sigma_bins,
-        dpi=dpi,
-    )
-
+    bundle = None
+    if export_txt or return_data:
+        bundle = build_bounded_peak_profile_bundle(
+            Ha_vals, Hb_vals, rho_u,
+            Bu_min=Bu_min_lim, Bu_max=Bu_max_lim,
+            Bc_min=Bc_min_lim, Bc_max=Bc_max_lim,
+            rho_frac_cutoff=float(rho_frac_cutoff),
+            n_centers=n_centers,
+            smooth_sigma_bins=smooth_sigma_bins,
+        )
     if export_txt:
-        export_forc_profiles_txt(bundle, specimen_name=sample_title, out_dir=profiles_dir)
-
-    Ha2D, Hb2D = np.meshgrid(Ha_vals, Hb_vals, indexing="ij")
-    Bu2D = 0.5 * (Hb2D + Ha2D)
-    Bc2D = 0.5 * (Hb2D - Ha2D)
-    win = np.isfinite(rho_u)
-    if Bu_min_lim is not None:
-        win &= (Bu2D >= float(Bu_min_lim))
-    if Bu_max_lim is not None:
-        win &= (Bu2D <= float(Bu_max_lim))
-    if Bc_min_lim is not None:
-        win &= (Bc2D >= float(Bc_min_lim))
-    if Bc_max_lim is not None:
-        win &= (Bc2D <= float(Bc_max_lim))
-    if not np.any(win):
-        raise ValueError("No finite rho values found inside the bounded Bu/Bc window.")
-
-    rho_win = np.where(win, rho_u, np.nan)
-    imax = np.nanargmax(rho_win)
-    peak_Bu = float(Bu2D.ravel()[imax])
-    peak_Bc = float(Bc2D.ravel()[imax])
-    peak_rho = float(rho_u.ravel()[imax])
-
-    interp = RegularGridInterpolator((Ha_vals, Hb_vals), rho_u, bounds_error=False, fill_value=np.nan)
-
-    def _smooth_profile(y, sigma):
-        if sigma in (None, 0, 0.0):
-            return np.asarray(y, float)
-        return gaussian_smooth_1d_nan(y, sigma_bins=float(sigma))
-
-    def _sample_bu_profile_at_bc(Bc_fixed, Bu_min, Bu_max, npts=400):
-        Bu_axis = np.linspace(Bu_min, Bu_max, int(npts))
-        Hb_s = Bu_axis + float(Bc_fixed)
-        Ha_s = Bu_axis - float(Bc_fixed)
-        prof = interp(np.column_stack([Ha_s, Hb_s]))
-        return Bu_axis, _smooth_profile(prof, smooth_sigma_bins)
-
-    def _sample_bc_profile_at_bu(Bu_fixed, Bc_min, Bc_max, npts=400):
-        Bc_axis = np.linspace(Bc_min, Bc_max, int(npts))
-        Hb_s = float(Bu_fixed) + Bc_axis
-        Ha_s = float(Bu_fixed) - Bc_axis
-        prof = interp(np.column_stack([Ha_s, Hb_s]))
-        return Bc_axis, _smooth_profile(prof, smooth_sigma_bins)
-
-    Bu_axis_peak, prof_bu_peak = _sample_bu_profile_at_bc(peak_Bc, Bu_min_lim, Bu_max_lim, npts=n_profile_pts)
-    Bu_axis_user, prof_bu_user = _sample_bu_profile_at_bc(user_Bc, Bu_min_lim, Bu_max_lim, npts=n_profile_pts)
-    Bc_axis_peak, prof_bc_peak = _sample_bc_profile_at_bu(peak_Bu, Bc_min_lim, Bc_max_lim, npts=n_profile_pts)
-    Bc_axis_user, prof_bc_user = _sample_bc_profile_at_bu(user_Bu, Bc_min_lim, Bc_max_lim, npts=n_profile_pts)
-
-    peak_profile_bc = profile_peak_and_fwhm(Bc_axis_peak, prof_bc_peak, use_abs=False)
-    peak_profile_bu = profile_peak_and_fwhm(Bu_axis_peak, prof_bu_peak, use_abs=False)
-    user_profile_bc = profile_peak_and_fwhm(Bc_axis_user, prof_bc_user, use_abs=False)
-    user_profile_bu = profile_peak_and_fwhm(Bu_axis_user, prof_bu_user, use_abs=False)
-
-    peak_profile_Bc = float(peak_profile_bc.get("peak_x", np.nan))
-    peak_profile_Bu = float(peak_profile_bu.get("peak_x", np.nan))
-    peak_profile_FWHM = float(peak_profile_bu.get("fwhm", np.nan))
-
-    user_profile_Bc = float(user_profile_bc.get("peak_x", np.nan))
-    user_profile_Bu = float(user_profile_bu.get("peak_x", np.nan))
-    user_profile_FWHM = float(user_profile_bu.get("fwhm", np.nan))
+        export_forc_profiles_txt(bundle, specimen_name=sample_title,
+                                 out_dir=profiles_dir, rho_label="rho_norm")
 
     custom_export_paths = {}
     if export_custom_txt:
-        specimen_name_custom = f"{sample_title}_custom"
-        p1 = _export_xy_profile_txt(Bu_axis_user, prof_bu_user, specimen_name_custom, f"Bu_profile_at_Bc_{user_Bc:.6f}T", "Bu_T", out_dir=profiles_dir)
-        p2 = _export_xy_profile_txt(Bc_axis_user, prof_bc_user, specimen_name_custom, f"Bc_profile_at_Bu_{user_Bu:.6f}T", "Bc_T", out_dir=profiles_dir)
-        custom_export_paths = {"custom_bu_profile_path": str(p1), "custom_bc_profile_path": str(p2)}
+        paths = []
+        for prof, suffix, xlabel in (
+                (prof_bu, f"Bu_profile_at_Bc_{float(user_Bc):.6f}T", "Bu_T"),
+                (prof_bc, f"Bc_profile_at_Bu_{float(user_Bu):.6f}T", "Bc_T")):
+            path = as_path(profiles_dir) / (safe_filename(f"{sample_title}_custom_{suffix}") + ".txt")
+            ensure_parent_dir(path)
+            np.savetxt(path, np.column_stack([prof["x"], prof["y"]]), fmt="%.10g",
+                       delimiter="\t", header=f"{xlabel}\trho_norm", comments="")
+            paths.append(path)
+        custom_export_paths = {"custom_bu_profile_path": str(paths[0]),
+                               "custom_bc_profile_path": str(paths[1])}
         if print_summary:
-            print(f"Saved custom Bu profile to: {p1}")
-            print(f"Saved custom Bc profile to: {p2}")
+            print(f"Saved custom Bu profile to: {paths[0]}")
+            print(f"Saved custom Bc profile to: {paths[1]}")
 
     if print_summary:
-        # print("\nBounded peak inside plot window:")
-        # print(f"  Peak Bu = {peak_Bu:.6f} T")
-        # print(f"  Peak Bc = {peak_Bc:.6f} T")
-        # print(f"  Peak rho = {peak_rho:.6f}")
-        # if np.isfinite(peak_profile_Bu):
-        #     print(f"  Peak profile Bu = {peak_profile_Bu:.6f} T")
-        # if np.isfinite(peak_profile_Bc):
-        #     print(f"  Peak profile Bc = {peak_profile_Bc:.6f} T")
-        # if np.isfinite(peak_profile_FWHM):
-        #     print(f"  Peak Bu-profile FWHM = {peak_profile_FWHM:.6f} T")
-        if np.isfinite(user_profile_Bu) or np.isfinite(user_profile_Bc) or np.isfinite(user_profile_FWHM):
-            print("\nCustom profiles:")
-            if np.isfinite(user_profile_Bu):
-                print(f"  Custom profile Peak Bu = {user_profile_Bu:.6f} T")
-            if np.isfinite(user_profile_Bc):
-                print(f"  Custom profile Peak Bc = {user_profile_Bc:.6f} T")
-            if np.isfinite(user_profile_FWHM):
-                print(f"  Custom Bu-profile FWHM = {user_profile_FWHM:.6f} T")
+        print("\nCustom profiles:")
+        if np.isfinite(user_profile_Bu):
+            print(f"  Custom profile Peak Bu = {user_profile_Bu:.6f} T")
+        if np.isfinite(user_profile_Bc):
+            print(f"  Custom profile Peak Bc = {user_profile_Bc:.6f} T")
+        if np.isfinite(user_profile_FWHM):
+            print(f"  Custom Bu-profile FWHM = {user_profile_FWHM:.6f} T")
 
     fig, axes = plt.subplots(1, 2, figsize=figsize, dpi=dpi)
-
-    ax = axes[0]
-    # ax.plot(Bc_axis_peak * 1e3, prof_bc_peak, ls="--", lw=1.5, color="0.5",
-    #         label=f"Peak Bu slice at Bu={peak_Bu:.2f} T")
-    ax.plot(Bc_axis_user, prof_bc_user, lw=1.2)
-    ax.axhline(0, ls="--", lw=0.8, color="0.4", alpha=0.8)
-    ax.axvline(0, ls="--", lw=0.8, color="0.4", alpha=0.8)
-    ax.set_xlim(Bc_min_lim, Bc_max_lim)
-    # if np.isfinite(peak_profile_Bc):
-    #     ax.axvline(peak_profile_Bc, ls="--", lw=1.2, color="0.5", alpha=0.9)
-    if np.isfinite(user_profile_Bc):
-        ax.axvline(user_profile_Bc, ls="--", lw=1.0, color="0.5", alpha=0.9)
-    txt_bc = []
-    # if np.isfinite(peak_profile_Bc):
-    #     txt_bc.append(f"Peak Bc = {peak_profile_Bc:.2f} T")
-    if np.isfinite(user_profile_Bc):
-        # txt_bc.append(f"Custom Bc slice at Bu={user_Bu:.4g} T")
-        txt_bc.append(f"Peak Bc = {user_profile_Bc:.4f} T")
-    if txt_bc:
-        ax.text(
-            0.4, 0.98, "\n".join(txt_bc),
-            transform=ax.transAxes,
-            va="top", ha="left",
-        )
-    ax.set_xlabel("Bc (T)")
-    ax.set_ylabel(r"Normalized $\rho$")
-    ax.set_title(f"{sample_title} - Horizontal at Bu = {user_Bu:.6g} T".strip(), fontsize=10)
-    # ax.legend()
-
-    ax = axes[1]
-    # ax.plot(Bu_axis_peak * 1e3, prof_bu_peak, ls="--", lw=1.5, color="0.5",
-    #         label=f"Peak Bc slice at Bc={peak_Bc*1e3:.2f} mT")
-    ax.plot(Bu_axis_user, prof_bu_user, lw=1.2)
-    ax.axhline(0, ls="--", lw=0.8, color="0.4", alpha=0.8)
-    ax.axvline(0, ls="--", lw=0.8, color="0.4", alpha=0.8)
-    ax.set_xlim(Bu_min_lim, Bu_max_lim)
-    # if np.isfinite(peak_profile_Bu):
-    #     ax.axvline(peak_profile_Bu, ls="--", lw=1.2, color="0.5", alpha=0.9)
-    if np.isfinite(user_profile_Bu):
-        ax.axvline(user_profile_Bu, ls="--", lw=1.0, color="0.5", alpha=0.9)
-    # if np.isfinite(user_profile_FWHM):
-    #     x_left = float(user_profile_bu.get("left_x", np.nan))
-    #     x_right = float(user_profile_bu.get("right_x", np.nan))
-    #     half_y = float(user_profile_bu.get("half_y", np.nan))
-    #     if np.isfinite(x_left) and np.isfinite(x_right) and np.isfinite(half_y):
-    #         ax.hlines(half_y, x_left, x_right, ls="--", lw=1.2, color="0.5", alpha=0.9)
-    txt_bu = []
-    # if np.isfinite(peak_profile_Bu):
-    #     txt_bu.append(f"Peak Bu = {peak_profile_Bu*1e3:.2f} mT")
-    if np.isfinite(user_profile_Bu):
-        # txt_bu.append(f"Custom Bu slice at Bc={user_Bc:.4f} T")
-        txt_bu.append(f"Peak Bu = {user_profile_Bu:.4f} T")
-    if np.isfinite(user_profile_FWHM):
-        txt_bu.append(f"FWHM = {user_profile_FWHM:.4f} T")
-    if txt_bu:
-        ax.text(
-            0.68, 0.98, "\n".join(txt_bu),
-            transform=ax.transAxes,
-            va="top", ha="left",
-        )
-    ax.set_xlabel("Bu (T)")
-    ax.set_ylabel(r"Normalized $\rho$")
-    ax.set_title(f"{sample_title} - Vertical at Bc = {user_Bc:.6g} T".strip(), fontsize=10)
-    # ax.legend()
-    
+    panels = (
+        (axes[0], prof_bc, user_profile_Bc, [f"Peak Bc = {user_profile_Bc:.4f} T"],
+         "Bc (T)", f"Horizontal at Bu = {float(user_Bu):.6g} T", 0.4),
+        (axes[1], prof_bu, user_profile_Bu,
+         [f"Peak Bu = {user_profile_Bu:.4f} T", f"FWHM = {user_profile_FWHM:.4f} T"],
+         "Bu (T)", f"Vertical at Bc = {float(user_Bc):.6g} T", 0.68),
+    )
+    for ax, prof, peak_x, notes, xlabel, title, text_x in panels:
+        ax.plot(prof["x"], prof["y"], lw=1.2)
+        ax.axhline(0, ls="--", lw=0.8, color="0.4", alpha=0.8)
+        ax.axvline(0, ls="--", lw=0.8, color="0.4", alpha=0.8)
+        ax.set_xlim(prof["x_min"], prof["x_max"])
+        if np.isfinite(peak_x):
+            ax.axvline(peak_x, ls="--", lw=1.0, color="0.5", alpha=0.9)
+            notes = [t for t in notes if "nan" not in t]
+            ax.text(text_x, 0.98, "\n".join(notes), transform=ax.transAxes,
+                    va="top", ha="left")
+        ax.set_xlabel(xlabel)
+        ax.set_ylabel(r"Normalized $\rho$")
+        ax.set_title(f"{sample_title} - {title}", fontsize=10)
     fig.subplots_adjust(left=0.08, right=0.98, bottom=0.12, top=0.88, wspace=0.25)
 
     png_path = None
     if export_png:
-        png_path = export_figure(fig, filename=f"{sample_title}_custom_profiles.png", out_dir=profiles_dir, dpi=export_dpi, close=False)
+        png_path = export_figure(fig, filename=f"{sample_title}_custom_profiles.png",
+                                 out_dir=profiles_dir, dpi=export_dpi, close=False)
         print(f"Saved: {png_path}")
 
     plt.show()
@@ -7538,25 +7346,19 @@ def _plot_custom_forc_profiles_single(
     if return_data:
         return {
             "bundle": bundle,
-            "peak_Bu": peak_Bu,
-            "peak_Bc": peak_Bc,
-            "peak_rho": peak_rho,
-            "peak_profile_Bu": peak_profile_Bu,
-            "peak_profile_Bc": peak_profile_Bc,
-            "peak_profile_FWHM": peak_profile_FWHM,
+            "vmax_win": vmax_win,
+            "peak_Bu": bundle["peak"]["bu"],
+            "peak_Bc": bundle["peak"]["bc"],
+            "peak_rho": bundle["peak"]["rho"],
             "user_Bu": float(user_Bu),
             "user_Bc": float(user_Bc),
             "user_profile_Bu": user_profile_Bu,
             "user_profile_Bc": user_profile_Bc,
             "user_profile_FWHM": user_profile_FWHM,
-            "Bu_axis_peak": Bu_axis_peak,
-            "prof_bu_peak": prof_bu_peak,
-            "Bu_axis_user": Bu_axis_user,
-            "prof_bu_user": prof_bu_user,
-            "Bc_axis_peak": Bc_axis_peak,
-            "prof_bc_peak": prof_bc_peak,
-            "Bc_axis_user": Bc_axis_user,
-            "prof_bc_user": prof_bc_user,
+            "Bu_axis_user": prof_bu["x"],
+            "prof_bu_user": prof_bu["y"],
+            "Bc_axis_user": prof_bc["x"],
+            "prof_bc_user": prof_bc["y"],
             "profiles_dir": str(profiles_dir) if profiles_dir is not None else None,
             "profiles_png_path": str(png_path) if png_path is not None else None,
             **custom_export_paths,
@@ -7588,18 +7390,6 @@ def export_figure(
 # ============================================================
 # Unified mode wrapper + list-aware output helpers
 # ============================================================
-
-# Preserve the original single/stack implementation
-
-def _is_out_list(obj) -> bool:
-    return isinstance(obj, list)
-
-def _iter_outs(obj):
-    if isinstance(obj, list):
-        for item in obj:
-            yield item
-    else:
-        yield obj
 
 def _derive_common_sample_title(files) -> str:
     """Best-effort common stem for stacked inputs."""
@@ -7653,9 +7443,15 @@ def _process_forc_magic(
 
             use_stack = len(synthetic_files) > 1
             core_path = str(specimen_dir if use_stack else synthetic_files[0])
+            # With several specimens, a user title is a prefix, so that their
+            # figures and exports do not overwrite one another.
+            if sample_title and len(by_specimen) > 1:
+                title = f"{sample_title}_{specimen}"
+            else:
+                title = sample_title or specimen
             one_out = _process_forc_single(
                 path=core_path,
-                sample_title=sample_title or specimen,
+                sample_title=title,
                 stack=use_stack,
                 stack_glob="*.txt",
                 stack_method=stack_method,
@@ -7700,7 +7496,9 @@ def process_forc(
         sample_title: Title used on figures and export filenames. When None,
             derived automatically: the filename stem in modes ``"i"`` and
             ``"b"``, the common stem of the matched files in ``"s"``, and the
-            specimen name in ``"m"``.
+            specimen name in ``"m"``. Where one call yields several results
+            (mode ``"b"``, or ``"m"`` with several specimens) a given title
+            is used as a prefix to each file stem or specimen name.
         mode: ``"i"`` processes one raw MicroMag file; ``"m"`` a MagIC
             measurements table, dispatching automatically to single, stacked,
             or batch treatment from its specimen/experiment/sequence fields;
@@ -7733,10 +7531,12 @@ def process_forc(
                 curves; the defaults suit MicroMag exports.
         Reference-curve subtraction:
             do_reference_subtract: Subtract a reference reversal curve from
-                the family before display (default False). This does not
-                change rho.
-            reference_curve: ``"lowest_reversal"`` (default) or
-                ``"first_measured"``.
+                the family (default False). This aids inspection of the
+                curves and leaves rho essentially unchanged; readings beyond
+                the field range of the reference curve are dropped.
+            reference_curve: ``"lowest_reversal"`` (default), which spans
+                the whole field range, or ``"first_measured"``, which is
+                short and so drops most of each curve.
         Regridding:
             do_regrid: Interpolate the curves onto a regular field grid before
                 gridding (default False). Not needed for accuracy: by default
@@ -7854,7 +7654,7 @@ def process_forc(
             path=path,
             stack=True,
             stack_glob=file_type,
-            verbose=bool(kwargs.get("verbose", True)),
+            verbose=False,   # _process_forc_single reports the files
         )
         auto_title = _derive_common_sample_title(files)
         return _process_forc_single(
@@ -7875,10 +7675,12 @@ def process_forc(
     )
     outs = []
     for fp in files:
-        auto_title = Path(fp).stem
+        # A user title is a prefix, so that the files' figures and exports
+        # do not overwrite one another.
+        stem = Path(fp).stem
         one_out = _process_forc_single(
             path=str(fp),
-            sample_title=user_title or auto_title,
+            sample_title=f"{user_title}_{stem}" if user_title else stem,
             stack=False,
             stack_glob=file_type,
             stack_method=stack_method,
@@ -7924,56 +7726,59 @@ def plot_auto_forc_profiles(
     smooth_sigma_bins: Optional[float] = 1.0,
     pct: float = 100.0,
     rho_frac_cutoff: float = 0.01,
-    n_centers: int = 200,
+    n_centers: Optional[int] = None,
     export_txt: bool = True,
     export_png: bool = True,
     print_summary: bool = True,
     title_prefix: Optional[str] = None,
     figsize: Tuple[float, float] = (10.5, 4.5),
     dpi=120,
-    export_dpi=300,
+    export_dpi: Optional[int] = None,
     return_data: bool = False,
 ):
-    """
-    List-aware wrapper for automatic profile plotting.
-    """
-    if _is_out_list(out):
-        results = []
-        for one_out in out:
-            results.append(
-                _plot_auto_forc_profiles_single(
-                    one_out,
-                    smooth_sigma_bins=smooth_sigma_bins,
-                    pct=pct,
-                    rho_frac_cutoff=rho_frac_cutoff,
-                    n_centers=n_centers,
-                    export_txt=export_txt,
-                    export_png=export_png,
-                    print_summary=print_summary,
-                    title_prefix=title_prefix,
-                    figsize=figsize,
-                    dpi=dpi,
-                    export_dpi=export_dpi,
-                    return_data=return_data,
-                )
-            )
-        return results if return_data else None
+    """Plot and export the profiles through the peak of the FORC distribution.
 
-    return _plot_auto_forc_profiles_single(
-        out,
-        smooth_sigma_bins=smooth_sigma_bins,
-        pct=pct,
-        rho_frac_cutoff=rho_frac_cutoff,
-        n_centers=n_centers,
-        export_txt=export_txt,
-        export_png=export_png,
-        print_summary=print_summary,
-        title_prefix=title_prefix,
-        figsize=figsize,
-        dpi=dpi,
-        export_dpi=export_dpi,
-        return_data=return_data,
-    )
+    The distribution is normalized by a percentile (``pct``) of |rho| in the
+    plot window. The horizontal profile (rho against Bc at the peak Bu) and
+    the vertical profile (rho against Bu at the peak Bc) are binned at the
+    grid step and smoothed, and the crest is tracked in each coercivity bin
+    (:func:`ridge_profile`).
+
+    Args:
+        out: A :func:`process_forc` result, or a list of them.
+        smooth_sigma_bins: Gaussian sigma of the profile smoothing, in bins.
+        pct: Percentile of |rho| in the window used for normalization.
+        rho_frac_cutoff: Amplitude floor, as a fraction of the maximum, for
+            the crest tracking.
+        n_centers: Number of coercivity bins for the crest tracking; by
+            default they are spaced by one grid step.
+        export_txt: Write the profiles as text files.
+        export_png: Save the figure.
+        print_summary: Print the peak location and profile metrics.
+        title_prefix: Prefix of the panel titles; the sample title when None.
+        figsize: Figure size.
+        dpi: Display resolution.
+        export_dpi: Resolution of the saved figure; ``out['export_dpi']``
+            when None.
+        return_data: Return the profiles.
+
+    Returns:
+        None, or with ``return_data`` a dict (a list of dicts for a list of
+        results) holding the profile ``bundle``, the normalized ``rho_u``,
+        the normalization ``vmax_win`` and the output paths.
+    """
+    outs, was_list = _as_out_list(out)
+    results = [_plot_auto_forc_profiles_single(
+        one, smooth_sigma_bins=smooth_sigma_bins, pct=pct,
+        rho_frac_cutoff=rho_frac_cutoff, n_centers=n_centers,
+        export_txt=export_txt, export_png=export_png,
+        print_summary=print_summary, title_prefix=title_prefix,
+        figsize=figsize, dpi=dpi, export_dpi=export_dpi,
+        return_data=return_data) for one in outs]
+    if not return_data:
+        return None
+    return results if was_list else results[0]
+
 
 def plot_custom_forc_profiles(
     out,
@@ -7982,60 +7787,44 @@ def plot_custom_forc_profiles(
     smooth_sigma_bins: Optional[float] = 1.0,
     pct: float = 100.0,
     rho_frac_cutoff: float = 0.01,
-    n_centers: int = 200,
-    n_profile_pts: int = 400,
+    n_centers: Optional[int] = None,
     export_txt: bool = False,
     export_custom_txt: bool = True,
     export_png: bool = True,
     print_summary: bool = True,
     figsize: Tuple[float, float] = (10.5, 4.5),
     dpi: int = 120,
-    export_dpi: int = 300,
+    export_dpi: Optional[int] = None,
     return_data: bool = False,
 ):
-    """
-    List-aware wrapper for custom profile plotting.
-    """
-    if _is_out_list(out):
-        results = []
-        for one_out in out:
-            results.append(
-                _plot_custom_forc_profiles_single(
-                    one_out,
-                    user_Bu=user_Bu,
-                    user_Bc=user_Bc,
-                    smooth_sigma_bins=smooth_sigma_bins,
-                    pct=pct,
-                    rho_frac_cutoff=rho_frac_cutoff,
-                    n_centers=n_centers,
-                    n_profile_pts=n_profile_pts,
-                    export_txt=export_txt,
-                    export_custom_txt=export_custom_txt,
-                    export_png=export_png,
-                    print_summary=print_summary,
-                    figsize=figsize,
-                    dpi=dpi,
-                    export_dpi=export_dpi,
-                    return_data=return_data,
-                )
-            )
-        return results if return_data else None
+    """Plot and export profiles of the FORC distribution at chosen cuts.
 
-    return _plot_custom_forc_profiles_single(
-        out,
-        user_Bu=user_Bu,
-        user_Bc=user_Bc,
-        smooth_sigma_bins=smooth_sigma_bins,
-        pct=pct,
-        rho_frac_cutoff=rho_frac_cutoff,
-        n_centers=n_centers,
-        n_profile_pts=n_profile_pts,
-        export_txt=export_txt,
-        export_custom_txt=export_custom_txt,
-        export_png=export_png,
-        print_summary=print_summary,
-        figsize=figsize,
-        dpi=dpi,
-        export_dpi=export_dpi,
-        return_data=return_data,
-    )
+    As :func:`plot_auto_forc_profiles`, but the horizontal profile is taken
+    at ``Bu = user_Bu`` and the vertical profile at ``Bc = user_Bc``. The
+    profiles are extracted in the same way (binned at the grid step and
+    smoothed by ``smooth_sigma_bins`` bins).
+
+    Args:
+        out: A :func:`process_forc` result, or a list of them.
+        user_Bu: Bias field of the horizontal profile, in tesla.
+        user_Bc: Coercivity of the vertical profile, in tesla.
+        export_txt: Also write the bounded-peak profiles and crest track.
+        export_custom_txt: Write the two custom profiles as text files.
+        Other arguments: As for :func:`plot_auto_forc_profiles`.
+
+    Returns:
+        None, or with ``return_data`` a dict (a list for a list of results)
+        with the profiles, their peak metrics and the output paths.
+    """
+    outs, was_list = _as_out_list(out)
+    results = [_plot_custom_forc_profiles_single(
+        one, user_Bu=user_Bu, user_Bc=user_Bc,
+        smooth_sigma_bins=smooth_sigma_bins, pct=pct,
+        rho_frac_cutoff=rho_frac_cutoff, n_centers=n_centers,
+        export_txt=export_txt, export_custom_txt=export_custom_txt,
+        export_png=export_png, print_summary=print_summary,
+        figsize=figsize, dpi=dpi, export_dpi=export_dpi,
+        return_data=return_data) for one in outs]
+    if not return_data:
+        return None
+    return results if was_list else results[0]

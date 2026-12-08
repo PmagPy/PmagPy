@@ -7,6 +7,8 @@ function. The remaining tests exercise the file readers and the field
 conventions against synthetic MicroMag exports written by the fixtures below.
 """
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
@@ -330,22 +332,23 @@ def test_drift_is_recovered_from_the_calibration_points(tmp_path):
     segs = forc.read_segments_raw(str(p), HCal=HCal, verbose=False)
     segs = forc.split_cal_first_point(segs, HCal=HCal)
 
-    drift_at_seg, cal_pos, cal_M = forc.compute_drift_from_cals(segs, fit="linear")
-    assert cal_M.size == 30
-    # The calibration moment climbs linearly by drift_amp across the run.
-    assert cal_M[-1] - cal_M[0] == pytest.approx(drift_amp, rel=1e-9)
-    assert_allclose(np.diff(cal_M), drift_amp / 29, rtol=1e-6)
-
-    corrected = forc.apply_drift_correction(segs, drift_at_seg)
-    cal_after = np.array([s.M[0] for s in corrected if s.kind == "cal"])
-    assert_allclose(cal_after, cal_after[0], atol=1e-18)
+    for model in ("multiplicative", "additive"):
+        corrected, record = forc.drift_correct_segments(
+            segs, fit="linear", model=model, verbose=False)
+        cal_M = np.asarray(record["cal_M"])
+        assert cal_M.size == 30
+        # The calibration moment climbs linearly by drift_amp across the run.
+        assert cal_M[-1] - cal_M[0] == pytest.approx(drift_amp, rel=1e-9)
+        assert_allclose(np.diff(cal_M), drift_amp / 29, rtol=1e-6)
+        cal_after = np.array([s.M[0] for s in corrected if s.kind == "cal"])
+        assert_allclose(cal_after, cal_after[0], rtol=1e-12, atol=1e-18)
 
 
 def test_drift_correction_needs_at_least_two_calibration_points():
     """A single calibration point cannot define a drift trend."""
     one = [forc.Segment(H=np.array([1.0]), M=np.array([1e-6]), idx=0, kind="cal")]
     with pytest.raises(ValueError, match="calibration"):
-        forc.compute_drift_from_cals(one)
+        forc.drift_correct_segments(one, verbose=False)
 
 
 # ------------------------------------------------- reference-curve subtraction
@@ -1379,9 +1382,14 @@ def test_first_point_correction_fires_only_on_a_real_trend():
 
 
 def test_pipeline_can_enable_the_first_point_correction(micromag_file):
-    """The option is reachable from the pipeline and leaves clean data alone."""
+    """The option is reachable from the pipeline and leaves clean data alone.
+
+    The correction replaces endpoint replacement of the first point (which
+    would discard it), so the comparison keeps the first point too.
+    """
     plain = forc.process_forc(mode="i", path=str(micromag_file),
-                                   plot_hyst=False, plot_rho=False, verbose=False)
+                              replace_first=False,
+                              plot_hyst=False, plot_rho=False, verbose=False)
     corrected = forc.process_forc(mode="i", path=str(micromag_file),
                                        correct_first_point=True,
                                        plot_hyst=False, plot_rho=False,
@@ -2029,3 +2037,98 @@ def test_embedded_hysteresis_loop_and_msi_are_not_read_as_curves(tmp_path):
     plain = tmp_path / "plain.forc"
     plain.write_text("MicroMag 2900/3900 Data File (Series 0016.002)\n")
     assert len(forc._drop_embedded_loop_segments(plain, segs, verbose=False)) == len(segs)
+
+
+# ------------------------------------------- review fixes (December 2026)
+
+def _numeric_rows(path):
+    """Every (field, moment) reading of a synthetic SI export, in file order."""
+    _, start = forc.read_header_tags_and_data_start(str(path))
+    rows = []
+    for line in path.read_text().split("\n")[start:]:
+        parsed = forc._parse_first_two_numeric_columns(line.strip())
+        if parsed is not None:
+            rows.append(parsed)
+    return np.array(rows)
+
+
+@pytest.mark.parametrize("layout", ["standard", "compact", "every_reading_blank"])
+def test_magic_export_keeps_every_reading_whatever_the_blank_line_layout(tmp_path, layout):
+    """The export uses the pipeline's segmentation, not the blank-line pattern."""
+    base = tmp_path / "std.txt"
+    write_micromag(base, n_forc=8)
+    lines = base.read_text().split("\n")
+    _, start = forc.read_header_tags_and_data_start(str(base))
+    data = [line for line in lines[start:] if line.strip()]
+    if layout == "compact":
+        lines = lines[:start] + data
+    elif layout == "every_reading_blank":
+        lines = lines[:start] + [x for line in data for x in (line, "")]
+    p = tmp_path / f"{layout}.txt"
+    p.write_text("\n".join(lines))
+
+    out = forc.export_magic_measurements_from_raw(p, out_dir=tmp_path / "magic")
+    runs = forc.read_magic_forc_runs(out)
+    assert len(runs) == 1
+    rows = [r for r in forc._iter_magic_forc_rows(out)]
+    exported = np.array([(r["_field"], r["_moment"]) for r in rows])
+    assert_allclose(exported, _numeric_rows(p), rtol=0, atol=0)
+    names = [r["measurement"] for r in rows]
+    assert len(set(names)) == len(names)
+    assert sum(n.endswith("-0") for n in names) == 8
+
+
+def test_coercivity_distribution_area_on_uneven_reversal_steps():
+    """A uniform rho integrates to the Bu extent, whatever the Ha spacing."""
+    Ha = np.concatenate([np.arange(-0.20, -0.05, 0.002), np.arange(-0.05, 0.0, 0.001)])
+    Hb = np.arange(-0.20, 0.20 + 1e-9, 0.001)
+    rho = np.ones((Ha.size, Hb.size))
+    rho[Hb[np.newaxis, :] < Ha[:, np.newaxis]] = np.nan
+    dist = forc.coercivity_distribution(Ha, Hb, rho, Bu_min=-0.03, Bu_max=0.03,
+                                        Bc_min=0.0, Bc_max=0.0605, bin_width=0.002)
+    assert dist["bin_width"] == pytest.approx(0.002)
+    # Above Bc = 0.03 the whole Bu band lies inside the measured half-plane
+    # (Ha = Bu - Bc <= 0), so f is the full Bu extent.
+    covered = (dist["Bc"] > 0.031) & (dist["Bc"] < 0.059)
+    assert covered.sum() >= 10
+    assert_allclose(dist["f"][covered], 0.06, rtol=0.02)
+
+
+def test_crest_tracking_records_each_cell_once():
+    """Bins tile the coercivity range and a cell is not repeated."""
+    Ha = np.arange(-0.15, 0.0 + 1e-9, 0.002)
+    Hb = np.arange(-0.15, 0.15 + 1e-9, 0.002)
+    Bu, Bc = forc.bu_bc_from_ha_hb(Ha, Hb)
+    rho = np.exp(-((Bc - 0.04) / 0.02) ** 2 - ((Bu + 0.2 * Bc) / 0.01) ** 2)
+    rho[Bc < 0] = np.nan
+    many = forc.track_bu_offset_vs_bc(Ha, Hb, rho, Bc_min=0.0, Bc_max=0.08, n_centers=400)
+    cells = list(zip(many["bc"], many["bu"]))
+    assert len(cells) == len(set(cells))
+    default = forc.track_bu_offset_vs_bc(Ha, Hb, rho, Bc_min=0.0, Bc_max=0.08)
+    # One-step bins tile the range, so consecutive crest points are close.
+    assert np.max(np.diff(default["bc"])) <= 2 * default["bc_window"] + 1e-12
+
+
+def test_multi_segment_file_is_read_in_tesla():
+    """The multi-segment reader applies the header units and finds curves."""
+    path = (Path(__file__).resolve().parents[2] / "data_files" / "forc_diagram"
+            / "irforc_exmaple.irforc")
+    if not path.exists():
+        pytest.skip("multi-segment example file not available")
+    segs = forc.read_multi_segment_segments(str(path), verbose=False)
+    curves = [s for s in segs if s.kind == "forc"]
+    cals = [s for s in segs if s.kind == "cal"]
+    assert len(curves) > 10 and len(cals) >= 2
+    assert max(float(np.max(np.abs(s.H))) for s in curves) < 2.0
+
+
+def test_header_bias_window_is_used_when_asymmetric(tmp_path):
+    """The default Bu window follows Hb1/Hb2 rather than mirroring Hb2."""
+    p = tmp_path / "asym.txt"
+    write_micromag(p)
+    text = p.read_text().replace("Hb1\t-0.05", "Hb1\t-0.12")
+    p.write_text(text)
+    out = forc.process_forc(mode="i", path=str(p), plot_hyst=False, plot_rho=False,
+                            export_magic=False, verbose=False)
+    assert out["plot_limits"]["Bu_min_lim"] == pytest.approx(-0.12)
+    assert out["plot_limits"]["Bu_max_lim"] == pytest.approx(0.05)
