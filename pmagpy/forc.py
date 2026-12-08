@@ -3291,12 +3291,15 @@ def variforc_smoothing_factors(
     it. The same form is applied to both axes -- to ``Bu`` for a central ridge
     at ``Bu = 0`` and to ``Bc`` for a vertical ridge at ``Bc = 0``.
 
-    Setting ``lambda_c = lambda_b = 0`` gives constant factors. A constant
-    factor ``s`` gives about the resolution of conventional processing
-    (Pike et al., 1999) at ``SF = s``: on an ideal central ridge the
-    processed full width is 2.76 field steps for ``s = 3`` (Egli's Eq. 9
-    gives 2.76) against 2.79 for ``SF = 3``. The window shapes differ, so the
-    two are comparable rather than identical.
+    Setting ``lambda_c = lambda_b = 0`` gives constant factors. Egli (2013)
+    gives ``s = SF + 1`` as the counterpart of conventional processing at
+    smoothing factor ``SF`` (Pike et al., 1999), by window extent: the
+    full-weight core of the window then reaches ``SF`` steps. Measured by
+    resolution, a constant ``s`` comes closer to ``SF = s``: on an ideal
+    central ridge the processed full width is 2.76 field steps for ``s = 3``
+    (Egli's Eq. 9 gives 2.76) against 2.79 for ``SF = 3``, because this
+    rectangle is upright in (Bc, Bu) and the conventional square in
+    (Ha, Hb).
 
     Args:
         Bc: Coercivity coordinate of each output node, in tesla.
