@@ -1391,7 +1391,7 @@ def test_pipeline_can_enable_the_first_point_correction(micromag_file):
     would discard it), so the comparison keeps the first point too.
     """
     plain = forc.process_forc(mode="i", path=str(micromag_file),
-                              replace_first=False,
+                              correct_first_point=False,
                               plot_hyst=False, plot_rho=False, verbose=False)
     corrected = forc.process_forc(mode="i", path=str(micromag_file),
                                        correct_first_point=True,
@@ -2283,3 +2283,67 @@ def test_stacking_combines_only_cells_common_to_every_set():
         out, counts = forc._stack_nan_grids([full, full, part])
     assert np.all(np.isnan(out[5:])) and np.allclose(out[:5], (2 + 1.02) / 3)
     assert counts.max() == 3 and counts[5:].sum() == 0
+
+
+def test_diverging_colour_scales_and_sqrt_stretch(monkeypatch):
+    """RdBu always works; vik falls back to RdBu with a warning without cmcrameri."""
+    import sys
+    assert forc.get_forc_cmap("RdBu").name.startswith("RdBu")
+    monkeypatch.setitem(sys.modules, "cmcrameri", None)
+    monkeypatch.setitem(sys.modules, "cmcrameri.cm", None)
+    with pytest.warns(RuntimeWarning, match="cmcrameri"):
+        cm = forc.get_forc_cmap("vik")
+    assert cm.name.startswith("RdBu")
+    with pytest.raises(ValueError):
+        forc.get_forc_cmap("not_a_colour_map")
+    # Any matplotlib colour map, by object or name, is accepted.
+    assert forc.get_forc_cmap("PuOr_r").name == "PuOr_r"
+    import matplotlib.pyplot as plt
+    assert forc.get_forc_cmap(plt.get_cmap("viridis")).name == "viridis"
+    with pytest.warns(RuntimeWarning, match="cmcrameri"):
+        assert forc.get_forc_cmap("broc").name.startswith("RdBu")
+    norm = forc.forc_color_norm(2.0, "sqrt")
+    assert_allclose(norm(np.array([-2.0, -0.5, 0.0, 0.5, 2.0])),
+                    [0.0, 0.25, 0.5, 0.75, 1.0])
+    assert_allclose(norm.inverse(norm(np.array([-1.3, 0.2]))), [-1.3, 0.2])
+
+
+def test_pipeline_draws_with_a_diverging_scale(micromag_file):
+    out = forc.process_forc(mode="i", path=str(micromag_file), plot_hyst=False,
+                            verbose=False, export_magic=False,
+                            color_scale_version="RdBu", color_stretch="sqrt")
+    assert out["fig_rho"] is not None
+
+
+def test_first_point_artefact_is_corrected_by_default(tmp_path):
+    """An anomalous first reading on every curve is removed without asking."""
+    p = tmp_path / "fpa.txt"
+    write_micromag(p, n_forc=40)
+    lines = p.read_text().split("\n")
+    _, start = forc.read_header_tags_and_data_start(str(p))
+    out_lines, after_cal, k = list(lines[:start]), False, 0
+    for line in lines[start:]:
+        parsed = forc._parse_first_two_numeric_columns(line.strip())
+        if parsed is not None and abs(parsed[0] - 0.25) < 1e-9:
+            after_cal = True
+        elif parsed is not None and after_cal:
+            # A first-point excess that changes smoothly along the family.
+            line = f"{parsed[0]:.9g},{parsed[1] + 2e-8 * (1 + k / 40):.9g}"
+            after_cal, k = False, k + 1
+        out_lines.append(line)
+    p.write_text("\n".join(out_lines))
+
+    def ridge(out):
+        Ha, Hbg, rho = out["Ha_vals_used"], out["Hb_grid_used"], out["rho"]
+        near = 0.5 * (Hbg - Ha[:, None]) < 1.5 * out["dHb_used"]
+        return np.nanmax(np.abs(rho[near])) / np.nanmax(np.abs(rho[~near]))
+
+    kwargs = dict(mode="i", path=str(p), plot_hyst=False, plot_rho=False,
+                  verbose=False, export_magic=False)
+    raw = forc.process_forc(correct_first_point=False, **kwargs)
+    default = forc.process_forc(**kwargs)
+    assert default["first_point_correction"]["applied"]
+    # The synthetic surface has a uniform distribution, so once the artefact
+    # is gone the Bc = 0 values match the interior.
+    assert ridge(raw) > 2.0
+    assert abs(ridge(default) - 1.0) < 0.05

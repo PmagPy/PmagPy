@@ -61,7 +61,7 @@ from typing import Dict, List, Literal, Optional, Tuple, Union
 
 import numpy as np
 import matplotlib.pyplot as plt
-from matplotlib.colors import LinearSegmentedColormap, TwoSlopeNorm
+from matplotlib.colors import FuncNorm, LinearSegmentedColormap, TwoSlopeNorm
 from mpl_toolkits.axes_grid1 import make_axes_locatable
 
 from scipy.interpolate import RegularGridInterpolator
@@ -2143,7 +2143,7 @@ def phase1_prepare_segments_dual(
     endpoint_replace_n: int = 0,
     replace_first: bool = True,
     replace_last: bool = True,
-    correct_first_point: bool = False,
+    correct_first_point: bool = True,
     do_reference_subtract: bool = False,
     reference_curve: str = "lowest_reversal",
     require_calibration: bool = False,
@@ -2326,7 +2326,7 @@ def _prepare_single_input_for_rho(
     endpoint_replace_n: int = 0,
     replace_first: bool = True,
     replace_last: bool = True,
-    correct_first_point: bool = False,
+    correct_first_point: bool = True,
     do_reference_subtract: bool = False,
     reference_curve: str = "lowest_reversal",
     blank_sep: int = 2,
@@ -2389,6 +2389,7 @@ def _prepare_single_input_for_rho(
         "n_calibration_points": n_cal,
         "drift_corrected": n_cal >= 2,
         "drift_model_applied": drift_record.get("model"),
+        "first_point_report": drift_record.get("first_point_report"),
         "segs_display": segs_display,
         "segs_rho": segs_rho,
         "forcs_display": forcs_display,
@@ -5133,26 +5134,117 @@ FORC_CMAP_REGISTRY = {
     3: forc_colormap_v3,
 }
 
-def get_forc_cmap(color_scale_version: int = 1):
-    """Return built-in FORC colour scale 1, 2 or 3."""
+def get_forc_cmap(color_scale_version=1):
+    """Return a colour scale for FORC diagrams.
+
+    Args:
+        color_scale_version: 1, 2 or 3 for the conventional FORC colour
+            scales (in the style of FORCinel); ``"RdBu"`` (ColorBrewer, from
+            matplotlib) or ``"vik"`` (Crameri's Scientific Colour Maps) for a
+            perceptually uniform diverging map; or any other colour map: a
+            matplotlib ``Colormap``, the name of a matplotlib colour map
+            (``"PuOr_r"``, say), or the name of one of Crameri's maps
+            (``"broc"``, say). Crameri's maps need the optional ``cmcrameri``
+            package; without it ``"RdBu"`` is used, with a warning.
+
+    The conventional scales make amplitude levels easy to tell apart, but
+    they are not perceptually uniform: their lightness falls sharply over
+    the first tenth of the positive range and rises again through yellow,
+    and negative values stay nearly white. The diverging maps change
+    lightness monotonically away from zero; combined with
+    ``color_stretch="sqrt"`` they show low-amplitude structure with the
+    stretch stated on the colour bar (Crameri et al., 2020, Nature
+    Communications, 11, 5444).
+
+    Returns:
+        A matplotlib colormap.
+
+    Raises:
+        ValueError: If the scale is not recognized.
+    """
+    from matplotlib.colors import Colormap
+
+    if isinstance(color_scale_version, Colormap):
+        return color_scale_version
+    if isinstance(color_scale_version, str):
+        name = color_scale_version.strip()
+        if name.lower() in {"rdbu", "rdbu_r"}:
+            return plt.get_cmap("RdBu_r")
+        if name in plt.colormaps():
+            return plt.get_cmap(name)
+        try:
+            import cmcrameri.cm as cmc
+        except ImportError:
+            cmc = None
+        if cmc is not None and hasattr(cmc, name.lower()):
+            return getattr(cmc, name.lower())
+        if cmc is None and name.lower() in _CRAMERI_NAMES:
+            warnings.warn(
+                f"The {name!r} colour scale needs the optional cmcrameri package "
+                "(conda install -c conda-forge cmcrameri); using 'RdBu' instead.",
+                RuntimeWarning, stacklevel=2)
+            return plt.get_cmap("RdBu_r")
+        raise ValueError(f"Unknown colour scale {color_scale_version!r}; use 1, 2, 3, "
+                         "'RdBu', 'vik', a matplotlib colour map or its name, or the "
+                         "name of a Crameri colour map.")
     try:
         fn = FORC_CMAP_REGISTRY[int(color_scale_version)]
-    except KeyError:
+    except (KeyError, TypeError, ValueError):
         raise ValueError(f"color_scale_version must be one of "
-                         f"{sorted(FORC_CMAP_REGISTRY)}; got {color_scale_version!r}.") from None
+                         f"{sorted(FORC_CMAP_REGISTRY)}, a colour map or its name; "
+                         f"got {color_scale_version!r}.") from None
     return fn()
 
-def _rho_norm(rho, pct=100, normalize_to_unit: bool = False):
+
+# Crameri's Scientific Colour Maps (cmcrameri), recognized by name so that a
+# missing optional package produces a warning rather than an error.
+_CRAMERI_NAMES = {
+    "vik", "broc", "cork", "bam", "roma", "berlin", "lisbon", "tofino", "vanimo",
+    "managua", "batlow", "batlowk", "batlowW", "lajolla", "bilbao", "oslo",
+    "devon", "davos", "imola", "hawaii", "buda", "tokyo", "lapaz", "turku",
+    "nuuk", "acton", "bamako", "oleron", "bukavu", "fes",
+}
+_CRAMERI_NAMES |= {n.lower() for n in _CRAMERI_NAMES} | {n + "_r" for n in _CRAMERI_NAMES}
+
+
+def forc_color_norm(vmax: float = 1.0, color_stretch: str = "linear"):
+    """Colour normalization for a FORC diagram, symmetric about zero.
+
+    Args:
+        vmax: Value mapped to the ends of the colour scale (1 for a
+            distribution already normalized to unit maximum).
+        color_stretch: ``"linear"``, or ``"sqrt"`` to map
+            ``sign(rho) |rho / vmax| ** 0.5`` to the colour scale, which
+            brings out low-amplitude structure; the colour bar is labelled
+            in rho, so the stretch is visible to the reader.
+
+    Returns:
+        A matplotlib normalization.
+    """
+    vmax = float(vmax)
+    stretch = str(color_stretch).strip().lower()
+    if stretch == "linear":
+        return TwoSlopeNorm(vmin=-vmax, vcenter=0.0, vmax=vmax)
+    if stretch == "sqrt":
+        def forward(x):
+            x = np.asarray(x, dtype=float) / vmax
+            return 0.5 + 0.5 * np.sign(x) * np.sqrt(np.abs(x))
+
+        def inverse(y):
+            y = 2.0 * np.asarray(y, dtype=float) - 1.0
+            return vmax * np.sign(y) * y ** 2
+
+        return FuncNorm((forward, inverse), vmin=-vmax, vmax=vmax)
+    raise ValueError("color_stretch must be 'linear' or 'sqrt'.")
+
+
+def _rho_norm(rho, pct=100, normalize_to_unit: bool = False,
+              color_stretch: str = "linear"):
     vmax = np.nanpercentile(np.abs(rho), pct)
     if not np.isfinite(vmax) or vmax <= 0:
         vmax = 1.0
-
-    if normalize_to_unit:
-        # caller should plot rho/vmax, and norm is fixed to [-1,1]
-        return TwoSlopeNorm(vmin=-1.0, vcenter=0.0, vmax=1.0), vmax
-
-    return TwoSlopeNorm(vmin=-vmax, vcenter=0.0, vmax=vmax), vmax
-
+    # With normalize_to_unit the caller plots rho / vmax on a [-1, 1] scale.
+    return forc_color_norm(1.0 if normalize_to_unit else vmax, color_stretch), vmax
 
 
 def plot_forc_distribution_hysteresis_space(
@@ -5386,7 +5478,8 @@ def plot_forc_diagram_ha_hb(
     add_origin_axes: bool = True,
     add_bu_zero_line: bool = True,
     normalize_to_unit: bool = True,
-    color_scale_version: int = 1,
+    color_scale_version=1,
+    color_stretch: str = "linear",
     show_low_level_contours: bool = True,
     low_level_frac: float = 0.05,
     low_level_color: str = "0.5",
@@ -5407,13 +5500,15 @@ def plot_forc_diagram_ha_hb(
         add_origin_axes: Draw the Ha = 0 and Hb = 0 axes.
         add_bu_zero_line: Draw the Bu = 0 line, Ha = -Hb.
         normalize_to_unit: Scale the colour axis to run from -1 to 1.
-        color_scale_version: Built-in colour scale, 1-3.
+        color_scale_version: Colour scale; see :func:`get_forc_cmap`.
+        color_stretch: ``"linear"`` or ``"sqrt"``; see :func:`forc_color_norm`.
         show_low_level_contours: Add contours at +/- ``low_level_frac`` of
             the colour limit, drawn with the ``low_level_*`` style.
     """
     cmap = get_forc_cmap(color_scale_version)
     
-    norm, vmax = _rho_norm(rho, pct=pct, normalize_to_unit=normalize_to_unit)
+    norm, vmax = _rho_norm(rho, pct=pct, normalize_to_unit=normalize_to_unit,
+                               color_stretch=color_stretch)
     rho_plot = (rho / vmax) if normalize_to_unit else rho
 
     fig, ax = plt.subplots(figsize=figsize, dpi=dpi)
@@ -5566,7 +5661,8 @@ def plot_forc_diagram(
     bu_expand: float = 1.0,
     add_origin_axes: bool = True,
     normalize_to_unit: bool = True,
-    color_scale_version: int = 1,
+    color_scale_version=1,
+    color_stretch: str = "linear",
     show_low_level_contours: bool = True,
     low_level_frac: float = 0.01,
     low_level_color: str = "0.1",
@@ -5621,10 +5717,7 @@ def plot_forc_diagram(
     if (not np.isfinite(vmax)) or vmax <= 0:
         vmax = 1.0
 
-    if normalize_to_unit:
-        norm = TwoSlopeNorm(vmin=-1.0, vcenter=0.0, vmax=1.0)
-    else:
-        norm = TwoSlopeNorm(vmin=-vmax, vcenter=0.0, vmax=vmax)
+    norm = forc_color_norm(1.0 if normalize_to_unit else vmax, color_stretch)
 
     # Optional plotting-only upsampling on the native Ha/Hb grid
     upsample_factor = int(0 if upsample_factor is None else upsample_factor)
@@ -5880,7 +5973,8 @@ def _process_forc_single(
     estimate_uncertainty: bool = False,
     uncertainty_method: Optional[str] = None,
     # plotting controls
-    color_scale_version: int = 1,
+    color_scale_version=1,
+    color_stretch: str = "linear",
     show_contours: bool = True,
     figsize: Tuple[float, float] = (7, 6),
     dpi: int = 120,
@@ -5900,7 +5994,7 @@ def _process_forc_single(
     # endpoint replacement switches
     replace_first: bool = True,
     replace_last: bool = True,
-    correct_first_point: bool = False,
+    correct_first_point: bool = True,
     # reference-curve subtraction
     do_reference_subtract: bool = False,
     reference_curve: str = "lowest_reversal",
@@ -6192,6 +6286,7 @@ def _process_forc_single(
             normalize_to_unit=normalize_to_unit,
             pct=pct,
             color_scale_version=color_scale_version,
+            color_stretch=color_stretch,
         )
 
     fig_rho = ax_rho = pm = cbar = None
@@ -6209,6 +6304,7 @@ def _process_forc_single(
             normalize_to_unit=normalize_to_unit,
             pct=pct,
             color_scale_version=color_scale_version,
+            color_stretch=color_stretch,
             show_plot=True,
             close=False,
             return_figure=True,
@@ -6253,6 +6349,7 @@ def _process_forc_single(
         "drift_corrected": first_item["drift_corrected"],
         "drift_fit": drift_fit if first_item["drift_corrected"] else None,
         "drift_model": first_item.get("drift_model_applied"),
+        "first_point_correction": first_item.get("first_point_report"),
         "rho_sigma": rho_sigma,
         "snr": rho_snr,
         "Hb_grid_used": Hb_grid_used,
@@ -7745,10 +7842,16 @@ def process_forc(
                 step or two of Bc = 0 by several per cent of its peak, so
                 it should be applied only to data that need it. Switch the
                 ends individually with ``replace_first``/``replace_last``.
-            correct_first_point: Measure and remove a systematic first-point
-                anomaly across the curve family (default False), the
-                better-targeted option where the first reading of each curve
-                is biased; it turns off replacement of the first point.
+            correct_first_point: Measure each curve's first-point departure
+                from its own trend and remove the systematic part, fitted
+                across the curve family, when it is large against the scatter
+                (default True; see :func:`correct_first_point_anomaly`). An
+                anomalous first reading, common on MicroMag and AGM
+                instruments, otherwise prints a vertical ridge along
+                Bc = 0 across the whole lower quadrant (VARIFORC manual,
+                Chapter 3); a family without a first-point problem is left
+                unchanged. It turns off replacement of the first point.
+                ``out['first_point_correction']`` records what was done.
             blank_sep, jump_T, cal_drop_T: Segmentation thresholds for
                 splitting the numeric block into calibration points and
                 curves; the defaults suit MicroMag exports.
@@ -7805,7 +7908,14 @@ def process_forc(
                 (default False).
             plot_hyst_dist: Draw rho over the curves in hysteresis space
                 (default False).
-            color_scale_version: Built-in colour scale, 1-3 (default 1).
+            color_scale_version: Colour scale (default 1): 1-3 for the
+                conventional FORC scales, the perceptually uniform diverging
+                ``"RdBu"`` or ``"vik"`` (the latter needs the optional
+                cmcrameri package), or any other matplotlib colour map or
+                its name; see :func:`get_forc_cmap`.
+            color_stretch: ``"linear"`` (default) or ``"sqrt"``, a stated
+                square-root stretch of the colour scale that brings out
+                low-amplitude structure with the diverging maps.
             show_contours: Overlay contours on the diagram (default True).
             normalize_to_unit: Scale the colour axis by a percentile ``pct``
                 (default 99) of |rho| in the window, so it runs -1 to 1;
