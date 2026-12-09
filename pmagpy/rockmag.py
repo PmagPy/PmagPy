@@ -11024,8 +11024,10 @@ def _unmix_method_bayes(x, magnetization, n_components=None,
                         initial_parameters=None, curve_type='backfield',
                         vary_skew=False, priors=None, **kwargs):
     """
-    Registered 'bayes' method: nested-sampling posterior in measurement
-    space. If initial_parameters are supplied (e.g. from the interactive
+    Registered 'bayes' method: nested-sampling posterior from
+    unmix_coercivity_bayes. The data space is set by the `space` keyword,
+    passed through **kwargs: 'curve' (measurement space, the default) or
+    'spectrum'. If initial_parameters are supplied (e.g. from the interactive
     widget) and no explicit priors are given, per-component location and
     dispersion priors are centered on them.
     """
