@@ -10636,6 +10636,41 @@ def _ordered_uniform_transform(u, low, high):
     return low + (high - low) * ordered
 
 
+def _ordered_mean_locations(u, dp, skew, low, high):
+    """
+    Default Bayesian-unmixing location prior: components ordered by mean.
+
+    Maps unit-cube draws to component MEAN coercivities (log10 mT) that are
+    ordered uniform order statistics on [low, high], and returns the
+    skew-normal location parameters that give those means for the sampled
+    dispersions and skews (location = mean - dp * delta * sqrt(2/pi), with
+    delta = skew / sqrt(1 + skew**2)). Ordering the means rather than the
+    locations keeps component 1 the lower-coercivity component whatever the
+    skews: a strongly skewed component's mean can lie far from its location,
+    so ordered locations do not guarantee ordered means. For symmetric
+    components (skew = 0) mean and location coincide and this is the
+    ordered-location prior.
+
+    Parameters
+    ----------
+    u : array-like
+        Unit-cube draws, one per component.
+    dp, skew : array-like
+        Sampled dispersions and skews, one per component.
+    low, high : float
+        Range of the mean coercivity (log10 mT).
+
+    Returns
+    -------
+    numpy.ndarray
+        Location parameters, one per component.
+    """
+    skew = np.asarray(skew, dtype=float)
+    delta = skew / np.sqrt(1.0 + skew ** 2)
+    shift = np.asarray(dp, dtype=float) * delta * np.sqrt(2.0 / np.pi)
+    return _ordered_uniform_transform(u, low, high) - shift
+
+
 def unmix_coercivity_bayes(x, magnetization, n_components=2,
                            curve_type='backfield', space='curve',
                            vary_skew=False,
@@ -10677,12 +10712,15 @@ def unmix_coercivity_bayes(x, magnetization, n_components=2,
     as wide, correlated, and possibly multimodal posterior distributions
     rather than being hidden by a single optimizer solution.
 
-    Component locations are sampled as ordered order-statistics, which
-    fixes component labels without distorting the prior. Default priors
-    are weakly informative (locations uniform across the measured field
-    range, dispersions log-uniform on [0.02, 1.0] decades, contributions
-    uniform up to ~3x the data range); mineralogical knowledge can be
-    injected through the priors argument.
+    Under the default priors, component mean coercivities are sampled as
+    ordered order statistics, which fixes the component labels (component 1
+    is the lower-coercivity component in every draw) without distorting the
+    prior; each location parameter is derived from its sampled mean, dp,
+    and skew. Default priors are weakly informative (mean coercivities
+    uniform across the measured field range, equal to the locations for
+    symmetric components; dispersions log-uniform on [0.02, 1.0] decades;
+    contributions uniform up to ~3x the data range); mineralogical
+    knowledge can be injected through the priors argument.
 
     Parameters
     ----------
@@ -10849,9 +10887,10 @@ def unmix_coercivity_bayes(x, magnetization, n_components=2,
             for k in range(K):
                 low, high = location_bounds[k]
                 theta[K + k] = low + (high - low) * u[K + k]
-        else:  # ordered locations (weakly informative default)
-            theta[K:2 * K] = _ordered_uniform_transform(
-                u[K:2 * K], location_range[0], location_range[1])
+        else:  # components ordered by mean coercivity (weakly informative)
+            theta[K:2 * K] = _ordered_mean_locations(
+                u[K:2 * K], theta[2 * K:3 * K], skew_vals,
+                location_range[0], location_range[1])
         i = 4 * K if vary_skew else 3 * K
         if fit_offset:
             theta[i] = offset_low + (offset_high - offset_low) * u[i]
