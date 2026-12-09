@@ -6787,7 +6787,28 @@ def bin_profile(
     x_max: float,
     n_bins: int = 400,
     agg: Literal["mean", "sum"] = "mean",
+    label: Literal["center", "centroid"] = "center",
 ) -> Tuple[np.ndarray, np.ndarray]:
+    """Bin scattered values along one axis.
+
+    Args:
+        x: Positions of the values.
+        y: Values.
+        x_min: Lower edge of the first bin.
+        x_max: Upper edge of the last bin.
+        n_bins: Number of equal bins between ``x_min`` and ``x_max``.
+        agg: ``"mean"`` or ``"sum"`` of the values in each bin.
+        label: Where each bin is placed: ``"center"``, its midpoint, or
+            ``"centroid"``, the mean position of the values it holds (its
+            midpoint when empty). Grid nodes are not spread evenly within a
+            bin -- in the rotated coordinates they sit on levels half a step
+            apart, two to a bin of one step -- so the midpoint can be a
+            quarter of a step from the data it summarizes; the centroid is
+            not.
+
+    Returns:
+        tuple: bin positions and the binned values (NaN for empty bins).
+    """
     x = np.asarray(x, float)
     y = np.asarray(y, float)
 
@@ -6810,6 +6831,11 @@ def bin_profile(
         np.add.at(out, bi, yg)
         np.add.at(counts, bi, 1.0)
         out[counts == 0] = np.nan
+        if label == "centroid":
+            xsum = np.zeros(n_bins, dtype=float)
+            np.add.at(xsum, bi, xg[keep])
+            centers = centers.copy()
+            centers[counts > 0] = xsum[counts > 0] / counts[counts > 0]
         return centers, out
 
     sums = np.zeros(n_bins, dtype=float)
@@ -6819,6 +6845,11 @@ def bin_profile(
     out = np.full(n_bins, np.nan, dtype=float)
     ok = counts > 0
     out[ok] = sums[ok] / counts[ok]
+    if label == "centroid":
+        xsum = np.zeros(n_bins, dtype=float)
+        np.add.at(xsum, bi, xg[keep])
+        centers = centers.copy()
+        centers[ok] = xsum[ok] / counts[ok]
     return centers, out
 
 def gaussian_smooth_1d_nan(y: np.ndarray, sigma_bins: Optional[float] = 2.0) -> np.ndarray:
@@ -6878,54 +6909,78 @@ _EMPTY_PEAK = {"peak_x": np.nan, "peak_y": np.nan, "half_y": np.nan,
 def profile_peak_and_fwhm(x: np.ndarray, y: np.ndarray, use_abs: bool = True) -> Dict[str, float]:
     """Locate the peak of a 1D profile and measure its full width at half maximum.
 
-    The half-maximum crossings are found by linear interpolation between the
-    bracketing samples, so the width does not depend on the bin spacing as
-    strongly as a nearest-sample estimate would.
+    The peak is refined between samples by the parabola through the largest
+    sample and its two finite neighbours, so the reported position is not
+    limited to the sample spacing. The half-maximum crossings are found by
+    linear interpolation between consecutive finite samples, but not across
+    a gap of missing samples wider than 2.5 times their typical spacing
+    (alternating empty bins, from bins finer than the grid, are bridged; a
+    hole in the data is not).
 
     Args:
-        x: Profile abscissa, typically ``Bc`` or ``Bu`` in tesla.
+        x: Profile abscissa, typically ``Bc`` or ``Bu`` in tesla, increasing.
         y: Profile values.
         use_abs: Locate the peak in ``|y|`` rather than ``y``. Useful when a
             profile crosses zero and the feature of interest may be negative.
 
     Returns:
-        dict: ``peak_x`` and ``peak_y`` at the maximum, ``half_y`` and the
+        dict: ``peak_x`` and ``peak_y`` at the (refined) maximum,
+        ``peak_x_sample`` at the largest sample, ``half_y`` and the
         interpolated ``left_x``/``right_x`` crossings, and the ``fwhm``. All
         entries are NaN where they cannot be determined -- fewer than three
         finite samples, a non-positive peak, or a profile that does not fall
-        back through half maximum on one side.
+        back through half maximum on one side before a gap or its end.
     """
     x = np.asarray(x, float)
     y = np.asarray(y, float)
     ok = np.isfinite(x) & np.isfinite(y)
     x, y = x[ok], y[ok]
     if x.size < 3:
-        return dict(_EMPTY_PEAK)
+        return {**_EMPTY_PEAK, "peak_x_sample": np.nan}
+    spacing = np.diff(x)
+    max_gap = 2.5 * float(np.median(spacing))
+    joined = spacing <= max_gap            # joined[i]: samples i and i+1 are neighbours
 
     yy = np.abs(y) if use_abs else y
-    k = int(np.nanargmax(yy))
+    k = int(np.argmax(yy))
+    peak_x_sample = float(x[k])
     peak_x, peak_y = float(x[k]), float(yy[k])
     if not np.isfinite(peak_y) or peak_y <= 0:
-        return {**_EMPTY_PEAK, "peak_x": peak_x, "peak_y": peak_y}
+        return {**_EMPTY_PEAK, "peak_x": peak_x, "peak_y": peak_y,
+                "peak_x_sample": peak_x_sample}
+
+    # Sub-sample refinement: vertex of the parabola through three samples.
+    if 0 < k < x.size - 1 and joined[k - 1] and joined[k]:
+        xs, ys = x[k - 1:k + 2], yy[k - 1:k + 2]
+        a, b, c = np.polyfit(xs - xs[1], ys, 2)
+        if a < 0:
+            dx = -b / (2.0 * a)
+            if xs[0] - xs[1] <= dx <= xs[2] - xs[1]:
+                peak_x = float(xs[1] + dx)
+                peak_y = float(c - b * b / (4.0 * a))
 
     half = 0.5 * peak_y
 
     left = np.nan
     for i in range(k, 0, -1):
+        if not joined[i - 1]:
+            break
         if yy[i] >= half > yy[i - 1]:
             left = float(np.interp(half, [yy[i - 1], yy[i]], [x[i - 1], x[i]]))
             break
 
     right = np.nan
     for i in range(k, x.size - 1):
+        if not joined[i]:
+            break
         if yy[i] >= half > yy[i + 1]:
             right = float(np.interp(half, [yy[i + 1], yy[i]], [x[i + 1], x[i]]))
             break
 
     fwhm = (float(right - left)
             if (np.isfinite(left) and np.isfinite(right) and right >= left) else np.nan)
-    return {"peak_x": peak_x, "peak_y": peak_y, "half_y": float(half),
-            "left_x": left, "right_x": right, "fwhm": fwhm}
+    return {"peak_x": peak_x, "peak_y": peak_y, "peak_x_sample": peak_x_sample,
+            "half_y": float(half), "left_x": left, "right_x": right, "fwhm": fwhm}
 
 def slice_profile_smoothed(
     Ha_vals: np.ndarray,
@@ -6959,6 +7014,8 @@ def slice_profile_smoothed(
         x_max: Upper bound of the profile axis.
         bin_width: Bin width in tesla along the profile axis. Defaults to the
             grid step, so bins resolve the data rather than the plotted range.
+            Bins are exactly this wide; each is placed at the mean position
+            of the grid cells it holds.
         n_bins: Explicit bin count, overriding ``bin_width`` when given.
         smooth_sigma_bins: Gaussian sigma for the profile smoothing, expressed
             in **bins**, so its physical width scales with ``bin_width``.
@@ -7019,11 +7076,22 @@ def slice_profile_smoothed(
         width = float(step) if bin_width is None else float(bin_width)
         if not np.isfinite(width) or width <= 0:
             raise ValueError("bin_width must be a positive finite value.")
-        n_bins = max(2, int(round((x_max - x_min) / width)))
-    n_bins = int(n_bins)
-    resolved_bin_width = (x_max - x_min) / n_bins
+        # Bins of exactly the requested width; the last may extend past
+        # x_max, where it holds no data.
+        n_bins = max(2, int(np.ceil((x_max - x_min) / width - 1e-9)))
+        bins_max = x_min + n_bins * width
+    else:
+        n_bins = int(n_bins)
+        bins_max = x_max
+    resolved_bin_width = (bins_max - x_min) / n_bins
+    # Only data inside the requested axis are binned.
+    inside = (x >= x_min) & (x <= x_max)
+    x, y = x[inside], y[inside]
 
-    x_centers, y_b = bin_profile(x, y, x_min, x_max, n_bins=n_bins, agg=agg)
+    # Each bin is placed at the mean position of the cells it holds, not at
+    # its midpoint, which can sit a quarter of a grid step from them.
+    x_centers, y_b = bin_profile(x, y, x_min, bins_max, n_bins=n_bins, agg=agg,
+                                 label="centroid")
     y_s = gaussian_smooth_1d_nan(y_b, sigma_bins=smooth_sigma_bins)
     pk = profile_peak_and_fwhm(x_centers, y_s, use_abs=True)
 
@@ -7040,6 +7108,35 @@ def slice_profile_smoothed(
         "bin_width": resolved_bin_width,
         "peak": pk,
     }
+
+def _trapezoid_cdf(t: np.ndarray, p: np.ndarray, q: np.ndarray) -> np.ndarray:
+    """CDF of the sum of two uniform variables on [-p, p] and [-q, q] (p >= q).
+
+    The density is a trapezoid on [-(p + q), p + q], flat on [-(p - q),
+    p - q]. Used to share a grid cell's area among coercivity bins.
+
+    Args:
+        t: Offsets from the centre.
+        p: Larger half-width.
+        q: Smaller half-width (may be zero).
+
+    Returns:
+        The cumulative probability at each ``t``.
+    """
+    t = np.asarray(t, float)
+    p = np.asarray(p, float)
+    q = np.asarray(q, float)
+    out = np.clip((t + p) / (2.0 * p), 0.0, 1.0)         # uniform, for q -> 0
+    ramp = q > 1e-12 * p
+    lo = ramp & (t > -(p + q)) & (t <= -(p - q))
+    hi = ramp & (t >= p - q) & (t < p + q)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        out = np.where(lo, (t + p + q) ** 2 / (8.0 * p * q), out)
+        out = np.where(hi, 1.0 - (p + q - t) ** 2 / (8.0 * p * q), out)
+    out = np.where(ramp & (t <= -(p + q)), 0.0, out)
+    out = np.where(ramp & (t >= p + q), 1.0, out)
+    return out
+
 
 def coercivity_distribution(
     Ha_vals,
@@ -7070,8 +7167,10 @@ def coercivity_distribution(
     The integral is evaluated on the measurement grid: each cell has area
     ``dHa * dHb / 2`` in the rotated coordinates -- the Jacobian of the
     rotation is one half -- with ``dHa`` and ``dHb`` its own extent (the
-    reversal fields need not be evenly spaced), so the area-weighted sum over
-    the cells in a coercivity bin is divided by the bin width.
+    reversal fields need not be evenly spaced). Each cell's share of that
+    area is divided among the coercivity bins its extent in ``Bc`` overlaps,
+    so any bin width gives an unaliased distribution centred on its bins,
+    and the area-weighted sum in each bin is divided by the bin width.
 
     Args:
         Ha_vals: Reversal-field grid coordinates in tesla.
@@ -7090,9 +7189,9 @@ def coercivity_distribution(
 
     Returns:
         dict: ``Bc`` bin centres in tesla, ``f`` the distribution in A m^2 per
-        tesla, ``counts`` of contributing cells per bin, the ``bin_width``
+        tesla, ``counts`` of cells centred in each bin, the ``bin_width``
         used, the ``Bu_range`` integrated over, ``integral`` of ``f`` over the
-        reported range, and ``peak`` metrics from
+        reported range (before any smoothing), and ``peak`` metrics from
         :func:`profile_peak_and_fwhm`.
 
     Raises:
@@ -7151,25 +7250,48 @@ def coercivity_distribution(
     centres = 0.5 * (edges[:-1] + edges[1:])
     width = bin_width
 
+    # Counts of cells whose centre falls in each bin (a diagnostic).
     index = np.digitize(Bc[window], edges) - 1
     keep = (index >= 0) & (index < n_bins)
-    index = index[keep]
-    values = (rho * cell_area)[window][keep]
-
-    totals = np.zeros(n_bins, dtype=float)
     counts = np.zeros(n_bins, dtype=float)
-    np.add.at(totals, index, values)
-    np.add.at(counts, index, 1.0)
+    np.add.at(counts, index[keep], 1.0)
 
-    # The area-weighted sum of rho over the cells in a bin, divided by the
-    # bin width, is the integral over Bu.
-    f = totals / width
-    f[counts == 0] = np.nan
+    # Each cell is a rectangle dHa x dHb in (Ha, Hb), so its extent in
+    # Bc = (Hb - Ha)/2 is a trapezoid of half-width (dHa + dHb)/4. Its
+    # mass rho * area is shared among the bins it overlaps in proportion to
+    # that overlap. Assigning each cell whole to the bin holding its centre
+    # instead aliases whenever the bin width is not a multiple of the Bc
+    # spacing of the cells, and places each bin's mass off its midpoint.
+    # Mass outside the bins -- below Bc = 0, half of each cell on the
+    # diagonal, which lies outside the physical half-plane -- is not counted.
+    rows, cols = np.nonzero(window)
+    centre_bc = Bc[rows, cols]
+    mass = (rho * cell_area)[rows, cols]
+    half_a = 0.25 * dHb_cell[cols]
+    half_b = 0.25 * dHa_cell[rows]
+    p_half = np.maximum(half_a, half_b)
+    q_half = np.minimum(half_a, half_b)
+    first = np.floor((centre_bc - p_half - q_half - edges[0]) / width).astype(int)
+    last = np.floor((centre_bc + p_half + q_half - edges[0]) / width).astype(int)
+    totals = np.zeros(n_bins, dtype=float)
+    reached = np.zeros(n_bins, dtype=bool)
+    for m in range(int(np.max(last - first)) + 1 if last.size else 0):
+        k = first + m
+        ok = (k <= last) & (k >= 0) & (k < n_bins)
+        if not np.any(ok):
+            continue
+        frac = (_trapezoid_cdf(edges[k[ok] + 1] - centre_bc[ok], p_half[ok], q_half[ok])
+                - _trapezoid_cdf(edges[k[ok]] - centre_bc[ok], p_half[ok], q_half[ok]))
+        np.add.at(totals, k[ok], mass[ok] * frac)
+        reached[k[ok][frac > 0]] = True
+
+    # The area-weighted sum of rho over a bin, divided by its width, is the
+    # integral over Bu; summed over the bins it is the integral over the
+    # whole window.
+    f = np.where(reached, totals / width, np.nan)
+    integral = float(np.nansum(f) * width) if np.any(reached) else np.nan
     if smooth_sigma_bins:
         f = gaussian_smooth_1d_nan(f, sigma_bins=smooth_sigma_bins)
-
-    finite = np.isfinite(f)
-    integral = float(trapezoid(f[finite], centres[finite])) if finite.sum() > 1 else np.nan
 
     return {
         "Bc": centres,
@@ -7400,8 +7522,12 @@ def track_bu_offset_vs_bc(
     band_max = float(np.nanmax(np.where(in_band, rho, np.nan)))
     rho_cut = float(rho_frac_cutoff) * band_max if band_max > 0 else -np.inf
     if n_centers is None:
+        # Bins exactly bc_window wide, edge to edge, so that they tile the
+        # range: every cell falls in exactly one bin.
         n_centers = int(np.floor((Bc_max - Bc_min) / bc_window + 1e-9)) + 1
-    centers = np.linspace(Bc_min, Bc_max, max(1, int(n_centers)))
+        centers = Bc_min + bc_window * np.arange(n_centers)
+    else:
+        centers = np.linspace(Bc_min, Bc_max, max(1, int(n_centers)))
 
     out_bc, out_bu, out_rho = [], [], []
     seen = set()
@@ -7482,8 +7608,8 @@ def ridge_profile(
         dict: ``bc`` and ``bu`` crest coordinates, ``rho`` along the crest,
         the unsmoothed ``bu_raw``/``rho_raw``, ``peak`` metrics from
         :func:`profile_peak_and_fwhm` evaluated along the crest, ``arc_length``
-        measured along the crest in tesla, and the ``track`` dict the profile
-        was built from.
+        measured along the crest in tesla (on a crest smoothed by at least one
+        bin), and the ``track`` dict the profile was built from.
 
     Notes:
         For a strongly sloping ridge, the full width at half maximum measured
@@ -7513,7 +7639,12 @@ def ridge_profile(
                      "bu": track["bu"][sl],
                      "rho": track["rho"][sl]}
 
-    arc = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(bc), np.diff(bu)))]) \
+    # The arc length is measured along a crest smoothed by at least one bin:
+    # the raw crest steps between grid levels in Bu, and that zig-zag would
+    # lengthen the arc (by a few per cent) without being part of the ridge.
+    arc_sigma = max(float(smooth_sigma_bins or 0.0), 1.0)
+    bu_arc = gaussian_smooth_1d_nan(np.asarray(track["bu"], float), sigma_bins=arc_sigma)
+    arc = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(bc), np.diff(bu_arc)))]) \
         if bc.size > 1 else np.zeros_like(bc)
 
     return {
@@ -7774,8 +7905,10 @@ def export_forc_profiles_txt(
 ):
     """Write the profiles of a bounded-peak bundle as tab-delimited text.
 
-    Three files are written: rho against Bc at the peak Bu, rho against Bu at
-    the peak Bc, and the tracked crest (Bc, Bu, rho).
+    Up to four files are written: rho against Bc at the peak Bu, rho against
+    Bu at the peak Bc, the tracked crest (Bc, Bu, rho) as found, and the
+    ridge-following profile (Bc, smoothed crest Bu, smoothed rho, arc length)
+    from which the ridge FWHM is measured.
 
     Args:
         bundle: Result of :func:`build_bounded_peak_profile_bundle`.
@@ -7828,6 +7961,15 @@ def export_forc_profiles_txt(
         fname = safe_filename(f"{specimen_name}_Bu_vs_Bc_tracking") + ".txt"
         _write_xy(export_dir / fname, f"Bc_T\tBu_T\t{rho_label}",
                   np.column_stack([bc, bu, rho]))
+
+    ridge = bundle.get("ridge", None)
+    if ridge is not None and np.size(ridge.get("bc", [])):
+        fname = safe_filename(f"{specimen_name}_ridge_following_profile") + ".txt"
+        _write_xy(export_dir / fname, f"Bc_T\tBu_crest_T\t{rho_label}\tarc_length_T",
+                  np.column_stack([np.asarray(ridge["bc"], float),
+                                   np.asarray(ridge["bu"], float),
+                                   np.asarray(ridge["rho"], float),
+                                   np.asarray(ridge["arc_length"], float)]))
 
 
 def _normalized_rho_in_window(out, pct):

@@ -2702,3 +2702,114 @@ def test_regridded_path_warns_when_it_drops_one_reading_curves():
     assert any(s.H.size == 1 for s in segs)
     with pytest.warns(RuntimeWarning, match="single reading"):
         forc.build_forc_grid_regridded(segs, verbose=False)
+
+
+# ------------------------- downstream analysis, known answers (December 2026)
+
+def _gaussian_forc(bc0=0.040, sc=0.010, bu0=-0.004, su=0.004, h=0.002, slope=0.0):
+    """rho = Gaussian in (Bc, Bu) on a regular (Ha, Hb) lattice of step h.
+
+    With ``slope`` the crest is at Bu = bu0 + slope * (Bc - bc0).
+    """
+    Ha = np.arange(-0.30, 0.0 + h / 2, h)
+    Hb = np.arange(-0.30, 0.30 + h / 2, h)
+    A, B = np.meshgrid(Ha, Hb, indexing="ij")
+    Bc, Bu = 0.5 * (B - A), 0.5 * (B + A)
+    crest = bu0 + slope * (Bc - bc0)
+    rho = np.exp(-0.5 * ((Bc - bc0) / sc) ** 2 - 0.5 * ((Bu - crest) / su) ** 2)
+    rho[B < A] = np.nan
+    return Ha, Hb, rho
+
+
+@pytest.mark.parametrize("bin_width", [None, 0.002, 0.0025, 0.0015, 0.001])
+def test_coercivity_distribution_is_unaliased_at_any_bin_width(bin_width):
+    """f(Bc) follows the analytic marginal whatever the bin width."""
+    bc0, sc, su = 0.040, 0.010, 0.004
+    Ha, Hb, rho = _gaussian_forc(bc0=bc0, sc=sc, su=su)
+    kw = {} if bin_width is None else {"bin_width": bin_width}
+    r = forc.coercivity_distribution(Ha, Hb, rho, **kw)
+    true = np.sqrt(2 * np.pi) * su * np.exp(-0.5 * ((r["Bc"] - bc0) / sc) ** 2)
+    ok = np.isfinite(r["f"]) & (r["Bc"] > 0.01) & (r["Bc"] < 0.07)
+    assert np.max(np.abs(r["f"][ok] - true[ok])) / true.max() < 0.02
+    assert r["peak"]["peak_x"] == pytest.approx(bc0, abs=2e-4)
+    assert r["peak"]["fwhm"] == pytest.approx(2.3548 * sc, rel=0.02)
+
+
+def test_coercivity_integral_counts_the_whole_physical_half_plane():
+    """A peak on Bc = 0: the integral is that over Bc >= 0, ends included."""
+    sc, su = 0.006, 0.004
+    Ha, Hb, rho = _gaussian_forc(bc0=0.0, sc=sc, bu0=-0.02, su=su)
+    r = forc.coercivity_distribution(Ha, Hb, rho)
+    true = 0.5 * (2 * np.pi * sc * su)          # half the Gaussian lies at Bc >= 0
+    assert r["integral"] == pytest.approx(true, rel=0.02)
+
+
+@pytest.mark.parametrize("smooth", [0, 2.0])
+def test_profile_peaks_are_not_offset_from_the_data(smooth):
+    """A peak exactly on a node is reported there, not at a bin label offset."""
+    Ha, Hb, rho = _gaussian_forc(bc0=0.040, sc=0.010, bu0=-0.004, su=0.004)
+    horizontal = forc.slice_profile_smoothed(Ha, Hb, rho, mode="Bu", target=-0.004,
+                                             x_min=0.0, x_max=0.1,
+                                             smooth_sigma_bins=smooth)
+    vertical = forc.slice_profile_smoothed(Ha, Hb, rho, mode="Bc", target=0.040,
+                                           x_min=-0.03, x_max=0.03,
+                                           smooth_sigma_bins=smooth)
+    assert horizontal["peak"]["peak_x"] == pytest.approx(0.040, abs=2e-4)
+    assert vertical["peak"]["peak_x"] == pytest.approx(-0.004, abs=2e-4)
+    assert horizontal["bin_width"] == pytest.approx(forc.estimate_steps(Ha, Hb)[1])
+
+
+def test_profile_fwhm_does_not_bridge_a_hole_but_bridges_empty_alternate_bins():
+    x = np.linspace(0, 0.1, 201)
+    y = np.exp(-0.5 * ((x - 0.05) / 0.01) ** 2)
+    alternate = y.copy()
+    alternate[1::2] = np.nan
+    assert forc.profile_peak_and_fwhm(x, alternate)["fwhm"] == pytest.approx(
+        2.3548 * 0.01, rel=0.02)
+    holed = y.copy()
+    holed[(x > 0.058) & (x < 0.068)] = np.nan        # a hole spanning half maximum
+    assert np.isnan(forc.profile_peak_and_fwhm(x, holed)["right_x"])
+
+
+def test_crest_tracking_tiles_the_coercivity_range():
+    """Bins one window wide, edge to edge: no coercivity level is skipped.
+
+    With rho increasing with Bc, each bin's maximum is its highest level, so
+    tiled 3 mT bins give crest points exactly 3 mT apart (levels are 1 mT
+    apart on a 2 mT grid); bins spaced over the range by linspace drifted
+    and skipped a level every so often.
+    """
+    Ha, Hb, _ = _gaussian_forc()
+    Bu, Bc = forc.bu_bc_from_ha_hb(Ha, Hb)
+    rho = np.where(Hb[None, :] >= Ha[:, None], 1.0 + Bc, np.nan)
+    track = forc.track_bu_offset_vs_bc(Ha, Hb, rho, Bu_min=-0.1, Bu_max=0.05,
+                                       Bc_min=0.0, Bc_max=0.1, bc_window=0.003,
+                                       rho_frac_cutoff=0.0)
+    steps = np.diff(np.round(track["bc"] / 0.001))
+    assert np.all(steps[:-1] == 3.0)        # the last bin is cut off at Bc_max
+
+
+def test_ridge_arc_length_is_not_lengthened_by_grid_steps():
+    """Along a straight sloping crest, the arc FWHM is the Bc FWHM / cos(angle)."""
+    slope = -0.3
+    Ha, Hb, rho = _gaussian_forc(bc0=0.050, sc=0.015, bu0=-0.01, su=0.003, slope=slope)
+    for sigma in (None, 2.5):
+        ridge = forc.ridge_profile(Ha, Hb, rho, Bu_min=-0.1, Bu_max=0.05, Bc_min=0.0,
+                                   Bc_max=0.12, smooth_sigma_bins=sigma)
+        expected = ridge["peak"]["fwhm"] * np.sqrt(1 + slope ** 2)
+        assert ridge["peak_arc"]["fwhm"] == pytest.approx(expected, rel=0.01)
+
+
+def test_ridge_following_profile_is_exported(micromag_file, tmp_path):
+    out = forc.process_forc(mode="i", path=str(micromag_file), plot_hyst=False,
+                            plot_rho=False, verbose=False, export_magic=False)
+    lim = out["plot_limits"]
+    bundle = forc.build_bounded_peak_profile_bundle(
+        out["Ha_vals_used"], out["Hb_vals_used"], out["rho"],
+        Bu_min=lim["Bu_min_lim"], Bu_max=lim["Bu_max_lim"],
+        Bc_min=lim["Bc_min_lim"], Bc_max=lim["Bc_max_lim"])
+    forc.export_forc_profiles_txt(bundle, specimen_name="s", out_dir=tmp_path)
+    ridge_file = tmp_path / "s_ridge_following_profile.txt"
+    assert ridge_file.exists()
+    data = np.loadtxt(ridge_file, skiprows=1)
+    assert data.shape[1] == 4 and data.shape[0] == np.size(bundle["ridge"]["bc"])
