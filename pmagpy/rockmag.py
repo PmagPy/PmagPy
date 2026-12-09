@@ -6454,13 +6454,18 @@ def plot_chi_T(
 #   Tc (typically by 10-15 degrees C, increasing with applied field).
 # * low-field susceptibility X(T): several mechanisms (para-effect, rotation
 #   against anisotropy, domain-wall motion, superparamagnetism) contribute
-#   near the ordering temperature; the Hopkinson peak marks blocking, not Tc,
-#   and the maximum-curvature and two-tangent constructions lack a rigorous
-#   physical basis (Petrovsky & Kapicka, 2006, doi:10.1029/2006JB004507) --
-#   both are robust, transition-based estimators but lie above the inflection
-#   point. The inverse-susceptibility
-#   (Curie-Weiss) extrapolation yields the paramagnetic Curie temperature
-#   theta, an upper bound on Tc.
+#   near the ordering temperature, and in fine particles the Hopkinson peak
+#   tracks blocking rather than Tc (Fabian et al., 2013). The two-tangent
+#   construction lacks a physical basis on X(T) and lies above the
+#   inflection point (Petrovsky & Kapicka, 2006, doi:10.1029/2006JB004507);
+#   the maximum-curvature estimate coincides with it (Fabian et al., 2013).
+#   Both remain robust, transition-based estimators. A linear interval in
+#   1/chi (Curie-Weiss law) shows that the signal is dominated by a phase
+#   that has passed through its transition, and Petrovsky & Kapicka (2006)
+#   take the onset of that interval as the best approximation of Tc. The
+#   extrapolated intercept theta is model dependent: for ferrimagnets 1/chi
+#   is hyperbolic just above Tc (Neel theory), so a linear fit can
+#   extrapolate below Tc.
 #
 # Systematic inter-method offsets of several to tens of degrees are expected
 # and documented on synthetic titanomagnetites by Lattard et al. (2006,
@@ -6844,11 +6849,18 @@ def curie_inverse_susceptibility(T, chi, fit_range=None, min_points=5,
     straight line is fit to 1/chi within ``fit_range`` and
     ``curie_temp = -intercept/slope`` is returned.
 
-    This is the recommended quantitative approach for low-field
-    susceptibility X(T) curves (Petrovsky & Kapicka, 2006,
-    doi:10.1029/2006JB004507). Two caveats apply: (1) theta is an upper bound
-    on the Curie temperature (theta >= Tc, with the difference depending on
-    the strength of magnetic interactions); (2) the estimate is sensitive to
+    For low-field susceptibility X(T) curves, Petrovsky & Kapicka (2006,
+    doi:10.1029/2006JB004507) recommend testing for a linear Curie-Weiss
+    interval in 1/chi, which shows that the susceptibility is dominated by a
+    phase that has passed through its ordering transition, and take the onset
+    of that interval as the best approximation of Tc. Two caveats apply to
+    theta: (1) it is a model-dependent Weiss temperature and should not
+    generally be equated with Tc. For ferrimagnets, Neel theory gives a
+    hyperbolic 1/chi just above Tc, so a linear fit to the paramagnetic
+    interval can extrapolate below Tc (Petrovsky & Kapicka report 567 C from
+    the linear fit for a synthetic magnetite whose 1/chi data reach zero at
+    570-575 C, and 581 C for a Cr-substituted hematite whose linear interval
+    begins at 590 C); (2) the estimate is sensitive to
     the choice of fitting window — the fit must be restricted to temperatures
     where the signal is fully paramagnetic, above the steep decrease, and
     where the (holder-corrected) susceptibility is still resolved above the
@@ -6856,8 +6868,9 @@ def curie_inverse_susceptibility(T, chi, fit_range=None, min_points=5,
     paramagnetic signal commonly becomes so weak that successive readings
     repeat identical values and 1/chi shows flat plateaus; including
     such quantized points flattens the fitted slope and biases theta low —
-    a theta below an independently estimated Tc (e.g., the inflection point)
-    is a red flag for this. The function detects repeated quantized values in
+    a theta that falls well below independent estimates (e.g., the
+    inflection point), by more than the few degrees expected from
+    hyperbolic curvature, is a red flag for this. The function detects repeated quantized values in
     the fitting window and attaches a warning; use ``min_chi`` or tighten
     ``fit_range`` to exclude resolution-limited points. Report the fitting
     window with the estimate.
@@ -7397,8 +7410,10 @@ _CURIE_METHOD_NOTES = {
         "al., 2013)"
     ),
     "inverse_susceptibility": (
-        "Curie-Weiss extrapolation of 1/chi; yields the paramagnetic Curie "
-        "temperature theta >= Tc (Petrovsky & Kapicka, 2006)"
+        "Curie-Weiss extrapolation of 1/chi; theta is model dependent and "
+        "can fall below Tc for ferrimagnets, whose 1/chi is hyperbolic just "
+        "above Tc; the onset of the linear interval approximates Tc "
+        "(Petrovsky & Kapicka, 2006)"
     ),
     "landau": (
         "fit of the in-field Landau equation of state (Fabian et al., 2013); "
