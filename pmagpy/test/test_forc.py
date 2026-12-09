@@ -240,11 +240,12 @@ def test_grid_axes_and_rotation_follow_the_literature_convention(micromag_file):
     Bu, Bc = forc.bu_bc_from_ha_hb(Ha, Hb)
     finite = np.isfinite(rho)
     assert finite.any()
-    # rho is only defined on the physical half-plane Hb >= Ha, i.e. Bc >= 0,
-    # judged at each node's measured applied field (a node on Bc = 0 can sit
-    # a fraction of a step off its lattice column).
+    # rho is only defined on the physical half-plane Hb >= Ha, i.e. Bc >= 0.
+    # It is reported at the lattice nodes, and so is judged there; the
+    # estimates at the measured fields are kept separately.
+    assert (Bc[finite] >= -1e-12).all()
     Bc_measured = 0.5 * (out["Hb_grid_used"] - Ha[:, None])
-    assert (Bc_measured[finite] >= -1e-12).all()
+    assert (Bc_measured[np.isfinite(out["rho_measured_fields"])] >= -1e-12).all()
     assert_allclose(Bc + Bu, np.broadcast_to(Hb[None, :], Bc.shape))
     assert_allclose(Bu - Bc, np.broadcast_to(Ha[:, None], Bc.shape))
 
@@ -1851,7 +1852,9 @@ def test_automatic_diagonal_limits_are_local(micromag_file):
     assert np.isfinite(w) and w >= 0
     Bc = 0.5 * (Hb[None, :] - Ha[:, None])
     Bu = 0.5 * (Hb[None, :] + Ha[:, None])
-    tr = forc.diagonal_truncation_factors(Bc, Bu, dH, [("H", hc, 3.0, w), ("Hr", -hc, 3.0, w)])
+    tr = forc.diagonal_truncation_factors(
+        Bc, Bu, dH, [{"axis": "H", "position": hc, "limit": 3.0, "half_width": w},
+                     {"axis": "Hr", "position": -hc, "limit": 3.0, "half_width": w}])
     cap = np.minimum(tr["H"], tr["Hr"])[np.isfinite(M)]
     assert np.mean(cap <= 3.0 + 1e-9) < 0.6
     assert cap.max() > 3.0 + 1e-9
@@ -2267,11 +2270,15 @@ def test_automatic_span_is_continuous_in_the_fill_fraction(micromag_file):
         assert abs(span - full) / full < 0.05
 
 
-def test_ridge_width_applies_to_a_ridge_on_the_axis():
-    """variforc_settings honours ridge_width for a ridge at Bu = 0."""
-    s = forc.variforc_settings("central_ridge", ridge_width=0.002)
-    assert s["ridge_limits"] == [("Bu", 0.0, 4.0, 0.002)]
+def test_ridge_half_width_applies_to_a_ridge_on_the_axis():
+    """variforc_settings honours ridge_half_width for a ridge at Bu = 0."""
+    s = forc.variforc_settings("central_ridge", ridge_half_width=0.002)
+    assert s["ridge_limits"] == [{"axis": "Bu", "position": 0.0, "limit": 4.0,
+                                  "half_width": 0.002}]
     assert forc.variforc_settings("central_ridge")["ridge_limits"] is None
+    with pytest.raises(ValueError, match="not both"):
+        forc.variforc_settings("central_ridge", ridge_width=0.001,
+                               ridge_half_width=0.002)
 
 
 def test_stacking_combines_only_cells_common_to_every_set():
@@ -2334,8 +2341,8 @@ def test_first_point_artefact_is_corrected_by_default(tmp_path):
     p.write_text("\n".join(out_lines))
 
     def ridge(out):
-        Ha, Hbg, rho = out["Ha_vals_used"], out["Hb_grid_used"], out["rho"]
-        near = 0.5 * (Hbg - Ha[:, None]) < 1.5 * out["dHb_used"]
+        Ha, Hb, rho = out["Ha_vals_used"], out["Hb_vals_used"], out["rho"]
+        near = 0.5 * (Hb[None, :] - Ha[:, None]) < 1.5 * out["dHb_used"]
         return np.nanmax(np.abs(rho[near])) / np.nanmax(np.abs(rho[~near]))
 
     kwargs = dict(mode="i", path=str(p), plot_hyst=False, plot_rho=False,
@@ -2347,3 +2354,263 @@ def test_first_point_artefact_is_corrected_by_default(tmp_path):
     # is gone the Bc = 0 values match the interior.
     assert ridge(raw) > 2.0
     assert abs(ridge(default) - 1.0) < 0.05
+
+
+# --------------------------------- second review fixes (December 2026)
+
+def test_header_temperature_is_read_in_kelvin(tmp_path):
+    """Both header styles; N/A gives None; Celsius is converted."""
+    old = tmp_path / "old.frc"
+    old.write_text("MicroMag 2900/3900 Data File (Series 0015)\n"
+                   "Temperature in  :  Kelvin\nTemperature    = N/A\n")
+    assert forc.header_temperature_k(old) is None
+    old.write_text("MicroMag 2900/3900 Data File (Series 0015)\n"
+                   "Temperature in  :  Kelvin\nTemperature    = +2.950000E+02\n")
+    assert forc.header_temperature_k(old) == pytest.approx(295.0)
+    new = tmp_path / "new.frc"
+    new.write_text("MicroMag 2900/3900 Data File (Series 0016.002)\n"
+                   "Temperature in                  Celsius\n"
+                   "Temperature (command)           0.000000E+00\n"
+                   "Temperature (measured)         +21.62396E+00\n")
+    assert forc.header_temperature_k(new) == pytest.approx(294.77396)
+
+
+def test_magic_export_records_the_header_temperature(tmp_path):
+    """process_forc's MagIC export writes meas_temp from the header."""
+    p = tmp_path / "warm.txt"
+    write_micromag(p)
+    text = p.read_text().replace(
+        "INSTRUMENT\n", "INSTRUMENT\nTemperature in\tCelsius\n").replace(
+        "SCRIPT\n", "MEASUREMENT\nTemperature (measured)\t+21.5E+00\n\nSCRIPT\n")
+    p.write_text(text)
+    forc.process_forc(mode="i", path=str(p), plot_hyst=False, plot_rho=False,
+                      verbose=False)
+    lines = (tmp_path / "MagIC" / "warm_measurements.txt").read_text().split("\n")
+    headers = lines[1].split("\t")
+    temps = {dict(zip(headers, line.split("\t")))["meas_temp"]
+             for line in lines[2:] if line}
+    assert len(temps) == 1 and float(temps.pop()) == pytest.approx(294.65)
+
+
+def _forc_family(Has, h_top, step=0.005):
+    segs = []
+    for k, Ha in enumerate(Has):
+        H = np.arange(Ha, h_top + 1e-9, step)
+        segs.append(forc.Segment(H=H, M=np.tanh(H / 0.02), idx=k, kind="forc",
+                                 Ha=float(H[0])))
+    return segs
+
+
+def test_stray_calibration_reading_is_not_a_curve():
+    """A lone reading just outside cal_tol_T of HCal is a calibration."""
+    HCal = 1.0
+    blocks = []
+    curves = _forc_family(np.arange(0.10, -0.10, -0.005), 0.15)
+    # The genuine first curve, a single reading one step above the next.
+    blocks.append(forc.Segment(H=np.array([0.105]), M=np.array([0.5]), idx=0))
+    for k, c in enumerate(curves):
+        cal = HCal + (0.0025 if k == 7 else 0.0)           # one stray reading
+        blocks.append(forc.Segment(H=np.array([cal]), M=np.array([1.0]), idx=0))
+        blocks.append(forc.Segment(H=c.H, M=c.M, idx=0))
+    with pytest.warns(RuntimeWarning, match="taken as calibration"):
+        segs = forc.split_cal_first_point(blocks, HCal=HCal, tol_T=2e-3)
+    one_reading = [s for s in segs if s.kind == "forc" and s.H.size == 1]
+    assert [float(s.H[0]) for s in one_reading] == [0.105]
+    assert sum(s.kind == "cal" for s in segs) == len(curves)
+    Ha, Hb, *_ = forc.build_forc_grid([s for s in segs if s.kind == "forc"],
+                                      verbose=False)
+    assert Ha.max() < 0.11 and Hb.max() < 0.16
+
+
+def test_embedded_loop_filter_keeps_high_field_forcs(tmp_path):
+    """FORCs that run up to near saturation are not taken for the loop."""
+    header = tmp_path / "hematite.forc"
+    header.write_text("MicroMag 2900/3900 Data File (Series 0016.002)\n"
+                      "Includes hysteresis loop?       Yes\n")
+    cal = lambda: forc.Segment(H=np.array([0.97]), M=np.array([1.0]), idx=0, kind="cal")
+    segs = []
+    for c in _forc_family(np.arange(0.95, 0.0, -0.05), 0.95, step=0.01):
+        segs += [cal(), c]
+    kept = forc._drop_embedded_loop_segments(header, segs, verbose=False)
+    assert len(kept) == len(segs)
+    # A loop written as two branches is still removed, with Msi(H).
+    down = np.linspace(1.0, -1.0, 101)
+    up = np.linspace(-1.0, 1.0, 101)
+    msi = np.linspace(0.0, 1.0, 51)
+    lead = [cal(), forc.Segment(H=down, M=np.tanh(down), idx=0, kind="forc", Ha=-1.0),
+            forc.Segment(H=up, M=np.tanh(up), idx=0, kind="forc", Ha=-1.0),
+            cal(), forc.Segment(H=msi, M=np.tanh(msi), idx=0, kind="forc", Ha=0.0)]
+    kept = forc._drop_embedded_loop_segments(header, lead + segs, verbose=False)
+    assert len(kept) == len(segs) + 2
+
+
+def test_rows_to_lattice_interpolates_along_each_curve():
+    """A field-linear quantity is carried to the lattice exactly."""
+    Hb = np.arange(0.0, 0.05, 0.005)
+    Ha = np.array([0.0, 0.005])
+    Hbg = np.full((2, Hb.size), np.nan)
+    Hbg[0] = Hb + 0.002                     # every cell 0.4 step high
+    Hbg[1, 1:] = Hb[1:] - 0.001
+    values = 3.0 * Hbg + 1.0
+    out = forc._rows_to_lattice(Ha, Hb, Hbg, values)
+    linear = 3.0 * Hb + 1.0
+    # Between measured cells the interpolation is exact.
+    assert_allclose(out[0, 1:], linear[1:])
+    assert_allclose(out[1, 1:-1], linear[1:-1])
+    # Within half a step beyond the end cells, a node takes the end value.
+    assert out[0, 0] == pytest.approx(values[0, 0])
+    assert out[1, -1] == pytest.approx(values[1, -1])
+    # Below the reversal field nothing is reported.
+    assert np.isnan(out[1, 0])
+
+
+def test_pipeline_rho_is_on_the_lattice(micromag_file):
+    out = forc.process_forc(mode="i", path=str(micromag_file), plot_hyst=False,
+                            plot_rho=False, verbose=False, export_magic=False)
+    expected = forc._rows_to_lattice(out["Ha_vals_used"], out["Hb_vals_used"],
+                                     out["Hb_grid_used"], out["rho_measured_fields"])
+    assert_allclose(out["rho"], expected, equal_nan=True)
+
+
+def test_loess_candidates_include_cells_moved_along_hb():
+    """The reviewer's case: span 3.2 steps, margin 2 steps, di = 3, dj = 2."""
+    span_Ha = 3.0 / np.sqrt(0.999 - (1.1 / 3.2) ** 2)
+    cand = forc._loess_candidates_with_margin(3.2, span_Ha, 1.0, 1.0, 2.0)
+    pairs = {(int(a), int(b)) for a, b in cand[:, :2]}
+    assert (3, 2) in pairs and (-3, -2) in pairs
+    old = forc.loess_offsets_field(3.2 + 2.0, span_Ha, 1.0, 1.0)
+    assert (3, 2) not in {(int(a), int(b)) for a, b in old[:, :2]}
+
+
+@pytest.mark.skipif(not forc.numba_available(), reason="numba not installed")
+def test_loess_engines_agree_with_cells_moved_several_columns():
+    rng = np.random.default_rng(5)
+    Ha = np.arange(-0.03, 0.0, 0.001)
+    Hb = np.arange(-0.03, 0.03, 0.001)
+    Hbg = Hb[None, :] + rng.uniform(-4e-4, 4e-4, (Ha.size, Hb.size))
+    # Some cells sit two or three columns off, as after a collision.
+    moved = rng.random(Hbg.shape) < 0.05
+    Hbg[moved] -= rng.choice([0.002, 0.0025], moved.sum())
+    A = Ha[:, None] * np.ones((1, Hb.size))
+    M = np.tanh(Hbg / 0.01) + 0.3 * np.tanh((Hbg - A) / 0.008) + 1e-4 * rng.standard_normal(Hbg.shape)
+    M[Hbg < A] = np.nan
+    kw = dict(span_Hb_T=0.0032, span_Ha_T=0.0032, min_pts=14, Hb_grid=Hbg)
+    a = forc.loess_rho_from_grid_fast(Ha, Hb, M, engine="numpy", **kw)
+    b = forc.loess_rho_from_grid_fast(Ha, Hb, M, engine="numba", **kw)
+    assert np.array_equal(np.isfinite(a), np.isfinite(b))
+    ok = np.isfinite(a)
+    assert_allclose(a[ok], b[ok], rtol=0, atol=1e-9 * np.nanmax(np.abs(a)))
+
+
+def test_ridge_limit_tuples_keep_their_released_meaning():
+    """(axis, position, limit, width) caps at max(limit, |d| / width), as in 4.6."""
+    dH = 0.001
+    Bc = np.full((201, 1), 0.05)
+    Bu = np.linspace(-0.01, 0.01, 201)[:, None]
+    kw = dict(dH=dH, sc0=9, sc1=9, sb0=9, sb1=9, lambda_c=0.0, lambda_b=0.0)
+    d = Bu - 4e-4
+    legacy = forc.variforc_smoothing_factors(
+        Bc, Bu, ridge_limits=[("Bu", 4e-4, 4, 5e-4)], **kw)[1]
+    assert_allclose(legacy, np.maximum(np.minimum(9.0, np.maximum(4.0, np.abs(d) / 5e-4)), 1.0))
+    # The VARIFORC form, and its equivalence for width >= dH.
+    W = 0.0015
+    as_dict = forc.variforc_smoothing_factors(
+        Bc, Bu, ridge_limits=[{"axis": "Bu", "position": 4e-4, "limit": 4,
+                               "half_width": 4 * (W - dH)}], **kw)[1]
+    as_tuple = forc.variforc_smoothing_factors(
+        Bc, Bu, ridge_limits=[("Bu", 4e-4, 4, W)], **kw)[1]
+    assert_allclose(as_dict, as_tuple)
+    with pytest.raises(ValueError, match="Unknown ridge_limits"):
+        forc.variforc_smoothing_factors(Bc, Bu, ridge_limits=[
+            {"axis": "Bu", "limit": 4, "width": 1e-3}], **kw)
+
+
+def test_endpoint_replacement_applies_when_no_first_point_correction(tmp_path):
+    """Random first-point scatter is not corrected, so replacement still applies."""
+    micromag_file = tmp_path / "scatter.txt"
+    write_micromag(micromag_file)
+    rng = np.random.default_rng(3)
+    lines = micromag_file.read_text().split("\n")
+    _, start = forc.read_header_tags_and_data_start(str(micromag_file))
+    after_cal = False
+    for i in range(start, len(lines)):
+        parsed = forc._parse_first_two_numeric_columns(lines[i].strip())
+        if parsed is not None and abs(parsed[0] - 0.25) < 1e-9:
+            after_cal = True
+        elif parsed is not None and after_cal:
+            lines[i] = f"{parsed[0]:.9g},{parsed[1] + 2e-8 * rng.standard_normal():.9g}"
+            after_cal = False
+    micromag_file.write_text("\n".join(lines))
+    record = {}
+    with_fpc, _ = forc.phase1_prepare_segments_dual(
+        str(micromag_file), endpoint_replace_n=1, export_magic=False,
+        verbose=False, drift_record=record)
+    assert not record["first_point_report"]["applied"]
+    without, _ = forc.phase1_prepare_segments_dual(
+        str(micromag_file), endpoint_replace_n=1, correct_first_point=False,
+        export_magic=False, verbose=False)
+    for a, b in zip(with_fpc, without):
+        assert_allclose(a.M, b.M)
+    untouched, _ = forc.phase1_prepare_segments_dual(
+        str(micromag_file), correct_first_point=False, export_magic=False,
+        verbose=False)
+    assert any(not np.allclose(a.M, b.M) for a, b in zip(with_fpc, untouched)
+               if a.kind == "forc" and a.M.size > 3)
+
+
+def test_crameri_names_are_case_sensitive(monkeypatch):
+    import sys
+    import types
+    from matplotlib.colors import ListedColormap
+    fake_cm = types.ModuleType("cmcrameri.cm")
+    fake_cm.batlowW = ListedColormap(["w", "k"], name="batlowW")
+    fake_cm.vik = ListedColormap(["b", "r"], name="vik")
+    fake = types.ModuleType("cmcrameri")
+    fake.cm = fake_cm
+    monkeypatch.setitem(sys.modules, "cmcrameri", fake)
+    monkeypatch.setitem(sys.modules, "cmcrameri.cm", fake_cm)
+    assert forc.get_forc_cmap("batlowW") is fake_cm.batlowW
+    assert forc.get_forc_cmap("batloww") is fake_cm.batlowW
+    assert forc.get_forc_cmap("vik") is fake_cm.vik
+
+
+def test_regridded_grid_keeps_two_reading_curves():
+    segs = _forc_family(np.arange(0.10, 0.0, -0.005), 0.105)
+    assert any(s.H.size == 2 for s in segs)
+    Ha, Hb, M, *_ = forc.build_forc_grid_regridded(segs, verbose=False)
+    assert Ha.max() == pytest.approx(max(s.Ha for s in segs if s.H.size >= 2))
+    single = [forc.Segment(H=np.array([0.1]), M=np.array([1.0]), idx=0, kind="forc", Ha=0.1)]
+    with pytest.raises(ValueError, match="two finite readings"):
+        forc.build_forc_grid_regridded(single, verbose=False)
+
+
+def test_magic_names_that_only_look_like_block_numbers(tmp_path):
+    """Specimen 'NE-1' with readings 'NE-1-1' ... is split by its fields."""
+    path = tmp_path / "ne.txt"
+    rows, k = [], 0
+    for Ha in np.arange(0.05, -0.05, -0.005):
+        k += 1
+        rows.append((0.2, 1e-6, k))
+        for H in np.arange(Ha, 0.1 + 1e-9, 0.005):
+            k += 1
+            rows.append((H, 1e-6 * np.tanh(H / 0.02), k))
+    with open(path, "w") as fh:
+        fh.write("tab\tmeasurements\n")
+        fh.write("specimen\tmeasurement\texperiment\tmethod_codes\tmeas_field_dc\tmagn_moment\n")
+        for H, m, n in rows:
+            fh.write(f"NE-1\tNE-1-{n}\tNE-1-LP-FORC\tLP-FORC\t{float(H)!r}\t{float(m)!r}\n")
+    runs = forc.read_magic_forc_runs(path)
+    assert len(runs) == 1
+    assert all(r["_block"] is None for r in runs[0]["rows"])
+    out = forc._write_magic_run_as_forc(runs[0], tmp_path / "ne.frc")
+    segs = forc.split_cal_first_point(
+        forc.read_segments_raw(out, HCal=0.2, verbose=False), HCal=0.2)
+    assert sum(s.kind == "forc" for s in segs) == 20
+    assert sum(s.kind == "cal" for s in segs) == 20
+
+
+def test_pmagpy_block_numbering_is_still_used(micromag_file, tmp_path):
+    written = forc.export_magic_measurements_from_raw(str(micromag_file),
+                                                      out_dir=tmp_path)
+    runs = forc.read_magic_forc_runs(written)
+    assert all(r["_block"] is not None for run in runs for r in run["rows"])

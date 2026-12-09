@@ -339,7 +339,8 @@ def export_magic_measurements_from_raw(
         path: Raw MicroMag FORC file to convert.
         data_start_idx: Index of the first data line. Inferred when None.
         meas_temp_k: Measurement temperature in kelvin, written to
-            ``meas_temp`` when available.
+            ``meas_temp``. When None it is read from the header
+            (:func:`header_temperature_k`), if recorded there.
         out_dir: Directory to write into. Defaults to a ``MagIC``
             subdirectory beside the input file.
         filename: Output file name. Defaults to ``<stem>_measurements.txt``.
@@ -369,6 +370,8 @@ def export_magic_measurements_from_raw(
         cal_tol_T=cal_tol_T, cal_drop_T=cal_drop_T, verbose=False)
     segs = split_cal_first_point(segs, HCal=HCal, tol_T=cal_tol_T)
     segs = _drop_embedded_loop_segments(path, segs, verbose=False)
+    if meas_temp_k is None:
+        meas_temp_k = header_temperature_k(path)
     if "timestamp" not in row_metadata:
         measured = _MEASURED_ON_RE.search(_read_text_normalized(path)[:20000])
         if measured:
@@ -399,6 +402,40 @@ def export_magic_measurements_from_raw(
 # ============================================================
 
 _MEASURED_ON_RE = re.compile(r"Measured on\s+(\d{2})/(\d{2})/(\d{4})\s+(\d{1,2}):(\d{2})")
+_TEMPERATURE_UNIT_RE = re.compile(r"^\s*Temperature in\s*:?\s*(Kelvin|Celsius|Fahrenheit)",
+                                  re.IGNORECASE | re.MULTILINE)
+_MEASURED_TEMPERATURE_RE = re.compile(
+    rf"^\s*Temperature(?:\s*\(measured\))?\s*(?:=|:)?\s*({_FLOAT})\s*$", re.MULTILINE)
+
+
+def header_temperature_k(path: PathLike) -> Optional[float]:
+    """Measurement temperature recorded in a MicroMag header, in kelvin.
+
+    Older (Series 0015) headers give it as ``Temperature = value``; current
+    ones as ``Temperature (measured)  value``. Either may read ``N/A``. The
+    value is converted from the unit declared by ``Temperature in``
+    (kelvin when none is declared).
+
+    Args:
+        path: Raw MicroMag FORC file.
+
+    Returns:
+        The temperature in kelvin, or None if the header records none.
+    """
+    header = _read_text_normalized(path)[:20000]
+    match = _MEASURED_TEMPERATURE_RE.search(header)
+    if match is None:
+        return None
+    value = float(match.group(1))
+    unit = _TEMPERATURE_UNIT_RE.search(header)
+    unit = unit.group(1).lower() if unit else "kelvin"
+    if unit == "celsius":
+        return value + 273.15
+    if unit == "fahrenheit":
+        return (value - 32.0) * 5.0 / 9.0 + 273.15
+    return value
+
+
 _MAGIC_BLOCK_POINT_RE = re.compile(r"-(\d+)-(\d+)$")
 _MAGIC_TRAILING_NUMBER_RE = re.compile(r"(\d+)$")
 _MAGIC_MOMENT_FIELDS = ("magn_moment", "magn_uncal", "magn_mass", "magn_volume")
@@ -547,8 +584,55 @@ def read_magic_forc_runs(path: PathLike) -> List[Dict[str, object]]:
     if not runs:
         raise ValueError(f"No readable LP-FORC measurements found in MagIC file: {path}")
     for run in runs:
+        if not _magic_block_structure_is_consistent(run["rows"]):
+            # Names that merely end in "-<n>-<m>" (a specimen "NE-1" with
+            # readings "NE-1-1" ... "NE-1-5000", say) are not pmagpy's
+            # block/point numbering: split the run by its fields instead.
+            for row in run["rows"]:
+                row["_block"] = row["_point"] = None
         run["rows"] = _order_magic_rows(run["rows"])
     return [piece for run in runs for piece in _split_restarted_run(run)]
+
+
+def _magic_block_structure_is_consistent(rows: List[dict]) -> bool:
+    """Whether measurement names carry pmagpy's ``<experiment>-<block>-<point>`` numbering.
+
+    pmagpy writes each calibration reading and the curve after it as one
+    block: point 0 is the calibration reading and points 1, 2, ... the
+    curve, at increasing applied field. The parse of the names is accepted
+    only if it fits that layout: every name parses and shares one prefix,
+    there is more than one block, and within each block the applied field
+    of the curve readings, in point order, never falls back by more than
+    half a field step (which would mean the "block" holds several curves).
+    """
+    if not rows or any(r.get("_block") is None for r in rows):
+        return False
+    prefixes = {_MAGIC_BLOCK_POINT_RE.sub("", str(r.get("measurement", ""))) for r in rows}
+    if len(prefixes) != 1:
+        return False
+    blocks: Dict[int, List[dict]] = {}
+    for row in rows:
+        blocks.setdefault(int(row["_block"]), []).append(row)
+    if len(blocks) < 2:
+        return False
+    rises, falls = [], []
+    for block_rows in blocks.values():
+        curve = sorted((r for r in block_rows if r.get("_point") != 0),
+                       key=lambda r: (int(r["_point"]), r["_source_order"]))
+        points = [int(r["_point"]) for r in curve]
+        if len(set(points)) != len(points):
+            return False
+        steps = np.diff([float(r["_field"]) for r in curve])
+        rises.append(steps[steps > 0])
+        falls.append(steps[steps < 0])
+    rises = np.concatenate(rises) if rises else np.array([])
+    falls = np.concatenate(falls) if falls else np.array([])
+    if falls.size == 0:
+        return True
+    if rises.size == 0:
+        return False
+    step = float(np.median(rises))
+    return bool(np.all(falls >= -0.5 * step))
 
 
 def _split_restarted_run(run: Dict[str, object]) -> List[Dict[str, object]]:
@@ -1450,7 +1534,9 @@ def split_cal_first_point(
 
     A block whose first reading sits at ``HCal`` is split into that
     calibration reading and the curve that follows it. Any other block is a
-    curve, unless it is a single reading at ``HCal``.
+    curve, unless it is a single reading at ``HCal``, or a single reading
+    near ``HCal`` far above every curve's reversal field
+    (:func:`_reclassify_stray_calibration_readings`).
 
     Args:
         segments: Blocks from :func:`read_segments_raw`.
@@ -1486,7 +1572,45 @@ def split_cal_first_point(
                                idx=next_idx, kind=kind, Ha=Ha))
             next_idx += 1
 
-    return out
+    return _reclassify_stray_calibration_readings(out, HCal, tol_T)
+
+
+def _reclassify_stray_calibration_readings(segs: List[Segment], HCal: float,
+                                           tol_T: float) -> List[Segment]:
+    """Treat lone readings far above the reversal-field range as calibrations.
+
+    A curve of one reading is genuine only at the top of the reversal-field
+    range, one field step above the next curve. A lone reading measured just
+    outside ``tol_T`` of ``HCal`` would otherwise become a "curve" at a
+    reversal field near ``HCal``, extending the field lattice far beyond the
+    data and diluting the automatic smoothing. Such a reading -- above the
+    reversal field of every curve of two or more readings by more than five
+    reversal-field steps, and closer to ``HCal`` than to that range -- is
+    reclassified as a calibration reading, with a warning.
+    """
+    Ha_long = np.array([float(s.Ha) for s in segs
+                        if s.kind == "forc" and np.size(s.H) >= 2
+                        and s.Ha is not None and np.isfinite(s.Ha)])
+    if Ha_long.size < 2:
+        return segs
+    Ha_steps = np.diff(np.unique(Ha_long))
+    Ha_step = float(np.median(Ha_steps)) if Ha_steps.size else 0.0
+    Ha_top = float(Ha_long.max())
+    n_moved = 0
+    for s in segs:
+        if s.kind != "forc" or np.size(s.H) != 1:
+            continue
+        h = float(np.asarray(s.H, float)[0])
+        if (h > Ha_top + 5.0 * Ha_step
+                and abs(h - float(HCal)) < abs(h - Ha_top)):
+            s.kind, s.Ha = "cal", None
+            n_moved += 1
+    if n_moved:
+        warnings.warn(
+            f"{n_moved} lone reading(s) near HCal = {float(HCal):.6g} T but more than "
+            f"{1e3 * float(tol_T):g} mT from it were taken as calibration readings, "
+            "not as curves.", RuntimeWarning, stacklevel=3)
+    return segs
 
 # ============================================================
 # Drift correction + conditioning
@@ -2108,10 +2232,21 @@ def _drop_embedded_loop_segments(path: PathLike, segs: List[Segment],
     and the initial magnetization curve Msi(H), measured (each after a
     calibration reading) before the reversal curves. Neither is a reversal
     curve -- the Msi(H) curve, starting near zero field, would otherwise be
-    read as a reversal curve at Ha = 0. Both run out to the saturation field,
-    whereas reversal curves end well below it, so when the header declares
-    them, the leading non-calibration segments that reach 90% of the largest
-    field in the file are removed, up to the first segment that does not.
+    read as a reversal curve at Ha = 0. When the header declares them, the
+    leading non-calibration segments are removed while they have the shape
+    of one of these, up to the first segment that does not:
+
+    * a loop, or its descending branch: the field falls, within the segment,
+      by more than half the segment's field range (a reversal curve only
+      rises);
+    * an ascending loop branch on its own: from below -90% to above +90% of
+      the largest field in the file;
+    * Msi(H): from within 10% of that field of zero to above 90% of it.
+
+    The tests are by shape, not by field reached, because reversal curves
+    of high-coercivity samples can run up to near the saturation field
+    themselves; the first of them, at the top of the reversal-field range,
+    starts high and is short, so it matches none of the three.
     """
     header = _read_text_normalized(path)[:20000]
     if not _EMBEDDED_LOOP_RE.search(header):
@@ -2120,11 +2255,26 @@ def _drop_embedded_loop_segments(path: PathLike, segs: List[Segment],
     if not curves:
         return segs
     h_top = max(float(np.nanmax(np.abs(seg.H))) for seg in curves)
+
+    def loop_or_msi(seg: Segment) -> bool:
+        H = np.asarray(seg.H, float)
+        H = H[np.isfinite(H)]
+        if H.size < 3 or h_top <= 0:
+            return False
+        span = float(H.max() - H.min())
+        largest_fall = float(np.max(np.maximum.accumulate(H) - H))
+        if span > 0 and largest_fall > 0.5 * span:
+            return True
+        reaches_top = H.max() >= 0.9 * h_top
+        if H[0] <= -0.9 * h_top and reaches_top:
+            return True
+        return bool(abs(H[0]) <= 0.1 * h_top and reaches_top)
+
     drop = set()
     for k, seg in enumerate(segs):
         if seg.kind == "cal":
             continue
-        if np.size(seg.H) and float(np.nanmax(np.abs(seg.H))) >= 0.9 * h_top:
+        if loop_or_msi(seg):
             drop.add(k)
             continue
         break
@@ -2160,8 +2310,9 @@ def phase1_prepare_segments_dual(
     corrected from the calibration readings, an optional first-point
     correction and endpoint replacement are applied, and a reference curve
     is optionally subtracted. The keyword arguments are documented in
-    :func:`process_forc`. ``correct_first_point`` turns off replacement of
-    the first point, which would otherwise discard the correction.
+    :func:`process_forc`. When ``correct_first_point`` applies a
+    correction, replacement of the first point is turned off, since it would
+    discard the correction.
 
     Args:
         path: MicroMag FORC file (single- or multi-segment format).
@@ -2251,8 +2402,10 @@ def phase1_prepare_segments_dual(
         if drift_record is not None:
             drift_record["first_point_report"] = first_point_report
         # Replacing the first point by extrapolation would discard the
-        # correction just made.
-        replace_first = False
+        # correction just made; if no correction was made, a requested
+        # replacement still applies.
+        if first_point_report.get("applied"):
+            replace_first = False
 
     # endpoint conditioning (FORCs only)
     if endpoint_replace_n > 0 and (replace_first or replace_last):
@@ -2990,22 +3143,32 @@ def build_forc_grid_regridded(
     """
 
     good = []
+    n_single = 0
     for s in forcs:
         if getattr(s, "kind", None) != "forc":
             continue
         H = np.asarray(s.H, float)
         M = np.asarray(s.M, float)
         ok = np.isfinite(H) & np.isfinite(M)
-        if ok.sum() >= 3:
+        # Interpolation along a curve needs two readings. A curve of one
+        # reading (the first, at the top of the reversal-field range) cannot
+        # be regridded; build_forc_grid keeps it, this path cannot.
+        if ok.sum() >= 2:
             Hf = H[ok]; Mf = M[ok]
             # ensure Ha
             Ha = float(getattr(s, "Ha", np.nan))
             if not np.isfinite(Ha):
                 Ha = float(np.min(Hf))
             good.append((Ha, Hf, Mf))
+        elif ok.sum() == 1:
+            n_single += 1
 
     if len(good) == 0:
-        raise ValueError("No usable FORC segments (no finite readings).")
+        raise ValueError("No usable FORC segments: regridding needs curves of at "
+                         "least two finite readings.")
+    if verbose and n_single:
+        print(f"Left out {n_single} curve(s) of a single reading, which cannot be "
+              "interpolated onto the common grid.")
 
     # sort by Ha
     good.sort(key=lambda t: t[0])
@@ -3225,7 +3388,8 @@ def variforc_weight_1d(u: np.ndarray, s: float) -> np.ndarray:
 
 
 def _limit_cap(distance: np.ndarray, limit: float, dH: float,
-               half_width: Optional[float] = None) -> np.ndarray:
+               half_width: Optional[float] = None,
+               relax_width: Optional[float] = None) -> np.ndarray:
     """Smoothing-factor cap around a feature, relaxing with distance.
 
     The cap is ``limit * max(1, |distance| / (limit * dH + w))`` with ``w``
@@ -3244,10 +3408,22 @@ def _limit_cap(distance: np.ndarray, limit: float, dH: float,
         dH: Measurement field step, in tesla.
         half_width: Intrinsic half-width ``w`` of the feature in tesla;
             None or 0 for an ideal, zero-width feature.
+        relax_width: Instead of ``half_width``, the form of pmagpy 4.6:
+            ``max(limit, |distance| / relax_width)``, with ``relax_width``
+            the field scale over which the cap relaxes. For
+            ``relax_width >= dH`` this is the cap above with
+            ``w = limit * (relax_width - dH)``.
 
     Returns:
         The cap, in units of the field step, with the shape of ``distance``.
     """
+    if relax_width is not None:
+        if half_width is not None:
+            raise ValueError("Give a limit's half_width or its relax_width, not both.")
+        relax_width = float(relax_width)
+        if not np.isfinite(relax_width) or relax_width <= 0:
+            raise ValueError("A smoothing-factor limit width must be positive and finite.")
+        return np.maximum(float(limit), np.abs(distance) / relax_width)
     w = 0.0 if half_width is None else float(half_width)
     if not np.isfinite(w) or w < 0:
         raise ValueError("A smoothing-factor limit half-width must be zero or positive.")
@@ -3258,9 +3434,51 @@ def _limit_cap(distance: np.ndarray, limit: float, dH: float,
 
 
 def _apply_factor_limit(s: np.ndarray, distance: np.ndarray, limit: float,
-                        dH: float, half_width: Optional[float] = None) -> np.ndarray:
+                        dH: float, half_width: Optional[float] = None,
+                        relax_width: Optional[float] = None) -> np.ndarray:
     """Cap smoothing factors near a feature; see :func:`_limit_cap`."""
-    return np.minimum(s, _limit_cap(distance, limit, dH, half_width))
+    return np.minimum(s, _limit_cap(distance, limit, dH, half_width, relax_width))
+
+
+def _parse_limit_entry(entry, axes: Tuple[str, ...], name: str, dH: float):
+    """Read one smoothing-factor limit in either of its two forms.
+
+    * ``{"axis": a, "position": p, "limit": s, "half_width": w}``: the cap
+      of the VARIFORC manual, with ``w`` the feature's intrinsic half-width
+      in tesla (omitted or None for zero); ``position`` defaults to 0.
+    * ``(axis, position, limit, width)``: the form of pmagpy 4.6, with
+      ``width`` the field scale in tesla over which the cap relaxes (None
+      for the field step ``dH``); its meaning is unchanged.
+
+    Returns:
+        tuple: ``(axis, position, limit, half_width, relax_width)``, with
+        exactly one of the last two not None for the tuple form, and
+        ``relax_width`` None for the dict form.
+    """
+    if isinstance(entry, dict):
+        unknown = set(entry) - {"axis", "position", "limit", "half_width"}
+        if unknown:
+            raise ValueError(f"Unknown {name} key(s): {sorted(unknown)}.")
+        if "axis" not in entry or "limit" not in entry:
+            raise ValueError(f"A {name} entry needs 'axis' and 'limit'.")
+        axis = entry["axis"]
+        position = float(entry.get("position", 0.0))
+        limit = float(entry["limit"])
+        half_width = entry.get("half_width")
+        relax_width = None
+    else:
+        try:
+            axis, position, limit, width = entry
+        except (TypeError, ValueError):
+            raise ValueError(f"A {name} entry must be a dict or a tuple "
+                             f"(axis, position, limit, width); got {entry!r}.") from None
+        position, limit = float(position), float(limit)
+        half_width = None
+        relax_width = float(dH) if width is None else float(width)
+    if axis not in axes:
+        raise ValueError(f"{name} axis must be {' or '.join(repr(a) for a in axes)}; "
+                         f"got {axis!r}.")
+    return axis, position, limit, half_width, relax_width
 
 
 def variforc_smoothing_factors(
@@ -3313,14 +3531,18 @@ def variforc_smoothing_factors(
         sb1: Vertical factor away from the central ridge.
         lambda_c: Growth rate of the horizontal factor with ``Bc``.
         lambda_b: Growth rate of the vertical factor with ``|Bu|``.
-        ridge_limits: Extra caps for ridges away from the axes, each given as
-            ``(axis, position, limit, half_width)`` with ``axis`` one of
-            ``"Bc"`` or ``"Bu"``, ``position`` and ``half_width`` in tesla.
-            The cap follows :func:`_limit_cap`; ``half_width`` is the ridge's
-            intrinsic half-width (None for zero), the third number of
+        ridge_limits: Extra caps for ridges away from the axes, each a dict
+            ``{"axis": a, "position": p, "limit": s, "half_width": w}`` with
+            ``a`` one of ``"Bc"`` or ``"Bu"``, ``p`` and ``w`` in tesla. The
+            cap follows :func:`_limit_cap`; ``w`` is the ridge's intrinsic
+            half-width (omitted or None for zero), the third number of
             VARIFORC's INPUT 12-13. A magnetofossil central ridge offset
             0.4 mT above ``Bu = 0`` with a 0.5 mT intrinsic half-width is
-            ``("Bu", 0.0004, 4, 0.0005)``. VARIFORC v5's smoothing
+            ``{"axis": "Bu", "position": 0.0004, "limit": 4,
+            "half_width": 0.0005}``. A tuple ``(axis, position, limit,
+            width)`` keeps its pmagpy 4.6 meaning, ``width`` being the field
+            scale over which the cap relaxes (None for ``dH``); see
+            :func:`_parse_limit_entry`. VARIFORC v5's smoothing
             factors are defined on a different scale (see the Notes of
             :func:`variforc_settings`), so its parameter-file numbers are
             not interchangeable with these without conversion.
@@ -3367,13 +3589,13 @@ def variforc_smoothing_factors(
     s_c = np.minimum(grow_c, np.maximum(sc0, nc))
     s_b = np.minimum(grow_b, np.maximum(sb0, nb))
 
-    for axis, position, limit, half_width in (ridge_limits or []):
+    for entry in (ridge_limits or []):
+        axis, position, limit, half_width, relax_width = _parse_limit_entry(
+            entry, ("Bc", "Bu"), "ridge_limits", dH)
         if axis == "Bc":
-            s_c = _apply_factor_limit(s_c, Bc - position, limit, dH, half_width)
-        elif axis == "Bu":
-            s_b = _apply_factor_limit(s_b, Bu - position, limit, dH, half_width)
+            s_c = _apply_factor_limit(s_c, Bc - position, limit, dH, half_width, relax_width)
         else:
-            raise ValueError(f"ridge_limits axis must be 'Bc' or 'Bu'; got {axis!r}.")
+            s_b = _apply_factor_limit(s_b, Bu - position, limit, dH, half_width, relax_width)
 
     # A regression window narrower than one step contains nothing.
     return np.maximum(s_c, 1.0), np.maximum(s_b, 1.0)
@@ -3424,6 +3646,7 @@ def variforc_settings(
     diagonal_limit: Optional[float] = None,
     growth_law: str = "eq14",
     lower_diagonal_trim: float = 0.5,
+    ridge_half_width: Optional[float] = None,
 ) -> Dict[str, object]:
     """Translate a description of the sample into VARIFORC smoothing parameters.
 
@@ -3457,16 +3680,21 @@ def variforc_settings(
             offset from zero. Magnetofossil ridges commonly sit a few tenths of
             a millitesla above the axis.
         vertical_ridge_position: ``Bc`` of the vertical ridge in tesla.
-        ridge_width: Intrinsic half-width of the ridge(s) in tesla, which
-            widens the range over which the floor is held (see
-            :func:`_limit_cap`). None, the default, treats the ridge as having
-            zero intrinsic width, as in Egli (2013) Eq. 14.
+        ridge_width: Field scale in tesla over which the cap on an offset
+            ridge (``central_ridge_position`` or ``vertical_ridge_position``
+            nonzero) and on the diagonals relaxes, as in pmagpy 4.6; None
+            uses the field step. Prefer ``ridge_half_width``.
+        ridge_half_width: Intrinsic half-width of the ridge(s) in tesla,
+            which widens the range over which the floor is held (see
+            :func:`_limit_cap`), for a ridge on or off the axis. None, the
+            default, treats the ridge as having zero intrinsic width, as in
+            Egli (2013) Eq. 14. Not with ``ridge_width``.
         diagonal_limit: Smoothing-factor cap along the diagonals
             ``H = +H_coerc`` and ``Hr = -H_coerc``, placed automatically at
             the field of steepest magnetization change
             (:func:`find_coercive_field`) and held over the range where the
             curves are steep (:func:`steep_field_half_width`) unless
-            ``ridge_width`` is given. Use for samples with near-rectangular
+            ``ridge_half_width`` (or ``ridge_width``) is given. Use for samples with near-rectangular
             hysteresis loops, where large windows would otherwise smear
             regression artefacts along those diagonals. None disables it.
         growth_law: ``"eq14"`` (default) or ``"linear"``; see
@@ -3523,22 +3751,32 @@ def variforc_settings(
     sb0 = float(central_ridge) if central_ridge is not None else float(smoothing_factor)
     sc0 = float(vertical_ridge) if vertical_ridge is not None else float(smoothing_factor)
 
+    if ridge_width is not None and ridge_half_width is not None:
+        raise ValueError("Give ridge_half_width or ridge_width, not both.")
+
     ridge_limits = []
     # A ridge off the axis, or one of finite intrinsic width, needs an
     # explicit limit; a zero-width ridge on the axis is held by Eq. 14 alone.
-    if central_ridge is not None and (central_ridge_position or ridge_width):
-        ridge_limits.append(("Bu", float(central_ridge_position),
-                             float(central_ridge), ridge_width))
-    if vertical_ridge is not None and (vertical_ridge_position or ridge_width):
-        ridge_limits.append(("Bc", float(vertical_ridge_position),
-                             float(vertical_ridge), ridge_width))
+    for axis, floor, position in (("Bu", central_ridge, central_ridge_position),
+                                  ("Bc", vertical_ridge, vertical_ridge_position)):
+        if floor is None:
+            continue
+        if ridge_half_width is not None:
+            ridge_limits.append({"axis": axis, "position": float(position),
+                                 "limit": float(floor),
+                                 "half_width": float(ridge_half_width)})
+        elif position:
+            ridge_limits.append((axis, float(position), float(floor), ridge_width))
 
     # A numeric diagonal limit is placed automatically at H = +Hcoerc and
     # Hr = -Hcoerc, where the measured curves are steepest.
-    diagonal_limits = (None if diagonal_limit is None
-                       else {"mode": "automatic",
-                             "limit": float(diagonal_limit),
-                             "width": ridge_width})
+    diagonal_limits = None
+    if diagonal_limit is not None:
+        diagonal_limits = {"mode": "automatic", "limit": float(diagonal_limit)}
+        if ridge_width is not None:
+            diagonal_limits["width"] = float(ridge_width)
+        if ridge_half_width is not None:
+            diagonal_limits["half_width"] = float(ridge_half_width)
 
     return {
         "sc0": sc0,
@@ -3553,6 +3791,7 @@ def variforc_settings(
         "lower_diagonal_trim": float(lower_diagonal_trim),
         "_preset": preset,
         "_ridge_width": ridge_width,
+        "_ridge_half_width": ridge_half_width,
     }
 
 
@@ -3615,13 +3854,15 @@ def diagonal_truncation_factors(
         Bc: Coercivity coordinate of each output node, in tesla.
         Bu: Bias coordinate of each output node, in tesla.
         dH: Measurement field step, in tesla.
-        diagonal_limits: Entries ``(axis, position, limit, half_width)``
-            with ``axis`` either ``"H"`` for the applied-field diagonal
-            ``Bu + Bc`` or ``"Hr"`` for the reversal-field diagonal
-            ``Bu - Bc``. ``position`` is the diagonal's location in tesla,
-            ``limit`` the smoothing factor permitted across it, and
-            ``half_width`` (tesla, None for zero) the half-width of the band
-            over which it is held; the cap follows :func:`_limit_cap`.
+        diagonal_limits: Entries ``{"axis": a, "position": p, "limit": s,
+            "half_width": w}`` with ``a`` either ``"H"`` for the
+            applied-field diagonal ``Bu + Bc`` or ``"Hr"`` for the
+            reversal-field diagonal ``Bu - Bc``. ``p`` is the diagonal's
+            location in tesla, ``s`` the smoothing factor permitted across
+            it, and ``w`` (tesla, omitted or None for zero) the half-width of
+            the band over which it is held; the cap follows
+            :func:`_limit_cap`. A tuple ``(axis, position, limit, width)``
+            keeps its pmagpy 4.6 meaning (see :func:`_parse_limit_entry`).
 
     Returns:
         dict: Arrays ``"H"`` and ``"Hr"`` giving the maximum half-extent of
@@ -3632,14 +3873,11 @@ def diagonal_truncation_factors(
     if not diagonal_limits:
         return {}
     out: Dict[str, np.ndarray] = {}
-    for axis, position, limit, width in diagonal_limits:
-        if axis == "H":
-            coordinate = Bu + Bc
-        elif axis == "Hr":
-            coordinate = Bu - Bc
-        else:
-            raise ValueError(f"diagonal_limits axis must be 'H' or 'Hr'; got {axis!r}.")
-        allowed = _limit_cap(coordinate - position, limit, dH, width)
+    for entry in diagonal_limits:
+        axis, position, limit, half_width, relax_width = _parse_limit_entry(
+            entry, ("H", "Hr"), "diagonal_limits", dH)
+        coordinate = Bu + Bc if axis == "H" else Bu - Bc
+        allowed = _limit_cap(coordinate - position, limit, dH, half_width, relax_width)
         out[axis] = np.minimum(out[axis], allowed) if axis in out else allowed
     return out
 
@@ -4145,6 +4383,81 @@ def _full_rank_mask(normal: np.ndarray, tol: Optional[float] = None) -> np.ndarr
     return ok
 
 
+def _rows_to_lattice(Ha_vals: np.ndarray, Hb_vals: np.ndarray, Hb_grid: np.ndarray,
+                     values: np.ndarray) -> np.ndarray:
+    """Carry values at measured applied fields to the lattice, curve by curve.
+
+    Along each row, a lattice node between two measured cells takes the
+    linear interpolation of their values, NaN if either is NaN; a node
+    within half a step beyond the first or last measured cell takes that
+    cell's value. Nodes below the row's reversal field are left NaN.
+
+    Args:
+        Ha_vals: Reversal field of each row, in tesla.
+        Hb_vals: Applied-field lattice, in tesla.
+        Hb_grid: Measured applied field of each cell (NaN where unmeasured),
+            from :func:`build_forc_grid` with ``field_grid=True``.
+        values: Values at those cells, with the shape of ``Hb_grid``.
+
+    Returns:
+        The values at the lattice nodes, with the shape of ``values``.
+    """
+    Hb_vals = np.asarray(Hb_vals, dtype=np.float64)
+    Hbg = np.asarray(Hb_grid, dtype=np.float64)
+    values = np.asarray(values, dtype=np.float64)
+    out = np.full(values.shape, np.nan)
+    steps = np.diff(Hb_vals)
+    half = 0.5 * (float(np.median(steps)) if steps.size else 0.0)
+    for i in range(values.shape[0]):
+        cells = np.isfinite(Hbg[i])
+        if not np.any(cells):
+            continue
+        x, y = Hbg[i, cells], values[i, cells]
+        order = np.argsort(x, kind="stable")
+        x, y = x[order], y[order]
+        k = np.searchsorted(x, Hb_vals, side="right") - 1      # cell at or below
+        row = np.full(Hb_vals.size, np.nan)
+        inside = (k >= 0) & (k < x.size - 1)
+        kk = k[inside]
+        gap = x[kk + 1] - x[kk]
+        w = np.where(gap > 0, (Hb_vals[inside] - x[kk]) / np.where(gap > 0, gap, 1.0), 0.0)
+        # A node on a cell (to rounding) takes that cell's value alone, so a
+        # NaN neighbour does not blank it.
+        eps = 1e-6
+        row[inside] = np.where(w <= eps, y[kk],
+                               np.where(w >= 1.0 - eps, y[kk + 1],
+                                        (1.0 - w) * y[kk] + w * y[kk + 1]))
+        at_end = k == x.size - 1
+        row[at_end & (Hb_vals - x[-1] <= half)] = y[-1]
+        below = (k < 0) & (x[0] - Hb_vals <= half)
+        row[below] = y[0]
+        row[Hb_vals < Ha_vals[i] - 1e-12 * max(1.0, abs(Ha_vals[i]))] = np.nan
+        out[i] = row
+    return out
+
+
+def _loess_candidates_with_margin(span_Hb_T: float, span_Ha_T: float, dHb: float,
+                                  dHa: float, margin_T: float) -> np.ndarray:
+    """Candidate LOESS offsets when cells may sit off their columns.
+
+    A neighbour at column offset ``dj`` can lie up to ``margin_T`` closer to
+    the node along Hb than ``|dj| dHb``, so every offset with
+    ``((|dj| dHb - margin_T)+ / span_Hb)**2 + (|di| dHa / span_Ha)**2 <= 1``
+    is a candidate; the true distance is computed per node.
+
+    Returns:
+        Array of shape (n, 3), rows ``(di, dj, u)`` with ``u`` the lower bound
+        on the normalized distance.
+    """
+    rx = int(np.ceil((float(span_Hb_T) + float(margin_T)) / float(dHb)))
+    ry = int(np.ceil(float(span_Ha_T) / float(dHa)))
+    di, dj = np.meshgrid(np.arange(-ry, ry + 1), np.arange(-rx, rx + 1), indexing="ij")
+    db = np.maximum(np.abs(dj) * dHb - float(margin_T), 0.0)
+    u = np.sqrt((db / span_Hb_T) ** 2 + (di * dHa / span_Ha_T) ** 2)
+    keep = u <= 1.0 + 1e-12
+    return np.column_stack([di[keep], dj[keep], np.minimum(u[keep], 1.0)]).astype(np.float64)
+
+
 def _column_margin(Hb_grid: np.ndarray, Hb_vals: np.ndarray) -> int:
     """Columns by which a search must be widened for measured applied fields.
 
@@ -4275,7 +4588,8 @@ def variforc_rho_from_grid(
         lambda_c: Growth rate of the horizontal factor with ``Bc``.
         lambda_b: Growth rate of the vertical factor with ``|Bu|``.
         ridge_limits: Extra caps on ridges away from the axes, passed through
-            to :func:`variforc_smoothing_factors`.
+            to :func:`variforc_smoothing_factors`, which documents their two
+            forms.
         growth_law: ``"eq14"`` or ``"linear"``; see
             :func:`variforc_smoothing_factors`.
         Hb_grid: Measured applied field of every cell, with the shape of
@@ -4284,14 +4598,16 @@ def variforc_rho_from_grid(
             at its own measured field, so the regression is that of the raw
             measurements. None uses the lattice ``Hb_vals``.
         diagonal_limits: Caps along the ``H`` and ``Hr`` diagonals, either an
-            explicit list of ``(axis, position, limit, width)`` tuples or
-            ``{"mode": "automatic", "limit": s, "width": w}``, which places
-            the diagonals at ``H = +H_coerc`` and ``Hr = -H_coerc`` with
-            ``H_coerc`` from :func:`find_coercive_field`. ``w``, the
+            explicit list of entries (see :func:`diagonal_truncation_factors`)
+            or ``{"mode": "automatic", "limit": s, "half_width": w}``, which
+            places the diagonals at ``H = +H_coerc`` and ``Hr = -H_coerc``
+            with ``H_coerc`` from :func:`find_coercive_field`. ``w``, the
             half-width over which the limit is held, defaults to the
             half-width of the field range over which the mean slope of the
             curves exceeds 56% of its maximum, the criterion given for
-            VARIFORC's INPUT 14.
+            VARIFORC's INPUT 14. A ``"width"`` key in place of
+            ``"half_width"`` keeps its pmagpy 4.6 meaning, the field scale
+            over which the cap relaxes.
         lower_diagonal_trim: VARIFORC's INPUT 05. Output nodes closer to the
             lower diagonal edge of the measured region (the first curve,
             ``Ha = Ha_min``) than this fraction of their window's reach,
@@ -4450,7 +4766,11 @@ def variforc_rho_from_grid(
         if str(spec.get("mode", "")).lower() != "automatic":
             raise ValueError("A dict diagonal_limits must have mode='automatic'.")
         limit = float(spec["limit"])
-        width = spec.get("width")
+        width = spec.get("width")            # pmagpy 4.6: relaxation width
+        half_width = spec.get("half_width")
+        if width is not None and half_width is not None:
+            raise ValueError("Give automatic diagonal limits a half_width or a "
+                             "width, not both.")
         hcoerc = spec.get("coercive_field")
         if hcoerc is None:
             hcoerc = find_coercive_field(Ha_vals, Hb_vals, M)
@@ -4459,15 +4779,22 @@ def variforc_rho_from_grid(
                 "Could not locate the coercive field for automatic diagonal "
                 "limits; give diagonal_limits explicitly."
             )
-        if width is None:
-            # The VARIFORC manual imposes the limit over the field range in
-            # which the first derivative exceeds ~56% of its maximum; use the
-            # half-width of that range as the intrinsic half-width.
-            width = steep_field_half_width(Ha_vals, Hb_vals, M, threshold=0.56)
-            if not np.isfinite(width):
-                width = 0.0
-        diagonal_limits = [("H", float(hcoerc), limit, width),
-                           ("Hr", -float(hcoerc), limit, width)]
+        if width is not None:
+            diagonal_limits = [("H", float(hcoerc), limit, width),
+                               ("Hr", -float(hcoerc), limit, width)]
+        else:
+            if half_width is None:
+                # The VARIFORC manual imposes the limit over the field range
+                # in which the first derivative exceeds ~56% of its maximum;
+                # use the half-width of that range as the intrinsic half-width.
+                half_width = steep_field_half_width(Ha_vals, Hb_vals, M, threshold=0.56)
+                if not np.isfinite(half_width):
+                    half_width = 0.0
+            diagonal_limits = [
+                {"axis": "H", "position": float(hcoerc), "limit": limit,
+                 "half_width": half_width},
+                {"axis": "Hr", "position": -float(hcoerc), "limit": limit,
+                 "half_width": half_width}]
         if verbose:
             print(f"VARIFORC: automatic diagonal limits at "
                   f"H = +{1e3 * hcoerc:.2f} mT and Hr = -{1e3 * hcoerc:.2f} mT, "
@@ -4812,6 +5139,7 @@ def loess_rho_from_grid_fast(
     # multiples is honoured rather than rounded up) and the window applied is
     # the one recorded. Candidate offsets are enumerated from the smallest
     # step so that no point inside the ellipse is missed on an uneven grid.
+    offsets_count = None   # the offsets that bound min_pts, if not the candidates
     if regular_Hb and regular_Ha and Hb_grid is None:
         offsets = loess_offsets_field(span_Hb_T, span_Ha_T, dHb, dHa)
     else:
@@ -4824,8 +5152,16 @@ def loess_rho_from_grid_fast(
         margin = (_column_margin(np.asarray(Hb_grid, dtype=np.float64), Hb_vals) * min_dHb
                   if Hb_grid is not None else 0.0)
         offsets = loess_offsets_field(span_Hb_T + margin, span_Ha_T, min_dHb, min_dHa)
+        if margin > 0:
+            # The displacement shifts a neighbour along Hb only, so the
+            # candidates are the cells whose column offset, less the margin,
+            # lies inside the ellipse. Widening the semi-axis instead would
+            # miss cells at large |dHa| whose true Hb offset is small.
+            offsets_count = offsets
+            offsets = _loess_candidates_with_margin(span_Hb_T, span_Ha_T,
+                                                    min_dHb, min_dHa, margin)
 
-    max_pts = int(offsets.shape[0])
+    max_pts = int(offsets.shape[0] if offsets_count is None else offsets_count.shape[0])
     if max_pts < 7:
         raise ValueError(
             "The LOESS spans enclose fewer than seven grid points; increase "
@@ -5179,8 +5515,15 @@ def get_forc_cmap(color_scale_version=1):
             import cmcrameri.cm as cmc
         except ImportError:
             cmc = None
-        if cmc is not None and hasattr(cmc, name.lower()):
-            return getattr(cmc, name.lower())
+        if cmc is not None:
+            # cmcrameri's names are case-sensitive (batlowW, batlowK): try
+            # the name as given, then a case-insensitive match.
+            if isinstance(getattr(cmc, name, None), Colormap):
+                return getattr(cmc, name)
+            matches = [n for n in dir(cmc) if n.lower() == name.lower()
+                       and isinstance(getattr(cmc, n), Colormap)]
+            if len(matches) == 1:
+                return getattr(cmc, matches[0])
         if cmc is None and name.lower() in _CRAMERI_NAMES:
             warnings.warn(
                 f"The {name!r} colour scale needs the optional cmcrameri package "
@@ -5203,11 +5546,12 @@ def get_forc_cmap(color_scale_version=1):
 # missing optional package produces a warning rather than an error.
 _CRAMERI_NAMES = {
     "vik", "broc", "cork", "bam", "roma", "berlin", "lisbon", "tofino", "vanimo",
-    "managua", "batlow", "batlowk", "batlowW", "lajolla", "bilbao", "oslo",
+    "managua", "batlow", "batlowK", "batlowW", "lajolla", "bilbao", "oslo",
     "devon", "davos", "imola", "hawaii", "buda", "tokyo", "lapaz", "turku",
     "nuuk", "acton", "bamako", "oleron", "bukavu", "fes",
 }
-_CRAMERI_NAMES |= {n.lower() for n in _CRAMERI_NAMES} | {n + "_r" for n in _CRAMERI_NAMES}
+_CRAMERI_NAMES |= {n + "_r" for n in _CRAMERI_NAMES}
+_CRAMERI_NAMES |= {n.lower() for n in _CRAMERI_NAMES}
 
 
 def forc_color_norm(vmax: float = 1.0, color_stretch: str = "linear"):
@@ -6190,6 +6534,7 @@ def _process_forc_single(
         settings = dict(variforc_settings() if variforc is None else variforc)
         preset = settings.pop("_preset", None)
         settings.pop("_ridge_width", None)
+        settings.pop("_ridge_half_width", None)
         if verbose:
             print("VARIFORC variable smoothing"
                   + (f" (preset {preset!r})" if preset else ""))
@@ -6233,6 +6578,20 @@ def _process_forc_single(
     else:
         rho, rho_sigma, rho_snr = est, None, None
 
+    # With measured applied fields, each estimate belongs to its cell's
+    # measured field, which can sit off the lattice (by half a step, more for
+    # a reading moved to resolve a collision). The plots, profiles and peak
+    # searches all work on the lattice, so the estimates are carried to the
+    # lattice nodes along each curve; rho is already smooth on the scale of
+    # the window, so this does not reintroduce the error that interpolating M
+    # before differentiation would.
+    rho_measured_fields = None
+    if Hb_grid_used is not None:
+        rho_measured_fields = rho
+        rho, rho_sigma, rho_snr = (
+            None if a is None else _rows_to_lattice(Ha_vals_used, Hb_vals_used, Hb_grid_used, a)
+            for a in (rho, rho_sigma, rho_snr))
+
     # Raw FORC curves
     if plot_hyst:
         title = f"{sample_title} — FORC curves (H vs M)"
@@ -6263,10 +6622,13 @@ def _process_forc_single(
         title = f"{sample_title} — FORC distribution in hysteresis space"
         if len(prepared) > 1:
             title += " [stacked M-grid]"
+        # Points are drawn at lattice fields, so M is carried there with rho.
+        M_display = (M_grid_used if Hb_grid_used is None else
+                     _rows_to_lattice(Ha_vals_used, Hb_vals_used, Hb_grid_used, M_grid_used))
         fig_hyst_dist, ax_hyst_dist, sc_hyst_dist, cbar_hyst_dist = plot_forc_distribution_hysteresis_space(
             Ha_vals_used,
             Hb_vals_used,
-            M_grid_used,
+            M_display,
             rho,
             forcs=forcs_for_rho_corr,
             title=title,
@@ -6356,6 +6718,9 @@ def _process_forc_single(
         "rho_sigma": rho_sigma,
         "snr": rho_snr,
         "Hb_grid_used": Hb_grid_used,
+        # rho at each cell's measured applied field (Hb_grid_used), before
+        # it is carried to the lattice; None without measured fields.
+        "rho_measured_fields": rho_measured_fields,
         "plot_limits": {
             "Bu_min_lim": Bu_min_lim,
             "Bu_max_lim": Bu_max_lim,
@@ -7853,7 +8218,8 @@ def process_forc(
                 instruments, otherwise prints a vertical ridge along
                 Bc = 0 across the whole lower quadrant (VARIFORC manual,
                 Chapter 3); a family without a first-point problem is left
-                unchanged. It turns off replacement of the first point.
+                unchanged. When a correction is applied, the first point
+                is not also replaced (``endpoint_replace_n``).
                 ``out['first_point_correction']`` records what was done.
             blank_sep, jump_T, cal_drop_T: Segmentation thresholds for
                 splitting the numeric block into calibration points and
@@ -7936,7 +8302,11 @@ def process_forc(
     Returns:
         dict: The distribution ``rho`` with its grid ``Ha_vals_used``/
         ``Hb_vals_used``/``M_grid_used``, the smoothing actually applied in
-        ``loess_params`` and ``smoothing_params``, the drift-correction record
+        ``loess_params`` and ``smoothing_params``. For a single file, ``M_grid_used``
+        holds each reading at the measured applied field in ``Hb_grid_used``;
+        ``rho`` (and ``rho_sigma``, ``snr``) are estimated there and carried
+        to the lattice nodes ``Hb_vals_used``, with the estimates at the
+        measured fields in ``rho_measured_fields``. Also the drift-correction record
         (``drift_corrected``, ``n_calibration_points``), ``plot_limits``, and
         the figure handles. Modes ``"b"`` and multi-specimen ``"m"`` return a
         list of such dicts, one per file or specimen.
