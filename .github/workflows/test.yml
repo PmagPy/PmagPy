@@ -18,7 +18,15 @@ jobs:
       matrix:
         os: [macos-latest, ubuntu-latest]
         python-version: ["3.12"]
+        numba: [false]
+        # numba is optional: the jobs above test the NumPy engines, and this
+        # one the compiled kernels that pmagpy.forc uses when numba is installed.
+        include:
+          - os: ubuntu-latest
+            python-version: "3.12"
+            numba: true
 
+    name: build (${{ matrix.os }}, ${{ matrix.python-version }}${{ matrix.numba && ', numba' || '' }})
     steps:
       - uses: actions/checkout@v7
       - name: Set up Python ${{ matrix.python-version }}
@@ -30,6 +38,11 @@ jobs:
           pip install scipy pandas matplotlib requests jupyter seaborn cartopy pytz openpyxl
           pip install -e .
           pip install pytest pytest-cov
+      - name: Install numba
+        if: ${{ matrix.numba }}
+        run: |
+          pip install numba
+          python -c "import numba, pmagpy.forc as forc; assert forc.numba_available(); print('numba', numba.__version__)"
       # - name: Lint with flake8
       #   run: |
       #     # stop the build if there are Python syntax errors or undefined names
