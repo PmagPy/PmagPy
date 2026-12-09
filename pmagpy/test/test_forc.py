@@ -1852,9 +1852,7 @@ def test_automatic_diagonal_limits_are_local(micromag_file):
     assert np.isfinite(w) and w >= 0
     Bc = 0.5 * (Hb[None, :] - Ha[:, None])
     Bu = 0.5 * (Hb[None, :] + Ha[:, None])
-    tr = forc.diagonal_truncation_factors(
-        Bc, Bu, dH, [{"axis": "H", "position": hc, "limit": 3.0, "half_width": w},
-                     {"axis": "Hr", "position": -hc, "limit": 3.0, "half_width": w}])
+    tr = forc.diagonal_truncation_factors(Bc, Bu, dH, [("H", hc, 3.0, w), ("Hr", -hc, 3.0, w)])
     cap = np.minimum(tr["H"], tr["Hr"])[np.isfinite(M)]
     assert np.mean(cap <= 3.0 + 1e-9) < 0.6
     assert cap.max() > 3.0 + 1e-9
@@ -2270,15 +2268,11 @@ def test_automatic_span_is_continuous_in_the_fill_fraction(micromag_file):
         assert abs(span - full) / full < 0.05
 
 
-def test_ridge_half_width_applies_to_a_ridge_on_the_axis():
-    """variforc_settings honours ridge_half_width for a ridge at Bu = 0."""
-    s = forc.variforc_settings("central_ridge", ridge_half_width=0.002)
-    assert s["ridge_limits"] == [{"axis": "Bu", "position": 0.0, "limit": 4.0,
-                                  "half_width": 0.002}]
+def test_ridge_width_applies_to_a_ridge_on_the_axis():
+    """variforc_settings honours ridge_width for a ridge at Bu = 0."""
+    s = forc.variforc_settings("central_ridge", ridge_width=0.002)
+    assert s["ridge_limits"] == [("Bu", 0.0, 4.0, 0.002)]
     assert forc.variforc_settings("central_ridge")["ridge_limits"] is None
-    with pytest.raises(ValueError, match="not both"):
-        forc.variforc_settings("central_ridge", ridge_width=0.001,
-                               ridge_half_width=0.002)
 
 
 def test_stacking_combines_only_cells_common_to_every_set():
@@ -2444,7 +2438,7 @@ def test_embedded_loop_filter_keeps_high_field_forcs(tmp_path):
     assert len(kept) == len(segs) + 2
 
 
-def test_rows_to_lattice_interpolates_along_each_curve():
+def testmeasured_to_lattice_interpolates_along_each_curve():
     """A field-linear quantity is carried to the lattice exactly."""
     Hb = np.arange(0.0, 0.05, 0.005)
     Ha = np.array([0.0, 0.005])
@@ -2452,7 +2446,7 @@ def test_rows_to_lattice_interpolates_along_each_curve():
     Hbg[0] = Hb + 0.002                     # every cell 0.4 step high
     Hbg[1, 1:] = Hb[1:] - 0.001
     values = 3.0 * Hbg + 1.0
-    out = forc._rows_to_lattice(Ha, Hb, Hbg, values)
+    out = forc.measured_to_lattice(Ha, Hb, Hbg, values)
     linear = 3.0 * Hb + 1.0
     # Between measured cells the interpolation is exact.
     assert_allclose(out[0, 1:], linear[1:])
@@ -2467,7 +2461,7 @@ def test_rows_to_lattice_interpolates_along_each_curve():
 def test_pipeline_rho_is_on_the_lattice(micromag_file):
     out = forc.process_forc(mode="i", path=str(micromag_file), plot_hyst=False,
                             plot_rho=False, verbose=False, export_magic=False)
-    expected = forc._rows_to_lattice(out["Ha_vals_used"], out["Hb_vals_used"],
+    expected = forc.measured_to_lattice(out["Ha_vals_used"], out["Hb_vals_used"],
                                      out["Hb_grid_used"], out["rho_measured_fields"])
     assert_allclose(out["rho"], expected, equal_nan=True)
 
@@ -2502,27 +2496,16 @@ def test_loess_engines_agree_with_cells_moved_several_columns():
     assert_allclose(a[ok], b[ok], rtol=0, atol=1e-9 * np.nanmax(np.abs(a)))
 
 
-def test_ridge_limit_tuples_keep_their_released_meaning():
-    """(axis, position, limit, width) caps at max(limit, |d| / width), as in 4.6."""
+def test_ridge_limit_fourth_element_is_the_intrinsic_half_width():
+    """(axis, position, limit, half_width) follows the VARIFORC manual's Eq. 4.3."""
     dH = 0.001
     Bc = np.full((201, 1), 0.05)
     Bu = np.linspace(-0.01, 0.01, 201)[:, None]
     kw = dict(dH=dH, sc0=9, sc1=9, sb0=9, sb1=9, lambda_c=0.0, lambda_b=0.0)
-    d = Bu - 4e-4
-    legacy = forc.variforc_smoothing_factors(
+    s_b = forc.variforc_smoothing_factors(
         Bc, Bu, ridge_limits=[("Bu", 4e-4, 4, 5e-4)], **kw)[1]
-    assert_allclose(legacy, np.maximum(np.minimum(9.0, np.maximum(4.0, np.abs(d) / 5e-4)), 1.0))
-    # The VARIFORC form, and its equivalence for width >= dH.
-    W = 0.0015
-    as_dict = forc.variforc_smoothing_factors(
-        Bc, Bu, ridge_limits=[{"axis": "Bu", "position": 4e-4, "limit": 4,
-                               "half_width": 4 * (W - dH)}], **kw)[1]
-    as_tuple = forc.variforc_smoothing_factors(
-        Bc, Bu, ridge_limits=[("Bu", 4e-4, 4, W)], **kw)[1]
-    assert_allclose(as_dict, as_tuple)
-    with pytest.raises(ValueError, match="Unknown ridge_limits"):
-        forc.variforc_smoothing_factors(Bc, Bu, ridge_limits=[
-            {"axis": "Bu", "limit": 4, "width": 1e-3}], **kw)
+    d = np.abs(Bu - 4e-4)
+    assert_allclose(s_b, np.minimum(9.0, 4.0 * np.maximum(1.0, d / (4 * dH + 5e-4))))
 
 
 def test_endpoint_replacement_applies_when_no_first_point_correction(tmp_path):

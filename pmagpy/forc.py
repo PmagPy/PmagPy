@@ -3388,8 +3388,7 @@ def variforc_weight_1d(u: np.ndarray, s: float) -> np.ndarray:
 
 
 def _limit_cap(distance: np.ndarray, limit: float, dH: float,
-               half_width: Optional[float] = None,
-               relax_width: Optional[float] = None) -> np.ndarray:
+               half_width: Optional[float] = None) -> np.ndarray:
     """Smoothing-factor cap around a feature, relaxing with distance.
 
     The cap is ``limit * max(1, |distance| / (limit * dH + w))`` with ``w``
@@ -3408,22 +3407,10 @@ def _limit_cap(distance: np.ndarray, limit: float, dH: float,
         dH: Measurement field step, in tesla.
         half_width: Intrinsic half-width ``w`` of the feature in tesla;
             None or 0 for an ideal, zero-width feature.
-        relax_width: Instead of ``half_width``, the form of pmagpy 4.6:
-            ``max(limit, |distance| / relax_width)``, with ``relax_width``
-            the field scale over which the cap relaxes. For
-            ``relax_width >= dH`` this is the cap above with
-            ``w = limit * (relax_width - dH)``.
 
     Returns:
         The cap, in units of the field step, with the shape of ``distance``.
     """
-    if relax_width is not None:
-        if half_width is not None:
-            raise ValueError("Give a limit's half_width or its relax_width, not both.")
-        relax_width = float(relax_width)
-        if not np.isfinite(relax_width) or relax_width <= 0:
-            raise ValueError("A smoothing-factor limit width must be positive and finite.")
-        return np.maximum(float(limit), np.abs(distance) / relax_width)
     w = 0.0 if half_width is None else float(half_width)
     if not np.isfinite(w) or w < 0:
         raise ValueError("A smoothing-factor limit half-width must be zero or positive.")
@@ -3434,51 +3421,9 @@ def _limit_cap(distance: np.ndarray, limit: float, dH: float,
 
 
 def _apply_factor_limit(s: np.ndarray, distance: np.ndarray, limit: float,
-                        dH: float, half_width: Optional[float] = None,
-                        relax_width: Optional[float] = None) -> np.ndarray:
+                        dH: float, half_width: Optional[float] = None) -> np.ndarray:
     """Cap smoothing factors near a feature; see :func:`_limit_cap`."""
-    return np.minimum(s, _limit_cap(distance, limit, dH, half_width, relax_width))
-
-
-def _parse_limit_entry(entry, axes: Tuple[str, ...], name: str, dH: float):
-    """Read one smoothing-factor limit in either of its two forms.
-
-    * ``{"axis": a, "position": p, "limit": s, "half_width": w}``: the cap
-      of the VARIFORC manual, with ``w`` the feature's intrinsic half-width
-      in tesla (omitted or None for zero); ``position`` defaults to 0.
-    * ``(axis, position, limit, width)``: the form of pmagpy 4.6, with
-      ``width`` the field scale in tesla over which the cap relaxes (None
-      for the field step ``dH``); its meaning is unchanged.
-
-    Returns:
-        tuple: ``(axis, position, limit, half_width, relax_width)``, with
-        exactly one of the last two not None for the tuple form, and
-        ``relax_width`` None for the dict form.
-    """
-    if isinstance(entry, dict):
-        unknown = set(entry) - {"axis", "position", "limit", "half_width"}
-        if unknown:
-            raise ValueError(f"Unknown {name} key(s): {sorted(unknown)}.")
-        if "axis" not in entry or "limit" not in entry:
-            raise ValueError(f"A {name} entry needs 'axis' and 'limit'.")
-        axis = entry["axis"]
-        position = float(entry.get("position", 0.0))
-        limit = float(entry["limit"])
-        half_width = entry.get("half_width")
-        relax_width = None
-    else:
-        try:
-            axis, position, limit, width = entry
-        except (TypeError, ValueError):
-            raise ValueError(f"A {name} entry must be a dict or a tuple "
-                             f"(axis, position, limit, width); got {entry!r}.") from None
-        position, limit = float(position), float(limit)
-        half_width = None
-        relax_width = float(dH) if width is None else float(width)
-    if axis not in axes:
-        raise ValueError(f"{name} axis must be {' or '.join(repr(a) for a in axes)}; "
-                         f"got {axis!r}.")
-    return axis, position, limit, half_width, relax_width
+    return np.minimum(s, _limit_cap(distance, limit, dH, half_width))
 
 
 def variforc_smoothing_factors(
@@ -3531,18 +3476,14 @@ def variforc_smoothing_factors(
         sb1: Vertical factor away from the central ridge.
         lambda_c: Growth rate of the horizontal factor with ``Bc``.
         lambda_b: Growth rate of the vertical factor with ``|Bu|``.
-        ridge_limits: Extra caps for ridges away from the axes, each a dict
-            ``{"axis": a, "position": p, "limit": s, "half_width": w}`` with
-            ``a`` one of ``"Bc"`` or ``"Bu"``, ``p`` and ``w`` in tesla. The
-            cap follows :func:`_limit_cap`; ``w`` is the ridge's intrinsic
-            half-width (omitted or None for zero), the third number of
+        ridge_limits: Extra caps for ridges away from the axes, each given as
+            ``(axis, position, limit, half_width)`` with ``axis`` one of
+            ``"Bc"`` or ``"Bu"``, ``position`` and ``half_width`` in tesla.
+            The cap follows :func:`_limit_cap`; ``half_width`` is the ridge's
+            intrinsic half-width (None for zero), the third number of
             VARIFORC's INPUT 12-13. A magnetofossil central ridge offset
             0.4 mT above ``Bu = 0`` with a 0.5 mT intrinsic half-width is
-            ``{"axis": "Bu", "position": 0.0004, "limit": 4,
-            "half_width": 0.0005}``. A tuple ``(axis, position, limit,
-            width)`` keeps its pmagpy 4.6 meaning, ``width`` being the field
-            scale over which the cap relaxes (None for ``dH``); see
-            :func:`_parse_limit_entry`. VARIFORC v5's smoothing
+            ``("Bu", 0.0004, 4, 0.0005)``. VARIFORC v5's smoothing
             factors are defined on a different scale (see the Notes of
             :func:`variforc_settings`), so its parameter-file numbers are
             not interchangeable with these without conversion.
@@ -3589,13 +3530,13 @@ def variforc_smoothing_factors(
     s_c = np.minimum(grow_c, np.maximum(sc0, nc))
     s_b = np.minimum(grow_b, np.maximum(sb0, nb))
 
-    for entry in (ridge_limits or []):
-        axis, position, limit, half_width, relax_width = _parse_limit_entry(
-            entry, ("Bc", "Bu"), "ridge_limits", dH)
+    for axis, position, limit, half_width in (ridge_limits or []):
         if axis == "Bc":
-            s_c = _apply_factor_limit(s_c, Bc - position, limit, dH, half_width, relax_width)
+            s_c = _apply_factor_limit(s_c, Bc - position, limit, dH, half_width)
+        elif axis == "Bu":
+            s_b = _apply_factor_limit(s_b, Bu - position, limit, dH, half_width)
         else:
-            s_b = _apply_factor_limit(s_b, Bu - position, limit, dH, half_width, relax_width)
+            raise ValueError(f"ridge_limits axis must be 'Bc' or 'Bu'; got {axis!r}.")
 
     # A regression window narrower than one step contains nothing.
     return np.maximum(s_c, 1.0), np.maximum(s_b, 1.0)
@@ -3646,7 +3587,6 @@ def variforc_settings(
     diagonal_limit: Optional[float] = None,
     growth_law: str = "eq14",
     lower_diagonal_trim: float = 0.5,
-    ridge_half_width: Optional[float] = None,
 ) -> Dict[str, object]:
     """Translate a description of the sample into VARIFORC smoothing parameters.
 
@@ -3680,21 +3620,16 @@ def variforc_settings(
             offset from zero. Magnetofossil ridges commonly sit a few tenths of
             a millitesla above the axis.
         vertical_ridge_position: ``Bc`` of the vertical ridge in tesla.
-        ridge_width: Field scale in tesla over which the cap on an offset
-            ridge (``central_ridge_position`` or ``vertical_ridge_position``
-            nonzero) and on the diagonals relaxes, as in pmagpy 4.6; None
-            uses the field step. Prefer ``ridge_half_width``.
-        ridge_half_width: Intrinsic half-width of the ridge(s) in tesla,
-            which widens the range over which the floor is held (see
-            :func:`_limit_cap`), for a ridge on or off the axis. None, the
-            default, treats the ridge as having zero intrinsic width, as in
-            Egli (2013) Eq. 14. Not with ``ridge_width``.
+        ridge_width: Intrinsic half-width of the ridge(s) in tesla, which
+            widens the range over which the floor is held (see
+            :func:`_limit_cap`). None, the default, treats the ridge as having
+            zero intrinsic width, as in Egli (2013) Eq. 14.
         diagonal_limit: Smoothing-factor cap along the diagonals
             ``H = +H_coerc`` and ``Hr = -H_coerc``, placed automatically at
             the field of steepest magnetization change
             (:func:`find_coercive_field`) and held over the range where the
             curves are steep (:func:`steep_field_half_width`) unless
-            ``ridge_half_width`` (or ``ridge_width``) is given. Use for samples with near-rectangular
+            ``ridge_width`` is given. Use for samples with near-rectangular
             hysteresis loops, where large windows would otherwise smear
             regression artefacts along those diagonals. None disables it.
         growth_law: ``"eq14"`` (default) or ``"linear"``; see
@@ -3751,32 +3686,22 @@ def variforc_settings(
     sb0 = float(central_ridge) if central_ridge is not None else float(smoothing_factor)
     sc0 = float(vertical_ridge) if vertical_ridge is not None else float(smoothing_factor)
 
-    if ridge_width is not None and ridge_half_width is not None:
-        raise ValueError("Give ridge_half_width or ridge_width, not both.")
-
     ridge_limits = []
     # A ridge off the axis, or one of finite intrinsic width, needs an
     # explicit limit; a zero-width ridge on the axis is held by Eq. 14 alone.
-    for axis, floor, position in (("Bu", central_ridge, central_ridge_position),
-                                  ("Bc", vertical_ridge, vertical_ridge_position)):
-        if floor is None:
-            continue
-        if ridge_half_width is not None:
-            ridge_limits.append({"axis": axis, "position": float(position),
-                                 "limit": float(floor),
-                                 "half_width": float(ridge_half_width)})
-        elif position:
-            ridge_limits.append((axis, float(position), float(floor), ridge_width))
+    if central_ridge is not None and (central_ridge_position or ridge_width):
+        ridge_limits.append(("Bu", float(central_ridge_position),
+                             float(central_ridge), ridge_width))
+    if vertical_ridge is not None and (vertical_ridge_position or ridge_width):
+        ridge_limits.append(("Bc", float(vertical_ridge_position),
+                             float(vertical_ridge), ridge_width))
 
     # A numeric diagonal limit is placed automatically at H = +Hcoerc and
     # Hr = -Hcoerc, where the measured curves are steepest.
-    diagonal_limits = None
-    if diagonal_limit is not None:
-        diagonal_limits = {"mode": "automatic", "limit": float(diagonal_limit)}
-        if ridge_width is not None:
-            diagonal_limits["width"] = float(ridge_width)
-        if ridge_half_width is not None:
-            diagonal_limits["half_width"] = float(ridge_half_width)
+    diagonal_limits = (None if diagonal_limit is None
+                       else {"mode": "automatic",
+                             "limit": float(diagonal_limit),
+                             "width": ridge_width})
 
     return {
         "sc0": sc0,
@@ -3791,7 +3716,6 @@ def variforc_settings(
         "lower_diagonal_trim": float(lower_diagonal_trim),
         "_preset": preset,
         "_ridge_width": ridge_width,
-        "_ridge_half_width": ridge_half_width,
     }
 
 
@@ -3854,15 +3778,13 @@ def diagonal_truncation_factors(
         Bc: Coercivity coordinate of each output node, in tesla.
         Bu: Bias coordinate of each output node, in tesla.
         dH: Measurement field step, in tesla.
-        diagonal_limits: Entries ``{"axis": a, "position": p, "limit": s,
-            "half_width": w}`` with ``a`` either ``"H"`` for the
-            applied-field diagonal ``Bu + Bc`` or ``"Hr"`` for the
-            reversal-field diagonal ``Bu - Bc``. ``p`` is the diagonal's
-            location in tesla, ``s`` the smoothing factor permitted across
-            it, and ``w`` (tesla, omitted or None for zero) the half-width of
-            the band over which it is held; the cap follows
-            :func:`_limit_cap`. A tuple ``(axis, position, limit, width)``
-            keeps its pmagpy 4.6 meaning (see :func:`_parse_limit_entry`).
+        diagonal_limits: Entries ``(axis, position, limit, half_width)``
+            with ``axis`` either ``"H"`` for the applied-field diagonal
+            ``Bu + Bc`` or ``"Hr"`` for the reversal-field diagonal
+            ``Bu - Bc``. ``position`` is the diagonal's location in tesla,
+            ``limit`` the smoothing factor permitted across it, and
+            ``half_width`` (tesla, None for zero) the half-width of the band
+            over which it is held; the cap follows :func:`_limit_cap`.
 
     Returns:
         dict: Arrays ``"H"`` and ``"Hr"`` giving the maximum half-extent of
@@ -3873,11 +3795,14 @@ def diagonal_truncation_factors(
     if not diagonal_limits:
         return {}
     out: Dict[str, np.ndarray] = {}
-    for entry in diagonal_limits:
-        axis, position, limit, half_width, relax_width = _parse_limit_entry(
-            entry, ("H", "Hr"), "diagonal_limits", dH)
-        coordinate = Bu + Bc if axis == "H" else Bu - Bc
-        allowed = _limit_cap(coordinate - position, limit, dH, half_width, relax_width)
+    for axis, position, limit, width in diagonal_limits:
+        if axis == "H":
+            coordinate = Bu + Bc
+        elif axis == "Hr":
+            coordinate = Bu - Bc
+        else:
+            raise ValueError(f"diagonal_limits axis must be 'H' or 'Hr'; got {axis!r}.")
+        allowed = _limit_cap(coordinate - position, limit, dH, width)
         out[axis] = np.minimum(out[axis], allowed) if axis in out else allowed
     return out
 
@@ -4383,9 +4308,18 @@ def _full_rank_mask(normal: np.ndarray, tol: Optional[float] = None) -> np.ndarr
     return ok
 
 
-def _rows_to_lattice(Ha_vals: np.ndarray, Hb_vals: np.ndarray, Hb_grid: np.ndarray,
-                     values: np.ndarray) -> np.ndarray:
+def measured_to_lattice(Ha_vals: np.ndarray, Hb_vals: np.ndarray, Hb_grid: np.ndarray,
+                        values: np.ndarray) -> np.ndarray:
     """Carry values at measured applied fields to the lattice, curve by curve.
+
+    An estimator given ``Hb_grid`` returns rho at each cell's measured
+    applied field, which can sit off its lattice column (by half a step,
+    more for a reading moved to resolve a collision). Plotting or binning
+    that rho with the lattice coordinates ``Hb_vals`` would misplace it;
+    this carries it to the lattice nodes first, as :func:`process_forc`
+    does. rho is smooth on the scale of the regression window, so the
+    interpolation does not reintroduce the error that interpolating M
+    before differentiation would.
 
     Along each row, a lattice node between two measured cells takes the
     linear interpolation of their values, NaN if either is NaN; a node
@@ -4588,26 +4522,25 @@ def variforc_rho_from_grid(
         lambda_c: Growth rate of the horizontal factor with ``Bc``.
         lambda_b: Growth rate of the vertical factor with ``|Bu|``.
         ridge_limits: Extra caps on ridges away from the axes, passed through
-            to :func:`variforc_smoothing_factors`, which documents their two
-            forms.
+            to :func:`variforc_smoothing_factors`.
         growth_law: ``"eq14"`` or ``"linear"``; see
             :func:`variforc_smoothing_factors`.
         Hb_grid: Measured applied field of every cell, with the shape of
             ``M_grid``, as returned by :func:`build_forc_grid` with
             ``field_grid=True``. Each node and each neighbour is then placed
             at its own measured field, so the regression is that of the raw
-            measurements. None uses the lattice ``Hb_vals``.
+            measurements, and rho is returned at those fields: carry it to
+            the lattice with :func:`measured_to_lattice` before plotting it
+            against ``Hb_vals``. None uses the lattice ``Hb_vals``.
         diagonal_limits: Caps along the ``H`` and ``Hr`` diagonals, either an
-            explicit list of entries (see :func:`diagonal_truncation_factors`)
-            or ``{"mode": "automatic", "limit": s, "half_width": w}``, which
-            places the diagonals at ``H = +H_coerc`` and ``Hr = -H_coerc``
-            with ``H_coerc`` from :func:`find_coercive_field`. ``w``, the
+            explicit list of ``(axis, position, limit, width)`` tuples or
+            ``{"mode": "automatic", "limit": s, "width": w}``, which places
+            the diagonals at ``H = +H_coerc`` and ``Hr = -H_coerc`` with
+            ``H_coerc`` from :func:`find_coercive_field`. ``w``, the
             half-width over which the limit is held, defaults to the
             half-width of the field range over which the mean slope of the
             curves exceeds 56% of its maximum, the criterion given for
-            VARIFORC's INPUT 14. A ``"width"`` key in place of
-            ``"half_width"`` keeps its pmagpy 4.6 meaning, the field scale
-            over which the cap relaxes.
+            VARIFORC's INPUT 14.
         lower_diagonal_trim: VARIFORC's INPUT 05. Output nodes closer to the
             lower diagonal edge of the measured region (the first curve,
             ``Ha = Ha_min``) than this fraction of their window's reach,
@@ -4766,11 +4699,7 @@ def variforc_rho_from_grid(
         if str(spec.get("mode", "")).lower() != "automatic":
             raise ValueError("A dict diagonal_limits must have mode='automatic'.")
         limit = float(spec["limit"])
-        width = spec.get("width")            # pmagpy 4.6: relaxation width
-        half_width = spec.get("half_width")
-        if width is not None and half_width is not None:
-            raise ValueError("Give automatic diagonal limits a half_width or a "
-                             "width, not both.")
+        width = spec.get("width")
         hcoerc = spec.get("coercive_field")
         if hcoerc is None:
             hcoerc = find_coercive_field(Ha_vals, Hb_vals, M)
@@ -4779,22 +4708,15 @@ def variforc_rho_from_grid(
                 "Could not locate the coercive field for automatic diagonal "
                 "limits; give diagonal_limits explicitly."
             )
-        if width is not None:
-            diagonal_limits = [("H", float(hcoerc), limit, width),
-                               ("Hr", -float(hcoerc), limit, width)]
-        else:
-            if half_width is None:
-                # The VARIFORC manual imposes the limit over the field range
-                # in which the first derivative exceeds ~56% of its maximum;
-                # use the half-width of that range as the intrinsic half-width.
-                half_width = steep_field_half_width(Ha_vals, Hb_vals, M, threshold=0.56)
-                if not np.isfinite(half_width):
-                    half_width = 0.0
-            diagonal_limits = [
-                {"axis": "H", "position": float(hcoerc), "limit": limit,
-                 "half_width": half_width},
-                {"axis": "Hr", "position": -float(hcoerc), "limit": limit,
-                 "half_width": half_width}]
+        if width is None:
+            # The VARIFORC manual imposes the limit over the field range in
+            # which the first derivative exceeds ~56% of its maximum; use the
+            # half-width of that range as the intrinsic half-width.
+            width = steep_field_half_width(Ha_vals, Hb_vals, M, threshold=0.56)
+            if not np.isfinite(width):
+                width = 0.0
+        diagonal_limits = [("H", float(hcoerc), limit, width),
+                           ("Hr", -float(hcoerc), limit, width)]
         if verbose:
             print(f"VARIFORC: automatic diagonal limits at "
                   f"H = +{1e3 * hcoerc:.2f} mT and Hr = -{1e3 * hcoerc:.2f} mT, "
@@ -5077,7 +4999,8 @@ def loess_rho_from_grid_fast(
         Hb_grid: Measured applied field of every cell, from
             :func:`build_forc_grid` with ``field_grid=True``. Nodes and
             neighbours are then placed at their own measured fields, so no
-            interpolation enters the estimate.
+            interpolation enters the estimate, and rho is returned at those
+            fields (see :func:`measured_to_lattice` before plotting).
         engine: ``"auto"`` uses the compiled kernel when numba is installed;
             ``"numpy"`` and ``"numba"`` select one. The two agree to about
             1e-11 of peak.
@@ -5397,6 +5320,7 @@ def pike_rho_from_grid(
             If False, nodes with at least half the points are fitted from the
             points available.
         Hb_grid: Measured applied fields per cell; see :func:`build_forc_grid`.
+            rho is then at those fields (see :func:`measured_to_lattice`).
         estimate_uncertainty, uncertainty_method, noise: As for
             :func:`loess_rho_from_grid_fast`.
         return_fit: Also return the fitted surface.
@@ -6534,7 +6458,6 @@ def _process_forc_single(
         settings = dict(variforc_settings() if variforc is None else variforc)
         preset = settings.pop("_preset", None)
         settings.pop("_ridge_width", None)
-        settings.pop("_ridge_half_width", None)
         if verbose:
             print("VARIFORC variable smoothing"
                   + (f" (preset {preset!r})" if preset else ""))
@@ -6589,7 +6512,7 @@ def _process_forc_single(
     if Hb_grid_used is not None:
         rho_measured_fields = rho
         rho, rho_sigma, rho_snr = (
-            None if a is None else _rows_to_lattice(Ha_vals_used, Hb_vals_used, Hb_grid_used, a)
+            None if a is None else measured_to_lattice(Ha_vals_used, Hb_vals_used, Hb_grid_used, a)
             for a in (rho, rho_sigma, rho_snr))
 
     # Raw FORC curves
@@ -6624,7 +6547,7 @@ def _process_forc_single(
             title += " [stacked M-grid]"
         # Points are drawn at lattice fields, so M is carried there with rho.
         M_display = (M_grid_used if Hb_grid_used is None else
-                     _rows_to_lattice(Ha_vals_used, Hb_vals_used, Hb_grid_used, M_grid_used))
+                     measured_to_lattice(Ha_vals_used, Hb_vals_used, Hb_grid_used, M_grid_used))
         fig_hyst_dist, ax_hyst_dist, sc_hyst_dist, cbar_hyst_dist = plot_forc_distribution_hysteresis_space(
             Ha_vals_used,
             Hb_vals_used,
