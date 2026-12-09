@@ -2420,7 +2420,8 @@ def test_embedded_loop_filter_keeps_high_field_forcs(tmp_path):
     """FORCs that run up to near saturation are not taken for the loop."""
     header = tmp_path / "hematite.forc"
     header.write_text("MicroMag 2900/3900 Data File (Series 0016.002)\n"
-                      "Includes hysteresis loop?       Yes\n")
+                      "Includes hysteresis loop?       Yes\n"
+                      "Includes Msi(H)?                Yes\n")
     cal = lambda: forc.Segment(H=np.array([0.97]), M=np.array([1.0]), idx=0, kind="cal")
     segs = []
     for c in _forc_family(np.arange(0.95, 0.0, -0.05), 0.95, step=0.01):
@@ -2597,3 +2598,107 @@ def test_pmagpy_block_numbering_is_still_used(micromag_file, tmp_path):
                                                       out_dir=tmp_path)
     runs = forc.read_magic_forc_runs(written)
     assert all(r["_block"] is not None for run in runs for r in run["rows"])
+
+
+# ---------------------------- review of the third round (December 2026)
+
+def test_measured_to_lattice_leaves_gaps_unfilled():
+    """Unmeasured readings in a curve are not bridged by interpolation."""
+    Hb = np.arange(0.0, 0.010, 0.001)
+    Hbg = Hb[None, :].copy()
+    Hbg[0, 2:6] = np.nan                                  # four unmeasured readings
+    out = forc.measured_to_lattice(np.array([0.0]), Hb, Hbg, Hbg + 1.0)
+    assert np.isnan(out[0, 2:6]).all()
+    assert_allclose(out[0, [0, 1, 6, 7]], Hb[[0, 1, 6, 7]] + 1.0)
+
+
+def test_snr_on_the_lattice_is_rho_over_sigma(micromag_file):
+    out = forc.process_forc(mode="i", path=str(micromag_file), plot_hyst=False,
+                            plot_rho=False, verbose=False, export_magic=False,
+                            estimate_uncertainty=True)
+    ok = np.isfinite(out["snr"])
+    assert ok.sum() > 100
+    assert_allclose(out["snr"][ok], np.abs(out["rho"][ok]) / out["rho_sigma"][ok])
+    assert out["rho_sigma_measured_fields"].shape == out["rho"].shape
+
+
+def test_loop_filter_keeps_forcs_of_full_saturation_protocols(tmp_path):
+    """Curves that each run to saturation keep every curve, in either order."""
+    header = tmp_path / "full.forc"
+    header.write_text("MicroMag 2900/3900 Data File (Series 0016.002)\n"
+                      "Includes hysteresis loop?       Yes\n"
+                      "Includes Msi(H)?                Yes\n")
+    cal = lambda: forc.Segment(H=np.array([1.05]), M=np.array([1.0]), idx=0, kind="cal")
+    for Has in (np.arange(0.05, -0.5, -0.01), np.arange(-1.0, 0.0, 0.01)):
+        segs = []
+        for c in _forc_family(Has, 1.0, step=0.01):
+            segs += [cal(), c]
+        kept = forc._drop_embedded_loop_segments(header, segs, verbose=False)
+        assert len(kept) == len(segs)
+    # An Msi(H) curve before such a family is still removed: it breaks the
+    # sequence of reversal fields.
+    msi = np.linspace(0.0, 1.0, 101)
+    segs = [cal(), forc.Segment(H=msi, M=np.tanh(msi), idx=0, kind="forc", Ha=0.0)]
+    for c in _forc_family(np.arange(0.30, -0.5, -0.01), 1.0, step=0.01):
+        segs += [cal(), c]
+    kept = forc._drop_embedded_loop_segments(header, segs, verbose=False)
+    assert len(kept) == len(segs) - 1
+
+
+def test_legacy_magic_split_ignores_names_that_only_look_like_blocks(tmp_path):
+    """No sequence, names '<spec>-<tray>-<n>' whose middle number falls: one run."""
+    path = tmp_path / "trays.txt"
+    rows, k = [], 0
+    for Ha in np.arange(0.05, -0.05, -0.005):
+        k += 1
+        rows.append((0.2, 1e-6, k))
+        for H in np.arange(Ha, 0.1 + 1e-9, 0.005):
+            k += 1
+            rows.append((float(H), float(1e-6 * np.tanh(H / 0.02)), k))
+    with open(path, "w") as fh:
+        fh.write("tab\tmeasurements\n")
+        fh.write("specimen\tmeasurement\texperiment\tmethod_codes\tmeas_field_dc\tmagn_moment\n")
+        for H, m, n in rows:
+            tray = 2 if (n // 50) % 2 else 1
+            fh.write(f"S\tS-{tray}-{n}\tS-LP-FORC\tLP-FORC\t{H!r}\t{m!r}\n")
+    runs = forc.read_magic_forc_runs(path)
+    assert len(runs) == 1 and len(runs[0]["rows"]) == len(rows)
+
+
+def test_header_temperature_units(tmp_path):
+    p = tmp_path / "t.frc"
+    p.write_text("Temperature (measured)   +295.0 K\n")
+    assert forc.header_temperature_k(p) == pytest.approx(295.0)
+    p.write_text("Temperature in   Kelvin\nTemperature (measured)   +21.5 C\n")
+    assert forc.header_temperature_k(p) == pytest.approx(294.65)
+    p.write_text("Temperature (measured)   +21.5E+00\n")
+    with pytest.warns(RuntimeWarning, match="no unit"):
+        assert forc.header_temperature_k(p) is None
+
+
+def test_stray_calibration_warning_is_issued_once(tmp_path):
+    p = tmp_path / "stray.txt"
+    write_micromag(p)
+    lines = p.read_text().split("\n")
+    _, start = forc.read_header_tags_and_data_start(str(p))
+    cal_rows = [i for i in range(start, len(lines))
+                if (v := forc._parse_first_two_numeric_columns(lines[i].strip()))
+                and abs(v[0] - 0.25) < 1e-9]
+    i = cal_rows[10]
+    v = forc._parse_first_two_numeric_columns(lines[i].strip())
+    lines[i] = f"{0.25 + 0.0025:.9g},{v[1]:.9g}"
+    p.write_text("\n".join(lines))
+    import warnings as _w
+    with _w.catch_warnings(record=True) as caught:
+        _w.simplefilter("always")
+        forc.process_forc(mode="i", path=str(p), plot_hyst=False, plot_rho=False,
+                          verbose=False)
+    stray = [w for w in caught if "taken as calibration" in str(w.message)]
+    assert len(stray) == 1
+
+
+def test_regridded_path_warns_when_it_drops_one_reading_curves():
+    segs = _forc_family(np.arange(0.10, 0.0, -0.005), 0.10)
+    assert any(s.H.size == 1 for s in segs)
+    with pytest.warns(RuntimeWarning, match="single reading"):
+        forc.build_forc_grid_regridded(segs, verbose=False)

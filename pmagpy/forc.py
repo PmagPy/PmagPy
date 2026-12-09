@@ -405,7 +405,8 @@ _MEASURED_ON_RE = re.compile(r"Measured on\s+(\d{2})/(\d{2})/(\d{4})\s+(\d{1,2})
 _TEMPERATURE_UNIT_RE = re.compile(r"^\s*Temperature in\s*:?\s*(Kelvin|Celsius|Fahrenheit)",
                                   re.IGNORECASE | re.MULTILINE)
 _MEASURED_TEMPERATURE_RE = re.compile(
-    rf"^\s*Temperature(?:\s*\(measured\))?\s*(?:=|:)?\s*({_FLOAT})\s*$", re.MULTILINE)
+    rf"^\s*Temperature(?:\s*\(measured\))?\s*(?:=|:)?\s*({_FLOAT})\s*(K|°?C|°?F)?\s*$",
+    re.MULTILINE)
 
 
 def header_temperature_k(path: PathLike) -> Optional[float]:
@@ -413,8 +414,10 @@ def header_temperature_k(path: PathLike) -> Optional[float]:
 
     Older (Series 0015) headers give it as ``Temperature = value``; current
     ones as ``Temperature (measured)  value``. Either may read ``N/A``. The
-    value is converted from the unit declared by ``Temperature in``
-    (kelvin when none is declared).
+    value is converted from a unit written after it (K, C or F) or, failing
+    that, from the unit declared by ``Temperature in``. With no unit at all
+    the temperature cannot be interpreted, and None is returned with a
+    warning.
 
     Args:
         path: Raw MicroMag FORC file.
@@ -427,8 +430,17 @@ def header_temperature_k(path: PathLike) -> Optional[float]:
     if match is None:
         return None
     value = float(match.group(1))
-    unit = _TEMPERATURE_UNIT_RE.search(header)
-    unit = unit.group(1).lower() if unit else "kelvin"
+    suffix = (match.group(2) or "").lstrip("°").upper()
+    declared = _TEMPERATURE_UNIT_RE.search(header)
+    if suffix:
+        unit = {"K": "kelvin", "C": "celsius", "F": "fahrenheit"}[suffix]
+    elif declared:
+        unit = declared.group(1).lower()
+    else:
+        warnings.warn(f"{as_path(path).name}: the header records a temperature of "
+                      f"{value:g} with no unit; it is not written to meas_temp.",
+                      RuntimeWarning, stacklevel=2)
+        return None
     if unit == "celsius":
         return value + 273.15
     if unit == "fahrenheit":
@@ -562,6 +574,20 @@ def read_magic_forc_runs(path: PathLike) -> List[Dict[str, object]]:
             new_run(specimen, experiment)["rows"] = list(rows)
             continue
         # Legacy layout: split where the sequence (or block number) restarts.
+        # Block numbers are used for that only if they are pmagpy's: checked
+        # here, on the pieces they would split the group into, before use.
+        pieces, piece = [], []
+        for row in rows:
+            block = row.get("_block")
+            if piece and block is not None and piece[-1].get("_block") is not None \
+                    and block < piece[-1]["_block"]:
+                pieces.append(piece)
+                piece = []
+            piece.append(row)
+        pieces.append(piece)
+        if not all(_magic_block_structure_is_consistent(p) for p in pieces):
+            for row in rows:
+                row["_block"] = row["_point"] = None
         run = None
         last_sequence = last_block = None
         for row, sequence in zip(rows, seq):
@@ -604,6 +630,14 @@ def _magic_block_structure_is_consistent(rows: List[dict]) -> bool:
     there is more than one block, and within each block the applied field
     of the curve readings, in point order, never falls back by more than
     half a field step (which would mean the "block" holds several curves).
+
+    Args:
+        rows: MagIC rows of one run (or one piece of a group), as read by
+            :func:`read_magic_forc_runs`, with ``_block`` and ``_point``
+            parsed from the measurement names.
+
+    Returns:
+        True if the parsed numbering is pmagpy's block/point layout.
     """
     if not rows or any(r.get("_block") is None for r in rows):
         return False
@@ -1587,6 +1621,14 @@ def _reclassify_stray_calibration_readings(segs: List[Segment], HCal: float,
     reversal field of every curve of two or more readings by more than five
     reversal-field steps, and closer to ``HCal`` than to that range -- is
     reclassified as a calibration reading, with a warning.
+
+    Args:
+        segs: Classified segments from :func:`split_cal_first_point`.
+        HCal: Calibration field in tesla.
+        tol_T: Tolerance used to match readings to ``HCal``.
+
+    Returns:
+        The same segments, with stray calibration readings reclassified.
     """
     Ha_long = np.array([float(s.Ha) for s in segs
                         if s.kind == "forc" and np.size(s.H) >= 2
@@ -2233,51 +2275,79 @@ def _drop_embedded_loop_segments(path: PathLike, segs: List[Segment],
     calibration reading) before the reversal curves. Neither is a reversal
     curve -- the Msi(H) curve, starting near zero field, would otherwise be
     read as a reversal curve at Ha = 0. When the header declares them, the
-    leading non-calibration segments are removed while they have the shape
-    of one of these, up to the first segment that does not:
+    leading non-calibration segments are removed while they are one of
+    these, up to the first segment that is not:
 
     * a loop, or its descending branch: the field falls, within the segment,
       by more than half the segment's field range (a reversal curve only
       rises);
-    * an ascending loop branch on its own: from below -90% to above +90% of
-      the largest field in the file;
-    * Msi(H): from within 10% of that field of zero to above 90% of it.
+    * an ascending loop branch on its own, from below -90% to above +90% of
+      the largest field in the file, or Msi(H), from within 10% of that
+      field of zero to above 90% of it -- in either case only if the
+      segment also breaks the sequence of reversal curves: it starts more
+      than three reversal-field steps from the curve after it, or has at
+      least three times as many readings. Reversal curves of some protocols
+      run to saturation from reversal fields near zero or near -Hsat and
+      have these shapes too, but each starts one step from the next and is
+      about as long.
 
-    The tests are by shape, not by field reached, because reversal curves
-    of high-coercivity samples can run up to near the saturation field
-    themselves; the first of them, at the top of the reversal-field range,
-    starts high and is short, so it matches none of the three.
+    At most two loop segments and one Msi(H) curve are removed, and only
+    those the header declares.
+
+    Args:
+        path: Raw FORC file, whose header is read for the declarations.
+        segs: Classified segments, in measurement order.
+        verbose: Report what was removed.
+
+    Returns:
+        The segments without the embedded loop and Msi(H) curve.
     """
     header = _read_text_normalized(path)[:20000]
-    if not _EMBEDDED_LOOP_RE.search(header):
+    declared = {m.group(1).lower().split()[0] for m in _EMBEDDED_LOOP_RE.finditer(header)}
+    if not declared:
         return segs
-    curves = [seg for seg in segs if seg.kind != "cal" and np.size(seg.H)]
+    budget = {"loop": 2 if "hysteresis" in declared else 0,
+              "msi": 1 if "msi(h)" in declared else 0}
+    curves = [k for k, seg in enumerate(segs)
+              if seg.kind != "cal" and np.isfinite(np.asarray(seg.H, float)).any()]
     if not curves:
         return segs
-    h_top = max(float(np.nanmax(np.abs(seg.H))) for seg in curves)
+    h_top = max(float(np.nanmax(np.abs(segs[k].H))) for k in curves)
+    starts = np.array([float(np.asarray(segs[k].H, float)[np.isfinite(segs[k].H)][0])
+                       for k in curves])
+    steps = np.abs(np.diff(starts))
+    steps = steps[steps > 0]
+    Ha_step = float(np.median(steps)) if steps.size else 0.0
 
-    def loop_or_msi(seg: Segment) -> bool:
-        H = np.asarray(seg.H, float)
+    def kind_of(position: int) -> Optional[str]:
+        H = np.asarray(segs[curves[position]].H, float)
         H = H[np.isfinite(H)]
         if H.size < 3 or h_top <= 0:
-            return False
+            return None
         span = float(H.max() - H.min())
         largest_fall = float(np.max(np.maximum.accumulate(H) - H))
         if span > 0 and largest_fall > 0.5 * span:
-            return True
+            return "loop"
         reaches_top = H.max() >= 0.9 * h_top
-        if H[0] <= -0.9 * h_top and reaches_top:
-            return True
-        return bool(abs(H[0]) <= 0.1 * h_top and reaches_top)
+        if position + 1 >= len(curves):
+            return None
+        following = np.asarray(segs[curves[position + 1]].H, float)
+        breaks_sequence = (abs(starts[position + 1] - H[0]) > 3.0 * Ha_step
+                           or H.size >= 3 * np.isfinite(following).sum())
+        if reaches_top and breaks_sequence:
+            if H[0] <= -0.9 * h_top:
+                return "loop"
+            if abs(H[0]) <= 0.1 * h_top:
+                return "msi"
+        return None
 
     drop = set()
-    for k, seg in enumerate(segs):
-        if seg.kind == "cal":
-            continue
-        if loop_or_msi(seg):
-            drop.add(k)
-            continue
-        break
+    for position, k in enumerate(curves):
+        kind = kind_of(position)
+        if kind is None or budget[kind] == 0:
+            break
+        budget[kind] -= 1
+        drop.add(k)
     if verbose and drop:
         n_points = sum(np.size(segs[k].H) for k in drop)
         print(f"Removed {len(drop)} segment(s) ({n_points} readings) of the hysteresis "
@@ -2361,9 +2431,13 @@ def phase1_prepare_segments_dual(
         # Archive the raw readings (before any correction) as a MagIC table.
         if export_magic:
             try:
-                out_path = export_magic_measurements_from_raw(
-                    path, data_start_idx=data_start_idx, cal_tol_T=cal_tol_T,
-                    blank_sep=blank_sep, jump_T=jump_T, cal_drop_T=cal_drop_T)
+                with warnings.catch_warnings():
+                    # The processing below classifies the same readings and
+                    # reports any stray calibration reading itself.
+                    warnings.filterwarnings("ignore", message=r".*taken as calibration readings")
+                    out_path = export_magic_measurements_from_raw(
+                        path, data_start_idx=data_start_idx, cal_tol_T=cal_tol_T,
+                        blank_sep=blank_sep, jump_T=jump_T, cal_drop_T=cal_drop_T)
                 if verbose:
                     print(f"MagIC measurements written to {out_path}")
             except (OSError, ValueError) as e:
@@ -3154,7 +3228,8 @@ def build_forc_grid_regridded(
         # reading (the first, at the top of the reversal-field range) cannot
         # be regridded; build_forc_grid keeps it, this path cannot.
         if ok.sum() >= 2:
-            Hf = H[ok]; Mf = M[ok]
+            order_H = np.argsort(H[ok], kind="stable")   # interpolation needs increasing H
+            Hf = H[ok][order_H]; Mf = M[ok][order_H]
             # ensure Ha
             Ha = float(getattr(s, "Ha", np.nan))
             if not np.isfinite(Ha):
@@ -3166,9 +3241,9 @@ def build_forc_grid_regridded(
     if len(good) == 0:
         raise ValueError("No usable FORC segments: regridding needs curves of at "
                          "least two finite readings.")
-    if verbose and n_single:
-        print(f"Left out {n_single} curve(s) of a single reading, which cannot be "
-              "interpolated onto the common grid.")
+    if n_single:
+        warnings.warn(f"Left out {n_single} curve(s) of a single reading, which cannot "
+                      "be interpolated onto the common grid.", RuntimeWarning, stacklevel=2)
 
     # sort by Ha
     good.sort(key=lambda t: t[0])
@@ -4280,7 +4355,7 @@ def numba_available() -> bool:
         True when numba is installed and the kernels compile. The result is
         cached, so the compilation cost is paid at most once per session.
     """
-    return _get_numba_kernel() is not None
+    return _get_numba_kernel() is not None and _get_numba_loess_kernel() is not None
 
 
 def _full_rank_mask(normal: np.ndarray, tol: Optional[float] = None) -> np.ndarray:
@@ -4321,10 +4396,12 @@ def measured_to_lattice(Ha_vals: np.ndarray, Hb_vals: np.ndarray, Hb_grid: np.nd
     interpolation does not reintroduce the error that interpolating M
     before differentiation would.
 
-    Along each row, a lattice node between two measured cells takes the
-    linear interpolation of their values, NaN if either is NaN; a node
-    within half a step beyond the first or last measured cell takes that
-    cell's value. Nodes below the row's reversal field are left NaN.
+    Along each row, a lattice node between two measured cells no more than
+    1.5 lattice steps apart takes the linear interpolation of their values,
+    NaN if either is NaN; a node in a wider gap (unmeasured readings) is
+    left NaN. A node within half a step beyond the first or last measured
+    cell takes that cell's value. Nodes below the row's reversal field are
+    left NaN.
 
     Args:
         Ha_vals: Reversal field of each row, in tesla.
@@ -4341,7 +4418,9 @@ def measured_to_lattice(Ha_vals: np.ndarray, Hb_vals: np.ndarray, Hb_grid: np.nd
     values = np.asarray(values, dtype=np.float64)
     out = np.full(values.shape, np.nan)
     steps = np.diff(Hb_vals)
-    half = 0.5 * (float(np.median(steps)) if steps.size else 0.0)
+    step = float(np.median(steps)) if steps.size else 0.0
+    half = 0.5 * step
+    max_gap = 1.5 * step
     for i in range(values.shape[0]):
         cells = np.isfinite(Hbg[i])
         if not np.any(cells):
@@ -4358,9 +4437,14 @@ def measured_to_lattice(Ha_vals: np.ndarray, Hb_vals: np.ndarray, Hb_grid: np.nd
         # A node on a cell (to rounding) takes that cell's value alone, so a
         # NaN neighbour does not blank it.
         eps = 1e-6
-        row[inside] = np.where(w <= eps, y[kk],
-                               np.where(w >= 1.0 - eps, y[kk + 1],
-                                        (1.0 - w) * y[kk] + w * y[kk + 1]))
+        interpolated = np.where(w <= eps, y[kk],
+                                np.where(w >= 1.0 - eps, y[kk + 1],
+                                         (1.0 - w) * y[kk] + w * y[kk + 1]))
+        # Interpolate only across an ordinary field step: two cells further
+        # apart than that have unmeasured readings between them, and nothing
+        # is reported there.
+        too_far = (gap > max_gap) & (w > eps) & (w < 1.0 - eps)
+        row[inside] = np.where(too_far, np.nan, interpolated)
         at_end = k == x.size - 1
         row[at_end & (Hb_vals - x[-1] <= half)] = y[-1]
         below = (k < 0) & (x[0] - Hb_vals <= half)
@@ -4378,6 +4462,13 @@ def _loess_candidates_with_margin(span_Hb_T: float, span_Ha_T: float, dHb: float
     the node along Hb than ``|dj| dHb``, so every offset with
     ``((|dj| dHb - margin_T)+ / span_Hb)**2 + (|di| dHa / span_Ha)**2 <= 1``
     is a candidate; the true distance is computed per node.
+
+    Args:
+        span_Hb_T: Semi-axis of the window along the applied field, in tesla.
+        span_Ha_T: Semi-axis along the reversal field, in tesla.
+        dHb: Smallest applied-field step, in tesla.
+        dHa: Smallest reversal-field step, in tesla.
+        margin_T: Largest displacement of a cell along Hb, in tesla.
 
     Returns:
         Array of shape (n, 3), rows ``(di, dj, u)`` with ``u`` the lower bound
@@ -6508,12 +6599,17 @@ def _process_forc_single(
     # lattice nodes along each curve; rho is already smooth on the scale of
     # the window, so this does not reintroduce the error that interpolating M
     # before differentiation would.
-    rho_measured_fields = None
+    rho_measured_fields = sigma_measured_fields = None
     if Hb_grid_used is not None:
-        rho_measured_fields = rho
-        rho, rho_sigma, rho_snr = (
-            None if a is None else measured_to_lattice(Ha_vals_used, Hb_vals_used, Hb_grid_used, a)
-            for a in (rho, rho_sigma, rho_snr))
+        rho_measured_fields, sigma_measured_fields = rho, rho_sigma
+        rho = measured_to_lattice(Ha_vals_used, Hb_vals_used, Hb_grid_used, rho)
+        if rho_sigma is not None:
+            rho_sigma = measured_to_lattice(Ha_vals_used, Hb_vals_used, Hb_grid_used,
+                                            rho_sigma)
+            # Recomputed rather than interpolated, so that snr is |rho| / sigma
+            # at every lattice node (interpolating it separately would not be).
+            with np.errstate(divide="ignore", invalid="ignore"):
+                rho_snr = np.abs(rho) / rho_sigma
 
     # Raw FORC curves
     if plot_hyst:
@@ -6644,6 +6740,7 @@ def _process_forc_single(
         # rho at each cell's measured applied field (Hb_grid_used), before
         # it is carried to the lattice; None without measured fields.
         "rho_measured_fields": rho_measured_fields,
+        "rho_sigma_measured_fields": sigma_measured_fields,
         "plot_limits": {
             "Bu_min_lim": Bu_min_lim,
             "Bu_max_lim": Bu_max_lim,
@@ -8229,7 +8326,9 @@ def process_forc(
         holds each reading at the measured applied field in ``Hb_grid_used``;
         ``rho`` (and ``rho_sigma``, ``snr``) are estimated there and carried
         to the lattice nodes ``Hb_vals_used``, with the estimates at the
-        measured fields in ``rho_measured_fields``. Also the drift-correction record
+        measured fields in ``rho_measured_fields`` (and
+        ``rho_sigma_measured_fields``); ``snr`` is recomputed on the lattice
+        as ``|rho| / rho_sigma``. Also the drift-correction record
         (``drift_corrected``, ``n_calibration_points``), ``plot_limits``, and
         the figure handles. Modes ``"b"`` and multi-specimen ``"m"`` return a
         list of such dicts, one per file or specimen.
