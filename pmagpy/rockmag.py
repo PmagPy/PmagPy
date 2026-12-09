@@ -7675,9 +7675,13 @@ def curie_temperature_estimates(
                 curie_temp = derivative_result["inflection_temp"]
                 params = {"first_derivative_min_temp":
                           derivative_result["first_derivative_min_temp"]}
+                if derivative_kwargs.get("t_range") is not None:
+                    params["t_range"] = tuple(derivative_kwargs["t_range"])
                 method_results[(branch, method)] = derivative_result
             elif method == "max_curvature":
                 curie_temp = derivative_result["max_curvature_temp"]
+                if derivative_kwargs.get("t_range") is not None:
+                    params["t_range"] = tuple(derivative_kwargs["t_range"])
                 method_results[(branch, method)] = derivative_result
             elif method == "two_tangent":
                 r = curie_two_tangent(T, y, **method_kwargs.get("two_tangent", {}))
@@ -8200,9 +8204,14 @@ def add_curie_estimates_to_specimens_table(
     Sets ``critical_temp`` (in Kelvin, per the MagIC data model) and
     ``critical_temp_type`` (controlled vocabulary; 'Curie' by default) for
     the rows whose ``experiments`` column matches ``experiment_name``, and
-    records the estimation method, branch, and uncertainty in the
-    ``description`` column so the processing choice is archived with the
-    result. Updates ``specimens_df`` in place.
+    records the estimation method, branch, uncertainty, and the temperature
+    interval(s) the estimate was computed over in the ``description`` column
+    so the processing choice is archived with the result. The intervals are
+    written in Kelvin, like ``critical_temp``: ``curie_fit_range_K`` for the
+    fitted methods (inverse susceptibility, Landau, Ms^2 extrapolation),
+    ``curie_lower_tangent_range_K`` and ``curie_upper_tangent_range_K`` for
+    the two-tangent method, and ``curie_t_range_K`` for the derivative
+    methods when a ``t_range`` was given. Updates ``specimens_df`` in place.
 
     Parameters
     ----------
@@ -8290,6 +8299,27 @@ def add_curie_estimates_to_specimens_table(
         curie_description["curie_temp_stderr"] = round(
             float(row["curie_temp_stderr"]), 2
         )
+
+    # archive the temperature interval(s) the estimate was computed over,
+    # converted to Kelvin to match critical_temp, since the choice of window
+    # can shift an estimate by far more than its formal uncertainty
+    params = row["params"] if isinstance(row["params"], dict) else {}
+    interval_keys = {
+        "fit_range": "curie_fit_range_K",
+        "lower_range": "curie_lower_tangent_range_K",
+        "upper_range": "curie_upper_tangent_range_K",
+        "t_range": "curie_t_range_K",
+    }
+    for param_key, description_key in interval_keys.items():
+        interval = params.get(param_key)
+        if interval is None:
+            continue
+        interval_K = convert_temperature(
+            np.asarray(interval, dtype=float), row["temp_unit"], "K"
+        )
+        curie_description[description_key] = [
+            round(float(value), 2) for value in interval_K
+        ]
 
     # merge with any existing description without destroying it: a dict
     # literal is updated in place, while free text is preserved and the
