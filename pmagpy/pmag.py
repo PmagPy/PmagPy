@@ -1,3 +1,4 @@
+import bisect
 import math
 import os
 import sys
@@ -9008,12 +9009,13 @@ def doigrf(lon, lat, alt, date, **kwargs):
     Optional Parameters
     -------------------
     coeffs : if True, then return the gh coefficients
-    mod  : model to use ('arch3k','cals3k','pfm9k','hfm10k','cals10k.2','cals10k.1b','cals10k','shadif14k','shawq2k','shawqIA','ggf100k')
+    mod  : model to use ('arch3k','cals3k','pfm9k','pfm9k.2','hfm10k','cals10k.2','cals10k.1b','cals10k','shadif14k','shawq2k','shawqIA','ggf100k')
         arch3k (Korte et al., 2009)
         cals3k (Korte and Constable, 2011)
         cals10k.1b (Korte et al., 2011)
         cals10k (legacy alias for cals10k.1b)
         pfm9k  (Nilsson et al., 2014)
+        pfm9k.2 (Nilsson et al., 2022) [posterior mean, from -7500 to 2000 only]
         hfm.OL1.A1 (Constable et al., 2016)
         cals10k.2 (Constable et al., 2016)
         shadif14k (Pavon-Carrasco et al., 2014)
@@ -9068,6 +9070,7 @@ def doigrf(lon, lat, alt, date, **kwargs):
         'arch3k': cf.get_arch3k,
         'cals3k': cf.get_cals3k,
         'pfm9k': cf.get_pfm9k,
+        'pfm9k.2': cf.get_pfm9k_2,
         'hfm10k': cf.get_hfm10k,
         'cals10k.2': cf.get_cals10k_2,
         'cals10k.1b': cf.get_cals10k,
@@ -9109,6 +9112,21 @@ def doigrf(lon, lat, alt, date, **kwargs):
         x, y, z, f = magsyn(gh, sv, date, date, itype, alt, colat, lon)
         if 'coeffs' in list(kwargs.keys()):
             return gh
+        return x, y, z, f
+    if model_name == 'pfm9k.2':
+        # pfm9k.2 is tabulated every 50 years over its whole range, so it is
+        # used up to 2000 rather than handing over to IGRF at 1900.
+        start, end = psvmodels[0], psvmodels[-1]
+        if date < start or date > end:
+            raise ValueError("pfm9k.2 is only valid from %s to %s"
+                             % (start, end))
+        i = min(bisect.bisect_right(psvmodels, date) - 1, len(psvmodels) - 2)
+        model = psvmodels[i]
+        gh = psvcoeffs[i]
+        sv = (psvcoeffs[i + 1] - gh) / float(psvmodels[i + 1] - model)
+        x, y, z, f = magsyn(gh, sv, model, date, itype, alt, colat, lon)
+        if 'coeffs' in list(kwargs.keys()):
+            return gh + sv * (date - model)
         return x, y, z, f
     if date < -100000:
         print('too old')
@@ -12314,7 +12332,7 @@ def do_mag_map(date, lon_0=0, alt=0, file="", mod="cals10k",resolution='low'):
 
     Optional Parameters
     -------------------
-    mod  = model to use ('arch3k','cals3k','pfm9k','hfm10k','cals10k.2','shadif14k','cals10k.1b','cals10k','shawq2k','shawqIA','ggf100k','custom')
+    mod  = model to use ('arch3k','cals3k','pfm9k','pfm9k.2','hfm10k','cals10k.2','shadif14k','cals10k.1b','cals10k','shawq2k','shawqIA','ggf100k','custom')
            cals10k is a legacy alias for cals10k.1b
     file = l m g h formatted filefor custom model
     lon_0 : central longitude for Hammer projection
