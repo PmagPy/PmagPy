@@ -1,6 +1,6 @@
 name: magic-rules-sync
 
-# Weekly: refresh the MagIC rules cached in pmagpy/data_model (the data model,
+# Monthly: refresh the MagIC rules cached in pmagpy/data_model (the data model,
 # method codes and vocabularies that DataModel, Vocabulary and
 # magic_validation read offline). If they changed, open or update a pull
 # request whose description summarizes the changes and the test results. If
@@ -14,7 +14,7 @@ name: magic-rules-sync
 
 on:
   schedule:
-    - cron: "17 6 * * 1"  # Mondays, 06:17 UTC
+    - cron: "17 6 1 * *"  # First day of each month, 06:17 UTC
   workflow_dispatch:
 
 permissions:
@@ -57,7 +57,9 @@ jobs:
         id: tests
         if: steps.sync.outputs.changed == 'true'
         continue-on-error: true
-        run: pytest pmagpy -q -p no:cacheprovider 2>&1 | tail -n 40 > "$RUNNER_TEMP/tests.txt"
+        run: |
+          set -o pipefail
+          pytest pmagpy -q -p no:cacheprovider 2>&1 | tail -n 40 > "$RUNNER_TEMP/tests.txt"
 
       - name: Add the test results to the summary
         if: steps.sync.outputs.changed == 'true'

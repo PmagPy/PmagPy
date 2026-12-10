@@ -7,7 +7,7 @@ contribution that passes here passes the validation run on MagIC:
     https://github.com/earthref/MagIC
         lib/modules/magic/parse_contribution.js      reading a MagIC text file
         lib/modules/magic/validate_contribution.js   the validation
-    (ported from commit 6b6f229, 2026-11-10: MAGIC_PORTED_COMMIT; the weekly
+    (ported from commit 6b6f229, 2026-11-10: MAGIC_PORTED_COMMIT; the monthly
     workflow .github/workflows/magic-rules-sync.yml opens an issue when MagIC
     changes these files)
 

@@ -2,7 +2,7 @@
 """
 Refresh PmagPy's cached copies of MagIC's rules and summarize what changed.
 
-Run weekly by .github/workflows/magic-rules-sync.yml, which opens a pull
+Run monthly by .github/workflows/magic-rules-sync.yml, which opens a pull
 request with the summary when the rules change. It can also be run by hand
 from the root of the repository:
 
@@ -85,7 +85,7 @@ def used_in_pmagpy(names):
 
 def summarize(old, new):
     """Markdown lines describing the differences between two sets of cached rules."""
-    lines = ["Weekly refresh of the MagIC rules cached in `pmagpy/data_model` "
+    lines = ["Monthly refresh of the MagIC rules cached in `pmagpy/data_model` "
              "(made by `.github/workflows/magic-rules-sync.yml`). Review the changes below before merging; "
              "removed items that PmagPy still uses need code changes, and newly required columns belong "
              "in the release notes.", ""]
