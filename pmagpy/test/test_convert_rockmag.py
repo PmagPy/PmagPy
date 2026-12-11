@@ -211,7 +211,8 @@ class TestMst:
         assert read_table(os.path.join(out, 'sites.txt')).set_index('site').loc[site, 'location'] == 'place'
         assert list(meas['meas_temp']) == pytest.approx([temp + 273 for temp, _ in raw], abs=0.1)
         assert list(meas['magn_uncal']) == pytest.approx([mag for _, mag in raw], rel=1e-3)
-        assert list(meas['treat_dc_field']) == pytest.approx([0.5] * len(raw))
+        # the field is applied during the measurement
+        assert list(meas['meas_field_dc']) == pytest.approx([0.5] * len(raw))
         # after the first measurement, warming (LP-MW-I) or cooling (LP-MC-I) in field
         expected = ['LP-NO']
         for previous, current in zip(raw, raw[1:]):

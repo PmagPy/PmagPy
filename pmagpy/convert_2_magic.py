@@ -11050,7 +11050,8 @@ def mst(infile, spec_name='unknown', dir_path=".", input_dir_path="",
     samp_con : str
         sample/site naming convention, default '1', see info below
     labfield : float
-        DC_FIELD in Tesla, default : .5
+        field applied during the measurement in tesla, written to
+        meas_field_dc, default : .5
     location : str
         location name, default "unknown"
     syn : bool
@@ -11122,7 +11123,7 @@ def mst(infile, spec_name='unknown', dir_path=".", input_dir_path="",
     if data_model_num == 2:
         loc_col = "er_location_name"
         software_col = "magic_software_packages"
-        treat_dc_col = "treatment_dc_field"
+        field_dc_col = "treatment_dc_field"
         meas_temp_col = "measurement_temp"
         meth_codes_col = "magic_method_codes"
         meas_magnitude_col = "measurement_magnitude"
@@ -11142,7 +11143,7 @@ def mst(infile, spec_name='unknown', dir_path=".", input_dir_path="",
     else:
         loc_col = "location"
         software_col = "software_packages"
-        treat_dc_col = "treat_dc_field"
+        field_dc_col = "meas_field_dc"  # the field applied during the measurement
         meas_temp_col = "meas_temp"
         meth_codes_col = "method_codes"
         meas_magnitude_col = "magn_uncal"
@@ -11169,7 +11170,7 @@ def mst(infile, spec_name='unknown', dir_path=".", input_dir_path="",
             if syn == 0:
                 MagRec[loc_col] = location
             MagRec[software_col] = version_num
-            MagRec[treat_dc_col] = labfield
+            MagRec[field_dc_col] = labfield
             rec = line.split()
             T = float(rec[0])
             MagRec[meas_temp_col] = '%8.3e' % (
