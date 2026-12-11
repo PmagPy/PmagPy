@@ -11882,6 +11882,8 @@ def rs3(mag_file="", dir_path=".", input_dir_path="",
             C row flagged O    DE-BFL-O  (origin included as a point), or DE-BFL-A (see below)
             C row flagged A    DE-BFL    (anchored to the last step; said in the description)
             G row              DE-BFP    (direction is the pole of the plane)
+        A G row with every direction 0.0 (a great circle saved without a
+        pole) is left out, with a warning.
         Remasoft offers "Include ORIGIN" and "Anchor to last point" for a line,
         and both together anchor it to the origin. Each line flagged OA, O or
         not flagged is recalculated in specimen coordinates from the steps
@@ -12022,6 +12024,16 @@ def rs3(mag_file="", dir_path=".", input_dir_path="",
             sample = specimen[:specnum]
         else:
             sample = specimen
+        # Remasoft can save a great circle with every direction 0.0, that is
+        # without a pole; it is left out (before any rotation for P1 = 3 or 9)
+        poleless = [fit['ID'] == 'G' and all(not fit[key] for key in
+                                             ('Dsp', 'Isp', 'Dge', 'Ige', 'Dtc', 'Itc', 'Dfc', 'Ifc'))
+                    for fit in fits]
+        if any(poleless):
+            print('-W- {}: great circle {} is stored without a pole (every direction 0.0) and is '
+                  'left out'.format(file_name, ', '.join(fit['name'] for fit, no_pole in zip(fits, poleless)
+                                                          if no_pole)))
+            fits = [fit for fit, no_pole in zip(fits, poleless) if not no_pole]
         if head.get('Site'):
             site = head['Site']
         else:
