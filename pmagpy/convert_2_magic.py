@@ -1778,7 +1778,9 @@ def agm(agm_file, dir_path=".", input_dir_path="",
     instrument : str
         instrument name, default ""
     bak : bool
-       IRM backfield curve, default False
+       IRM backfield curve, default False. The remanence column of the file
+       is written as magn_moment (in 2900 ASCII files the third column; the
+       second is the moment measured in the back field)
     syn : bool
        synthetic, default False
     syntype : str
@@ -1790,7 +1792,9 @@ def agm(agm_file, dir_path=".", input_dir_path="",
     theta : str
        theta, orientation of applied field to sample ,default='0'
     fmt: str
-        input format, options: ('new', 'old', 'xy', default 'new')
+        input format, options: ('new', 'old', 'xy', default 'new');
+        unless 'xy' is given, the format is set from the file: 'old' for
+        files that start with "Model 2900 ASCII Data File", 'new' otherwise
     user : user name
 
     Returns
@@ -1823,8 +1827,8 @@ def agm(agm_file, dir_path=".", input_dir_path="",
     input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, dir_path)
     specnum = - int(specnum)
     if not specimen:
-        # grab the specimen name from the input file name
-        specimen = agm_file.split('.')[0]
+        # grab the specimen name from the input file name (without its folder)
+        specimen = os.path.basename(agm_file).split('.')[0]
     if not meas_outfile:
         meas_outfile = specimen + '.magic'
     if not spec_outfile:
@@ -1874,8 +1878,15 @@ def agm(agm_file, dir_path=".", input_dir_path="",
         print(__doc__)
         print("agm_file field is required option")
         return False, "agm_file field is required option"
-    if "ASCII" not in Data[0] and fmt != 'xy':
-        fmt = 'new'
+    if fmt != 'xy':
+        # the old MicroMag 2900 ASCII files start with "Model 2900 ASCII Data File"
+        if "ASCII" in Data[0]:
+            fmt = 'old'
+        else:
+            fmt = 'new'
+    # column of the moment written to magn_moment: for a back-field curve the
+    # remanence (measured after the field is switched off), not the moment in the field
+    moment_col = 1
     measnum, start, end = 1, 0, 0
     if fmt == 'new':  # new Micromag formatted file
         end = 2
@@ -1888,15 +1899,22 @@ def agm(agm_file, dir_path=".", input_dir_path="",
                 phi = rec[-1]
             if "Raw" in rec:
                 start = skip + 2
-            if ("Field" in rec) and ("Moment" in rec) and (not start):
+            if ("Field" in rec) and (("Moment" in rec) or ("Remanence" in rec)) and (not start):
                 start = skip + 2
-                break
-            if ("Field" in rec) and ("Remanence" in rec) and (not start):
-                start = skip + 2
+                if meth == "LP-IRM-DCD":
+                    if "Remanence" in rec:
+                        moment_col = rec.index("Remanence")
+                    else:
+                        print('-W- {}: back-field file without a Remanence column; '
+                              'the moment column is written as the remanence'.format(agm_file))
                 break
     elif fmt == 'old':
         start = 2
         end = 1
+        # a back-field (.irm) line of the 2900 ASCII format is field, moment
+        # in the field and remanence; a hysteresis (.agm) line is field and moment
+        if meth == "LP-IRM-DCD":
+            moment_col = 2
 
     MeasRecs, SpecRecs, SampRecs, SiteRecs, LocRecs = [], [], [], [], []
     version_num = pmag.get_version()
@@ -1990,11 +2008,17 @@ def agm(agm_file, dir_path=".", input_dir_path="",
             else:
                 MeasRec['meas_field_dc'] = '0'
                 MeasRec['treat_dc_field'] = '%10.3e' % (field)
+            if len(rec) <= moment_col or not rec[moment_col].strip():
+                message = '{}: no moment in column {} of line: {}'.format(
+                    agm_file, moment_col + 1, line.strip())
+                print('-E- ' + message)
+                return False, message
+            moment = rec[moment_col]
             if units == 'cgs':
                 MeasRec['magn_moment'] = '%10.3e' % (
-                    float(rec[1]) * 1e-3)  # convert from emu to Am^2
+                    float(moment) * 1e-3)  # convert from emu to Am^2
             else:
-                MeasRec['magn_moment'] = '%10.3e' % (float(rec[1]))  # Am^2
+                MeasRec['magn_moment'] = '%10.3e' % (float(moment))  # Am^2
             MeasRec['treat_temp'] = '273'  # temp in kelvin
             MeasRec['meas_temp'] = '273'  # temp in kelvin
             MeasRec['quality'] = 'g'
