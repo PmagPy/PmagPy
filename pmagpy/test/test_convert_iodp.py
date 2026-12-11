@@ -905,6 +905,51 @@ class TestIodpJr6Lore:
         assert arm_step.treat_dc_field == pytest.approx(50e-6)
 
 
+EXP402_SPINNER = """\
+Exp,Site,Hole,Core,Type,Sect,A/W,Top offset (cm),Top depth CSF-A (m),Top depth CSF-B (m),Treatment type,Treatment value (mT or deg C or Agico code),Inclination (deg),Declination (deg),Inclination geographic (deg),Declination geographic (deg),Total intensity (A/m),Intensity X (A/m),Intensity Y (A/m),Intensity Z (A/m),Azimuth (deg),Dip (deg),Sample type,Remasoft TXT file,Remasoft JR6ODP file,Remasoft JR6 file,Remasoft DAT file,Instrument,Timestamp (UTC),Text ID,Test No.,Sample comments,Test comments,Result comments
+402,U1612,A,4,R,3,W,19.0,30.57,30.570,NRM,0,1.8,173.4,83.2,74.6,0.020081,-1.99E-02," 2.31E-03"," 6.38E-04",0,90,CUBE,402-SPINNER-76867721-U1612A.txt,,402-SPINNER-76867711-U1612A.jr6,,JR6,2024-02-17 15:53:34,CUBE13017301,130856711,,,
+402,U1612,A,4,R,3,W,19.0,30.57,30.570,AD,20,3.0,173.2,82.6,65.8,0.006911,-6.85E-03," 8.17E-04"," 3.68E-04",0,90,CUBE,402-SPINNER-76867721-U1612A.txt,,402-SPINNER-76867711-U1612A.jr6,,JR6,2024-02-17 15:53:39,CUBE13017301,130856871,,,
+402,U1612,A,4,R,3,W,19.0,30.57,30.570,IRM,0,61.9,180.0,0.0,0.0,0.002864,-1.35E-03," 0.00E+00"," 2.53E-03",0,0,CUBE,402-SPINNER-76944991-U1612A_IRM.txt,,402-SPINNER-76944981-U1612A_IRM.jr6,,JR6,2024-02-21 15:49:35,CUBE13017301,130880161,,,
+"""
+
+
+class TestIodpJr6LoreZenodo:
+
+    def test_exp402_release(self, tmp_path, capsys):
+        """
+        rows of 402-U1612A-SPINNER.csv (IODP Exp. 402, Zenodo
+        10.5281/zenodo.15238686, CC BY 4.0), whose labels differ from the 2019
+        LORE export ("Inclination (deg)", "Treatment value (mT or deg C or
+        Agico code)", "Dip (deg)"; a KeyError before), convert: the NRM and AF
+        rows (azimuth 0, dip 90) match the file's geographic directions; an
+        IRM step gets its field as treat_dc_field (it was written as an AF
+        field); the IRM row without azimuth and dip (0, 0) is rotated as the
+        usual placement, with a warning
+        """
+        lines = EXP402_SPINNER.splitlines(keepends=True)
+        # an IRM step: the 0 mT row with a field of 300 mT
+        lines.append(lines[3].replace(',IRM,0,', ',IRM,300,').replace(',130880161,', ',130880162,'))
+        with open(tmp_path / 'spinner.csv', 'w') as f:
+            f.writelines(lines)
+        (tmp_path / 'specimens.txt').write_text('tab\tspecimens\nspecimen\tsample\nx\tx\n')
+        ran, meas_file = convert.iodp_jr6_lore('spinner.csv', input_dir_path=str(tmp_path),
+                                               dir_path=str(tmp_path), noave=True)
+        assert ran, meas_file
+        assert 'not entered) in 2 rows' in capsys.readouterr().out
+        meas = read_table(meas_file).fillna(0)
+        meas.index = meas.external_database_ids
+        for test_no, (dec, inc) in [(130856711, (74.6, 83.2)), (130856871, (65.8, 82.6))]:
+            rec = meas.loc['LORE[{}]'.format(test_no)]
+            assert angle_between(rec.dir_dec, rec.dir_inc, dec, inc) < 0.2
+        irm = meas.loc['LORE[130880162]']
+        assert irm.method_codes.split(':')[0] == 'LT-IRM'
+        assert irm.treat_dc_field == pytest.approx(0.3)
+        assert irm.treat_ac_field == 0
+        assert angle_between(irm.dir_dec, irm.dir_inc, *pmag.dogeo(180.0, 61.9, 0, -90)) < 0.1
+        assert meas.loc['LORE[130856871]'].treat_ac_field == pytest.approx(0.02)
+        assert meas.loc['LORE[130880161]'].method_codes.split(':')[0] == 'LT-NO'
+
+
 class TestIodpKly4sLore:
 
     def test_ams_specimens_and_bulk_susceptibility(self, lore_out):

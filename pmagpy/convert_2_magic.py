@@ -5526,6 +5526,11 @@ def iodp_jr6_lore(jr6_file, dir_path=".", input_dir_path="",volume=7,noave=False
     files using convert_2_magic.iodp_samples_csv from files downloaded from the LIMS online
     repository and that all samples are in that file.
 
+    The specimen-coordinate directions are rotated into the IODP frame with
+    the azimuth and dip of each row (0 and 90 for the usual placement, which
+    is assumed where they are 0 and 0), so they match the geographic
+    directions of the file. IRM steps get their field as treat_dc_field.
+
     Parameters
     ----------
     jr6_file : str
@@ -5583,12 +5588,22 @@ def iodp_jr6_lore(jr6_file, dir_path=".", input_dir_path="",volume=7,noave=False
     meas_out = os.path.join(output_dir_path, meas_file)
     citations = "This study"
     in_df=pd.read_csv(jr6_file)
-#     import pdb; pdb.set_trace()
     if len(in_df)==0:
         print ('you must download a csv file from the LIMS database and place it in your input_dir_path')
         return False, ""
-    try: in_df.sort_values(by='Treatment value (mT or °C or ex. B14)',inplace=True)
-    except KeyError as e: in_df.sort_values(by='Treatment value',inplace=True)
+    # (deg) or (\u00b0) in the labels; the treatment value is "Treatment value
+    # (mT or \u00b0C or ex. B14)" in the 2019 LORE exports and "Treatment value (mT
+    # or deg C or Agico code)" in the Zenodo releases (e.g. Exp. 402)
+    in_df.columns=[iodp_header_label(col) for col in in_df.columns]
+    value_keys=[col for col in in_df.columns if col.lower().startswith('treatment value')]
+    value_key=value_keys[0] if value_keys else 'Treatment value'
+    lore_columns=['Timestamp (UTC)','Treatment type',value_key,'Test No.',
+                  'Declination (deg)','Inclination (deg)']
+    missing=[col for col in lore_columns if col not in in_df.columns]
+    if missing:
+        print('-W- missing columns:', missing)
+        return False, 'Could not find the LORE columns {} in {}'.format(missing, jr6_file)
+    in_df.sort_values(by=value_key,inplace=True)
     hole,jr6_specimens=iodp_sample_names(in_df)
     for spec in list(jr6_specimens.unique()):
         if spec not in LORE_specimens:
@@ -5615,12 +5630,26 @@ def iodp_jr6_lore(jr6_file, dir_path=".", input_dir_path="",volume=7,noave=False
     measurements_df['instrument_codes']="IODP-JR6" # assume all measurements on shipboard JR6
     measurements_df['timestamp']=pd.to_datetime(\
                                in_df['Timestamp (UTC)']).dt.strftime("%Y-%m-%dT%H:%M:%S")+'Z'
-    # use the sample coordinates, assume was placed correctly in the JR6 and use az=0,pl=-90 to
-    # put into 'geographic' coordinates
-    incs=in_df['Inclination (°)'].values
-    decs=in_df['Declination (°)'].values
-    azs=np.ones(len(decs))*0
-    pls=np.ones(len(decs))*-90
+    # rotate the JR-6A (specimen) directions into the IODP frame with the
+    # azimuth and dip entered at measurement, as REMA6 does for P1-P4 = 12 0 12 0
+    # (the X axis has azimuth = azimuth and plunge = -dip); where they were not
+    # entered (0 and 0), or the file has no such columns, assume the usual
+    # placement, azimuth 0 and dip 90 (see iodp_jr6)
+    incs=in_df['Inclination (deg)'].values
+    decs=in_df['Declination (deg)'].values
+    azimuth_key=[col for col in ['Azimuth','Azimuth (deg)'] if col in in_df.columns]
+    dip_key=[col for col in ['Dip','Dip (deg)'] if col in in_df.columns]
+    if azimuth_key and dip_key:
+        azs=in_df[azimuth_key[0]].fillna(0).values.astype(float)
+        dips=in_df[dip_key[0]].fillna(0).values.astype(float)
+    else:
+        azs,dips=np.zeros(len(decs)),np.zeros(len(decs))
+    not_entered=(azs==0)&(dips==0)
+    if not_entered.any() and azimuth_key and dip_key:
+        print('-W- azimuth and dip are 0 (not entered) in {} rows of {}; the usual placement '
+              '(azimuth 0, dip 90) is assumed for them'.format(not_entered.sum(), os.path.basename(jr6_file)))
+    dips[not_entered]=90.
+    pls=-dips
     geo=np.vstack((decs,incs,azs,pls)).transpose()
     drot,irot=pmag.dogeo_V(geo)
 
@@ -5630,7 +5659,7 @@ def iodp_jr6_lore(jr6_file, dir_path=".", input_dir_path="",volume=7,noave=False
     except KeyError as e: measurements_df['magn_volume']=in_df['Total intensity (A/m)'] # magnetization
     measurements_df['magn_moment']=measurements_df['magn_volume']*volume # moment in Am^2
     measurements_df['description']=in_df['Treatment type']
-    measurements_df['treat_ac_field']=in_df['Treatment value (mT or °C or ex. B14)']*1e-3 # initialize all treatments to AF in mT
+    measurements_df['treat_ac_field']=in_df[value_key]*1e-3 # initialize all treatments to AF in mT
     measurements_df.loc[measurements_df['description']=='AD',\
                         'method_codes']='LT-AF-Z'
     measurements_df.loc[measurements_df['description']=='AD',\
@@ -5646,10 +5675,13 @@ def iodp_jr6_lore(jr6_file, dir_path=".", input_dir_path="",volume=7,noave=False
     measurements_df.loc[measurements_df['description']=='TD',\
                         'instrument_codes']='IODP-SRM:IODP-TDS'
     measurements_df.loc[measurements_df['description']=='TD',"treat_temp"] =\
-                        in_df['Treatment value (mT or °C or ex. B14)']+273
-    #measurements_df.loc[measurements_df['description']=='IRM','method_codes']='LT-IRM'
-    #measurements_df.loc[measurements_df['description']=='IRM',\
-       #                 'instrument_codes']='IODP-SRM:IODP-IRM'
+                        in_df[value_key]+273
+    # IRM steps: the value is the IRM field, not an AF field (an IRM "step" of
+    # 0 mT is left as LT-NO with no field)
+    irm=(measurements_df['description']=='IRM') & (in_df[value_key]!=0)
+    measurements_df.loc[irm,'method_codes']='LT-IRM'
+    measurements_df.loc[irm,'treat_ac_field']=0
+    measurements_df.loc[irm,'treat_dc_field']=in_df.loc[irm,value_key]*1e-3
 
     measurements_df = measurements_df.astype(object).fillna("")
     meas_dicts = measurements_df.to_dict('records')
