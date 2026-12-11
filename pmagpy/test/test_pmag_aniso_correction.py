@@ -51,3 +51,20 @@ def test_off_axis_direction_is_rotated_towards_the_hard_axis():
     assert out['dir_inc'] == pytest.approx(expected[1], abs=1e-4)
     assert out['dir_inc'] < -45.
     assert out['method_codes'] == 'DA-AC-AARM'
+
+
+@pytest.mark.parametrize('tilt_correction', [0, 100, '0', 100.0])
+def test_direction_not_in_specimen_coordinates_raises(tilt_correction):
+    # a geographic or tilt-corrected direction cannot be corrected with a
+    # tensor in specimen coordinates
+    spec = {'dir_dec': 0., 'dir_inc': -45., 'int_abs': 1.0e-5, 'dir_tilt_correction': tilt_correction}
+    with pytest.raises(ValueError, match='specimen coordinates'):
+        pmag.doaniscorr(spec, {'aniso_s': EASY_X, 'aniso_type': 'AARM'})
+
+
+@pytest.mark.parametrize('tilt_correction', [-1, '-1', -1.0, None, '', np.nan])
+def test_specimen_coordinates_or_no_tilt_correction_is_accepted(tilt_correction):
+    row = pd.Series({'dir_dec': 0., 'dir_inc': 0., 'int_abs': 1.0e-5, 'dir_tilt_correction': tilt_correction,
+                     'aniso_s': EASY_X, 'aniso_type': 'ATRM', 'aniso_s_sigma': 0.001,
+                     'aniso_s_n_measurements': 6})
+    assert pmag.doaniscorr(row)['int_corr_aniso'] == pytest.approx(0.8 / 1.2)

@@ -6448,7 +6448,8 @@ def doaniscorr(spec_rec, aniso_rec=None, lab_field_dec=0., lab_field_inc=-90.):
     Args:
         spec_rec (dict or pandas.Series): specimens row with 'dir_dec',
             'dir_inc' and 'int_abs' in specimen coordinates (the coordinates
-            of the tensor), and optionally 'method_codes'.
+            of the tensor), and optionally 'method_codes' and
+            'dir_tilt_correction' (which, if given, must be -1).
         aniso_rec (dict or pandas.Series): row holding the tensor: 'aniso_s'
             (colon-delimited c11, c22, c33, c12, c23, c13, normalized so that
             c11 + c22 + c33 = 1 as in MagIC), 'aniso_type' (AMS, AARM, ATRM,
@@ -6464,7 +6465,19 @@ def doaniscorr(spec_rec, aniso_rec=None, lab_field_dec=0., lab_field_inc=-90.):
         corrected (floats), 'int_corr' set to 'c', 'int_corr_aniso' the
         factor applied to the intensity (1.0 when none was needed), and
         DA-AC-<aniso_type>, or DA-AC-NN, added to 'method_codes'.
+
+    Raises:
+        ValueError: if spec_rec gives a dir_tilt_correction other than -1
+            (geographic or tilt-corrected directions cannot be corrected with
+            a tensor in specimen coordinates), or if aniso_s does not hold six
+            values.
     """
+    tilt_correction = spec_rec.get('dir_tilt_correction', None) if hasattr(spec_rec, 'get') else None
+    if tilt_correction not in (None, '') and tilt_correction == tilt_correction:  # NaN: not given
+        if float(tilt_correction) != -1:
+            raise ValueError(
+                'doaniscorr needs the direction in specimen coordinates (dir_tilt_correction -1), '
+                'the coordinates of the anisotropy tensor; got dir_tilt_correction {!r}'.format(tilt_correction))
     if aniso_rec is None:
         aniso_rec = spec_rec
     out = dict(spec_rec)
