@@ -46,8 +46,9 @@ CONVERTERS = {
                                                        dir_path=out), 'magdelkrum_datafile.txt'),
     'jr6_txt': (lambda f, out: convert.jr6_txt(f, input_dir_path=in_dir('jr6_magic'), dir_path=out),
                 'AP12.txt'),
-    'jr6_jr6': (lambda f, out: convert.jr6_jr6(f, input_dir_path=in_dir('jr6_magic'), dir_path=out),
-                'AF.jr6'),
+    # specnum=0: specimens ST11 and ST15 of AF.jr6 have different orientations
+    'jr6_jr6': (lambda f, out: convert.jr6_jr6(f, input_dir_path=in_dir('jr6_magic'), dir_path=out,
+                                               specnum=0), 'AF.jr6'),
     'k15': (lambda f, out: convert.k15(f, input_dir_path=in_dir('k15_magic'), dir_path=out),
             'k15_example.dat'),
     'kly4s': (lambda f, out: convert.kly4s(f, input_dir_path=in_dir('kly4s_magic'), dir_path=out),

@@ -485,6 +485,23 @@ class TestJr6Txt:
         # P2 = 0: the dip is minus the specimen angle
         assert (samples.loc['AP12-06', 'azimuth'], samples.loc['AP12-06', 'dip']) == (160, -17)
 
+    def test_specimens_of_one_sample_with_different_orientations(self, tmp_path):
+        # AF.txt, the printout of AF.jr6: with the default specnum=1, ST15
+        # (specimen angles 57 68) and ST11 (34 53) are both sample ST1, so no
+        # one sample orientation fits both: the conversion stops and names them
+        result = convert.jr6_txt('AF.txt', input_dir_path=in_dir('jr6_magic'), dir_path=str(tmp_path))
+        assert result[0] is False
+        assert 'ST11 and ST15 (sample ST1)' in result[1]
+        assert not os.path.exists(os.path.join(str(tmp_path), 'samples.txt'))
+        # with specnum=0 each specimen is a sample with its own orientation
+        # (P2 = 90: the dip is the specimen angle minus 90)
+        result = convert.jr6_txt('AF.txt', input_dir_path=in_dir('jr6_magic'), dir_path=str(tmp_path),
+                                 specnum=0)
+        assert result[0] is True, result
+        samples = read_table(os.path.join(str(tmp_path), 'samples.txt')).set_index('sample')
+        assert (samples.loc['ST15', 'azimuth'], samples.loc['ST15', 'dip']) == (57, -22)
+        assert (samples.loc['ST11', 'azimuth'], samples.loc['ST11', 'dip']) == (34, -37)
+
 
 class TestJr6Jr6:
     """
@@ -495,8 +512,10 @@ class TestJr6Jr6:
 
     @pytest.fixture(scope='class')
     def out(self, run):
+        # AF.jr6 needs specnum=0: with the default specnum=1, specimens with
+        # different orientations (ST11, ST15) would be one sample
         return run('jr6_jr6', lambda out: convert.jr6_jr6('AF.jr6', input_dir_path=in_dir('jr6_magic'),
-                                                          dir_path=out))
+                                                          dir_path=out, specnum=0))
 
     def test_measurements(self, out):
         meas = read_table(os.path.join(out, 'measurements.txt'))
@@ -515,7 +534,7 @@ class TestJr6Jr6:
     def test_orientation(self, out):
         samples = read_table(os.path.join(out, 'samples.txt')).set_index('sample')
         # P2 = 90: the dip of the X axis is the plunge minus 90
-        assert (samples.loc['BR14', 'azimuth'], samples.loc['BR14', 'dip']) == (342, -62)
+        assert (samples.loc['BR14B', 'azimuth'], samples.loc['BR14B', 'dip']) == (342, -62)
 
     def test_bedding(self, out):
         # the bedding fields are 0 0, which REMA6 writes when no bedding was
@@ -558,15 +577,34 @@ class TestJr6Jr6:
         assert result[0] is False
         assert 'P4 = 45' in result[1]
 
-    def test_sample_with_specimens_of_different_orientations(self, tmp_path, capsys):
+    def test_sample_with_specimens_of_different_orientations(self, tmp_path):
         # with the default specnum=1, ST15 and ST11 are both sample ST1, but
-        # their lines give different orientations: the sample keeps the first
-        # (ST15, azimuth 57, plunge 68 with P2 = 90) and a warning says so
+        # their lines give different orientations (ST15: azimuth 57, plunge 68;
+        # ST11 another), so no single sample orientation fits both: the
+        # conversion stops and names them, rather than giving ST11 the
+        # orientation of ST15
         result = convert.jr6_jr6('AF.jr6', input_dir_path=in_dir('jr6_magic'), dir_path=str(tmp_path))
-        assert result[0] is True
-        assert '-W- ST11 has a different orientation' in capsys.readouterr().out
+        assert result[0] is False
+        assert 'ST11 and ST15 (sample ST1)' in result[1]
+        assert not os.path.exists(os.path.join(str(tmp_path), 'samples.txt'))
+        # with specnum=0 every specimen keeps the orientation of its own lines
+        result = convert.jr6_jr6('AF.jr6', input_dir_path=in_dir('jr6_magic'), dir_path=str(tmp_path),
+                                 specnum=0)
+        assert result[0] is True, result
         samples = read_table(os.path.join(str(tmp_path), 'samples.txt')).set_index('sample')
-        assert (samples.loc['ST1', 'azimuth'], samples.loc['ST1', 'dip']) == (57, -22)
+        assert (samples.loc['ST15', 'azimuth'], samples.loc['ST15', 'dip']) == (57, -22)
+        assert (samples.loc['ST11', 'azimuth'], samples.loc['ST11', 'dip']) == (34, -37)
+
+    def test_specimen_whose_orientation_changes_between_lines(self, tmp_path, capsys):
+        # RQ35 has azimuth 138 on its first lines and 152 on its A140 line: no
+        # option can resolve this, so the sample keeps the first and a
+        # warning says so (the conversion does not stop)
+        result = convert.jr6_jr6('AF.jr6', input_dir_path=in_dir('jr6_magic'), dir_path=str(tmp_path),
+                                 specnum=0)
+        assert result[0] is True, result
+        assert '-W- RQ35 has a different orientation' in capsys.readouterr().out
+        samples = read_table(os.path.join(str(tmp_path), 'samples.txt')).set_index('sample')
+        assert samples.loc['RQ35', 'azimuth'] == 138
 
     def test_joides_resolution_layout(self, tmp_path):
         # JR=True: the same fields, with the moment written as -z, y, x
@@ -597,7 +635,7 @@ class TestJr6Jr6:
         # with meth_code='LP-DIR-T', labels such as A10 and T100 used to be
         # read as numbers and raised ValueError
         result = convert.jr6_jr6('TRM.jr6', input_dir_path=in_dir('jr6_magic'), dir_path=str(tmp_path),
-                                 meth_code='LP-DIR-T')
+                                 meth_code='LP-DIR-T', specnum=0)
         assert result[0] is True, result
         meas = read_table(os.path.join(str(tmp_path), 'measurements.txt'))
         assert meas['treat_temp'].max() > 773
