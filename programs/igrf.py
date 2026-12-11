@@ -36,7 +36,7 @@ def main():
        -sav, saves plot and quits
        -fmt [pdf,jpg,eps,svg]  specify format for output figure  (default is svg)
        -mod [arch3k,cals3k,pfm9k,pfm9k.2,hfm10k,cals10k.2,cals10k.1b,cals10k,shadif14k,shawq2k,shawqIA,ggf100k] specify model for 3ka to 1900 AD; cals10k is a legacy alias for cals10k.1b and the default
-             NB:  program uses IGRF13 for dates 1900 to 2019.
+             NB:  program uses IGRF13 for dates 1900 to 2019, except for pfm9k.2 where the model range is -7500 to 2000 with no IGRF handoff.
 
     INPUT FORMAT
       interactive entry:
