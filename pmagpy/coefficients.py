@@ -4,7 +4,7 @@ from pathlib import Path
 
 def get_igrf14():
     coeffs_path = Path(__file__).resolve().parent / "field_models" / "igrf14coeffs.txt"
-    igrf14_df = pd.read_csv(coeffs_path, header=3, sep='\s+')
+    igrf14_df = pd.read_csv(coeffs_path, header=3, sep=r'\s+')
     igrf14_df[2030.0] = igrf14_df['2025.0'] + (igrf14_df['2025-30']*5)
 
     columns_to_drop = ['g/h', 'n', 'm', '2025-30']
