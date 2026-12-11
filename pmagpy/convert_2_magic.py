@@ -5838,6 +5838,25 @@ def iodp_jr6(mag_file, dir_path=".", input_dir_path="",
     """
     Conversion for IODP jr6 format files into MagIC file(s)
 
+    The .jr6 files of the shipboard JR-6A spinner magnetometer are written by
+    AGICO's REMA6: each line has the specimen name (the sample Text ID,
+    truncated to 9 characters), the treatment, the x, y, z components in the
+    JR-6A frame, the exponent, the azimuth and dip entered at measurement and
+    the orientation parameters P1-P4, which IODP sets to 12 0 12 0. Following
+    the JR-6A User/Quick Start Guide of the JRSO, cubes are placed in the
+    holder so that an azimuth of 0 and a dip of 90 rotate the JR-6A frame into
+    the IODP frame (REMA6 prints the result as "geographic" coordinates, and
+    LIMS stores it as the geographic declination and inclination). The
+    directions are rotated with the azimuth and dip of each line (e.g. 180 and
+    90 for samples in the archive-half frame), so they are written in the IODP
+    core frame, and the samples get an azimuth and dip of 0, as in the other
+    IODP converters. A line with azimuth 0 and dip 0 (not entered; e.g. the
+    last step of UTESTA.jr6) is rotated as the usual placement, azimuth 0 and
+    dip 90, and a warning lists those specimens: hard-rock cubes measured in
+    the IODP frame with the orientation left blank (the guide's option 2)
+    then need correcting. Files with other orientation parameters are
+    refused; use jr6_jr6.
+
     Parameters
     ----------
     mag_file : str
@@ -5925,11 +5944,34 @@ def iodp_jr6(mag_file, dir_path=".", input_dir_path="",
         print("problem with temp file")
     citations = "This study"
     MeasRecs, SpecRecs, SampRecs, SiteRecs, LocRecs = [], [], [], [], []
+    unrotated = []  # specimens with lines without azimuth and dip
     for line in lines:
         MeasRec, SpecRec, SampRec, SiteRec, LocRec = {}, {}, {}, {}, {}
         line = line.split()
+        if not line:
+            continue
         spec_text_id = line[0]
         specimen = spec_text_id
+        # columns: name, treatment, x, y, z, exponent, azimuth, dip, foliation
+        # (2), lineation (2), P1, P2, P3, P4, precision
+        if len(line) < 16:
+            message = '{}: line of {} has {} columns, a .jr6 line has at least 16'.format(
+                os.path.basename(mag_file), specimen, len(line))
+            print(message)
+            return False, message
+        try:
+            params = [float(p) for p in line[12:16]]
+        except ValueError:
+            params = []
+        if params != [12, 0, 12, 0]:
+            message = ('{}: {} has orientation parameters {}; iodp_jr6 reads the IODP setting '
+                       '12 0 12 0, use jr6_jr6 for other files').format(
+                           os.path.basename(mag_file), specimen, ' '.join(line[12:16]))
+            print(message)
+            return False, message
+        # text IDs of current expeditions (e.g. E13016931, Exp. 402) have no
+        # separator: the specimen is its own sample
+        sample = specimen
         for dem in ['-', '_']:
             if dem in spec_text_id:
                 sample = dem.join(spec_text_id.split(dem)[:-1])
@@ -5946,8 +5988,9 @@ def iodp_jr6(mag_file, dir_path=".", input_dir_path="",
             SampRec['sample'] = sample
             SampRec['site'] = site
             SampRec['citations'] = citations
-            SampRec['azimuth'] = line[6]
-            SampRec['dip'] = line[7]
+            # the directions are written in the IODP core frame
+            SampRec['azimuth'] = '0'
+            SampRec['dip'] = '0'
             SampRec['bed_dip_direction'] = line[8]
             SampRec['bed_dip'] = line[9]
             SampRec['method_codes'] = meth_code
@@ -5979,20 +6022,27 @@ def iodp_jr6(mag_file, dir_path=".", input_dir_path="",
         MeasRec["treat_step_num"] = '1'
         MeasRec["treat_ac_field"] = '0'
 
-        x = float(line[4])
-        y = float(line[3])
-        negz = float(line[2])
-        cart = np.array([x, y, -negz]).transpose()
-        direction = pmag.cart2dir(cart).transpose()
+        # x, y, z in the JR-6A frame; with P1-P4 = 12 0 12 0, REMA6 rotates
+        # them with the azimuth and dip entered into its "geographic" frame,
+        # which for IODP placements is the core frame: in MagIC terms, the
+        # X axis has azimuth = azimuth and plunge = -dip
+        cart = np.array([float(line[2]), float(line[3]), float(line[4])])
+        direction = pmag.cart2dir(cart)
+        spec_azimuth, spec_dip = float(line[6]), float(line[7])
+        if spec_azimuth == 0 and spec_dip == 0:
+            # not entered: assume the usual placement (azimuth 0, dip 90)
+            if specimen not in unrotated:
+                unrotated.append(specimen)
+            spec_dip = 90.
+        core_dec, core_inc = pmag.dogeo(direction[0], direction[1], spec_azimuth, -spec_dip)
         expon = float(line[5])
         magn_volume = direction[2] * (10.0**expon)
         moment = magn_volume * volume
 
         MeasRec["magn_moment"] = str(moment)
-        # str(direction[2] * (10.0 ** expon))
         MeasRec["magn_volume"] = str(magn_volume)
-        MeasRec["dir_dec"] = '%7.1f' % (direction[0])
-        MeasRec["dir_inc"] = '%7.1f' % (direction[1])
+        MeasRec["dir_dec"] = '%7.1f' % (core_dec % 360.)
+        MeasRec["dir_inc"] = '%7.1f' % (core_inc)
 
         step = line[1]
         if step == 'NRM':
@@ -6035,6 +6085,12 @@ def iodp_jr6(mag_file, dir_path=".", input_dir_path="",
 
         MeasRec['method_codes'] = meas_type
         MeasRecs.append(MeasRec.copy())
+
+    if unrotated:
+        print('-W- {}: azimuth and dip are 0 (not entered) in lines of {}; the usual placement '
+              '(azimuth 0, dip 90) is assumed for them. Hard-rock cubes measured in the IODP '
+              'frame (orientation left blank on purpose) need dip 0 instead'.format(
+                  os.path.basename(mag_file), ', '.join(unrotated)))
 
     con = cb.Contribution(output_dir_path, read_tables=[])
 

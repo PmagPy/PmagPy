@@ -403,18 +403,20 @@ class TestIodpSrm:
 
 def jr6_line(step, x, y, z, exponent):
     """
-    A line of an IODP JR6 file (columns: specimen, step, -z, y, x, exponent,
-    then orientation fields).
+    A line of an IODP JR6 file for a cube placed as usual (azimuth 0, dip 90,
+    orientation parameters 12 0 12 0), so that the JR-6A columns are the
+    IODP-frame components -z, y, x.
 
     Args:
         step (str): treatment label, e.g. NRM, AD020, TD300
-        x, y, z (float): magnetization components, in units of 10**exponent A/m
+        x, y, z (float): magnetization components in the IODP frame, in units
+            of 10**exponent A/m
         exponent (int): power of ten of the components
 
     Returns:
         str: the line
     """
-    return '0_6599951 {:<8} {:.2f} {:.2f} {:.2f} {} 0 0 0 0 0 0 12 0 12 0 0\n'.format(
+    return '0_6599951 {:<8} {:.2f} {:.2f} {:.2f} {} 0 90 0 0 0 0 12 0 12 0 0\n'.format(
         step, -z, y, x, exponent)
 
 
@@ -422,8 +424,11 @@ class TestIodpJr6:
 
     def test_converts_spinner_file(self, jr6_out):
         """
-        the x, y, -z components and exponent become a direction and a
-        magnetization, and the moment is that magnetization times the volume
+        the components and exponent become a direction in the IODP frame and a
+        magnetization, and the moment is that magnetization times the volume;
+        test.jr6 has azimuth and dip 0 (not entered), so the usual placement
+        (azimuth 0, dip 90) is assumed and the IODP-frame components are the
+        file's z, y and -x
         """
         (ran, meas_file), out = jr6_out
         assert ran
@@ -444,6 +449,9 @@ class TestIodpJr6:
         assert rec.magn_moment == pytest.approx(magn_volume * 7e-6, rel=1e-4)
         samples = read_table(os.path.join(out, 'samples.txt'))
         assert samples.method_codes[0] == 'LP-NO:FS-C-DRILL-IODP:SP-SS-C:SO-V'
+        # the directions are in the IODP core frame
+        assert samples.azimuth[0] == 0
+        assert samples.dip[0] == 0
         assert read_table(os.path.join(out, 'locations.txt')).location[0] == '999U999A'
 
     def test_treatment_steps(self, tmp_path):
@@ -474,6 +482,93 @@ class TestIodpJr6:
             assert rec.treat_ac_field == pytest.approx(ac_field)
             assert rec.treat_dc_field == pytest.approx(dc_field)
             assert rec.treat_temp == pytest.approx(temp)
+
+    def test_exp402_lines(self, tmp_path, capsys):
+        """
+        lines of 402-SPINNER-76867711-U1612A.jr6 (IODP Exp. 402, Zenodo
+        10.5281/zenodo.15238686, CC BY 4.0), whose names are 9-character text
+        IDs without '-' or '_' (an UnboundLocalError before), convert: each
+        specimen is its own sample, and the directions are the geographic
+        (IODP-frame) directions LIMS gives for the same measurements in
+        402-U1612A-SPINNER.csv of that release
+        """
+        lines = ['E13016941 NRM      16.24 -9.29-10.65  -3   0  90   0   0   0   0 12  0 12  0   2\n',
+                 'E13017801 AD100     0.51-23.12 -4.99  -4   0  90   0   0   0   0 12  0 12  0   2\n']
+        lims_geographic = {'E13016941': (221.1, -49.0), 'E13017801': (257.8, -1.2)}
+        with open(tmp_path / 'exp402.jr6', 'w') as f:
+            f.writelines(lines)
+        ran, meas_file = convert.iodp_jr6('exp402.jr6', input_dir_path=str(tmp_path),
+                                          dir_path=str(tmp_path), noave=True)
+        assert ran, meas_file
+        assert 'not entered' not in capsys.readouterr().out
+        meas = read_table(os.path.join(tmp_path, meas_file))
+        specimens = read_table(os.path.join(tmp_path, 'specimens.txt'))
+        samples = read_table(os.path.join(tmp_path, 'samples.txt'))
+        assert list(specimens.specimen) == list(specimens['sample']) == ['E13016941', 'E13017801']
+        assert (samples.azimuth == 0).all() and (samples.dip == 0).all()
+        for _, rec in meas.iterrows():
+            dec, inc = lims_geographic[rec.specimen]
+            assert angle_between(rec.dir_dec, rec.dir_inc, dec, inc) < 0.15
+
+    @pytest.mark.parametrize('azimuth, dip', [(0, 90), (180, 90), (30, 60)])
+    def test_orientation_entered(self, tmp_path, azimuth, dip):
+        """
+        the directions are rotated with the azimuth and dip of the line as
+        REMA6 does for P1-P4 = 12 0 12 0 (e.g. 180 and 90 for samples in the
+        archive frame): they equal the geographic directions jr6_jr6 gives
+        for the same file, and so do the MagIC geographic directions, as the
+        sample azimuth and dip are 0
+        """
+        # the fixed-width layout of REMA6, which jr6_jr6 reads
+        line = '{:<10}{:<8}{:6.2f}{:6.2f}{:6.2f}{:4d}{:4d}{:4d}{:16}{:3d}{:3d}{:3d}{:3d}{:4d}\n'.format(
+            'A-1', 'NRM', 1.0, 2.0, -3.0, -3, azimuth, dip, '   0   0   0   0', 12, 0, 12, 0, 0)
+        with open(tmp_path / 'one.jr6', 'w') as f:
+            f.write(line)
+        ran, meas_file = convert.iodp_jr6('one.jr6', input_dir_path=str(tmp_path), dir_path=str(tmp_path))
+        assert ran, meas_file
+        rec = read_table(os.path.join(tmp_path, meas_file)).iloc[0]
+        agico = tmp_path / 'jr6_jr6'
+        agico.mkdir()
+        ran, agico_meas = convert.jr6_jr6('one.jr6', input_dir_path=str(tmp_path), dir_path=str(agico),
+                                          specnum=0)
+        assert ran
+        agico_rec = read_table(agico_meas).iloc[0]
+        agico_sample = read_table(str(agico / 'samples.txt')).iloc[0]
+        geographic = pmag.dogeo(agico_rec.dir_dec, agico_rec.dir_inc,
+                                agico_sample.azimuth, agico_sample.dip)
+        assert angle_between(rec.dir_dec, rec.dir_inc, *geographic) < 0.1
+        sample = read_table(os.path.join(tmp_path, 'samples.txt')).iloc[0]
+        assert angle_between(*pmag.dogeo(rec.dir_dec, rec.dir_inc, sample.azimuth, sample.dip),
+                             *geographic) < 0.1
+
+    def test_orientation_not_entered(self, tmp_path, capsys):
+        """
+        a line with azimuth and dip 0 (as the last step of UTESTA.jr6) is
+        rotated as the usual placement, azimuth 0 and dip 90, with a warning
+        """
+        with open(tmp_path / 'two.jr6', 'w') as f:
+            f.write('A-1 NRM 1.00 2.00 -3.00 -3 0 90 0 0 0 0 12 0 12 0 0\n')
+            f.write('B-1 NRM 1.00 2.00 -3.00 -3 0 0 0 0 0 0 12 0 12 0 0\n')
+        ran, meas_file = convert.iodp_jr6('two.jr6', input_dir_path=str(tmp_path), dir_path=str(tmp_path))
+        assert ran
+        assert 'not entered) in lines of B-1;' in capsys.readouterr().out
+        meas = read_table(os.path.join(tmp_path, meas_file))
+        meas.index = meas.specimen
+        assert meas.loc['B-1', 'dir_dec'] == pytest.approx(meas.loc['A-1', 'dir_dec'])
+        assert meas.loc['B-1', 'dir_inc'] == pytest.approx(meas.loc['A-1', 'dir_inc'])
+        # IODP frame: x, y, z = file z, y, -x
+        x, y, z = -3.0, 2.0, -1.0
+        assert meas.loc['B-1', 'dir_dec'] == pytest.approx(np.degrees(np.arctan2(y, x)) % 360, abs=0.05)
+        assert meas.loc['B-1', 'dir_inc'] == pytest.approx(
+            np.degrees(np.arcsin(z / np.sqrt(x**2 + y**2 + z**2))), abs=0.05)
+
+    def test_other_orientation_parameters(self, tmp_path):
+        """a file with orientation parameters other than 12 0 12 0 is refused"""
+        with open(tmp_path / 'other.jr6', 'w') as f:
+            f.write('A-1 NRM 1.00 2.00 -3.00 -3 0 90 0 0 0 0 6 0 6 0 0\n')
+        ran, message = convert.iodp_jr6('other.jr6', input_dir_path=str(tmp_path), dir_path=str(tmp_path))
+        assert ran is False
+        assert '6 0 6 0' in message and 'jr6_jr6' in message
 
     def test_unknown_treatment(self, tmp_path):
         """a treatment label iodp_jr6 does not know returns False"""
