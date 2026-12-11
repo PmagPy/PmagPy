@@ -165,6 +165,9 @@ def main():
     if '-LP' in sys.argv:
         ind = sys.argv.index("-LP")
         kwargs['codelist'] = sys.argv[ind+1]
+        if 'CR' in kwargs['codelist'].split(':'):
+            # -LP CR xxx,yyy,zzz: the cooling times follow the protocol
+            kwargs['CR_cooling_times'] = sys.argv[ind+2].split(',')
     if '-A' in sys.argv:
         kwargs['noave'] = True
 
