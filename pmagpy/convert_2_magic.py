@@ -5358,6 +5358,7 @@ def iodp_dscr_lore(dscr_file,dscr_ex_file="", dir_path=".", input_dir_path="",vo
         return False, ""
     LORE_specimens=list(specimens_df.specimen.unique())
     in_df=pd.read_csv(dscr_file)
+    in_df.columns=[iodp_header_label(col) for col in in_df.columns]
     lore_columns=['Timestamp (UTC)','Treatment Type','Treatment Value','Test No.','Comments',
                   'Declination background & drift corrected (deg)',
                   'Inclination background & drift corrected (deg)',
@@ -5525,6 +5526,11 @@ def iodp_jr6_lore(jr6_file, dir_path=".", input_dir_path="",volume=7,noave=False
     files using convert_2_magic.iodp_samples_csv from files downloaded from the LIMS online
     repository and that all samples are in that file.
 
+    The specimen-coordinate directions are rotated into the IODP frame with
+    the azimuth and dip of each row (0 and 90 for the usual placement, which
+    is assumed where they are 0 and 0), so they match the geographic
+    directions of the file. IRM steps get their field as treat_dc_field.
+
     Parameters
     ----------
     jr6_file : str
@@ -5582,12 +5588,22 @@ def iodp_jr6_lore(jr6_file, dir_path=".", input_dir_path="",volume=7,noave=False
     meas_out = os.path.join(output_dir_path, meas_file)
     citations = "This study"
     in_df=pd.read_csv(jr6_file)
-#     import pdb; pdb.set_trace()
     if len(in_df)==0:
         print ('you must download a csv file from the LIMS database and place it in your input_dir_path')
         return False, ""
-    try: in_df.sort_values(by='Treatment value (mT or °C or ex. B14)',inplace=True)
-    except KeyError as e: in_df.sort_values(by='Treatment value',inplace=True)
+    # (deg) or (\u00b0) in the labels; the treatment value is "Treatment value
+    # (mT or \u00b0C or ex. B14)" in the 2019 LORE exports and "Treatment value (mT
+    # or deg C or Agico code)" in the Zenodo releases (e.g. Exp. 402)
+    in_df.columns=[iodp_header_label(col) for col in in_df.columns]
+    value_keys=[col for col in in_df.columns if col.lower().startswith('treatment value')]
+    value_key=value_keys[0] if value_keys else 'Treatment value'
+    lore_columns=['Timestamp (UTC)','Treatment type',value_key,'Test No.',
+                  'Declination (deg)','Inclination (deg)']
+    missing=[col for col in lore_columns if col not in in_df.columns]
+    if missing:
+        print('-W- missing columns:', missing)
+        return False, 'Could not find the LORE columns {} in {}'.format(missing, jr6_file)
+    in_df.sort_values(by=value_key,inplace=True)
     hole,jr6_specimens=iodp_sample_names(in_df)
     for spec in list(jr6_specimens.unique()):
         if spec not in LORE_specimens:
@@ -5614,12 +5630,26 @@ def iodp_jr6_lore(jr6_file, dir_path=".", input_dir_path="",volume=7,noave=False
     measurements_df['instrument_codes']="IODP-JR6" # assume all measurements on shipboard JR6
     measurements_df['timestamp']=pd.to_datetime(\
                                in_df['Timestamp (UTC)']).dt.strftime("%Y-%m-%dT%H:%M:%S")+'Z'
-    # use the sample coordinates, assume was placed correctly in the JR6 and use az=0,pl=-90 to
-    # put into 'geographic' coordinates
-    incs=in_df['Inclination (°)'].values
-    decs=in_df['Declination (°)'].values
-    azs=np.ones(len(decs))*0
-    pls=np.ones(len(decs))*-90
+    # rotate the JR-6A (specimen) directions into the IODP frame with the
+    # azimuth and dip entered at measurement, as REMA6 does for P1-P4 = 12 0 12 0
+    # (the X axis has azimuth = azimuth and plunge = -dip); where they were not
+    # entered (0 and 0), or the file has no such columns, assume the usual
+    # placement, azimuth 0 and dip 90 (see iodp_jr6)
+    incs=in_df['Inclination (deg)'].values
+    decs=in_df['Declination (deg)'].values
+    azimuth_key=[col for col in ['Azimuth','Azimuth (deg)'] if col in in_df.columns]
+    dip_key=[col for col in ['Dip','Dip (deg)'] if col in in_df.columns]
+    if azimuth_key and dip_key:
+        azs=in_df[azimuth_key[0]].fillna(0).values.astype(float)
+        dips=in_df[dip_key[0]].fillna(0).values.astype(float)
+    else:
+        azs,dips=np.zeros(len(decs)),np.zeros(len(decs))
+    not_entered=(azs==0)&(dips==0)
+    if not_entered.any() and azimuth_key and dip_key:
+        print('-W- azimuth and dip are 0 (not entered) in {} rows of {}; the usual placement '
+              '(azimuth 0, dip 90) is assumed for them'.format(not_entered.sum(), os.path.basename(jr6_file)))
+    dips[not_entered]=90.
+    pls=-dips
     geo=np.vstack((decs,incs,azs,pls)).transpose()
     drot,irot=pmag.dogeo_V(geo)
 
@@ -5629,7 +5659,7 @@ def iodp_jr6_lore(jr6_file, dir_path=".", input_dir_path="",volume=7,noave=False
     except KeyError as e: measurements_df['magn_volume']=in_df['Total intensity (A/m)'] # magnetization
     measurements_df['magn_moment']=measurements_df['magn_volume']*volume # moment in Am^2
     measurements_df['description']=in_df['Treatment type']
-    measurements_df['treat_ac_field']=in_df['Treatment value (mT or °C or ex. B14)']*1e-3 # initialize all treatments to AF in mT
+    measurements_df['treat_ac_field']=in_df[value_key]*1e-3 # initialize all treatments to AF in mT
     measurements_df.loc[measurements_df['description']=='AD',\
                         'method_codes']='LT-AF-Z'
     measurements_df.loc[measurements_df['description']=='AD',\
@@ -5645,10 +5675,13 @@ def iodp_jr6_lore(jr6_file, dir_path=".", input_dir_path="",volume=7,noave=False
     measurements_df.loc[measurements_df['description']=='TD',\
                         'instrument_codes']='IODP-SRM:IODP-TDS'
     measurements_df.loc[measurements_df['description']=='TD',"treat_temp"] =\
-                        in_df['Treatment value (mT or °C or ex. B14)']+273
-    #measurements_df.loc[measurements_df['description']=='IRM','method_codes']='LT-IRM'
-    #measurements_df.loc[measurements_df['description']=='IRM',\
-       #                 'instrument_codes']='IODP-SRM:IODP-IRM'
+                        in_df[value_key]+273
+    # IRM steps: the value is the IRM field, not an AF field (an IRM "step" of
+    # 0 mT is left as LT-NO with no field)
+    irm=(measurements_df['description']=='IRM') & (in_df[value_key]!=0)
+    measurements_df.loc[irm,'method_codes']='LT-IRM'
+    measurements_df.loc[irm,'treat_ac_field']=0
+    measurements_df.loc[irm,'treat_dc_field']=in_df.loc[irm,value_key]*1e-3
 
     measurements_df = measurements_df.astype(object).fillna("")
     meas_dicts = measurements_df.to_dict('records')
@@ -5837,6 +5870,25 @@ def iodp_jr6(mag_file, dir_path=".", input_dir_path="",
     """
     Conversion for IODP jr6 format files into MagIC file(s)
 
+    The .jr6 files of the shipboard JR-6A spinner magnetometer are written by
+    AGICO's REMA6: each line has the specimen name (the sample Text ID,
+    truncated to 9 characters), the treatment, the x, y, z components in the
+    JR-6A frame, the exponent, the azimuth and dip entered at measurement and
+    the orientation parameters P1-P4, which IODP sets to 12 0 12 0. Following
+    the JR-6A User/Quick Start Guide of the JRSO, cubes are placed in the
+    holder so that an azimuth of 0 and a dip of 90 rotate the JR-6A frame into
+    the IODP frame (REMA6 prints the result as "geographic" coordinates, and
+    LIMS stores it as the geographic declination and inclination). The
+    directions are rotated with the azimuth and dip of each line (e.g. 180 and
+    90 for samples in the archive-half frame), so they are written in the IODP
+    core frame, and the samples get an azimuth and dip of 0, as in the other
+    IODP converters. A line with azimuth 0 and dip 0 (not entered; e.g. the
+    last step of UTESTA.jr6) is rotated as the usual placement, azimuth 0 and
+    dip 90, and a warning lists those specimens: hard-rock cubes measured in
+    the IODP frame with the orientation left blank (the guide's option 2)
+    then need correcting. Files with other orientation parameters are
+    refused; use jr6_jr6.
+
     Parameters
     ----------
     mag_file : str
@@ -5924,11 +5976,34 @@ def iodp_jr6(mag_file, dir_path=".", input_dir_path="",
         print("problem with temp file")
     citations = "This study"
     MeasRecs, SpecRecs, SampRecs, SiteRecs, LocRecs = [], [], [], [], []
+    unrotated = []  # specimens with lines without azimuth and dip
     for line in lines:
         MeasRec, SpecRec, SampRec, SiteRec, LocRec = {}, {}, {}, {}, {}
         line = line.split()
+        if not line:
+            continue
         spec_text_id = line[0]
         specimen = spec_text_id
+        # columns: name, treatment, x, y, z, exponent, azimuth, dip, foliation
+        # (2), lineation (2), P1, P2, P3, P4, precision
+        if len(line) < 16:
+            message = '{}: line of {} has {} columns, a .jr6 line has at least 16'.format(
+                os.path.basename(mag_file), specimen, len(line))
+            print(message)
+            return False, message
+        try:
+            params = [float(p) for p in line[12:16]]
+        except ValueError:
+            params = []
+        if params != [12, 0, 12, 0]:
+            message = ('{}: {} has orientation parameters {}; iodp_jr6 reads the IODP setting '
+                       '12 0 12 0, use jr6_jr6 for other files').format(
+                           os.path.basename(mag_file), specimen, ' '.join(line[12:16]))
+            print(message)
+            return False, message
+        # text IDs of current expeditions (e.g. E13016931, Exp. 402) have no
+        # separator: the specimen is its own sample
+        sample = specimen
         for dem in ['-', '_']:
             if dem in spec_text_id:
                 sample = dem.join(spec_text_id.split(dem)[:-1])
@@ -5945,8 +6020,9 @@ def iodp_jr6(mag_file, dir_path=".", input_dir_path="",
             SampRec['sample'] = sample
             SampRec['site'] = site
             SampRec['citations'] = citations
-            SampRec['azimuth'] = line[6]
-            SampRec['dip'] = line[7]
+            # the directions are written in the IODP core frame
+            SampRec['azimuth'] = '0'
+            SampRec['dip'] = '0'
             SampRec['bed_dip_direction'] = line[8]
             SampRec['bed_dip'] = line[9]
             SampRec['method_codes'] = meth_code
@@ -5978,20 +6054,27 @@ def iodp_jr6(mag_file, dir_path=".", input_dir_path="",
         MeasRec["treat_step_num"] = '1'
         MeasRec["treat_ac_field"] = '0'
 
-        x = float(line[4])
-        y = float(line[3])
-        negz = float(line[2])
-        cart = np.array([x, y, -negz]).transpose()
-        direction = pmag.cart2dir(cart).transpose()
+        # x, y, z in the JR-6A frame; with P1-P4 = 12 0 12 0, REMA6 rotates
+        # them with the azimuth and dip entered into its "geographic" frame,
+        # which for IODP placements is the core frame: in MagIC terms, the
+        # X axis has azimuth = azimuth and plunge = -dip
+        cart = np.array([float(line[2]), float(line[3]), float(line[4])])
+        direction = pmag.cart2dir(cart)
+        spec_azimuth, spec_dip = float(line[6]), float(line[7])
+        if spec_azimuth == 0 and spec_dip == 0:
+            # not entered: assume the usual placement (azimuth 0, dip 90)
+            if specimen not in unrotated:
+                unrotated.append(specimen)
+            spec_dip = 90.
+        core_dec, core_inc = pmag.dogeo(direction[0], direction[1], spec_azimuth, -spec_dip)
         expon = float(line[5])
         magn_volume = direction[2] * (10.0**expon)
         moment = magn_volume * volume
 
         MeasRec["magn_moment"] = str(moment)
-        # str(direction[2] * (10.0 ** expon))
         MeasRec["magn_volume"] = str(magn_volume)
-        MeasRec["dir_dec"] = '%7.1f' % (direction[0])
-        MeasRec["dir_inc"] = '%7.1f' % (direction[1])
+        MeasRec["dir_dec"] = '%7.1f' % (core_dec % 360.)
+        MeasRec["dir_inc"] = '%7.1f' % (core_inc)
 
         step = line[1]
         if step == 'NRM':
@@ -6034,6 +6117,12 @@ def iodp_jr6(mag_file, dir_path=".", input_dir_path="",
 
         MeasRec['method_codes'] = meas_type
         MeasRecs.append(MeasRec.copy())
+
+    if unrotated:
+        print('-W- {}: azimuth and dip are 0 (not entered) in lines of {}; the usual placement '
+              '(azimuth 0, dip 90) is assumed for them. Hard-rock cubes measured in the IODP '
+              'frame (orientation left blank on purpose) need dip 0 instead'.format(
+                  os.path.basename(mag_file), ', '.join(unrotated)))
 
     con = cb.Contribution(output_dir_path, read_tables=[])
 
@@ -6155,6 +6244,7 @@ def iodp_samples(samp_file, output_samp_file=None, output_dir_path='.',
         text_key = "Text identifier"
     elif "Text ID" in keys:
         text_key = "Text ID"
+    date_key = ""
     if "Sample Date Logged" in keys:
         date_key = "Sample Date Logged"
     elif "Sample date logged" in keys:
@@ -6224,20 +6314,10 @@ def iodp_samples(samp_file, output_samp_file=None, output_dir_path='.',
                     SampRec['sample_volume'] = '1'
                 if comp_depth_key != "":
                     SampRec[composite_depth] = ODPRec[comp_depth_key]
-                dates = ODPRec[date_key].split()
-                if '/' in dates[0]:  # have a date
-                    mmddyy = dates[0].split('/')
-                    yyyy = '20' + mmddyy[2]
-                    mm = mmddyy[0]
-                    if len(mm) == 1:
-                        mm = '0' + mm
-                    dd = mmddyy[1]
-                    if len(dd) == 1:
-                        dd = '0' + dd
-                    date = yyyy + ':' + mm + ':' + \
-                        dd + ':' + dates[1] + ":00.00"
-                else:
-                    date = ""
+                date = ""
+                if date_key:
+                    date = iodp_sample_date(ODPRec[date_key], utc=(date_key == "Timestamp (UTC)"),
+                                            data_model_num=data_model_num)
                 SampRec[timestamp] = date
                 if data_model_num == 3:
                     # MagIC 3 keeps these in the specimens, sites and locations tables
@@ -6281,6 +6361,42 @@ def iodp_samples(samp_file, output_samp_file=None, output_dir_path='.',
             recs, _ = pmag.fillkeys(recs)
             pmag.magic_write(out, recs, dtype)
     return True, samp_out
+
+
+def iodp_sample_date(value, utc=False, data_model_num=3):
+    """
+    Convert the date of a LIMS sample export to a MagIC timestamp.
+
+    LIMS sample exports give the date the sample was logged as M/D/YY H:MM
+    (e.g. 6/18/10 14:02, Exp. 318) or YYYY-MM-DD HH:MM:SS (LORE, 2019). Only
+    the "Timestamp (UTC)" column states its time zone; the "Date sample
+    logged" columns do not, so their timestamps are written without one.
+
+    Args:
+        value (str): the date as given in the file
+        utc (bool): the column is in UTC, default False
+        data_model_num (int): MagIC data model, 3 (ISO 8601) or 2
+            (yyyy:mm:dd:hh:mm:ss.00), default 3
+
+    Returns:
+        str: the timestamp, or "" if the value is blank or not a date
+    """
+    value = value.strip().strip('"')
+    if not value:
+        return ""
+    for fmt in ['%m/%d/%y %H:%M', '%m/%d/%Y %H:%M', '%m/%d/%y %H:%M:%S', '%m/%d/%Y %H:%M:%S',
+                '%Y-%m-%d %H:%M:%S', '%Y-%m-%d %H:%M', '%Y-%m-%dT%H:%M:%S']:
+        try:
+            date = datetime.datetime.strptime(value, fmt)
+            break
+        except ValueError:
+            continue
+    else:
+        print('-W- could not read the date {}; the timestamp is left blank'.format(value))
+        return ""
+    if int(data_model_num) == 2:
+        return date.strftime('%Y:%m:%d:%H:%M:%S.00')
+    return date.strftime('%Y-%m-%dT%H:%M:%S') + ('Z' if utc else '')
 
 
 def iodp_sample_names(df):
@@ -6678,6 +6794,7 @@ def iodp_srm_lore(srm_file, dir_path=".", input_dir_path="",noave=False,comp_dep
         return False, 'input file not found: ' + srm_file
     spec_file = pmag.resolve_file_name(spec_file, dir_path)
     in_df=pd.read_csv(srm_file,header=0)
+    in_df.columns=[iodp_header_label(col) for col in in_df.columns]
     lore_columns=['Timestamp (UTC)','Treatment Type','Treatment Value','Test No.',
                   'Declination background & drift corrected (deg)',
                   'Inclination background & drift corrected (deg)',
@@ -6751,19 +6868,27 @@ def iodp_srm_lore(srm_file, dir_path=".", input_dir_path="",noave=False,comp_dep
 
 def iodp_header_label(label):
     """
-    Spell the degree sign in a column label of an IODP LIMS export as 'deg'.
+    Bring a column label of an IODP LIMS export to the spelling the IODP
+    converters look up.
 
     LIMS exports give the unit of an angle as (deg) or (\u00b0), and a UTF-8 file
-    read as Latin-1 or cp1252 gives (\u00c2\u00b0); iodp_srm looks the columns up by
-    their (deg) spelling.
+    read as Latin-1 or cp1252 gives (\u00c2\u00b0); the degree sign is spelled
+    'deg'. The exports IODP publishes on Zenodo (e.g. Exp. 352,
+    10.5281/zenodo.7502606; Exp. 374, 10.5281/zenodo.6515885) write
+    "background tray corrected", "background and drift corrected" and (Am^2)
+    where the shipboard and LORE exports write "background & tray corrected",
+    "background & drift corrected" and (Am\u00b2); these are spelled as the latter.
 
     Args:
         label (str): column label as read from the file
 
     Returns:
-        str: the label with each degree sign replaced by 'deg'
+        str: the label in the spelling the converters use
     """
-    return label.replace('\u00c2\u00b0', 'deg').replace('\u00b0', 'deg')
+    label = label.replace('\u00c2\u00b0', 'deg').replace('\u00b0', 'deg')
+    label = label.replace('background and drift corrected', 'background & drift corrected')
+    label = label.replace('background tray corrected', 'background & tray corrected')
+    return label.replace('(Am^2)', '(Am\u00b2)')
 
 
 ### IODP_srm_magic conversion (old)
