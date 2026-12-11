@@ -37,15 +37,15 @@ OPTIONS
             The treatment coding of the measurement file should be: XXX.00,XXX.10, XXX.20 ...XX.70 etc. (XXX.00 is optional)
             where XXX in the temperature and .10,.20... are running numbers of the cooling rates steps.
             XXX.00 is optional zerofield baseline. XXX.70 is alteration check.
-            syntax in sio_magic is: -LP CR xxx,yyy,zzz,.....xx -A
+            syntax is: -exp CR xxx,yyy,zzz,.....xx
             where xx, yyy,zzz...xxx  are cooling rates in [K/minutes], seperated by comma, ordered at the same order as XXX.10,XXX.20 ...XX.70
 
             No need to specify the cooling rate for the zerofield
-            It is important to add to the command line the -A option so the measurements will not be averaged.
+            Replicate measurements are not averaged in this experiment.
             But users need to make sure that there are no duplicate meaurements in the file
 
         NLT:
-            non-linear-TRM experiment
+            non-linear-TRM experiment (not supported yet)
 
     -samp X Y
         specimen-sample naming convention.
@@ -118,10 +118,10 @@ INPUT
                 X is temperature in celsius
                 Y=0: zerofield baseline to be subtracted
                 Y=1: +x
-                Y=2: -x
-                Y=3: +y
-                Y=4: -y
-                Y=5: +z
+                Y=2: +y
+                Y=3: +z
+                Y=4: -x
+                Y=5: -y
                 Y=6: -z
                 Y=7: alteration check
             coding for NLT experiment:
@@ -203,6 +203,12 @@ def main():
     if '-exp' in sys.argv:
         ind = sys.argv.index("-exp")
         kwargs['experiment'] = sys.argv[ind+1]
+        # -exp CR 43.6,1.3,43.6 (the cooling rates) and -exp ATRM 6 (the positions)
+        if len(sys.argv) > ind + 2 and not sys.argv[ind+2].startswith('-'):
+            if kwargs['experiment'] == 'CR':
+                kwargs['cooling_times_list'] = sys.argv[ind+2]
+            elif kwargs['experiment'] in ['ATRM', 'AARM']:
+                kwargs['experiment'] += ' ' + sys.argv[ind+2]
     if "-samp" in sys.argv:
         ind = sys.argv.index("-samp")
         kwargs['sample_nc'] = []

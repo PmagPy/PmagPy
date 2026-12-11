@@ -12,18 +12,26 @@ xfail(strict=True) record known defects: they start to pass, and so fail the
 suite, once the defect is fixed, which is the reminder to remove the mark.
 """
 import os
+import subprocess
+import sys
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from pmagpy import convert_2_magic as convert
 from pmagpy import pmag
-from pmagpy.test.convert_helpers import CONVERT_DIR, convert_into, read_table
+from pmagpy.test.convert_helpers import CONVERT_DIR, WD, convert_into, read_table
 
 
 def in_dir(*parts):
     """the path of a directory in data_files/convert_2_magic"""
     return os.path.join(CONVERT_DIR, *parts)
+
+
+def generic_dir(experiment):
+    """the folder of an experiment in data_files/generic_magic"""
+    return os.path.join(WD, 'data_files', 'generic_magic', experiment)
 
 
 def direction(x, y, z):
@@ -126,6 +134,208 @@ class TestGeneric:
             magfile=os.path.join(in_dir('generic_magic'), 'generic_magic_example.txt'), dir_path=out))
         assert result[0] is False
         assert result[1].startswith('Must provide experiment')
+
+    @pytest.mark.parametrize('experiment, magfile, labfield, expected', [
+        ('PI', 'generic_izzi.txt', 70, 70e-6),  # PI/README: -dc 70 0 -90
+        ('ATRM 6', 'generic_ATRM.txt', 60, 60e-6),  # ATRM/README: -dc 60 0 -90
+    ])
+    def test_lab_field_in_tesla(self, tmp_path, experiment, magfile, labfield, expected):
+        """labfield is given in microtesla (docstring, generic_magic.py -dc) and written in tesla"""
+        folder = experiment.split()[0]
+        result, out, cwd = convert_into(tmp_path, lambda out: convert.generic(
+            magfile=magfile, input_dir_path=generic_dir(folder), dir_path=out, experiment=experiment,
+            sample_nc=[1, 1], site_nc=[1, 1], labfield=labfield, labfield_phi=0, labfield_theta=-90))
+        assert result[0] is True
+        meas = read_table(os.path.join(out, 'measurements.txt'))
+        in_field = meas[meas['method_codes'].str.contains('LT-T-I|LT-PTRM-I')]
+        assert len(in_field) > 0
+        assert list(in_field['treat_dc_field']) == pytest.approx([expected] * len(in_field))
+        assert (meas.loc[~meas.index.isin(in_field.index), 'treat_dc_field'] == 0).all()
+
+    @pytest.mark.parametrize('cooling_times_list', ['43.6,1.3,43.6', [43.6, 1.3, 43.6]])
+    def test_cooling_rate(self, tmp_path, cooling_times_list):
+        """
+        CR/README options (-exp CR 43.6,1.3,43.6 -dc 60 -1 -1) reproduce generic_CR.magic, the
+        data model 2.5 file written by the original generic_magic.py, except that the -1 -1
+        placeholder is left blank rather than written as a direction
+        """
+        result, out, cwd = convert_into(tmp_path, lambda out: convert.generic(
+            magfile='generic_CR.txt', input_dir_path=generic_dir('CR'), dir_path=out, experiment='CR',
+            cooling_times_list=cooling_times_list, sample_nc=[1, 1], site_nc=[1, 1], labfield=60,
+            labfield_phi=-1, labfield_theta=-1))
+        assert result[0] is True
+        meas = read_table(os.path.join(out, 'measurements.txt'))
+        expected = pd.read_csv(os.path.join(generic_dir('CR'), 'generic_CR.magic'), sep='\t', header=1)
+        assert len(meas) == len(expected) == 3
+        assert list(meas['description']) == list(expected['measurement_description'])
+        assert list(meas['method_codes']) == list(expected['magic_method_codes'])
+        assert list(meas['treat_dc_field']) == pytest.approx(list(expected['treatment_dc_field']))
+        assert list(meas['treat_temp']) == pytest.approx(list(expected['treatment_temp']))
+        assert list(meas['magn_moment']) == pytest.approx(list(expected['measurement_magn_moment']))
+        assert meas['treat_dc_field_phi'].isna().all() and meas['treat_dc_field_theta'].isna().all()
+
+    def test_cooling_rate_two_digit_codes(self, tmp_path):
+        """the docstring codes the steps XXX.00 (baseline), XXX.10, XXX.20 ... XXX.70 (alteration check)"""
+        lines = ['specimen\ttreatment\ttreatment_type\tmoment\tdec_s\tinc_s']
+        for step, moment in [('600.00', 1e-6), ('600.10', 3e-4), ('600.20', 3.1e-4), ('600.30', 3.2e-4),
+                             ('600.70', 3e-4)]:
+            lines.append('ab1a\t{}\tT\t{}\t10\t-85'.format(step, moment))
+        (tmp_path / 'cr.txt').write_text('\n'.join(lines) + '\n')
+        result, out, cwd = convert_into(tmp_path, lambda out: convert.generic(
+            magfile='cr.txt', input_dir_path=str(tmp_path), dir_path=out, experiment='CR',
+            cooling_times_list='40,4,0.4', labfield=50, labfield_phi=0, labfield_theta=-90))
+        assert result[0] is True
+        meas = read_table(os.path.join(out, 'measurements.txt'))
+        assert [code.split(':')[0] for code in meas['method_codes']] == [
+            'LT-T-Z', 'LT-T-I', 'LT-T-I', 'LT-T-I', 'LT-PTRM-I']
+        assert list(meas['treat_dc_field']) == pytest.approx([0, 50e-6, 50e-6, 50e-6, 50e-6])
+        assert list(meas['description'].fillna('')) == [
+            '', 'cooling_rate:40:K/min', 'cooling_rate:4:K/min', 'cooling_rate:0.4:K/min',
+            'cooling_rate:0.4:K/min']
+        assert list(meas['treat_dc_field_theta']) == [0, -90, -90, -90, -90]
+
+    def test_cooling_rate_needs_the_rates(self, tmp_path):
+        for cooling_times_list in [[], '43.6']:  # none; fewer than the steps (600.2)
+            result, out, cwd = convert_into(tmp_path / str(len(cooling_times_list)), lambda out: convert.generic(
+                magfile='generic_CR.txt', input_dir_path=generic_dir('CR'), dir_path=out, experiment='CR',
+                cooling_times_list=cooling_times_list, labfield=60))
+            assert result[0] is False
+            assert 'cooling' in result[1]
+
+    def test_cooling_rate_command_line(self, tmp_path):
+        """generic_magic.py -exp CR 43.6,1.3,43.6 passes the rates on"""
+        script = os.path.join(WD, 'programs', 'conversion_scripts', 'generic_magic.py')
+        completed = subprocess.run(
+            [sys.executable, script, '-f', 'generic_CR.txt', '-ID', generic_dir('CR'), '-WD', str(tmp_path),
+             '-exp', 'CR', '43.6,1.3,43.6', '-samp', '1', '1', '-site', '1', '1', '-dc', '60', '-1', '-1'],
+            capture_output=True, text=True, env=dict(os.environ, PYTHONPATH=WD))
+        assert completed.returncode == 0, completed.stdout + completed.stderr
+        meas = read_table(os.path.join(str(tmp_path), 'measurements.txt'))
+        assert list(meas['description']) == ['cooling_rate:43.6:K/min', 'cooling_rate:1.3:K/min',
+                                             'cooling_rate:43.6:K/min']
+
+    def test_nlt_is_refused(self, tmp_path):
+        """NLT is not supported: nothing is written rather than steps with the wrong method codes"""
+        result, out, cwd = convert_into(tmp_path, lambda out: convert.generic(
+            magfile='generic_izzi.txt', input_dir_path=generic_dir('PI'), dir_path=out, experiment='NLT',
+            labfield=70))
+        assert result[0] is False
+        assert not os.path.exists(os.path.join(out, 'measurements.txt'))
+
+    def test_anisotropy_needs_the_lab_field(self, tmp_path):
+        result, out, cwd = convert_into(tmp_path, lambda out: convert.generic(
+            magfile='generic_ATRM.txt', input_dir_path=generic_dir('ATRM'), dir_path=out, experiment='ATRM 6'))
+        assert result[0] is False
+        assert result[1].startswith('labfield')
+
+    def test_paleointensity_two_digit_codes(self, tmp_path):
+        """XXX.30, a tail check, is a zero-field step like XXX.3"""
+        lines = ['specimen\ttreatment\ttreatment_type\tmoment\tdec_s\tinc_s']
+        for step in ['0', '100.00', '100.10', '200.00', '100.20', '200.10', '200.30', '300.0', '300.1', '300.3']:
+            lines.append('ab1a\t{}\tT\t1e-4\t10\t60'.format(step))
+        (tmp_path / 'pi.txt').write_text('\n'.join(lines) + '\n')
+        result, out, cwd = convert_into(tmp_path, lambda out: convert.generic(
+            magfile='pi.txt', input_dir_path=str(tmp_path), dir_path=out, experiment='PI', labfield=40,
+            labfield_phi=0, labfield_theta=-90, noave=True))
+        assert result[0] is True
+        meas = read_table(os.path.join(out, 'measurements.txt'))
+        assert [code.split(':')[0] for code in meas['method_codes']] == [
+            'LT-NO', 'LT-T-Z', 'LT-T-I', 'LT-T-Z', 'LT-PTRM-I', 'LT-T-I', 'LT-PTRM-MD', 'LT-T-Z',
+            'LT-T-I', 'LT-PTRM-MD']
+        assert list(meas['treat_dc_field']) == pytest.approx([0, 0, 40e-6, 0, 40e-6, 40e-6, 0, 0, 40e-6, 0])
+
+    def test_fractional_demagnetization_steps(self, tmp_path):
+        """a demagnetization step is read whole: 2.5 mT is not 2 mT"""
+        lines = ['specimen\ttreatment\ttreatment_type\tmoment\tdec_s\tinc_s',
+                 'ab1a\t0\tA\t1e-3\t10\t20', 'ab1a\t2.5\tA\t9e-4\t10\t20', 'ab1a\t5\tA\t8e-4\t10\t20',
+                 'ab1b\t0\tT\t1e-3\t10\t20', 'ab1b\t100.5\tT\t9e-4\t10\t20']
+        (tmp_path / 'demag.txt').write_text('\n'.join(lines) + '\n')
+        result, out, cwd = convert_into(tmp_path, lambda out: convert.generic(
+            magfile='demag.txt', input_dir_path=str(tmp_path), dir_path=out, experiment='Demag'))
+        assert result[0] is True
+        meas = read_table(os.path.join(out, 'measurements.txt'))
+        assert list(meas['treat_ac_field'][:3]) == pytest.approx([0, 0.0025, 0.005])
+        assert meas['treat_temp'].iloc[4] == pytest.approx(373.5)
+
+    # sample: (azimuth, dip) of the X axis, (bedding dip direction, dip), specimens
+    ORIENTATIONS = {'sa1': ((40., -30.), (90., 30.), ['sa1a']),
+                    'sb1': ((120., 60.), (200., 45.), ['sb1a', 'sb1b']),
+                    'sc1': ((250., 10.), (10., 20.), ['sc1a']),
+                    'sd1': ((300., 75.), (135., 60.), ['sd1a']),
+                    'se1': ((15., 170.), (0., 0.), ['se1a'])}
+
+    def write_oriented_file(self, path, rng, n_steps=4):
+        """
+        a file with dec_s/inc_s, dec_g/inc_g and dec_t/inc_t made with pmag.dogeo and pmag.dotilt for
+        the orientations above, rounded to 0.1 degree as in the example files
+        """
+        lines = ['specimen\ttreatment\ttreatment_type\tmoment\tdec_s\tinc_s\tdec_g\tinc_g\tdec_t\tinc_t']
+        for (az, pl), (bed_dip_direction, bed_dip), specimens in self.ORIENTATIONS.values():
+            for specimen in specimens:
+                for k, step in enumerate([0, 10, 20, 40][:n_steps]):
+                    dec_s, inc_s = rng.uniform(0, 360), rng.uniform(-80, 80)
+                    dec_g, inc_g = pmag.dogeo(dec_s, inc_s, az, pl)
+                    dec_t, inc_t = pmag.dotilt(dec_g, inc_g, bed_dip_direction, bed_dip)
+                    lines.append('{}\t{}\tA\t{:.3e}\t{:.1f}\t{:.1f}\t{:.1f}\t{:.1f}\t{:.1f}\t{:.1f}'.format(
+                        specimen, step, 1e-3 * (5 - k), dec_s, inc_s, dec_g, inc_g, dec_t, inc_t))
+        path.write_text('\n'.join(lines) + '\n')
+
+    def test_orientation_from_all_steps(self, tmp_path):
+        """
+        Sample azimuth/dip and bedding recovered from the directions in three coordinate systems.
+        One pair of specimen and geographic directions has two solutions: master took the one with
+        the lower plunge from the first step, which is wrong for sb1 and se1 here (their geographic
+        directions then miss by up to 171 and 55 degrees).
+        """
+        self.write_oriented_file(tmp_path / 'oriented.txt', np.random.default_rng(1))
+        result, out, cwd = convert_into(tmp_path, lambda out: convert.generic(
+            magfile='oriented.txt', input_dir_path=str(tmp_path), dir_path=out, experiment='Demag',
+            sample_nc=[1, 1], site_nc=[1, 1]))
+        assert result[0] is True
+        samples = read_table(os.path.join(out, 'samples.txt')).set_index('sample')
+        for sample, ((az, pl), (bed_dip_direction, bed_dip), specimens) in self.ORIENTATIONS.items():
+            assert samples.loc[sample, 'azimuth'] == pytest.approx(az, abs=0.3)
+            assert samples.loc[sample, 'dip'] == pytest.approx(pl, abs=0.3)
+            if bed_dip:
+                assert samples.loc[sample, 'bed_dip_direction'] == pytest.approx(bed_dip_direction, abs=0.3)
+            assert samples.loc[sample, 'bed_dip'] == pytest.approx(bed_dip, abs=0.3)
+            assert samples.loc[sample, 'method_codes'] == 'SO-REC'
+        # and the measurements rotated with them reproduce the file's geographic and
+        # tilt-corrected directions
+        meas = read_table(os.path.join(out, 'measurements.txt'))
+        given = pd.read_csv(tmp_path / 'oriented.txt', sep='\t')
+        assert list(meas['dir_dec']) == list(given['dec_s'])
+        for (_, row), (_, line) in zip(meas.iterrows(), given.iterrows()):
+            sample = samples.loc[row['specimen'][:-1]]
+            assert_geographic(row['dir_dec'], row['dir_inc'], sample['azimuth'], sample['dip'],
+                              (line['dec_g'], line['inc_g']), 0.3)
+            tilted = pmag.dotilt(line['dec_g'], line['inc_g'], sample['bed_dip_direction'], sample['bed_dip'])
+            assert pmag.angle(list(tilted), [line['dec_t'], line['inc_t']])[0] < 0.3
+
+    def test_orientation_left_blank_when_undetermined(self, tmp_path, capsys):
+        """
+        With one step per specimen, both solutions fit (sb1's two specimens decide it); with
+        specimens of one sample that disagree, neither does. Then nothing is written rather than
+        a guess.
+        """
+        self.write_oriented_file(tmp_path / 'oriented.txt', np.random.default_rng(2), n_steps=1)
+        with open(tmp_path / 'oriented.txt', 'a') as f:
+            f.write('sf1a\t0\tA\t1e-3\t10.0\t20.0\t50.0\t30.0\t\t\n'
+                    'sf1b\t0\tA\t1e-3\t100.0\t-20.0\t300.0\t10.0\t\t\n')
+        out = tmp_path / 'out'
+        out.mkdir()
+        result = convert.generic(magfile='oriented.txt', input_dir_path=str(tmp_path), dir_path=str(out),
+                                 experiment='Demag', sample_nc=[1, 1], site_nc=[1, 1])
+        assert result[0] is True
+        samples = read_table(os.path.join(out, 'samples.txt')).set_index('sample')
+        for sample in ['sa1', 'sc1', 'sd1', 'se1', 'sf1']:
+            assert np.isnan(samples.loc[sample, 'azimuth']) and np.isnan(samples.loc[sample, 'dip'])
+            assert samples.loc[sample, 'method_codes'] == 'SO-NO'
+        assert samples.loc['sb1', 'azimuth'] == pytest.approx(120, abs=0.3)
+        assert samples.loc['sb1', 'dip'] == pytest.approx(60, abs=0.3)
+        output = capsys.readouterr().out
+        assert 'sample sa1 fit two orientations' in output
+        assert 'no single azimuth and dip of sample sf1' in output
 
 
 class TestHuji:

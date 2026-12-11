@@ -2830,15 +2830,15 @@ def generic(magfile="", dir_path=".", meas_file="measurements.txt",
     user : str
         user name, default ""
     labfield : float
-        dc lab field (in micro tesla)
+        dc lab field (in micro tesla); written to the measurements in tesla
     labfield_phi : float
-        declination 0-360
+        declination 0-360 (-1 with labfield_theta -1: not given)
     labfield_theta : float
         inclination -90 - 90
     experiment : str
         experiment type, see info below
-    cooling_times_list : list
-        cooling times in [K/minutes] separated by comma,
+    cooling_times_list : list or str
+        cooling rates in [K/minutes], as a list or a string separated by commas,
         ordered at the same order as XXX.10,XXX.20 ...XX.70
     sample_nc : list
         sample naming convention, default [1, 0], see info below
@@ -2881,7 +2881,15 @@ def generic(magfile="", dir_path=".", meas_file="measurements.txt",
             But users need to make sure that there are no duplicate meaurements in the file
 
         NLT:
-            non-linear-TRM experiment
+            non-linear-TRM experiment (not supported yet)
+
+    Sample orientation:
+        Where the file gives directions in specimen (dec_s, inc_s) and geographic
+        (dec_g, inc_g) coordinates, the sample azimuth and dip are fitted to every
+        step of every specimen of the sample (pmag.get_azpl_from_pairs), and the
+        bedding likewise from the geographic and tilt-corrected (dec_t, inc_t)
+        directions (pmag.get_tilt_from_pairs). They are left blank, with a warning,
+        where the directions fit two orientations (e.g. a single direction) or none.
 
     Specimen-sample naming convention:
         X determines which kind of convention (initial characters, terminal characters, or delimiter
@@ -3118,7 +3126,7 @@ def generic(magfile="", dir_path=".", meas_file="measurements.txt",
     # format and validate variables
 
     input_dir_path, dir_path = pmag.fix_directories(input_dir_path, dir_path)
-    labfield = float(labfield)
+    labfield = float(labfield) * 1e-6  # microtesla to tesla
     labfield_phi = float(labfield_phi)
     labfield_theta = float(labfield_theta)
 
@@ -3153,18 +3161,77 @@ def generic(magfile="", dir_path=".", meas_file="measurements.txt",
             aarm_n_pos = 6
 
     if experiment == 'CR':
-        if command_line:
-            ind = sys.argv.index("CR")
-            cooling_times = sys.argv[ind+1]
-            cooling_times_list = cooling_times.split(',')
+        # a list, or a string of rates separated by commas (as on the command line)
+        if isinstance(cooling_times_list, str):
+            cooling_times_list = cooling_times_list.split(',')
+        cooling_times_list = [str(c).strip() for c in cooling_times_list if str(c).strip()]
+        if not cooling_times_list:
+            message = "cooling_times_list (the cooling rates in K/min) is required for a CR experiment"
+            print("-E- " + message)
+            return False, message
         noave = True
-        # if not command line, cooling_times_list is already set
+
+    if 'NLT' in experiment:
+        message = "NLT experiments are not supported yet"
+        print("-E- " + message)
+        return False, message
+
+    # PHI, THETA = -1, -1 stands for a field direction that changes (anisotropy);
+    # it is not a direction, so it is left blank where the field is fixed
+    lab_field_direction_given = not (labfield_phi == -1 and labfield_theta == -1)
+    if experiment in ['PI', 'CR'] and not lab_field_direction_given:
+        print("-W- WARNING: lab field direction given as -1 -1; treat_dc_field_phi and "
+              "treat_dc_field_theta are left blank")
 
     # --------------------------------------
     # read data from generic file
     # --------------------------------------
 
     mag_data = read_generic_file(magfile, not noave)
+
+    # --------------------------------------
+    # sample orientation and bedding, from every step of every specimen
+    # of the sample that gives directions in two coordinate systems
+    # --------------------------------------
+
+    def has_direction(line, coordinates):
+        return line.get("dec_" + coordinates, "") != "" and line.get("inc_" + coordinates, "") != ""
+
+    geo_pairs, tilt_pairs = {}, {}
+    for specimen in mag_data:
+        sample = get_upper_level_name(specimen, sample_nc)
+        for line in mag_data[specimen]:
+            if has_direction(line, "s") and has_direction(line, "g"):
+                geo_pairs.setdefault(sample, []).append(
+                    [float(line[key]) for key in ["dec_s", "inc_s", "dec_g", "inc_g"]])
+            if has_direction(line, "g") and has_direction(line, "t"):
+                tilt_pairs.setdefault(sample, []).append(
+                    [float(line[key]) for key in ["dec_g", "inc_g", "dec_t", "inc_t"]])
+    # largest misfit (degrees) of a recovered orientation that is accepted:
+    # directions given to whole degrees are fitted within 1.5 degrees
+    max_orientation_misfit = 2.
+    sample_orientations = {}
+    for sample, pairs in geo_pairs.items():
+        az, pl, misfit, alternative = pmag.get_azpl_from_pairs(pairs)
+        if misfit > max_orientation_misfit:
+            print("-W- WARNING: no single azimuth and dip of sample %s reproduces its "
+                  "geographic directions (misfit up to %.1f degrees); its orientation is "
+                  "left blank" % (sample, misfit))
+        elif alternative is not None:
+            print("-W- WARNING: the directions of sample %s fit two orientations, azimuth/dip "
+                  "%.1f/%.1f and %.1f/%.1f (e.g. a single direction, or parallel directions); "
+                  "its orientation is left blank" % (sample, az, pl, alternative[0], alternative[1]))
+        else:
+            sample_orientations[sample] = ("%.1f" % az, "%.1f" % pl)
+    sample_beddings = {}
+    for sample, pairs in tilt_pairs.items():
+        bed_dip_direction, bed_dip, misfit = pmag.get_tilt_from_pairs(pairs)
+        if misfit > max_orientation_misfit:
+            print("-W- WARNING: no single bedding orientation of sample %s reproduces its "
+                  "tilt-corrected directions (misfit up to %.1f degrees); its bedding is "
+                  "left blank" % (sample, misfit))
+        else:
+            sample_beddings[sample] = ("%.1f" % bed_dip_direction, "%.1f" % bed_dip)
 
     # --------------------------------------
     # for each specimen get the data, and translate it to MagIC format
@@ -3214,13 +3281,20 @@ def generic(magfile="", dir_path=".", meas_file="measurements.txt",
                 treatment.append(0)
             else:
                 treatment.append(float(treatment_code[1]))
+            if experiment == 'Demag':
+                # X is the temperature or peak field itself (Y is always 0)
+                treatment[0] = float(meas_line['treatment'])
+            elif treatment[1] >= 10 and treatment[1] % 10 == 0:
+                # step codes written with two digits: XXX.10, XXX.20 ... XXX.70
+                treatment[1] = treatment[1] / 10
 
             # ------------------
             #  lab field direction
             # ------------------
 
             if experiment in ['PI', 'NLT', 'CR']:
-                if float(treatment[1]) in [0., 3.]:  # zerofield step or tail check
+                # zerofield step, or tail check (in a CR experiment, Y=3 is the third rate)
+                if treatment[1] == 0 or (experiment == 'PI' and treatment[1] == 3):
                     MeasRec["treat_dc_field"] = "0"
                     MeasRec["treat_dc_field_phi"] = "0"
                     MeasRec["treat_dc_field_theta"] = "0"
@@ -3230,10 +3304,14 @@ def generic(magfile="", dir_path=".", meas_file="measurements.txt",
                     return False, "labfield (-dc) is a required argument for this experiment type"
                 else:
                     MeasRec["treat_dc_field"] = '%8.3e' % (float(labfield))
-                    MeasRec["treat_dc_field_phi"] = "%.2f" % (
-                        float(labfield_phi))
-                    MeasRec["treat_dc_field_theta"] = "%.2f" % (
-                        float(labfield_theta))
+                    if lab_field_direction_given:
+                        MeasRec["treat_dc_field_phi"] = "%.2f" % (
+                            float(labfield_phi))
+                        MeasRec["treat_dc_field_theta"] = "%.2f" % (
+                            float(labfield_theta))
+                    else:
+                        MeasRec["treat_dc_field_phi"] = ""
+                        MeasRec["treat_dc_field_theta"] = ""
             else:
                 MeasRec["treat_dc_field"] = ""
                 MeasRec["treat_dc_field_phi"] = ""
@@ -3361,6 +3439,10 @@ def generic(magfile="", dir_path=".", meas_file="measurements.txt",
                             LT = "LT-T-I"
                     else:
                         LT = "LT-AF-I"
+                    if not labfield:
+                        print(
+                            "-W- WARNING: labfield (-dc) is a required argument for this experiment type")
+                        return False, "labfield (-dc) is a required argument for this experiment type"
                     MeasRec["treat_dc_field"] = '%8.3e' % (float(labfield))
 
                     # find the direction of the lab field in two ways:
@@ -3416,7 +3498,6 @@ def generic(magfile="", dir_path=".", meas_file="measurements.txt",
 
             elif experiment == "CR":
 
-                cooling_times_list
                 LP = "LP-CR-TRM"
                 MeasRec["treat_temp"] = '%8.3e' % (
                     float(treatment[0])+273.)  # temp in kelvin
@@ -3431,28 +3512,21 @@ def generic(magfile="", dir_path=".", meas_file="measurements.txt",
                         LT = "LT-PTRM-I"
                     else:
                         LT = "LT-T-I"
-                    MeasRec["treat_dc_field"] = '%8.3e' % (labfield)
-                    MeasRec["treat_dc_field_phi"] = '%7.1f' % (
-                        labfield_phi)  # labfield phi
-                    MeasRec["treat_dc_field_theta"] = '%7.1f' % (
-                        labfield_theta)  # labfield theta
+                    # the lab field and its direction are set above
 
                     indx = int(treatment[1])-1
                     # alteration check matjed as 0.7 in the measurement file
                     if indx == 6:
                         cooling_time = cooling_times_list[-1]
-                    else:
+                    elif indx < len(cooling_times_list):
                         cooling_time = cooling_times_list[indx]
-                    MeasRec["measurement_description"] = "cooling_rate" + \
+                    else:
+                        message = ("specimen %s step %s has no cooling rate in cooling_times_list (%s)" %
+                                   (specimen, meas_line['treatment'], ",".join(cooling_times_list)))
+                        print("-E- " + message)
+                        return False, message
+                    MeasRec["description"] = "cooling_rate" + \
                         ":"+cooling_time+":"+"K/min"
-
-            # ---------------------
-            # Lab treatment and lab protocoal for NLT experiment
-            # ---------------------
-
-            elif 'NLT' in experiment:
-                print(
-                    "Do not support yet NLT rate experiment file. Contact rshaar@ucsd.edu")
 
             # ---------------------
             # method_codes for this measurement only
@@ -3502,16 +3576,11 @@ def generic(magfile="", dir_path=".", meas_file="measurements.txt",
             # specimen coordinates: yes
             # geographic coordinates: yes
             #
-            # commant: Ron, this need to be tested !!
+            # the orientation is fitted above to every step of the sample
+            # (one pair of directions has two solutions)
             # -----------------------------
-            if found_geo and found_s:
-                cdec, cinc = float(meas_line["dec_s"]), float(
-                    meas_line["inc_s"])
-                gdec, ginc = float(meas_line["dec_g"]), float(
-                    meas_line["inc_g"])
-                az, pl = pmag.get_azpl(cdec, cinc, gdec, ginc)
-                azimuth = "%.1f" % az
-                dip = "%.1f" % pl
+            if found_geo and found_s and sample in sample_orientations:
+                azimuth, dip = sample_orientations[sample]
 
             # -----------------------------
             # specimen coordinates: yes
@@ -3532,22 +3601,17 @@ def generic(magfile="", dir_path=".", meas_file="measurements.txt",
             # tilt-corrected coordinates: yes
             # geographic coordinates: yes
             # -----------------------------
-            if found_tilt and found_geo:
-                dec_geo, inc_geo = float(
-                    meas_line["dec_g"]), float(meas_line["inc_g"])
-                dec_tilt, inc_tilt = float(
-                    meas_line["dec_t"]), float(meas_line["inc_t"])
-                if dec_geo == dec_tilt and inc_geo == inc_tilt:
-                    DipDir, Dip = 0., 0.
-                else:
-                    DipDir, Dip = pmag.get_tilt(
-                        dec_geo, inc_geo, dec_tilt, inc_tilt)
+            # (fitted above to every step of the sample)
+            if found_tilt and found_geo and sample in sample_beddings:
+                DipDir, Dip = sample_beddings[sample]
 
             # -----------------------------
-            # samples method codes
-            # geographic coordinates: no
+            # samples method codes: an orientation recovered from the
+            # specimen and geographic directions, or else unknown
             # -----------------------------
-            if found_tilt or found_geo:
+            if found_geo and found_s and sample in sample_orientations:
+                sample_method_codes = "SO-REC"
+            elif found_tilt or found_geo:
                 sample_method_codes = "SO-NO"
 
             if specimen != "" and specimen not in [x['specimen'] if 'specimen' in list(x.keys()) else "" for x in SpecRecs]:
