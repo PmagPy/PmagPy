@@ -1220,6 +1220,178 @@ class TestBayesianUnmixing:
         assert params['B_mean_mT'].iloc[0] < params['B_mean_mT'].iloc[1]
 
 
+class TestResidualLikelihood:
+    """_residual_loglike against closed-form log densities from scipy."""
+
+    residual = np.random.default_rng(11).normal(0.0, 0.3, size=40)
+
+    def test_iid_gaussian(self):
+        from scipy.stats import norm
+        expected = norm.logpdf(self.residual, scale=0.3).sum()
+        assert rmag._residual_loglike(self.residual, 0.3) == \
+            pytest.approx(expected, rel=1e-12)
+
+    def test_iid_student_t(self):
+        from scipy.stats import t as student_t
+        expected = student_t.logpdf(self.residual, df=4.0, scale=0.3).sum()
+        assert rmag._residual_loglike(self.residual, 0.3, nu=4.0) == \
+            pytest.approx(expected, rel=1e-12)
+
+    @pytest.mark.parametrize('rho', [-0.5, 0.3, 0.9])
+    def test_ar1_gaussian_matches_multivariate_normal(self, rho):
+        """A stationary AR(1) sequence with innovation sd s is multivariate
+        normal with covariance s^2 rho^|i-j| / (1 - rho^2)."""
+        from scipy.stats import multivariate_normal
+        n, scale = len(self.residual), 0.3
+        lags = np.abs(np.subtract.outer(np.arange(n), np.arange(n)))
+        cov = scale ** 2 * rho ** lags / (1.0 - rho ** 2)
+        expected = multivariate_normal(mean=np.zeros(n), cov=cov).logpdf(
+            self.residual)
+        assert rmag._residual_loglike(self.residual, scale, rho=rho) == \
+            pytest.approx(expected, rel=1e-9)
+
+    @pytest.mark.parametrize('rho', [0.3, 0.9])
+    def test_uneven_spacing_matches_ornstein_uhlenbeck(self, rho):
+        """With uneven spacing the residuals are an Ornstein-Uhlenbeck
+        process: multivariate normal with covariance
+        s_m^2 rho^(|x_i - x_j| / gap_ref), s_m = scale / sqrt(1 - rho^2)."""
+        from scipy.stats import multivariate_normal
+        n, scale = len(self.residual), 0.3
+        positions = np.cumsum(np.random.default_rng(3).uniform(0.2, 3.0, n))
+        gaps = np.diff(positions)
+        gap_ref = np.median(gaps)
+        separation = np.abs(np.subtract.outer(positions, positions)) / gap_ref
+        cov = scale ** 2 / (1.0 - rho ** 2) * rho ** separation
+        expected = multivariate_normal(mean=np.zeros(n), cov=cov).logpdf(
+            self.residual)
+        assert rmag._residual_loglike(self.residual, scale, rho=rho,
+                                      gap_ratio=gaps / gap_ref) == \
+            pytest.approx(expected, rel=1e-9)
+
+    def test_even_gap_ratio_matches_ar1(self):
+        even = rmag._residual_loglike(self.residual, 0.3, rho=0.7)
+        explicit = rmag._residual_loglike(
+            self.residual, 0.3, rho=0.7,
+            gap_ratio=np.ones(len(self.residual) - 1))
+        assert explicit == pytest.approx(even, rel=1e-12)
+
+    def test_student_t_approaches_gaussian(self):
+        gaussian = rmag._residual_loglike(self.residual, 0.3, rho=0.4)
+        heavy = rmag._residual_loglike(self.residual, 0.3, rho=0.4, nu=1e7)
+        assert heavy == pytest.approx(gaussian, rel=1e-5)
+
+
+@needs_dynesty
+class TestBayesianNoiseModels:
+    """The AR(1) and Student-t options of unmix_coercivity_bayes."""
+
+    def test_default_noise_model_depends_on_space(self, bayes_result):
+        """ar1=None uses AR(1) in measurement space and independent
+        residuals in spectrum space; likelihood defaults to Gaussian."""
+        bayes = bayes_result['bayes']  # space='curve'
+        assert bayes['likelihood'] == 'gaussian' and bayes['ar1']
+        assert bayes['rho'] is not None and 'rho' in bayes['samples']
+        assert bayes['nu'] is None and 'nu' not in bayes['samples']
+        x, curve = synthetic_curve(noise=0.003, n=BAYES_N)
+        spectrum_fit = rmag.unmix_coercivity_bayes(
+            x, curve, n_components=2, space='spectrum', random_seed=6,
+            **FAST_BAYES)['bayes']
+        assert not spectrum_fit['ar1'] and spectrum_fit['rho'] is None
+
+    def test_explicit_ar1_false_gives_independent_residuals(self):
+        x, curve = synthetic_curve(noise=0.005, n=BAYES_N)
+        bayes = rmag.unmix_coercivity_bayes(x, curve, n_components=2,
+                                            ar1=False, random_seed=6,
+                                            **FAST_BAYES)['bayes']
+        assert not bayes['ar1'] and bayes['rho'] is None
+        assert 'rho' not in bayes['samples']
+
+    def test_prior_binding_reported_and_warned(self):
+        """A location window placed below the true high-coercivity
+        component (750 mT, log10 = 2.88) piles the posterior against its
+        upper bound, which is flagged and warned about."""
+        x, curve = synthetic_curve(noise=0.005, n=BAYES_N)
+        priors = {'location': [(2.2, 2.6), (2.4, 2.7)]}
+        with pytest.warns(UserWarning, match='piled against prior bounds'):
+            result = rmag.unmix_coercivity_bayes(x, curve, n_components=2,
+                                                 priors=priors,
+                                                 random_seed=2, **FAST_BAYES)
+        table = result['bayes']['prior_binding']
+        row = table[(table['parameter'] == 'location')
+                    & (table['component'] == 2)].iloc[0]
+        assert row['binding'] and row['frac_at_high'] > 0.5
+        # one location and one dp row per component (skew fixed)
+        assert len(table) == 2 * 2
+        assert set(table['component']) == {1, 2}
+
+    def test_ar1_recovers_correlation(self):
+        """Curve with AR(1) noise (rho = 0.8): the sampled rho recovers it,
+        and the evidence prefers the AR(1) noise model."""
+        x, curve = synthetic_curve(noise=0.0, n=BAYES_N)
+        rng = np.random.default_rng(21)
+        rho_true, scale = 0.8, 0.002
+        noise = np.empty(BAYES_N)
+        noise[0] = rng.normal(0.0, scale / np.sqrt(1.0 - rho_true ** 2))
+        for i in range(1, BAYES_N):
+            noise[i] = rho_true * noise[i - 1] + rng.normal(0.0, scale)
+        curve = curve + noise
+        fits = {ar1: rmag.unmix_coercivity_bayes(
+            x, curve, n_components=2, ar1=ar1, random_seed=3, **FAST_BAYES)
+            for ar1 in (False, True)}
+        assert fits[True]['bayes']['rho'] == pytest.approx(rho_true, abs=0.2)
+        assert 'rho' in fits[True]['bayes']['samples']
+        assert fits[True]['bayes']['logz'] > fits[False]['bayes']['logz']
+
+    def test_student_t_resists_outliers(self):
+        """Spectrum-space fit of a curve with two outlying measurements: the
+        Student-t scale stays near the true noise while the Gaussian noise
+        estimate is inflated by the outliers."""
+        x, curve = synthetic_curve(noise=0.002, n=BAYES_N)
+        curve = curve.copy()
+        curve[[25, 55]] += [0.03, -0.03]
+        fits = {lik: rmag.unmix_coercivity_bayes(
+            x, curve, n_components=2, space='spectrum', likelihood=lik,
+            random_seed=3, **FAST_BAYES)
+            for lik in ('gaussian', 'student_t')}
+        assert fits['student_t']['bayes']['noise'] < \
+            0.5 * fits['gaussian']['bayes']['noise']
+        assert fits['student_t']['bayes']['nu'] < 10
+        assert fits['student_t']['bayes']['logz'] > \
+            fits['gaussian']['bayes']['logz']
+
+    def test_invalid_rho_bounds_rejected(self):
+        x, curve = synthetic_curve(noise=0.005, n=BAYES_N)
+        with pytest.raises(ValueError):
+            rmag.unmix_coercivity_bayes(x, curve, ar1=True,
+                                        priors={'rho': (-1.0, 0.5)},
+                                        **FAST_BAYES)
+
+
+class TestPriorBindingTable:
+    """_prior_binding_table on draws with known placement."""
+
+    def test_flat_draws_are_not_binding(self):
+        draws = np.random.default_rng(0).uniform(0.0, 1.0, 20000)
+        table = rmag._prior_binding_table([('a', 1, draws, 0.0, 1.0, False)])
+        assert table.loc[0, 'frac_at_low'] == pytest.approx(0.02, abs=0.005)
+        assert table.loc[0, 'frac_at_high'] == pytest.approx(0.02, abs=0.005)
+        assert not table.loc[0, 'binding']
+
+    def test_piled_draws_are_binding(self):
+        draws = np.random.default_rng(0).uniform(0.95, 1.0, 1000)
+        table = rmag._prior_binding_table([('a', 1, draws, 0.0, 1.0, False)])
+        assert table.loc[0, 'frac_at_high'] > 0.3 and table.loc[0, 'binding']
+
+    def test_log_uniform_edges_are_measured_in_log(self):
+        """Draws log-uniform on [0.02, 1] are flat in log10, so neither
+        edge is flagged even though most lie near 0.02 in linear terms."""
+        rng = np.random.default_rng(1)
+        draws = 10 ** rng.uniform(np.log10(0.02), 0.0, 20000)
+        table = rmag._prior_binding_table([('dp', 1, draws, 0.02, 1.0, True)])
+        assert table.loc[0, 'frac_at_low'] == pytest.approx(0.02, abs=0.005)
+        assert not table.loc[0, 'binding']
+
+
 class TestOrderedUniformTransform:
     """The order-statistics prior transform used for component locations."""
 

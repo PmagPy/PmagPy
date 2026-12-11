@@ -7,7 +7,7 @@ import warnings
 
 from scipy.optimize import minimize, brent, least_squares, minimize_scalar, brentq, lsq_linear
 from scipy.signal import savgol_filter, savgol_coeffs, find_peaks
-from scipy.special import erf, owens_t
+from scipy.special import erf, gammaln, owens_t
 from scipy.interpolate import UnivariateSpline
 from scipy.stats import f as f_distribution
 from scipy.integrate import trapezoid
@@ -8966,10 +8966,11 @@ UNMIX_PARAM_COLUMNS = ['contribution', 'location', 'dp', 'skew']
 # Shared defaults for the unmixing entry points, so the sibling functions
 # (fitting, model selection, multistart, batch processing) agree on the model
 # class by default and a select_n_components -> unmix_coercivity workflow
-# fits the same model throughout. unmix_coercivity_bayes deliberately
-# deviates with vary_skew=False (free skew greatly increases the nested-
-# sampling cost and is usually better constrained through mineral priors;
-# see its docstring).
+# fits the same model throughout. A direct call to unmix_coercivity_bayes
+# defaults to vary_skew=False (free skew greatly increases the nested-
+# sampling cost), but unmix_coercivity(method='bayes') passes this module
+# default, so the Bayesian method samples skew unless vary_skew=False is
+# given.
 DEFAULT_UNMIX_METHOD = 'spectrum'
 DEFAULT_UNMIX_VARY_SKEW = True
 
@@ -9986,7 +9987,9 @@ def unmix_coercivity(x, magnetization, method=DEFAULT_UNMIX_METHOD,
     **kwargs
         Passed through to the method implementation (e.g. n_boot,
         proportion, param_noise for 'maxunmix'; fit_offset for 'curve';
-        dp_bounds, skew_bounds for the spectrum-based methods).
+        dp_bounds, skew_bounds for the spectrum-based methods; space,
+        priors, likelihood, ar1, nlive, random_seed and the other
+        arguments of unmix_coercivity_bayes for 'bayes').
 
     Returns
     -------
@@ -10716,46 +10719,201 @@ def _ordered_mean_locations(u, dp, skew, low, high):
     return _ordered_uniform_transform(u, low, high) - shift
 
 
+def _prior_binding_table(entries, edge=0.02, threshold=0.1):
+    """
+    Fraction of posterior draws lying against the bounds of their priors.
+
+    A posterior piled against a prior bound means the data favor values
+    beyond the window, so the result there reflects the window as much as
+    the data. Each draw is located in the coordinate in which its prior is
+    uniform (log10 for log-uniform priors), and the fractions of draws
+    within `edge` (a fraction of the window width) of the lower and upper
+    bounds are tabulated. Under a posterior that is flat across the window
+    each fraction would be about `edge`.
+
+    Parameters
+    ----------
+    entries : list of tuple
+        (parameter, component, draws, low, high, log_uniform) for each
+        bounded parameter; component is an int or None.
+    edge : float
+        Width of the edge zone as a fraction of the window width.
+    threshold : float
+        Fraction of draws in an edge zone above which the bound is flagged
+        as binding.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per parameter and component with the window, the
+        fractions of draws at each edge, and a 'binding' flag.
+    """
+    rows = []
+    for parameter, component, draws, low, high, log_uniform in entries:
+        draws = np.asarray(draws, dtype=float)
+        if log_uniform:
+            draws, lo_t, hi_t = np.log10(draws), np.log10(low), np.log10(high)
+        else:
+            lo_t, hi_t = low, high
+        width = hi_t - lo_t
+        frac_low = float(np.mean(draws < lo_t + edge * width))
+        frac_high = float(np.mean(draws > hi_t - edge * width))
+        rows.append({'parameter': parameter, 'component': component,
+                     'low': low, 'high': high, 'frac_at_low': frac_low,
+                     'frac_at_high': frac_high,
+                     'binding': max(frac_low, frac_high) > threshold})
+    return pd.DataFrame(rows)
+
+
+def _residual_loglike(residual, scale, rho=0.0, nu=None, gap_ratio=None):
+    """
+    Log-likelihood of model residuals under the Bayesian unmixing noise models.
+
+    The residuals, ordered by field, are modeled as a stationary first-order
+    autoregressive sequence. For evenly spaced points this is the AR(1)
+    process r_i = rho * r_(i-1) + e_i; for uneven spacing, the correlation
+    between neighbors decays with their separation, rho_i = rho**g_i, where
+    g_i (`gap_ratio`) is the field gap between points i-1 and i relative to
+    a reference gap (an Ornstein-Uhlenbeck process sampled at the measured
+    fields). The standardized innovations are independent Gaussian
+    (nu=None) or Student-t (nu degrees of freedom). rho = 0 gives
+    independent residuals, and rho = 0 with nu = None is the i.i.d.
+    Gaussian likelihood. The first residual is drawn from the stationary
+    distribution, so the Gaussian likelihood is exact; with Student-t
+    innovations it is the standard autoregressive approximation.
+
+    Parameters
+    ----------
+    residual : numpy.ndarray
+        Model minus data, ordered by field.
+    scale : float
+        Innovation scale at the reference spacing (the innovation standard
+        deviation in the Gaussian case). The marginal standard deviation of
+        Gaussian residuals is scale / sqrt(1 - rho**2).
+    rho : float
+        Lag-1 autoregressive coefficient at the reference spacing,
+        |rho| < 1. For negative rho the neighbor correlation is
+        -|rho|**g_i.
+    nu : float or None
+        Student-t degrees of freedom; None for Gaussian innovations.
+    gap_ratio : numpy.ndarray, optional
+        Length n - 1: the gap between consecutive points divided by the
+        reference gap. None means even spacing (all ones).
+
+    Returns
+    -------
+    float
+        Log-likelihood.
+    """
+    n = len(residual)
+    root = np.sqrt(1.0 - rho * rho)
+    if gap_ratio is None or rho == 0.0:
+        rho_i = np.full(n - 1, rho)
+    else:
+        rho_i = np.sign(rho) * np.abs(rho) ** gap_ratio
+    root_i = np.sqrt(np.maximum(1.0 - rho_i * rho_i, 1e-300))
+    # standardized innovations: the conditional residual given its
+    # predecessor, divided by its conditional scale, scale * root_i / root
+    z = np.empty(n)
+    z[0] = root * residual[0] / scale
+    z[1:] = (residual[1:] - rho_i * residual[:-1]) * root / (scale * root_i)
+    if nu is None:
+        log_density = -0.5 * float(z @ z) - 0.5 * n * np.log(2.0 * np.pi)
+    else:
+        log_density = (n * (gammaln(0.5 * (nu + 1.0)) - gammaln(0.5 * nu)
+                            - 0.5 * np.log(nu * np.pi))
+                       - 0.5 * (nu + 1.0) * float(np.sum(np.log1p(z * z / nu))))
+    # Jacobian of the residual -> standardized-innovation transform
+    return (log_density - n * np.log(scale) + n * np.log(root)
+            - float(np.sum(np.log(root_i))))
+
+
 def unmix_coercivity_bayes(x, magnetization, n_components=2,
                            curve_type='backfield', space='curve',
                            vary_skew=False,
-                           fit_offset=True, priors=None, nlive=250,
+                           fit_offset=True, priors=None,
+                           likelihood='gaussian', ar1=None, nlive=250,
                            dlogz=0.1, sample='rslice', random_seed=None,
                            n_grid=200, n_posterior_curves=300,
                            verbose=False):
     """
     Bayesian coercivity unmixing by nested sampling (requires dynesty).
 
-    The remanence data are modeled as a sum of skew-normal components, with
-    the noise standard deviation treated as a free parameter, and sampled
-    with static nested sampling (Skilling, 2006) as implemented in dynesty
-    (Speagle, 2020), which also returns the Bayesian evidence (logz) -- the
-    principled criterion for choosing the number of components (compare logz
-    between runs with different n_components). The fit can be performed in
-    either of two data spaces (see the `space` argument):
+    The remanence data are modeled as a sum of skew-normal components plus
+    noise, and the posterior distribution of the component parameters is
+    sampled with static nested sampling (Skilling, 2006) as implemented in
+    dynesty (Speagle, 2020). Nested sampling also returns the Bayesian
+    evidence (logz), which can be compared between runs on the same data
+    that differ in the number of components or the noise model. The fit
+    can be performed in either of two data spaces (see `space`):
 
     - space='curve' (default): the measured curve M(B) is fit directly with
-      cumulative skew-normal components plus a constant offset. An
-      independent Gaussian noise model is defensible here, and no numerical
-      differentiation is required. This is the more conservative choice.
+      cumulative skew-normal components plus a constant offset, with no
+      numerical differentiation.
     - space='spectrum': the finite-difference coercivity spectrum
-      dM/dlog10(B) is fit with skew-normal densities (no offset). Fitting the
-      derivative directly reproduces the coercivity-distribution peak that a
-      curve fit can under-represent, and lets skewness be constrained by the
-      peak shape. The trade-off is that differencing correlates adjacent
-      points, so the i.i.d. Gaussian likelihood used here is an approximation
-      (the same one the least-squares and MAX UnMix spectrum fits make);
-      credible intervals in this space should be read with that caveat.
+      dM/dlog10(B) is fit with skew-normal densities (no offset), as in the
+      least-squares spectrum and MAX UnMix fits. Fitting the derivative
+      weights each field step by the local slope of the curve, so the fit
+      responds to the shape of the coercivity peaks. Differencing also turns
+      a single anomalous measurement into a pair of large spectrum
+      residuals.
 
-    The component parameterization (contribution=area, location, dp, skew) is
-    identical in both spaces, so their results are directly comparable, and
-    comparing them is a useful robustness check.
+    The component parameterization (contribution=area, location, dp, skew)
+    is identical in both spaces, so their results are directly comparable.
+    When the two spaces give different components, the component shapes
+    are likely not describing the data well, and the component parameters
+    then depend on the fitting choices.
 
-    Unlike bootstrap resampling of a single fit, the posterior represents
-    the full range of component decompositions consistent with the data
-    and priors: parameter trade-offs between overlapping components appear
-    as wide, correlated, and possibly multimodal posterior distributions
-    rather than being hidden by a single optimizer solution.
+    Choosing a noise model. The noise is described by `likelihood` and
+    `ar1`, and its scale (and rho and nu, when used) are sampled along with
+    the components.
+
+    - ar1 models the residuals, ordered by field, as a first-order
+      autoregressive (AR(1)) sequence: each residual is rho times its
+      predecessor plus an independent innovation, with rho sampled. On
+      high-resolution curves the measurement-space residuals are commonly
+      smooth and strongly correlated between adjacent fields (rho of about
+      0.9 to 0.99), whether from slow instrumental drift, systematic errors
+      in the applied field, or misfit of the component shapes. An
+      independent-noise likelihood counts such residuals as independent
+      information, so its posterior concentrates on a single decomposition
+      with credible intervals that are too narrow. AR(1) prevents that; it
+      does not correct for component shapes that do not describe the data.
+      The correlation between neighbors decays with their separation in
+      log10(B) (rho applies at the median spacing), so unevenly spaced
+      field steps are handled. ar1=None (default) uses AR(1) in measurement
+      space and independent residuals in spectrum space, where
+      differencing already removes most of the correlation: with rho near
+      1, an AR(1) fit to the curve is close to an independent-noise fit to
+      the spectrum.
+    - likelihood='student_t' uses heavy-tailed (Student-t) residuals with
+      sampled degrees of freedom nu (small nu: heavy tails; large nu:
+      approaching Gaussian), so that a few anomalous measurements widen the
+      tails of the noise distribution rather than inflating the noise
+      scale for every point. It is useful when a few points are far from
+      the rest, as differencing produces in spectrum space.
+    - The two combine (Student-t innovations of an AR(1) sequence).
+      Comparing logz between runs that differ only in the noise model
+      indicates which the data support.
+
+    Interpreting the posterior. The posterior describes the component
+    decompositions consistent with the data under the chosen number of
+    components, noise model, and priors, and credible intervals are
+    conditional on all three. Where overlapping components trade off, the
+    posterior is wide, correlated, or multimodal. However, with an
+    independent-noise likelihood on low-noise data, alternative
+    decompositions that differ only by small systematic misfit are
+    strongly distinguished by the likelihood, and the posterior can be as
+    narrow as a bootstrap about a single solution; compare
+    unmixing_multistart. The evidence likewise keeps rewarding additional
+    components when the residuals are dominated by systematic misfit, and
+    it depends on the widths of the prior windows, so a parsimony
+    criterion (select_n_components) and the expected mineralogy remain
+    important when choosing the number of components. Informative priors
+    (e.g. from mineral_priors) select among alternative decompositions;
+    check bayes['prior_binding'] (and the warning issued when a window is
+    binding) to see whether the posterior is piled against a window edge,
+    in which case the result reflects the window as much as the data.
 
     Under the default priors, component mean coercivities are sampled as
     ordered order statistics, which fixes the component labels (component 1
@@ -10783,10 +10941,10 @@ def unmix_coercivity_bayes(x, magnetization, n_components=2,
         the trade-offs; with space='spectrum' the offset is not used.
     vary_skew : bool
         Sample component skew (uniform prior on [-10, 10]); default False
-        (symmetric log-Gaussian components). This deliberately deviates from
-        DEFAULT_UNMIX_VARY_SKEW: free skew multiplies the nested-sampling
-        cost and is usually better constrained through explicit `priors`
-        windows (e.g. from mineral_priors) than left fully free.
+        (symmetric log-Gaussian components), since free skew multiplies the
+        nested-sampling cost. Note that unmix_coercivity(method='bayes')
+        passes its own default, DEFAULT_UNMIX_VARY_SKEW (True), so skew is
+        sampled on that path unless vary_skew=False is given.
     fit_offset : bool
         Include a constant baseline offset (default True; ignored when
         space='spectrum').
@@ -10796,7 +10954,11 @@ def unmix_coercivity_bayes(x, magnetization, n_components=2,
         of (low, high) tuples, one per component (in log10 units for
         'mean'/'location'/'dp', magnetization units for 'contribution');
         'offset' and 'noise' map to a single (low, high) tuple in
-        magnetization units. A 'mean' window constrains each component's
+        magnetization units ('noise' bounds the innovation scale, sampled
+        log-uniformly); 'rho' (default (-0.99, 0.999), uniform) bounds the
+        AR(1) coefficient when AR(1) is used, and 'nu' (default (2, 100),
+        log-uniform; nu < 2 would allow noise of infinite variance) the
+        Student-t degrees of freedom when likelihood='student_t'. A 'mean' window constrains each component's
         MEAN coercivity (log10 mT): the mean is sampled uniformly in the
         window and the skew-normal location is derived from the sampled dp
         and skew, so the window means what it says even for skewed
@@ -10806,6 +10968,18 @@ def unmix_coercivity_bayes(x, magnetization, n_components=2,
         the windows should be non-overlapping or ordered to keep component
         labels meaningful. 'mean' takes precedence over 'location' if both
         are given.
+    likelihood : str
+        Distribution of the residuals (of the innovations when AR(1) is
+        used): 'gaussian' (default) or 'student_t' (heavy tails, with the
+        degrees of freedom nu sampled; less sensitive to a few anomalous
+        points). See "Choosing a noise model" above.
+    ar1 : bool or None
+        Model the residuals, ordered by field, as a first-order
+        autoregressive sequence with a sampled lag-1 coefficient rho (the
+        correlation between neighboring residuals at the median field
+        spacing). None (default) uses AR(1) for space='curve' and
+        independent residuals for space='spectrum'; True or False sets it
+        explicitly. See "Choosing a noise model" above.
     nlive : int
         Number of live points (default 250).
     dlogz : float
@@ -10832,8 +11006,15 @@ def unmix_coercivity_bayes(x, magnetization, n_components=2,
         (per-component posterior mean/std/percentiles, same format as the
         bootstrap summary), 'samples' (equally weighted posterior draws
         for every parameter and derived quantity), 'logz', 'logzerr',
-        'noise' (posterior median noise standard deviation), and 'curves'
-        (posterior percentile bands of the model).
+        'noise' (posterior median noise scale: the standard deviation of
+        the Gaussian innovations, or the Student-t scale), 'rho' and 'nu'
+        (posterior medians, None when not sampled), 'likelihood', 'ar1'
+        (the noise model used), 'prior_binding' (for each component's
+        coercivity, dp, and skew prior, the fraction of posterior draws
+        within 2% of the window width of each bound; see
+        _prior_binding_table), and 'curves' (posterior percentile bands of
+        the model). A warning is issued when more than 10% of the draws
+        of a component parameter lie against a bound.
     """
     _check_dynesty()
     import dynesty
@@ -10841,6 +11022,12 @@ def unmix_coercivity_bayes(x, magnetization, n_components=2,
         "curve_type must be 'backfield' or 'acquisition'"
     assert space in ('curve', 'spectrum'), \
         "space must be 'curve' or 'spectrum'"
+    assert likelihood in ('gaussian', 'student_t'), \
+        "likelihood must be 'gaussian' or 'student_t'"
+    if ar1 is None:
+        # measurement-space residuals are typically strongly correlated;
+        # differencing removes most of that correlation in spectrum space
+        ar1 = space == 'curve'
     rng = _resolve_rng(random_seed)
     priors = dict(priors or {})
 
@@ -10848,6 +11035,10 @@ def unmix_coercivity_bayes(x, magnetization, n_components=2,
     y = np.asarray(magnetization, dtype=float)
     finite = np.isfinite(x) & np.isfinite(y)
     x, y = x[finite], y[finite]
+    if ar1:
+        # the AR(1) residual model needs the data in field order
+        order = np.argsort(x, kind='stable')
+        x, y = x[order], y[order]
     if space == 'spectrum':
         # fit the finite-difference spectrum dM/dlog10(B); there is no
         # baseline offset in derivative space
@@ -10859,6 +11050,10 @@ def unmix_coercivity_bayes(x, magnetization, n_components=2,
     ys = y / y_scale
     K = n_components
     n_data = len(x)
+    # separation of consecutive points relative to the median separation,
+    # for the AR(1) residual model on unevenly spaced fields
+    gaps = np.diff(x)
+    gap_ratio = gaps / np.median(gaps) if ar1 else None
 
     def _forward(params, offset):
         if space == 'spectrum':
@@ -10897,13 +11092,29 @@ def unmix_coercivity_bayes(x, magnetization, n_components=2,
         priors.get('offset', (-0.2 * y_scale, 0.2 * y_scale))) / y_scale
     noise_low, noise_high = np.array(
         priors.get('noise', (1e-4 * y_scale, 0.3 * y_scale))) / y_scale
-
-    ndim = 3 * K + (K if vary_skew else 0) + (1 if fit_offset else 0) + 1
+    rho_low, rho_high = priors.get('rho', (-0.99, 0.999))
+    if not -1.0 < rho_low < rho_high < 1.0:
+        raise ValueError('rho prior bounds must satisfy -1 < low < high < 1')
+    nu_low, nu_high = priors.get('nu', (2.0, 100.0))
+    if not 0.0 < nu_low < nu_high:
+        raise ValueError('nu prior bounds must satisfy 0 < low < high')
 
     # unit-cube layout: contributions[0:K], locations[K:2K], dps[2K:3K],
-    # skews[3K:4K] (if vary_skew), offset, noise. dps and skews are drawn
+    # skews[3K:4K] (if vary_skew), then offset (if fit_offset), noise, rho
+    # (if ar1), and nu (if likelihood='student_t'). dps and skews are drawn
     # before locations so that a 'mean' window can derive the location from
     # the sampled dp and skew.
+    i_next = 4 * K if vary_skew else 3 * K
+    i_offset = i_next if fit_offset else None
+    i_next += 1 if fit_offset else 0
+    i_noise = i_next
+    i_next += 1
+    i_rho = i_next if ar1 else None
+    i_next += 1 if ar1 else 0
+    i_nu = i_next if likelihood == 'student_t' else None
+    i_next += 1 if likelihood == 'student_t' else 0
+    ndim = i_next
+
     def prior_transform(u):
         theta = np.empty(ndim)
         for k in range(K):  # contributions
@@ -10936,37 +11147,37 @@ def unmix_coercivity_bayes(x, magnetization, n_components=2,
             theta[K:2 * K] = _ordered_mean_locations(
                 u[K:2 * K], theta[2 * K:3 * K], skew_vals,
                 location_range[0], location_range[1])
-        i = 4 * K if vary_skew else 3 * K
         if fit_offset:
-            theta[i] = offset_low + (offset_high - offset_low) * u[i]
-            i += 1
-        theta[i] = np.exp(np.log(noise_low)
-                          + (np.log(noise_high) - np.log(noise_low)) * u[i])
+            theta[i_offset] = (offset_low
+                               + (offset_high - offset_low) * u[i_offset])
+        theta[i_noise] = np.exp(np.log(noise_low)
+                                + (np.log(noise_high) - np.log(noise_low))
+                                * u[i_noise])
+        if ar1:
+            theta[i_rho] = rho_low + (rho_high - rho_low) * u[i_rho]
+        if likelihood == 'student_t':  # degrees of freedom, log-uniform
+            theta[i_nu] = np.exp(np.log(nu_low)
+                                 + (np.log(nu_high) - np.log(nu_low))
+                                 * u[i_nu])
         return theta
 
     def unpack(theta):
         c = theta[:K]
         loc = theta[K:2 * K]
         dp = theta[2 * K:3 * K]
-        i = 3 * K
-        if vary_skew:
-            skew = theta[i:i + K]
-            i += K
-        else:
-            skew = np.zeros(K)
-        offset = theta[i] if fit_offset else 0.0
-        noise = theta[-1]
-        return c, loc, dp, skew, offset, noise
-
-    log_norm = -0.5 * n_data * np.log(2.0 * np.pi)
+        skew = theta[3 * K:4 * K] if vary_skew else np.zeros(K)
+        offset = theta[i_offset] if fit_offset else 0.0
+        noise = theta[i_noise]
+        rho = theta[i_rho] if ar1 else 0.0
+        nu = theta[i_nu] if likelihood == 'student_t' else None
+        return c, loc, dp, skew, offset, noise, rho, nu
 
     def loglike(theta):
-        c, loc, dp, skew, offset, noise = unpack(theta)
+        c, loc, dp, skew, offset, noise, rho, nu = unpack(theta)
         params = np.column_stack([c, loc, dp, skew])
         model = _forward(params, offset)
-        residual = (model - ys) / noise
-        value = log_norm - n_data * np.log(noise) \
-            - 0.5 * float(residual @ residual)
+        value = _residual_loglike(model - ys, noise, rho=rho, nu=nu,
+                                  gap_ratio=gap_ratio)
         return value if np.isfinite(value) else -1e300
 
     sampler = dynesty.NestedSampler(loglike, prior_transform, ndim,
@@ -10980,9 +11191,11 @@ def unmix_coercivity_bayes(x, magnetization, n_components=2,
     locations = samples[:, K:2 * K]
     dps = samples[:, 2 * K:3 * K]
     skews = samples[:, 3 * K:4 * K] if vary_skew else np.zeros_like(locations)
-    offsets = (samples[:, -2] * y_scale if fit_offset
+    offsets = (samples[:, i_offset] * y_scale if fit_offset
                else np.zeros(len(samples)))
-    noises = samples[:, -1] * y_scale
+    noises = samples[:, i_noise] * y_scale
+    rhos = samples[:, i_rho] if ar1 else None
+    nus = samples[:, i_nu] if likelihood == 'student_t' else None
     deltas = skews / np.sqrt(1.0 + skews ** 2)
     means_log = locations + dps * deltas * np.sqrt(2.0 / np.pi)
     sd_logs = dps * np.sqrt(1.0 - 2.0 * deltas ** 2 / np.pi)
@@ -11004,6 +11217,38 @@ def unmix_coercivity_bayes(x, magnetization, n_components=2,
     }
 
     param_summary = _summarize_component_samples(derived, K)
+
+    # posterior mass against the component prior bounds, each in the
+    # coordinate in which its prior is uniform. The noise-model parameters
+    # are not checked: rho near 1 is common and expected in measurement
+    # space, and its posterior is available in the samples.
+    binding_entries = []
+    for k in range(K):
+        if mean_bounds is not None:
+            binding_entries.append(('mean_log10_B', k + 1, means_log[:, k],
+                                    *mean_bounds[k], False))
+        elif location_bounds is not None:
+            binding_entries.append(('location', k + 1, locations[:, k],
+                                    *location_bounds[k], False))
+        else:
+            binding_entries.append(('mean_log10_B', k + 1, means_log[:, k],
+                                    *location_range, False))
+        binding_entries.append(('dp', k + 1, dps[:, k], *dp_bounds[k], True))
+        if vary_skew:
+            binding_entries.append(('skew', k + 1, skews[:, k],
+                                    *skew_bounds[k], False))
+    prior_binding = _prior_binding_table(binding_entries)
+    if prior_binding['binding'].any():
+        flagged = prior_binding[prior_binding['binding']]
+        described = ', '.join(
+            f'{row.parameter} (component {row.component})'
+            + (' at its lower bound' if row.frac_at_low >= row.frac_at_high
+               else ' at its upper bound')
+            for row in flagged.itertuples())
+        warnings.warn(
+            f'Bayesian unmixing: posterior piled against prior bounds: '
+            f'{described}. The result there reflects the prior window as '
+            f'much as the data; see result["bayes"]["prior_binding"].')
 
     # posterior-median parameter table in the standard result format
     median_params = np.column_stack([
@@ -11069,6 +11314,11 @@ def unmix_coercivity_bayes(x, magnetization, n_components=2,
     curves = _percentile_curve_bands(x_grid, total_curves, comp_curves)
 
     initial_df = pd.DataFrame(median_params, columns=UNMIX_PARAM_COLUMNS)
+    noise_samples = {'offset': offsets, 'noise': noises}
+    if ar1:
+        noise_samples['rho'] = rhos
+    if likelihood == 'student_t':
+        noise_samples['nu'] = nus
     return {
         'method': 'bayes',
         'space': space,
@@ -11092,10 +11342,15 @@ def unmix_coercivity_bayes(x, magnetization, n_components=2,
         'bayes': {
             'param_summary': param_summary,
             'samples': {**{name: values for name, values in derived.items()},
-                        'offset': offsets, 'noise': noises},
+                        **noise_samples},
             'logz': stats['logz'],
             'logzerr': stats['logzerr'],
             'noise': float(np.median(noises)),
+            'rho': float(np.median(rhos)) if ar1 else None,
+            'nu': float(np.median(nus)) if likelihood == 'student_t' else None,
+            'likelihood': likelihood,
+            'ar1': ar1,
+            'prior_binding': prior_binding,
             'ncall': int(ns_results.ncall.sum()),
             'niter': int(ns_results.niter),
             'nlive': nlive,
