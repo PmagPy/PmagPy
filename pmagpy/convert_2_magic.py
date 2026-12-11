@@ -13237,6 +13237,17 @@ def s_magic(sfile, anisfile="specimens.txt", dir_path=".", atype="AMS",
 
 ### SUFAR 4 ASC conversion
 
+def _rotate_s(s, angle):
+    """
+    Rotate a tensor in s format (s1..s6 = x11, x22, x33, x12, x23, x13) by angle
+    degrees about the z axis (declinations increase by angle).
+    """
+    a = pmag.s2a(s)
+    r = np.radians(angle)
+    R = np.array([[np.cos(r), -np.sin(r), 0.], [np.sin(r), np.cos(r), 0.], [0., 0., 1.]])
+    return list(pmag.a2s(R.dot(a).dot(R.T)))
+
+
 def sufar4(ascfile, meas_output='measurements.txt', spec_infile=None, 
            spec_outfile='specimens.txt', samp_outfile='samples.txt',
            site_outfile='sites.txt', specnum=0, sample_naming_con='1', user="",
@@ -13280,7 +13291,8 @@ def sufar4(ascfile, meas_output='measurements.txt', spec_infile=None,
     input_dir_path : str
         input file directory IF different from dir_path, default ""
     or_con : int
-        Orientation convention, default is False
+        Orientation convention (see below), default False: the AGICO
+        orientation parameters of each block are used
     preserve_case : bool
         the default is to put names into lower case
 
@@ -13290,6 +13302,19 @@ def sufar4(ascfile, meas_output='measurements.txt', spec_infile=None,
 
     Info
     --------
+    Orientation:
+        By default Azi and Dip are read with the AGICO orientation parameters
+        (O.P. P1-P4) of each block, as in rs3 and the Remasoft manual: P3 and
+        P2 give the azimuth and dip of the 12 o'clock line of the frontal
+        side, which are written as the sample azimuth and dip; for P1 = 6 (the
+        fiducial mark at 6 o'clock) the opposite line is written; for P1 = 3
+        or 9 the specimen tensor is rotated by 30 * P1 degrees about the
+        specimen z axis, from the fiducial mark to the 12 o'clock line, which
+        the description of the record says. P4 is 0 if the bedding (F1) is
+        given as dip direction/dip, 90 if as strike (right-hand rule)/dip.
+        P1 and P3 must be 12, 3, 6 or 9, and P2 and P4 0 or 90. If or_con is
+        given, Azi and Dip are converted with that convention instead and
+        P1-P3 are not used.
     Sample naming convention:
         [1] XXXXY: where XXXX is an arbitrary length site designation and Y
             is the single character sample designation.  e.g., TG001a is the
@@ -13359,6 +13384,7 @@ def sufar4(ascfile, meas_output='measurements.txt', spec_infile=None,
     aniso_sigma_col = 'aniso_s_sigma'
     aniso_unit_col = 'aniso_s_unit'
     aniso_tilt_corr_col = 'aniso_tilt_correction'
+    aniso_description_col = 'description'
     meas_table_name = 'measurements'
     spec_table_name = 'specimens'
     samp_table_name = 'samples'
@@ -13418,6 +13444,7 @@ def sufar4(ascfile, meas_output='measurements.txt', spec_infile=None,
         words = line.split()
         if "ANISOTROPY" in words:  # first line of data for the spec
             MeasRec, AniRec, SpecRec, SampRec, SiteRec = {}, {}, {}, {}, {}
+            bed_dip, dip_direction, rotation = "", "", 0.
             if specname:
                 if preserve_case:
                     specimen = ascfile.split('.')[0]+words[0]
@@ -13482,45 +13509,75 @@ def sufar4(ascfile, meas_output='measurements.txt', spec_infile=None,
             else:
                 AniRec[aniso_n_col] = "15"
         if 'Azi' in words and isspec == '0':
-            az = float(words[1])
-            P1 = float(words[4])
-            P2 = float(words[5])
-            P3 = float(words[6])
-            # P4 relates to a fabric or bedding measurement -- not dealt with
-            # here
-            P4 = float(words[7])
-            az = az + P1 * 360. / 12. - P3 * 360. / 12.
-            if az >= 360:
-                az = az - 360
-            elif az <= -360:
-                az = az + 360
-            labaz = az
-            if not or_con:SampRec[azimuth_col] = str(round(az, 1))
+            # AGICO orientation parameters (O.P.), as in the Remasoft manual:
+            # P1 clock position of the fiducial mark (specimen X axis), P2 0 if
+            # Dip is the dip of the frontal side, 90 if it is the plunge of the
+            # core axis, P3 clock position of the direction whose azimuth (Azi)
+            # was measured, P4 0 if the bedding is given as dip direction/dip,
+            # 90 if as strike (right-hand rule)/dip
+            field_az = float(words[1])
+            P1, P2, P3, P4 = [int(word) for word in words[4:8]]
+            if P1 not in (12, 3, 6, 9) or P3 not in (12, 3, 6, 9) or P2 not in (0, 90) or P4 not in (0, 90):
+                message = '{}: orientation parameters (O.P.) {} {} {} {} are not supported'.format(
+                    specimen, P1, P2, P3, P4)
+                print('-E- ' + message)
+                return False, message
         if 'Dip' in words:
             # convert actual volume to m^3 from cm^3
             SpecRec[spec_volume_col] = '%8.3e' % (float(words[10]) * 1e-6)
-            dip = float(words[1])
-            if P2 == 90:
-                dip = dip - 90.
-            labdip = dip
-            if not or_con:SampRec[samp_dip_col] = str(round(dip, 1))
+            field_dip = float(words[1])
+            if or_con:
+                # the orientation convention given replaces P1-P3: Azi and Dip
+                # are read as mag_azimuth and field_dip of that convention
+                lab_orientation = pmag.orient(field_az, field_dip, or_con)
+                if lab_orientation is None:
+                    message = 'orientation convention {} is not supported'.format(or_con)
+                    print('-E- ' + message)
+                    return False, message
+                labaz, labdip = lab_orientation
+            else:
+                # azimuth and dip of the 12 o'clock line of the frontal side
+                labaz = (field_az - 30. * P3) % 360.
+                if P2 == 90:
+                    labdip = field_dip - 90.
+                else:
+                    labdip = -field_dip
+                if P1 == 6:
+                    # the X axis is the opposite line
+                    labaz, labdip = (labaz + 180.) % 360., -labdip
+                elif P1 in (3, 9):
+                    # rotate the specimen tensor from the fiducial mark to the 12 o'clock line
+                    rotation = 30. * P1
+            labdip = labdip + 0.  # no -0.0
+            SampRec[azimuth_col] = str(round(labaz, 1))
+            SampRec[samp_dip_col] = str(round(labdip, 1))
         if 'T1' in words and 'F1' in words:
             k += 2  # read in fourth line down
             line = Data[k]
             rec = line.split()
             dd = rec[1].split('/')
-            dip_direction = int(dd[0]) + 90
+            dip_direction = float(dd[0]) % 360.
+            if P4 == 90:  # strike, right-hand rule
+                dip_direction = (dip_direction + 90.) % 360.
             SampRec[bed_dip_direction_col] = '%i' % (dip_direction)
             SampRec[bed_dip_col] = dd[1]
             bed_dip = float(dd[1])
         if "Mean" in words:
+            # SUFAR: field, mean susceptibility, error; SAFYR and Safyr: field,
+            # frequency (F1, F2, F3), mean, error; SUSAR: mean, norming factor, error
+            susar = words[0] == 'Mean'
             k += 4  # read in fourth line down
             line = Data[k]
             rec = line.split()
-            MeasRec[chi_vol_col] = rec[1]
-            sigma = .01 * float(rec[2]) / 3.
+            if susar:
+                mean, err = rec[0], rec[2]
+            elif rec[1].startswith('F'):
+                mean, err = rec[2], rec[3]
+            else:
+                mean, err = rec[1], rec[2]
+            MeasRec[chi_vol_col] = mean
+            sigma = .01 * float(err) / 3.
             AniRec[aniso_sigma_col] = '%7.4f' % (sigma)
-            AniRec[aniso_unit_col] = 'SI'
         if "factors" in words:
             k += 4  # read in second line down
             line = Data[k]
@@ -13538,6 +13595,11 @@ def sufar4(ascfile, meas_output='measurements.txt', spec_infile=None,
             s5_val = '%7.4f' % (float(rec[6]) / 3.)
             s6_val = '%7.4f' % (float(rec[7]) / 3.)
             vals = (s1_val, s2_val, s3_val, s4_val, s5_val, s6_val)
+            if rotation:
+                rotated = _rotate_s([float(v) for v in vals], rotation)
+                vals = tuple('%7.4f' % v for v in rotated)
+                AniRec[aniso_description_col] = ("tensor rotated by {:.0f} degrees about the specimen z axis, "
+                                                 "from the fiducial mark to the 12 o'clock line (AGICO P1 = {})").format(rotation, P1)
             AniRec['aniso_s'] = ":".join([v.strip() for v in vals])
             #
             AniRec[aniso_tilt_corr_col] = '-1'
@@ -13547,19 +13609,10 @@ def sufar4(ascfile, meas_output='measurements.txt', spec_infile=None,
                 AniRecG[key] = AniRec[key]
             for key in list(AniRec.keys()):
                 AniRecT[key] = AniRec[key]
-            if or_con: 
-                az,dip=pmag.orient(labaz,labdip,or_con)
-                SampRec[samp_dip_col]=str(round(dip,1))
-                SampRec[azimuth_col]=str(round(az,1))
-                labaz = az
-                labdip = dip
-            sbar = []
-            sbar.append(float(s1_val))
-            sbar.append(float(s2_val))
-            sbar.append(float(s3_val))
-            sbar.append(float(s4_val))
-            sbar.append(float(s5_val))
-            sbar.append(float(s6_val))
+            # the rotation note is about the specimen coordinates only
+            AniRecG.pop(aniso_description_col, None)
+            AniRecT.pop(aniso_description_col, None)
+            sbar = [float(v) for v in vals]
             sbarg = pmag.dosgeo(sbar, labaz, labdip)
             s1_g = '%12.10f' % (sbarg[0])
             s2_g = '%12.10f' % (sbarg[1])
