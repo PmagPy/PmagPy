@@ -827,7 +827,7 @@ def _2g_asc(dir_path=".", mag_file="", meas_file='measurements.txt',
                       'bed_dip','bed_dip_direction']
     site_reqd_columns=['site','location','lat','lon','geologic_classes','geologic_types','lithologies',\
                       'citations','method_codes']
-    loc_reqd_columns=['location','location_type','geologic_classes','geologic_types','lithologies',\
+    loc_reqd_columns=['location','location_type','geologic_classes','lithologies',\
                       'citations','method_codes','lat_s','lat_n','lon_w','lon_e','age_low','age_high',\
                      'age_unit']
     meta_dict={}
