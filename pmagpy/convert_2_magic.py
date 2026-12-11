@@ -6212,6 +6212,7 @@ def iodp_samples(samp_file, output_samp_file=None, output_dir_path='.',
         text_key = "Text identifier"
     elif "Text ID" in keys:
         text_key = "Text ID"
+    date_key = ""
     if "Sample Date Logged" in keys:
         date_key = "Sample Date Logged"
     elif "Sample date logged" in keys:
@@ -6281,20 +6282,10 @@ def iodp_samples(samp_file, output_samp_file=None, output_dir_path='.',
                     SampRec['sample_volume'] = '1'
                 if comp_depth_key != "":
                     SampRec[composite_depth] = ODPRec[comp_depth_key]
-                dates = ODPRec[date_key].split()
-                if '/' in dates[0]:  # have a date
-                    mmddyy = dates[0].split('/')
-                    yyyy = '20' + mmddyy[2]
-                    mm = mmddyy[0]
-                    if len(mm) == 1:
-                        mm = '0' + mm
-                    dd = mmddyy[1]
-                    if len(dd) == 1:
-                        dd = '0' + dd
-                    date = yyyy + ':' + mm + ':' + \
-                        dd + ':' + dates[1] + ":00.00"
-                else:
-                    date = ""
+                date = ""
+                if date_key:
+                    date = iodp_sample_date(ODPRec[date_key], utc=(date_key == "Timestamp (UTC)"),
+                                            data_model_num=data_model_num)
                 SampRec[timestamp] = date
                 if data_model_num == 3:
                     # MagIC 3 keeps these in the specimens, sites and locations tables
@@ -6338,6 +6329,42 @@ def iodp_samples(samp_file, output_samp_file=None, output_dir_path='.',
             recs, _ = pmag.fillkeys(recs)
             pmag.magic_write(out, recs, dtype)
     return True, samp_out
+
+
+def iodp_sample_date(value, utc=False, data_model_num=3):
+    """
+    Convert the date of a LIMS sample export to a MagIC timestamp.
+
+    LIMS sample exports give the date the sample was logged as M/D/YY H:MM
+    (e.g. 6/18/10 14:02, Exp. 318) or YYYY-MM-DD HH:MM:SS (LORE, 2019). Only
+    the "Timestamp (UTC)" column states its time zone; the "Date sample
+    logged" columns do not, so their timestamps are written without one.
+
+    Args:
+        value (str): the date as given in the file
+        utc (bool): the column is in UTC, default False
+        data_model_num (int): MagIC data model, 3 (ISO 8601) or 2
+            (yyyy:mm:dd:hh:mm:ss.00), default 3
+
+    Returns:
+        str: the timestamp, or "" if the value is blank or not a date
+    """
+    value = value.strip().strip('"')
+    if not value:
+        return ""
+    for fmt in ['%m/%d/%y %H:%M', '%m/%d/%Y %H:%M', '%m/%d/%y %H:%M:%S', '%m/%d/%Y %H:%M:%S',
+                '%Y-%m-%d %H:%M:%S', '%Y-%m-%d %H:%M', '%Y-%m-%dT%H:%M:%S']:
+        try:
+            date = datetime.datetime.strptime(value, fmt)
+            break
+        except ValueError:
+            continue
+    else:
+        print('-W- could not read the date {}; the timestamp is left blank'.format(value))
+        return ""
+    if int(data_model_num) == 2:
+        return date.strftime('%Y:%m:%d:%H:%M:%S.00')
+    return date.strftime('%Y-%m-%dT%H:%M:%S') + ('Z' if utc else '')
 
 
 def iodp_sample_names(df):

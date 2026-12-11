@@ -616,6 +616,45 @@ class TestIodpSamples:
         assert list(locations.location) == ['U1359B']
         assert locations.expedition_name[0] == 318
 
+    def test_timestamps_are_iso(self, samples_out):
+        """
+        the date logged (6/18/10 14:02) is written as an ISO 8601 timestamp,
+        which MagIC accepts (the data model 2 form 2010:06:18:14:02:00.00 is
+        refused); the column gives no time zone, so none is written
+        """
+        (ran, samp_file), out = samples_out
+        samples = read_table(samp_file)
+        assert samples.timestamp[0] == '2010-06-18T14:02:00'
+        assert samples.timestamp.str.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:00').all()
+        assert all(magic_validation.is_timestamp(value) for value in samples.timestamp)
+
+    @pytest.mark.parametrize('folder, fname, first', [
+        (os.path.join(WD, 'data_files', 'UTESTA'), 'samples-XXX-UTEST-A.csv', '2015-04-10T03:04:00'),
+        (U999A_DIR, 'samples_17_5_2019.csv', '2019-01-31T13:33:14')])
+    def test_date_layouts(self, tmp_path, folder, fname, first):
+        """
+        a one-digit hour (4/10/15 3:04, UTESTA) is padded, and the LORE layout
+        (2019-01-31 13:33:14, U999A), which gave no timestamp, is read
+        """
+        ran, samp_file = convert.iodp_samples(fname, input_dir_path=folder, output_dir_path=str(tmp_path))
+        assert ran
+        samples = read_table(samp_file)
+        assert samples.timestamp[0] == first
+        assert all(magic_validation.is_timestamp(value) for value in samples.timestamp)
+
+    @pytest.mark.parametrize('value, utc, data_model_num, expected', [
+        ('6/18/10 14:02', False, 3, '2010-06-18T14:02:00'),
+        ('2019-01-31 13:33:14', True, 3, '2019-01-31T13:33:14Z'),
+        ('4/10/15 3:04', False, 2, '2015:04:10:03:04:00.00'),
+        ('', False, 3, ''),
+        ('not logged', False, 3, '')])
+    def test_sample_date(self, value, utc, data_model_num, expected):
+        """
+        LIMS sample dates become MagIC timestamps; Z only for a column in UTC;
+        a blank or unreadable date gives a blank timestamp
+        """
+        assert convert.iodp_sample_date(value, utc=utc, data_model_num=data_model_num) == expected
+
     def test_keeps_other_records(self, tmp_path):
         """
         records already in the specimens, sites and locations tables are kept,
