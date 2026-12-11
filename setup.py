@@ -5,13 +5,10 @@ import glob
 from pmagpy import version
 
 version_num = version.version.strip('pmagpy-')
-packages = find_packages(exclude=['programs', 'pmagpy_tests',
+packages = find_packages(exclude=['programs',
                                   'programs.conversion_scripts',
                                   'programs.conversion_scripts2',
-                                  'pmagpy_tests.examples', 'pmag_env',
-                                  'pmagpy_tests.examples.my_project',
-                                  'pmagpy_tests.examples.empty_dir',
-                                  'pmagpy_tests.examples.my_project_with_errors'])
+                                  'pmag_env'])
 packages.append('pmag_env')
 
 
@@ -84,16 +81,13 @@ setup(
         'Development Status :: 4 - Beta',
         'License :: OSI Approved :: BSD License',
         'Programming Language :: Python :: 3',
-        'Programming Language :: Python :: 3.9',
-        'Programming Language :: Python :: 3.10',
-        'Programming Language :: Python :: 3.11',
         'Programming Language :: Python :: 3.12',
         'Programming Language :: Python :: 3.13',
     ],
 
     keywords='geology paleomagnetism',
 
-    python_requires='>=3.9',
+    python_requires='>=3.12',
 
     install_requires=[
         'numpy',

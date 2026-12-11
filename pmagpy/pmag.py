@@ -1,3 +1,4 @@
+import bisect
 import math
 import os
 import sys
@@ -1612,10 +1613,12 @@ def find_dmag_rec(s, data, **kwargs):
     units : list of units found ['T','K','J'] for tesla, kelvin or joules
     """
     if 'version' in list(kwargs.keys()) and kwargs['version'] == 3:
+        # data model 3 keeps the good/bad flag of a measurement in 'quality'
+        flag_key = 'quality' if 'quality' in data.columns else 'flag'
         # convert dataframe to list of dictionaries
         data = data.to_dict('records')
         spec_key, dec_key, inc_key = 'specimen', 'dir_dec', 'dir_inc'
-        flag_key, temp_key, ac_key = 'flag', 'treat_temp', 'treat_ac_field'
+        temp_key, ac_key = 'treat_temp', 'treat_ac_field'
         meth_key = 'method_codes'
         power_key, time_key = 'treat_mw_power', 'treat_mw_time'
         Mkeys = ['magn_moment', 'magn_volume', 'magn_mass', 'magnitude']
@@ -1640,7 +1643,7 @@ def find_dmag_rec(s, data, **kwargs):
     units = []
     spec_meas = get_dictitem(data, spec_key, s, 'T')
     for rec in spec_meas:
-        if flag_key not in list(rec.keys()):
+        if flag_key not in list(rec.keys()) or rec[flag_key] != 'b':
             rec[flag_key] = 'g'
         skip = 1
         tr = ""
@@ -2721,7 +2724,12 @@ def domean(data, start, end, calculation_type):
     tensor. Free lines point along the vector removed between the first and
     last steps. Anchored lines point toward the selected steps (along their
     vector sum), whichever of the first and last steps is the larger.
-    'specimen_dang' is not returned for anchored lines. A vector mean
+    'specimen_dang' is not returned for anchored lines. A line with the
+    origin ('DE-BFL-O') is a free line fit to the selected steps and the
+    origin, which is added as a point: the line passes through the centre of
+    mass of the N steps and the origin, the mean of N + 1 points.
+    'specimen_n' is the number of steps, N: the origin is not a
+    measurement, and the method code says it was used. A vector mean
     ('DE-VM') is the direction of the sum of the selected steps, including
     their intensities; it has no MAD, and its 'specimen_dang' is -1.
     """
@@ -2769,7 +2777,9 @@ def domean(data, start, end, calculation_type):
         X.append(cart)
     if calculation_type == 'DE-BFL-O':  # include origin as point
         X.append([0., 0., 0.])
-        # pass
+        # the origin is one of the points: the centre of mass is the mean of
+        # the selected steps and the origin (not of the steps alone)
+        Nrec += 1.
     if calculation_type == 'DE-FM':  # for fisher means
         fpars = fisher_mean(fdata)
         mpars["specimen_direction_type"] = 'l'
@@ -2827,8 +2837,13 @@ def domean(data, start, end, calculation_type):
         print("Error in calculation")
         return mpars
     v1, v3 = V[0], V[2]
+    # eigenvalues that are zero can come out slightly negative from rounding: for a free line
+    # through two steps the centred points are collinear and the second and third are zero, and
+    # a negative sum would make the MAD NaN instead of 0
     if t[2] < 0:
         t[2] = 0  # make positive
+    if t[1] < 0:
+        t[1] = 0
     if calculation_type == 'DE-BFL-A':
         # anchored line: the principal eigenvector of the orientation tensor
         # taken about the origin (Kirschvink, 1980). The line passes through
@@ -2903,8 +2918,9 @@ def domean(data, start, end, calculation_type):
     mpars["specimen_dec"] = Dir[0]
     mpars["specimen_inc"] = Dir[1]
     mpars["specimen_mad"] = MAD
-    # mpars["specimen_n"]=int(Nrec)
-    mpars["specimen_n"] = len(X)
+    # the number of steps in the fit: for DE-BFL-O the origin is not a measurement (its use is
+    # given by the method code)
+    mpars["specimen_n"] = len(fdata)
     mpars["specimen_dang"] = dang[0]
     mpars["measurement_step_min"] = indata[start0][0]
     mpars["measurement_step_max"] = indata[end0][0]
@@ -9073,19 +9089,20 @@ def doigrf(lon, lat, alt, date, **kwargs):
     Optional Parameters
     -------------------
     coeffs : if True, then return the gh coefficients
-    mod  : model to use ('arch3k','cals3k','pfm9k','hfm10k','cals10k.2','cals10k.1b','cals10k','shadif14k','shawq2k','shawqIA','ggf100k')
+    mod  : model to use ('arch3k','cals3k','pfm9k','pfm9k.2','hfm10k','cals10k.2','cals10k.1b','cals10k','shadif14k','shawq2k','shawqIA','ggf100k')
         arch3k (Korte et al., 2009)
         cals3k (Korte and Constable, 2011)
         cals10k.1b (Korte et al., 2011)
         cals10k (legacy alias for cals10k.1b)
         pfm9k  (Nilsson et al., 2014)
+        pfm9k.2 (Nilsson et al., 2022) [posterior mean, from -7500 to 2000 only]
         hfm.OL1.A1 (Constable et al., 2016)
         cals10k.2 (Constable et al., 2016)
         shadif14k (Pavon-Carrasco et al., 2014)
         shawq2k (Campuzano et al., 2019)
         shawqIA (Osete et al., 2020)
         ggf100k (Panovska et al., 2018) [from -98050 to 1990 only]
-          NB : the first four of these models, are constrained to agree
+          NB : arch3k, cals3k, cals10k.1b and pfm9k are constrained to agree
                with gufm1 (Jackson et al., 2000) for the past four centuries
     Raises
     ------
@@ -9133,6 +9150,7 @@ def doigrf(lon, lat, alt, date, **kwargs):
         'arch3k': cf.get_arch3k,
         'cals3k': cf.get_cals3k,
         'pfm9k': cf.get_pfm9k,
+        'pfm9k.2': cf.get_pfm9k_2,
         'hfm10k': cf.get_hfm10k,
         'cals10k.2': cf.get_cals10k_2,
         'cals10k.1b': cf.get_cals10k,
@@ -9174,6 +9192,21 @@ def doigrf(lon, lat, alt, date, **kwargs):
         x, y, z, f = magsyn(gh, sv, date, date, itype, alt, colat, lon)
         if 'coeffs' in list(kwargs.keys()):
             return gh
+        return x, y, z, f
+    if model_name == 'pfm9k.2':
+        # pfm9k.2 is tabulated every 50 years over its whole range, so it is
+        # used up to 2000 rather than handing over to IGRF at 1900.
+        start, end = psvmodels[0], psvmodels[-1]
+        if date < start or date > end:
+            raise ValueError("pfm9k.2 is only valid from %s to %s"
+                             % (start, end))
+        i = min(bisect.bisect_right(psvmodels, date) - 1, len(psvmodels) - 2)
+        model = psvmodels[i]
+        gh = psvcoeffs[i]
+        sv = (psvcoeffs[i + 1] - gh) / float(psvmodels[i + 1] - model)
+        x, y, z, f = magsyn(gh, sv, model, date, itype, alt, colat, lon)
+        if 'coeffs' in list(kwargs.keys()):
+            return gh + sv * (date - model)
         return x, y, z, f
     if date < -100000:
         print('too old')
@@ -9924,6 +9957,31 @@ def measurements_methods(meas_data, noave):
     return SpecOuts
 
 
+def _keep_tail_check_marks_of_whole_runs(records):
+    """
+    For measurements_methods3: leave the "_tail_check" mark only on runs of
+    consecutive records with the same treatment (the replicates vspec_magic3
+    averages) in which every record is marked.
+    """
+    if not records:
+        return
+    keys = [key for key in ["treat_temp", "treat_temp_decay_rate", "treat_temp_dc_on", "treat_temp_dc_off",
+                            "treat_ac_field", "treat_ac_field_decay_rate", "treat_ac_field_dc_on",
+                            "treat_ac_field_dc_off", "treat_dc_field", "treat_dc_field_decay_rate",
+                            "treat_dc_field_ac_on", "treat_dc_field_ac_off", "treat_dc_field_phi",
+                            "treat_dc_field_theta", 'description'] if key in records[0]]
+    state = lambda rec: tuple(str(rec.get(key, "")).strip() for key in keys)
+    run = [records[0]]
+    for rec in records[1:] + [None]:
+        if rec is not None and state(rec) == state(run[-1]):
+            run.append(rec)
+            continue
+        if not all(r.get("_tail_check") for r in run):
+            for r in run:
+                r.pop("_tail_check", None)
+        run = [rec]
+
+
 def measurements_methods3(meas_data, noave,savelast=False):
     """
     Add necessary method codes, experiment names, sequence, etc.
@@ -9953,6 +10011,12 @@ def measurements_methods3(meas_data, noave,savelast=False):
             if 'quality' not in list(rec.keys()):
                 rec['quality'] = 'g'
             tmpmeths = rec['method_codes'].split(":")
+            # a pTRM tail check coded by the converter: the passes below tell tail checks from
+            # the order of the steps, and miss one that does not follow the in-field step at
+            # its temperature (e.g. after an additivity check, as in the MT4 protocol of
+            # ThellierTool); it is marked here and given its code after them
+            if "LT-PTRM-MD" in tmpmeths:
+                rec["_tail_check"] = True
             meths = []
             if 'LP-HYS' in tmpmeths:
                 HYS = 1  # catch these!
@@ -10076,6 +10140,10 @@ def measurements_methods3(meas_data, noave,savelast=False):
         if savelast:
             NewSpecs=NewSpecs[-1] # just keep thelast one
         elif not noave:
+            # vspec_magic3 averages each run of consecutive records with the same treatment and
+            # keeps the last record of the run; it is a tail check only if every record of the
+            # run is one (a zero-field step and the tail check after it are averaged together)
+            _keep_tail_check_marks_of_whole_runs(NewSpecs)
             # averages replicate measurements, returns treatment keys that are
             # being used
             vdata, treatkeys = vspec_magic3(NewSpecs)
@@ -10317,8 +10385,10 @@ def measurements_methods3(meas_data, noave,savelast=False):
     #
     # check if this start a new temperature step of a infield/zerofield pair
     #
-                    # new pair?
-                    if float(rec["treat_temp"]) > float(rec_bak["treat_temp"]) and "LT-PTRM-I" not in methbak:
+                    # new pair? (a tail check coded by the converter is not one)
+                    if rec.get("_tail_check"):
+                        pass
+                    elif float(rec["treat_temp"]) > float(rec_bak["treat_temp"]) and "LT-PTRM-I" not in methbak:
                         if "LT-T-I" in meths:  # infield of this pair
                             IZorZI = "LP-PI-TRM-IZ"
                             IZ = 1  # at least one IZ pair
@@ -10345,6 +10415,10 @@ def measurements_methods3(meas_data, noave,savelast=False):
                             methcodes = methcodes + "LT-PTRM-MD"
                             meths = methcodes.split(":")
                             MD = 1
+                    if rec.pop("_tail_check", False) and "LT-PTRM-MD" not in meths:
+                        # a tail check that the order of the steps did not show, coded as one is above
+                        meths = ["LT-PTRM-MD"]
+                        MD = 1
     # fix method codes
                     if "LT-PTRM-I" not in meths and "LT-PTRM-MD" not in meths and IZorZI not in meths:
                         meths.append(IZorZI)
@@ -10464,6 +10538,8 @@ def measurements_methods3(meas_data, noave,savelast=False):
         rec['measurement']=newex+'-'+str(num)
         num+=1
         SpecOutsNoColons.append(rec)
+    for rec in SpecOutsNoColons:
+        rec.pop("_tail_check", None)  # a mark not used (e.g. outside a Thellier experiment)
     return SpecOutsNoColons
 
 
@@ -12336,7 +12412,7 @@ def do_mag_map(date, lon_0=0, alt=0, file="", mod="cals10k",resolution='low'):
 
     Optional Parameters
     -------------------
-    mod  = model to use ('arch3k','cals3k','pfm9k','hfm10k','cals10k.2','shadif14k','cals10k.1b','cals10k','shawq2k','shawqIA','ggf100k','custom')
+    mod  = model to use ('arch3k','cals3k','pfm9k','pfm9k.2','hfm10k','cals10k.2','shadif14k','cals10k.1b','cals10k','shawq2k','shawqIA','ggf100k','custom')
            cals10k is a legacy alias for cals10k.1b
     file = l m g h formatted filefor custom model
     lon_0 : central longitude for Hammer projection

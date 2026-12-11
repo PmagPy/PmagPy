@@ -180,6 +180,37 @@ class TestDoigrfPaleoModels:
         with pytest.raises(ValueError):
             pmag.doigrf(0, 45, 0, date, mod='ggf100k')
 
+    def test_pfm9k_2_coefficients_match_reference_at_epoch(self):
+        """pfm9k.2 g10 at the first epoch matches pfm9k2-mean.txt."""
+        gh = pmag.doigrf(0, 45, 0, -7500, mod='pfm9k.2', coeffs=True)
+        assert_allclose(gh[0], -28770.60643, rtol=1e-9)
+
+    def test_pfm9k_2_loader_shape(self):
+        """pfm9k.2 has 191 fifty-year epochs padded to 120 coefficients."""
+        models, coeffs = cf.get_pfm9k_2()
+        assert models == list(range(-7500, 2001, 50))
+        assert coeffs.shape == (191, 120)
+        assert not coeffs[:, 35:].any()
+
+    def test_pfm9k_2_interpolates_linearly_between_epochs(self):
+        """Midway between epochs the coefficients are the epoch mean."""
+        models, coeffs = cf.get_pfm9k_2()
+        i = models.index(1000)
+        gh = pmag.doigrf(0, 45, 0, 1025, mod='pfm9k.2', coeffs=True)
+        assert_allclose(gh[:35], (coeffs[i, :35] + coeffs[i + 1, :35]) / 2)
+
+    @pytest.mark.parametrize("date", [-7500, 1925, 2000])
+    def test_pfm9k_2_range_is_valid(self, date):
+        """pfm9k.2 accepts its whole range, including the final epoch."""
+        _, _, _, f = pmag.doigrf(0, 45, 0, date, mod='pfm9k.2')
+        assert 10000 < f < 100000
+
+    @pytest.mark.parametrize("date", [-7501, 2001])
+    def test_pfm9k_2_outside_valid_range_raises(self, date):
+        """pfm9k.2 is only defined from -7500 to 2000."""
+        with pytest.raises(ValueError):
+            pmag.doigrf(0, 45, 0, date, mod='pfm9k.2')
+
     def test_model_total_field_is_vector_magnitude(self):
         """Total field is vector magnitude for paleo models too."""
         x, y, z, f = pmag.doigrf(0, 45, 0, 1000, mod='cals10k.2')

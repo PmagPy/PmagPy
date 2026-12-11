@@ -2426,6 +2426,88 @@ def sanitize_hyst_inputs(field, magnetization, drop_nonfinite=True):
 
     return field, magnetization
 
+def drop_hyst_initial_curve(field, magnetization):
+    """Leave out an initial magnetization curve measured before the loop.
+
+    Some instruments (e.g. a variable field translation balance) record the
+    initial curve, from near zero field up to the peak field, before the two
+    branches of the loop. The first sweep is taken to be an initial curve
+    when it starts within 10 percent of the peak field from zero, ends at a
+    field extreme, and is followed by two more sweeps; it is then left out,
+    and the loop starts at the field extreme.
+
+    Parameters
+    ----------
+    field, magnetization : array_like
+        The measurements in measurement order.
+
+    Returns
+    -------
+    field, magnetization : numpy.ndarray
+        The loop without the initial curve, or the input unchanged.
+    dropped : int
+        The number of measurements left out.
+    """
+    field = np.asarray(field, dtype=float)
+    magnetization = np.asarray(magnetization, dtype=float)
+    steps = np.diff(field)
+    moving = np.flatnonzero(steps != 0)
+    if moving.size < 3:
+        return field, magnetization, 0
+    signs = np.sign(steps[moving])
+    reversals = moving[np.flatnonzero(signs[:-1] * signs[1:] < 0)] + 1
+    peak = np.max(np.abs(field))
+    if reversals.size < 2 or abs(field[0]) > 0.1 * peak:
+        return field, magnetization, 0
+    first = int(reversals[0])
+    if abs(field[first]) < 0.9 * peak:
+        return field, magnetization, 0
+    return field[first:], magnetization[first:], first
+
+
+# below this number of grid points between zero and the peak field, a loop is
+# too coarsely sampled for the gridding and the corrections of process_hyst_loop
+SPARSE_HYST_GRID_POINTS = 25
+
+
+def warn_sparse_hyst_grid(grid_field, specimen_name=''):
+    """Warn when a gridded loop has few points between zero and the peak field.
+
+    `process_hyst_loop` resamples a loop on an even grid whose step is the
+    median field step of the measurements (`build_symmetric_hyst_grid`). A
+    loop measured at few, widely or unevenly spaced fields, such as one from
+    a variable field translation balance (about 20 points a branch), gives a
+    grid with no points where Mr and Bc are measured, and too few points for
+    the drift correction and the high-field tests; its Mr and Bc can be far
+    off. Dense loops have 70 or more grid points from zero to the peak
+    field.
+
+    Parameters
+    ----------
+    grid_field : array_like
+        The gridded field values (`grid_hyst_loop`).
+    specimen_name : str, optional
+        Named in the warning.
+
+    Returns
+    -------
+    int
+        The number of grid points between zero and the peak field.
+    """
+    grid_field = np.asarray(grid_field, dtype=float)
+    peak = np.max(np.abs(grid_field))
+    n_points = int(np.sum((grid_field[:len(grid_field) // 2] > 0)))
+    if n_points < SPARSE_HYST_GRID_POINTS:
+        step = np.median(np.abs(np.diff(grid_field[:len(grid_field) // 2])))
+        warnings.warn(
+            f'{specimen_name + ": " if specimen_name else ""}the loop is gridded at a field step of '
+            f'{step:.3g} T, {n_points} points between zero and the peak field of {peak:.3g} T (fewer than '
+            f'{SPARSE_HYST_GRID_POINTS}); for a loop measured at so few fields (e.g. on a variable field '
+            'translation balance) Mr, Bc and the drift and high-field corrections are unreliable; read '
+            'them from the measured branches instead', stacklevel=3)
+    return n_points
+
+
 def split_hyst_loop(field, magnetization):
     '''
     function to split a hysteresis loop into upper and lower branches
@@ -5211,6 +5293,11 @@ def process_hyst_loop(field, magnetization, specimen_name='', show_results_table
     # clean the inputs (accepts lists/Series/text columns, drops non-finite
     # pairs, warns on apparent non-tesla field units)
     field, magnetization = sanitize_hyst_inputs(field, magnetization)
+    # an initial magnetization curve measured before the loop is not part of it
+    field, magnetization, n_initial = drop_hyst_initial_curve(field, magnetization)
+    if n_initial:
+        print(f'-I- {specimen_name}: the first {n_initial} measurements, an initial magnetization curve '
+              'up to the peak field, are left out')
     magn_unit = _normalize_magn_unit(magn_unit)
     # record the original sweep order before gridding canonicalizes it: the
     # drift correction is time-order sensitive and needs to know whether the
@@ -5219,6 +5306,7 @@ def process_hyst_loop(field, magnetization, specimen_name='', show_results_table
 
     # first grid the data into symmetric field values
     grid_fields, grid_magnetizations = grid_hyst_loop(field, magnetization)
+    warn_sparse_hyst_grid(grid_fields, specimen_name)
 
     # test linearity of the gridded loop before centering: for a loop with
     # no ferromagnetic signal the horizontal and vertical offsets cannot be
@@ -6366,13 +6454,18 @@ def plot_chi_T(
 #   Tc (typically by 10-15 degrees C, increasing with applied field).
 # * low-field susceptibility X(T): several mechanisms (para-effect, rotation
 #   against anisotropy, domain-wall motion, superparamagnetism) contribute
-#   near the ordering temperature; the Hopkinson peak marks blocking, not Tc,
-#   and the maximum-curvature and two-tangent constructions lack a rigorous
-#   physical basis (Petrovsky & Kapicka, 2006, doi:10.1029/2006JB004507) --
-#   both are robust, transition-based estimators but lie above the inflection
-#   point. The inverse-susceptibility
-#   (Curie-Weiss) extrapolation yields the paramagnetic Curie temperature
-#   theta, an upper bound on Tc.
+#   near the ordering temperature, and in fine particles the Hopkinson peak
+#   tracks blocking rather than Tc (Fabian et al., 2013). The two-tangent
+#   construction lacks a physical basis on X(T) and lies above the
+#   inflection point (Petrovsky & Kapicka, 2006, doi:10.1029/2006JB004507);
+#   the maximum-curvature estimate coincides with it (Fabian et al., 2013).
+#   Both remain robust, transition-based estimators. A linear interval in
+#   1/chi (Curie-Weiss law) shows that the signal is dominated by a phase
+#   that has passed through its transition, and Petrovsky & Kapicka (2006)
+#   take the onset of that interval as the best approximation of Tc. The
+#   extrapolated intercept theta is model dependent: for ferrimagnets 1/chi
+#   is hyperbolic just above Tc (Neel theory), so a linear fit can
+#   extrapolate below Tc.
 #
 # Systematic inter-method offsets of several to tens of degrees are expected
 # and documented on synthetic titanomagnetites by Lattard et al. (2006,
@@ -6756,11 +6849,18 @@ def curie_inverse_susceptibility(T, chi, fit_range=None, min_points=5,
     straight line is fit to 1/chi within ``fit_range`` and
     ``curie_temp = -intercept/slope`` is returned.
 
-    This is the recommended quantitative approach for low-field
-    susceptibility X(T) curves (Petrovsky & Kapicka, 2006,
-    doi:10.1029/2006JB004507). Two caveats apply: (1) theta is an upper bound
-    on the Curie temperature (theta >= Tc, with the difference depending on
-    the strength of magnetic interactions); (2) the estimate is sensitive to
+    For low-field susceptibility X(T) curves, Petrovsky & Kapicka (2006,
+    doi:10.1029/2006JB004507) recommend testing for a linear Curie-Weiss
+    interval in 1/chi, which shows that the susceptibility is dominated by a
+    phase that has passed through its ordering transition, and take the onset
+    of that interval as the best approximation of Tc. Two caveats apply to
+    theta: (1) it is a model-dependent Weiss temperature and should not
+    generally be equated with Tc. For ferrimagnets, Neel theory gives a
+    hyperbolic 1/chi just above Tc, so a linear fit to the paramagnetic
+    interval can extrapolate below Tc (Petrovsky & Kapicka report 567 C from
+    the linear fit for a synthetic magnetite whose 1/chi data reach zero at
+    570-575 C, and 581 C for a Cr-substituted hematite whose linear interval
+    begins at 590 C); (2) the estimate is sensitive to
     the choice of fitting window — the fit must be restricted to temperatures
     where the signal is fully paramagnetic, above the steep decrease, and
     where the (holder-corrected) susceptibility is still resolved above the
@@ -6768,8 +6868,9 @@ def curie_inverse_susceptibility(T, chi, fit_range=None, min_points=5,
     paramagnetic signal commonly becomes so weak that successive readings
     repeat identical values and 1/chi shows flat plateaus; including
     such quantized points flattens the fitted slope and biases theta low —
-    a theta below an independently estimated Tc (e.g., the inflection point)
-    is a red flag for this. The function detects repeated quantized values in
+    a theta that falls well below independent estimates (e.g., the
+    inflection point), by more than the few degrees expected from
+    hyperbolic curvature, is a red flag for this. The function detects repeated quantized values in
     the fitting window and attaches a warning; use ``min_chi`` or tighten
     ``fit_range`` to exclude resolution-limited points. Report the fitting
     window with the estimate.
@@ -7309,8 +7410,10 @@ _CURIE_METHOD_NOTES = {
         "al., 2013)"
     ),
     "inverse_susceptibility": (
-        "Curie-Weiss extrapolation of 1/chi; yields the paramagnetic Curie "
-        "temperature theta >= Tc (Petrovsky & Kapicka, 2006)"
+        "Curie-Weiss extrapolation of 1/chi; theta is model dependent and "
+        "can fall below Tc for ferrimagnets, whose 1/chi is hyperbolic just "
+        "above Tc; the onset of the linear interval approximates Tc "
+        "(Petrovsky & Kapicka, 2006)"
     ),
     "landau": (
         "fit of the in-field Landau equation of state (Fabian et al., 2013); "
@@ -7587,9 +7690,13 @@ def curie_temperature_estimates(
                 curie_temp = derivative_result["inflection_temp"]
                 params = {"first_derivative_min_temp":
                           derivative_result["first_derivative_min_temp"]}
+                if derivative_kwargs.get("t_range") is not None:
+                    params["t_range"] = tuple(derivative_kwargs["t_range"])
                 method_results[(branch, method)] = derivative_result
             elif method == "max_curvature":
                 curie_temp = derivative_result["max_curvature_temp"]
+                if derivative_kwargs.get("t_range") is not None:
+                    params["t_range"] = tuple(derivative_kwargs["t_range"])
                 method_results[(branch, method)] = derivative_result
             elif method == "two_tangent":
                 r = curie_two_tangent(T, y, **method_kwargs.get("two_tangent", {}))
@@ -8112,9 +8219,14 @@ def add_curie_estimates_to_specimens_table(
     Sets ``critical_temp`` (in Kelvin, per the MagIC data model) and
     ``critical_temp_type`` (controlled vocabulary; 'Curie' by default) for
     the rows whose ``experiments`` column matches ``experiment_name``, and
-    records the estimation method, branch, and uncertainty in the
-    ``description`` column so the processing choice is archived with the
-    result. Updates ``specimens_df`` in place.
+    records the estimation method, branch, uncertainty, and the temperature
+    interval(s) the estimate was computed over in the ``description`` column
+    so the processing choice is archived with the result. The intervals are
+    written in Kelvin, like ``critical_temp``: ``curie_fit_range_K`` for the
+    fitted methods (inverse susceptibility, Landau, Ms^2 extrapolation),
+    ``curie_lower_tangent_range_K`` and ``curie_upper_tangent_range_K`` for
+    the two-tangent method, and ``curie_t_range_K`` for the derivative
+    methods when a ``t_range`` was given. Updates ``specimens_df`` in place.
 
     Parameters
     ----------
@@ -8202,6 +8314,27 @@ def add_curie_estimates_to_specimens_table(
         curie_description["curie_temp_stderr"] = round(
             float(row["curie_temp_stderr"]), 2
         )
+
+    # archive the temperature interval(s) the estimate was computed over,
+    # converted to Kelvin to match critical_temp, since the choice of window
+    # can shift an estimate by far more than its formal uncertainty
+    params = row["params"] if isinstance(row["params"], dict) else {}
+    interval_keys = {
+        "fit_range": "curie_fit_range_K",
+        "lower_range": "curie_lower_tangent_range_K",
+        "upper_range": "curie_upper_tangent_range_K",
+        "t_range": "curie_t_range_K",
+    }
+    for param_key, description_key in interval_keys.items():
+        interval = params.get(param_key)
+        if interval is None:
+            continue
+        interval_K = convert_temperature(
+            np.asarray(interval, dtype=float), row["temp_unit"], "K"
+        )
+        curie_description[description_key] = [
+            round(float(value), 2) for value in interval_K
+        ]
 
     # merge with any existing description without destroying it: a dict
     # literal is updated in place, while free text is preserved and the
@@ -8469,7 +8602,8 @@ def process_backfield_data(experiment, field='treat_dc_field', magnetization='ma
         Fraction of the data to be used for LOWESS smoothing, value must be between 0 and 1
     drop_first : bool
         Whether to drop the first data point or not
-        in some cases you may want to drop the first data point to avoid negative log values
+        in some cases you may want to drop the first data point to avoid negative log values.
+        The first point is always dropped when its field is zero or positive.
     
     Returns
     -------
@@ -8481,8 +8615,9 @@ def process_backfield_data(experiment, field='treat_dc_field', magnetization='ma
     assert isinstance(drop_first, bool), 'drop_first must be a boolean'
     
     experiment = experiment.reset_index(drop=True)
-    # check and make sure to force drop first row if the first treat field is in the wrong direction
-    if experiment[field].iloc[0] > 0:
+    # drop the first row if its field is in the wrong direction, or zero: a curve that starts with
+    # the saturation remanence at zero field (as from a VFTB) has no logarithm of the field there
+    if experiment[field].iloc[0] >= 0:
         drop_first = True
     if drop_first:
         experiment = experiment.iloc[1:].reset_index(drop=1)
@@ -10546,6 +10681,41 @@ def _ordered_uniform_transform(u, low, high):
     return low + (high - low) * ordered
 
 
+def _ordered_mean_locations(u, dp, skew, low, high):
+    """
+    Default Bayesian-unmixing location prior: components ordered by mean.
+
+    Maps unit-cube draws to component MEAN coercivities (log10 mT) that are
+    ordered uniform order statistics on [low, high], and returns the
+    skew-normal location parameters that give those means for the sampled
+    dispersions and skews (location = mean - dp * delta * sqrt(2/pi), with
+    delta = skew / sqrt(1 + skew**2)). Ordering the means rather than the
+    locations keeps component 1 the lower-coercivity component whatever the
+    skews: a strongly skewed component's mean can lie far from its location,
+    so ordered locations do not guarantee ordered means. For symmetric
+    components (skew = 0) mean and location coincide and this is the
+    ordered-location prior.
+
+    Parameters
+    ----------
+    u : array-like
+        Unit-cube draws, one per component.
+    dp, skew : array-like
+        Sampled dispersions and skews, one per component.
+    low, high : float
+        Range of the mean coercivity (log10 mT).
+
+    Returns
+    -------
+    numpy.ndarray
+        Location parameters, one per component.
+    """
+    skew = np.asarray(skew, dtype=float)
+    delta = skew / np.sqrt(1.0 + skew ** 2)
+    shift = np.asarray(dp, dtype=float) * delta * np.sqrt(2.0 / np.pi)
+    return _ordered_uniform_transform(u, low, high) - shift
+
+
 def unmix_coercivity_bayes(x, magnetization, n_components=2,
                            curve_type='backfield', space='curve',
                            vary_skew=False,
@@ -10587,12 +10757,15 @@ def unmix_coercivity_bayes(x, magnetization, n_components=2,
     as wide, correlated, and possibly multimodal posterior distributions
     rather than being hidden by a single optimizer solution.
 
-    Component locations are sampled as ordered order-statistics, which
-    fixes component labels without distorting the prior. Default priors
-    are weakly informative (locations uniform across the measured field
-    range, dispersions log-uniform on [0.02, 1.0] decades, contributions
-    uniform up to ~3x the data range); mineralogical knowledge can be
-    injected through the priors argument.
+    Under the default priors, component mean coercivities are sampled as
+    ordered order statistics, which fixes the component labels (component 1
+    is the lower-coercivity component in every draw) without distorting the
+    prior; each location parameter is derived from its sampled mean, dp,
+    and skew. Default priors are weakly informative (mean coercivities
+    uniform across the measured field range, equal to the locations for
+    symmetric components; dispersions log-uniform on [0.02, 1.0] decades;
+    contributions uniform up to ~3x the data range); mineralogical
+    knowledge can be injected through the priors argument.
 
     Parameters
     ----------
@@ -10759,9 +10932,10 @@ def unmix_coercivity_bayes(x, magnetization, n_components=2,
             for k in range(K):
                 low, high = location_bounds[k]
                 theta[K + k] = low + (high - low) * u[K + k]
-        else:  # ordered locations (weakly informative default)
-            theta[K:2 * K] = _ordered_uniform_transform(
-                u[K:2 * K], location_range[0], location_range[1])
+        else:  # components ordered by mean coercivity (weakly informative)
+            theta[K:2 * K] = _ordered_mean_locations(
+                u[K:2 * K], theta[2 * K:3 * K], skew_vals,
+                location_range[0], location_range[1])
         i = 4 * K if vary_skew else 3 * K
         if fit_offset:
             theta[i] = offset_low + (offset_high - offset_low) * u[i]
@@ -10934,8 +11108,10 @@ def _unmix_method_bayes(x, magnetization, n_components=None,
                         initial_parameters=None, curve_type='backfield',
                         vary_skew=False, priors=None, **kwargs):
     """
-    Registered 'bayes' method: nested-sampling posterior in measurement
-    space. If initial_parameters are supplied (e.g. from the interactive
+    Registered 'bayes' method: nested-sampling posterior from
+    unmix_coercivity_bayes. The data space is set by the `space` keyword,
+    passed through **kwargs: 'curve' (measurement space, the default) or
+    'spectrum'. If initial_parameters are supplied (e.g. from the interactive
     widget) and no explicit priors are given, per-component location and
     dispersion priors are centered on them.
     """

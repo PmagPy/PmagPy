@@ -58,21 +58,22 @@ def igrf(input_list, mod='', ghfile=""):
             "" : Use the IGRF14 model by default
             'custom' : use values supplied in ghfile
             or choose from this list
-            ['arch3k','cals3k','pfm9k','hfm10k','cals10k.2','cals10k','cals10k.1b','shadif14k','shawq2k','shawqIA','ggf100k']
+            ['arch3k','cals3k','pfm9k','pfm9k.2','hfm10k','cals10k.2','cals10k','cals10k.1b','shadif14k','shawq2k','shawqIA','ggf100k']
             where:
                 - arch3k (Korte et al., 2009)
                 - cals3k (Korte and Constable, 2011)
                 - cals10k.1b (Korte et al., 2011)
                 - cals10k (legacy alias for cals10k.1b)
                 - pfm9k  (Nilsson et al., 2014)
+                - pfm9k.2 (Nilsson et al., 2022) [posterior mean; only dates from -7500 to 2000 allowed]
                 - hfm10k is the hfm.OL1.A1 of Constable et al. (2016)
                 - cals10k.2 (Constable et al., 2016)
                 - shadif14k (Pavon-Carrasco et al., 2014)
                 - shawq2k (Campuzano et al., 2019)
                 - shawqIA (Osete et al., 2020)
                 - ggf100k (Panovska et al., 2018) [only dates from -98050 to 1990 allowed]
-                - the first four of these models, are constrained to agree
-                - with gufm1 (Jackson et al., 2000) for the past four centuries
+            arch3k, cals3k, cals10k.1b and pfm9k are constrained to agree
+            with gufm1 (Jackson et al., 2000) for the past four centuries
         gh : path to file with l m g h data
 
     Returns:
@@ -5709,7 +5710,7 @@ def upload_magic(concat=False, dir_path='.',input_dir_path='.',validate=True,ver
                 print(
                     '-I- dropping these columns: {} from the {} table'.format(', '.join(DropKeys), file_type))
                 df.drop(DropKeys, axis=1, inplace=True)
-            ftype=file_type.split('/')[-1].split('.')[0]
+            ftype = os.path.splitext(os.path.basename(file_type))[0]
             if ftype in list(extra_RmKeys.keys()):
                 DropKeys = list(extra_RmKeys[ftype])
                 DropKeys = set(DropKeys).intersection(df.columns)
@@ -5764,7 +5765,6 @@ def upload_magic(concat=False, dir_path='.',input_dir_path='.',validate=True,ver
                 df.replace('-9999','',inplace=True)
                 #for col in df.columns:
                 #    df.loc[df[col]=='-9999',col]=""
-                ftype=file_type.split('/')[-1].split('.')[0] #
                 if first_file:
                     pmag.magic_write(up, df, ftype, dataframe=True)
                     first_file=False
@@ -7644,8 +7644,8 @@ def azdip_magic(orient_file='orient.txt', samp_file="samples.txt", samp_con="1",
             labaz, labdip = pmag.orient(float(orec[1]), float(orec[2]), or_con)
             bed_dip = float(orec[4])
             if bed_dip != 0:
-                bed_dip_dir = float(orec[3]) - \
-                    90.  # assume dip to right of strike
+                # assume dip to right of strike (right-hand rule)
+                bed_dip_dir = (float(orec[3]) + 90.) % 360.
             else:
                 bed_dip_dir = float(orec[3])  # assume dip to right of strike
             MagRec = {}
@@ -11104,7 +11104,8 @@ def aarm_magic(meas_file, dir_path=".", input_dir_path="",
             output specimen file name, default "specimens.txt"
 
     Returns:
-            True or False indicating if conversion was successful and output file name written
+        Tuple : (True or False indicating if conversion was successful, output file name written
+        or, if unsuccessful, an error message)
 
     Info:
         Input for is a series of baseline, ARM pairs.
@@ -11138,7 +11139,7 @@ def aarm_magic(meas_file, dir_path=".", input_dir_path="",
             print(
                 "-E- {} is not a valid measurements file, {}".format(meas_file, file_type))
             print ('if you are using data model 2.0 please upgrade to data model 3.0')
-            return False
+            return False, "{} is not a valid measurements file".format(meas_file)
     old_specs=False
     old_spec_recs, file_type = pmag.magic_read(input_spec_file)
     if file_type != 'specimens':
@@ -11175,7 +11176,7 @@ def aarm_magic(meas_file, dir_path=".", input_dir_path="",
 
         if n_pos!= 6 and n_pos != 9 and n_pos != 15:
             print( 'aarm_magic only available for n=6,9,15')
-            return
+            return False, "{} has {} in-field (LT-AF-I) steps; aarm_magic is only available for n=6,9,15".format(spec, n_pos)
         else:
             aarm_df=meas_df[meas_df['method_codes'].str.contains('LP-AN-ARM')]
             aarm_df['treat_step_num']=range(len(aarm_df))
@@ -11227,6 +11228,7 @@ def aarm_magic(meas_file, dir_path=".", input_dir_path="",
     old_spec_df = old_spec_df.astype(object).fillna("")
     spec_dicts=old_spec_df.to_dict('records')
     pmag.magic_write(output_spec_file,spec_dicts,'specimens')
+    return True, output_spec_file
 
 
 def calculate_aniso_parameters(K,n_pos=6):
@@ -11247,16 +11249,10 @@ def calculate_aniso_parameters(K,n_pos=6):
     s_vec=[s1,s2,s3,s4,s5,s6]
     # calculate eigen vector,
     t, evectors = eig(s_matrix)
-    # sort vectors
-    t = list(t)
-    t1 = max(t)
-    ix_1 = t.index(t1)
-    t3 = min(t)
-    ix_3 = t.index(t3)
-    for tt in range(3):
-        if t[tt] != t1 and t[tt] != t3:
-            t2 = t[tt]
-            ix_2 = t.index(t2)
+    # sort vectors, from the largest eigenvalue to the smallest (equal
+    # eigenvalues, as in a uniaxial or isotropic tensor, keep their eig order)
+    ix_1, ix_2, ix_3 = np.argsort(-t.real, kind='stable')
+    t1, t2, t3 = t[ix_1], t[ix_2], t[ix_3]
     v1 = [evectors[0][ix_1], evectors[1][ix_1], evectors[2][ix_1]]
     v2 = [evectors[0][ix_2], evectors[1][ix_2], evectors[2][ix_2]]
     v3 = [evectors[0][ix_3], evectors[1][ix_3], evectors[2][ix_3]]
@@ -11287,8 +11283,7 @@ def calculate_aniso_parameters(K,n_pos=6):
             d = K[i] / trace - comp[i]  # del values
             S += d * d
         nf = float(n_pos * 3 - 6)  # number of degrees of freedom
-        if S > 0:
-            sigma = np.sqrt(S / nf)
+        sigma = np.sqrt(S / nf)  # 0 if the tensor fits the measurements exactly
         hpars = pmag.dohext(nf, sigma, [s1, s2, s3, s4, s5, s6])
         aniso_parameters['aniso_tilt_correction']=-1
         aniso_parameters['aniso_s_sigma'] = "%f" % sigma
@@ -11323,7 +11318,8 @@ def atrm_magic(meas_file, dir_path=".", input_dir_path="",
 
 
     Returns:
-        Tuple : (True or False indicating if conversion was successful, output file name written)
+        Tuple : (True or False indicating if conversion was successful, output file name written
+        or, if unsuccessful, an error message)
 
     Info:
         Input for is a series of ATRM measurements with optional alteration check
@@ -11337,6 +11333,16 @@ def atrm_magic(meas_file, dir_path=".", input_dir_path="",
                - labfield anti-parallel to Y
                - labfield anti-parallel to Z
                - optional: labfield parallel to X
+
+        The zero-field step (LT-T-Z) of the experiment is the baseline: its
+        remanence (the part not unblocked at the treatment temperature)
+        is subtracted from each in-field step before the tensor is fit, so
+        that it is not counted as misfit in sigma and the F tests. If there
+        is more than one zero-field step, their mean is the baseline; if
+        there is none, the in-field steps are fit as measured. The
+        alteration check (aniso_alt) is the percent difference between the
+        magnitudes of the check and of the in-field step in the same
+        position, both less the baseline.
 
     """
     # fix up file names
@@ -11354,7 +11360,7 @@ def atrm_magic(meas_file, dir_path=".", input_dir_path="",
             print(
                 "-E- {} is not a valid measurements file, {}".format(meas_file, file_type))
             print ('if you are using data model 2.0 please upgrade to data model 3.0')
-            return False
+            return False, "{} is not a valid measurements file".format(meas_file)
     old_specs=False
     old_spec_recs, file_type = pmag.magic_read(input_spec_file)
     if file_type != 'specimens':
@@ -11406,7 +11412,18 @@ def atrm_magic(meas_file, dir_path=".", input_dir_path="",
             atrm_df.sort_values(by=['order'],inplace=True)
             if np.array_equal(atrm_df['order'].values[0:6],np.arange(6)):
                 atrm_dirs=atrm_df[['dir_dec','dir_inc','magn_moment']].astype('float').values
-                M=pmag.dir2cart(atrm_dirs)
+                # the zero-field step is the baseline (remanence not unblocked at the
+                # treatment temperature), subtracted from each in-field step
+                baseline_df=meas_df[meas_df['method_codes'].str.contains('LT-T-Z')]
+                if len(baseline_df)>0:
+                    baseline_dirs=baseline_df[['dir_dec','dir_inc','magn_moment']].astype('float').values
+                    baseline=np.mean(pmag.dir2cart(baseline_dirs).reshape(-1,3),axis=0)
+                    if len(baseline_df)>1:
+                        print ('-I- using the mean of %i zero-field (LT-T-Z) baseline steps for '%(len(baseline_df)),spec)
+                else:
+                    baseline=np.zeros(3)
+                    print ('-W- no zero-field (LT-T-Z) baseline step for ',spec,'; fitting the in-field steps without baseline subtraction')
+                M=pmag.dir2cart(atrm_dirs)-baseline
                 K = np.zeros(3 * n_pos, 'f')
                 for i in range(n_pos):
                     K[i * 3] = M[i][0]
@@ -11421,8 +11438,10 @@ def atrm_magic(meas_file, dir_path=".", input_dir_path="",
                     base1=atrm_df[atrm_df['treat_dc_field_phi'].astype('float')==anis_alt_phi]
                     base1=base1[base1['treat_dc_field_theta']==anis_alt_theta]
                     if len(base1)>0:
-                        base1_M=base1[['magn_moment']].astype('float').values[0]
-                        base2_M=alt_check_df[['magn_moment']].astype('float').values[0]
+                        # magnitudes of the TRM acquired in the in-field step and in the
+                        # (last) check, both less the baseline
+                        base1_M=np.linalg.norm(pmag.dir2cart(base1[['dir_dec','dir_inc','magn_moment']].astype('float').values[0])-baseline)
+                        base2_M=np.linalg.norm(pmag.dir2cart(alt_check_df[['dir_dec','dir_inc','magn_moment']].astype('float').values[-1])-baseline)
                         aniso_alt=100*np.abs(base1_M-base2_M)/np.mean([base1_M,base2_M]) # anisotropy alteration percent
                 new_spec_df=pd.DataFrame.from_dict([aniso_parameters])
                 new_spec_df['specimen']=spec
@@ -11450,6 +11469,7 @@ def atrm_magic(meas_file, dir_path=".", input_dir_path="",
     old_spec_df = old_spec_df.astype(object).fillna("")
     spec_dicts=old_spec_df.to_dict('records')
     pmag.magic_write(output_spec_file,spec_dicts,'specimens')
+    return True, output_spec_file
 
 
 
@@ -11680,45 +11700,62 @@ def zeq_magic(meas_file='measurements.txt', spec_file='',crd='s', dir_path = "."
         datablock = None
         if (not len(spec_df_th.index) > 1) and (not len(spec_df_af.index) > 1):
             return False, False
+        # the magnetization column of this specimen: a table can combine specimens that have
+        # magn_moment with specimens that have only magn_volume or magn_mass
+        int_key = cb.get_intensity_col(pd.concat([spec_df_nrm, spec_df_th, spec_df_af]), require_complete=True)
+        if not int_key:
+            print('-W- No magnetization data for specimen {}, skipping'.format(s))
+            return False, False
+        # geographic or tilt-corrected coordinates need the sample's azimuth and dip; without them the
+        # specimen is drawn in specimen coordinates, with one warning
+        rotate = coord != "-1"
+        if rotate:
+            oriented = len(samp_df) > 0 and all(
+                col in samp_df.columns and samp_df[col].apply(cb.not_null, args=(False,)).any()
+                for col in ('azimuth', 'dip'))
+            if not oriented:
+                print('-W- No orientation for sample {} of specimen {}: plotted in specimen coordinates'.format(
+                    samp if len(samp_df) else '(none)', s))
+                rotate = False
         if len(spec_df_th.index) > 1:  # this is a thermal run
             this_spec_meas_df = pd.concat([spec_df_nrm, spec_df_th])
             # make sure all decs/incs are filled in
             n_rows = len(this_spec_meas_df)
-            this_spec_meas_df = this_spec_meas_df.dropna(how='any', subset=['dir_dec', 'dir_inc', 'magn_moment'])
+            this_spec_meas_df = this_spec_meas_df.dropna(how='any', subset=['dir_dec', 'dir_inc', int_key])
             if n_rows > len(this_spec_meas_df):
                 print('-W- Some dec/inc/moment data were missing for specimen {}, so {} measurement row(s) were excluded'.format(s, n_rows - len(this_spec_meas_df)))
             # geographic transformation
-            if coord != "-1" and len(samp_df):
+            if rotate:
                 this_spec_meas_df = transform_to_geographic(this_spec_meas_df, samp_df, samp, coord)
             units = 'K'  # units are kelvin
             try:
-                this_spec_meas_df['magn_moment'] = this_spec_meas_df['magn_moment'].astype(float)
+                this_spec_meas_df[int_key] = this_spec_meas_df[int_key].astype(float)
                 this_spec_meas_df['treat_temp'] = this_spec_meas_df['treat_temp'].astype(float)
             except (ValueError, KeyError):
                 print('-W- There are malformed or missing data for specimen {}, skipping'.format(spec))
                 return False, False
             datablock = this_spec_meas_df[['treat_temp', 'dir_dec', 'dir_inc',
-                                 'magn_moment', 'blank', 'quality']].values.tolist()
+                                 int_key, 'blank', 'quality']].values.tolist()
             ZED = pmagplotlib.plot_zed(ZED, datablock, angle, s, units)
         if len(spec_df_af.index) > 1:  # this is an af run
             this_spec_meas_df = pd.concat([spec_df_nrm, spec_df_af])
             # make sure all decs/incs are filled in
             n_rows = len(this_spec_meas_df)
-            this_spec_meas_df = this_spec_meas_df.dropna(how='any', subset=['dir_dec', 'dir_inc', 'magn_moment'])
+            this_spec_meas_df = this_spec_meas_df.dropna(how='any', subset=['dir_dec', 'dir_inc', int_key])
             if n_rows > len(this_spec_meas_df):
                 print('-W- Some dec/inc/moment data were missing for specimen {}, so {} measurement row(s) were excluded'.format(s, n_rows - len(this_spec_meas_df)))
             # geographic transformation
-            if coord != "-1" and len(samp_df):
+            if rotate:
                 this_spec_meas_df = transform_to_geographic(this_spec_meas_df, samp_df, samp, coord)
             units = 'T'  # these are AF data
             try:
-                this_spec_meas_df['magn_moment'] = this_spec_meas_df['magn_moment'].astype(float)
+                this_spec_meas_df[int_key] = this_spec_meas_df[int_key].astype(float)
                 this_spec_meas_df['treat_ac_field'] = this_spec_meas_df['treat_ac_field'].astype(float)
             except Exception:
                 print('-W- There are malformed or missing data for specimen {}, skipping'.format(spec))
                 return False, False
             datablock = this_spec_meas_df[['treat_ac_field', 'dir_dec', 'dir_inc',
-                                 'magn_moment', 'blank', 'quality']].values.tolist()
+                                 int_key, 'blank', 'quality']].values.tolist()
             ZED = pmagplotlib.plot_zed(ZED, datablock, angle, s, units)
         return plot_interpretations(ZED, spec_container, s, this_spec_meas_df, datablock, coord)
 
@@ -11784,16 +11821,15 @@ def zeq_magic(meas_file='measurements.txt', spec_file='',crd='s', dir_path = "."
             return False, [], []
         return False, []
     # check measurement table for req'd fields
-    missing = []
-    reqd_cols_present = meas_df.columns.intersection(['dir_dec', 'dir_inc', 'magn_moment'])
-    for col in ['dir_dec', 'dir_inc', 'magn_moment']:
-        if col not in reqd_cols_present:
-            missing.append(col)
-        if missing:
-            print('-W- Missing required column(s) {}, cannot run zeq_magic'.format(', '.join(missing)))
-            if image_records:
-                return False, [], []
-            return False, []
+    # directions, and a magnetization column (chosen for each specimen in make_plots)
+    missing = [col for col in ['dir_dec', 'dir_inc'] if col not in meas_df.columns]
+    if not cb.get_intensity_col(meas_df):
+        missing.append('magn_moment, magn_volume, magn_mass or magn_uncal')
+    if missing:
+        print('-W- Missing required column(s) {}, cannot run zeq_magic'.format(', '.join(missing)))
+        if image_records:
+            return False, [], []
+        return False, []
 
     cnt = fignum
     if n_plots != "all":
@@ -11809,7 +11845,7 @@ def zeq_magic(meas_file='measurements.txt', spec_file='',crd='s', dir_path = "."
         if not ZED:
             if pmagplotlib.verbose:
                 print('No plots could be created for specimen:', s)
-                continue
+            continue
         titles = {key: s + "_" + key + "." + fmt for key in ZED}
         # try to get the full hierarchy for plot names
         df_slice = meas_container.df[meas_container.df['specimen'] == s]
@@ -11874,6 +11910,8 @@ def transform_to_geographic(this_spec_meas_df, samp_df, samp, coord="0"):
     # transform geographic
     decs = this_spec_meas_df['dir_dec'].values.tolist()
     incs = this_spec_meas_df['dir_inc'].values.tolist()
+    if not len(decs):
+        return this_spec_meas_df
     or_info, az_type = pmag.get_orient(samp_df,samp,data_model=3)
     if 'azimuth' in or_info.keys() and cb.not_null(or_info['azimuth'], False):
         azimuths=len(decs)*[or_info['azimuth']]
@@ -11961,6 +11999,15 @@ def thellier_magic(meas_file="measurements.txt", dir_path=".", input_dir_path=""
         #cnt += 4  # increment the figure counter
         spec_df = thel_data[thel_data.specimen ==
                             this_specimen]  # get data for this specimen
+        # the magnetization column of this specimen: a table can combine specimens that have
+        # magn_moment with specimens that have only magn_volume or magn_mass. The other
+        # magnetization columns are left out, so that sortarai and find_dmag_rec read this one.
+        int_key = cb.get_intensity_col(spec_df, require_complete=True)
+        if not int_key:
+            return zed
+        spec_df = spec_df[spec_df[int_key].notnull() & (spec_df[int_key].astype(str).str.strip() != "")]
+        spec_df = spec_df.drop(columns=[col for col in ['magn_moment', 'magn_volume', 'magn_mass', 'magn_uncal']
+                                        if col in spec_df.columns and col != int_key])
         # get the data block for Arai plot
         if len(spec_df) >= 3:
             # just skip specimen if arai data is malformed
@@ -12015,16 +12062,12 @@ def thellier_magic(meas_file="measurements.txt", dir_path=".", input_dir_path=""
     # try to get contribution id for server plotting
     if pmagplotlib.isServer:
         con_id = contribution.get_con_id()
-    # get key for intensity records
-    int_key = cb.get_intensity_col(meas_df)
     # list for saved figs
     saved = []
-    # get all the records with measurement data
-    meas_data = meas_df[meas_df[int_key].notnull()]
-    # get all the Thellier data
-    thel_data = meas_data.dropna(subset=['method_codes'])
+    # get all the Thellier data; the magnetization column is chosen for each specimen (make_plots)
+    thel_data = meas_df.dropna(subset=['method_codes'])
     thel_data = thel_data[thel_data['method_codes'].str.contains('LP-PI-TRM')]
-    specimens = meas_data.specimen.unique()  # list of specimen names
+    specimens = thel_data.specimen.unique()  # list of specimen names
     if len(specimens) == 0:
         print('there are no data for plotting')
         if image_records:

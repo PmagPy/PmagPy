@@ -26,16 +26,13 @@ setup(
         'Development Status :: 4 - Beta',
         'License :: OSI Approved :: BSD License',
         'Programming Language :: Python :: 3',
-        'Programming Language :: Python :: 3.9',
-        'Programming Language :: Python :: 3.10',
-        'Programming Language :: Python :: 3.11',
         'Programming Language :: Python :: 3.12',
         'Programming Language :: Python :: 3.13',
     ],
 
     keywords='geology paleomagnetism',
 
-    python_requires='>=3.9',
+    python_requires='>=3.12',
 
     install_requires=[
         shared_version_requirement,
@@ -50,7 +47,7 @@ setup(
         'maps': ['pmagpy[maps]'],
     },
 
-    packages=find_packages(exclude=['pmagpy', 'pmag_env', 'pmagpy_tests']),
+    packages=find_packages(exclude=['pmagpy', 'pmag_env']),
     include_package_data=True,
 
     scripts=['bin/pmag_gui_anaconda', 'bin/magic_gui_anaconda',
