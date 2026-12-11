@@ -1,38 +1,55 @@
 """First-order reversal curve (FORC) processing for RockmagPy.
 
 This module reads FORC measurements from Lake Shore (Princeton MicroMag) VSM
-files or from MagIC measurement tables, conditions them (drift correction,
-endpoint replacement, optional regridding), estimates the FORC distribution by
-locally weighted quadratic regression, and renders and quantifies the result.
+files or from MagIC measurement tables (including tables archived by other
+laboratories), corrects instrument drift, estimates the FORC distribution by
+local quadratic regression, and renders and quantifies the result.
+
+Estimators
+----------
+* ``smoothing="loess"`` (default): tricube-weighted local regression
+  (Harrison & Feinberg, 2008) over an elliptical neighbourhood whose size is
+  chosen automatically from the measurement geometry
+  (:func:`guess_loess_params`, :func:`loess_rho_from_grid_fast`).
+* ``smoothing="pike"``: conventional processing, an unweighted fit over a
+  ``(2 SF + 1)**2`` square (Pike et al., 1999; :func:`pike_rho_from_grid`).
+* ``smoothing="variforc"``: the variable smoothing of Egli (2013)
+  (:func:`variforc_settings`, :func:`variforc_rho_from_grid`).
+
+Each estimator regresses on the measurements at their measured fields
+(:func:`build_forc_grid` with ``field_grid=True``), has a NumPy engine and,
+when numba is installed, a compiled engine held to agreement with it, and can
+report a per-cell standard error (HC3W, Heslop & Roberts, 2012).
 
 Field conventions
 -----------------
-The naming follows :cite:`Pike1999` and the subsequent FORC literature
+The naming follows Pike et al. (1999) and the subsequent FORC literature
 (Roberts et al., 2000; Harrison & Feinberg, 2008; Egli, 2013):
 
-* ``Hb`` is the **reversal field** at which a curve begins.
-* ``Ha`` is the **applied field** along that curve, with ``Ha >= Hb``.
-* The FORC distribution is ``rho(Hb, Ha) = -0.5 * d2M / (dHb dHa)``.
-* Diagrams are drawn in the rotated coordinates ``Bc = (Ha - Hb) / 2``
-  (coercivity) and ``Bu = (Ha + Hb) / 2`` (interaction/bias field).
+* ``Ha`` is the **reversal field** at which a curve begins.
+* ``Hb`` is the **applied field** along that curve, with ``Hb >= Ha``.
+* The FORC distribution is ``rho(Ha, Hb) = -0.5 * d2M / (dHa dHb)``.
+* Diagrams are drawn in the rotated coordinates ``Bc = (Hb - Ha) / 2``
+  (coercivity) and ``Bu = (Hb + Ha) / 2`` (interaction/bias field).
 
 All fields are in tesla and all moments in A m^2 unless stated otherwise; cgs
 input files are converted on read (see :func:`read_header_tags_and_data_start`).
 
-Note that MicroMag FORC file headers use ``Hb1``/``hdr_Bu_max`` for the *bias* axis
-limits of the FORC diagram and ``Hc1``/``hdr_Bc_max`` for the coercivity axis limits.
-Those are display bounds, not the reversal/applied fields above; this module
-reads them into ``Bu_min``/``Bu_max`` and ``Bc_min``/``Bc_max`` to keep the two
+Note that MicroMag FORC file headers use ``Hb1``/``Hb2`` for the *bias* axis
+limits of the FORC diagram and ``Hc1``/``Hc2`` for the coercivity axis
+limits. Those are display bounds, not the reversal/applied fields above; this
+module reads them into ``Bu_min``/``Bu_max`` and ``Bc_max`` to keep the
 meanings distinct.
 
 Originally contributed as FORCme by Maxwell Brown (Institute for Rock
 Magnetism, University of Minnesota) under NSF award EAR-2148549, building on
-methods developed by Pike, Roberts, Harrison, Egli, Muxworthy, Feinberg and
-others.
+methods developed by Pike, Roberts, Harrison, Egli, Heslop, Muxworthy,
+Feinberg and others.
 """
 from __future__ import annotations
 
 import csv
+import math
 import os
 import re
 import tempfile
@@ -44,7 +61,7 @@ from typing import Dict, List, Literal, Optional, Tuple, Union
 
 import numpy as np
 import matplotlib.pyplot as plt
-from matplotlib.colors import LinearSegmentedColormap, TwoSlopeNorm
+from matplotlib.colors import FuncNorm, LinearSegmentedColormap, TwoSlopeNorm
 from mpl_toolkits.axes_grid1 import make_axes_locatable
 
 from scipy.interpolate import RegularGridInterpolator
@@ -55,7 +72,6 @@ from scipy.integrate import trapezoid
 # ============================================================
 
 _FLOAT = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
-_NUM_LINE = re.compile(rf"^\s*({_FLOAT})\s*,\s*({_FLOAT})\s*$")
 # Header tags come in two MicroMag styles: "HCal<tab>1.1" on current Lake Shore
 # exports and "HCal           = +4.610101E+03" on older Series 0015 files.
 # Names may contain spaces ("Field range"), so the value anchor does the work.
@@ -159,11 +175,7 @@ def get_forc_output_base_dir(out: Dict[str, object]) -> Path:
 
     input_files = out.get("input_files", None)
     if input_files and len(input_files) > 0:
-        try:
-            first_input = as_path(input_files[0])
-            return first_input.parent
-        except Exception:
-            pass
+        return as_path(input_files[0]).parent
 
     return Path.cwd()
 
@@ -210,50 +222,9 @@ def _magic_timestamp_now() -> str:
     """Return the current time as an ISO-8601 timestamp, as MagIC expects."""
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
 
-def _read_numeric_groups_by_blanklines(path: PathLike, data_start_idx: Optional[int] = None) -> List[List[Tuple[float, float]]]:
-    """
-    Read the raw FORC numeric section and split it into contiguous numeric groups
-    separated by one or more blank lines.
-
-    This matches the export structure described by the user:
-      group 1 = calibration line for block 1
-      group 2 = FORC measurement lines for block 1
-      group 3 = calibration line for block 2
-      group 4 = FORC measurement lines for block 2
-      etc.
-    """
-    txt = _read_text_normalized(path)
-    lines = txt.split("\n")
-
-    if data_start_idx is None:
-        _, data_start_idx = read_header_tags_and_data_start(path)
-
-    units = read_file_units(path)
-    field_scale = float(units["field_scale"])
-    moment_scale = float(units["moment_scale"])
-
-    groups: List[List[Tuple[float, float]]] = []
-    cur: List[Tuple[float, float]] = []
-
-    for line in lines[data_start_idx:]:
-        s = line.strip()
-        if s == "":
-            if cur:
-                groups.append(cur)
-                cur = []
-            continue
-        parsed = _parse_first_two_numeric_columns(s)
-        if parsed is not None:
-            cur.append((parsed[0] * field_scale, parsed[1] * moment_scale))
-
-    if cur:
-        groups.append(cur)
-
-    return groups
-
-def build_magic_rows_from_raw_groups(
+def build_magic_rows_from_segments(
     path: PathLike,
-    groups: List[List[Tuple[float, float]]],
+    segments: List[Segment],
     meas_temp_k: Optional[float] = None,
     specimen: Optional[str] = None,
     experiment: Optional[str] = None,
@@ -262,25 +233,27 @@ def build_magic_rows_from_raw_groups(
     analysts: str = "",
     timestamp: Optional[str] = None,
 ) -> List[Dict[str, object]]:
-    """Convert blank-line-delimited raw groups into MagIC measurement rows.
+    """Convert calibration and curve segments into MagIC measurement rows.
 
-    The raw file alternates a one-point calibration group with the points of
-    the FORC that follows it. Calibration points are written as measurement
-    ``...-n-0`` and the curve points as ``...-n-1``, ``...-n-2`` and so on, so
-    the block structure survives the round trip and the drift record is
-    preserved.
+    Each calibration reading opens a block, written as measurement
+    ``<experiment>-n-0``, and the points of the curve that follows it are
+    ``...-n-1``, ``...-n-2`` and so on, so the block structure and the drift
+    record survive the round trip. A curve with no calibration reading
+    before it opens a block of its own.
 
     Args:
         path: Source file, used to derive default names.
-        groups: Numeric groups from
-            :func:`_read_numeric_groups_by_blanklines`.
+        segments: Segments in measurement order, each of kind ``"cal"`` or
+            ``"forc"``, with raw (not drift-corrected) moments.
         meas_temp_k: Measurement temperature in kelvin.
         specimen: Specimen name. Defaults to the file stem.
         experiment: Experiment name. Defaults to ``LP-FORC-<stem>``.
         instrument_codes: MagIC instrument code, e.g. ``IRM_VSM_Lake_Shore``.
         citations: Citation string for the measurements.
         analysts: Analyst names.
-        timestamp: ISO-8601 measurement timestamp. Defaults to now.
+        timestamp: ISO-8601 measurement timestamp. Defaults to now;
+            :func:`export_magic_measurements_from_raw` passes the header's
+            "Measured on" time when the file records one.
 
     Returns:
         One dict per measurement, keyed by the MagIC measurements columns.
@@ -292,15 +265,10 @@ def build_magic_rows_from_raw_groups(
     source_file = as_path(path).name
 
     rows: List[Dict[str, object]] = []
-    treat_step_num = 0
-
-    def blank_row() -> Dict[str, str]:
-        return {h: "" for h in MAGIC_MEASUREMENT_HEADERS}
 
     def append_row(measurement_name: str, hval: float, mval: float) -> None:
-        nonlocal treat_step_num
-        treat_step_num += 1
-        row = blank_row()
+        step = len(rows) + 1
+        row = {h: "" for h in MAGIC_MEASUREMENT_HEADERS}
         row["measurement"] = measurement_name
         row["experiment"] = experiment
         row["specimen"] = specimen
@@ -310,11 +278,11 @@ def build_magic_rows_from_raw_groups(
         # MagIC uses sequence to preserve measurement order.  Populating it also
         # lets the importer distinguish repeated experiments whose sequence
         # restarts within one specimen.
-        row["sequence"] = str(treat_step_num)
+        row["sequence"] = str(step)
         row["standard"] = "u"
         row["quality"] = "g"
         row["method_codes"] = "LP-FORC"
-        row["treat_step_num"] = str(treat_step_num)
+        row["treat_step_num"] = str(step)
         row["meas_temp"] = "" if meas_temp_k is None else f"{float(meas_temp_k):.12g}"
         # 17 significant digits round-trip a double exactly, so archiving the
         # measurements loses nothing relative to the instrument file.
@@ -327,33 +295,23 @@ def build_magic_rows_from_raw_groups(
         rows.append(row)
 
     block_num = 0
-    i = 0
-    while i < len(groups):
-        cal_group = groups[i]
-        if len(cal_group) == 0:
-            i += 1
-            continue
-
-        block_num += 1
-
-        # calibration group: write every row as block-0 if somehow more than one point,
-        # but in normal files this should be exactly one row.
-        for k, (h, m) in enumerate(cal_group):
-            if k == 0:
+    block_has_curve = True
+    for seg in segments:
+        if seg.kind == "cal":
+            for h, m in zip(seg.H, seg.M):
+                block_num += 1
                 append_row(f"{experiment}-{block_num}-0", h, m)
-            else:
-                # defensive fallback: additional rows in the calibration group
-                append_row(f"{experiment}-{block_num}-{k}", h, m)
-
-        if i + 1 < len(groups):
-            forc_group = groups[i + 1]
-            for j, (h, m) in enumerate(forc_group, start=1):
+            block_has_curve = False
+        elif seg.kind == "forc":
+            if block_has_curve:
+                block_num += 1
+            for j, (h, m) in enumerate(zip(seg.H, seg.M), start=1):
                 append_row(f"{experiment}-{block_num}-{j}", h, m)
-            i += 2
+            block_has_curve = True
         else:
-            i += 1
-
+            raise ValueError(f"Cannot export a segment of kind {seg.kind!r} to MagIC.")
     return rows
+
 
 def export_magic_measurements_from_raw(
     path: PathLike,
@@ -361,41 +319,72 @@ def export_magic_measurements_from_raw(
     meas_temp_k: Optional[float] = None,
     out_dir: Optional[PathLike] = None,
     filename: Optional[str] = None,
+    cal_tol_T: float = 2e-3,
+    blank_sep: int = 2,
+    jump_T: float = 0.05,
+    cal_drop_T: float = 0.02,
     **row_metadata,
 ) -> Path:
     """Write the raw FORC measurements as a MagIC measurements table.
 
-    The raw file is reparsed into its blank-line-delimited calibration and
-    curve groups, so the export does not depend on the segmentation used for
-    the distribution calculation. Calibration measurements are preserved,
-    since the drift correction depends on them.
+    The file is split into calibration readings and curves by the same
+    reader the pipeline uses (:func:`read_segments_raw`), whatever its
+    blank-line layout, and every reading is written with its raw moment:
+    nothing is drift-corrected or replaced, and the calibration readings,
+    on which the drift correction depends, are kept. A hysteresis loop or
+    Msi(H) curve that the header declares is included in the file is not a
+    reversal curve and is left out (see :func:`_drop_embedded_loop_segments`).
 
     Args:
         path: Raw MicroMag FORC file to convert.
         data_start_idx: Index of the first data line. Inferred when None.
         meas_temp_k: Measurement temperature in kelvin, written to
-            ``meas_temp`` when available.
+            ``meas_temp``. When None it is read from the header
+            (:func:`header_temperature_k`), if recorded there.
         out_dir: Directory to write into. Defaults to a ``MagIC``
             subdirectory beside the input file.
         filename: Output file name. Defaults to ``<stem>_measurements.txt``.
-        **row_metadata: Passed to :func:`build_magic_rows_from_raw_groups`,
+        cal_tol_T, blank_sep, jump_T, cal_drop_T: Segmentation settings, as
+            for :func:`process_forc`.
+        **row_metadata: Passed to :func:`build_magic_rows_from_segments`,
             for example ``specimen``, ``experiment``, ``instrument_codes``,
             ``citations``, ``analysts`` or ``timestamp``.
 
     Returns:
         Path to the written measurements table.
+
+    Raises:
+        ValueError: If the header has no ``HCal`` tag.
     """
     p = as_path(path)
+    tags, start = read_header_tags_and_data_start(path)
+    if data_start_idx is None:
+        data_start_idx = start
+    if "HCal" not in tags:
+        raise ValueError("Header tag HCal not found; cannot identify calibration readings.")
+    HCal = calibration_field(path, float(tags["HCal"]), data_start_idx,
+                             cal_tol_T=cal_tol_T, cal_drop_T=cal_drop_T)
+    segs = read_segments_raw(
+        path, data_start_idx=data_start_idx, min_block_len=1,
+        blank_sep=blank_sep, jump_T=jump_T, HCal=HCal,
+        cal_tol_T=cal_tol_T, cal_drop_T=cal_drop_T, verbose=False)
+    segs = split_cal_first_point(segs, HCal=HCal, tol_T=cal_tol_T)
+    segs = _drop_embedded_loop_segments(path, segs, verbose=False)
+    if meas_temp_k is None:
+        meas_temp_k = header_temperature_k(path)
+    if "timestamp" not in row_metadata:
+        measured = _MEASURED_ON_RE.search(_read_text_normalized(path)[:20000])
+        if measured:
+            month, day, year, hour, minute = measured.groups()
+            row_metadata["timestamp"] = (f"{year}-{month}-{day}T"
+                                         f"{int(hour):02d}:{minute}:00")
+    rows = build_magic_rows_from_segments(path, segs, meas_temp_k=meas_temp_k,
+                                          **row_metadata)
+
     out_dir = (p.parent / "MagIC") if out_dir is None else as_path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-
     out_path = out_dir / safe_filename(
         filename or f"{_magic_basename(path)}_measurements.txt")
-
-    groups = _read_numeric_groups_by_blanklines(path, data_start_idx=data_start_idx)
-    rows = build_magic_rows_from_raw_groups(path, groups, meas_temp_k=meas_temp_k,
-                                            **row_metadata)
-
     with open(out_path, "w", encoding="utf-8", newline="") as f:
         writer = csv.writer(f, delimiter="\t", lineterminator="\n")
         # The "tab delimited" preamble is what makes the file a MagIC table
@@ -412,7 +401,55 @@ def export_magic_measurements_from_raw(
 # MagIC measurement import
 # ============================================================
 
+_MEASURED_ON_RE = re.compile(r"Measured on\s+(\d{2})/(\d{2})/(\d{4})\s+(\d{1,2}):(\d{2})")
+_TEMPERATURE_UNIT_RE = re.compile(r"^\s*Temperature in\s*:?\s*(Kelvin|Celsius|Fahrenheit)",
+                                  re.IGNORECASE | re.MULTILINE)
+_MEASURED_TEMPERATURE_RE = re.compile(
+    rf"^\s*Temperature(?:\s*\(measured\))?\s*(?:=|:)?\s*({_FLOAT})\s*(K|°?C|°?F)?\s*$",
+    re.MULTILINE)
+
+
+def header_temperature_k(path: PathLike) -> Optional[float]:
+    """Measurement temperature recorded in a MicroMag header, in kelvin.
+
+    Older (Series 0015) headers give it as ``Temperature = value``; current
+    ones as ``Temperature (measured)  value``. Either may read ``N/A``. The
+    value is converted from a unit written after it (K, C or F) or, failing
+    that, from the unit declared by ``Temperature in``. With no unit at all
+    the temperature cannot be interpreted, and None is returned with a
+    warning.
+
+    Args:
+        path: Raw MicroMag FORC file.
+
+    Returns:
+        The temperature in kelvin, or None if the header records none.
+    """
+    header = _read_text_normalized(path)[:20000]
+    match = _MEASURED_TEMPERATURE_RE.search(header)
+    if match is None:
+        return None
+    value = float(match.group(1))
+    suffix = (match.group(2) or "").lstrip("°").upper()
+    declared = _TEMPERATURE_UNIT_RE.search(header)
+    if suffix:
+        unit = {"K": "kelvin", "C": "celsius", "F": "fahrenheit"}[suffix]
+    elif declared:
+        unit = declared.group(1).lower()
+    else:
+        warnings.warn(f"{as_path(path).name}: the header records a temperature of "
+                      f"{value:g} with no unit; it is not written to meas_temp.",
+                      RuntimeWarning, stacklevel=2)
+        return None
+    if unit == "celsius":
+        return value + 273.15
+    if unit == "fahrenheit":
+        return (value - 32.0) * 5.0 / 9.0 + 273.15
+    return value
+
+
 _MAGIC_BLOCK_POINT_RE = re.compile(r"-(\d+)-(\d+)$")
+_MAGIC_TRAILING_NUMBER_RE = re.compile(r"(\d+)$")
 _MAGIC_MOMENT_FIELDS = ("magn_moment", "magn_uncal", "magn_mass", "magn_volume")
 
 
@@ -433,15 +470,17 @@ def _iter_magic_forc_rows(path: PathLike):
         headers = None
         for values in reader:
             cleaned = [str(v).strip().lstrip("\ufeff") for v in values]
-            if "specimen" in cleaned and "sequence" in cleaned and "meas_field_dc" in cleaned:
+            if "specimen" in cleaned and ("meas_field_dc" in cleaned or "treat_dc_field" in cleaned):
                 headers = cleaned
                 break
         if headers is None:
             raise ValueError(
-                "Could not find a MagIC measurements header containing specimen, "
-                "sequence, and meas_field_dc."
+                "Could not find a MagIC measurements header containing specimen "
+                "and an applied-field column (meas_field_dc or treat_dc_field)."
             )
 
+        n_unusable = 0
+        moment_columns = set()
         for source_order, values in enumerate(reader):
             if not values or not any(str(v).strip() for v in values):
                 continue
@@ -452,14 +491,21 @@ def _iter_magic_forc_rows(path: PathLike):
             if "LP-FORC" not in method_text:
                 continue
 
+            # The field applied during the measurement belongs in
+            # meas_field_dc, but FORC data in MagIC are also archived with it
+            # in treat_dc_field.
             field = _magic_float(row.get("meas_field_dc"))
+            if field is None:
+                field = _magic_float(row.get("treat_dc_field"))
             moment = None
             for name in _MAGIC_MOMENT_FIELDS:
                 candidate = _magic_float(row.get(name))
                 if candidate is not None:
                     moment = candidate
+                    moment_columns.add(name)
                     break
             if field is None or moment is None:
+                n_unusable += 1
                 continue
 
             measurement = row.get("measurement", "")
@@ -469,79 +515,295 @@ def _iter_magic_forc_rows(path: PathLike):
             row["_source_order"] = source_order
             row["_block"] = int(match.group(1)) if match else None
             row["_point"] = int(match.group(2)) if match else None
+            number = _MAGIC_TRAILING_NUMBER_RE.search(measurement)
+            row["_number"] = int(number.group(1)) if number else None
             yield row
+
+    if n_unusable:
+        warnings.warn(f"{p.name}: skipped {n_unusable} LP-FORC row(s) with no "
+                      "field or moment value.", RuntimeWarning, stacklevel=2)
+    other = sorted(moment_columns - {"magn_moment"})
+    if other:
+        warnings.warn(f"{p.name}: moments read from {', '.join(other)} rather than "
+                      "magn_moment; rho is in the units of that column.",
+                      RuntimeWarning, stacklevel=2)
 
 
 def read_magic_forc_runs(path: PathLike) -> List[Dict[str, object]]:
-    """
-    Read a MagIC measurements table and split its LP-FORC data into runs.
+    """Read a MagIC measurements table and split its LP-FORC data into runs.
 
-    Runs are separated by specimen, experiment changes, sequence restarts, or
-    (for legacy tables with blank sequence) a restart of the measurement block
-    number.  Each returned item contains ``specimen``, ``experiment``, ``rows``,
-    and a stable ``run_id``.
-    """
-    by_specimen: Dict[str, List[Dict[str, object]]] = {}
-    current: Dict[str, Dict[str, object]] = {}
+    Rows are grouped by specimen and experiment. Within a group whose rows
+    all carry distinct ``sequence`` values, the group is one run in sequence
+    order, however the table's rows were sorted. Otherwise runs are split,
+    in file order, where ``sequence`` restarts or (for legacy tables with
+    blank sequence) the measurement block number restarts.
 
+    Args:
+        path: MagIC measurements table.
+
+    Returns:
+        One dict per run with ``specimen``, ``experiment``, ``rows`` (in
+        measurement order) and a stable ``run_id``.
+
+    Raises:
+        ValueError: If the table holds no readable LP-FORC measurements.
+    """
+    groups: Dict[Tuple[str, str], List[dict]] = {}
     for row in _iter_magic_forc_rows(path):
         specimen = row.get("specimen", "").strip() or "unknown_specimen"
         experiment = row.get("experiment", "").strip()
-        sequence = _magic_float(row.get("sequence"))
-        block = row.get("_block")
-        previous = current.get(specimen)
+        groups.setdefault((specimen, experiment), []).append(row)
 
-        new_run = previous is None
-        if previous is not None:
-            previous_experiment = str(previous["experiment"])
-            previous_sequence = previous.get("_last_sequence")
-            previous_block = previous.get("_last_block")
-            if experiment and previous_experiment and experiment != previous_experiment:
-                new_run = True
-            elif sequence is not None and previous_sequence is not None and sequence <= previous_sequence:
-                new_run = True
-            elif sequence is None and block is not None and previous_block is not None and block < previous_block:
-                new_run = True
+    by_specimen: Dict[str, List[Dict[str, object]]] = {}
 
-        if new_run:
-            run_number = len(by_specimen.setdefault(specimen, [])) + 1
-            repeated_experiment = bool(experiment) and any(
-                str(item.get("experiment", "")) == experiment for item in by_specimen[specimen]
-            )
-            run_id = (
-                f"{experiment}#{run_number}" if repeated_experiment
-                else experiment or f"{specimen}-run-{run_number}"
-            )
-            run = {
-                "specimen": specimen,
-                "experiment": experiment,
-                "run_id": run_id,
-                "rows": [],
-                "_last_sequence": None,
-                "_last_block": None,
-            }
-            by_specimen[specimen].append(run)
-            current[specimen] = run
-        else:
-            run = previous
+    def new_run(specimen: str, experiment: str) -> Dict[str, object]:
+        runs_here = by_specimen.setdefault(specimen, [])
+        run_number = len(runs_here) + 1
+        repeated = bool(experiment) and any(
+            str(item.get("experiment", "")) == experiment for item in runs_here)
+        run_id = (f"{experiment}#{run_number}" if repeated
+                  else experiment or f"{specimen}-run-{run_number}")
+        run = {"specimen": specimen, "experiment": experiment,
+               "run_id": run_id, "rows": []}
+        runs_here.append(run)
+        return run
 
-        run["rows"].append(row)
-        if sequence is not None:
-            run["_last_sequence"] = sequence
-        if block is not None:
-            run["_last_block"] = block
+    for (specimen, experiment), rows in groups.items():
+        seq = [_magic_float(r.get("sequence")) for r in rows]
+        if all(v is not None for v in seq) and len(set(seq)) == len(seq):
+            new_run(specimen, experiment)["rows"] = list(rows)
+            continue
+        # Legacy layout: split where the sequence (or block number) restarts.
+        # Block numbers are used for that only if they are pmagpy's: checked
+        # here, on the pieces they would split the group into, before use.
+        pieces, piece = [], []
+        for row in rows:
+            block = row.get("_block")
+            if piece and block is not None and piece[-1].get("_block") is not None \
+                    and block < piece[-1]["_block"]:
+                pieces.append(piece)
+                piece = []
+            piece.append(row)
+        pieces.append(piece)
+        if not all(_magic_block_structure_is_consistent(p) for p in pieces):
+            for row in rows:
+                row["_block"] = row["_point"] = None
+        run = None
+        last_sequence = last_block = None
+        for row, sequence in zip(rows, seq):
+            block = row.get("_block")
+            restart = run is None or (
+                sequence is not None and last_sequence is not None
+                and sequence <= last_sequence) or (
+                sequence is None and block is not None and last_block is not None
+                and block < last_block)
+            if restart:
+                run = new_run(specimen, experiment)
+                last_sequence = last_block = None
+            run["rows"].append(row)
+            if sequence is not None:
+                last_sequence = sequence
+            if block is not None:
+                last_block = block
 
     runs = [run for specimen_runs in by_specimen.values() for run in specimen_runs]
     if not runs:
         raise ValueError(f"No readable LP-FORC measurements found in MagIC file: {path}")
     for run in runs:
-        run.pop("_last_sequence", None)
-        run.pop("_last_block", None)
-    return runs
+        if not _magic_block_structure_is_consistent(run["rows"]):
+            # Names that merely end in "-<n>-<m>" (a specimen "NE-1" with
+            # readings "NE-1-1" ... "NE-1-5000", say) are not pmagpy's
+            # block/point numbering: split the run by its fields instead.
+            for row in run["rows"]:
+                row["_block"] = row["_point"] = None
+        run["rows"] = _order_magic_rows(run["rows"])
+    return [piece for run in runs for piece in _split_restarted_run(run)]
+
+
+def _magic_block_structure_is_consistent(rows: List[dict]) -> bool:
+    """Whether measurement names carry pmagpy's ``<experiment>-<block>-<point>`` numbering.
+
+    pmagpy writes each calibration reading and the curve after it as one
+    block: point 0 is the calibration reading and points 1, 2, ... the
+    curve, at increasing applied field. The parse of the names is accepted
+    only if it fits that layout: every name parses and shares one prefix,
+    there is more than one block, and within each block the applied field
+    of the curve readings, in point order, never falls back by more than
+    half a field step (which would mean the "block" holds several curves).
+
+    Args:
+        rows: MagIC rows of one run (or one piece of a group), as read by
+            :func:`read_magic_forc_runs`, with ``_block`` and ``_point``
+            parsed from the measurement names.
+
+    Returns:
+        True if the parsed numbering is pmagpy's block/point layout.
+    """
+    if not rows or any(r.get("_block") is None for r in rows):
+        return False
+    prefixes = {_MAGIC_BLOCK_POINT_RE.sub("", str(r.get("measurement", ""))) for r in rows}
+    if len(prefixes) != 1:
+        return False
+    blocks: Dict[int, List[dict]] = {}
+    for row in rows:
+        blocks.setdefault(int(row["_block"]), []).append(row)
+    if len(blocks) < 2:
+        return False
+    rises, falls = [], []
+    for block_rows in blocks.values():
+        curve = sorted((r for r in block_rows if r.get("_point") != 0),
+                       key=lambda r: (int(r["_point"]), r["_source_order"]))
+        points = [int(r["_point"]) for r in curve]
+        if len(set(points)) != len(points):
+            return False
+        steps = np.diff([float(r["_field"]) for r in curve])
+        rises.append(steps[steps > 0])
+        falls.append(steps[steps < 0])
+    rises = np.concatenate(rises) if rises else np.array([])
+    falls = np.concatenate(falls) if falls else np.array([])
+    if falls.size == 0:
+        return True
+    if rises.size == 0:
+        return False
+    step = float(np.median(rises))
+    return bool(np.all(falls >= -0.5 * step))
+
+
+def _split_restarted_run(run: Dict[str, object]) -> List[Dict[str, object]]:
+    """Split a run whose sequence of reversal fields restarts.
+
+    Reversal fields step steadily in one direction through a FORC
+    measurement. A jump back by many steps means the measurement was
+    restarted, or a second measurement was archived under the same
+    experiment; the parts are returned as separate runs (which
+    :func:`process_forc` then stacks as repeat measurements of the
+    specimen) rather than interleaved as one.
+    """
+    rows = run["rows"]
+    if any(r.get("_block") is not None for r in rows):
+        return [run]
+    blocks = [b for b in _split_magic_curves(rows) if b[1]]
+    if len(blocks) < 6:
+        return [run]
+    Ha = np.array([float(curve[0]["_field"]) for _, curve in blocks])
+    dHa = np.diff(Ha)
+    direction = np.sign(np.median(dHa))
+    step = float(np.median(np.abs(dHa)))
+    if direction == 0 or step <= 0:
+        return [run]
+    restarts = np.flatnonzero(dHa * direction < -5.0 * step) + 1
+    if restarts.size == 0:
+        return [run]
+    # Start each piece at its first curve's calibration reading, if any.
+    starts = []
+    for k in restarts:
+        cal, curve = blocks[k]
+        first = cal if cal is not None else curve[0]
+        starts.append(next(i for i, r in enumerate(rows) if r is first))
+    pieces = []
+    for n_piece, (a, b) in enumerate(zip([0] + starts, starts + [len(rows)]), start=1):
+        piece = dict(run)
+        piece["rows"] = rows[a:b]
+        piece["run_id"] = f"{run['run_id']}#part{n_piece}"
+        pieces.append(piece)
+    return pieces
+
+
+def _order_magic_rows(rows: List[dict]) -> List[dict]:
+    """Put a run's rows in measurement order.
+
+    Uses ``sequence`` when every row has one, otherwise a trailing number in
+    the measurement name when every row has a distinct one, otherwise the
+    order of the file. A table sorted alphabetically by measurement name
+    ("-1", "-10", "-100", ...) would otherwise scramble the curves.
+    """
+    seq = [_magic_float(r.get("sequence")) for r in rows]
+    if all(v is not None for v in seq) and len(set(seq)) == len(seq):
+        return [r for _, r in sorted(zip(seq, rows), key=lambda t: t[0])]
+    nums = [r.get("_number") for r in rows]
+    if (all(r.get("_block") is None for r in rows)
+            and all(n is not None for n in nums) and len(set(nums)) == len(nums)):
+        return [r for _, r in sorted(zip(nums, rows), key=lambda t: t[0])]
+    return sorted(rows, key=lambda r: r["_source_order"])
+
+
+def _split_magic_curves(rows: List[dict]) -> List[Tuple[Optional[dict], List[dict]]]:
+    """Split ordered FORC rows without block structure into curves.
+
+    In measurement order a new curve starts where the applied field drops
+    back to the next reversal field. A drop is a decrease of more than half
+    the typical field step; smaller decreases (a calibration reading made a
+    fraction of a millitesla below the end of the curve before it, say) are
+    not curve boundaries.
+
+    MicroMag measures a calibration point at a fixed field ``HCal`` between
+    consecutive reversal curves, so a calibration reading is the one
+    immediately before a drop. The readings before the drops are taken as
+    calibration readings when at least 80% of them share one field value
+    and they are separate measurements rather than the last point of each
+    curve: a reading reached by one ordinary field step from the reading
+    before it is the end of a curve. Without calibration readings the
+    curves are returned with none, and no drift correction is possible.
+
+    Returns:
+        A list of ``(calibration_row_or_None, curve_rows)``.
+    """
+    fields = np.array([float(r["_field"]) for r in rows])
+    n = fields.size
+    steps = np.diff(fields)
+    positive = steps[steps > 0]
+    step = float(np.median(positive)) if positive.size else 0.0
+    drop_after = np.zeros(n, dtype=bool)          # a curve boundary follows row k
+    drop_after[:-1] = steps < -0.5 * step
+    is_cal = np.zeros(n, dtype=bool)
+    pre = np.flatnonzero(drop_after)
+    if pre.size >= 3 and step > 0:
+        hcal = float(np.median(fields[pre]))
+        tol = max(2.0 * step, 2e-3)
+        near = np.abs(fields[pre] - hcal) <= tol
+        rise = np.full(pre.size, np.nan)
+        rise[pre > 0] = fields[pre[pre > 0]] - fields[pre[pre > 0] - 1]
+        curve_end = np.abs(rise - step) <= 0.25 * step
+        if np.mean(near) >= 0.8 and np.mean(curve_end[near]) < 0.5:
+            is_cal[pre[near & ~curve_end]] = True
+            # In exports that record the calibration after each curve, the
+            # last reading of the file is a calibration with no drop after
+            # it; it is set aside rather than left on the end of the curve.
+            if (n >= 2 and abs(fields[-1] - hcal) <= tol
+                    and abs((fields[-1] - fields[-2]) - step) > 0.25 * step):
+                is_cal[-1] = True
+
+    blocks: List[Tuple[Optional[dict], List[dict]]] = []
+    pending_cal: Optional[dict] = None
+    curve: List[dict] = []
+    for k, row in enumerate(rows):
+        if is_cal[k]:
+            if curve:
+                blocks.append((pending_cal, curve))
+                curve = []
+            elif pending_cal is not None:
+                blocks.append((pending_cal, []))
+            pending_cal = row
+            continue
+        if curve and fields[k] < float(curve[-1]["_field"]) - 0.5 * step:
+            blocks.append((pending_cal, curve))
+            pending_cal, curve = None, []
+        curve.append(row)
+    if curve or pending_cal is not None:
+        blocks.append((pending_cal, curve))
+    return blocks
 
 
 def _write_magic_run_as_forc(run: Dict[str, object], path: PathLike) -> Path:
-    """Write one parsed MagIC run in the small raw format used by the core pipeline."""
+    """Write one parsed MagIC run in the small raw format used by the core pipeline.
+
+    Calibration readings are written before the curve they precede (a
+    calibration reading with no curve after it is written alone). A run with
+    no calibration readings is written without any, and the header's
+    ``HCal`` is set outside the measured field range so that no reading is
+    mistaken for one; the pipeline then reports that no drift correction
+    was possible.
+    """
     rows = list(run["rows"])
     parsed_blocks: Dict[int, List[dict]] = {}
     for row in rows:
@@ -551,32 +813,27 @@ def _write_magic_run_as_forc(run: Dict[str, object], path: PathLike) -> Path:
     blocks: List[Tuple[Optional[dict], List[dict]]] = []
     if parsed_blocks:
         for block_number in sorted(parsed_blocks):
-            block_rows = sorted(parsed_blocks[block_number], key=lambda r: r["_source_order"])
+            block_rows = sorted(parsed_blocks[block_number],
+                                key=lambda r: (int(r.get("_point") or 0), r["_source_order"]))
             cal = next((r for r in block_rows if r.get("_point") == 0), None)
             forc = [r for r in block_rows if r.get("_point") != 0]
-            if forc:
+            if forc or cal is not None:
                 blocks.append((cal, forc))
     else:
-        # Fallback for non-standard measurement names: increasing field belongs
-        # to one curve; a decrease starts the next curve.
-        curves: List[List[dict]] = []
-        for row in rows:
-            if curves and row["_field"] < curves[-1][-1]["_field"]:
-                curves.append([])
-            elif not curves:
-                curves.append([])
-            curves[-1].append(row)
-        blocks = [(None, curve) for curve in curves if curve]
+        # Tables not written by pmagpy carry no block structure in their
+        # measurement names: recognize calibration readings and split curves
+        # where the applied field drops.
+        blocks = _split_magic_curves(rows)
 
-    if not blocks:
+    if not any(curve for _, curve in blocks):
         raise ValueError(f"MagIC run {run['run_id']!r} contains no FORC curves.")
 
     all_fields = [float(r["_field"]) for _, curve in blocks for r in curve]
-    hb_values = [min(float(r["_field"]) for r in curve) for _, curve in blocks]
+    hb_values = [min(float(r["_field"]) for r in curve) for _, curve in blocks if curve]
     max_abs_field = max(abs(v) for v in all_fields) or 1.0
     hcal_values = [float(cal["_field"]) for cal, _ in blocks if cal is not None]
-    hcal = float(np.median(hcal_values)) if hcal_values else max(all_fields)
-    synthetic_cal_moment = float(blocks[0][1][-1]["_moment"])
+    # Without calibration readings, an HCal no reading can match.
+    hcal = float(np.median(hcal_values)) if hcal_values else 3.0 * max_abs_field
     hb2 = max(abs(v) for v in hb_values) if hb_values else max_abs_field
     hc2 = max_abs_field
 
@@ -588,13 +845,11 @@ def _write_magic_run_as_forc(run: Dict[str, object], path: PathLike) -> Path:
         "Field (T), Moment (A m^2)",
     ]
     for cal, curve in blocks:
-        if cal is None:
-            # One synthetic calibration point permits safe segmentation but is
-            # intentionally constant, so drift correction remains zero.
-            cal_field, cal_moment = hcal, synthetic_cal_moment
-        else:
-            cal_field, cal_moment = float(cal["_field"]), float(cal["_moment"])
-        lines.append(f"{cal_field:.17g}, {cal_moment:.17g}")
+        if cal is not None:
+            lines.append(f"{float(cal['_field']):.17g}, {float(cal['_moment']):.17g}")
+            if not curve:
+                lines.extend(("", ""))
+                continue
         lines.extend(f"{float(r['_field']):.17g}, {float(r['_moment']):.17g}" for r in curve)
         lines.extend(("", ""))
     out_path.write_text("\n".join(lines), encoding="utf-8")
@@ -614,16 +869,6 @@ def _read_text_normalized(path: PathLike, encoding: str = "utf-8") -> str:
     except Exception:
         txt = raw.decode("latin-1", errors="replace")
     return txt.replace("\r\n", "\n").replace("\r", "\n")
-
-def _is_numeric_line(line: str) -> bool:
-    return _NUM_LINE.match(line) is not None
-
-def _parse_numeric_line(line: str) -> Tuple[float, float]:
-    m = _NUM_LINE.match(line)
-    if m is None:
-        raise ValueError(f"Not a numeric line: {line!r}")
-    return float(m.group(1)), float(m.group(2))
-
 
 def _parse_first_two_numeric_columns(line: str) -> Optional[Tuple[float, float]]:
     """
@@ -814,22 +1059,23 @@ def read_forc_header_limits(path: PathLike) -> Tuple[Optional[float], Optional[f
     if Bu_max is not None or Bc_max is not None:
         return Bu_max, Bc_max
 
-    hdr_Bu_max = Bu_max
-    hdr_Bc_max = Bc_max
-
     if is_multi_segment_forc_file(path):
-        try:
-            HCal, HSat, _, _, _ = infer_multi_segment_metadata(path)
-            if HSat is not None:
-                hdr_Bu_max = float(abs(HSat))
-                hdr_Bc_max = float(abs(HSat))
-            elif HCal is not None:
-                hdr_Bu_max = float(abs(HCal))
-                hdr_Bc_max = float(abs(HCal))
-        except Exception:
-            pass
+        HCal, HSat = infer_multi_segment_metadata(path)[:2]
+        field = HSat if HSat is not None else HCal
+        if field is not None:
+            scale = float(read_file_units(path)["field_scale"])
+            Bu_max = Bc_max = float(abs(field)) * scale
 
-    return hdr_Bu_max, hdr_Bc_max
+    return Bu_max, Bc_max
+
+
+def _read_header_Bu_min(path: PathLike) -> Optional[float]:
+    """Lower bias-axis display limit (``Hb1``) from the header, if recorded."""
+    try:
+        tags, _ = read_header_tags_and_data_start(path)
+    except ValueError:
+        return None
+    return float(tags["Hb1"]) if "Hb1" in tags else None
 
 
 def is_multi_segment_forc_file(path: PathLike) -> bool:
@@ -956,25 +1202,34 @@ def read_multi_segment_segments(
 
     The SCRIPT table's cumulative Final Index is used to slice the numeric
     data section. Leading setup / major-loop data are ignored until the first
-    calibration point is reached.
+    calibration point is reached. Fields and moments are converted to tesla
+    and A m^2 from the units declared in the header.
     """
     txt = _read_text_normalized(path)
     lines = txt.split("\n")
     data_start_idx = _find_multi_segment_data_start(lines)
+
+    units = read_file_units(path)
+    field_scale = float(units["field_scale"])
+    moment_scale = float(units["moment_scale"])
 
     data_rows: List[Tuple[float, float]] = []
     for line in lines[data_start_idx:]:
         s = line.strip()
         parsed = _parse_first_two_numeric_columns(s)
         if parsed is not None:
-            data_rows.append(parsed)
+            data_rows.append((parsed[0] * field_scale, parsed[1] * moment_scale))
 
     if not data_rows:
         raise ValueError("No numeric field/moment data were found in the multi-segment file.")
+    _check_field_magnitude(max(abs(h) for h, _ in data_rows), units, path)
 
-    HCal, HSat, Ha_min, Ha_max, script = infer_multi_segment_metadata(path)
+    HCal, HSat, _, _, script = infer_multi_segment_metadata(path)
     if HCal is None:
         raise ValueError("Could not infer calibration field from the multi-segment SCRIPT table.")
+    # The SCRIPT table is in the file's field units.
+    HCal = float(HCal) * field_scale
+    HSat = float(HSat) * field_scale if HSat is not None else float("nan")
 
     segments: List[Segment] = []
     cursor = 0
@@ -1034,7 +1289,8 @@ def read_multi_segment_segments(
         # zero-increment, single-point, stationary rows. Distinguish them
         # using the modal calibration field.
         is_zero_single = is_zero_increment and is_single_point and is_stationary
-        is_calibration = is_zero_single and abs(float(row["init"]) - float(HCal)) <= float(cal_tol_T)
+        is_calibration = (is_zero_single and
+                          abs(float(row["init"]) * field_scale - HCal) <= float(cal_tol_T))
 
         if is_calibration:
             # A calibration point marks the start of a new FORC cycle.
@@ -1091,7 +1347,7 @@ def read_multi_segment_segments(
         if forc_lens:
             print(
                 f"Multi-segment FORC detected | cal field≈{HCal:.6g} T | "
-                f"sat field≈{HSat:.6g} T | Ha≈{Ha_min:.6g}→{Ha_max:.6g} T | "
+                f"sat field≈{HSat:.6g} T | "
                 f"cal points={n_cal} | FORCs={n_forc} | "
                 f"FORC length min/median/max={min(forc_lens)}/{int(np.median(forc_lens))}/{max(forc_lens)}"
             )
@@ -1241,15 +1497,88 @@ def read_segments_raw(
 
     return segments
 
+def calibration_field(
+    path: PathLike,
+    HCal_header: float,
+    data_start_idx: Optional[int] = None,
+    cal_tol_T: float = 2e-3,
+    cal_drop_T: float = 0.02,
+) -> float:
+    """The field at which the calibration readings were actually measured.
+
+    The header's ``HCal`` is the requested calibration field. The measured
+    field can differ from it by more than the matching tolerance (by 7 mT in
+    one AGM file), and then no reading would be recognized as a calibration
+    and the drift record would be lost. A calibration reading is the reading
+    made just before the field drops back to the next reversal field; when
+    those readings agree with one another to within ``cal_tol_T`` but sit
+    further than that from the header value, their median is returned
+    instead, with a warning.
+
+    Args:
+        path: Raw FORC file.
+        HCal_header: ``HCal`` from the header, in tesla.
+        data_start_idx: Index of the first data line. Inferred when None.
+        cal_tol_T: Tolerance for matching a reading to the calibration field.
+        cal_drop_T: Field drop after a calibration reading.
+
+    Returns:
+        The calibration field in tesla.
+    """
+    if data_start_idx is None:
+        _, data_start_idx = read_header_tags_and_data_start(path)
+    units = read_file_units(path)
+    lines = _read_text_normalized(path).split("\n")[data_start_idx:]
+    H = np.array([p[0] for p in (_parse_first_two_numeric_columns(line.strip())
+                                 for line in lines) if p is not None],
+                 dtype=float) * float(units["field_scale"])
+    if H.size < 3:
+        return float(HCal_header)
+    dH = np.diff(H)
+    k = np.flatnonzero(dH <= -float(cal_drop_T))
+    k = k[k > 0]
+    if k.size < 2:
+        return float(HCal_header)
+    # A reading reached by one ordinary field step from the one before it is
+    # the end of a curve, not a calibration reading.
+    positive = dH[dH > 0]
+    step = float(np.median(positive)) if positive.size else 0.0
+    curve_end = np.abs(dH[k - 1] - step) <= 0.25 * step
+    if np.mean(curve_end) >= 0.5:
+        return float(HCal_header)
+    pre = H[k[~curve_end]]
+    measured = float(np.median(pre))
+    agree = np.abs(pre - measured) <= float(cal_tol_T)
+    if (np.mean(agree) >= 0.9 and abs(measured - float(HCal_header)) > float(cal_tol_T)):
+        warnings.warn(
+            f"{as_path(path).name}: calibration readings were measured at "
+            f"{measured:.6g} T, {1e3 * abs(measured - HCal_header):.2f} mT from the "
+            f"header HCal = {HCal_header:.6g} T; using the measured field.",
+            RuntimeWarning, stacklevel=2)
+        return measured
+    return float(HCal_header)
+
+
 def split_cal_first_point(
     segments: List[Segment],
     HCal: float,
     tol_T: float = 2e-3
 ) -> List[Segment]:
-    """
-    Split ONLY when the FIRST point of a block is at ~HCal:
-      [cal] = first point
-      [forc] = remaining points
+    """Classify blocks as calibration readings or curves.
+
+    A block whose first reading sits at ``HCal`` is split into that
+    calibration reading and the curve that follows it. Any other block is a
+    curve, unless it is a single reading at ``HCal``, or a single reading
+    near ``HCal`` far above every curve's reversal field
+    (:func:`_reclassify_stray_calibration_readings`).
+
+    Args:
+        segments: Blocks from :func:`read_segments_raw`.
+        HCal: Calibration field in tesla.
+        tol_T: Tolerance for matching a reading to ``HCal``.
+
+    Returns:
+        Segments of kind ``"cal"`` or ``"forc"``, in file order.
     """
     out: List[Segment] = []
     next_idx = 0
@@ -1268,60 +1597,211 @@ def split_cal_first_point(
                                idx=next_idx, kind="forc", Ha=Ha))
             next_idx += 1
         else:
-            kind = "forc" if H.size > 1 else "cal"
+            # A lone reading is a calibration point only if it sits at HCal;
+            # otherwise it is a curve of one reading.
+            is_cal = H.size == 1 and abs(float(H[0]) - float(HCal)) <= float(tol_T)
+            kind = "cal" if is_cal else "forc"
             Ha = float(np.nanmin(H)) if (kind == "forc") else None
             out.append(Segment(H=H.copy(), M=M.copy(),
                                idx=next_idx, kind=kind, Ha=Ha))
             next_idx += 1
 
-    return out
+    return _reclassify_stray_calibration_readings(out, HCal, tol_T)
+
+
+def _reclassify_stray_calibration_readings(segs: List[Segment], HCal: float,
+                                           tol_T: float) -> List[Segment]:
+    """Treat lone readings far above the reversal-field range as calibrations.
+
+    A curve of one reading is genuine only at the top of the reversal-field
+    range, one field step above the next curve. A lone reading measured just
+    outside ``tol_T`` of ``HCal`` would otherwise become a "curve" at a
+    reversal field near ``HCal``, extending the field lattice far beyond the
+    data and diluting the automatic smoothing. Such a reading -- above the
+    reversal field of every curve of two or more readings by more than five
+    reversal-field steps, and closer to ``HCal`` than to that range -- is
+    reclassified as a calibration reading, with a warning.
+
+    Args:
+        segs: Classified segments from :func:`split_cal_first_point`.
+        HCal: Calibration field in tesla.
+        tol_T: Tolerance used to match readings to ``HCal``.
+
+    Returns:
+        The same segments, with stray calibration readings reclassified.
+    """
+    Ha_long = np.array([float(s.Ha) for s in segs
+                        if s.kind == "forc" and np.size(s.H) >= 2
+                        and s.Ha is not None and np.isfinite(s.Ha)])
+    if Ha_long.size < 2:
+        return segs
+    Ha_steps = np.diff(np.unique(Ha_long))
+    Ha_step = float(np.median(Ha_steps)) if Ha_steps.size else 0.0
+    Ha_top = float(Ha_long.max())
+    n_moved = 0
+    for s in segs:
+        if s.kind != "forc" or np.size(s.H) != 1:
+            continue
+        h = float(np.asarray(s.H, float)[0])
+        if (h > Ha_top + 5.0 * Ha_step
+                and abs(h - float(HCal)) < abs(h - Ha_top)):
+            s.kind, s.Ha = "cal", None
+            n_moved += 1
+    if n_moved:
+        warnings.warn(
+            f"{n_moved} lone reading(s) near HCal = {float(HCal):.6g} T but more than "
+            f"{1e3 * float(tol_T):g} mT from it were taken as calibration readings, "
+            "not as curves.", RuntimeWarning, stacklevel=3)
+    return segs
 
 # ============================================================
 # Drift correction + conditioning
 # ============================================================
 
-def compute_drift_from_cals(
+def drift_correct_segments(
     segments: List[Segment],
-    fit: str = "linear"
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Returns drift_at_seg, cal_pos, cal_M."""
-    cal_segs = [s for s in segments if s.kind == "cal"]
-    if len(cal_segs) < 2:
-        kinds: Dict[str, int] = {}
-        for s in segments:
-            kinds[s.kind] = kinds.get(s.kind, 0) + 1
-        raise ValueError(f"Need >=2 calibration points; found {len(cal_segs)}. Kind counts: {kinds}.")
+    fit: str = "linear",
+    model: str = "multiplicative",
+    verbose: bool = False,
+) -> Tuple[List[Segment], Dict[str, object]]:
+    """Correct every measurement for drift recorded by the calibration points.
 
-    cal_pos = np.array([float(s.idx) for s in cal_segs], dtype=float)
-    cal_M = np.array([float(s.M[0]) for s in cal_segs], dtype=float)
-    drift = cal_M - cal_M[0]
+    The calibration moment c_k is measured at the same field before each
+    reversal curve, so its change through the run records instrument drift.
+    The drift is interpolated to each individual measurement, using its
+    position in the measurement sequence (the cumulative count of readings,
+    calibration readings included) as a proxy for time, so that a long curve
+    is not treated as if it were measured instantaneously.
 
-    seg_pos = np.array([float(s.idx) for s in segments], dtype=float)
+    Two models are available:
 
-    if fit == "linear":
-        drift_at_seg = np.interp(seg_pos, cal_pos, drift)
-    elif fit == "pchip":
-        from scipy.interpolate import PchipInterpolator
-        drift_at_seg = PchipInterpolator(cal_pos, drift)(seg_pos)
-    else:
+    * ``"multiplicative"`` (default): ``M * c_1 / c(t)``, the correction
+      FORCsensei applies (Heslop et al., 2020). Drift in instrument
+      sensitivity or sample position scales the measured moment, and scaling
+      does change rho, so this is the form that matters for the distribution.
+      (Egli, 2013, defines drift as the difference ``c_k - c_1``; his Eq. 23
+      is printed as ``M * c(t) / c_1``, which would amplify a sensitivity
+      drift rather than remove it.)
+    * ``"additive"``: ``M - (c(t) - c_1)``, drift as Egli (2013) and the
+      VARIFORC manual describe it. An offset drift that varies slowly
+      in time is, to within the curvature of the drift record, a function of
+      the reversal field plus a linear function of the applied field, and is
+      annihilated by the mixed derivative. This form therefore corrects the
+      displayed curves but leaves rho essentially unchanged.
+
+    When the calibration moment is small or changes sign during the run (a
+    weak specimen dominated by a diamagnetic holder, say), a ratio is not
+    meaningful and the additive model is used instead, with a warning.
+
+    Args:
+        segments: Calibration and curve segments in measurement order.
+        fit: ``"linear"`` or ``"pchip"`` interpolation of the calibration
+            record through the sequence.
+        model: ``"multiplicative"`` or ``"additive"``.
+        verbose: Report the drift and the model applied.
+
+    Returns:
+        tuple: the corrected segments, and a dict recording the ``model``
+        actually applied, ``fit``, the calibration moments ``cal_M`` and the
+        relative drift ``max_relative_drift`` over the run.
+
+    Raises:
+        ValueError: If fewer than two calibration points are present or an
+            option is not recognized.
+    """
+    model_l = str(model).strip().lower()
+    if model_l not in {"multiplicative", "additive"}:
+        raise ValueError("drift model must be 'multiplicative' or 'additive'.")
+    if fit not in {"linear", "pchip"}:
         raise ValueError("fit must be 'linear' or 'pchip'.")
-    return drift_at_seg, cal_pos, cal_M
 
-def apply_drift_correction(segments: List[Segment], drift_at_seg: np.ndarray) -> List[Segment]:
+    # Position of every reading in the measurement sequence.
+    starts = np.cumsum([0] + [len(np.atleast_1d(s.M)) for s in segments[:-1]])
+    cal = [(st, float(np.atleast_1d(s.M)[0]))
+           for st, s in zip(starts, segments) if s.kind == "cal"]
+    if len(cal) < 2:
+        raise ValueError(f"Need >=2 calibration points; found {len(cal)}.")
+    cal_pos = np.array([c[0] for c in cal], dtype=float)
+    cal_M = np.array([c[1] for c in cal], dtype=float)
+
+    # The last curve is measured after the last calibration point, so the
+    # record is extended past its ends along the slope of its end segments.
+    lo_slope = (cal_M[1] - cal_M[0]) / (cal_pos[1] - cal_pos[0])
+    hi_slope = (cal_M[-1] - cal_M[-2]) / (cal_pos[-1] - cal_pos[-2])
+    if fit == "linear":
+        def inside(x):
+            return np.interp(x, cal_pos, cal_M)
+    else:
+        from scipy.interpolate import PchipInterpolator
+        _p = PchipInterpolator(cal_pos, cal_M, extrapolate=False)
+
+        def inside(x):
+            return _p(np.clip(x, cal_pos[0], cal_pos[-1]))
+
+    def interp(x):
+        x = np.asarray(x, dtype=float)
+        out = inside(x)
+        below, above = x < cal_pos[0], x > cal_pos[-1]
+        out = np.where(below, cal_M[0] + lo_slope * (x - cal_pos[0]), out)
+        return np.where(above, cal_M[-1] + hi_slope * (x - cal_pos[-1]), out)
+
+    applied = model_l
+    if applied == "multiplicative":
+        same_sign = np.all(np.sign(cal_M) == np.sign(cal_M[0])) and cal_M[0] != 0
+        well_away_from_zero = (np.min(np.abs(cal_M)) > 0.5 * np.max(np.abs(cal_M))) if same_sign else False
+        if not (same_sign and well_away_from_zero):
+            warnings.warn(
+                "The calibration moment is small or changes sign during the run, "
+                "so a multiplicative drift correction is not meaningful; the "
+                "additive correction was applied instead. Note that an additive "
+                "correction leaves rho essentially unchanged.",
+                RuntimeWarning, stacklevel=2,
+            )
+            applied = "additive"
+
     out: List[Segment] = []
-    for i, seg in enumerate(segments):
-        d = float(drift_at_seg[i])
-        out.append(Segment(
-            H=seg.H.copy(),
-            M=seg.M - d,
-            idx=seg.idx,
-            kind=seg.kind,
-            Ha=seg.Ha,
-        ))
-    return out
+    for st, seg in zip(starts, segments):
+        M = np.asarray(seg.M, dtype=float)
+        c_t = interp(st + np.arange(M.size, dtype=float))
+        if applied == "multiplicative":
+            M_corr = M * (cal_M[0] / c_t)
+        else:
+            M_corr = M - (c_t - cal_M[0])
+        out.append(Segment(H=np.asarray(seg.H, dtype=float).copy(), M=M_corr,
+                           idx=seg.idx, kind=seg.kind, Ha=seg.Ha))
+
+    record = {
+        "model": applied,
+        "fit": fit,
+        "cal_M": cal_M,
+        "max_relative_drift": float(np.max(np.abs(cal_M - cal_M[0])) / abs(cal_M[0]))
+        if cal_M[0] != 0 else float("nan"),
+    }
+    if verbose:
+        print(f"Drift correction ({applied}, {fit}) from {cal_M.size} calibration points: "
+              f"{cal_M[-1] - cal_M[0]:+.3e} A m^2 over the run "
+              f"({100 * record['max_relative_drift']:.3g}% of the calibration moment at most)")
+    return out, record
 
 def replace_endpoints(seg: Segment, n: int = 1, replace_first: bool = True, replace_last: bool = True) -> Segment:
-    """Replace first and/or last n points with linear extrapolation from interior."""
+    """Replace the first and/or last ``n`` readings of a curve by extrapolation.
+
+    Each replaced reading is extrapolated linearly from the two readings
+    inside it. This discards the measured values, including any genuine
+    signal at the reversal field, and adds noise (the extrapolation has five
+    times the variance of a reading), so it is not applied by default; see
+    :func:`correct_first_point_anomaly` for a correction fitted across the
+    curve family.
+
+    Args:
+        seg: Curve to condition.
+        n: Number of readings to replace at each end.
+        replace_first: Replace readings at the start of the curve.
+        replace_last: Replace readings at the end of the curve.
+
+    Returns:
+        A new Segment (or ``seg`` unchanged if it has fewer than four readings).
+    """
     H = seg.H.copy()
     M = seg.M.copy()
     if len(H) < 4 or n <= 0:
@@ -1375,114 +1855,6 @@ def select_reference_curve(forcs: List[Segment], reference: str = "lowest_revers
 
 
 
-
-
-def reconstruct_lower_branch(
-    forcs: List[Segment],
-    smooth_points: int = 9,
-) -> Tuple[np.ndarray, np.ndarray]:
-    """Assemble the lower branch of the major loop from a FORC family.
-
-    At a given applied field, the lower branch is the limit of the reversal
-    curves as the reversal field goes to negative saturation, so it is traced
-    by whichever measured curve started lowest. Taking a single curve is not
-    enough: protocols that sweep a fixed field window from each reversal field
-    -- as the AGM measurements in Egli's examples do -- give no curve that
-    spans the whole range, so the branch has to be assembled piecewise from
-    the lowest-starting curve available at each field.
-
-    The assembled branch is then smoothed. Without that it carries small steps
-    wherever it switches from one contributing curve to the next, and those
-    steps propagate into anything the branch is subtracted from.
-
-    Args:
-        forcs: FORC segments.
-        smooth_points: Length of the smoothing window applied to the assembled
-            branch, in points. Set to 0 to leave it unsmoothed.
-
-    Returns:
-        tuple: applied field and magnetization of the reconstructed branch,
-        sorted by field.
-
-    Raises:
-        ValueError: If no usable curves are supplied.
-    """
-    usable = [s for s in forcs
-              if np.isfinite(np.asarray(s.H, float)).sum() >= 2]
-    if not usable:
-        raise ValueError("No usable FORC segments to reconstruct a branch from.")
-
-    # Visit curves from the highest reversal field down, so that later writes
-    # from lower-starting curves overwrite earlier ones.
-    order = sorted(usable,
-                   key=lambda s: (float(s.Ha) if s.Ha is not None
-                                  else float(np.nanmin(s.H))),
-                   reverse=True)
-    values: Dict[float, float] = {}
-    for seg in order:
-        H = np.asarray(seg.H, float)
-        M = np.asarray(seg.M, float)
-        ok = np.isfinite(H) & np.isfinite(M)
-        for h, m in zip(H[ok], M[ok]):
-            values[float(h)] = float(m)
-
-    fields = np.array(sorted(values), dtype=float)
-    branch = np.array([values[h] for h in fields], dtype=float)
-
-    if smooth_points and branch.size > smooth_points + 2:
-        from scipy.signal import savgol_filter
-        window = int(smooth_points) | 1
-        branch = savgol_filter(branch, window_length=window, polyorder=2)
-    return fields, branch
-
-
-def subtract_lower_branch(
-    segments: List[Segment],
-    smooth_points: int = 9,
-    verbose: bool = True,
-) -> Tuple[List[Segment], Dict[str, object]]:
-    """Subtract the reconstructed major-loop lower branch from every curve.
-
-    This is the operation Egli applies before diagnosing first-point
-    anomalies: with the common reversible signal removed, a departure of a few
-    nA m^2 at the start of each curve becomes visible against curves whose
-    remaining amplitude is comparable. Like any baseline that depends only on
-    the applied field, it leaves the FORC distribution unchanged.
-
-    Args:
-        segments: All segments; calibration points pass through unchanged.
-        smooth_points: Smoothing applied to the reconstructed branch. Egli
-            reconstructs the branch from the FORC data with a comparable
-            smoothing factor.
-        verbose: Report the span of the reconstructed branch.
-
-    Returns:
-        tuple: the subtracted segments and a report holding the branch fields
-        and magnetization.
-    """
-    forcs = [s for s in segments if s.kind == "forc"]
-    if not forcs:
-        return segments, {"applied": False, "reason": "no FORC segments"}
-
-    fields, branch = reconstruct_lower_branch(forcs,
-                                              smooth_points=smooth_points)
-    if fields.size < 4:
-        return segments, {"applied": False, "reason": "branch too short"}
-
-    out: List[Segment] = []
-    for seg in segments:
-        if seg.kind != "forc":
-            out.append(seg)
-            continue
-        H = np.asarray(seg.H, float)
-        baseline = np.interp(H, fields, branch, left=np.nan, right=np.nan)
-        out.append(Segment(H=H.copy(), M=np.asarray(seg.M, float) - baseline,
-                           idx=seg.idx, kind=seg.kind, Ha=seg.Ha))
-
-    if verbose:
-        print(f"Lower branch reconstructed from {len(forcs)} curves over "
-              f"{fields[0]:+.4f} to {fields[-1]:+.4f} T and subtracted.")
-    return out, {"applied": True, "fields": fields, "branch": branch}
 
 
 def flag_outliers(
@@ -1737,9 +2109,13 @@ def subtract_reference_curve(
     """Subtract a reference reversal curve from every FORC in the family.
 
     This aids visual inspection of the curves by removing the common
-    reversible/high-field signal. It does not change the FORC distribution: the
-    subtracted baseline is a function of the applied field alone, so it
-    vanishes under the mixed derivative with respect to ``Hb`` and ``Ha``.
+    reversible/high-field signal. It leaves the FORC distribution essentially
+    unchanged: the subtracted baseline is a function of the applied field
+    alone, so it vanishes under the mixed derivative. On a common field
+    lattice the local regression cancels it exactly; with measurements kept at
+    their own measured fields, which differ slightly from curve to curve, the
+    non-quadratic part of a strongly curved baseline leaves a small residue
+    (of order 1e-4 of rho in tests).
 
     Curves are only altered over the applied-field range the reference curve
     actually spans; outside that range the result is set to NaN rather than
@@ -1781,12 +2157,11 @@ def infer_B_step_from_forcs(forcs):
     Robustly infer a typical B step from many FORC segments.
     Uses the median of finite, positive |dB| values.
     """
-    import numpy as np
     dB_all = []
     for s in forcs:
         if getattr(s, "kind", None) != "forc":
             continue
-        B = np.asarray(s.H, float)  # your code uses H for field in T
+        B = np.asarray(s.H, float)  # field in T
         ok = np.isfinite(B)
         B = B[ok]
         if B.size < 3:
@@ -1806,7 +2181,6 @@ def regrid_segment_BM(seg, B_grid, method="linear", extrapolate=False):
     Interpolate seg.M(seg.H) onto a common B_grid.
     Returns new Segment with H=B_grid and M=interp.
     """
-    import numpy as np
 
     B = np.asarray(seg.H, float)
     M = np.asarray(seg.M, float)
@@ -1855,7 +2229,6 @@ def regrid_forcs_in_hysteresis_space(
     """
     Returns new list of segments where every FORC has identical B_grid.
     """
-    import numpy as np
 
     forcs_only = [s for s in forcs if getattr(s, "kind", None) == "forc"]
     if not forcs_only:
@@ -1890,14 +2263,107 @@ def regrid_forcs_in_hysteresis_space(
 
     return out
 
+_EMBEDDED_LOOP_RE = re.compile(r"Includes\s+(hysteresis\s+loop|Msi\(H\))\?\s+Yes", re.IGNORECASE)
+
+
+def _drop_embedded_loop_segments(path: PathLike, segs: List[Segment],
+                                 verbose: bool = True) -> List[Segment]:
+    """Remove a hysteresis loop or Msi(H) curve embedded before the FORCs.
+
+    MicroMag Series 0016 FORC exports can include the major hysteresis loop
+    and the initial magnetization curve Msi(H), measured (each after a
+    calibration reading) before the reversal curves. Neither is a reversal
+    curve -- the Msi(H) curve, starting near zero field, would otherwise be
+    read as a reversal curve at Ha = 0. When the header declares them, the
+    leading non-calibration segments are removed while they are one of
+    these, up to the first segment that is not:
+
+    * a loop, or its descending branch: the field falls, within the segment,
+      by more than half the segment's field range (a reversal curve only
+      rises);
+    * an ascending loop branch on its own, from below -90% to above +90% of
+      the largest field in the file, or Msi(H), from within 10% of that
+      field of zero to above 90% of it -- in either case only if the
+      segment also breaks the sequence of reversal curves: it starts more
+      than three reversal-field steps from the curve after it, or has at
+      least three times as many readings. Reversal curves of some protocols
+      run to saturation from reversal fields near zero or near -Hsat and
+      have these shapes too, but each starts one step from the next and is
+      about as long.
+
+    At most two loop segments and one Msi(H) curve are removed, and only
+    those the header declares.
+
+    Args:
+        path: Raw FORC file, whose header is read for the declarations.
+        segs: Classified segments, in measurement order.
+        verbose: Report what was removed.
+
+    Returns:
+        The segments without the embedded loop and Msi(H) curve.
+    """
+    header = _read_text_normalized(path)[:20000]
+    declared = {m.group(1).lower().split()[0] for m in _EMBEDDED_LOOP_RE.finditer(header)}
+    if not declared:
+        return segs
+    budget = {"loop": 2 if "hysteresis" in declared else 0,
+              "msi": 1 if "msi(h)" in declared else 0}
+    curves = [k for k, seg in enumerate(segs)
+              if seg.kind != "cal" and np.isfinite(np.asarray(seg.H, float)).any()]
+    if not curves:
+        return segs
+    h_top = max(float(np.nanmax(np.abs(segs[k].H))) for k in curves)
+    starts = np.array([float(np.asarray(segs[k].H, float)[np.isfinite(segs[k].H)][0])
+                       for k in curves])
+    steps = np.abs(np.diff(starts))
+    steps = steps[steps > 0]
+    Ha_step = float(np.median(steps)) if steps.size else 0.0
+
+    def kind_of(position: int) -> Optional[str]:
+        H = np.asarray(segs[curves[position]].H, float)
+        H = H[np.isfinite(H)]
+        if H.size < 3 or h_top <= 0:
+            return None
+        span = float(H.max() - H.min())
+        largest_fall = float(np.max(np.maximum.accumulate(H) - H))
+        if span > 0 and largest_fall > 0.5 * span:
+            return "loop"
+        reaches_top = H.max() >= 0.9 * h_top
+        if position + 1 >= len(curves):
+            return None
+        following = np.asarray(segs[curves[position + 1]].H, float)
+        breaks_sequence = (abs(starts[position + 1] - H[0]) > 3.0 * Ha_step
+                           or H.size >= 3 * np.isfinite(following).sum())
+        if reaches_top and breaks_sequence:
+            if H[0] <= -0.9 * h_top:
+                return "loop"
+            if abs(H[0]) <= 0.1 * h_top:
+                return "msi"
+        return None
+
+    drop = set()
+    for position, k in enumerate(curves):
+        kind = kind_of(position)
+        if kind is None or budget[kind] == 0:
+            break
+        budget[kind] -= 1
+        drop.add(k)
+    if verbose and drop:
+        n_points = sum(np.size(segs[k].H) for k in drop)
+        print(f"Removed {len(drop)} segment(s) ({n_points} readings) of the hysteresis "
+              f"loop / Msi(H) curve that the file includes before its FORCs.")
+    return [seg for k, seg in enumerate(segs) if k not in drop]
+
+
 def phase1_prepare_segments_dual(
     path: str,
     cal_tol_T: float = 2e-3,
     drift_fit: str = "linear",
-    endpoint_replace_n: int = 1,
+    drift_model: str = "multiplicative",
+    endpoint_replace_n: int = 0,
     replace_first: bool = True,
     replace_last: bool = True,
-    correct_first_point: bool = False,
+    correct_first_point: bool = True,
     do_reference_subtract: bool = False,
     reference_curve: str = "lowest_reversal",
     require_calibration: bool = False,
@@ -1906,16 +2372,36 @@ def phase1_prepare_segments_dual(
     cal_drop_T: float = 0.02,
     export_magic: bool = True,
     verbose: bool = True,
+    drift_record: Optional[Dict[str, object]] = None,
 ) -> Tuple[List[Segment], List[Segment]]:
-    """
+    """Read a FORC file and condition its curves for the distribution calculation.
+
+    The file is split into calibration readings and curves, drift is
+    corrected from the calibration readings, an optional first-point
+    correction and endpoint replacement are applied, and a reference curve
+    is optionally subtracted. The keyword arguments are documented in
+    :func:`process_forc`. When ``correct_first_point`` applies a
+    correction, replacement of the first point is turned off, since it would
+    discard the correction.
+
+    Args:
+        path: MicroMag FORC file (single- or multi-segment format).
+        require_calibration: Raise instead of warning when fewer than two
+            calibration readings are found.
+        drift_record: If a dict, it is filled with the record returned by
+            :func:`drift_correct_segments` (the model actually applied and
+            the calibration moments) and, with ``correct_first_point``, the
+            ``first_point_report``.
+
     Returns:
-      segs_display: drift-corrected + optional endpoint replacement (NO lower-branch subtraction)
-      segs_rho:     segs_display, optionally lower-branch-subtracted
+        tuple: ``(segs_display, segs_rho)``: the conditioned segments, and
+        the same with the reference curve subtracted when
+        ``do_reference_subtract`` is set (otherwise the same list).
     """
 
     if is_multi_segment_forc_file(path):
-        tags = {}
-        segs = read_multi_segment_segments(path, dtype=np.float64, verbose=verbose)
+        segs = read_multi_segment_segments(path, dtype=np.float64,
+                                           cal_tol_T=cal_tol_T, verbose=verbose)
 
         if export_magic and verbose:
             print("MagIC export is currently skipped for multi-segment FORC files.")
@@ -1924,13 +2410,16 @@ def phase1_prepare_segments_dual(
         tags, data_start_idx = read_header_tags_and_data_start(path)
         if "HCal" not in tags:
             raise ValueError("Header tag HCal not found; cannot split calibration points safely.")
-        HCal = float(tags["HCal"])
+        HCal = calibration_field(path, float(tags["HCal"]), data_start_idx,
+                                 cal_tol_T=cal_tol_T, cal_drop_T=cal_drop_T)
 
+        # Every reading is kept: the first curve, at the top of the
+        # reversal-field range, can be a single reading.
         segs = read_segments_raw(
             path,
             data_start_idx=data_start_idx,
             dtype=np.float64,
-            min_block_len=2,
+            min_block_len=1,
             blank_sep=blank_sep,
             jump_T=jump_T,
             HCal=HCal,
@@ -1939,49 +2428,58 @@ def phase1_prepare_segments_dual(
             verbose=verbose,
         )
 
-        # Export MagIC directly from the raw file structure using blank-line-
-        # delimited numeric groups. This is independent of later internal FORC
-        # segmentation and drift correction.
+        # Archive the raw readings (before any correction) as a MagIC table.
         if export_magic:
             try:
-                meas_temp_k = float(tags["Temperature"]) if "Temperature" in tags else None
-                export_magic_measurements_from_raw(
-                    path,
-                    data_start_idx=data_start_idx,
-                    meas_temp_k=meas_temp_k,
-                )
-            except Exception as e:
+                with warnings.catch_warnings():
+                    # The processing below classifies the same readings and
+                    # reports any stray calibration reading itself.
+                    warnings.filterwarnings("ignore", message=r".*taken as calibration readings")
+                    out_path = export_magic_measurements_from_raw(
+                        path, data_start_idx=data_start_idx, cal_tol_T=cal_tol_T,
+                        blank_sep=blank_sep, jump_T=jump_T, cal_drop_T=cal_drop_T)
                 if verbose:
-                    print(f"Warning: MagIC export failed for {path}: {e}")
+                    print(f"MagIC measurements written to {out_path}")
+            except (OSError, ValueError) as e:
+                # The export is a by-product; report it without stopping
+                # the processing.
+                warnings.warn(f"MagIC export failed for {path}: {e}",
+                              RuntimeWarning, stacklevel=2)
 
         segs = split_cal_first_point(segs, HCal=HCal, tol_T=cal_tol_T)
+        segs = _drop_embedded_loop_segments(path, segs, verbose=verbose)
 
     cal_segs = [s for s in segs if s.kind == "cal"]
     if len(cal_segs) >= 2:
-        drift_at_seg, _, _ = compute_drift_from_cals(segs, fit=drift_fit)
-        segs = apply_drift_correction(segs, drift_at_seg)
-        if verbose:
-            cal_M = np.array([float(s.M[0]) for s in cal_segs])
-            print(f"Drift correction ({drift_fit}) from {len(cal_segs)} calibration points: "
-                  f"{cal_M[-1] - cal_M[0]:+.3e} A m^2 over the run")
+        segs, _drift_record = drift_correct_segments(
+            segs, fit=drift_fit, model=drift_model, verbose=verbose)
+        if drift_record is not None:
+            drift_record.update(_drift_record)
     elif require_calibration:
         kinds: Dict[str, int] = {}
         for s in segs:
             kinds[s.kind] = kinds.get(s.kind, 0) + 1
         raise ValueError(f"Need >=2 calibration points; found {len(cal_segs)}. Kind counts: {kinds}.")
-    elif verbose:
+    else:
         # Silence here would misrepresent the output as drift-corrected.
-        print(f"Warning: only {len(cal_segs)} calibration point(s) identified in "
-              f"{as_path(path).name}; NO drift correction has been applied.")
+        warnings.warn(f"Only {len(cal_segs)} calibration reading(s) identified in "
+                      f"{as_path(path).name}; no drift correction has been applied.",
+                      RuntimeWarning, stacklevel=2)
 
     # A systematic first-point artefact is removed before endpoint
     # replacement, since it is the better-targeted of the two: it subtracts a
     # trend fitted across the whole family rather than discarding each first
     # measurement individually.
-    first_point_report = None
     if correct_first_point:
         segs, first_point_report = correct_first_point_anomaly(
             segs, verbose=verbose)
+        if drift_record is not None:
+            drift_record["first_point_report"] = first_point_report
+        # Replacing the first point by extrapolation would discard the
+        # correction just made; if no correction was made, a requested
+        # replacement still applies.
+        if first_point_report.get("applied"):
+            replace_first = False
 
     # endpoint conditioning (FORCs only)
     if endpoint_replace_n > 0 and (replace_first or replace_last):
@@ -2051,10 +2549,11 @@ def _prepare_single_input_for_rho(
     path: PathLike,
     cal_tol_T: float = 2e-3,
     drift_fit: str = "linear",
-    endpoint_replace_n: int = 1,
+    drift_model: str = "multiplicative",
+    endpoint_replace_n: int = 0,
     replace_first: bool = True,
     replace_last: bool = True,
-    correct_first_point: bool = False,
+    correct_first_point: bool = True,
     do_reference_subtract: bool = False,
     reference_curve: str = "lowest_reversal",
     blank_sep: int = 2,
@@ -2072,11 +2571,15 @@ def _prepare_single_input_for_rho(
     """
 
     hdr_Bu_max, hdr_Bc_max = read_forc_header_limits(path)
+    hdr_Bu_min = _read_header_Bu_min(path)
 
+    drift_record: Dict[str, object] = {}
     segs_display, segs_rho = phase1_prepare_segments_dual(
         str(path),
+        drift_record=drift_record,
         cal_tol_T=cal_tol_T,
         drift_fit=drift_fit,
+        drift_model=drift_model,
         endpoint_replace_n=endpoint_replace_n,
         replace_first=replace_first,
         replace_last=replace_last,
@@ -2108,9 +2611,12 @@ def _prepare_single_input_for_rho(
     n_cal = sum(1 for s in segs_display if s.kind == "cal")
     return {
         "path": as_path(path),
-        "header_limits": {"Bu_max": hdr_Bu_max, "Bc_max": hdr_Bc_max},
+        "header_limits": {"Bu_min": hdr_Bu_min, "Bu_max": hdr_Bu_max,
+                          "Bc_max": hdr_Bc_max},
         "n_calibration_points": n_cal,
         "drift_corrected": n_cal >= 2,
+        "drift_model_applied": drift_record.get("model"),
+        "first_point_report": drift_record.get("first_point_report"),
         "segs_display": segs_display,
         "segs_rho": segs_rho,
         "forcs_display": forcs_display,
@@ -2269,9 +2775,9 @@ def _stack_nan_grids(
         grids: Magnetization grids of identical shape, one per measurement set.
         method: ``"mean"``, ``"median"``, or ``"weighted"``. The weighted
             option combines sets in inverse proportion to their noise variance,
-            which is the right thing when the sets differ in quality but agree
-            within their errors. ``"median"`` is the safer default when a
-            minority of sets are outliers.
+            which suits sets that differ in quality but agree within their
+            errors. ``"median"`` is safer than the mean when a minority of
+            sets are outliers.
         verbose: Report the consistency assessment and warn when the sets
             disagree by far more than their measurement noise.
 
@@ -2287,6 +2793,16 @@ def _stack_nan_grids(
 
     counts = np.sum(np.isfinite(arr), axis=0)
     method_l = str(method).strip().lower()
+    # Only cells measured in every set are combined: where sets of slightly
+    # different level overlap only partly, a NaN-aware mean would step from
+    # one set's level to the mean, printing stripes along each set's edge.
+    common = counts == arr.shape[0]
+    if arr.shape[0] >= 2 and not np.all(common[counts > 0]):
+        dropped = int(np.count_nonzero((counts > 0) & ~common))
+        warnings.warn(f"Stacking: {dropped} cell(s) measured in only some of the "
+                      f"{arr.shape[0]} sets are left out.", RuntimeWarning, stacklevel=2)
+    arr = np.where(common[np.newaxis, :, :], arr, np.nan)
+    counts = np.sum(np.isfinite(arr), axis=0)
 
     report = None
     if arr.shape[0] >= 2:
@@ -2296,7 +2812,12 @@ def _stack_nan_grids(
                   "as a multiple of each set's own noise):")
             for k, (d, w) in enumerate(zip(report["discrepancy"], report["weights"])):
                 print(f"  set {k + 1}: {d:8.1f} x noise, weight {w:.3f}")
-            if report["max_discrepancy"] > 5.0:
+        if report["max_discrepancy"] > 5.0:
+            warnings.warn(
+                f"Stacked sets differ by up to {report['max_discrepancy']:.0f} times "
+                "their measurement noise; they are not independent repeats.",
+                RuntimeWarning, stacklevel=2)
+            if verbose:
                 print(
                     "  NOTE: these sets differ by much more than their "
                     "measurement noise, so they are not independent repeats "
@@ -2323,10 +2844,15 @@ def _stack_nan_grids(
         if report is None:
             return arr[0].copy(), counts
         w = report["weights"]
-        if not np.all(np.isfinite(w)):
+        noise = report["noise"]
+        failed = [k + 1 for k in range(noise.size)
+                  if not (np.isfinite(noise[k]) and noise[k] > 0)]
+        if failed:
+            # A set whose noise cannot be estimated would get zero weight,
+            # that is, be dropped from the stack without notice.
             raise ValueError(
-                "Could not estimate per-set noise, so weighted stacking is "
-                "unavailable; use 'median' instead."
+                f"Could not estimate the noise of set(s) {failed}, so weighted "
+                "stacking is unavailable; use 'mean' or 'median' instead."
             )
         weights = w[:, np.newaxis, np.newaxis] * np.isfinite(arr)
         total = weights.sum(axis=0)
@@ -2405,53 +2931,116 @@ def merge_replicate_reversal_rows(
     Ha_vals: np.ndarray,
     M_grid: np.ndarray,
     rel_tol: float = 0.25,
-) -> Tuple[np.ndarray, np.ndarray, int]:
+    companion: Optional[np.ndarray] = None,
+):
     """Average grid rows measured at repeated reversal fields.
 
     Some measurement scripts end a FORC run with replicate curves at the
     deepest reversal field. Repeated reversal fields would violate the
     strictly increasing Ha axis the rho estimators require, so adjacent rows
-    whose reversal fields agree to within ``rel_tol`` of the median
+    whose reversal fields agree to within ``rel_tol`` of the smallest
     reversal-field step are treated as replicates of one curve and combined
     by a point-by-point mean that ignores missing values.
 
     Args:
         Ha_vals: Reversal fields of the rows in tesla, sorted ascending.
         M_grid: Moment grid with one row per curve, aligned with Ha_vals.
-        rel_tol: Fraction of the median positive Ha step below which two
+        rel_tol: Fraction of the smallest genuine Ha step below which two
             adjacent reversal fields count as the same curve.
+
+        companion: Optional grid of the same shape (the measured applied
+            field of each cell, say) merged in the same way.
 
     Returns:
         Tuple ``(Ha_merged, M_merged, n_replicates)`` where ``n_replicates``
-        is the number of rows that were folded into another row.
+        is the number of rows that were folded into another row; with
+        ``companion``, ``(Ha_merged, M_merged, companion_merged,
+        n_replicates)``.
     """
     Ha = np.asarray(Ha_vals, dtype=np.float64)
     M = np.asarray(M_grid, dtype=np.float64)
+    C = None if companion is None else np.asarray(companion, dtype=np.float64)
+
+    def _ret(Ha_out, M_out, C_out, n):
+        return (Ha_out, M_out, n) if C is None else (Ha_out, M_out, C_out, n)
+
     if Ha.size <= 1:
-        return Ha, M, 0
+        return _ret(Ha, M, C, 0)
 
     gaps = np.diff(Ha)
     positive = gaps[gaps > 0]
-    tol = rel_tol * float(np.median(positive)) if positive.size else np.inf
-    group = np.concatenate([[0], np.cumsum(gaps > tol)])
+    if positive.size:
+        # The reference step is the smallest genuine step (ignoring the tiny
+        # differences between replicates), so that grids mixing fine and
+        # coarse reversal steps keep their fine curves apart.
+        genuine = positive[positive > 0.1 * float(np.median(positive))]
+        tol = rel_tol * float(np.min(genuine))
+    else:
+        tol = np.inf
+    # Each row is compared with the first row of its group, not with its
+    # neighbour, so that a run of closely spaced curves cannot chain together.
+    group = np.zeros(Ha.size, dtype=int)
+    anchor = Ha[0]
+    for k in range(1, Ha.size):
+        if Ha[k] - anchor > tol:
+            group[k] = group[k - 1] + 1
+            anchor = Ha[k]
+        else:
+            group[k] = group[k - 1]
     n_groups = int(group[-1]) + 1
     if n_groups == Ha.size:
-        return Ha, M, 0
+        return _ret(Ha, M, C, 0)
 
     Ha_merged = np.empty(n_groups, dtype=np.float64)
     M_merged = np.full((n_groups, M.shape[1]), np.nan, dtype=np.float64)
+    C_merged = None if C is None else np.full_like(M_merged, np.nan)
     for g in range(n_groups):
         members = group == g
         rows = M[members, :]
         Ha_merged[g] = float(np.mean(Ha[members]))
-        counts = np.isfinite(rows).sum(axis=0)
-        sums = np.nansum(np.where(np.isfinite(rows), rows, 0.0), axis=0)
+        finite = np.isfinite(rows)
+        counts = finite.sum(axis=0)
+        sums = np.nansum(np.where(finite, rows, 0.0), axis=0)
         M_merged[g, :] = np.where(counts > 0, sums / np.maximum(counts, 1), np.nan)
-    return Ha_merged, M_merged, int(Ha.size - n_groups)
+        if C is not None:
+            crow = np.where(finite, C[members, :], 0.0).sum(axis=0)
+            C_merged[g, :] = np.where(counts > 0, crow / np.maximum(counts, 1), np.nan)
+    return _ret(Ha_merged, M_merged, C_merged, int(Ha.size - n_groups))
 
 
-def build_forc_grid(forcs: List[Segment], Hb_min=None, Hb_max=None, verbose: bool = True):
-    """Build rectangular grid M(Ha,Hb). Returns Ha_vals, Hb_vals, M_grid, dHb, dHa."""
+def build_forc_grid(forcs: List[Segment], Hb_min=None, Hb_max=None, verbose: bool = True,
+                    field_grid: bool = False):
+    """Assemble the reversal curves into a rectangular grid M(Ha, Hb).
+
+    Rows are curves, at their measured reversal fields; columns are a regular
+    lattice of applied fields. How a measurement whose applied field is off
+    the lattice is placed depends on ``field_grid``:
+
+    * ``False`` (the default): the curve is linearly interpolated onto the
+      lattice, so the grid can be used with the lattice coordinates alone.
+    * ``True``: each measurement is assigned, unchanged, to its nearest
+      column, and its measured applied field is returned in ``Hb_grid``. The
+      estimators then regress on the measurements at their own fields, as
+      FORCsensei and VARIFORC do, with no interpolation. Where uneven steps
+      round two readings into one column, a reading moves to the next free
+      column (at most three away); a curve that cannot be placed that way is
+      interpolated instead, and its row of ``Hb_grid`` holds the lattice
+      values. The lattice is extended if needed so that no reading falls
+      off its end.
+
+    Args:
+        forcs: Curve segments.
+        Hb_min, Hb_max: Applied-field range of the lattice; the data range by
+            default.
+        verbose: Report the grid.
+        field_grid: Return measured applied fields, see above.
+
+    Returns:
+        ``(Ha_vals, Hb_vals, M_grid, dHb, dHa)``, and with ``field_grid``
+        also ``Hb_grid`` as a sixth element. Never use a snapped grid with
+        the lattice coordinates alone: snapping displaces a measurement by up
+        to half a step, which for a second derivative is not a small error.
+    """
     good: List[Segment] = []
     for s in forcs:
         if getattr(s, "kind", None) != "forc":
@@ -2459,7 +3048,10 @@ def build_forc_grid(forcs: List[Segment], Hb_min=None, Hb_max=None, verbose: boo
         H = np.asarray(s.H, dtype=float)
         M = np.asarray(s.M, dtype=float)
         finite = np.isfinite(H) & np.isfinite(M)
-        if finite.sum() >= 3:
+        # Every reading is a point on the M(Ha, Hb) surface, so short curves
+        # (the first few, near the top of the reversal-field range, hold one
+        # or two readings) are kept.
+        if finite.sum() >= 1:
             s._Hf = H[finite]
             s._Mf = M[finite]
             if getattr(s, "Ha", None) is None or not np.isfinite(s.Ha):
@@ -2468,10 +3060,10 @@ def build_forc_grid(forcs: List[Segment], Hb_min=None, Hb_max=None, verbose: boo
 
     if verbose:
         print(f"FORC segments provided: {len(forcs)}")
-        print(f"FORC segments usable (>=3 finite pts): {len(good)}")
+        print(f"FORC segments usable: {len(good)}")
 
     if len(good) == 0:
-        raise ValueError("No usable FORC segments (need >=3 finite points each).")
+        raise ValueError("No usable FORC segments (no finite readings).")
 
     all_dH = []
     for s in good:
@@ -2519,13 +3111,46 @@ def build_forc_grid(forcs: List[Segment], Hb_min=None, Hb_max=None, verbose: boo
     snap_tol = 1e-3 * dHb
     on_lattice = max_offset <= snap_tol
 
+    # Column of every reading. With field_grid, uneven applied-field steps
+    # can round two readings of a curve into one column; since the measured
+    # fields travel with the values, a reading may instead take the next free
+    # column (the estimators widen their search by the largest displacement).
+    cols: List[Optional[np.ndarray]] = []
+    for s in good:
+        col = np.rint((s._Hf - Hb_min) / dHb).astype(int)
+        if field_grid and np.unique(col).size < col.size:
+            order_H = np.argsort(s._Hf, kind="stable")
+            assigned = col[order_H].copy()
+            for k in range(1, assigned.size):
+                assigned[k] = max(assigned[k], assigned[k - 1] + 1)
+            if np.max(np.abs(assigned - col[order_H])) <= 3:
+                col = np.empty_like(col)
+                col[order_H] = assigned
+            else:
+                col = None          # cannot be placed: interpolate this curve
+        cols.append(col)
+    if field_grid:
+        # Size the lattice to hold every reading, so none falls off its end.
+        top = max((int(c.max()) for c in cols if c is not None and c.size), default=0)
+        if top >= len(Hb_vals):
+            Hb_vals = Hb_min + dHb * np.arange(top + 1, dtype=np.float64)
+
     M_grid = np.full((len(good), len(Hb_vals)), np.nan, dtype=np.float64)
+    Hb_grid = np.full_like(M_grid, np.nan) if field_grid else None
+    n_interpolated = 0
     for i, s in enumerate(good):
-        if on_lattice:
+        col = cols[i]
+        collide = col is None or np.unique(col).size < col.size
+        if col is None:
             col = np.rint((s._Hf - Hb_min) / dHb).astype(int)
-            ok = (col >= 0) & (col < len(Hb_vals))
+        ok = (col >= 0) & (col < len(Hb_vals))
+        if not collide and (on_lattice or field_grid):
             M_grid[i, col[ok]] = s._Mf[ok]
+            if field_grid:
+                Hb_grid[i, col[ok]] = s._Hf[ok]
         else:
+            if field_grid:
+                n_interpolated += 1
             order_H = np.argsort(s._Hf)
             Hf, Mf = s._Hf[order_H], s._Mf[order_H]
             row = np.interp(Hb_vals, Hf, Mf, left=np.nan, right=np.nan)
@@ -2533,8 +3158,18 @@ def build_forc_grid(forcs: List[Segment], Hb_min=None, Hb_max=None, verbose: boo
             # below this curve's own reversal field.
             row[(Hb_vals < Hf[0]) | (Hb_vals > Hf[-1]) | (Hb_vals < float(s.Ha))] = np.nan
             M_grid[i, :] = row
+            if field_grid:
+                Hb_grid[i, :] = np.where(np.isfinite(row), Hb_vals, np.nan)
 
-    Ha_vals, M_grid, n_replicates = merge_replicate_reversal_rows(Ha_vals, M_grid)
+    if field_grid and n_interpolated:
+        warnings.warn(f"{n_interpolated} curve(s) could not be placed on the field "
+                      "lattice reading by reading and were interpolated onto it.",
+                      RuntimeWarning, stacklevel=2)
+    if field_grid:
+        Ha_vals, M_grid, Hb_grid, n_replicates = merge_replicate_reversal_rows(
+            Ha_vals, M_grid, companion=Hb_grid)
+    else:
+        Ha_vals, M_grid, n_replicates = merge_replicate_reversal_rows(Ha_vals, M_grid)
 
     if len(Ha_vals) > 1:
         dHa = float(np.median(np.diff(Ha_vals)))
@@ -2550,10 +3185,17 @@ def build_forc_grid(forcs: List[Segment], Hb_min=None, Hb_max=None, verbose: boo
         print(f"Inferred dHb ≈ {dHb:.6g} T, Hb: {Hb_vals[0]:.6g}→{Hb_vals[-1]:.6g} (n={len(Hb_vals)})")
         print(f"Inferred dHa ≈ {dHa:.6g} T, Ha: {Ha_vals[0]:.6g}→{Ha_vals[-1]:.6g} (n={len(Ha_vals)})")
         print(f"M_grid shape: {M_grid.shape}")
-        if not on_lattice:
+        if not on_lattice and not field_grid:
             print(f"Measured applied fields sit up to {1e3 * max_offset:.3f} mT off the common "
                   f"{1e3 * dHb:.3f} mT grid; curves were interpolated onto it rather than snapped.")
+        elif not on_lattice:
+            print(f"Measured applied fields sit up to {1e3 * max_offset:.3f} mT off the common "
+                  f"{1e3 * dHb:.3f} mT grid; measurements are kept at their measured fields"
+                  + (f" ({n_interpolated} curve(s) interpolated)" if n_interpolated else "")
+                  + ".")
 
+    if field_grid:
+        return Ha_vals, Hb_vals, M_grid, dHb, dHa, Hb_grid
     return Ha_vals, Hb_vals, M_grid, dHb, dHa
 
 def build_forc_grid_regridded(
@@ -2575,22 +3217,33 @@ def build_forc_grid_regridded(
     """
 
     good = []
+    n_single = 0
     for s in forcs:
         if getattr(s, "kind", None) != "forc":
             continue
         H = np.asarray(s.H, float)
         M = np.asarray(s.M, float)
         ok = np.isfinite(H) & np.isfinite(M)
-        if ok.sum() >= 3:
-            Hf = H[ok]; Mf = M[ok]
+        # Interpolation along a curve needs two readings. A curve of one
+        # reading (the first, at the top of the reversal-field range) cannot
+        # be regridded; build_forc_grid keeps it, this path cannot.
+        if ok.sum() >= 2:
+            order_H = np.argsort(H[ok], kind="stable")   # interpolation needs increasing H
+            Hf = H[ok][order_H]; Mf = M[ok][order_H]
             # ensure Ha
             Ha = float(getattr(s, "Ha", np.nan))
             if not np.isfinite(Ha):
                 Ha = float(np.min(Hf))
             good.append((Ha, Hf, Mf))
+        elif ok.sum() == 1:
+            n_single += 1
 
     if len(good) == 0:
-        raise ValueError("No usable FORC segments (need >=3 finite pts).")
+        raise ValueError("No usable FORC segments: regridding needs curves of at "
+                         "least two finite readings.")
+    if n_single:
+        warnings.warn(f"Left out {n_single} curve(s) of a single reading, which cannot "
+                      "be interpolated onto the common grid.", RuntimeWarning, stacklevel=2)
 
     # sort by Ha
     good.sort(key=lambda t: t[0])
@@ -2722,6 +3375,38 @@ def loess_offsets(rx: int, ry: int) -> np.ndarray:
     return np.asarray(offs, dtype=np.float64)
 
 
+def loess_offsets_field(span_Hb_T: float, span_Ha_T: float,
+                        dHb: float, dHa: float) -> np.ndarray:
+    """Enumerate grid offsets inside an elliptical neighbourhood in field units.
+
+    Unlike :func:`loess_offsets`, the semi-axes are given in tesla and need not
+    be whole multiples of the field steps, so the smoothing level varies
+    continuously with the span (as FORCinel's non-integer smoothing factor
+    does) and the window applied is exactly the one requested.
+
+    Args:
+        span_Hb_T: Semi-axis along the applied field, in tesla.
+        span_Ha_T: Semi-axis along the reversal field, in tesla.
+        dHb: Applied-field step, in tesla.
+        dHa: Reversal-field step, in tesla.
+
+    Returns:
+        Array of shape (n, 3), rows ``(di, dj, u)`` with ``u <= 1`` the
+        normalized distance from the centre used in the tricube weight. As in
+        :func:`loess_offsets`, offsets on the boundary (``u == 1``, zero
+        weight) are included, so that for spans that are whole multiples of
+        the steps the neighbourhood, and the point counts compared with
+        ``min_pts``, are identical to those of :func:`loess_offsets`.
+    """
+    rx = int(np.ceil(float(span_Hb_T) / float(dHb)))
+    ry = int(np.ceil(float(span_Ha_T) / float(dHa)))
+    di, dj = np.meshgrid(np.arange(-ry, ry + 1), np.arange(-rx, rx + 1), indexing="ij")
+    u = np.sqrt((dj * dHb / span_Hb_T) ** 2 + (di * dHa / span_Ha_T) ** 2)
+    keep = u <= 1.0 + 1e-12
+    u = np.minimum(u, 1.0)
+    return np.column_stack([di[keep], dj[keep], u[keep]]).astype(np.float64)
+
+
 # ============================================================
 # VARIFORC-style variable smoothing
 # ============================================================
@@ -2737,9 +3422,10 @@ def loess_offsets(rx: int, ry: int) -> np.ndarray:
 #   2. In those coordinates the distribution is not a mixed derivative. Egli's
 #      Eq. 1 gives rho = (1/8) (d2M/dBc^2 - d2M/dBu^2), so it is read from the
 #      difference of the two pure second-order coefficients of the local fit.
-#   3. The smoothing factors grow with distance from the diagram origin,
-#      following Eq. 11-12, with Eq. 14 holding them at a floor over the
-#      vertical range occupied by a central ridge.
+#   3. The smoothing factors grow with distance from the diagram origin and
+#      are held at a floor across ridges (Eq. 14 by default, Eqs. 11-12 as an
+#      option), with the limits of the VARIFORC manual across ridges away
+#      from the axes and along the diagonals through the coercive field.
 
 
 def variforc_weight_1d(u: np.ndarray, s: float) -> np.ndarray:
@@ -2776,29 +3462,43 @@ def variforc_weight_1d(u: np.ndarray, s: float) -> np.ndarray:
     return w
 
 
-def _apply_factor_limit(s: np.ndarray, distance: np.ndarray, limit: float,
-                        width: float) -> np.ndarray:
-    """Cap a smoothing factor near a feature, relaxing the cap with distance.
+def _limit_cap(distance: np.ndarray, limit: float, dH: float,
+               half_width: Optional[float] = None) -> np.ndarray:
+    """Smoothing-factor cap around a feature, relaxing with distance.
 
-    The cap is ``max(limit, distance / width)``, the same form Egli (2013)
-    uses in his Eq. 14 to hold the vertical factor at a floor across a central
-    ridge. Right on the feature the factor cannot exceed ``limit``; moving
-    away, the cap grows just fast enough that a regression window is never
-    large enough to reach back across the feature it is meant to resolve.
+    The cap is ``limit * max(1, |distance| / (limit * dH + w))`` with ``w``
+    the intrinsic half-width of the feature, the form given for INPUT 12-16
+    in the VARIFORC manual (Egli, VARIFORC User Manual v5, Chapter 4,
+    Eq. 4.3). For ``w = 0`` it is ``max(limit, |distance| / dH)``, the form
+    of Egli (2013) Eq. 14: on the feature the factor cannot exceed ``limit``,
+    and moving away the cap grows just fast enough that a window never
+    reaches back across the feature. A positive ``w`` widens the range over
+    which the factor is held at ``limit`` to the processed width of a feature
+    that is not infinitely narrow.
 
     Args:
-        s: Smoothing factors to cap, in units of the field step.
         distance: Distance of each node from the feature, in tesla.
-        limit: Largest smoothing factor permitted on the feature itself.
-        width: Field scale over which the cap relaxes, in tesla. Normally the
-            measurement field step.
+        limit: Smoothing factor permitted on the feature itself.
+        dH: Measurement field step, in tesla.
+        half_width: Intrinsic half-width ``w`` of the feature in tesla;
+            None or 0 for an ideal, zero-width feature.
 
     Returns:
-        The capped smoothing factors.
+        The cap, in units of the field step, with the shape of ``distance``.
     """
-    if not np.isfinite(width) or width <= 0:
-        raise ValueError("Smoothing-factor limit width must be positive and finite.")
-    return np.minimum(s, np.maximum(float(limit), np.abs(distance) / float(width)))
+    w = 0.0 if half_width is None else float(half_width)
+    if not np.isfinite(w) or w < 0:
+        raise ValueError("A smoothing-factor limit half-width must be zero or positive.")
+    limit = float(limit)
+    if not np.isfinite(limit) or limit < 1:
+        raise ValueError("A smoothing-factor limit must be at least 1.")
+    return limit * np.maximum(1.0, np.abs(distance) / (limit * float(dH) + w))
+
+
+def _apply_factor_limit(s: np.ndarray, distance: np.ndarray, limit: float,
+                        dH: float, half_width: Optional[float] = None) -> np.ndarray:
+    """Cap smoothing factors near a feature; see :func:`_limit_cap`."""
+    return np.minimum(s, _limit_cap(distance, limit, dH, half_width))
 
 
 def variforc_smoothing_factors(
@@ -2812,6 +3512,7 @@ def variforc_smoothing_factors(
     lambda_c: float = 0.07,
     lambda_b: float = 0.07,
     ridge_limits: Optional[List[Tuple[str, float, float, float]]] = None,
+    growth_law: str = "eq14",
 ) -> Tuple[np.ndarray, np.ndarray]:
     """Compute the position-dependent VARIFORC smoothing factors.
 
@@ -2828,9 +3529,15 @@ def variforc_smoothing_factors(
     it. The same form is applied to both axes -- to ``Bu`` for a central ridge
     at ``Bu = 0`` and to ``Bc`` for a vertical ridge at ``Bc = 0``.
 
-    Setting ``lambda_c = lambda_b = 0`` with ``sc1 = sb1 = SF + 1`` recovers
-    conventional constant-factor processing at the smoothing factor ``SF`` of
-    Pike et al. (1999).
+    Setting ``lambda_c = lambda_b = 0`` gives constant factors. Egli (2013)
+    gives ``s = SF + 1`` as the counterpart of conventional processing at
+    smoothing factor ``SF`` (Pike et al., 1999), by window extent: the
+    full-weight core of the window then reaches ``SF`` steps. Measured by
+    resolution, a constant ``s`` comes closer to ``SF = s``: on an ideal
+    central ridge the processed full width is 2.76 field steps for ``s = 3``
+    (Egli's Eq. 9 gives 2.76) against 2.79 for ``SF = 3``, because this
+    rectangle is upright in (Bc, Bu) and the conventional square in
+    (Ha, Hb).
 
     Args:
         Bc: Coercivity coordinate of each output node, in tesla.
@@ -2845,10 +3552,24 @@ def variforc_smoothing_factors(
         lambda_c: Growth rate of the horizontal factor with ``Bc``.
         lambda_b: Growth rate of the vertical factor with ``|Bu|``.
         ridge_limits: Extra caps for ridges away from the axes, each given as
-            ``(axis, position, limit, width)`` with ``axis`` one of ``"Bc"``
-            or ``"Bu"``. A magnetofossil central ridge, for instance, is
-            typically offset a few tenths of a millitesla above ``Bu = 0``, and
-            is capped with ``("Bu", 0.0004, 4, 0.0005)``.
+            ``(axis, position, limit, half_width)`` with ``axis`` one of
+            ``"Bc"`` or ``"Bu"``, ``position`` and ``half_width`` in tesla.
+            The cap follows :func:`_limit_cap`; ``half_width`` is the ridge's
+            intrinsic half-width (None for zero), the third number of
+            VARIFORC's INPUT 12-13. A magnetofossil central ridge offset
+            0.4 mT above ``Bu = 0`` with a 0.5 mT intrinsic half-width is
+            ``("Bu", 0.0004, 4, 0.0005)``. VARIFORC v5's smoothing
+            factors are defined on a different scale (see the Notes of
+            :func:`variforc_settings`), so its parameter-file numbers are
+            not interchangeable with these without conversion.
+        growth_law: ``"eq14"`` (default) applies Egli (2013) Eq. 14 to both
+            axes, ``min[(1 - lambda) s1 + lambda |H|/dH, max(s0, |H|/dH)]``,
+            as FORCsensei (Heslop et al., 2020) does. ``"linear"`` uses
+            ``s1 + lambda |H|/dH`` for the growth term instead, the form of
+            Egli's Eqs. 11-12 and of the VARIFORC manual (its Eq. 4.2), with
+            the floor ``s0`` still applied as a cap. Egli states that Eq. 14
+            coincides with Eq. 12 when ``s0 = s1``; it does so only up to the
+            offset ``lambda * s1``, which is what this option exposes.
     Returns:
         tuple: ``(s_c, s_b)`` arrays of smoothing factors, in units of the
         measurement field step, with the shape of ``Bc``.
@@ -2872,17 +3593,23 @@ def variforc_smoothing_factors(
     nc = np.abs(Bc) / dH
     nb = np.abs(Bu) / dH
 
-    s_c = np.minimum((1.0 - lambda_c) * sc1 + lambda_c * nc,
-                     np.maximum(sc0, nc))
-    s_b = np.minimum((1.0 - lambda_b) * sb1 + lambda_b * nb,
-                     np.maximum(sb0, nb))
+    law = str(growth_law).strip().lower()
+    if law == "eq14":
+        grow_c = (1.0 - lambda_c) * sc1 + lambda_c * nc
+        grow_b = (1.0 - lambda_b) * sb1 + lambda_b * nb
+    elif law == "linear":
+        grow_c = sc1 + lambda_c * nc
+        grow_b = sb1 + lambda_b * nb
+    else:
+        raise ValueError("growth_law must be 'eq14' or 'linear'.")
+    s_c = np.minimum(grow_c, np.maximum(sc0, nc))
+    s_b = np.minimum(grow_b, np.maximum(sb0, nb))
 
-    for axis, position, limit, width in (ridge_limits or []):
-        width = dH if width is None else width
+    for axis, position, limit, half_width in (ridge_limits or []):
         if axis == "Bc":
-            s_c = _apply_factor_limit(s_c, Bc - position, limit, width)
+            s_c = _apply_factor_limit(s_c, Bc - position, limit, dH, half_width)
         elif axis == "Bu":
-            s_b = _apply_factor_limit(s_b, Bu - position, limit, width)
+            s_b = _apply_factor_limit(s_b, Bu - position, limit, dH, half_width)
         else:
             raise ValueError(f"ridge_limits axis must be 'Bc' or 'Bu'; got {axis!r}.")
 
@@ -2933,6 +3660,8 @@ def variforc_settings(
     vertical_ridge_position: float = 0.0,
     ridge_width: Optional[float] = None,
     diagonal_limit: Optional[float] = None,
+    growth_law: str = "eq14",
+    lower_diagonal_trim: float = 0.5,
 ) -> Dict[str, object]:
     """Translate a description of the sample into VARIFORC smoothing parameters.
 
@@ -2944,9 +3673,14 @@ def variforc_settings(
     Args:
         preset: One of the keys of :data:`VARIFORC_PRESETS`: ``"regular"``,
             ``"central_ridge"``, ``"vertical_ridge"`` or ``"both_ridges"``.
-        smoothing_factor: Baseline smoothing factor away from any ridge, in
-            units of the measurement field step. Larger values suppress more
-            noise. Egli's published analyses use 7 to 11.
+        smoothing_factor: Baseline smoothing factor ``s1`` away from any
+            ridge, in units of the measurement field step (default 7, as in
+            FORCinel's VARIFORC option; Egli's published analyses use 7 to
+            11). Larger values suppress more noise and broaden features. A
+            ridge floor (``central_ridge``, ``vertical_ridge``) has an effect
+            only if it is below this value. With the ``"regular"`` preset the
+            window is about ``s1`` everywhere, which smooths more than the
+            automatic LOESS neighbourhood of :func:`process_forc`.
         growth_rate: Rate at which the smoothing factor grows with distance
             from the diagram origin. Between about 0.06 and 0.12 is sensible;
             0 reproduces conventional constant-factor processing. Above about
@@ -2961,20 +3695,42 @@ def variforc_settings(
             offset from zero. Magnetofossil ridges commonly sit a few tenths of
             a millitesla above the axis.
         vertical_ridge_position: ``Bc`` of the vertical ridge in tesla.
-        ridge_width: Field scale in tesla over which a ridge floor relaxes.
-            Defaults to the measurement field step, which is almost always
-            what is wanted.
-        diagonal_limit: Smoothing-factor cap along the two diagonals through
-            the distribution maximum. Use for samples with near-rectangular
-            hysteresis loops, where the magnetization changes abruptly at the
-            coercive fields and large windows would otherwise smear artefacts
-            along those directions. None disables it.
+        ridge_width: Intrinsic half-width of the ridge(s) in tesla, which
+            widens the range over which the floor is held (see
+            :func:`_limit_cap`). None, the default, treats the ridge as having
+            zero intrinsic width, as in Egli (2013) Eq. 14.
+        diagonal_limit: Smoothing-factor cap along the diagonals
+            ``H = +H_coerc`` and ``Hr = -H_coerc``, placed automatically at
+            the field of steepest magnetization change
+            (:func:`find_coercive_field`) and held over the range where the
+            curves are steep (:func:`steep_field_half_width`) unless
+            ``ridge_width`` is given. Use for samples with near-rectangular
+            hysteresis loops, where large windows would otherwise smear
+            regression artefacts along those diagonals. None disables it.
+        growth_law: ``"eq14"`` (default) or ``"linear"``; see
+            :func:`variforc_smoothing_factors`.
+        lower_diagonal_trim: Trim along the lower diagonal edge of the
+            measured region, as VARIFORC's INPUT 05 (default 0.5, the
+            manual's template value); see :func:`variforc_rho_from_grid`.
 
     Returns:
         dict: Keyword arguments for :func:`variforc_rho_from_grid`.
 
     Raises:
         ValueError: If ``preset`` is not recognized or a parameter is invalid.
+
+    Notes:
+        The smoothing factor ``s`` here is that of Egli (2013): the weight
+        is 1 within ``s - 1`` field steps of the node and falls to zero at
+        ``s`` (his Eq. 6). In resolution it is close to the smoothing factor
+        SF of conventional processing (see
+        :func:`variforc_smoothing_factors`). The VARIFORC v5 manual
+        (Chapter 4) instead defines its smoothing factors by a regression
+        rectangle of side ``(2 S + m) dH``, with margin ``m``, so numbers
+        from a VARIFORC parameter file should be converted rather than
+        copied. The VARIFORC implementation itself has not been compared
+        with this one, because no output grids are distributed with its
+        examples.
 
     Examples:
         A magnetofossil-bearing sediment whose central ridge sits 0.4 mT above
@@ -3006,16 +3762,17 @@ def variforc_settings(
     sc0 = float(vertical_ridge) if vertical_ridge is not None else float(smoothing_factor)
 
     ridge_limits = []
-    if central_ridge is not None and central_ridge_position:
+    # A ridge off the axis, or one of finite intrinsic width, needs an
+    # explicit limit; a zero-width ridge on the axis is held by Eq. 14 alone.
+    if central_ridge is not None and (central_ridge_position or ridge_width):
         ridge_limits.append(("Bu", float(central_ridge_position),
                              float(central_ridge), ridge_width))
-    if vertical_ridge is not None and vertical_ridge_position:
+    if vertical_ridge is not None and (vertical_ridge_position or ridge_width):
         ridge_limits.append(("Bc", float(vertical_ridge_position),
                              float(vertical_ridge), ridge_width))
 
-    # A numeric diagonal limit is placed automatically through the
-    # distribution maximum, which is where a square-loop sample's
-    # magnetization changes most abruptly.
+    # A numeric diagonal limit is placed automatically at H = +Hcoerc and
+    # Hr = -Hcoerc, where the measured curves are steepest.
     diagonal_limits = (None if diagonal_limit is None
                        else {"mode": "automatic",
                              "limit": float(diagonal_limit),
@@ -3030,6 +3787,8 @@ def variforc_settings(
         "lambda_b": float(growth_rate),
         "ridge_limits": ridge_limits or None,
         "diagonal_limits": diagonal_limits,
+        "growth_law": str(growth_law),
+        "lower_diagonal_trim": float(lower_diagonal_trim),
         "_preset": preset,
         "_ridge_width": ridge_width,
     }
@@ -3056,7 +3815,7 @@ def estimate_measurement_noise(M_grid: np.ndarray, order: int = 4) -> float:
         units of ``M_grid``. NaN if there are too few usable differences.
     """
     M = np.asarray(M_grid, dtype=np.float64)
-    coefficients = np.array([(-1.0) ** k * _binomial(order, k)
+    coefficients = np.array([(-1.0) ** k * math.comb(int(order), k)
                              for k in range(order + 1)])
     norm = np.sqrt(np.sum(coefficients ** 2))
 
@@ -3069,11 +3828,6 @@ def estimate_measurement_noise(M_grid: np.ndarray, order: int = 4) -> float:
     # 1.4826 converts a median absolute deviation to a Gaussian sigma.
     mad = np.median(np.abs(finite - np.median(finite)))
     return float(1.4826 * mad / norm)
-
-
-def _binomial(n: int, k: int) -> float:
-    from math import comb
-    return float(comb(int(n), int(k)))
 
 
 def diagonal_truncation_factors(
@@ -3099,12 +3853,13 @@ def diagonal_truncation_factors(
         Bc: Coercivity coordinate of each output node, in tesla.
         Bu: Bias coordinate of each output node, in tesla.
         dH: Measurement field step, in tesla.
-        diagonal_limits: Entries ``(axis, position, limit, width)`` with
-            ``axis`` either ``"H"`` for the applied-field diagonal
+        diagonal_limits: Entries ``(axis, position, limit, half_width)``
+            with ``axis`` either ``"H"`` for the applied-field diagonal
             ``Bu + Bc`` or ``"Hr"`` for the reversal-field diagonal
             ``Bu - Bc``. ``position`` is the diagonal's location in tesla,
-            ``limit`` the smoothing factor permitted across it, and ``width``
-            the field range over which the restriction relaxes.
+            ``limit`` the smoothing factor permitted across it, and
+            ``half_width`` (tesla, None for zero) the half-width of the band
+            over which it is held; the cap follows :func:`_limit_cap`.
 
     Returns:
         dict: Arrays ``"H"`` and ``"Hr"`` giving the maximum half-extent of
@@ -3122,22 +3877,36 @@ def diagonal_truncation_factors(
             coordinate = Bu - Bc
         else:
             raise ValueError(f"diagonal_limits axis must be 'H' or 'Hr'; got {axis!r}.")
-        width = dH if width is None else float(width)
-        if not np.isfinite(width) or width <= 0:
-            raise ValueError("Diagonal limit width must be positive and finite.")
-        allowed = np.maximum(float(limit), np.abs(coordinate - position) / width)
+        allowed = _limit_cap(coordinate - position, limit, dH, width)
         out[axis] = np.minimum(out[axis], allowed) if axis in out else allowed
     return out
+
+
+def _mean_slope_profile(Hb_vals, M_grid) -> np.ndarray:
+    """Mean of ``|dM/dHb|`` over the curves at each applied field (NaN-aware)."""
+    M = np.asarray(M_grid, dtype=np.float64)
+    Hb_vals = np.asarray(Hb_vals, dtype=np.float64)
+    if M.shape[1] < 3:
+        return np.full(Hb_vals.shape, np.nan)
+    with np.errstate(invalid="ignore"):
+        slope = np.abs(np.gradient(M, Hb_vals, axis=1))
+    with warnings.catch_warnings():
+        # All-NaN columns are expected outside the measured half-plane.
+        warnings.simplefilter("ignore", RuntimeWarning)
+        return np.nanmean(slope, axis=0)
 
 
 def find_coercive_field(Ha_vals, Hb_vals, M_grid) -> float:
     """Locate the coercive field at which regression artefacts are expected.
 
     Egli places the diagonal smoothing limits at the fields where the measured
-    curves are steepest and where consecutive curves separate most, which for
-    a sample with a simple loop shape are both close to the coercivity of the
-    major loop. This estimates that field as the applied field at which the
-    mean magnitude of the gradient across the family of curves is largest.
+    curves are steepest (the ``H`` diagonal) and where consecutive curves
+    separate most (the ``Hr`` diagonal). This estimates one field, the
+    applied field at which the mean magnitude of the gradient across the
+    family of curves is largest, and uses it for both diagonals
+    (``H = +Hc``, ``Hr = -Hc``). That is exact for a symmetric loop and an
+    approximation otherwise; give ``diagonal_limits`` explicitly for a
+    strongly asymmetric sample.
 
     Args:
         Ha_vals: Reversal-field grid coordinates in tesla.
@@ -3148,18 +3917,44 @@ def find_coercive_field(Ha_vals, Hb_vals, M_grid) -> float:
         The estimated coercive field in tesla, as a positive number. NaN if it
         cannot be determined.
     """
-    M = np.asarray(M_grid, dtype=np.float64)
     Hb_vals = np.asarray(Hb_vals, dtype=np.float64)
-    if M.shape[1] < 3:
-        return float("nan")
-    with np.errstate(invalid="ignore"):
-        slope = np.abs(np.gradient(M, Hb_vals, axis=1))
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", RuntimeWarning)
-        profile = np.nanmean(slope, axis=0)
+    profile = _mean_slope_profile(Hb_vals, M_grid)
     if not np.any(np.isfinite(profile)):
         return float("nan")
     return float(abs(Hb_vals[int(np.nanargmax(profile))]))
+
+
+def steep_field_half_width(Ha_vals, Hb_vals, M_grid, threshold: float = 0.56) -> float:
+    """Half-width of the field range over which the curves are steepest.
+
+    The mean magnitude of ``dM/dHb`` across the family of curves is computed
+    as in :func:`find_coercive_field`, and the contiguous range around its
+    maximum where it exceeds ``threshold`` times that maximum is located. The
+    VARIFORC manual (INPUT 14) imposes its automatic diagonal limits over the
+    range where the first derivative exceeds about 56% of its maximum.
+
+    Args:
+        Ha_vals: Reversal-field grid coordinates in tesla.
+        Hb_vals: Applied-field grid coordinates in tesla.
+        M_grid: Magnetization on the ``(Ha, Hb)`` grid.
+        threshold: Fraction of the maximum mean slope defining the range.
+
+    Returns:
+        Half the width of that range in tesla; NaN if it cannot be found.
+    """
+    Hb_vals = np.asarray(Hb_vals, dtype=np.float64)
+    profile = _mean_slope_profile(Hb_vals, M_grid)
+    if not np.any(np.isfinite(profile)):
+        return float("nan")
+    k = int(np.nanargmax(profile))
+    above = np.isfinite(profile) & (profile >= float(threshold) * profile[k])
+    lo = k
+    while lo > 0 and above[lo - 1]:
+        lo -= 1
+    hi = k
+    while hi < profile.size - 1 and above[hi + 1]:
+        hi += 1
+    return float(0.5 * (Hb_vals[hi] - Hb_vals[lo]))
 
 
 # ----------------------------------------------------------------------
@@ -3171,17 +3966,22 @@ def find_coercive_field(Ha_vals, Hb_vals, M_grid) -> float:
 # own windows. That overhead grows with the smoothing-factor growth rate,
 # because the spread of window sizes within a band grows with it. A compiled
 # per-node loop has no candidate list and walks only the window it needs, so
-# the advantage widens exactly where the calculation is most expensive:
-# measured at 3.5x for constant smoothing, 9.6x at lambda = 0.1 and 10.5x at
-# lambda = 0.2, agreeing with the NumPy result to about 1e-11 of peak.
+# the advantage widens exactly where the calculation is most expensive (about
+# 100x for variable smoothing on a 300-curve grid). The LOESS and conventional
+# estimators have a compiled kernel too (about 25x), so that reprocessing over
+# a range of smoothing levels is cheap. All kernels agree with the NumPy
+# engines to about 1e-11 of peak and share their Cholesky rank test.
 #
-# numba is therefore an optional dependency: present, it is used by default;
-# absent, everything still works. It is deliberately NOT used for the LOESS
-# estimator, where the same comparison gave a 6x speedup on a calculation that
-# takes 0.35 s and is not the bottleneck.
+# numba is an optional dependency: present, it is used by default; absent,
+# everything still works through NumPy.
 
 _NUMBA_KERNEL = None
 _NUMBA_UNAVAILABLE = False
+_NUMBA_CHOL = None
+# Relative pivot threshold of the Cholesky rank test shared by every engine:
+# a local system is rejected when a pivot falls below this fraction of the
+# largest diagonal element of its normal matrix.
+RANK_TOL = 1e-10
 
 
 def _get_numba_kernel():
@@ -3208,10 +4008,50 @@ def _get_numba_kernel():
             return 2.0 * t * t
         return 0.0
 
+    @njit(cache=True, inline="always")
+    def _chol6(A, L, tol):
+        # Cholesky factorization A = L L' of a 6 x 6 symmetric matrix.
+        # Returns False when a pivot falls below tol times the largest
+        # diagonal element, the rank test shared with the NumPy engines.
+        dmax = 0.0
+        for k in range(6):
+            if A[k, k] > dmax:
+                dmax = A[k, k]
+        if dmax <= 0.0:
+            return False
+        for j in range(6):
+            d = A[j, j]
+            for k in range(j):
+                d -= L[j, k] * L[j, k]
+            if d <= tol * dmax:
+                return False
+            L[j, j] = np.sqrt(d)
+            for i in range(j + 1, 6):
+                t = A[i, j]
+                for k in range(j):
+                    t -= L[i, k] * L[j, k]
+                L[i, j] = t / L[j, j]
+        return True
+
+    @njit(cache=True, inline="always")
+    def _chol_solve(L, b, x):
+        # Solve L L' x = b.
+        for i in range(6):
+            t = b[i]
+            for k in range(i):
+                t -= L[i, k] * x[k]
+            x[i] = t / L[i, i]
+        for i in range(5, -1, -1):
+            t = x[i]
+            for k in range(i + 1, 6):
+                t -= L[k, i] * x[k]
+            x[i] = t / L[i, i]
+
     @njit(cache=True, parallel=True)
     def _kernel(M, valid, centres_ok, s_c, s_b, s_H, s_Hr, use_H, use_Hr,
-                Ha_vals, Hb_vals, dH, dHa, dHb, min_pts, want_fit,
-                want_sigma, noise):
+                Ha_vals, Hbg, dH, dHa, dHb, min_pts, want_fit,
+                sigma_mode, noise, col_margin):
+        # sigma_mode: 0 none, 1 propagate a known noise level, 2 HC3W.
         nH, nA = M.shape
         rho = np.full((nH, nA), np.nan)
         fit = np.full((nH, nA), np.nan)
@@ -3219,15 +4059,20 @@ def _get_numba_kernel():
         for i in prange(nH):
             A = np.empty((6, 6))
             S = np.empty((6, 6))
+            L = np.zeros((6, 6))
             b = np.empty(6)
             p = np.empty(6)
+            c = np.empty(6)
+            a = np.empty(6)
+            v6 = np.empty(6)
+            q = np.empty(6)
             for j in range(nA):
                 if not centres_ok[i, j]:
                     continue
                 sc = s_c[i, j]
                 sb = s_b[i, j]
                 ri = int(np.ceil((sc + sb) * dH / dHa))
-                rj = int(np.ceil((sc + sb) * dH / dHb))
+                rj = int(np.ceil((sc + sb) * dH / dHb)) + col_margin
                 for k in range(6):
                     b[k] = 0.0
                     for l in range(6):
@@ -3247,7 +4092,7 @@ def _get_numba_kernel():
                         # True field offsets: measured reversal fields are
                         # not exactly evenly spaced.
                         da = Ha_vals[ii] - Ha_vals[i]
-                        db = Hb_vals[jj] - Hb_vals[j]
+                        db = Hbg[ii, jj] - Hbg[i, j]
                         x = 0.5 * (db - da) / dH
                         y = 0.5 * (db + da) / dH
                         w = _w(x, sc) * _w(y, sb)
@@ -3273,40 +4118,430 @@ def _get_numba_kernel():
                             b[k] += w * p[k] * v
                             for l in range(6):
                                 A[k, l] += w * p[k] * p[l]
-                                if want_sigma:
+                                if sigma_mode == 1:
                                     S[k, l] += w * w * p[k] * p[l]
                 if n < min_pts:
                     continue
-                c = np.linalg.solve(A, b)
+                # Reject rank-deficient systems (the test the NumPy engine
+                # applies too), then solve by Cholesky.
+                if not _chol6(A, L, RANK_TOL):
+                    continue
+                _chol_solve(L, b, c)
                 rho[i, j] = 0.25 * (c[3] - c[5]) / (dH * dH)
                 if want_fit:
                     fit[i, j] = c[0]
-                if want_sigma:
-                    a = np.zeros(6)
-                    a[3] = 1.0
-                    a[5] = -1.0
-                    a = a / (4.0 * dH * dH)
-                    v6 = np.linalg.solve(A, a)
-                    var = 0.0
-                    for k in range(6):
-                        for l in range(6):
-                            var += v6[k] * S[k, l] * v6[l]
-                    if var > 0.0:
-                        sigma[i, j] = noise * np.sqrt(var)
+                if sigma_mode == 0:
+                    continue
+                for k in range(6):
+                    a[k] = 0.0
+                a[3] = 1.0 / (4.0 * dH * dH)
+                a[5] = -1.0 / (4.0 * dH * dH)
+                _chol_solve(L, a, v6)
+                if sigma_mode == 2:
+                    # HC3W (Heslop and Roberts, 2012, Eq. 16): the meat of the
+                    # sandwich is built from each point's own residual,
+                    # inflated by its leverage, so no global noise level is
+                    # assumed and heteroscedastic noise is accommodated.
+                    bad = False
+                    for di in range(-ri, ri + 1):
+                        ii = i + di
+                        if ii < 0 or ii >= nH:
+                            continue
+                        for dj in range(-rj, rj + 1):
+                            jj = j + dj
+                            if jj < 0 or jj >= nA:
+                                continue
+                            if not valid[ii, jj]:
+                                continue
+                            da = Ha_vals[ii] - Ha_vals[i]
+                            db = Hbg[ii, jj] - Hbg[i, j]
+                            x = 0.5 * (db - da) / dH
+                            y = 0.5 * (db + da) / dH
+                            w = _w(x, sc) * _w(y, sb)
+                            if w <= 0.0:
+                                continue
+                            if use_H:
+                                w *= _w(y + x, s_H[i, j])
+                                if w <= 0.0:
+                                    continue
+                            if use_Hr:
+                                w *= _w(y - x, s_Hr[i, j])
+                                if w <= 0.0:
+                                    continue
+                            p[0] = 1.0
+                            p[1] = x
+                            p[2] = y
+                            p[3] = x * x
+                            p[4] = x * y
+                            p[5] = y * y
+                            pred = 0.0
+                            for k in range(6):
+                                pred += p[k] * c[k]
+                            # Leverage w p' A^-1 p from the Cholesky factor.
+                            _chol_solve(L, p, q)
+                            h = 0.0
+                            for k in range(6):
+                                h += p[k] * q[k]
+                            h *= w
+                            if h >= 1.0 - 1e-10:
+                                bad = True
+                                break
+                            e = M[ii, jj] - pred
+                            om = w * w * e * e / ((1.0 - h) * (1.0 - h))
+                            for k in range(6):
+                                for l in range(6):
+                                    S[k, l] += om * p[k] * p[l]
+                        if bad:
+                            break
+                    if bad:
+                        continue
+                    scale = 1.0
+                else:
+                    scale = noise
+                var = 0.0
+                for k in range(6):
+                    for l in range(6):
+                        var += v6[k] * S[k, l] * v6[l]
+                if var > 0.0:
+                    sigma[i, j] = scale * np.sqrt(var)
         return rho, fit, sigma
 
     _NUMBA_KERNEL = _kernel
+    global _NUMBA_CHOL
+    _NUMBA_CHOL = (_chol6, _chol_solve)
     return _NUMBA_KERNEL
 
 
+_NUMBA_LOESS_KERNEL = None
+
+
+def _get_numba_loess_kernel():
+    """Compile and cache the numba LOESS / conventional kernel, or None."""
+    global _NUMBA_LOESS_KERNEL
+    if _NUMBA_LOESS_KERNEL is not None:
+        return _NUMBA_LOESS_KERNEL
+    if _get_numba_kernel() is None:
+        return None
+    from numba import njit, prange
+    _chol6, _chol_solve = _NUMBA_CHOL
+
+    @njit(cache=True, parallel=True)
+    def _loess(M, valid, Ha_vals, Hbg, span_b, span_a, dHb, dHa, ri, rj,
+               square_sf, min_pts, want_fit, sigma_mode, noise):
+        # Local quadratic in (Hb, Ha) about each node, in units of the
+        # median steps. square_sf < 0: tricube weights over the ellipse with
+        # semi-axes span_b, span_a (field units, true offsets); otherwise
+        # unit weights over the (2 sf + 1)^2 square of grid points.
+        nA, nB = M.shape
+        rho = np.full((nA, nB), np.nan)
+        fit = np.full((nA, nB), np.nan)
+        sigma = np.full((nA, nB), np.nan)
+        for i in prange(nA):
+            A = np.empty((6, 6))
+            S = np.empty((6, 6))
+            L = np.zeros((6, 6))
+            b = np.empty(6)
+            p = np.empty(6)
+            c = np.empty(6)
+            q = np.empty(6)
+            a = np.empty(6)
+            v6 = np.empty(6)
+            for j in range(nB):
+                if not valid[i, j]:
+                    continue
+                for k in range(6):
+                    b[k] = 0.0
+                    for l in range(6):
+                        A[k, l] = 0.0
+                        S[k, l] = 0.0
+                n = 0
+                bad = False
+                for pas in range(2):
+                    if pas == 1:
+                        if sigma_mode != 2:
+                            break
+                    for di in range(-ri, ri + 1):
+                        ii = i + di
+                        if ii < 0 or ii >= nA:
+                            continue
+                        for dj in range(-rj, rj + 1):
+                            jj = j + dj
+                            if jj < 0 or jj >= nB:
+                                continue
+                            if not valid[ii, jj]:
+                                continue
+                            da = Ha_vals[ii] - Ha_vals[i]
+                            db = Hbg[ii, jj] - Hbg[i, j]
+                            if square_sf >= 0:
+                                if abs(di) > square_sf or abs(dj) > square_sf:
+                                    continue
+                                w = 1.0
+                            else:
+                                u = np.sqrt((db / span_b) ** 2 + (da / span_a) ** 2)
+                                if u > 1.0 + 1e-12:
+                                    continue
+                                if u > 1.0:
+                                    u = 1.0
+                                t = 1.0 - u * u * u
+                                w = t * t * t
+                            x = db / dHb
+                            y = da / dHa
+                            p[0] = 1.0
+                            p[1] = x
+                            p[2] = y
+                            p[3] = x * x
+                            p[4] = x * y
+                            p[5] = y * y
+                            if pas == 0:
+                                n += 1
+                                v = M[ii, jj]
+                                for k in range(6):
+                                    b[k] += w * p[k] * v
+                                    for l in range(6):
+                                        A[k, l] += w * p[k] * p[l]
+                                        if sigma_mode == 1:
+                                            S[k, l] += w * w * p[k] * p[l]
+                            else:
+                                pred = 0.0
+                                for k in range(6):
+                                    pred += p[k] * c[k]
+                                _chol_solve(L, p, q)
+                                h = 0.0
+                                for k in range(6):
+                                    h += p[k] * q[k]
+                                h *= w
+                                if h >= 1.0 - 1e-10:
+                                    bad = True
+                                    continue
+                                e = M[ii, jj] - pred
+                                om = w * w * e * e / ((1.0 - h) * (1.0 - h))
+                                for k in range(6):
+                                    for l in range(6):
+                                        S[k, l] += om * p[k] * p[l]
+                    if pas == 0:
+                        if n < min_pts:
+                            break
+                        if not _chol6(A, L, RANK_TOL):
+                            n = -1
+                            break
+                        _chol_solve(L, b, c)
+                        rho[i, j] = -0.5 * c[4] / (dHb * dHa)
+                        if want_fit:
+                            fit[i, j] = c[0]
+                if sigma_mode == 0 or n < min_pts or not np.isfinite(rho[i, j]):
+                    continue
+                if sigma_mode == 2 and bad:
+                    continue
+                for k in range(6):
+                    a[k] = 0.0
+                a[4] = -0.5 / (dHb * dHa)
+                _chol_solve(L, a, v6)
+                var = 0.0
+                for k in range(6):
+                    for l in range(6):
+                        var += v6[k] * S[k, l] * v6[l]
+                if var > 0.0:
+                    sigma[i, j] = (noise if sigma_mode == 1 else 1.0) * np.sqrt(var)
+        return rho, fit, sigma
+
+    _NUMBA_LOESS_KERNEL = _loess
+    return _NUMBA_LOESS_KERNEL
+
+
 def numba_available() -> bool:
-    """Report whether the compiled VARIFORC fast path can be used.
+    """Report whether the compiled kernels (LOESS, conventional and VARIFORC) can be used.
 
     Returns:
-        True when numba is installed and its kernel compiles. The result is
+        True when numba is installed and the kernels compile. The result is
         cached, so the compilation cost is paid at most once per session.
     """
-    return _get_numba_kernel() is not None
+    return _get_numba_kernel() is not None and _get_numba_loess_kernel() is not None
+
+
+def _full_rank_mask(normal: np.ndarray, tol: Optional[float] = None) -> np.ndarray:
+    """Rank test for a batch of 6 x 6 normal matrices.
+
+    A batched Cholesky factorization: a system is accepted when every pivot
+    exceeds ``tol`` (default :data:`RANK_TOL`) times its largest diagonal
+    element. The compiled kernels apply the same test, so every engine
+    rejects the same nodes. Systems from collinear or too few neighbours
+    have pivots many orders of magnitude below the threshold.
+    """
+    tol = RANK_TOL if tol is None else float(tol)
+    N = np.asarray(normal, dtype=np.float64)
+    L = np.zeros_like(N)
+    dmax = np.max(np.diagonal(N, axis1=1, axis2=2), axis=1)
+    ok = dmax > 0
+    for j in range(6):
+        d = N[:, j, j] - np.sum(L[:, j, :j] ** 2, axis=1)
+        ok &= d > tol * dmax
+        root = np.sqrt(np.where(ok, d, 1.0))
+        L[:, j, j] = root
+        if j < 5:
+            t = N[:, j + 1:, j] - np.einsum("cik,ck->ci", L[:, j + 1:, :j], L[:, j, :j])
+            L[:, j + 1:, j] = t / root[:, None]
+    return ok
+
+
+def measured_to_lattice(Ha_vals: np.ndarray, Hb_vals: np.ndarray, Hb_grid: np.ndarray,
+                        values: np.ndarray) -> np.ndarray:
+    """Carry values at measured applied fields to the lattice, curve by curve.
+
+    An estimator given ``Hb_grid`` returns rho at each cell's measured
+    applied field, which can sit off its lattice column (by half a step,
+    more for a reading moved to resolve a collision). Plotting or binning
+    that rho with the lattice coordinates ``Hb_vals`` would misplace it;
+    this carries it to the lattice nodes first, as :func:`process_forc`
+    does. rho is smooth on the scale of the regression window, so the
+    interpolation does not reintroduce the error that interpolating M
+    before differentiation would.
+
+    Along each row, a lattice node between two measured cells no more than
+    1.5 lattice steps apart takes the linear interpolation of their values,
+    NaN if either is NaN; a node in a wider gap (unmeasured readings) is
+    left NaN. A node within half a step beyond the first or last measured
+    cell takes that cell's value. Nodes below the row's reversal field are
+    left NaN.
+
+    Args:
+        Ha_vals: Reversal field of each row, in tesla.
+        Hb_vals: Applied-field lattice, in tesla.
+        Hb_grid: Measured applied field of each cell (NaN where unmeasured),
+            from :func:`build_forc_grid` with ``field_grid=True``.
+        values: Values at those cells, with the shape of ``Hb_grid``.
+
+    Returns:
+        The values at the lattice nodes, with the shape of ``values``.
+    """
+    Hb_vals = np.asarray(Hb_vals, dtype=np.float64)
+    Hbg = np.asarray(Hb_grid, dtype=np.float64)
+    values = np.asarray(values, dtype=np.float64)
+    out = np.full(values.shape, np.nan)
+    steps = np.diff(Hb_vals)
+    step = float(np.median(steps)) if steps.size else 0.0
+    half = 0.5 * step
+    max_gap = 1.5 * step
+    for i in range(values.shape[0]):
+        cells = np.isfinite(Hbg[i])
+        if not np.any(cells):
+            continue
+        x, y = Hbg[i, cells], values[i, cells]
+        order = np.argsort(x, kind="stable")
+        x, y = x[order], y[order]
+        k = np.searchsorted(x, Hb_vals, side="right") - 1      # cell at or below
+        row = np.full(Hb_vals.size, np.nan)
+        inside = (k >= 0) & (k < x.size - 1)
+        kk = k[inside]
+        gap = x[kk + 1] - x[kk]
+        w = np.where(gap > 0, (Hb_vals[inside] - x[kk]) / np.where(gap > 0, gap, 1.0), 0.0)
+        # A node on a cell (to rounding) takes that cell's value alone, so a
+        # NaN neighbour does not blank it.
+        eps = 1e-6
+        interpolated = np.where(w <= eps, y[kk],
+                                np.where(w >= 1.0 - eps, y[kk + 1],
+                                         (1.0 - w) * y[kk] + w * y[kk + 1]))
+        # Interpolate only across an ordinary field step: two cells further
+        # apart than that have unmeasured readings between them, and nothing
+        # is reported there.
+        too_far = (gap > max_gap) & (w > eps) & (w < 1.0 - eps)
+        row[inside] = np.where(too_far, np.nan, interpolated)
+        at_end = k == x.size - 1
+        row[at_end & (Hb_vals - x[-1] <= half)] = y[-1]
+        below = (k < 0) & (x[0] - Hb_vals <= half)
+        row[below] = y[0]
+        row[Hb_vals < Ha_vals[i] - 1e-12 * max(1.0, abs(Ha_vals[i]))] = np.nan
+        out[i] = row
+    return out
+
+
+def _loess_candidates_with_margin(span_Hb_T: float, span_Ha_T: float, dHb: float,
+                                  dHa: float, margin_T: float) -> np.ndarray:
+    """Candidate LOESS offsets when cells may sit off their columns.
+
+    A neighbour at column offset ``dj`` can lie up to ``margin_T`` closer to
+    the node along Hb than ``|dj| dHb``, so every offset with
+    ``((|dj| dHb - margin_T)+ / span_Hb)**2 + (|di| dHa / span_Ha)**2 <= 1``
+    is a candidate; the true distance is computed per node.
+
+    Args:
+        span_Hb_T: Semi-axis of the window along the applied field, in tesla.
+        span_Ha_T: Semi-axis along the reversal field, in tesla.
+        dHb: Smallest applied-field step, in tesla.
+        dHa: Smallest reversal-field step, in tesla.
+        margin_T: Largest displacement of a cell along Hb, in tesla.
+
+    Returns:
+        Array of shape (n, 3), rows ``(di, dj, u)`` with ``u`` the lower bound
+        on the normalized distance.
+    """
+    rx = int(np.ceil((float(span_Hb_T) + float(margin_T)) / float(dHb)))
+    ry = int(np.ceil(float(span_Ha_T) / float(dHa)))
+    di, dj = np.meshgrid(np.arange(-ry, ry + 1), np.arange(-rx, rx + 1), indexing="ij")
+    db = np.maximum(np.abs(dj) * dHb - float(margin_T), 0.0)
+    u = np.sqrt((db / span_Hb_T) ** 2 + (di * dHa / span_Ha_T) ** 2)
+    keep = u <= 1.0 + 1e-12
+    return np.column_stack([di[keep], dj[keep], np.minimum(u[keep], 1.0)]).astype(np.float64)
+
+
+def _column_margin(Hb_grid: np.ndarray, Hb_vals: np.ndarray) -> int:
+    """Columns by which a search must be widened for measured applied fields.
+
+    One more than the largest displacement, in columns, between a cell's
+    measured applied field and its column's lattice value.
+    """
+    Hbg = np.asarray(Hb_grid, dtype=np.float64)
+    Hb_vals = np.asarray(Hb_vals, dtype=np.float64)
+    steps = np.diff(Hb_vals)
+    step = float(np.min(steps)) if steps.size else 1.0
+    with np.errstate(invalid="ignore"):
+        offset = np.abs(Hbg - Hb_vals[np.newaxis, :])
+    worst = float(np.nanmax(offset)) if np.any(np.isfinite(offset)) else 0.0
+    return int(np.ceil(worst / step)) + 1
+
+
+def _local_fit_sigma(normal, design, weights, values, coef, a, method, noise=None):
+    """Standard error of a linear functional of batched weighted LS fits.
+
+    For the weighted fit ``b = N^-1 X'W y`` with ``N = X'WX``, the variance
+    of ``a'b`` is ``v' C v`` with ``v = N^-1 a`` and ``C`` the "meat" of the
+    sandwich covariance ``N^-1 C N^-1``:
+
+    * ``"noise"``: ``C = sigma^2 X'W^2X`` for independent noise of known,
+      constant standard deviation ``sigma``;
+    * ``"hc3"``: ``C = sum_i w_i^2 e_i^2 / (1 - h_ii)^2 x_i x_i'``, the HC3W
+      estimator of Heslop and Roberts (2012, Eq. 16), with ``e`` the
+      residuals of the fit and ``h_ii = w_i x_i' N^-1 x_i`` the leverages.
+
+    Args:
+        normal: Normal matrices, shape (c, 6, 6).
+        design: Local design matrices, shape (c, k, 6).
+        weights: Regression weights, shape (c, k), zero for unused points.
+        values: Measured magnetizations, shape (c, k).
+        coef: Fitted coefficients, shape (c, 6).
+        a: Coefficient vector of the functional, shape (6,).
+        method: ``"hc3"`` or ``"noise"``.
+        noise: Noise standard deviation for ``"noise"``.
+
+    Returns:
+        Standard errors, shape (c,); NaN where a point has leverage 1.
+    """
+    Ninv = np.linalg.inv(normal)
+    v = Ninv @ a
+    if method == "noise":
+        meat = np.einsum("ck,ckp,ckq->cpq", weights ** 2, design, design, optimize=True)
+        var = np.einsum("cp,cpq,cq->c", v, meat, v, optimize=True)
+        return float(noise) * np.sqrt(np.maximum(var, 0.0))
+    resid = values - np.einsum("ckp,cp->ck", design, coef, optimize=True)
+    lev = weights * np.einsum("ckp,cpq,ckq->ck", design, Ninv, design, optimize=True)
+    used = weights > 0
+    with np.errstate(divide="ignore", invalid="ignore"):
+        omega = np.where(used, (weights * resid) ** 2 / (1.0 - lev) ** 2, 0.0)
+    degenerate = np.any(used & (lev >= 1.0 - 1e-10), axis=1)
+    meat = np.einsum("ck,ckp,ckq->cpq", omega, design, design, optimize=True)
+    var = np.einsum("cp,cpq,cq->c", v, meat, v, optimize=True)
+    out = np.sqrt(np.maximum(var, 0.0))
+    out[degenerate] = np.nan
+    return out
 
 
 def _variforc_result(rho, M_fit, s_c, s_b, rho_sigma, noise,
@@ -3322,7 +4557,7 @@ def _variforc_result(rho, M_fit, s_c, s_b, rho_sigma, noise,
         result["s_b"] = s_b
     if estimate_uncertainty:
         result["rho_sigma"] = rho_sigma
-        result["noise"] = float(noise)
+        result["noise"] = float(noise) if noise is not None else None
         with np.errstate(divide="ignore", invalid="ignore"):
             result["snr"] = np.abs(rho) / rho_sigma
     return result
@@ -3340,7 +4575,9 @@ def variforc_rho_from_grid(
     lambda_b: float = 0.07,
     ridge_limits: Optional[List[Tuple[str, float, float, float]]] = None,
     diagonal_limits: Optional[List[Tuple[str, float, float, float]]] = None,
-    lower_diagonal_trim: float = 0.0,
+    growth_law: str = "eq14",
+    Hb_grid: Optional[np.ndarray] = None,
+    lower_diagonal_trim: float = 0.5,
     dH: Optional[float] = None,
     group_ratio: float = 1.25,
     min_pts: int = 12,
@@ -3348,6 +4585,7 @@ def variforc_rho_from_grid(
     engine: str = "auto",
     noise: Optional[float] = None,
     estimate_uncertainty: bool = False,
+    uncertainty_method: Optional[str] = None,
     return_fit: bool = False,
     return_factors: bool = False,
     verbose: bool = False,
@@ -3376,15 +4614,31 @@ def variforc_rho_from_grid(
         lambda_b: Growth rate of the vertical factor with ``|Bu|``.
         ridge_limits: Extra caps on ridges away from the axes, passed through
             to :func:`variforc_smoothing_factors`.
+        growth_law: ``"eq14"`` or ``"linear"``; see
+            :func:`variforc_smoothing_factors`.
+        Hb_grid: Measured applied field of every cell, with the shape of
+            ``M_grid``, as returned by :func:`build_forc_grid` with
+            ``field_grid=True``. Each node and each neighbour is then placed
+            at its own measured field, so the regression is that of the raw
+            measurements, and rho is returned at those fields: carry it to
+            the lattice with :func:`measured_to_lattice` before plotting it
+            against ``Hb_vals``. None uses the lattice ``Hb_vals``.
         diagonal_limits: Caps along the ``H`` and ``Hr`` diagonals, either an
             explicit list of ``(axis, position, limit, width)`` tuples or
             ``{"mode": "automatic", "limit": s, "width": w}``, which places
-            the two diagonals through the distribution maximum found by a
-            preliminary constant-smoothing pass.
-        lower_diagonal_trim: Discard output nodes lying within this multiple of
-            the local window height of the lower boundary of measured space.
-            Windows there are badly one-sided, and trimming is cheaper than
-            explaining the artefact.
+            the diagonals at ``H = +H_coerc`` and ``Hr = -H_coerc`` with
+            ``H_coerc`` from :func:`find_coercive_field`. ``w``, the
+            half-width over which the limit is held, defaults to the
+            half-width of the field range over which the mean slope of the
+            curves exceeds 56% of its maximum, the criterion given for
+            VARIFORC's INPUT 14.
+        lower_diagonal_trim: VARIFORC's INPUT 05. Output nodes closer to the
+            lower diagonal edge of the measured region (the first curve,
+            ``Ha = Ha_min``) than this fraction of their window's reach,
+            ``(s_c + s_b) dH``, are left blank. 1 removes every node whose
+            rectangle is partly empty there; 0 keeps them all, at the risk
+            of regression artefacts along that edge. The default, 0.5, is the
+            manual's template value.
         dH: Measurement field step in tesla. Inferred from the grid if None.
         group_ratio: Nodes are grouped into geometric bands of smoothing
             factor spanning this ratio, and each band shares one offset list.
@@ -3397,16 +4651,32 @@ def variforc_rho_from_grid(
         engine: ``"auto"`` uses the compiled kernel when numba is installed and
             falls back to NumPy otherwise; ``"numpy"`` and ``"numba"`` select
             one explicitly. The two agree to about 1e-11 of peak; the compiled
-            kernel is roughly 3x faster for constant smoothing and 10x faster
-            at a growth rate of 0.2, where it matters most.
-        noise: Standard deviation of the measurement noise on magnetization.
-            Estimated from the data with
-            :func:`estimate_measurement_noise` when None and
-            ``estimate_uncertainty`` is set.
-        estimate_uncertainty: Propagate the measurement noise through each
-            local fit to a standard error on the distribution, following
-            Heslop and Roberts (2012). Adds ``rho_sigma`` and ``snr`` to the
-            returned dict.
+            kernel is about 100x faster for variable smoothing on a
+            300-curve grid.
+        noise: Standard deviation of the measurement noise on magnetization,
+            used only with ``uncertainty_method="noise"``. Estimated from the
+            data with :func:`estimate_measurement_noise` when None.
+        estimate_uncertainty: Compute a standard error for the distribution
+            at every node. Adds ``rho_sigma`` and ``snr`` to the returned
+            dict.
+        uncertainty_method: ``"hc3"`` (the default unless ``noise`` is
+            given, when ``"noise"`` is) is the heteroscedasticity-
+            consistent HC3W estimator that Heslop and Roberts (2012, Eq. 16)
+            recommend for weighted local regression and that Egli (2013,
+            Eq. 24) adopts for VARIFORC: each node's standard error is built
+            from the residuals of its own fit, inflated by their leverage, so
+            it needs no global noise level and responds to noise that varies
+            across the diagram. Because it is built from residuals, it also
+            counts local misfit of the quadratic as uncertainty: with
+            uniform synthetic noise it was about 1.3 times the true scatter
+            for the default LOESS window but about ten times for large
+            variable-smoothing windows. A standard error well above the
+            ``"noise"`` value therefore also flags oversmoothing. ``"noise"`` instead propagates a single, homoscedastic
+            noise level (``noise``) through the weighted fit,
+            ``sigma^2 N^-1 X'W^2X N^-1``; it is smoother but assumes
+            independent noise of constant variance. Neither accounts for
+            noise correlated along a curve (drift within a sweep), so both
+            are lower bounds in that respect.
         return_fit: Also return the fitted magnetization surface, for
             residual-based diagnostics.
         return_factors: Also return the smoothing factors actually used.
@@ -3420,8 +4690,10 @@ def variforc_rho_from_grid(
 
     Returns:
         The FORC distribution, NaN where a node could not be fitted. If
-        ``return_fit`` or ``return_factors`` is set, a dict is returned with
-        key ``rho`` plus the requested extras (``M_fit``, ``s_c``, ``s_b``).
+        ``return_fit``, ``return_factors`` or ``estimate_uncertainty`` is
+        set, a dict is returned with key ``rho`` plus the requested extras
+        (``M_fit``; ``s_c`` and ``s_b``; ``rho_sigma``, ``snr`` and
+        ``noise``).
 
     Raises:
         ValueError: If the axes are not strictly increasing, the shapes do not
@@ -3489,17 +4761,26 @@ def variforc_rho_from_grid(
     min_dHa = min_dHa if np.isfinite(min_dHa) and min_dHa > 0 else dHa
     min_dHb = min_dHb if np.isfinite(min_dHb) and min_dHb > 0 else dHb
 
-    Bc = 0.5 * (Hb_vals[np.newaxis, :] - Ha_vals[:, np.newaxis])
-    Bu = 0.5 * (Hb_vals[np.newaxis, :] + Ha_vals[:, np.newaxis])
+    if Hb_grid is None:
+        Hbg = np.broadcast_to(Hb_vals[np.newaxis, :], M.shape).astype(np.float64)
+    else:
+        Hbg = np.asarray(Hb_grid, dtype=np.float64)
+        if Hbg.shape != M.shape:
+            raise ValueError("Hb_grid must have the shape of M_grid.")
+        # Cells without a measured field fall back to the lattice value.
+        Hbg = np.where(np.isfinite(Hbg), Hbg, Hb_vals[np.newaxis, :])
+    Hbg = np.ascontiguousarray(Hbg)
+    # A measured field can sit up to half a step from its column, and a
+    # reading moved to resolve a collision one column further: widen the
+    # applied-field search so no neighbour inside a window is missed.
+    col_margin = 0 if Hb_grid is None else _column_margin(Hbg, Hb_vals)
+    Bc = 0.5 * (Hbg - Ha_vals[:, np.newaxis])
+    Bu = 0.5 * (Hbg + Ha_vals[:, np.newaxis])
 
     valid = np.isfinite(M) & (Bc >= 0.0)
     if not np.any(valid):
         raise ValueError("M_grid has no finite values in the physical half-plane.")
 
-    # An automatic diagonal limit needs the position of the distribution
-    # maximum, which is only known after a first pass. Egli places the two
-    # diagonals through that maximum, since that is where the magnetization
-    # surface of a square-loop sample changes most sharply.
     # The diagonals along which regression misfits concentrate sit at
     # H = +Hcoerc and Hr = -Hcoerc, where the measured curves are steepest and
     # where consecutive curves separate most. In automatic mode that field is
@@ -3519,9 +4800,12 @@ def variforc_rho_from_grid(
                 "limits; give diagonal_limits explicitly."
             )
         if width is None:
-            # Default the transition width to the coercive field itself, which
-            # is the scale over which the steep part of the loop extends.
-            width = max(float(hcoerc), dH)
+            # The VARIFORC manual imposes the limit over the field range in
+            # which the first derivative exceeds ~56% of its maximum; use the
+            # half-width of that range as the intrinsic half-width.
+            width = steep_field_half_width(Ha_vals, Hb_vals, M, threshold=0.56)
+            if not np.isfinite(width):
+                width = 0.0
         diagonal_limits = [("H", float(hcoerc), limit, width),
                            ("Hr", -float(hcoerc), limit, width)]
         if verbose:
@@ -3532,7 +4816,7 @@ def variforc_rho_from_grid(
     s_c, s_b = variforc_smoothing_factors(
         Bc, Bu, dH, sc0=sc0, sc1=sc1, sb0=sb0, sb1=sb1,
         lambda_c=lambda_c, lambda_b=lambda_b,
-        ridge_limits=ridge_limits,
+        ridge_limits=ridge_limits, growth_law=growth_law,
     )
     s_diag = diagonal_truncation_factors(Bc, Bu, dH, diagonal_limits)
 
@@ -3540,7 +4824,8 @@ def variforc_rho_from_grid(
     if lower_diagonal_trim and lower_diagonal_trim > 0:
         # Distance above the lower edge of measured space, the Ha = Ha_min line.
         above_floor = (Ha_vals[:, np.newaxis] - Ha_vals[0]) * np.ones_like(Bc)
-        centres_mask &= above_floor >= lower_diagonal_trim * s_b * dH
+        # A (Bc, Bu) rectangle reaches (s_c + s_b) dH below its centre in Ha.
+        centres_mask &= above_floor >= lower_diagonal_trim * (s_c + s_b) * dH
         if not np.any(centres_mask):
             raise ValueError("lower_diagonal_trim removed every output node.")
 
@@ -3552,12 +4837,21 @@ def variforc_rho_from_grid(
     M_fit = np.full(M.shape, np.nan, dtype=np.float64) if return_fit else None
     rho_sigma = np.full(M.shape, np.nan, dtype=np.float64) if estimate_uncertainty else None
 
-    if estimate_uncertainty and noise is None:
+    if uncertainty_method is None:
+        uncertainty_method = "noise" if noise is not None else "hc3"
+    method_u = str(uncertainty_method).strip().lower()
+    if method_u not in {"hc3", "noise"}:
+        raise ValueError("uncertainty_method must be 'hc3' or 'noise'.")
+    if estimate_uncertainty and method_u == "noise" and noise is None:
         noise = estimate_measurement_noise(M)
         if not np.isfinite(noise):
             raise ValueError(
                 "Could not estimate the measurement noise; pass noise explicitly."
             )
+    if not estimate_uncertainty:
+        sigma_mode = 0
+    else:
+        sigma_mode = 2 if method_u == "hc3" else 1
 
     kernel = _get_numba_kernel() if engine_l in {"auto", "numba"} else None
     if engine_l == "numba" and kernel is None:
@@ -3577,10 +4871,11 @@ def variforc_rho_from_grid(
             zeros if sH is None else np.ascontiguousarray(sH),
             zeros if sHr is None else np.ascontiguousarray(sHr),
             sH is not None, sHr is not None,
-            np.ascontiguousarray(Ha_vals), np.ascontiguousarray(Hb_vals),
+            np.ascontiguousarray(Ha_vals), Hbg,
             dH, min_dHa, min_dHb, max(6, int(min_pts)),
-            bool(return_fit), bool(estimate_uncertainty),
-            float(noise) if estimate_uncertainty else 0.0,
+            bool(return_fit), int(sigma_mode),
+            float(noise) if sigma_mode == 1 else 1.0,
+            col_margin,
         )
         if return_fit:
             M_fit = fit_out
@@ -3633,7 +4928,7 @@ def variforc_rho_from_grid(
         # median would under-reach wherever the measured spacing is wider than
         # typical, silently truncating those nodes' windows.
         ri = int(np.ceil((sc_hi + sb_hi) * dH / min_dHa))
-        rj = int(np.ceil((sc_hi + sb_hi) * dH / min_dHb))
+        rj = int(np.ceil((sc_hi + sb_hi) * dH / min_dHb)) + col_margin
         di, dj = np.meshgrid(np.arange(-ri, ri + 1), np.arange(-rj, rj + 1),
                              indexing="ij")
         di, dj = di.ravel(), dj.ravel()
@@ -3662,7 +4957,7 @@ def variforc_rho_from_grid(
             # exactly evenly spaced, and assuming they are puts both the
             # weights and the polynomial basis slightly in the wrong place.
             dHa_true = Ha_vals[rows] - Ha_vals[ci[sel]][:, np.newaxis]
-            dHb_true = Hb_vals[cols] - Hb_vals[cj[sel]][:, np.newaxis]
+            dHb_true = Hbg[rows, cols] - Hbg[ci[sel], cj[sel]][:, np.newaxis]
             x = 0.5 * (dHb_true - dHa_true) / dH
             y = 0.5 * (dHb_true + dHa_true) / dH
 
@@ -3690,7 +4985,7 @@ def variforc_rho_from_grid(
 
             normal = np.einsum("ck,ckp,ckq->cpq", wv, design, design, optimize=True)
             rhs = np.einsum("ck,ckp,ck->cp", wv, design, values, optimize=True)
-            full_rank = np.linalg.matrix_rank(normal) == 6
+            full_rank = _full_rank_mask(normal)
             if not np.any(full_rank):
                 continue
             coef = np.linalg.solve(normal[full_rank],
@@ -3704,21 +4999,12 @@ def variforc_rho_from_grid(
                 M_fit.ravel()[solved] = coef[:, 0]
 
             if estimate_uncertainty:
-                # For a weighted least-squares fit b = N^-1 X'W y with
-                # independent noise of variance sigma^2, the covariance of b is
-                # sigma^2 N^-1 S N^-1 with S = X'W^2X. rho is the linear
-                # functional a'b with a picking out (a3 - a5) / (4 dH^2), so
-                # var(rho) = sigma^2 (N^-1 a)' S (N^-1 a).
                 a = np.zeros(6)
                 a[3], a[5] = 1.0, -1.0
                 a /= 4.0 * dH * dH
-                S = np.einsum("ck,ckp,ckq->cpq", wv[full_rank] ** 2,
-                              design[full_rank], design[full_rank],
-                              optimize=True)
-                v = np.linalg.solve(normal[full_rank],
-                                    np.broadcast_to(a, (S.shape[0], 6))[:, :, None])[:, :, 0]
-                var = np.einsum("cp,cpq,cq->c", v, S, v, optimize=True)
-                rho_sigma.ravel()[solved] = float(noise) * np.sqrt(np.maximum(var, 0.0))
+                rho_sigma.ravel()[solved] = _local_fit_sigma(
+                    normal[full_rank], design[full_rank], wv[full_rank],
+                    values[full_rank], coef, a, method_u, noise)
 
     if verbose:
         if cand_sizes:
@@ -3733,6 +5019,20 @@ def variforc_rho_from_grid(
                             return_fit, return_factors, estimate_uncertainty)
 
 
+def _loess_result(rho, M_fit, rho_sigma):
+    """Assemble the return value of :func:`loess_rho_from_grid_fast`."""
+    if rho_sigma is not None:
+        result = {"rho": rho, "rho_sigma": rho_sigma}
+        with np.errstate(divide="ignore", invalid="ignore"):
+            result["snr"] = np.abs(rho) / rho_sigma
+        if M_fit is not None:
+            result["M_fit"] = M_fit
+        return result
+    if M_fit is not None:
+        return rho, M_fit
+    return rho
+
+
 def loess_rho_from_grid_fast(
     Ha_vals, Hb_vals, M_grid,
     span_Hb_T: float = 0.005,
@@ -3740,58 +5040,74 @@ def loess_rho_from_grid_fast(
     min_pts: int = 50,
     chunk_size: int = 512,
     return_fit: bool = False,
+    estimate_uncertainty: bool = False,
+    uncertainty_method: Optional[str] = None,
+    noise: Optional[float] = None,
+    Hb_grid: Optional[np.ndarray] = None,
+    engine: str = "auto",
+    _square_sf: Optional[int] = None,
 ):
-    """
-    Calculate a LOESS-smoothed FORC distribution on a field grid.
+    """Estimate the FORC distribution by LOESS (Harrison & Feinberg, 2008).
 
-    A weighted quadratic surface is fitted around every finite grid cell using
-    a tricube-weighted elliptical neighborhood.  The FORC distribution is
-    ``-0.5 * d2M / (dHb dHa)``, obtained from the mixed term of each local fit.
+    A quadratic surface is fitted by weighted least squares around every
+    finite grid cell, with tricube weights over an ellipse of fixed field
+    extent, and rho is ``-0.5 * d2M / (dHa dHb)`` from the mixed coefficient
+    of each local fit. This departs from FORCinel, which fits a fixed number
+    of nearest neighbours and so expands the region near Bc = 0 to keep the
+    smoothing constant there; here the neighbourhood keeps its size and is
+    truncated near Bc = 0, so nodes there are fitted from one side, with
+    fewer measurements. The weights and the polynomial basis use the true
+    field offsets of each neighbour (with ``Hb_grid``, its measured applied
+    field), so the estimate is correct on unevenly spaced grids.
 
-    The local systems are assembled and solved in NumPy batches.  Processing
-    the finite cells in chunks keeps memory use bounded for large FORC grids
-    while avoiding an optional just-in-time compiler dependency.
+    Args:
+        Ha_vals: Reversal-field coordinates in tesla, strictly increasing.
+        Hb_vals: Applied-field coordinates in tesla, strictly increasing.
+        M_grid: Magnetization with shape ``(len(Ha_vals), len(Hb_vals))``,
+            NaN where unmeasured.
+        span_Hb_T: Semi-axis of the ellipse along the applied field, in
+            tesla. Spans need not be whole multiples of the field step.
+        span_Ha_T: Semi-axis along the reversal field, in tesla.
+        min_pts: Minimum number of measurements inside the ellipse for a
+            node to be fitted; at least six are always required.
+        chunk_size: Nodes assembled and solved in one batch by the NumPy
+            engine, bounding its memory use.
+        return_fit: Also return the fitted surface, each local quadratic
+            evaluated at its own centre. The residual ``M_grid - M_fit`` is
+            the basis of FORCinel's criterion for choosing the smoothing
+            level (Harrison & Feinberg, 2008).
+        estimate_uncertainty: Also compute a standard error for rho at every
+            node; a dict is then returned.
+        uncertainty_method: ``"hc3"`` (the default unless ``noise`` is given)
+            is the heteroscedasticity-consistent HC3W estimator that Heslop
+            and Roberts (2012, their Eq. 16) recommend for this regression.
+            Built from residuals, it also counts local misfit of the
+            quadratic as uncertainty (see :func:`variforc_rho_from_grid`), so
+            it is conservative, the more so the larger the window. ``"noise"`` propagates a single
+            noise level, ``noise`` or, when None, the value from
+            :func:`estimate_measurement_noise`.
+        noise: Noise standard deviation for ``uncertainty_method="noise"``.
+        Hb_grid: Measured applied field of every cell, from
+            :func:`build_forc_grid` with ``field_grid=True``. Nodes and
+            neighbours are then placed at their own measured fields, so no
+            interpolation enters the estimate, and rho is returned at those
+            fields (see :func:`measured_to_lattice` before plotting).
+        engine: ``"auto"`` uses the compiled kernel when numba is installed;
+            ``"numpy"`` and ``"numba"`` select one. The two agree to about
+            1e-11 of peak.
+        _square_sf: Private; used by :func:`pike_rho_from_grid` to apply
+            unit weights over a ``(2 SF + 1)**2`` square instead.
 
-    Parameters
-    ----------
-    Ha_vals, Hb_vals : array-like
-        Strictly increasing reversal- and applied-field coordinates in tesla.
-        Regularly spaced axes use a shared design matrix; measured irregular
-        spacing is handled using the actual local coordinates.
-    M_grid : array-like
-        Magnetization values with shape ``(len(Ha_vals), len(Hb_vals))``.
-        Missing or nonphysical cells should contain ``NaN``.
-    span_Hb_T, span_Ha_T : float, optional
-        Semi-axis lengths of the elliptical smoothing neighborhood in tesla.
-    min_pts : int, optional
-        Minimum number of finite neighboring measurements required for a fit.
-        At least six points are always required for the six quadratic terms.
-    chunk_size : int, optional
-        Maximum number of grid cells assembled and solved in one batch.
-        Smaller values reduce peak memory use; larger values may be faster.
+    Returns:
+        The distribution, with the shape of ``M_grid`` and NaN where a node
+        lacks enough measurements or a full-rank fit. With ``return_fit``
+        alone, a tuple ``(rho, M_fit)``; with ``estimate_uncertainty``, a
+        dict with ``rho``, ``rho_sigma``, ``snr`` and, if requested,
+        ``M_fit``.
 
-    return_fit : bool, optional
-        Also return the locally fitted magnetization surface, the value of
-        each local quadratic evaluated at its own centre.  The residual
-        ``M_grid - M_fit`` is the basis of the FORCinel-style criterion for
-        choosing a smoothing level (Harrison & Feinberg, 2008): the smoothing
-        factor is increased until the residuals indicate that signal, rather
-        than noise, is being removed.
-
-    Returns
-    -------
-    numpy.ndarray
-        The FORC distribution with the same shape as ``M_grid``.  Cells that
-        lack enough measurements or a full-rank quadratic fit are ``NaN``.
-        When ``return_fit`` is True, a ``(rho, M_fit)`` tuple is returned.
-
-    Notes
-    -----
-    Local coordinates are expressed relative to the median field steps when
-    the quadratic systems are solved.  This improves numerical conditioning
-    for both regular and irregular measured grids.  The mixed coefficient is
-    converted back to inverse tesla squared before returning the FORC
-    distribution.
+    Notes:
+        Local coordinates are expressed in units of the median field steps
+        when the systems are solved, which keeps them well conditioned.
     """
     Ha_vals = np.asarray(Ha_vals, dtype=np.float64)
     Hb_vals = np.asarray(Hb_vals, dtype=np.float64)
@@ -3830,20 +5146,69 @@ def loess_rho_from_grid_fast(
     if not np.isfinite(span_Ha_T) or float(span_Ha_T) <= 0:
         raise ValueError("span_Ha_T must be a positive finite value.")
 
-    rx = max(1, int(np.ceil(float(span_Hb_T) / dHb)))
-    ry = max(1, int(np.ceil(float(span_Ha_T) / dHa)))
-    offsets = loess_offsets(rx, ry)
+    span_Hb_T = float(span_Hb_T)
+    span_Ha_T = float(span_Ha_T)
+    # The neighbourhood is an ellipse with semi-axes span_Hb_T and span_Ha_T
+    # in field units, so the spans are continuous (a span between two grid
+    # multiples is honoured rather than rounded up) and the window applied is
+    # the one recorded. Candidate offsets are enumerated from the smallest
+    # step so that no point inside the ellipse is missed on an uneven grid.
+    offsets_count = None   # the offsets that bound min_pts, if not the candidates
+    if regular_Hb and regular_Ha and Hb_grid is None:
+        offsets = loess_offsets_field(span_Hb_T, span_Ha_T, dHb, dHa)
+    else:
+        # u is recomputed per node from the true field offsets below. With
+        # measured applied fields a cell can sit off its column (by up to half
+        # a step, more if moved to resolve a collision), so the candidate list
+        # is widened by the largest displacement present.
+        min_dHb = float(np.min(dHb_steps))
+        min_dHa = float(np.min(np.diff(Ha_vals))) if Ha_vals.size > 1 else dHa
+        margin = (_column_margin(np.asarray(Hb_grid, dtype=np.float64), Hb_vals) * min_dHb
+                  if Hb_grid is not None else 0.0)
+        offsets = loess_offsets_field(span_Hb_T + margin, span_Ha_T, min_dHb, min_dHa)
+        if margin > 0:
+            # The displacement shifts a neighbour along Hb only, so the
+            # candidates are the cells whose column offset, less the margin,
+            # lies inside the ellipse. Widening the semi-axis instead would
+            # miss cells at large |dHa| whose true Hb offset is small.
+            offsets_count = offsets
+            offsets = _loess_candidates_with_margin(span_Hb_T, span_Ha_T,
+                                                    min_dHb, min_dHa, margin)
 
-    max_pts = int(offsets.shape[0])
-    min_pts = max(6, min(int(min_pts), max_pts - 1))
+    max_pts = int(offsets.shape[0] if offsets_count is None else offsets_count.shape[0])
+    if max_pts < 7:
+        raise ValueError(
+            "The LOESS spans enclose fewer than seven grid points; increase "
+            "span_Hb_T/span_Ha_T relative to the field steps."
+        )
+    min_pts_requested = int(min_pts)
+    min_pts = max(6, min(min_pts_requested, max_pts - 1))
     chunk_size = int(chunk_size)
+
+    if _square_sf is not None:
+        # Conventional processing (Pike et al., 1999): unweighted least
+        # squares over the (2 SF + 1) x (2 SF + 1) square of grid points.
+        sf = int(_square_sf)
+        di_sq, dj_sq = np.meshgrid(np.arange(-sf, sf + 1), np.arange(-sf, sf + 1),
+                                   indexing="ij")
+        offsets = np.column_stack([di_sq.ravel(), dj_sq.ravel(),
+                                   np.zeros(di_sq.size)]).astype(np.float64)
+        max_pts = int(offsets.shape[0])
+        min_pts = max(6, min(min_pts_requested, max_pts))
 
     di = offsets[:, 0].astype(np.intp)
     dj = offsets[:, 1].astype(np.intp)
     distance = offsets[:, 2]
     weights = (1.0 - distance ** 3) ** 3
 
-    regular_grid = regular_Hb and regular_Ha
+    if Hb_grid is not None:
+        Hbg = np.asarray(Hb_grid, dtype=np.float64)
+        if Hbg.shape != M.shape:
+            raise ValueError("Hb_grid must have the shape of M_grid.")
+        Hbg = np.where(np.isfinite(Hbg), Hbg, Hb_vals[np.newaxis, :])
+    else:
+        Hbg = None
+    regular_grid = regular_Hb and regular_Ha and Hbg is None
     if regular_grid:
         # Grid-step coordinates keep the quadratic systems well-conditioned.
         dx = dj.astype(np.float64)
@@ -3857,12 +5222,50 @@ def loess_rho_from_grid_fast(
             dy * dy,
         ])
 
-    physical = Hb_vals[np.newaxis, :] >= Ha_vals[:, np.newaxis]
+    if uncertainty_method is None:
+        uncertainty_method = "noise" if noise is not None else "hc3"
+    method_u = str(uncertainty_method).strip().lower()
+    if method_u not in {"hc3", "noise"}:
+        raise ValueError("uncertainty_method must be 'hc3' or 'noise'.")
+    if estimate_uncertainty and method_u == "noise" and noise is None:
+        noise = estimate_measurement_noise(M)
+        if not np.isfinite(noise):
+            raise ValueError("Could not estimate the measurement noise; pass noise explicitly.")
+
+    if Hbg is None:
+        physical = Hb_vals[np.newaxis, :] >= Ha_vals[:, np.newaxis]
+    else:
+        physical = Hbg >= Ha_vals[:, np.newaxis]
     valid = np.isfinite(M) & physical
     center_flat = np.flatnonzero(valid)
     center_i, center_j = np.unravel_index(center_flat, M.shape)
     rho = np.full(M.shape, np.nan, dtype=np.float64)
     M_fit = np.full(M.shape, np.nan, dtype=np.float64) if return_fit else None
+    rho_sigma = np.full(M.shape, np.nan, dtype=np.float64) if estimate_uncertainty else None
+    # rho = -0.5 * c4 / (dHb dHa) as a linear functional of the coefficients.
+    a_rho = np.zeros(6)
+    a_rho[4] = -0.5 / (dHb * dHa)
+
+    engine_l = str(engine).strip().lower()
+    if engine_l not in {"auto", "numpy", "numba"}:
+        raise ValueError("engine must be 'auto', 'numpy', or 'numba'.")
+    kernel = _get_numba_loess_kernel() if engine_l in {"auto", "numba"} else None
+    if engine_l == "numba" and kernel is None:
+        raise ValueError("engine='numba' was requested but numba is not available.")
+    if kernel is not None:
+        Hbg_k = (np.broadcast_to(Hb_vals[np.newaxis, :], M.shape) if Hbg is None else Hbg)
+        Hbg_k = np.ascontiguousarray(Hbg_k, dtype=np.float64)
+        ri = int(np.max(np.abs(di))) if di.size else 0
+        rj = int(np.max(np.abs(dj))) if dj.size else 0
+        sigma_mode = 0 if not estimate_uncertainty else (2 if method_u == "hc3" else 1)
+        rho, fit_k, sigma_k = kernel(
+            np.where(valid, M, 0.0), valid, np.ascontiguousarray(Ha_vals), Hbg_k,
+            span_Hb_T, span_Ha_T, dHb, dHa, ri, rj,
+            -1 if _square_sf is None else int(_square_sf), int(min_pts),
+            bool(return_fit), int(sigma_mode),
+            float(noise) if sigma_mode == 1 else 1.0)
+        return _loess_result(rho, fit_k if return_fit else None,
+                             sigma_k if estimate_uncertainty else None)
 
     for start in range(0, center_flat.size, chunk_size):
         stop = min(start + chunk_size, center_flat.size)
@@ -3906,8 +5309,23 @@ def loess_rho_from_grid_fast(
         else:
             center_rows = center_i[start:stop][enough_points, np.newaxis]
             center_cols = center_j[start:stop][enough_points, np.newaxis]
-            dx = (Hb_vals[jj] - Hb_vals[center_cols]) / dHb
+            if Hbg is None:
+                dx = (Hb_vals[jj] - Hb_vals[center_cols]) / dHb
+            else:
+                dx = (Hbg[ii, jj] - Hbg[center_rows, center_cols]) / dHb
             dy = (Ha_vals[ii] - Ha_vals[center_rows]) / dHa
+            # Tricube distance from the true field offsets, so that weights
+            # and the polynomial basis refer to the same positions.
+            u_true = np.sqrt((dx * dHb / span_Hb_T) ** 2 + (dy * dHa / span_Ha_T) ** 2)
+            if _square_sf is not None:
+                u_true = np.zeros_like(dx)
+            inside_ellipse = u_true <= 1.0 + 1e-12
+            tricube = np.where(inside_ellipse, (1.0 - np.minimum(u_true, 1.0) ** 3) ** 3, 0.0)
+            neighbor_valid = neighbor_valid & inside_ellipse
+            # Nodes left with too few points inside their own ellipse get
+            # zero weight, so their systems are singular and rejected below.
+            enough_here = np.count_nonzero(neighbor_valid, axis=1) >= min_pts
+            weighted_valid = neighbor_valid * tricube * enough_here[:, np.newaxis]
             local_design = np.stack([
                 np.ones_like(dx),
                 dx,
@@ -3932,10 +5350,9 @@ def loess_rho_from_grid_fast(
             )
 
         # Reject cells whose local system is rank deficient -- collinear or
-        # too-few neighbours -- before solving. matrix_rank uses an SVD with a
-        # relative tolerance, so it also screens out systems that are merely
-        # near singular and would otherwise return meaningless coefficients.
-        full_rank = np.linalg.matrix_rank(normal_matrices) == 6
+        # too-few neighbours -- before solving, with the Cholesky pivot test
+        # the compiled kernels share (see _full_rank_mask).
+        full_rank = _full_rank_mask(normal_matrices)
         if not np.any(full_rank):
             continue
 
@@ -3950,17 +5367,83 @@ def loess_rho_from_grid_fast(
             # Local coordinates are centred on the node, so the constant term
             # is the fitted surface evaluated at that node.
             M_fit.ravel()[solved_flat] = coefficients[:, 0]
+        if estimate_uncertainty:
+            if regular_grid:
+                design_fr = np.broadcast_to(
+                    shared_design, (int(full_rank.sum()),) + shared_design.shape)
+            else:
+                design_fr = local_design[full_rank]
+            rho_sigma.ravel()[solved_flat] = _local_fit_sigma(
+                normal_matrices[full_rank], design_fr, weighted_valid[full_rank],
+                values[full_rank], coefficients, a_rho, method_u, noise)
 
-    if return_fit:
-        return rho, M_fit
-    return rho
+    return _loess_result(rho, M_fit, rho_sigma)
+
+def pike_rho_from_grid(
+    Ha_vals, Hb_vals, M_grid,
+    smoothing_factor: int = 3,
+    require_full_window: bool = True,
+    Hb_grid: Optional[np.ndarray] = None,
+    estimate_uncertainty: bool = False,
+    uncertainty_method: Optional[str] = None,
+    noise: Optional[float] = None,
+    return_fit: bool = False,
+    engine: str = "auto",
+):
+    """FORC distribution by conventional processing (Pike et al., 1999).
+
+    A second-order polynomial is fitted by unweighted least squares to the
+    ``(2 SF + 1)**2`` grid points of a square centred on each node in the
+    measurement coordinates, and rho is -1/2 times its mixed coefficient.
+    This is the smoothing factor SF reported in much of the FORC literature
+    (Pike et al., 1999; Roberts et al., 2000), and is the estimator that
+    Savitzky-Golay implementations (Heslop and Muxworthy, 2005; pyforc)
+    compute by convolution.
+
+    Args:
+        Ha_vals: Reversal-field grid coordinates in tesla.
+        Hb_vals: Applied-field grid coordinates in tesla.
+        M_grid: Magnetization on the ``(Ha, Hb)`` grid, NaN where unmeasured.
+        smoothing_factor: The integer smoothing factor SF.
+        require_full_window: If True (the classic definition), a node is
+            estimated only when all ``(2 SF + 1)**2`` points are measured, so
+            no estimate is made within SF steps of the measurement boundary.
+            If False, nodes with at least half the points are fitted from the
+            points available.
+        Hb_grid: Measured applied fields per cell; see :func:`build_forc_grid`.
+            rho is then at those fields (see :func:`measured_to_lattice`).
+        estimate_uncertainty, uncertainty_method, noise: As for
+            :func:`loess_rho_from_grid_fast`.
+        return_fit: Also return the fitted surface.
+        engine: ``"auto"``, ``"numpy"`` or ``"numba"``; see
+            :func:`loess_rho_from_grid_fast`.
+
+    Returns:
+        As :func:`loess_rho_from_grid_fast`.
+    """
+    sf = int(smoothing_factor)
+    if sf < 1 or sf != smoothing_factor:
+        raise ValueError("smoothing_factor must be a positive integer.")
+    n_full = (2 * sf + 1) ** 2
+    min_pts = n_full if require_full_window else max(6, n_full // 2)
+    Hb_vals = np.asarray(Hb_vals, dtype=np.float64)
+    step = float(np.median(np.diff(Hb_vals)))
+    return loess_rho_from_grid_fast(
+        Ha_vals, Hb_vals, M_grid,
+        span_Hb_T=(sf + 1) * step, span_Ha_T=(sf + 1) * step,
+        min_pts=min_pts, return_fit=return_fit,
+        estimate_uncertainty=estimate_uncertainty,
+        uncertainty_method=uncertainty_method, noise=noise,
+        Hb_grid=Hb_grid, engine=engine, _square_sf=sf,
+    )
+
 
 # ============================================================
 # Colormap + rho plotting
 # ============================================================
 
 def forc_colormap_v1():
-    # your current “attached” map
+    """Default colour scale: blue (negative), white (0), yellow, red, magenta."""
     colors = [
         (0.00, "#1f4aa8"),
         (0.22, "#86a6da"),
@@ -3973,27 +5456,19 @@ def forc_colormap_v1():
     return LinearSegmentedColormap.from_list("forc_v1_attached", colors)
 
 def forc_colormap_v2():
-    """
-    New colorscale (approx. from your attached colorbar):
-    light blue -> white (0) -> green -> yellow/orange -> red -> purple
-    (You can tweak hex values to taste.)
-    """
+    """Light blue (negative), white (0), green, yellow, red, purple."""
     colors = [
         (0.00, "#8fb3ff"),  # light blue (negative)
         (0.50, "#ffffff"),  # white (0)
         (0.55, "#558D36"),  # green
         (0.65, "#f2e85c"),  # yellow
-        (0.82, "#e84d3c"),  # magenta-ish
+        (0.82, "#e84d3c"),  # red
         (1.00, "#5b1e73"),  # purple (high positive)
     ]
     return LinearSegmentedColormap.from_list("forc_v2_rainbowish", colors)
 
 def forc_colormap_v3():
-    """
-    New colorscale (approx. from your attached colorbar):
-    light blue -> white (0) -> green -> yellow/orange -> red -> purple
-    (You can tweak hex values to taste.)
-    """
+    """Pale blue-grey (negative), white (0), green, yellow, red, magenta, purple."""
     colors = [
         (0.00, "#bfc6e8"),  # very pale blue-grey (strong negative)
         (0.35, "#e6e9f5"),  # lighter negative
@@ -4013,21 +5488,125 @@ FORC_CMAP_REGISTRY = {
     3: forc_colormap_v3,
 }
 
-def get_forc_cmap(color_scale_version: int = 1):
-    fn = FORC_CMAP_REGISTRY.get(int(color_scale_version), forc_colormap_v1)
+def get_forc_cmap(color_scale_version=1):
+    """Return a colour scale for FORC diagrams.
+
+    Args:
+        color_scale_version: 1, 2 or 3 for the conventional FORC colour
+            scales (in the style of FORCinel); ``"RdBu"`` (ColorBrewer, from
+            matplotlib) or ``"vik"`` (Crameri's Scientific Colour Maps) for a
+            perceptually uniform diverging map; or any other colour map: a
+            matplotlib ``Colormap``, the name of a matplotlib colour map
+            (``"PuOr_r"``, say), or the name of one of Crameri's maps
+            (``"broc"``, say). Crameri's maps need the optional ``cmcrameri``
+            package; without it ``"RdBu"`` is used, with a warning.
+
+    The conventional scales make amplitude levels easy to tell apart, but
+    they are not perceptually uniform: their lightness falls sharply over
+    the first tenth of the positive range and rises again through yellow,
+    and negative values stay nearly white. The diverging maps change
+    lightness monotonically away from zero; combined with
+    ``color_stretch="sqrt"`` they show low-amplitude structure with the
+    stretch stated on the colour bar (Crameri et al., 2020, Nature
+    Communications, 11, 5444).
+
+    Returns:
+        A matplotlib colormap.
+
+    Raises:
+        ValueError: If the scale is not recognized.
+    """
+    from matplotlib.colors import Colormap
+
+    if isinstance(color_scale_version, Colormap):
+        return color_scale_version
+    if isinstance(color_scale_version, str):
+        name = color_scale_version.strip()
+        if name.lower() in {"rdbu", "rdbu_r"}:
+            return plt.get_cmap("RdBu_r")
+        if name in plt.colormaps():
+            return plt.get_cmap(name)
+        try:
+            import cmcrameri.cm as cmc
+        except ImportError:
+            cmc = None
+        if cmc is not None:
+            # cmcrameri's names are case-sensitive (batlowW, batlowK): try
+            # the name as given, then a case-insensitive match.
+            if isinstance(getattr(cmc, name, None), Colormap):
+                return getattr(cmc, name)
+            matches = [n for n in dir(cmc) if n.lower() == name.lower()
+                       and isinstance(getattr(cmc, n), Colormap)]
+            if len(matches) == 1:
+                return getattr(cmc, matches[0])
+        if cmc is None and name.lower() in _CRAMERI_NAMES:
+            warnings.warn(
+                f"The {name!r} colour scale needs the optional cmcrameri package "
+                "(conda install -c conda-forge cmcrameri); using 'RdBu' instead.",
+                RuntimeWarning, stacklevel=2)
+            return plt.get_cmap("RdBu_r")
+        raise ValueError(f"Unknown colour scale {color_scale_version!r}; use 1, 2, 3, "
+                         "'RdBu', 'vik', a matplotlib colour map or its name, or the "
+                         "name of a Crameri colour map.")
+    try:
+        fn = FORC_CMAP_REGISTRY[int(color_scale_version)]
+    except (KeyError, TypeError, ValueError):
+        raise ValueError(f"color_scale_version must be one of "
+                         f"{sorted(FORC_CMAP_REGISTRY)}, a colour map or its name; "
+                         f"got {color_scale_version!r}.") from None
     return fn()
 
-def _rho_norm(rho, pct=100, normalize_to_unit: bool = False):
+
+# Crameri's Scientific Colour Maps (cmcrameri), recognized by name so that a
+# missing optional package produces a warning rather than an error.
+_CRAMERI_NAMES = {
+    "vik", "broc", "cork", "bam", "roma", "berlin", "lisbon", "tofino", "vanimo",
+    "managua", "batlow", "batlowK", "batlowW", "lajolla", "bilbao", "oslo",
+    "devon", "davos", "imola", "hawaii", "buda", "tokyo", "lapaz", "turku",
+    "nuuk", "acton", "bamako", "oleron", "bukavu", "fes",
+}
+_CRAMERI_NAMES |= {n + "_r" for n in _CRAMERI_NAMES}
+_CRAMERI_NAMES |= {n.lower() for n in _CRAMERI_NAMES}
+
+
+def forc_color_norm(vmax: float = 1.0, color_stretch: str = "linear"):
+    """Colour normalization for a FORC diagram, symmetric about zero.
+
+    Args:
+        vmax: Value mapped to the ends of the colour scale (1 for a
+            distribution already normalized to unit maximum).
+        color_stretch: ``"linear"``, or ``"sqrt"`` to map
+            ``sign(rho) |rho / vmax| ** 0.5`` to the colour scale, which
+            brings out low-amplitude structure; the colour bar is labelled
+            in rho, so the stretch is visible to the reader.
+
+    Returns:
+        A matplotlib normalization.
+    """
+    vmax = float(vmax)
+    stretch = str(color_stretch).strip().lower()
+    if stretch == "linear":
+        return TwoSlopeNorm(vmin=-vmax, vcenter=0.0, vmax=vmax)
+    if stretch == "sqrt":
+        def forward(x):
+            x = np.asarray(x, dtype=float) / vmax
+            return 0.5 + 0.5 * np.sign(x) * np.sqrt(np.abs(x))
+
+        def inverse(y):
+            y = 2.0 * np.asarray(y, dtype=float) - 1.0
+            return vmax * np.sign(y) * y ** 2
+
+        return FuncNorm((forward, inverse), vmin=-vmax, vmax=vmax)
+    raise ValueError("color_stretch must be 'linear' or 'sqrt'.")
+
+
+def _rho_norm(rho, pct=100, normalize_to_unit: bool = False,
+              color_stretch: str = "linear"):
     vmax = np.nanpercentile(np.abs(rho), pct)
     if not np.isfinite(vmax) or vmax <= 0:
         vmax = 1.0
-
-    if normalize_to_unit:
-        # caller should plot rho/vmax, and norm is fixed to [-1,1]
-        return TwoSlopeNorm(vmin=-1.0, vcenter=0.0, vmax=1.0), vmax
-
-    return TwoSlopeNorm(vmin=-vmax, vcenter=0.0, vmax=vmax), vmax
-
+    # With normalize_to_unit the caller plots rho / vmax on a [-1, 1] scale.
+    return forc_color_norm(1.0 if normalize_to_unit else vmax, color_stretch), vmax
 
 
 def plot_forc_distribution_hysteresis_space(
@@ -4072,7 +5651,7 @@ def plot_forc_distribution_hysteresis_space(
     forcs : list of Segment, optional
         If provided, faint FORC curves are overlaid behind the colored rho
         points. These should normally be the same FORCs used for rho after any
-        optional lower-branch subtraction/regridding.
+        optional reference-curve subtraction/regridding.
     """
     Ha_vals = np.asarray(Ha_vals, float)
     Hb_vals = np.asarray(Hb_vals, float)
@@ -4259,20 +5838,39 @@ def plot_forc_diagram_ha_hb(
     figsize: Tuple[float, float] = (7, 6),
     dpi: int = 120,
     add_origin_axes: bool = True,
-    add_ha_eq_hb_line: bool = True,
+    add_bu_zero_line: bool = True,
     normalize_to_unit: bool = True,
-
-    color_scale_version: int = 1,
-
+    color_scale_version=1,
+    color_stretch: str = "linear",
     show_low_level_contours: bool = True,
-    low_level_frac: float = 0.05,        # +/- 1%
-    low_level_color: str = "0.5",        # gray
+    low_level_frac: float = 0.05,
+    low_level_color: str = "0.5",
     low_level_alpha: float = 0.8,
     low_level_lw: float = 0.8,
 ):
+    """Plot the FORC distribution in measurement coordinates (Hb across, Ha up).
+
+    Args:
+        Ha_vals: Reversal-field grid coordinates in tesla.
+        Hb_vals: Applied-field grid coordinates in tesla.
+        rho: FORC distribution on the ``(Ha, Hb)`` grid.
+        title: Axes title.
+        show_contours: Overlay contours at ``contour_frac_step`` of the
+            colour limit, with ``contour_alpha`` and ``contour_lw``.
+        pct: Percentile of |rho| setting the colour limit.
+        figsize, dpi: Figure geometry.
+        add_origin_axes: Draw the Ha = 0 and Hb = 0 axes.
+        add_bu_zero_line: Draw the Bu = 0 line, Ha = -Hb.
+        normalize_to_unit: Scale the colour axis to run from -1 to 1.
+        color_scale_version: Colour scale; see :func:`get_forc_cmap`.
+        color_stretch: ``"linear"`` or ``"sqrt"``; see :func:`forc_color_norm`.
+        show_low_level_contours: Add contours at +/- ``low_level_frac`` of
+            the colour limit, drawn with the ``low_level_*`` style.
+    """
     cmap = get_forc_cmap(color_scale_version)
     
-    norm, vmax = _rho_norm(rho, pct=pct, normalize_to_unit=normalize_to_unit)
+    norm, vmax = _rho_norm(rho, pct=pct, normalize_to_unit=normalize_to_unit,
+                               color_stretch=color_stretch)
     rho_plot = (rho / vmax) if normalize_to_unit else rho
 
     fig, ax = plt.subplots(figsize=figsize, dpi=dpi)
@@ -4321,11 +5919,11 @@ def plot_forc_diagram_ha_hb(
         ax.axhline(0, ls="-", lw=0.8, color="k", alpha=0.8)
         ax.axvline(0, ls="-", lw=0.8, color="k", alpha=0.8)
 
-    if add_ha_eq_hb_line:
-        hb_min = float(Ha_vals[0])
-        ha_max = float(Hb_vals[-1])
-        if hb_min < 0 and ha_max > 0:
-            hi = float(min(ha_max, -hb_min))
+    if add_bu_zero_line:
+        ha_min = float(Ha_vals[0])
+        hb_max = float(Hb_vals[-1])
+        if ha_min < 0 and hb_max > 0:
+            hi = float(min(hb_max, -ha_min))
             ax.plot([0, hi], [0, -hi], ls="--", lw=0.9, color="k", alpha=0.6)
 
     ax.set_xlabel("Hb (T)")
@@ -4384,7 +5982,7 @@ def rho_window_vmax(
     if Bc_min is not None:
         win &= (Bc >= float(Bc_min))
     else:
-        win &= (Bc >= 0.0)  # matches your default x_left behavior
+        win &= (Bc >= 0.0)
 
     if Bc_max is not None:
         win &= (Bc <= float(Bc_max))
@@ -4398,48 +5996,6 @@ def rho_window_vmax(
         win &= (Bu >= (-float(Bu_max) * float(bu_expand))) & (Bu <= float(Bu_max))
 
     # compute vmax in window; fallback to global if window has nothing
-    vals = np.abs(rho[win])
-    if vals.size:
-        vmax = float(np.nanpercentile(vals, float(pct)))
-    else:
-        vmax = float(np.nanpercentile(np.abs(rho), float(pct)))
-
-    if (not np.isfinite(vmax)) or vmax <= 0:
-        vmax = 1.0
-    return vmax
-
-
-def _rho_window_vmax_bu_bc(
-    Ha_vals, Hb_vals, rho,
-    pct: float = 99.0,
-    Bu_min=None, Bu_max=None,
-    Bc_min: float = 0.0,
-    Bc_max=None,
-) -> float:
-    """
-    Compute vmax from |rho| using ONLY points within the Bu/Bc window.
-    Intended to keep profile normalization consistent with the Bu–Bc plot window.
-    """
-    rho = np.asarray(rho, float)
-
-    Ha2D, Hb2D = np.meshgrid(np.asarray(Ha_vals, float), np.asarray(Hb_vals, float), indexing="ij")
-    Bu = 0.5 * (Hb2D + Ha2D)
-    Bc = 0.5 * (Hb2D - Ha2D)
-
-    win = np.isfinite(rho) & np.isfinite(Bu) & np.isfinite(Bc)
-
-    # Bc window
-    if Bc_min is not None:
-        win &= (Bc >= float(Bc_min))
-    if Bc_max is not None:
-        win &= (Bc <= float(Bc_max))
-
-    # Bu window
-    if (Bu_min is not None) and (Bu_max is not None):
-        win &= (Bu >= float(Bu_min)) & (Bu <= float(Bu_max))
-    elif Bu_max is not None:
-        win &= (Bu >= -abs(float(Bu_max))) & (Bu <= abs(float(Bu_max)))
-
     vals = np.abs(rho[win])
     if vals.size:
         vmax = float(np.nanpercentile(vals, float(pct)))
@@ -4467,7 +6023,8 @@ def plot_forc_diagram(
     bu_expand: float = 1.0,
     add_origin_axes: bool = True,
     normalize_to_unit: bool = True,
-    color_scale_version: int = 1,
+    color_scale_version=1,
+    color_stretch: str = "linear",
     show_low_level_contours: bool = True,
     low_level_frac: float = 0.01,
     low_level_color: str = "0.1",
@@ -4522,10 +6079,7 @@ def plot_forc_diagram(
     if (not np.isfinite(vmax)) or vmax <= 0:
         vmax = 1.0
 
-    if normalize_to_unit:
-        norm = TwoSlopeNorm(vmin=-1.0, vcenter=0.0, vmax=1.0)
-    else:
-        norm = TwoSlopeNorm(vmin=-vmax, vcenter=0.0, vmax=vmax)
+    norm = forc_color_norm(1.0 if normalize_to_unit else vmax, color_stretch)
 
     # Optional plotting-only upsampling on the native Ha/Hb grid
     upsample_factor = int(0 if upsample_factor is None else upsample_factor)
@@ -4621,6 +6175,20 @@ def plot_forc_diagram(
 # LOESS param guess helper
 # ============================================================
 
+def _cap_min_pts(target, floor, ceiling, offsets, dHb, dHa) -> int:
+    """Minimum-point threshold, capped so a node on Bc = 0 can still be fitted.
+
+    A node on the diagonal ``Hb = Ha`` has measurements on one side only:
+    the offsets with ``dj dHb >= di dHa``. However full the grid, it cannot
+    hold more points than that, so a threshold above it would leave the
+    whole ``Bc = 0`` diagonal blank.
+    """
+    min_pts = int(np.clip(np.round(target), floor, ceiling))
+    one_sided = int(np.count_nonzero(
+        offsets[:, 1] * dHb - offsets[:, 0] * dHa >= -1e-12 * max(dHb, dHa)))
+    return max(6, min(min_pts, int(offsets.shape[0]) - 1, one_sided - 1))
+
+
 def guess_loess_params(
     Ha_vals, Hb_vals, M_grid,
     span_Hb_T=None,
@@ -4632,6 +6200,49 @@ def guess_loess_params(
     max_rx: int = 25,
     max_ry: int = 25,
 ) -> Dict[str, object]:
+    """Choose LOESS spans and a minimum-point threshold from the grid geometry.
+
+    The choice depends only on the geometry of the measurement -- the field
+    steps and the fraction of the physical half-plane ``Hb >= Ha`` that holds
+    data -- and not on the noise level, so it is a reproducible starting point
+    rather than an optimum. The neighbourhood is a circle in field units whose
+    radius is solved for directly, so that its expected number of usable
+    points, ``fill_fraction * pi r**2 / (dHa dHb)``, equals ``target_n_eff``;
+    the span is therefore a continuous function of the geometry. The
+    minimum-point threshold is ``min_pts_frac`` of the expected number of
+    points actually inside the circle, clipped to ``[min_pts_min,
+    min_pts_ceiling]`` and capped so that a node on ``Bc = 0``, which has
+    measurements on one side only, can still be fitted.
+
+    When both spans are given, they are used as they are (they need not be
+    whole multiples of the steps) and only the expected point count and the
+    threshold are computed. :func:`process_forc` uses this to rescale
+    ``min_pts`` when ``smooth_strength`` changes the spans.
+
+    Args:
+        Ha_vals: Reversal-field grid coordinates in tesla.
+        Hb_vals: Applied-field grid coordinates in tesla.
+        M_grid: Magnetization on the ``(Ha, Hb)`` grid, NaN where unmeasured.
+        span_Hb_T: Fixed applied-field semi-axis in tesla, or None to search.
+        span_Ha_T: Fixed reversal-field semi-axis in tesla, or None to search.
+        target_n_eff: Expected number of usable points to aim for. For
+            comparison, FORCinel's smoothing factor SF sets a fit region of
+            roughly ``(2 SF + 1)**2`` grid nodes (Harrison & Feinberg, 2008,
+            their Eqs. 3-4), so the default of 60 matches SF of about 3.4 in
+            point count; because the tricube weights favour the nearer
+            points, its noise suppression is closer to that of conventional
+            processing at SF of about 3.
+        min_pts_frac: Fraction of the expected count required at a node.
+        min_pts_min: Lower bound on the threshold.
+        min_pts_ceiling: Upper bound on the threshold.
+        max_rx: Largest span allowed, in applied-field steps.
+        max_ry: Largest span allowed, in reversal-field steps.
+
+    Returns:
+        dict: the steps ``dHb``/``dHa``, spans ``span_Hb_T``/``span_Ha_T``,
+        semi-axes in steps ``rx``/``ry`` (rounded up), ``n_candidate``,
+        ``fill_fraction``, ``n_eff_est`` and ``min_pts_suggested``.
+    """
     Ha_vals = np.asarray(Ha_vals, dtype=float)
     Hb_vals = np.asarray(Hb_vals, dtype=float)
     M = np.asarray(M_grid, dtype=float)
@@ -4653,21 +6264,19 @@ def guess_loess_params(
     fill_fraction = max(1e-6, fill_fraction)
 
     if (span_Hb_T is not None) and (span_Ha_T is not None):
-        rx = max(1, int(np.ceil(float(span_Hb_T) / dHb)))
-        ry = max(1, int(np.ceil(float(span_Ha_T) / dHa)))
-        offsets = loess_offsets(rx, ry)
+        rx = max(1, int(np.ceil(float(span_Hb_T) / dHb - 1e-9)))
+        ry = max(1, int(np.ceil(float(span_Ha_T) / dHa - 1e-9)))
+        offsets = loess_offsets_field(float(span_Hb_T), float(span_Ha_T), dHb, dHa)
         n_candidate = float(offsets.shape[0])
         n_eff = n_candidate * fill_fraction
 
-        min_pts = int(np.round(min_pts_frac * n_eff))
-        min_pts = max(min_pts_min, min_pts)
-        min_pts = min(min_pts_ceiling, min_pts)
-        min_pts = min(min_pts, int(n_candidate) - 1)
+        min_pts = _cap_min_pts(min_pts_frac * n_eff, min_pts_min, min_pts_ceiling,
+                               offsets, dHb, dHa)
 
         return {
             "dHb": dHb, "dHa": dHa,
-            "span_Hb_T": float(rx * dHb),
-            "span_Ha_T": float(ry * dHa),
+            "span_Hb_T": float(span_Hb_T),
+            "span_Ha_T": float(span_Ha_T),
             "rx": rx, "ry": ry,
             "n_candidate": n_candidate,
             "fill_fraction": fill_fraction,
@@ -4675,51 +6284,33 @@ def guess_loess_params(
             "min_pts_suggested": int(min_pts),
         }
 
-    rx = 2
-    ry = 2
-    aspect = dHb / dHa if np.isfinite(dHa) and dHa > 0 else 1.0
-
-    best = None
-    for _ in range(60):
-        rx = min(rx, max_rx)
-        ry = min(ry, max_ry)
-
-        offsets = loess_offsets(rx, ry)
-        n_candidate = float(offsets.shape[0])
-        n_eff = n_candidate * fill_fraction
-
-        best = (rx, ry, n_candidate, n_eff)
-        if n_eff >= target_n_eff or (rx >= max_rx and ry >= max_ry):
-            break
-
-        rx_next = int(np.ceil(rx * 1.35))
-        ry_next = int(np.ceil(ry * 1.35))
-        ry_next = max(ry_next, int(np.ceil(rx_next * aspect)))
-
-        rx, ry = rx_next, ry_next
-
-    rx, ry, n_candidate, n_eff = best
-    span_Hb_T = float(rx * dHb)
-    span_Ha_T = float(ry * dHa)
-
-    min_pts = int(np.round(min_pts_frac * n_eff))
-    min_pts = max(min_pts_min, min_pts)
-    min_pts = min(min_pts_ceiling, min_pts)
-    min_pts = min(min_pts, int(n_candidate) - 1)
+    # The neighbourhood is a circle in field units whose expected number of
+    # usable points, fill_fraction * pi r^2 / (dHa dHb), equals target_n_eff.
+    # Solving for r directly makes the span a continuous function of the
+    # fill fraction, so a few missing readings change it only slightly.
+    span = float(np.sqrt(float(target_n_eff) * dHa * dHb / (np.pi * fill_fraction)))
+    span = min(span, float(max_rx) * dHb, float(max_ry) * dHa)
+    span = max(span, 2.0 * max(dHb, dHa))
+    offsets = loess_offsets_field(span, span, dHb, dHa)
+    n_candidate = float(offsets.shape[0])
+    n_eff = n_candidate * fill_fraction
+    min_pts = _cap_min_pts(min_pts_frac * n_eff, min_pts_min, min_pts_ceiling,
+                           offsets, dHb, dHa)
 
     return {
         "dHb": dHb, "dHa": dHa,
-        "span_Hb_T": span_Hb_T,
-        "span_Ha_T": span_Ha_T,
-        "rx": int(rx), "ry": int(ry),
-        "n_candidate": float(n_candidate),
+        "span_Hb_T": span,
+        "span_Ha_T": span,
+        "rx": max(1, int(np.ceil(span / dHb - 1e-9))),
+        "ry": max(1, int(np.ceil(span / dHa - 1e-9))),
+        "n_candidate": n_candidate,
         "fill_fraction": float(fill_fraction),
         "n_eff_est": float(n_eff),
         "min_pts_suggested": int(min_pts),
     }
 
 # ============================================================
-# One-call pipeline (THIS is what you use in the notebook)
+# Pipeline (called through process_forc)
 # ============================================================
 
 def _process_forc_single(
@@ -4728,7 +6319,8 @@ def _process_forc_single(
     # preprocessing
     cal_tol_T: float = 2e-3,
     drift_fit: str = "linear",
-    endpoint_replace_n: int = 1,
+    drift_model: str = "multiplicative",
+    endpoint_replace_n: int = 0,
     # segmentation knobs
     blank_sep: int = 2,
     jump_T: float = 0.05,
@@ -4736,11 +6328,15 @@ def _process_forc_single(
     # smoothing controls
     smoothing: str = "loess",
     variforc: Optional[Dict[str, object]] = None,
+    smoothing_factor: int = 3,
     smooth_strength: float = 1.0,
     min_pts_strength: float = 1.0,
     target_n_eff: float = 60.0,
+    estimate_uncertainty: bool = False,
+    uncertainty_method: Optional[str] = None,
     # plotting controls
-    color_scale_version: int = 1,
+    color_scale_version=1,
+    color_stretch: str = "linear",
     show_contours: bool = True,
     figsize: Tuple[float, float] = (7, 6),
     dpi: int = 120,
@@ -4760,8 +6356,8 @@ def _process_forc_single(
     # endpoint replacement switches
     replace_first: bool = True,
     replace_last: bool = True,
-    correct_first_point: bool = False,
-    # lower-branch subtraction
+    correct_first_point: bool = True,
+    # reference-curve subtraction
     do_reference_subtract: bool = False,
     reference_curve: str = "lowest_reversal",
     plot_reference_subtracted_hyst: bool = False,
@@ -4780,22 +6376,20 @@ def _process_forc_single(
     # NEW: stacking controls
     stack: bool = False,
     stack_glob: Optional[str] = None,
-    stack_method: str = "mean",   # "mean" or "median",
+    stack_method: str = "mean",   # "mean", "median" or "weighted"
     export_magic: bool = True,
 ) -> Dict[str, object]:
-    """
-    Single-file mode
-    ----------------
-    - path is a file
-    - stack=False
+    """Run the pipeline on one file, or on a directory of repeat runs to stack.
 
-    Stacked mode
-    ------------
-    - path is a directory
-    - stack=True
-    - all matching files in that directory are prepared independently,
-      gridded onto one common Ha–Hb grid, then stacked in M-space
-      before LOESS rho calculation.
+    Called by :func:`process_forc`, whose docstring documents the keyword
+    arguments. With ``stack=False`` ``path`` is a file, and every
+    measurement is kept at its measured applied field. With ``stack=True``
+    ``path`` is a directory: each matching file is prepared independently,
+    interpolated onto one common Ha-Hb lattice and combined in magnetization
+    space (``stack_method``) before rho is estimated.
+
+    Returns:
+        dict: See :func:`process_forc`.
     """
 
     input_files = _list_stack_input_files(
@@ -4810,6 +6404,7 @@ def _process_forc_single(
             p,
             cal_tol_T=cal_tol_T,
             drift_fit=drift_fit,
+            drift_model=drift_model,
             endpoint_replace_n=endpoint_replace_n,
             replace_first=replace_first,
             replace_last=replace_last,
@@ -4830,10 +6425,18 @@ def _process_forc_single(
     ]
 
     # Use header limits from first file for default plot bounds
+    hdr_Bu_min = prepared[0]["header_limits"]["Bu_min"]
     hdr_Bu_max = prepared[0]["header_limits"]["Bu_max"]
     hdr_Bc_max = prepared[0]["header_limits"]["Bc_max"]
 
-    Bu_min_lim = Bu_min if Bu_min is not None else (-hdr_Bu_max if hdr_Bu_max is not None else None)
+    # The header records an asymmetric bias window (Hb1, Hb2) when the
+    # operator set one; otherwise the window is symmetric about Bu = 0.
+    if Bu_min is not None:
+        Bu_min_lim = Bu_min
+    elif hdr_Bu_min is not None:
+        Bu_min_lim = hdr_Bu_min
+    else:
+        Bu_min_lim = -hdr_Bu_max if hdr_Bu_max is not None else None
     Bu_max_lim = Bu_max if Bu_max is not None else ( hdr_Bu_max if hdr_Bu_max is not None else None)
 
     Bc_min_lim = 0.0 if Bc_min is None else float(Bc_min)
@@ -4856,9 +6459,14 @@ def _process_forc_single(
         # -----------------------------
         # original single-file behavior
         # -----------------------------
-        Ha_vals_used, Hb_vals_used, M_grid_used, dHb_used, dHa_used = build_forc_grid(
+        # Keep every measurement at its measured applied field, so that the
+        # estimate is the regression of the raw measurements, with no
+        # interpolation along the curves.
+        (Ha_vals_used, Hb_vals_used, M_grid_used, dHb_used, dHa_used,
+         Hb_grid_used) = build_forc_grid(
             forcs_for_rho_corr,
             verbose=verbose,
+            field_grid=True,
         )
 
         stack_counts = np.isfinite(M_grid_used).astype(int)
@@ -4868,6 +6476,7 @@ def _process_forc_single(
         # stacked multi-file behavior
         # -----------------------------
         grid_spec = _infer_common_stack_grid(prepared, B_step=B_step)
+        Hb_grid_used = None  # stacking needs a common lattice
 
         Ha_vals_used = None
         Hb_vals_used = None
@@ -4907,18 +6516,34 @@ def _process_forc_single(
 
     # Smoothing and the distribution itself
     smoothing_l = str(smoothing).strip().lower()
-    if smoothing_l not in {"loess", "variforc"}:
-        raise ValueError("smoothing must be 'loess' or 'variforc'.")
+    if smoothing_l not in {"loess", "variforc", "pike"}:
+        raise ValueError("smoothing must be 'loess', 'variforc' or 'pike'.")
 
-    g = guess_loess_params(
-        Ha_vals_used,
-        Hb_vals_used,
-        M_grid_used,
-        target_n_eff=float(target_n_eff),
-    )
-    span_Hb = float(g["span_Hb_T"]) * float(smooth_strength)
-    span_Ha = float(g["span_Ha_T"]) * float(smooth_strength)
-    min_pts = int(round(float(g["min_pts_suggested"]) * float(min_pts_strength)))
+    # The automatic LOESS neighbourhood applies to LOESS only; the other
+    # estimators carry their own smoothing parameters.
+    g = None
+    if smoothing_l == "loess":
+        g = guess_loess_params(
+            Ha_vals_used,
+            Hb_vals_used,
+            M_grid_used,
+            target_n_eff=float(target_n_eff),
+        )
+        span_Hb = float(g["span_Hb_T"]) * float(smooth_strength)
+        span_Ha = float(g["span_Ha_T"]) * float(smooth_strength)
+        if float(smooth_strength) != 1.0:
+            # The minimum-point threshold must follow the window: a threshold
+            # sized for the default window rejects every edge node of a smaller
+            # one and accepts nearly empty windows of a larger one.
+            g_scaled = guess_loess_params(
+                Ha_vals_used, Hb_vals_used, M_grid_used,
+                span_Hb_T=span_Hb, span_Ha_T=span_Ha,
+                target_n_eff=float(target_n_eff),
+            )
+            min_pts_base = float(g_scaled["min_pts_suggested"])
+        else:
+            min_pts_base = float(g["min_pts_suggested"])
+        min_pts = int(round(min_pts_base * float(min_pts_strength)))
 
     if smoothing_l == "variforc":
         settings = dict(variforc_settings() if variforc is None else variforc)
@@ -4927,19 +6552,33 @@ def _process_forc_single(
         if verbose:
             print("VARIFORC variable smoothing"
                   + (f" (preset {preset!r})" if preset else ""))
-        rho = variforc_rho_from_grid(
+        est = variforc_rho_from_grid(
             Ha_vals_used, Hb_vals_used, M_grid_used,
-            min_pts=max(6, int(round(min_pts * 0.5))),
+            Hb_grid=Hb_grid_used,
             verbose=verbose,
+            estimate_uncertainty=bool(estimate_uncertainty),
+            uncertainty_method=uncertainty_method,
             **settings,
         )
         smoothing_params = {"method": "variforc", "preset": preset, **settings}
+    elif smoothing_l == "pike":
+        est = pike_rho_from_grid(
+            Ha_vals_used, Hb_vals_used, M_grid_used,
+            smoothing_factor=int(smoothing_factor),
+            Hb_grid=Hb_grid_used,
+            estimate_uncertainty=bool(estimate_uncertainty),
+            uncertainty_method=uncertainty_method,
+        )
+        smoothing_params = {"method": "pike", "smoothing_factor": int(smoothing_factor)}
     else:
-        rho = loess_rho_from_grid_fast(
+        est = loess_rho_from_grid_fast(
             Ha_vals_used, Hb_vals_used, M_grid_used,
             span_Hb_T=span_Hb,
             span_Ha_T=span_Ha,
             min_pts=min_pts,
+            estimate_uncertainty=bool(estimate_uncertainty),
+            uncertainty_method=uncertainty_method,
+            Hb_grid=Hb_grid_used,
         )
         smoothing_params = {
             "method": "loess",
@@ -4947,6 +6586,30 @@ def _process_forc_single(
             "span_Hb_T": span_Hb,
             "min_pts": min_pts,
         }
+    if estimate_uncertainty:
+        rho, rho_sigma, rho_snr = est["rho"], est["rho_sigma"], est["snr"]
+        smoothing_params["uncertainty_method"] = uncertainty_method or "hc3"
+    else:
+        rho, rho_sigma, rho_snr = est, None, None
+
+    # With measured applied fields, each estimate belongs to its cell's
+    # measured field, which can sit off the lattice (by half a step, more for
+    # a reading moved to resolve a collision). The plots, profiles and peak
+    # searches all work on the lattice, so the estimates are carried to the
+    # lattice nodes along each curve; rho is already smooth on the scale of
+    # the window, so this does not reintroduce the error that interpolating M
+    # before differentiation would.
+    rho_measured_fields = sigma_measured_fields = None
+    if Hb_grid_used is not None:
+        rho_measured_fields, sigma_measured_fields = rho, rho_sigma
+        rho = measured_to_lattice(Ha_vals_used, Hb_vals_used, Hb_grid_used, rho)
+        if rho_sigma is not None:
+            rho_sigma = measured_to_lattice(Ha_vals_used, Hb_vals_used, Hb_grid_used,
+                                            rho_sigma)
+            # Recomputed rather than interpolated, so that snr is |rho| / sigma
+            # at every lattice node (interpolating it separately would not be).
+            with np.errstate(divide="ignore", invalid="ignore"):
+                rho_snr = np.abs(rho) / rho_sigma
 
     # Raw FORC curves
     if plot_hyst:
@@ -4962,7 +6625,7 @@ def _process_forc_single(
         )
 
     if do_reference_subtract and plot_reference_subtracted_hyst:
-        title = f"{sample_title} — FORC curves (H vs M) [lower-branch subtracted]"
+        title = f"{sample_title} — FORC curves (H vs M) [reference curve subtracted]"
         if len(prepared) > 1:
             title += " [first stack member]"
         plot_forc_curves_hysteresis(
@@ -4978,10 +6641,13 @@ def _process_forc_single(
         title = f"{sample_title} — FORC distribution in hysteresis space"
         if len(prepared) > 1:
             title += " [stacked M-grid]"
+        # Points are drawn at lattice fields, so M is carried there with rho.
+        M_display = (M_grid_used if Hb_grid_used is None else
+                     measured_to_lattice(Ha_vals_used, Hb_vals_used, Hb_grid_used, M_grid_used))
         fig_hyst_dist, ax_hyst_dist, sc_hyst_dist, cbar_hyst_dist = plot_forc_distribution_hysteresis_space(
             Ha_vals_used,
             Hb_vals_used,
-            M_grid_used,
+            M_display,
             rho,
             forcs=forcs_for_rho_corr,
             title=title,
@@ -5004,6 +6670,7 @@ def _process_forc_single(
             normalize_to_unit=normalize_to_unit,
             pct=pct,
             color_scale_version=color_scale_version,
+            color_stretch=color_stretch,
         )
 
     fig_rho = ax_rho = pm = cbar = None
@@ -5021,6 +6688,7 @@ def _process_forc_single(
             normalize_to_unit=normalize_to_unit,
             pct=pct,
             color_scale_version=color_scale_version,
+            color_stretch=color_stretch,
             show_plot=True,
             close=False,
             return_figure=True,
@@ -5059,17 +6727,28 @@ def _process_forc_single(
         "dHb_used": dHb_used,
         "dHa_used": dHa_used,
 
-        "header_limits": {"Bu_max": hdr_Bu_max, "Bc_max": hdr_Bc_max},
+        "header_limits": {"Bu_min": hdr_Bu_min, "Bu_max": hdr_Bu_max,
+                          "Bc_max": hdr_Bc_max},
         "n_calibration_points": first_item["n_calibration_points"],
         "drift_corrected": first_item["drift_corrected"],
         "drift_fit": drift_fit if first_item["drift_corrected"] else None,
+        "drift_model": first_item.get("drift_model_applied"),
+        "first_point_correction": first_item.get("first_point_report"),
+        "rho_sigma": rho_sigma,
+        "snr": rho_snr,
+        "Hb_grid_used": Hb_grid_used,
+        # rho at each cell's measured applied field (Hb_grid_used), before
+        # it is carried to the lattice; None without measured fields.
+        "rho_measured_fields": rho_measured_fields,
+        "rho_sigma_measured_fields": sigma_measured_fields,
         "plot_limits": {
             "Bu_min_lim": Bu_min_lim,
             "Bu_max_lim": Bu_max_lim,
             "Bc_min_lim": Bc_min_lim,
             "Bc_max_lim": Bc_max_lim,
         },
-        "loess_params": {
+        # Only for smoothing="loess"; None for the other estimators.
+        "loess_params": None if g is None else {
             **g,
             "span_Hb_T_used": span_Hb,
             "span_Ha_T_used": span_Ha,
@@ -5108,7 +6787,28 @@ def bin_profile(
     x_max: float,
     n_bins: int = 400,
     agg: Literal["mean", "sum"] = "mean",
+    label: Literal["center", "centroid"] = "center",
 ) -> Tuple[np.ndarray, np.ndarray]:
+    """Bin scattered values along one axis.
+
+    Args:
+        x: Positions of the values.
+        y: Values.
+        x_min: Lower edge of the first bin.
+        x_max: Upper edge of the last bin.
+        n_bins: Number of equal bins between ``x_min`` and ``x_max``.
+        agg: ``"mean"`` or ``"sum"`` of the values in each bin.
+        label: Where each bin is placed: ``"center"``, its midpoint, or
+            ``"centroid"``, the mean position of the values it holds (its
+            midpoint when empty). Grid nodes are not spread evenly within a
+            bin -- in the rotated coordinates they sit on levels half a step
+            apart, two to a bin of one step -- so the midpoint can be a
+            quarter of a step from the data it summarizes; the centroid is
+            not.
+
+    Returns:
+        tuple: bin positions and the binned values (NaN for empty bins).
+    """
     x = np.asarray(x, float)
     y = np.asarray(y, float)
 
@@ -5131,6 +6831,11 @@ def bin_profile(
         np.add.at(out, bi, yg)
         np.add.at(counts, bi, 1.0)
         out[counts == 0] = np.nan
+        if label == "centroid":
+            xsum = np.zeros(n_bins, dtype=float)
+            np.add.at(xsum, bi, xg[keep])
+            centers = centers.copy()
+            centers[counts > 0] = xsum[counts > 0] / counts[counts > 0]
         return centers, out
 
     sums = np.zeros(n_bins, dtype=float)
@@ -5140,6 +6845,11 @@ def bin_profile(
     out = np.full(n_bins, np.nan, dtype=float)
     ok = counts > 0
     out[ok] = sums[ok] / counts[ok]
+    if label == "centroid":
+        xsum = np.zeros(n_bins, dtype=float)
+        np.add.at(xsum, bi, xg[keep])
+        centers = centers.copy()
+        centers[ok] = xsum[ok] / counts[ok]
     return centers, out
 
 def gaussian_smooth_1d_nan(y: np.ndarray, sigma_bins: Optional[float] = 2.0) -> np.ndarray:
@@ -5199,54 +6909,78 @@ _EMPTY_PEAK = {"peak_x": np.nan, "peak_y": np.nan, "half_y": np.nan,
 def profile_peak_and_fwhm(x: np.ndarray, y: np.ndarray, use_abs: bool = True) -> Dict[str, float]:
     """Locate the peak of a 1D profile and measure its full width at half maximum.
 
-    The half-maximum crossings are found by linear interpolation between the
-    bracketing samples, so the width does not depend on the bin spacing as
-    strongly as a nearest-sample estimate would.
+    The peak is refined between samples by the parabola through the largest
+    sample and its two finite neighbours, so the reported position is not
+    limited to the sample spacing. The half-maximum crossings are found by
+    linear interpolation between consecutive finite samples, but not across
+    a gap of missing samples wider than 2.5 times their typical spacing
+    (alternating empty bins, from bins finer than the grid, are bridged; a
+    hole in the data is not).
 
     Args:
-        x: Profile abscissa, typically ``Bc`` or ``Bu`` in tesla.
+        x: Profile abscissa, typically ``Bc`` or ``Bu`` in tesla, increasing.
         y: Profile values.
         use_abs: Locate the peak in ``|y|`` rather than ``y``. Useful when a
             profile crosses zero and the feature of interest may be negative.
 
     Returns:
-        dict: ``peak_x`` and ``peak_y`` at the maximum, ``half_y`` and the
+        dict: ``peak_x`` and ``peak_y`` at the (refined) maximum,
+        ``peak_x_sample`` at the largest sample, ``half_y`` and the
         interpolated ``left_x``/``right_x`` crossings, and the ``fwhm``. All
         entries are NaN where they cannot be determined -- fewer than three
         finite samples, a non-positive peak, or a profile that does not fall
-        back through half maximum on one side.
+        back through half maximum on one side before a gap or its end.
     """
     x = np.asarray(x, float)
     y = np.asarray(y, float)
     ok = np.isfinite(x) & np.isfinite(y)
     x, y = x[ok], y[ok]
     if x.size < 3:
-        return dict(_EMPTY_PEAK)
+        return {**_EMPTY_PEAK, "peak_x_sample": np.nan}
+    spacing = np.diff(x)
+    max_gap = 2.5 * float(np.median(spacing))
+    joined = spacing <= max_gap            # joined[i]: samples i and i+1 are neighbours
 
     yy = np.abs(y) if use_abs else y
-    k = int(np.nanargmax(yy))
+    k = int(np.argmax(yy))
+    peak_x_sample = float(x[k])
     peak_x, peak_y = float(x[k]), float(yy[k])
     if not np.isfinite(peak_y) or peak_y <= 0:
-        return {**_EMPTY_PEAK, "peak_x": peak_x, "peak_y": peak_y}
+        return {**_EMPTY_PEAK, "peak_x": peak_x, "peak_y": peak_y,
+                "peak_x_sample": peak_x_sample}
+
+    # Sub-sample refinement: vertex of the parabola through three samples.
+    if 0 < k < x.size - 1 and joined[k - 1] and joined[k]:
+        xs, ys = x[k - 1:k + 2], yy[k - 1:k + 2]
+        a, b, c = np.polyfit(xs - xs[1], ys, 2)
+        if a < 0:
+            dx = -b / (2.0 * a)
+            if xs[0] - xs[1] <= dx <= xs[2] - xs[1]:
+                peak_x = float(xs[1] + dx)
+                peak_y = float(c - b * b / (4.0 * a))
 
     half = 0.5 * peak_y
 
     left = np.nan
     for i in range(k, 0, -1):
+        if not joined[i - 1]:
+            break
         if yy[i] >= half > yy[i - 1]:
             left = float(np.interp(half, [yy[i - 1], yy[i]], [x[i - 1], x[i]]))
             break
 
     right = np.nan
     for i in range(k, x.size - 1):
+        if not joined[i]:
+            break
         if yy[i] >= half > yy[i + 1]:
             right = float(np.interp(half, [yy[i + 1], yy[i]], [x[i + 1], x[i]]))
             break
 
     fwhm = (float(right - left)
             if (np.isfinite(left) and np.isfinite(right) and right >= left) else np.nan)
-    return {"peak_x": peak_x, "peak_y": peak_y, "half_y": float(half),
-            "left_x": left, "right_x": right, "fwhm": fwhm}
+    return {"peak_x": peak_x, "peak_y": peak_y, "peak_x_sample": peak_x_sample,
+            "half_y": float(half), "left_x": left, "right_x": right, "fwhm": fwhm}
 
 def slice_profile_smoothed(
     Ha_vals: np.ndarray,
@@ -5280,6 +7014,8 @@ def slice_profile_smoothed(
         x_max: Upper bound of the profile axis.
         bin_width: Bin width in tesla along the profile axis. Defaults to the
             grid step, so bins resolve the data rather than the plotted range.
+            Bins are exactly this wide; each is placed at the mean position
+            of the grid cells it holds.
         n_bins: Explicit bin count, overriding ``bin_width`` when given.
         smooth_sigma_bins: Gaussian sigma for the profile smoothing, expressed
             in **bins**, so its physical width scales with ``bin_width``.
@@ -5340,11 +7076,22 @@ def slice_profile_smoothed(
         width = float(step) if bin_width is None else float(bin_width)
         if not np.isfinite(width) or width <= 0:
             raise ValueError("bin_width must be a positive finite value.")
-        n_bins = max(2, int(round((x_max - x_min) / width)))
-    n_bins = int(n_bins)
-    resolved_bin_width = (x_max - x_min) / n_bins
+        # Bins of exactly the requested width; the last may extend past
+        # x_max, where it holds no data.
+        n_bins = max(2, int(np.ceil((x_max - x_min) / width - 1e-9)))
+        bins_max = x_min + n_bins * width
+    else:
+        n_bins = int(n_bins)
+        bins_max = x_max
+    resolved_bin_width = (bins_max - x_min) / n_bins
+    # Only data inside the requested axis are binned.
+    inside = (x >= x_min) & (x <= x_max)
+    x, y = x[inside], y[inside]
 
-    x_centers, y_b = bin_profile(x, y, x_min, x_max, n_bins=n_bins, agg=agg)
+    # Each bin is placed at the mean position of the cells it holds, not at
+    # its midpoint, which can sit a quarter of a grid step from them.
+    x_centers, y_b = bin_profile(x, y, x_min, bins_max, n_bins=n_bins, agg=agg,
+                                 label="centroid")
     y_s = gaussian_smooth_1d_nan(y_b, sigma_bins=smooth_sigma_bins)
     pk = profile_peak_and_fwhm(x_centers, y_s, use_abs=True)
 
@@ -5361,6 +7108,35 @@ def slice_profile_smoothed(
         "bin_width": resolved_bin_width,
         "peak": pk,
     }
+
+def _trapezoid_cdf(t: np.ndarray, p: np.ndarray, q: np.ndarray) -> np.ndarray:
+    """CDF of the sum of two uniform variables on [-p, p] and [-q, q] (p >= q).
+
+    The density is a trapezoid on [-(p + q), p + q], flat on [-(p - q),
+    p - q]. Used to share a grid cell's area among coercivity bins.
+
+    Args:
+        t: Offsets from the centre.
+        p: Larger half-width.
+        q: Smaller half-width (may be zero).
+
+    Returns:
+        The cumulative probability at each ``t``.
+    """
+    t = np.asarray(t, float)
+    p = np.asarray(p, float)
+    q = np.asarray(q, float)
+    out = np.clip((t + p) / (2.0 * p), 0.0, 1.0)         # uniform, for q -> 0
+    ramp = q > 1e-12 * p
+    lo = ramp & (t > -(p + q)) & (t <= -(p - q))
+    hi = ramp & (t >= p - q) & (t < p + q)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        out = np.where(lo, (t + p + q) ** 2 / (8.0 * p * q), out)
+        out = np.where(hi, 1.0 - (p + q - t) ** 2 / (8.0 * p * q), out)
+    out = np.where(ramp & (t <= -(p + q)), 0.0, out)
+    out = np.where(ramp & (t >= p + q), 1.0, out)
+    return out
+
 
 def coercivity_distribution(
     Ha_vals,
@@ -5388,10 +7164,13 @@ def coercivity_distribution(
     peak amplitude of the two-dimensional diagram, because integrating over Bu
     undoes much of what vertical smoothing does.
 
-    The integral is evaluated on the measurement grid, whose cells have area
+    The integral is evaluated on the measurement grid: each cell has area
     ``dHa * dHb / 2`` in the rotated coordinates -- the Jacobian of the
-    rotation is one half -- so the sum over cells in a coercivity bin is scaled
-    by that area and divided by the bin width.
+    rotation is one half -- with ``dHa`` and ``dHb`` its own extent (the
+    reversal fields need not be evenly spaced). Each cell's share of that
+    area is divided among the coercivity bins its extent in ``Bc`` overlaps,
+    so any bin width gives an unaliased distribution centred on its bins,
+    and the area-weighted sum in each bin is divided by the bin width.
 
     Args:
         Ha_vals: Reversal-field grid coordinates in tesla.
@@ -5410,9 +7189,9 @@ def coercivity_distribution(
 
     Returns:
         dict: ``Bc`` bin centres in tesla, ``f`` the distribution in A m^2 per
-        tesla, ``counts`` of contributing cells per bin, the ``bin_width``
+        tesla, ``counts`` of cells centred in each bin, the ``bin_width``
         used, the ``Bu_range`` integrated over, ``integral`` of ``f`` over the
-        reported range, and ``peak`` metrics from
+        reported range (before any smoothing), and ``peak`` metrics from
         :func:`profile_peak_and_fwhm`.
 
     Raises:
@@ -5447,13 +7226,15 @@ def coercivity_distribution(
     if not np.any(window):
         raise ValueError("No finite rho values inside the requested window.")
 
-    dHa = float(np.median(np.diff(Ha_vals))) if Ha_vals.size > 1 else np.nan
-    dHb = float(np.median(np.diff(Hb_vals))) if Hb_vals.size > 1 else np.nan
-    if not np.isfinite(dHa) or dHa <= 0:
-        dHa = dHb
-    if not np.isfinite(dHb) or dHb <= 0:
-        dHb = dHa
-    cell_area = 0.5 * dHa * dHb          # Jacobian of the 45-degree rotation
+    # Area of each cell in (Bc, Bu): the Jacobian of the 45-degree rotation
+    # is one half. Cell extents come from the midpoints between grid values,
+    # so uneven reversal-field steps are weighted correctly.
+    if Ha_vals.size > 1:
+        dHa_cell = np.diff(centers_to_edges(Ha_vals))
+    else:
+        dHa_cell = np.array([float(np.median(np.diff(Hb_vals)))])
+    dHb_cell = np.diff(centers_to_edges(Hb_vals))
+    cell_area = 0.5 * np.outer(dHa_cell, dHb_cell)
 
     if bin_width is None:
         _, bin_width = estimate_steps(Ha_vals, Hb_vals)
@@ -5461,31 +7242,56 @@ def coercivity_distribution(
     if not np.isfinite(bin_width) or bin_width <= 0:
         raise ValueError("bin_width must be a positive finite value.")
 
+    # Bins of exactly bin_width; the last may extend past Bc_max, which only
+    # the cells inside the window contribute to.
     span = bounds["Bc_max"] - bounds["Bc_min"]
-    n_bins = max(2, int(round(span / bin_width)))
-    edges = np.linspace(bounds["Bc_min"], bounds["Bc_max"], n_bins + 1)
+    n_bins = max(2, int(np.ceil(span / bin_width - 1e-9)))
+    edges = bounds["Bc_min"] + bin_width * np.arange(n_bins + 1)
     centres = 0.5 * (edges[:-1] + edges[1:])
-    width = float(edges[1] - edges[0])
+    width = bin_width
 
+    # Counts of cells whose centre falls in each bin (a diagnostic).
     index = np.digitize(Bc[window], edges) - 1
     keep = (index >= 0) & (index < n_bins)
-    index = index[keep]
-    values = rho[window][keep]
-
-    totals = np.zeros(n_bins, dtype=float)
     counts = np.zeros(n_bins, dtype=float)
-    np.add.at(totals, index, values)
-    np.add.at(counts, index, 1.0)
+    np.add.at(counts, index[keep], 1.0)
 
-    # Sum of rho over the cells in a bin, times the area each cell occupies in
-    # (Bc, Bu), divided by the bin width, is the integral over Bu.
-    f = totals * cell_area / width
-    f[counts == 0] = np.nan
+    # Each cell is a rectangle dHa x dHb in (Ha, Hb), so its extent in
+    # Bc = (Hb - Ha)/2 is a trapezoid of half-width (dHa + dHb)/4. Its
+    # mass rho * area is shared among the bins it overlaps in proportion to
+    # that overlap. Assigning each cell whole to the bin holding its centre
+    # instead aliases whenever the bin width is not a multiple of the Bc
+    # spacing of the cells, and places each bin's mass off its midpoint.
+    # Mass outside the bins -- below Bc = 0, half of each cell on the
+    # diagonal, which lies outside the physical half-plane -- is not counted.
+    rows, cols = np.nonzero(window)
+    centre_bc = Bc[rows, cols]
+    mass = (rho * cell_area)[rows, cols]
+    half_a = 0.25 * dHb_cell[cols]
+    half_b = 0.25 * dHa_cell[rows]
+    p_half = np.maximum(half_a, half_b)
+    q_half = np.minimum(half_a, half_b)
+    first = np.floor((centre_bc - p_half - q_half - edges[0]) / width).astype(int)
+    last = np.floor((centre_bc + p_half + q_half - edges[0]) / width).astype(int)
+    totals = np.zeros(n_bins, dtype=float)
+    reached = np.zeros(n_bins, dtype=bool)
+    for m in range(int(np.max(last - first)) + 1 if last.size else 0):
+        k = first + m
+        ok = (k <= last) & (k >= 0) & (k < n_bins)
+        if not np.any(ok):
+            continue
+        frac = (_trapezoid_cdf(edges[k[ok] + 1] - centre_bc[ok], p_half[ok], q_half[ok])
+                - _trapezoid_cdf(edges[k[ok]] - centre_bc[ok], p_half[ok], q_half[ok]))
+        np.add.at(totals, k[ok], mass[ok] * frac)
+        reached[k[ok][frac > 0]] = True
+
+    # The area-weighted sum of rho over a bin, divided by its width, is the
+    # integral over Bu; summed over the bins it is the integral over the
+    # whole window.
+    f = np.where(reached, totals / width, np.nan)
+    integral = float(np.nansum(f) * width) if np.any(reached) else np.nan
     if smooth_sigma_bins:
         f = gaussian_smooth_1d_nan(f, sigma_bins=smooth_sigma_bins)
-
-    finite = np.isfinite(f)
-    integral = float(trapezoid(f[finite], centres[finite])) if finite.sum() > 1 else np.nan
 
     return {
         "Bc": centres,
@@ -5651,7 +7457,7 @@ def track_bu_offset_vs_bc(
     Bc_max=None,
     bc_window=None,
     rho_frac_cutoff=0.001,
-    n_centers=100,
+    n_centers=None,
 ):
     """Locate the crest of the FORC distribution in each coercivity bin.
 
@@ -5676,7 +7482,9 @@ def track_bu_offset_vs_bc(
         rho_frac_cutoff: Bins whose maximum falls below this fraction of the
             distribution maximum are skipped, so the crest is not tracked
             into noise.
-        n_centers: Number of coercivity bins.
+        n_centers: Number of coercivity bins. None, the default, spaces
+            the bins by ``bc_window`` so that they tile the range. A cell
+            that is the maximum of more than one bin is recorded once.
 
     Returns:
         dict: ``bc``, ``bu`` and ``rho`` arrays giving the crest coordinates
@@ -5713,9 +7521,16 @@ def track_bu_offset_vs_bc(
     # back to tracking the least-negative cell in each bin instead.
     band_max = float(np.nanmax(np.where(in_band, rho, np.nan)))
     rho_cut = float(rho_frac_cutoff) * band_max if band_max > 0 else -np.inf
-    centers = np.linspace(Bc_min, Bc_max, int(n_centers))
+    if n_centers is None:
+        # Bins exactly bc_window wide, edge to edge, so that they tile the
+        # range: every cell falls in exactly one bin.
+        n_centers = int(np.floor((Bc_max - Bc_min) / bc_window + 1e-9)) + 1
+        centers = Bc_min + bc_window * np.arange(n_centers)
+    else:
+        centers = np.linspace(Bc_min, Bc_max, max(1, int(n_centers)))
 
     out_bc, out_bu, out_rho = [], [], []
+    seen = set()
     for bc0 in centers:
         sel = (
             in_band
@@ -5725,7 +7540,10 @@ def track_bu_offset_vs_bc(
         )
         if not np.any(sel):
             continue
-        idx = np.nanargmax(np.where(sel, rho, np.nan))
+        idx = int(np.nanargmax(np.where(sel, rho, np.nan)))
+        if idx in seen:
+            continue
+        seen.add(idx)
         out_bc.append(float(Bc.ravel()[idx]))
         out_bu.append(float(Bu.ravel()[idx]))
         out_rho.append(float(rho.ravel()[idx]))
@@ -5751,7 +7569,7 @@ def ridge_profile(
     Bc_max=None,
     bc_window=None,
     rho_frac_cutoff: float = 0.01,
-    n_centers: int = 150,
+    n_centers: Optional[int] = None,
     smooth_sigma_bins: Optional[float] = 2.5,
     amplitude_cutoff: float = 0.02,
 ) -> Dict[str, object]:
@@ -5777,7 +7595,8 @@ def ridge_profile(
         Bc_max: Highest coercivity bin centre.
         bc_window: Width in tesla of each coercivity bin.
         rho_frac_cutoff: Per-bin amplitude floor passed to the tracker.
-        n_centers: Number of coercivity bins along the crest.
+        n_centers: Number of coercivity bins along the crest; by default
+            they are spaced by ``bc_window``.
         smooth_sigma_bins: Gaussian sigma, in bins, applied to the tracked
             crest position and amplitude. The grid quantizes the per-bin
             maximum, so a little smoothing is usually wanted; pass None to
@@ -5789,8 +7608,8 @@ def ridge_profile(
         dict: ``bc`` and ``bu`` crest coordinates, ``rho`` along the crest,
         the unsmoothed ``bu_raw``/``rho_raw``, ``peak`` metrics from
         :func:`profile_peak_and_fwhm` evaluated along the crest, ``arc_length``
-        measured along the crest in tesla, and the ``track`` dict the profile
-        was built from.
+        measured along the crest in tesla (on a crest smoothed by at least one
+        bin), and the ``track`` dict the profile was built from.
 
     Notes:
         For a strongly sloping ridge, the full width at half maximum measured
@@ -5820,7 +7639,12 @@ def ridge_profile(
                      "bu": track["bu"][sl],
                      "rho": track["rho"][sl]}
 
-    arc = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(bc), np.diff(bu)))]) \
+    # The arc length is measured along a crest smoothed by at least one bin:
+    # the raw crest steps between grid levels in Bu, and that zig-zag would
+    # lengthen the arc (by a few per cent) without being part of the ridge.
+    arc_sigma = max(float(smooth_sigma_bins or 0.0), 1.0)
+    bu_arc = gaussian_smooth_1d_nan(np.asarray(track["bu"], float), sigma_bins=arc_sigma)
+    arc = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(bc), np.diff(bu_arc)))]) \
         if bc.size > 1 else np.zeros_like(bc)
 
     return {
@@ -5850,12 +7674,10 @@ def build_bounded_peak_profile_bundle(
     Bc_min=None,
     Bc_max=None,
     bc_window=None,
-    bu_window=None,
     rho_frac_cutoff=0.02,
-    n_centers=120,
+    n_centers=None,
     smooth_sigma_bins=2.0,
     bin_width=None,
-    dpi: int = 120,
 ):
     """Assemble the peak profiles and the tracked ridge into one result.
 
@@ -5868,16 +7690,15 @@ def build_bounded_peak_profile_bundle(
         Bc_min: Lower ``Bc`` bound.
         Bc_max: Upper ``Bc`` bound.
         bc_window: Coercivity bin width for ridge tracking, in tesla.
-        bu_window: Retained for call compatibility; unused.
         rho_frac_cutoff: Per-bin amplitude floor for ridge tracking.
-        n_centers: Number of coercivity bins along the ridge.
+        n_centers: Number of coercivity bins along the ridge; spaced by
+            ``bc_window`` when None.
         smooth_sigma_bins: Gaussian sigma, in bins, for the profiles.
         bin_width: Profile bin width in tesla. Defaults to the grid step.
-        dpi: Display resolution recorded for downstream plotting.
 
     Returns:
         dict: the :func:`bounded_peak_profiles` result with ``track``,
-        ``ridge``, ``ranges``, ``meta`` and ``dpi`` added.
+        ``ridge`` and ``ranges`` added.
     """
     bundle = bounded_peak_profiles(
         Ha_vals, Hb_vals, rho,
@@ -5901,14 +7722,10 @@ def build_bounded_peak_profile_bundle(
         "Bu_min": Bu_min, "Bu_max": Bu_max,
         "Bc_min": Bc_min, "Bc_max": Bc_max,
     }
-    bundle["meta"] = {
-        "smooth_sigma_bins": smooth_sigma_bins,
-        "bin_width": bin_width,
-    }
-    bundle["dpi"] = {"dpi": dpi}
     return bundle
 
 def print_bounded_peak_summary(bundle):
+    """Print the peak location and profile metrics of a bounded-peak bundle."""
     pk = bundle["peak"]
     print("Peak rho point inside bounded plot area:")
     print(f"  Bu = {pk['bu']:.6f} T")
@@ -5935,15 +7752,21 @@ def plot_bounded_peak_profiles(
     dpi: int = 120,
     show_plot: bool = True,
     return_figure: bool = False,
+    ylabel: str = r"$\rho$",
 ):
-    """
-    Two-panel plot:
-      left  = rho vs Bc at Bu = bounded peak Bu
-      right = rho vs Bu at Bc = bounded peak Bc
+    """Plot the horizontal and vertical profiles through the bounded peak.
 
-    New options:
-      show_plot=False      -> do not call plt.show()
-      return_figure=True -> return the figure handle for export
+    Args:
+        bundle: Result of :func:`build_bounded_peak_profile_bundle`.
+        title_prefix: Prefix of the panel titles.
+        figsize: Figure size.
+        dpi: Figure resolution.
+        show_plot: Call ``plt.show()``.
+        return_figure: Return the figure.
+        ylabel: Label of the distribution axis.
+
+    Returns:
+        The figure when ``return_figure`` is set, otherwise None.
     """
     prof_bc = bundle["horizontal"]
     prof_bu = bundle["vertical"]
@@ -5959,7 +7782,7 @@ def plot_bounded_peak_profiles(
     ax.axvline(0, ls="--", lw=0.8, color="0.4", alpha=0.8)
     ax.set_xlim(float(prof_bc["x_min"]), float(prof_bc["x_max"]))
     ax.set_xlabel("Bc (T)")
-    ax.set_ylabel(r"$\rho$")
+    ax.set_ylabel(ylabel)
     ax.set_title(f"{title_prefix}Horizontal at Bu = {float(prof_bc['target']):.6g} T".strip(), fontsize=10)
 
     pk = prof_bc.get("peak", {})
@@ -5983,7 +7806,7 @@ def plot_bounded_peak_profiles(
     ax.axvline(0, ls="--", lw=0.8, color="0.4", alpha=0.8)
     ax.set_xlim(float(prof_bu["x_min"]), float(prof_bu["x_max"]))
     ax.set_xlabel("Bu (T)")
-    ax.set_ylabel(r"$\rho$")
+    ax.set_ylabel(ylabel)
     ax.set_title(f"{title_prefix}Vertical at Bc = {float(prof_bu['target']):.6g} T".strip(), fontsize=10)
 
     pk = prof_bu.get("peak", {})
@@ -6043,55 +7866,57 @@ def plot_bu_offset_tracking(bundle, title="Tracking Bu offset with coercivity", 
 # Figure Export Utilities (cross-platform)
 # ============================================================
 
+def _as_out_list(out):
+    """Return ``(outs, was_list)`` for a single ``process_forc`` result or a list."""
+    return (out, True) if isinstance(out, list) else ([out], False)
+
+
 def export_current_figure_from_out(
     out,
     filename: Optional[str] = None,
     dpi: Optional[int] = None,
     close: bool = False,
 ):
+    """Export the FORC diagram(s) drawn by :func:`process_forc`.
+
+    Args:
+        out: A :func:`process_forc` result, or a list of them (batch mode).
+        filename: Output file name; used only for a single result.
+        dpi: Resolution; ``out['export_dpi']`` (default 300) when None.
+        close: Close the figure after saving.
+
+    Returns:
+        The path written, or a list of paths for a list of results.
     """
-    Export the main FORC figure(s) from process_forc(...) output.
+    outs, was_list = _as_out_list(out)
+    paths = [_export_current_figure_single(
+                 one, filename=filename if len(outs) == 1 else None,
+                 dpi=dpi, close=close)
+             for one in outs]
+    return paths if was_list else paths[0]
 
-    Accepts either:
-      - a single output dict
-      - a list of output dicts (batch mode)
-
-    If dpi is None, uses out['export_dpi'] when present, otherwise 300.
-    """
-    if isinstance(out, list):
-        paths = []
-        for one_out in out:
-            one_filename = None
-            if filename is not None and len(out) == 1:
-                one_filename = filename
-            paths.append(
-                _export_current_figure_single(
-                    one_out,
-                    filename=one_filename,
-                    dpi=dpi,
-                    close=close,
-                )
-            )
-        return paths
-
-    return _export_current_figure_single(
-        out,
-        filename=filename,
-        dpi=dpi,
-        close=close,
-    )
 
 def export_forc_profiles_txt(
     bundle,
     specimen_name: str = "specimen",
     out_dir: Optional[PathLike] = None,
-    drop_last_tracking_point: bool = True,
+    drop_last_tracking_point: bool = False,
+    rho_label: str = "rho",
 ):
-    """
-    Export the three bounded-peak workflow curves:
-      1) horizontal profile: rho vs Bc
-      2) vertical profile:   rho vs Bu
-      3) tracking curve:     Bu vs Bc
+    """Write the profiles of a bounded-peak bundle as tab-delimited text.
+
+    Up to four files are written: rho against Bc at the peak Bu, rho against
+    Bu at the peak Bc, the tracked crest (Bc, Bu, rho) as found, and the
+    ridge-following profile (Bc, smoothed crest Bu, smoothed rho, arc length)
+    from which the ridge FWHM is measured.
+
+    Args:
+        bundle: Result of :func:`build_bounded_peak_profile_bundle`.
+        specimen_name: Prefix of the file names.
+        out_dir: Output directory; ``profile_exports`` when None.
+        drop_last_tracking_point: Omit the last tracked crest point.
+        rho_label: Column name for the distribution values, ``"rho_norm"``
+            when they have been normalized.
     """
     export_dir = as_path(out_dir) if out_dir is not None else Path("profile_exports")
     export_dir.mkdir(parents=True, exist_ok=True)
@@ -6101,23 +7926,24 @@ def export_forc_profiles_txt(
         np.savetxt(path, arr, fmt="%.10g", delimiter="\t", header=header, comments="")
         print(f"Saved: {path}")
 
+    def _cut(value):
+        return f"{value:.6f}".rstrip("0").rstrip(".") if np.isfinite(value) else "unknown"
+
     prof_bc = bundle.get("horizontal", None)
     if prof_bc is not None:
         x = np.asarray(prof_bc.get("x", []), float)
         y = np.asarray(prof_bc.get("y", []), float)
-        target_bu = float(prof_bc.get("target", np.nan))
-        cut_str = f"{target_bu:.6f}".rstrip("0").rstrip(".") if np.isfinite(target_bu) else "unknown"
-        fname = safe_filename(f"{specimen_name}_rho_vs_Bc_at_Bu_{cut_str}") + ".txt"
-        _write_xy(export_dir / fname, "Bc_T\trho", np.column_stack([x, y]))
+        fname = safe_filename(
+            f"{specimen_name}_rho_vs_Bc_at_Bu_{_cut(float(prof_bc.get('target', np.nan)))}") + ".txt"
+        _write_xy(export_dir / fname, f"Bc_T\t{rho_label}", np.column_stack([x, y]))
 
     prof_bu = bundle.get("vertical", None)
     if prof_bu is not None:
         x = np.asarray(prof_bu.get("x", []), float)
         y = np.asarray(prof_bu.get("y", []), float)
-        target_bc = float(prof_bu.get("target", np.nan))
-        cut_str = f"{target_bc:.6f}".rstrip("0").rstrip(".") if np.isfinite(target_bc) else "unknown"
-        fname = safe_filename(f"{specimen_name}_rho_vs_Bu_at_Bc_{cut_str}") + ".txt"
-        _write_xy(export_dir / fname, "Bu_T\trho", np.column_stack([x, y]))
+        fname = safe_filename(
+            f"{specimen_name}_rho_vs_Bu_at_Bc_{_cut(float(prof_bu.get('target', np.nan)))}") + ".txt"
+        _write_xy(export_dir / fname, f"Bu_T\t{rho_label}", np.column_stack([x, y]))
 
     track = bundle.get("track", None)
     if track is not None:
@@ -6131,77 +7957,84 @@ def export_forc_profiles_txt(
         bu = bu[ok]
         rho = rho[ok] if rho.shape == ok.shape else np.full(bc.shape, np.nan)
         if drop_last_tracking_point and bc.size > 1:
-            bc = bc[:-1]
-            bu = bu[:-1]
-            rho = rho[:-1]
+            bc, bu, rho = bc[:-1], bu[:-1], rho[:-1]
         fname = safe_filename(f"{specimen_name}_Bu_vs_Bc_tracking") + ".txt"
-        _write_xy(export_dir / fname, "Bc_T\tBu_T\trho", np.column_stack([bc, bu, rho]))
+        _write_xy(export_dir / fname, f"Bc_T\tBu_T\t{rho_label}",
+                  np.column_stack([bc, bu, rho]))
+
+    ridge = bundle.get("ridge", None)
+    if ridge is not None and np.size(ridge.get("bc", [])):
+        fname = safe_filename(f"{specimen_name}_ridge_following_profile") + ".txt"
+        _write_xy(export_dir / fname, f"Bc_T\tBu_crest_T\t{rho_label}\tarc_length_T",
+                  np.column_stack([np.asarray(ridge["bc"], float),
+                                   np.asarray(ridge["bu"], float),
+                                   np.asarray(ridge["rho"], float),
+                                   np.asarray(ridge["arc_length"], float)]))
+
+
+def _normalized_rho_in_window(out, pct):
+    """rho of a process_forc result scaled by a percentile of |rho| in its plot window."""
+    Ha_vals = np.asarray(out["Ha_vals_used"], float)
+    Hb_vals = np.asarray(out["Hb_vals_used"], float)
+    rho = np.asarray(out["rho"], float)
+    lim = out["plot_limits"]
+    vmax_win = rho_window_vmax(
+        Ha_vals, Hb_vals, rho, pct=float(pct),
+        Bu_min=lim["Bu_min_lim"], Bu_max=lim["Bu_max_lim"],
+        Bc_min=lim["Bc_min_lim"], Bc_max=lim["Bc_max_lim"],
+    )
+    return Ha_vals, Hb_vals, rho / vmax_win, vmax_win
+
 
 def _plot_auto_forc_profiles_single(
     out: Dict[str, object],
     smooth_sigma_bins: Optional[float] = 1.0,
     pct: float = 100.0,
     rho_frac_cutoff: float = 0.01,
-    n_centers: int = 200,
+    n_centers: Optional[int] = None,
     export_txt: bool = True,
     export_png: bool = True,
     print_summary: bool = True,
     title_prefix: Optional[str] = None,
     figsize: Tuple[float, float] = (10.5, 4.5),
     dpi=120,
-    export_dpi=300,
+    export_dpi=None,
     return_data: bool = False,
 ):
-    Ha_vals = np.asarray(out.get("Ha_vals_used"), float)
-    Hb_vals = np.asarray(out.get("Hb_vals_used"), float)
-    rho = np.asarray(out["rho"], float)
-
-    Bu_min_lim = out["plot_limits"]["Bu_min_lim"]
-    Bu_max_lim = out["plot_limits"]["Bu_max_lim"]
-    Bc_min_lim = out["plot_limits"]["Bc_min_lim"]
-    Bc_max_lim = out["plot_limits"]["Bc_max_lim"]
-
+    Ha_vals, Hb_vals, rho_u, vmax_win = _normalized_rho_in_window(out, pct)
+    lim = out["plot_limits"]
     sample_title = out.get("sample_title", "Sample")
+    export_dpi = int(out.get("export_dpi", 300)) if export_dpi is None else int(export_dpi)
     # Resolve (and create) the output directory only when something will
     # actually be written there, so a plot-only call leaves no empty folders.
     profiles_dir = get_forc_profiles_dir(out) if (export_txt or export_png) else None
 
-    vmax_win = _rho_window_vmax_bu_bc(
-        Ha_vals, Hb_vals, rho,
-        pct=float(pct),
-        Bu_min=Bu_min_lim,
-        Bu_max=Bu_max_lim,
-        Bc_min=Bc_min_lim,
-        Bc_max=Bc_max_lim,
-    )
-    rho_u = rho / vmax_win
-
     bundle = build_bounded_peak_profile_bundle(
         Ha_vals, Hb_vals, rho_u,
-        Bu_min=Bu_min_lim,
-        Bu_max=Bu_max_lim,
-        Bc_min=Bc_min_lim,
-        Bc_max=Bc_max_lim,
+        Bu_min=lim["Bu_min_lim"], Bu_max=lim["Bu_max_lim"],
+        Bc_min=lim["Bc_min_lim"], Bc_max=lim["Bc_max_lim"],
         rho_frac_cutoff=float(rho_frac_cutoff),
-        n_centers=int(n_centers),
+        n_centers=n_centers,
         smooth_sigma_bins=smooth_sigma_bins,
-        dpi=dpi,
     )
 
     if print_summary:
         print_bounded_peak_summary(bundle)
-
     if export_txt:
-        export_forc_profiles_txt(bundle, specimen_name=sample_title, out_dir=profiles_dir)
+        export_forc_profiles_txt(bundle, specimen_name=sample_title,
+                                 out_dir=profiles_dir, rho_label="rho_norm")
 
     if title_prefix is None:
         title_prefix = f"{sample_title} — "
-
-    fig = plot_bounded_peak_profiles(bundle, title_prefix=title_prefix, show_plot=False, return_figure=True)
+    fig = plot_bounded_peak_profiles(bundle, title_prefix=title_prefix,
+                                     figsize=figsize, dpi=dpi,
+                                     ylabel=r"Normalized $\rho$",
+                                     show_plot=False, return_figure=True)
 
     png_path = None
     if export_png:
-        png_path = export_figure(fig, filename=f"{sample_title}_auto_profiles.png", out_dir=profiles_dir, dpi=export_dpi, close=False)
+        png_path = export_figure(fig, filename=f"{sample_title}_auto_profiles.png",
+                                 out_dir=profiles_dir, dpi=export_dpi, close=False)
         print(f"Saved: {png_path}")
 
     plt.show()
@@ -6216,6 +8049,7 @@ def _plot_auto_forc_profiles_single(
         }
     return None
 
+
 def _plot_custom_forc_profiles_single(
     out: Dict[str, object],
     user_Bu: float = 0.0,
@@ -6223,8 +8057,7 @@ def _plot_custom_forc_profiles_single(
     smooth_sigma_bins: Optional[float] = 1.0,
     pct: float = 100.0,
     rho_frac_cutoff: float = 0.01,
-    n_centers: int = 200,
-    n_profile_pts: int = 400,
+    n_centers: Optional[int] = None,
     export_txt: bool = False,
     export_custom_txt: bool = True,
     export_png: bool = True,
@@ -6234,216 +8067,95 @@ def _plot_custom_forc_profiles_single(
     export_dpi: Optional[int] = None,
     return_data: bool = False,
 ):
-    Ha_vals = np.asarray(out.get("Ha_vals_used"), float)
-    Hb_vals = np.asarray(out.get("Hb_vals_used"), float)
-    rho = np.asarray(out["rho"], float)
-
-    Bu_min_lim = out["plot_limits"]["Bu_min_lim"]
-    Bu_max_lim = out["plot_limits"]["Bu_max_lim"]
-    Bc_min_lim = out["plot_limits"]["Bc_min_lim"]
-    Bc_max_lim = out["plot_limits"]["Bc_max_lim"]
-
+    Ha_vals, Hb_vals, rho_u, vmax_win = _normalized_rho_in_window(out, pct)
+    lim = out["plot_limits"]
+    Bu_min_lim, Bu_max_lim = lim["Bu_min_lim"], lim["Bu_max_lim"]
+    Bc_min_lim, Bc_max_lim = lim["Bc_min_lim"], lim["Bc_max_lim"]
     sample_title = out.get("sample_title", "Sample")
-    # Resolve (and create) the output directory only when something will
-    # actually be written there, so a plot-only call leaves no empty folders.
+    export_dpi = int(out.get("export_dpi", 300)) if export_dpi is None else int(export_dpi)
     profiles_dir = (get_forc_profiles_dir(out)
                     if (export_txt or export_custom_txt or export_png) else None)
-    export_dpi = int(out.get("export_dpi", 300)) if export_dpi is None else int(export_dpi)
 
-    def _export_xy_profile_txt(x, y, specimen_name, suffix, xlabel, ylabel="rho_norm", out_dir=None) -> Path:
-        filename = safe_filename(f"{specimen_name}_{suffix}") + ".txt"
-        out_path = as_path(out_dir) / filename if out_dir is not None else as_path(filename)
-        ensure_parent_dir(out_path)
-        arr = np.column_stack([np.asarray(x, float), np.asarray(y, float)])
-        np.savetxt(out_path, arr, fmt="%.10g", delimiter="	", header=f"{xlabel}	{ylabel}", comments="")
-        return out_path
+    # Profiles are extracted exactly as in the automatic path: grid cells
+    # within one step of the cut, binned at the grid step and smoothed by
+    # smooth_sigma_bins bins.
+    prof_bc = slice_profile_smoothed(
+        Ha_vals, Hb_vals, rho_u, mode="Bu", target=float(user_Bu),
+        x_min=Bc_min_lim, x_max=Bc_max_lim, smooth_sigma_bins=smooth_sigma_bins)
+    prof_bu = slice_profile_smoothed(
+        Ha_vals, Hb_vals, rho_u, mode="Bc", target=float(user_Bc),
+        x_min=Bu_min_lim, x_max=Bu_max_lim, smooth_sigma_bins=smooth_sigma_bins)
+    user_profile_Bc = float(prof_bc["peak"].get("peak_x", np.nan))
+    user_profile_Bu = float(prof_bu["peak"].get("peak_x", np.nan))
+    user_profile_FWHM = float(prof_bu["peak"].get("fwhm", np.nan))
 
-    vmax_win = _rho_window_vmax_bu_bc(
-        Ha_vals, Hb_vals, rho,
-        pct=float(pct),
-        Bu_min=Bu_min_lim,
-        Bu_max=Bu_max_lim,
-        Bc_min=Bc_min_lim,
-        Bc_max=Bc_max_lim,
-    )
-    rho_u = rho / vmax_win
-
-    bundle = build_bounded_peak_profile_bundle(
-        Ha_vals, Hb_vals, rho_u,
-        Bu_min=Bu_min_lim,
-        Bu_max=Bu_max_lim,
-        Bc_min=Bc_min_lim,
-        Bc_max=Bc_max_lim,
-        rho_frac_cutoff=float(rho_frac_cutoff),
-        n_centers=int(n_centers),
-        smooth_sigma_bins=smooth_sigma_bins,
-        dpi=dpi,
-    )
-
+    bundle = None
+    if export_txt or return_data:
+        bundle = build_bounded_peak_profile_bundle(
+            Ha_vals, Hb_vals, rho_u,
+            Bu_min=Bu_min_lim, Bu_max=Bu_max_lim,
+            Bc_min=Bc_min_lim, Bc_max=Bc_max_lim,
+            rho_frac_cutoff=float(rho_frac_cutoff),
+            n_centers=n_centers,
+            smooth_sigma_bins=smooth_sigma_bins,
+        )
     if export_txt:
-        export_forc_profiles_txt(bundle, specimen_name=sample_title, out_dir=profiles_dir)
-
-    Ha2D, Hb2D = np.meshgrid(Ha_vals, Hb_vals, indexing="ij")
-    Bu2D = 0.5 * (Hb2D + Ha2D)
-    Bc2D = 0.5 * (Hb2D - Ha2D)
-    win = np.isfinite(rho_u)
-    if Bu_min_lim is not None:
-        win &= (Bu2D >= float(Bu_min_lim))
-    if Bu_max_lim is not None:
-        win &= (Bu2D <= float(Bu_max_lim))
-    if Bc_min_lim is not None:
-        win &= (Bc2D >= float(Bc_min_lim))
-    if Bc_max_lim is not None:
-        win &= (Bc2D <= float(Bc_max_lim))
-    if not np.any(win):
-        raise ValueError("No finite rho values found inside the bounded Bu/Bc window.")
-
-    rho_win = np.where(win, rho_u, np.nan)
-    imax = np.nanargmax(rho_win)
-    peak_Bu = float(Bu2D.ravel()[imax])
-    peak_Bc = float(Bc2D.ravel()[imax])
-    peak_rho = float(rho_u.ravel()[imax])
-
-    interp = RegularGridInterpolator((Ha_vals, Hb_vals), rho_u, bounds_error=False, fill_value=np.nan)
-
-    def _smooth_profile(y, sigma):
-        if sigma in (None, 0, 0.0):
-            return np.asarray(y, float)
-        return gaussian_smooth_1d_nan(y, sigma_bins=float(sigma))
-
-    def _sample_bu_profile_at_bc(Bc_fixed, Bu_min, Bu_max, npts=400):
-        Bu_axis = np.linspace(Bu_min, Bu_max, int(npts))
-        Hb_s = Bu_axis + float(Bc_fixed)
-        Ha_s = Bu_axis - float(Bc_fixed)
-        prof = interp(np.column_stack([Ha_s, Hb_s]))
-        return Bu_axis, _smooth_profile(prof, smooth_sigma_bins)
-
-    def _sample_bc_profile_at_bu(Bu_fixed, Bc_min, Bc_max, npts=400):
-        Bc_axis = np.linspace(Bc_min, Bc_max, int(npts))
-        Hb_s = float(Bu_fixed) + Bc_axis
-        Ha_s = float(Bu_fixed) - Bc_axis
-        prof = interp(np.column_stack([Ha_s, Hb_s]))
-        return Bc_axis, _smooth_profile(prof, smooth_sigma_bins)
-
-    Bu_axis_peak, prof_bu_peak = _sample_bu_profile_at_bc(peak_Bc, Bu_min_lim, Bu_max_lim, npts=n_profile_pts)
-    Bu_axis_user, prof_bu_user = _sample_bu_profile_at_bc(user_Bc, Bu_min_lim, Bu_max_lim, npts=n_profile_pts)
-    Bc_axis_peak, prof_bc_peak = _sample_bc_profile_at_bu(peak_Bu, Bc_min_lim, Bc_max_lim, npts=n_profile_pts)
-    Bc_axis_user, prof_bc_user = _sample_bc_profile_at_bu(user_Bu, Bc_min_lim, Bc_max_lim, npts=n_profile_pts)
-
-    peak_profile_bc = profile_peak_and_fwhm(Bc_axis_peak, prof_bc_peak, use_abs=False)
-    peak_profile_bu = profile_peak_and_fwhm(Bu_axis_peak, prof_bu_peak, use_abs=False)
-    user_profile_bc = profile_peak_and_fwhm(Bc_axis_user, prof_bc_user, use_abs=False)
-    user_profile_bu = profile_peak_and_fwhm(Bu_axis_user, prof_bu_user, use_abs=False)
-
-    peak_profile_Bc = float(peak_profile_bc.get("peak_x", np.nan))
-    peak_profile_Bu = float(peak_profile_bu.get("peak_x", np.nan))
-    peak_profile_FWHM = float(peak_profile_bu.get("fwhm", np.nan))
-
-    user_profile_Bc = float(user_profile_bc.get("peak_x", np.nan))
-    user_profile_Bu = float(user_profile_bu.get("peak_x", np.nan))
-    user_profile_FWHM = float(user_profile_bu.get("fwhm", np.nan))
+        export_forc_profiles_txt(bundle, specimen_name=sample_title,
+                                 out_dir=profiles_dir, rho_label="rho_norm")
 
     custom_export_paths = {}
     if export_custom_txt:
-        specimen_name_custom = f"{sample_title}_custom"
-        p1 = _export_xy_profile_txt(Bu_axis_user, prof_bu_user, specimen_name_custom, f"Bu_profile_at_Bc_{user_Bc:.6f}T", "Bu_T", out_dir=profiles_dir)
-        p2 = _export_xy_profile_txt(Bc_axis_user, prof_bc_user, specimen_name_custom, f"Bc_profile_at_Bu_{user_Bu:.6f}T", "Bc_T", out_dir=profiles_dir)
-        custom_export_paths = {"custom_bu_profile_path": str(p1), "custom_bc_profile_path": str(p2)}
+        paths = []
+        for prof, suffix, xlabel in (
+                (prof_bu, f"Bu_profile_at_Bc_{float(user_Bc):.6f}T", "Bu_T"),
+                (prof_bc, f"Bc_profile_at_Bu_{float(user_Bu):.6f}T", "Bc_T")):
+            path = as_path(profiles_dir) / (safe_filename(f"{sample_title}_custom_{suffix}") + ".txt")
+            ensure_parent_dir(path)
+            np.savetxt(path, np.column_stack([prof["x"], prof["y"]]), fmt="%.10g",
+                       delimiter="\t", header=f"{xlabel}\trho_norm", comments="")
+            paths.append(path)
+        custom_export_paths = {"custom_bu_profile_path": str(paths[0]),
+                               "custom_bc_profile_path": str(paths[1])}
         if print_summary:
-            print(f"Saved custom Bu profile to: {p1}")
-            print(f"Saved custom Bc profile to: {p2}")
+            print(f"Saved custom Bu profile to: {paths[0]}")
+            print(f"Saved custom Bc profile to: {paths[1]}")
 
     if print_summary:
-        # print("\nBounded peak inside plot window:")
-        # print(f"  Peak Bu = {peak_Bu:.6f} T")
-        # print(f"  Peak Bc = {peak_Bc:.6f} T")
-        # print(f"  Peak rho = {peak_rho:.6f}")
-        # if np.isfinite(peak_profile_Bu):
-        #     print(f"  Peak profile Bu = {peak_profile_Bu:.6f} T")
-        # if np.isfinite(peak_profile_Bc):
-        #     print(f"  Peak profile Bc = {peak_profile_Bc:.6f} T")
-        # if np.isfinite(peak_profile_FWHM):
-        #     print(f"  Peak Bu-profile FWHM = {peak_profile_FWHM:.6f} T")
-        if np.isfinite(user_profile_Bu) or np.isfinite(user_profile_Bc) or np.isfinite(user_profile_FWHM):
-            print("\nCustom profiles:")
-            if np.isfinite(user_profile_Bu):
-                print(f"  Custom profile Peak Bu = {user_profile_Bu:.6f} T")
-            if np.isfinite(user_profile_Bc):
-                print(f"  Custom profile Peak Bc = {user_profile_Bc:.6f} T")
-            if np.isfinite(user_profile_FWHM):
-                print(f"  Custom Bu-profile FWHM = {user_profile_FWHM:.6f} T")
+        print("\nCustom profiles:")
+        if np.isfinite(user_profile_Bu):
+            print(f"  Custom profile Peak Bu = {user_profile_Bu:.6f} T")
+        if np.isfinite(user_profile_Bc):
+            print(f"  Custom profile Peak Bc = {user_profile_Bc:.6f} T")
+        if np.isfinite(user_profile_FWHM):
+            print(f"  Custom Bu-profile FWHM = {user_profile_FWHM:.6f} T")
 
     fig, axes = plt.subplots(1, 2, figsize=figsize, dpi=dpi)
-
-    ax = axes[0]
-    # ax.plot(Bc_axis_peak * 1e3, prof_bc_peak, ls="--", lw=1.5, color="0.5",
-    #         label=f"Peak Bu slice at Bu={peak_Bu:.2f} T")
-    ax.plot(Bc_axis_user, prof_bc_user, lw=1.2)
-    ax.axhline(0, ls="--", lw=0.8, color="0.4", alpha=0.8)
-    ax.axvline(0, ls="--", lw=0.8, color="0.4", alpha=0.8)
-    ax.set_xlim(Bc_min_lim, Bc_max_lim)
-    # if np.isfinite(peak_profile_Bc):
-    #     ax.axvline(peak_profile_Bc, ls="--", lw=1.2, color="0.5", alpha=0.9)
-    if np.isfinite(user_profile_Bc):
-        ax.axvline(user_profile_Bc, ls="--", lw=1.0, color="0.5", alpha=0.9)
-    txt_bc = []
-    # if np.isfinite(peak_profile_Bc):
-    #     txt_bc.append(f"Peak Bc = {peak_profile_Bc:.2f} T")
-    if np.isfinite(user_profile_Bc):
-        # txt_bc.append(f"Custom Bc slice at Bu={user_Bu:.4g} T")
-        txt_bc.append(f"Peak Bc = {user_profile_Bc:.4f} T")
-    if txt_bc:
-        ax.text(
-            0.4, 0.98, "\n".join(txt_bc),
-            transform=ax.transAxes,
-            va="top", ha="left",
-        )
-    ax.set_xlabel("Bc (T)")
-    ax.set_ylabel(r"Normalized $\rho$")
-    ax.set_title(f"{sample_title} - Horizontal at Bu = {user_Bu:.6g} T".strip(), fontsize=10)
-    # ax.legend()
-
-    ax = axes[1]
-    # ax.plot(Bu_axis_peak * 1e3, prof_bu_peak, ls="--", lw=1.5, color="0.5",
-    #         label=f"Peak Bc slice at Bc={peak_Bc*1e3:.2f} mT")
-    ax.plot(Bu_axis_user, prof_bu_user, lw=1.2)
-    ax.axhline(0, ls="--", lw=0.8, color="0.4", alpha=0.8)
-    ax.axvline(0, ls="--", lw=0.8, color="0.4", alpha=0.8)
-    ax.set_xlim(Bu_min_lim, Bu_max_lim)
-    # if np.isfinite(peak_profile_Bu):
-    #     ax.axvline(peak_profile_Bu, ls="--", lw=1.2, color="0.5", alpha=0.9)
-    if np.isfinite(user_profile_Bu):
-        ax.axvline(user_profile_Bu, ls="--", lw=1.0, color="0.5", alpha=0.9)
-    # if np.isfinite(user_profile_FWHM):
-    #     x_left = float(user_profile_bu.get("left_x", np.nan))
-    #     x_right = float(user_profile_bu.get("right_x", np.nan))
-    #     half_y = float(user_profile_bu.get("half_y", np.nan))
-    #     if np.isfinite(x_left) and np.isfinite(x_right) and np.isfinite(half_y):
-    #         ax.hlines(half_y, x_left, x_right, ls="--", lw=1.2, color="0.5", alpha=0.9)
-    txt_bu = []
-    # if np.isfinite(peak_profile_Bu):
-    #     txt_bu.append(f"Peak Bu = {peak_profile_Bu*1e3:.2f} mT")
-    if np.isfinite(user_profile_Bu):
-        # txt_bu.append(f"Custom Bu slice at Bc={user_Bc:.4f} T")
-        txt_bu.append(f"Peak Bu = {user_profile_Bu:.4f} T")
-    if np.isfinite(user_profile_FWHM):
-        txt_bu.append(f"FWHM = {user_profile_FWHM:.4f} T")
-    if txt_bu:
-        ax.text(
-            0.68, 0.98, "\n".join(txt_bu),
-            transform=ax.transAxes,
-            va="top", ha="left",
-        )
-    ax.set_xlabel("Bu (T)")
-    ax.set_ylabel(r"Normalized $\rho$")
-    ax.set_title(f"{sample_title} - Vertical at Bc = {user_Bc:.6g} T".strip(), fontsize=10)
-    # ax.legend()
-    
+    panels = (
+        (axes[0], prof_bc, user_profile_Bc, [f"Peak Bc = {user_profile_Bc:.4f} T"],
+         "Bc (T)", f"Horizontal at Bu = {float(user_Bu):.6g} T", 0.4),
+        (axes[1], prof_bu, user_profile_Bu,
+         [f"Peak Bu = {user_profile_Bu:.4f} T", f"FWHM = {user_profile_FWHM:.4f} T"],
+         "Bu (T)", f"Vertical at Bc = {float(user_Bc):.6g} T", 0.68),
+    )
+    for ax, prof, peak_x, notes, xlabel, title, text_x in panels:
+        ax.plot(prof["x"], prof["y"], lw=1.2)
+        ax.axhline(0, ls="--", lw=0.8, color="0.4", alpha=0.8)
+        ax.axvline(0, ls="--", lw=0.8, color="0.4", alpha=0.8)
+        ax.set_xlim(prof["x_min"], prof["x_max"])
+        if np.isfinite(peak_x):
+            ax.axvline(peak_x, ls="--", lw=1.0, color="0.5", alpha=0.9)
+            notes = [t for t in notes if "nan" not in t]
+            ax.text(text_x, 0.98, "\n".join(notes), transform=ax.transAxes,
+                    va="top", ha="left")
+        ax.set_xlabel(xlabel)
+        ax.set_ylabel(r"Normalized $\rho$")
+        ax.set_title(f"{sample_title} - {title}", fontsize=10)
     fig.subplots_adjust(left=0.08, right=0.98, bottom=0.12, top=0.88, wspace=0.25)
 
     png_path = None
     if export_png:
-        png_path = export_figure(fig, filename=f"{sample_title}_custom_profiles.png", out_dir=profiles_dir, dpi=export_dpi, close=False)
+        png_path = export_figure(fig, filename=f"{sample_title}_custom_profiles.png",
+                                 out_dir=profiles_dir, dpi=export_dpi, close=False)
         print(f"Saved: {png_path}")
 
     plt.show()
@@ -6451,25 +8163,19 @@ def _plot_custom_forc_profiles_single(
     if return_data:
         return {
             "bundle": bundle,
-            "peak_Bu": peak_Bu,
-            "peak_Bc": peak_Bc,
-            "peak_rho": peak_rho,
-            "peak_profile_Bu": peak_profile_Bu,
-            "peak_profile_Bc": peak_profile_Bc,
-            "peak_profile_FWHM": peak_profile_FWHM,
+            "vmax_win": vmax_win,
+            "peak_Bu": bundle["peak"]["bu"],
+            "peak_Bc": bundle["peak"]["bc"],
+            "peak_rho": bundle["peak"]["rho"],
             "user_Bu": float(user_Bu),
             "user_Bc": float(user_Bc),
             "user_profile_Bu": user_profile_Bu,
             "user_profile_Bc": user_profile_Bc,
             "user_profile_FWHM": user_profile_FWHM,
-            "Bu_axis_peak": Bu_axis_peak,
-            "prof_bu_peak": prof_bu_peak,
-            "Bu_axis_user": Bu_axis_user,
-            "prof_bu_user": prof_bu_user,
-            "Bc_axis_peak": Bc_axis_peak,
-            "prof_bc_peak": prof_bc_peak,
-            "Bc_axis_user": Bc_axis_user,
-            "prof_bc_user": prof_bc_user,
+            "Bu_axis_user": prof_bu["x"],
+            "prof_bu_user": prof_bu["y"],
+            "Bc_axis_user": prof_bc["x"],
+            "prof_bc_user": prof_bc["y"],
             "profiles_dir": str(profiles_dir) if profiles_dir is not None else None,
             "profiles_png_path": str(png_path) if png_path is not None else None,
             **custom_export_paths,
@@ -6502,18 +8208,6 @@ def export_figure(
 # Unified mode wrapper + list-aware output helpers
 # ============================================================
 
-# Preserve the original single/stack implementation
-
-def _is_out_list(obj) -> bool:
-    return isinstance(obj, list)
-
-def _iter_outs(obj):
-    if isinstance(obj, list):
-        for item in obj:
-            yield item
-    else:
-        yield obj
-
 def _derive_common_sample_title(files) -> str:
     """Best-effort common stem for stacked inputs."""
     stems = [Path(f).stem for f in files]
@@ -6541,6 +8235,33 @@ def _process_forc_magic(
     for run in runs:
         by_specimen.setdefault(str(run["specimen"]), []).append(run)
 
+    # Runs of one specimen are stacked only if they are repeats of the same
+    # measurement, covering the same field range with the same number of
+    # readings; a fragment of a restarted run is not. Other runs are
+    # processed separately.
+    def _signature(run):
+        fields = np.array([float(r["_field"]) for r in run["rows"]])
+        return len(run["rows"]), float(np.min(fields)), float(np.max(fields))
+
+    regrouped: Dict[str, List[Dict[str, object]]] = {}
+    for specimen, specimen_runs in by_specimen.items():
+        n0, lo0, hi0 = _signature(specimen_runs[0])
+        span0 = max(hi0 - lo0, 1e-12)
+        compatible = all(
+            abs(n - n0) <= 0.02 * n0 and abs(lo - lo0) <= 0.02 * span0
+            and abs(hi - hi0) <= 0.02 * span0
+            for n, lo, hi in map(_signature, specimen_runs[1:]))
+        if compatible:
+            regrouped[specimen] = specimen_runs
+        else:
+            warnings.warn(
+                f"{magic_path.name}: the {len(specimen_runs)} runs of specimen "
+                f"{specimen!r} differ in coverage, so they are processed "
+                "separately rather than stacked.", RuntimeWarning, stacklevel=3)
+            for run in specimen_runs:
+                regrouped[f"{specimen} [{run['run_id']}]"] = [run]
+    by_specimen = regrouped
+
     if len(by_specimen) > 1:
         detected_mode = "b"
     elif len(runs) > 1:
@@ -6566,9 +8287,15 @@ def _process_forc_magic(
 
             use_stack = len(synthetic_files) > 1
             core_path = str(specimen_dir if use_stack else synthetic_files[0])
+            # With several specimens, a user title is a prefix, so that their
+            # figures and exports do not overwrite one another.
+            if sample_title and len(by_specimen) > 1:
+                title = f"{sample_title}_{specimen}"
+            else:
+                title = sample_title or specimen
             one_out = _process_forc_single(
                 path=core_path,
-                sample_title=sample_title or specimen,
+                sample_title=title,
                 stack=use_stack,
                 stack_glob="*.txt",
                 stack_method=stack_method,
@@ -6613,15 +8340,18 @@ def process_forc(
         sample_title: Title used on figures and export filenames. When None,
             derived automatically: the filename stem in modes ``"i"`` and
             ``"b"``, the common stem of the matched files in ``"s"``, and the
-            specimen name in ``"m"``.
+            specimen name in ``"m"``. Where one call yields several results
+            (mode ``"b"``, or ``"m"`` with several specimens) a given title
+            is used as a prefix to each file stem or specimen name.
         mode: ``"i"`` processes one raw MicroMag file; ``"m"`` a MagIC
             measurements table, dispatching automatically to single, stacked,
             or batch treatment from its specimen/experiment/sequence fields;
             ``"s"`` stacks repeat measurements of one specimen found in a
             directory; ``"b"`` processes each matching file independently.
         file_type: Glob used to discover files in modes ``"s"`` and ``"b"``.
-        stack_method: ``"mean"`` or ``"median"`` combination of repeat
-            measurements in stacked mode; ``"median"`` resists outliers.
+        stack_method: ``"mean"``, ``"median"`` or ``"weighted"``
+            (inverse-noise-variance) combination of repeat measurements in
+            stacked mode; ``"median"`` resists outliers.
 
     Keyword Args:
         Reading and conditioning:
@@ -6629,31 +8359,50 @@ def process_forc(
                 header calibration field ``HCal`` (default 2e-3).
             drift_fit: Interpolation of the calibration record across the run,
                 ``"linear"`` (default) or monotone piecewise-cubic ``"pchip"``.
+            drift_model: ``"multiplicative"`` (default) scales each reading by
+                c_1/c(t), as FORCsensei does (Heslop et al., 2020);
+                ``"additive"`` subtracts c(t) - c_1, the drift Egli (2013)
+                describes, which corrects the displayed curves but leaves rho
+                essentially unchanged. See
+                :func:`drift_correct_segments`.
             endpoint_replace_n: Number of points at each end of every curve
-                replaced by linear extrapolation from the interior, where
-                instrument settling can bias them (default 1); switch the ends
-                individually with ``replace_first``/``replace_last``.
-            correct_first_point: Measure and remove a systematic first-point
-                anomaly across the curve family (default False).
+                replaced by linear extrapolation from the two readings
+                inside them (default 0, none). Off by default, as in
+                VARIFORC: on clean data the replacement changes rho within a
+                step or two of Bc = 0 by several per cent of its peak, so
+                it should be applied only to data that need it. Switch the
+                ends individually with ``replace_first``/``replace_last``.
+            correct_first_point: Measure each curve's first-point departure
+                from its own trend and remove the systematic part, fitted
+                across the curve family, when it is large against the scatter
+                (default True; see :func:`correct_first_point_anomaly`). An
+                anomalous first reading, common on MicroMag and AGM
+                instruments, otherwise prints a vertical ridge along
+                Bc = 0 across the whole lower quadrant (VARIFORC manual,
+                Chapter 3); a family without a first-point problem is left
+                unchanged. When a correction is applied, the first point
+                is not also replaced (``endpoint_replace_n``).
+                ``out['first_point_correction']`` records what was done.
             blank_sep, jump_T, cal_drop_T: Segmentation thresholds for
                 splitting the numeric block into calibration points and
                 curves; the defaults suit MicroMag exports.
         Reference-curve subtraction:
             do_reference_subtract: Subtract a reference reversal curve from
-                the family before display (default False). This does not
-                change rho.
-            reference_curve: ``"lowest_reversal"`` (default) or
-                ``"first_measured"``.
+                the family (default False). This aids inspection of the
+                curves and leaves rho essentially unchanged; readings beyond
+                the field range of the reference curve are dropped.
+            reference_curve: ``"lowest_reversal"`` (default), which spans
+                the whole field range, or ``"first_measured"``, which is
+                short and so drops most of each curve.
         Regridding:
             do_regrid: Interpolate the curves onto a regular field grid before
-                gridding (default False); recommended for consistency across
-                specimens.
+                gridding (default False). Not needed for accuracy: by default
+                every measurement is kept at its measured fields, which is the
+                exact regression of the raw data; interpolation changes rho
+                by up to a few per cent near Bc = 0.
             B_step: Field step of that grid in tesla; inferred when None.
             regrid_method: ``"linear"`` (default) or ``"pchip"``.
         Smoothing:
-            smoothing: ``"loess"`` (default) for the constant-window LOESS
-                estimator, or ``"variforc"`` for the variable smoothing of
-                Egli (2013).
             smooth_strength: Scales the automatically chosen LOESS spans
                 (default 1.0). Assess results across a range of values and
                 report the spans in ``out['loess_params']``.
@@ -6661,8 +8410,23 @@ def process_forc(
                 local fits (default 1.0).
             target_n_eff: Target number of usable points per LOESS window for
                 the automatic span choice (default 60).
+            smoothing: ``"loess"`` (default; tricube-weighted local
+                regression with automatically chosen spans), ``"variforc"``
+                (the variable smoothing of Egli, 2013) or ``"pike"``
+                (conventional processing at an integer smoothing factor,
+                Pike et al., 1999).
             variforc: Settings dict from :func:`variforc_settings`, used when
                 ``smoothing="variforc"``.
+            smoothing_factor: The integer SF used when ``smoothing="pike"``
+                (default 3).
+            estimate_uncertainty: Also compute a standard error for rho at
+                every cell, returned as ``out['rho_sigma']`` with
+                ``out['snr'] = |rho| / rho_sigma`` (default False).
+            uncertainty_method: ``"hc3"`` (default), the HC3W estimator of
+                Heslop and Roberts (2012), which includes local misfit of the
+                fit and so is conservative, or ``"noise"``, propagation of a
+                single estimated noise level; see
+                :func:`variforc_rho_from_grid`.
         Display window (defaults from the file's header limits):
             Bu_min, Bu_max: Bias-axis limits of the plotted window, in tesla.
             Bc_min, Bc_max: Coercivity-axis limits, in tesla.
@@ -6675,7 +8439,14 @@ def process_forc(
                 (default False).
             plot_hyst_dist: Draw rho over the curves in hysteresis space
                 (default False).
-            color_scale_version: Built-in colour scale, 1-3 (default 1).
+            color_scale_version: Colour scale (default 1): 1-3 for the
+                conventional FORC scales, the perceptually uniform diverging
+                ``"RdBu"`` or ``"vik"`` (the latter needs the optional
+                cmcrameri package), or any other matplotlib colour map or
+                its name; see :func:`get_forc_cmap`.
+            color_stretch: ``"linear"`` (default) or ``"sqrt"``, a stated
+                square-root stretch of the colour scale that brings out
+                low-amplitude structure with the diverging maps.
             show_contours: Overlay contours on the diagram (default True).
             normalize_to_unit: Scale the colour axis by a percentile ``pct``
                 (default 99) of |rho| in the window, so it runs -1 to 1;
@@ -6693,16 +8464,22 @@ def process_forc(
     Returns:
         dict: The distribution ``rho`` with its grid ``Ha_vals_used``/
         ``Hb_vals_used``/``M_grid_used``, the smoothing actually applied in
-        ``loess_params`` and ``smoothing_params``, the drift-correction record
+        ``loess_params`` and ``smoothing_params``. For a single file, ``M_grid_used``
+        holds each reading at the measured applied field in ``Hb_grid_used``;
+        ``rho`` (and ``rho_sigma``, ``snr``) are estimated there and carried
+        to the lattice nodes ``Hb_vals_used``, with the estimates at the
+        measured fields in ``rho_measured_fields`` (and
+        ``rho_sigma_measured_fields``); ``snr`` is recomputed on the lattice
+        as ``|rho| / rho_sigma``. Also the drift-correction record
         (``drift_corrected``, ``n_calibration_points``), ``plot_limits``, and
         the figure handles. Modes ``"b"`` and multi-specimen ``"m"`` return a
         list of such dicts, one per file or specimen.
 
     Examples:
-        A raw instrument file, regridded onto a 5 mT lattice::
+        A raw instrument file, with a standard error for every cell::
 
             out = forc.process_forc(mode='i', path='specimen.frc',
-                                    do_regrid=True, B_step=0.005)
+                                    estimate_uncertainty=True)
 
         A MagIC measurements table, with VARIFORC variable smoothing::
 
@@ -6748,7 +8525,7 @@ def process_forc(
             path=path,
             stack=True,
             stack_glob=file_type,
-            verbose=bool(kwargs.get("verbose", True)),
+            verbose=False,   # _process_forc_single reports the files
         )
         auto_title = _derive_common_sample_title(files)
         return _process_forc_single(
@@ -6769,10 +8546,12 @@ def process_forc(
     )
     outs = []
     for fp in files:
-        auto_title = Path(fp).stem
+        # A user title is a prefix, so that the files' figures and exports
+        # do not overwrite one another.
+        stem = Path(fp).stem
         one_out = _process_forc_single(
             path=str(fp),
-            sample_title=user_title or auto_title,
+            sample_title=f"{user_title}_{stem}" if user_title else stem,
             stack=False,
             stack_glob=file_type,
             stack_method=stack_method,
@@ -6818,56 +8597,59 @@ def plot_auto_forc_profiles(
     smooth_sigma_bins: Optional[float] = 1.0,
     pct: float = 100.0,
     rho_frac_cutoff: float = 0.01,
-    n_centers: int = 200,
+    n_centers: Optional[int] = None,
     export_txt: bool = True,
     export_png: bool = True,
     print_summary: bool = True,
     title_prefix: Optional[str] = None,
     figsize: Tuple[float, float] = (10.5, 4.5),
     dpi=120,
-    export_dpi=300,
+    export_dpi: Optional[int] = None,
     return_data: bool = False,
 ):
-    """
-    List-aware wrapper for automatic profile plotting.
-    """
-    if _is_out_list(out):
-        results = []
-        for one_out in out:
-            results.append(
-                _plot_auto_forc_profiles_single(
-                    one_out,
-                    smooth_sigma_bins=smooth_sigma_bins,
-                    pct=pct,
-                    rho_frac_cutoff=rho_frac_cutoff,
-                    n_centers=n_centers,
-                    export_txt=export_txt,
-                    export_png=export_png,
-                    print_summary=print_summary,
-                    title_prefix=title_prefix,
-                    figsize=figsize,
-                    dpi=dpi,
-                    export_dpi=export_dpi,
-                    return_data=return_data,
-                )
-            )
-        return results if return_data else None
+    """Plot and export the profiles through the peak of the FORC distribution.
 
-    return _plot_auto_forc_profiles_single(
-        out,
-        smooth_sigma_bins=smooth_sigma_bins,
-        pct=pct,
-        rho_frac_cutoff=rho_frac_cutoff,
-        n_centers=n_centers,
-        export_txt=export_txt,
-        export_png=export_png,
-        print_summary=print_summary,
-        title_prefix=title_prefix,
-        figsize=figsize,
-        dpi=dpi,
-        export_dpi=export_dpi,
-        return_data=return_data,
-    )
+    The distribution is normalized by a percentile (``pct``) of |rho| in the
+    plot window. The horizontal profile (rho against Bc at the peak Bu) and
+    the vertical profile (rho against Bu at the peak Bc) are binned at the
+    grid step and smoothed, and the crest is tracked in each coercivity bin
+    (:func:`ridge_profile`).
+
+    Args:
+        out: A :func:`process_forc` result, or a list of them.
+        smooth_sigma_bins: Gaussian sigma of the profile smoothing, in bins.
+        pct: Percentile of |rho| in the window used for normalization.
+        rho_frac_cutoff: Amplitude floor, as a fraction of the maximum, for
+            the crest tracking.
+        n_centers: Number of coercivity bins for the crest tracking; by
+            default they are spaced by one grid step.
+        export_txt: Write the profiles as text files.
+        export_png: Save the figure.
+        print_summary: Print the peak location and profile metrics.
+        title_prefix: Prefix of the panel titles; the sample title when None.
+        figsize: Figure size.
+        dpi: Display resolution.
+        export_dpi: Resolution of the saved figure; ``out['export_dpi']``
+            when None.
+        return_data: Return the profiles.
+
+    Returns:
+        None, or with ``return_data`` a dict (a list of dicts for a list of
+        results) holding the profile ``bundle``, the normalized ``rho_u``,
+        the normalization ``vmax_win`` and the output paths.
+    """
+    outs, was_list = _as_out_list(out)
+    results = [_plot_auto_forc_profiles_single(
+        one, smooth_sigma_bins=smooth_sigma_bins, pct=pct,
+        rho_frac_cutoff=rho_frac_cutoff, n_centers=n_centers,
+        export_txt=export_txt, export_png=export_png,
+        print_summary=print_summary, title_prefix=title_prefix,
+        figsize=figsize, dpi=dpi, export_dpi=export_dpi,
+        return_data=return_data) for one in outs]
+    if not return_data:
+        return None
+    return results if was_list else results[0]
+
 
 def plot_custom_forc_profiles(
     out,
@@ -6876,60 +8658,44 @@ def plot_custom_forc_profiles(
     smooth_sigma_bins: Optional[float] = 1.0,
     pct: float = 100.0,
     rho_frac_cutoff: float = 0.01,
-    n_centers: int = 200,
-    n_profile_pts: int = 400,
+    n_centers: Optional[int] = None,
     export_txt: bool = False,
     export_custom_txt: bool = True,
     export_png: bool = True,
     print_summary: bool = True,
     figsize: Tuple[float, float] = (10.5, 4.5),
     dpi: int = 120,
-    export_dpi: int = 300,
+    export_dpi: Optional[int] = None,
     return_data: bool = False,
 ):
-    """
-    List-aware wrapper for custom profile plotting.
-    """
-    if _is_out_list(out):
-        results = []
-        for one_out in out:
-            results.append(
-                _plot_custom_forc_profiles_single(
-                    one_out,
-                    user_Bu=user_Bu,
-                    user_Bc=user_Bc,
-                    smooth_sigma_bins=smooth_sigma_bins,
-                    pct=pct,
-                    rho_frac_cutoff=rho_frac_cutoff,
-                    n_centers=n_centers,
-                    n_profile_pts=n_profile_pts,
-                    export_txt=export_txt,
-                    export_custom_txt=export_custom_txt,
-                    export_png=export_png,
-                    print_summary=print_summary,
-                    figsize=figsize,
-                    dpi=dpi,
-                    export_dpi=export_dpi,
-                    return_data=return_data,
-                )
-            )
-        return results if return_data else None
+    """Plot and export profiles of the FORC distribution at chosen cuts.
 
-    return _plot_custom_forc_profiles_single(
-        out,
-        user_Bu=user_Bu,
-        user_Bc=user_Bc,
-        smooth_sigma_bins=smooth_sigma_bins,
-        pct=pct,
-        rho_frac_cutoff=rho_frac_cutoff,
-        n_centers=n_centers,
-        n_profile_pts=n_profile_pts,
-        export_txt=export_txt,
-        export_custom_txt=export_custom_txt,
-        export_png=export_png,
-        print_summary=print_summary,
-        figsize=figsize,
-        dpi=dpi,
-        export_dpi=export_dpi,
-        return_data=return_data,
-    )
+    As :func:`plot_auto_forc_profiles`, but the horizontal profile is taken
+    at ``Bu = user_Bu`` and the vertical profile at ``Bc = user_Bc``. The
+    profiles are extracted in the same way (binned at the grid step and
+    smoothed by ``smooth_sigma_bins`` bins).
+
+    Args:
+        out: A :func:`process_forc` result, or a list of them.
+        user_Bu: Bias field of the horizontal profile, in tesla.
+        user_Bc: Coercivity of the vertical profile, in tesla.
+        export_txt: Also write the bounded-peak profiles and crest track.
+        export_custom_txt: Write the two custom profiles as text files.
+        Other arguments: As for :func:`plot_auto_forc_profiles`.
+
+    Returns:
+        None, or with ``return_data`` a dict (a list for a list of results)
+        with the profiles, their peak metrics and the output paths.
+    """
+    outs, was_list = _as_out_list(out)
+    results = [_plot_custom_forc_profiles_single(
+        one, user_Bu=user_Bu, user_Bc=user_Bc,
+        smooth_sigma_bins=smooth_sigma_bins, pct=pct,
+        rho_frac_cutoff=rho_frac_cutoff, n_centers=n_centers,
+        export_txt=export_txt, export_custom_txt=export_custom_txt,
+        export_png=export_png, print_summary=print_summary,
+        figsize=figsize, dpi=dpi, export_dpi=export_dpi,
+        return_data=return_data) for one in outs]
+    if not return_data:
+        return None
+    return results if was_list else results[0]
