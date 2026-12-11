@@ -8,6 +8,9 @@ from the root of the repository:
 
     python .github/scripts/sync_magic_rules.py --summary summary.md
 
+(by default the summary and the validator report go to the system's
+temporary directory, not the repository).
+
 It
 - downloads the MagIC data model, method codes and controlled and suggested
   vocabularies into pmagpy/data_model (magic_validation.update_cache), or
@@ -19,25 +22,54 @@ It
   pmagpy/magic_validation.py ports) changed since the ported commit, and if
   so writes a report for an issue (--validator-report).
 
-When run in GitHub Actions it sets the step outputs "changed" and
-"validator_changed" to "true" or "false".
+If a downloaded file does not have the structure of the rules it replaces
+(e.g. an error page served with status 200), the cache is restored and the
+script stops with an error. If the check of the validator fails (e.g. the
+GitHub API is unavailable), the rules are still refreshed and summarized, and
+the failure is reported in the step output "validator_check_failed" so the
+workflow can fail the run after it has opened the pull request.
+
+When run in GitHub Actions it sets the step outputs "changed",
+"validator_changed" and "validator_check_failed" to "true" or "false".
 """
 import argparse
 import os
 import re
 import subprocess
 import sys
+import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT)
 from pmagpy import magic_validation as mv  # noqa: E402
 
 GITHUB_API = "https://api.github.com/repos/earthref/MagIC"
+GITHUB_COMPARE = "https://github.com/earthref/MagIC/compare/{}...main"
 SHOWN = 40  # longest list shown in full in the summary
 
 
 def load(directory):
     return {name: mv.read_cached_resource(name, directory) for name in mv.RESOURCES}
+
+
+def check_rules(rules):
+    """Raise ValueError if downloaded rules do not have the structure summarize() reads."""
+    problems = []
+    model = rules.get("data_model")
+    if not (isinstance(model, dict) and isinstance(model.get("tables"), dict) and model["tables"]
+            and all(isinstance(t, dict) and isinstance(t.get("columns"), dict) for t in model["tables"].values())):
+        problems.append("data_model has no tables with columns")
+    method_codes = rules.get("method_codes")
+    if not (isinstance(method_codes, dict) and method_codes
+            and all(isinstance(g, dict) and isinstance(g.get("codes"), list) for g in method_codes.values())):
+        problems.append("method_codes has no groups of codes")
+    for key in ("vocabularies", "suggested_vocabularies"):
+        vocabularies = rules.get(key)
+        if not (isinstance(vocabularies, dict) and vocabularies
+                and all(isinstance(v, dict) and isinstance(v.get("items"), list) for v in vocabularies.values())):
+            problems.append("{} has no vocabularies with items".format(key))
+    if problems:
+        raise ValueError("the downloaded MagIC rules look wrong: " + "; ".join(problems))
 
 
 def columns(model):
@@ -88,8 +120,12 @@ def summarize(old, new):
     lines = ["Monthly refresh of the MagIC rules cached in `pmagpy/data_model` "
              "(made by `.github/workflows/magic-rules-sync.yml`). Review the changes below before merging; "
              "removed items that PmagPy still uses need code changes, and newly required columns belong "
-             "in the release notes.", ""]
+             "in the release notes.", "",
+             "Make any code changes in a separate pull request: the next monthly run rebuilds this "
+             "pull request's branch from master and overwrites commits pushed to it.", ""]
     removed_names = []
+    # removed columns whose name is still a column of another table
+    kept_elsewhere = set()
 
     # the data model
     om, nm = old["data_model"], new["data_model"]
@@ -108,7 +144,11 @@ def summarize(old, new):
         lines.append("- **Columns added ({}):** {}".format(len(added), listing(added)))
     if removed:
         lines.append("- **Columns removed ({}):** {}".format(len(removed), listing(removed)))
-        removed_names += [c for _, c in set(oc) - set(nc) if c not in {c2 for _, c2 in nc}]
+        remaining = {c2 for _, c2 in nc}
+        for _, c in set(oc) - set(nc):
+            removed_names.append(c)
+            if c in remaining:
+                kept_elsewhere.add(c)
     newly_required, changed_rules = [], []
     for key in sorted(set(oc) & set(nc)):
         o, n = oc[key], nc[key]
@@ -184,7 +224,9 @@ def summarize(old, new):
     lines += ["## Removed items PmagPy's code still uses", ""]
     if used:
         for name in sorted(used):
-            lines.append("- `{}`: {}".format(name, ", ".join("`{}`".format(p) for p in sorted(used[name])[:5])))
+            note = " (still a column of another table, so a match may be that column)" if name in kept_elsewhere else ""
+            lines.append("- `{}`{}: {}".format(name, note,
+                                               ", ".join("`{}`".format(p) for p in sorted(used[name])[:5])))
         lines += ["", "Check each use (a match can be a coincidence, e.g. a column name that is also an "
                       "ordinary word)."]
     else:
@@ -193,17 +235,27 @@ def summarize(old, new):
 
 
 def validator_changes():
-    """(files changed, compare URL) for MagIC's parser and validator since the ported commit."""
+    """(files changed, compare URL) for MagIC's parser and validator since the ported commit.
+
+    Compares each file's blob at the ported commit with its blob on main, which
+    (unlike the compare API, whose list stops at 300 files) is exact however
+    much else changed. Raises requests.RequestException, KeyError or ValueError
+    if the GitHub API does not answer as expected.
+    """
     import requests
     headers = {"Accept": "application/vnd.github+json"}
     if os.environ.get("GITHUB_TOKEN"):
         headers["Authorization"] = "Bearer " + os.environ["GITHUB_TOKEN"]
-    response = requests.get("{}/compare/{}...main".format(GITHUB_API, mv.MAGIC_PORTED_COMMIT), headers=headers,
-                            timeout=30)
-    response.raise_for_status()
-    data = response.json()
-    changed = [f["filename"] for f in data.get("files", []) if f["filename"] in mv.MAGIC_VALIDATOR_FILES]
-    return changed, data.get("html_url", "")
+
+    def blob(path, ref):
+        response = requests.get("{}/contents/{}".format(GITHUB_API, path), params={"ref": ref},
+                                headers=headers, timeout=30)
+        response.raise_for_status()
+        return response.json()["sha"]
+
+    changed = [path for path in mv.MAGIC_VALIDATOR_FILES
+               if blob(path, mv.MAGIC_PORTED_COMMIT) != blob(path, "main")]
+    return changed, GITHUB_COMPARE.format(mv.MAGIC_PORTED_COMMIT)
 
 
 def set_output(name, value):
@@ -217,9 +269,12 @@ def set_output(name, value):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--cache-dir", default=mv.cache_dir(), help="the cached rules (default pmagpy/data_model)")
-    parser.add_argument("--summary", default="magic_rules_summary.md", help="the Markdown summary to write")
-    parser.add_argument("--validator-report", default="magic_validator_report.md",
-                        help="the issue text to write if MagIC's validator changed")
+    parser.add_argument("--summary", default=os.path.join(tempfile.gettempdir(), "magic_rules_summary.md"),
+                        help="the Markdown summary to write (default in the temporary directory)")
+    parser.add_argument("--validator-report",
+                        default=os.path.join(tempfile.gettempdir(), "magic_validator_report.md"),
+                        help="the issue text to write if MagIC's validator changed (default in the "
+                             "temporary directory)")
     args = parser.parse_args()
 
     paths = [os.path.join(args.cache_dir, filename) for _, _, filename in mv.RESOURCES.values()]
@@ -227,21 +282,43 @@ def main():
     for path in paths:
         with open(path, "rb") as f:
             original[path] = f.read()
+
+    def restore():
+        for path, content in original.items():
+            with open(path, "wb") as f:
+                f.write(content)
+
     old = load(args.cache_dir)
-    mv.update_cache(args.cache_dir)
-    new = load(args.cache_dir)
+    try:
+        mv.update_cache(args.cache_dir)
+        new = load(args.cache_dir)
+        check_rules(new)
+    except Exception:
+        # never leave a partial or malformed download in the cache
+        restore()
+        raise
     changed = old != new
     if changed:
         with open(args.summary, "w", encoding="utf-8") as f:
             f.write("\n".join(summarize(old, new)) + "\n")
+        print("summary written to " + args.summary)
     else:
         # the same rules: keep the files byte for byte, so there is nothing to commit
-        for path, content in original.items():
-            with open(path, "wb") as f:
-                f.write(content)
+        restore()
     set_output("changed", "true" if changed else "false")
 
-    files, url = validator_changes()
+    import requests
+    try:
+        files, url = validator_changes()
+    except (requests.RequestException, KeyError, ValueError) as error:
+        # report the failure without blocking the pull request for the rules;
+        # the workflow fails the run once the pull request is open
+        print("::error::Could not check MagIC's validator for changes since {}: {}".format(
+            mv.MAGIC_PORTED_COMMIT[:7], error))
+        set_output("validator_check_failed", "true")
+        set_output("validator_changed", "false")
+        return
+    set_output("validator_check_failed", "false")
     if files:
         with open(args.validator_report, "w", encoding="utf-8") as f:
             f.write("\n".join([
@@ -251,7 +328,10 @@ def main():
                 + ["", "Changes: {}".format(url), "",
                    "Port the changes to `magic_validation.py`, then set `MAGIC_PORTED_COMMIT` to the new commit "
                    "(and the commit named in the module docstring). Found by "
-                   "`.github/workflows/magic-rules-sync.yml`."]) + "\n")
+                   "`.github/workflows/magic-rules-sync.yml`.", "",
+                   "Closing this issue without updating `MAGIC_PORTED_COMMIT` (e.g. when a change does not "
+                   "affect PmagPy) opens a new one at the next monthly run: update the commit instead."]) + "\n")
+        print("validator report written to " + args.validator_report)
     set_output("validator_changed", "true" if files else "false")
 
 

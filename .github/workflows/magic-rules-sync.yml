@@ -7,6 +7,12 @@ name: magic-rules-sync
 # MagIC changed the parser or validator that pmagpy/magic_validation.py
 # ports, open an issue. See .github/scripts/sync_magic_rules.py.
 #
+# The pull request comes from the bot/magic-rules-sync branch, which each run
+# rebuilds from master: make code changes in a separate pull request. If the
+# check of MagIC's validator fails (e.g. the GitHub API is unavailable), the
+# rules pull request is still opened and the run then fails, so the failure
+# is not missed.
+#
 # Pull requests opened with GITHUB_TOKEN do not trigger the run-tests
 # workflow, so the tests run here and their result goes in the description.
 # Opening the pull request needs "Allow GitHub Actions to create and approve
@@ -29,9 +35,13 @@ concurrency:
 jobs:
   sync:
     if: github.repository == 'PmagPy/PmagPy'
-    runs-on: macos-latest  # as run-tests
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          # keep the write token out of .git/config while the tests run;
+          # create-pull-request sets up its own credentials
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v7
@@ -40,7 +50,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install scipy pandas matplotlib requests jupyter seaborn cartopy pytz
+          pip install scipy pandas matplotlib requests jupyter seaborn cartopy pytz openpyxl
           pip install -e .
           pip install pytest
 
@@ -78,9 +88,9 @@ jobs:
 
       - name: Open or update the pull request
         if: steps.sync.outputs.changed == 'true'
-        uses: peter-evans/create-pull-request@v7
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1  # v8.1.3
         with:
-          branch: magic-rules-sync
+          branch: bot/magic-rules-sync
           add-paths: pmagpy/data_model/*.json
           commit-message: Refresh the cached MagIC data model, method codes and vocabularies
           title: Refresh the cached MagIC data model, method codes and vocabularies
@@ -91,9 +101,16 @@ jobs:
         if: steps.sync.outputs.validator_changed == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
           title="MagIC's validator changed since the PmagPy port"
           open=$(gh issue list --state open --search "in:title \"$title\"" --json number --jq 'length')
           if [ "$open" = "0" ]; then
             gh issue create --title "$title" --body-file "$RUNNER_TEMP/validator.md"
           fi
+
+      - name: Fail the run if MagIC's validator could not be checked
+        if: steps.sync.outputs.validator_check_failed == 'true'
+        run: |
+          echo "::error::The check of MagIC's parser and validator failed; see the 'Refresh the cached rules' step."
+          exit 1
