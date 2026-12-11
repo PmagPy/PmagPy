@@ -15330,7 +15330,7 @@ def utrecht(mag_file, dir_path=".",  input_dir_path="", meas_file="measurements.
 
 ### XPEEM experiments
 
-def xpeem(output_dir_path="", input_dir_path="", spec_name="", spec_id="", spec_type="", citation="", spec_age="", spec_age_1s="", dating_method="", dating_unit="", method="", sitenames=[''], nb_samples=[''], paleoint=[''], paleoint_1s=[''], x_spacing=float(), y_spacing=float(), meas_num=int(), exp_num=int()):
+def xpeem(output_dir_path="", input_dir_path="", spec_name="", spec_id="", spec_type="", citation="This study", spec_age="", spec_age_1s="", dating_method="GM-ARAR", dating_unit="Ga", method="LP-XPEEM-3", sitenames=[''], nb_samples=[''], paleoint=[''], paleoint_1s=[''], x_spacing=9.488e-9, y_spacing=9.709e-9, meas_num=1, exp_num=1):
     """
     Creates MagIC header file and converts average XPEEM text files into MagIC format for contribution to the MagIC database. The input text files are created from XPEEM average images and must be labelled as follows:
             identifier for the meteorite + interface + location (2 digit) + "-" + rotation (starting with "r") + energy level (on/off) + polarization (L/R)
@@ -15380,9 +15380,11 @@ def xpeem(output_dir_path="", input_dir_path="", spec_name="", spec_id="", spec_
 
     Returns
     -----------
-    type - int : True or False indicating if conversion was successful
+    type - Tuple : (True or False indicating if conversion was successful,
+        the folder of the measurement files or an error message)
     """
 
+    input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, output_dir_path)
     Header = dict()
     Header["name"] = spec_name
     Header["loc"] = spec_id
@@ -15399,7 +15401,7 @@ def xpeem(output_dir_path="", input_dir_path="", spec_name="", spec_id="", spec_
     Header["paleoint_1s"] = paleoint_1s
     Header["samples"] = [[str(k).zfill(2) for k in np.arange(1,Header["nbsamples"][j]+1)] for j in np.arange(len(Header["nbsamples"]))]
 
-    fp_header = open(output_dir_path+'/'+Header["name"]+'_MagIC_header.txt','w')
+    fp_header = open(os.path.join(output_dir_path, Header["name"]+'_MagIC_header.txt'),'w')
     ## Tab delimited locations ##
     fp_header.write('tab delimited'+'\t'+'locations'+'\n')
     fp_header.write('location'+'\t'+'location_type'+'\t'+'geologic_classes'+'\t'+'lithologies'+'\t'+'lat_s'+'\t'+'lat_n'+'\t'+'lon_w'+'\t'+'lon_e'+'\t'+'method_codes'+'\t'+'age'+'\t'+'age_sigma'+'\t'+'age_unit'+'\n')
@@ -15455,15 +15457,29 @@ def xpeem(output_dir_path="", input_dir_path="", spec_name="", spec_id="", spec_
         text_files_list.remove('measurements')
     if Header["name"]+'_MagIC_header.txt' in text_files_list:
         text_files_list.remove(Header["name"]+'_MagIC_header.txt')
-    if not os.path.exists(output_dir_path+'/measurements'):
-        os.mkdir(output_dir_path+'/measurements')
+    meas_dir = os.path.join(output_dir_path, 'measurements')
+    if not os.path.exists(meas_dir):
+        os.mkdir(meas_dir)
 
     for file in sorted(text_files_list):
-        if file.split('.')[1] == 'txt':
-            experiment_name=file.split('.')[0]
+        experiment_name, extension = os.path.splitext(file)
+        if extension == '.txt' and os.path.isfile(os.path.join(input_dir_path, file)):
             print(("file=",file))
             specimen=file.split('-')[0]
-            mf=open(output_dir_path+'/measurements/measurements'+str(exp_num)+'.txt','w')
+            xf=open(os.path.join(input_dir_path, file),'r')
+            line = xf.readline()
+            if ',' in line:
+                split_char=','
+            elif '\t' in line:
+                split_char='\t'
+            elif '  ' in line:
+                split_char=None  # any run of spaces
+            else:
+                message = '{}: the separator between values is not a comma, tab, or two spaces'.format(file)
+                print('-E- ' + message)
+                xf.close()
+                return False, message
+            mf=open(os.path.join(meas_dir, 'measurements'+str(exp_num)+'.txt'),'w')
             mf.write('tab\tmeasurements\n')
             mf.write('* experiment\t'+experiment_name+'\n')
             mf.write('* specimen\t'+ specimen+'\n')
@@ -15473,24 +15489,18 @@ def xpeem(output_dir_path="", input_dir_path="", spec_name="", spec_id="", spec_
             mf.write('* citations\t'+ Header["citation"]+'\n')
             mf.write('* derived_value\t'+ 'XPEEM,*,10.1088/1742-6596/430/1/012127\n')
             mf.write('measurement\tderived_value\tmeas_pos_x\tmeas_pos_y\n')
-            xf=open(output_dir_path+'/'+file,'r')
-            line = xf.readline()
-            if ',' in line:
-                split_char=','
-            elif '\t' in line:
-                split_char='\t'
-            elif '  ' in line:
-                split_char='  '
-            else:
-                print('The separator between values is not a comma, tab, or two spaces. Exiting.')
-                exit()
             y=0
             while line != "":
-                line=line[:-1]  #remove newline
+                line=line.rstrip('\r\n')
+                if not line.strip():  # blank line
+                    line = xf.readline()
+                    continue
                 values=line.split(split_char)
+                if values[-1].strip() == '':  # separator at the end of the line
+                    values = values[:-1]
                 x=0
                 for value in values:
-                    mline=str(meas_num)+'\t'+value+'\t'+str.format("{0:.7e}",x*x_spacing)+'\t'+str.format("{0:.7e}",y*y_spacing)+'\n'
+                    mline=str(meas_num)+'\t'+value.strip()+'\t'+str.format("{0:.7e}",x*x_spacing)+'\t'+str.format("{0:.7e}",y*y_spacing)+'\n'
                     mf.write(mline)
                     x+=1
                     meas_num+=1
@@ -15500,7 +15510,7 @@ def xpeem(output_dir_path="", input_dir_path="", spec_name="", spec_id="", spec_
             xf.close()
             mf.close()
 
-    return True
+    return True, meas_dir
 
 def vftb(vftb_file, dir_path=".", input_dir_path="",
         meas_outfile="", spec_outfile="", samp_outfile="",
