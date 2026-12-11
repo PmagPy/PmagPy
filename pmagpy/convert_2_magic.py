@@ -7853,6 +7853,29 @@ def irm(mag_file, output_dir_path="./", input_dir_path="./", citation="This stud
 
 ### JR6_jr6_magic conversion
 
+def _jr6_sample_conflicts(conflicts, what):
+    """
+    The message for jr6_jr6 and jr6_txt when specimens of one sample have
+    different orientations, so that no one sample orientation fits them.
+
+    Parameters
+    ----------
+    conflicts : list of (specimen, first specimen of the sample, sample)
+    what : str
+        what differs, e.g. 'orientations or bedding'
+
+    Returns
+    -------
+    str
+    """
+    pairs = ', '.join('{} and {} (sample {})'.format(*conflict) for conflict in conflicts[:5])
+    if len(conflicts) > 5:
+        pairs += ' and {} more'.format(len(conflicts) - 5)
+    return ('specimens of one sample have different {}: {}; the sample orientation would be '
+            'that of the first specimen only. Set specnum so that each sample is named '
+            'correctly (specnum=0: every specimen is its own sample)').format(what, pairs)
+
+
 def jr6_jr6(mag_file, dir_path=".", input_dir_path="",
             meas_file="measurements.txt", spec_file="specimens.txt",
             samp_file="samples.txt", site_file="sites.txt", loc_file="locations.txt",
@@ -7933,8 +7956,13 @@ def jr6_jr6(mag_file, dir_path=".", input_dir_path="",
         (right-hand rule, dip direction = strike + 90). A bedding dip of 0 is
         read as no bedding (REMA6 writes 0 0 when none was entered) and
         bed_dip_direction and bed_dip are left blank. The sample takes the
-        orientation and bedding of its first line; a warning is printed for
-        a specimen whose lines differ from it.
+        orientation and bedding of its first line. If another specimen of the
+        same sample (as named with specnum) starts with a different
+        orientation or bedding, the conversion stops and names the specimens:
+        set specnum so that they are different samples (specnum=0: each
+        specimen is its own sample). If the orientation or bedding of one
+        specimen changes between its lines, a warning is printed and the
+        sample keeps the first.
 
     """
 
@@ -8048,6 +8076,7 @@ def jr6_jr6(mag_file, dir_path=".", input_dir_path="",
     # put data into magic tables
     MagRecs, SpecRecs, SampRecs, SiteRecs, LocRecs = [], [], [], [], []
     orientations, warned = {}, []
+    first_specimen, conflicts, seen_specimens = {}, [], set()
     for rowNum, row in data.iterrows():
         MeasRec, SpecRec, SampRec, SiteRec, LocRec = {}, {}, {}, {}, {}
         specimen = row['specimen']
@@ -8102,10 +8131,17 @@ def jr6_jr6(mag_file, dir_path=".", input_dir_path="",
             SampRec['method_codes'] = meth_code
             SampRecs.append(SampRec)
             orientations[sample] = orientation
+            first_specimen[sample] = specimen
         elif sample in orientations and orientations[sample] != orientation and specimen not in warned:
             warned.append(specimen)
-            print('-W- {} has a different orientation or bedding from an earlier line of sample {}; '
-                  'the sample keeps the first'.format(specimen, sample))
+            if specimen not in seen_specimens:
+                # the first line of another specimen of this sample has a different
+                # orientation: the sample name (specnum) does not fit this file
+                conflicts.append((specimen, first_specimen[sample], sample))
+            else:
+                print('-W- {} has a different orientation or bedding from an earlier line of sample {}; '
+                      'the sample keeps the first'.format(specimen, sample))
+        seen_specimens.add(specimen)
         if site != "" and site not in [x['site'] if 'site' in list(x.keys()) else "" for x in SiteRecs]:
             SiteRec['site'] = site
             SiteRec['location'] = location
@@ -8187,6 +8223,11 @@ def jr6_jr6(mag_file, dir_path=".", input_dir_path="",
         MeasRec['method_codes'] = meas_type
         MagRecs.append(MeasRec)
 
+    if conflicts:
+        message = _jr6_sample_conflicts(conflicts, 'orientations or bedding')
+        print('-E- ' + message)
+        return False, message
+
     con = cb.Contribution(output_dir_path, read_tables=[])
 
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
@@ -8238,7 +8279,10 @@ def jr6_txt(mag_file, dir_path=".", input_dir_path="",
     user : str
         user name, default ""
     specnum : int
-        number of characters to designate a specimen, default 0
+        number of characters to designate a specimen, default 1. If
+        specimens of one sample have different orientations, the
+        conversion stops and names them; set specnum=0 to make each
+        specimen its own sample
     samp_con : str
         sample/site naming convention, default '1', see info below
     location : str
@@ -8304,6 +8348,7 @@ def jr6_txt(mag_file, dir_path=".", input_dir_path="",
     n = 0
     end = False
     orientations, warned = {}, []
+    first_specimen, conflicts, seen_specimens = {}, [], set()
     # loop through records
     while not end:
         first_line = data[n].split()
@@ -8385,10 +8430,15 @@ def jr6_txt(mag_file, dir_path=".", input_dir_path="",
         orientation = (float(specimenAngleDec), float(specimenAngleInc), orient_param2, orient_param3)
         if sample in orientations and orientations[sample] != orientation and specimen not in warned:
             warned.append(specimen)
-            print('-W- {} has a different orientation from an earlier block of sample {}; '
-                  'the sample keeps the first'.format(specimen, sample))
+            if specimen not in seen_specimens:
+                conflicts.append((specimen, first_specimen[sample], sample))
+            else:
+                print('-W- {} has a different orientation from an earlier block of sample {}; '
+                      'the sample keeps the first'.format(specimen, sample))
+        seen_specimens.add(specimen)
         if sample != "" and sample not in [x['sample'] if 'sample' in list(x.keys()) else "" for x in SampRecs]:
             orientations[sample] = orientation
+            first_specimen[sample] = specimen
             SampRec['sample'] = sample
             SampRec['site'] = site
             SampRec["citations"] = "This study"
@@ -8480,6 +8530,11 @@ def jr6_txt(mag_file, dir_path=".", input_dir_path="",
             end = True
 
         # end of data while loop
+
+    if conflicts:
+        message = _jr6_sample_conflicts(conflicts, 'orientations')
+        print('-E- ' + message)
+        return False, message
 
     con = cb.Contribution(output_dir_path, read_tables=[])
 
