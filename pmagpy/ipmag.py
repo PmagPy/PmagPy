@@ -58,21 +58,22 @@ def igrf(input_list, mod='', ghfile=""):
             "" : Use the IGRF14 model by default
             'custom' : use values supplied in ghfile
             or choose from this list
-            ['arch3k','cals3k','pfm9k','hfm10k','cals10k.2','cals10k','cals10k.1b','shadif14k','shawq2k','shawqIA','ggf100k']
+            ['arch3k','cals3k','pfm9k','pfm9k.2','hfm10k','cals10k.2','cals10k','cals10k.1b','shadif14k','shawq2k','shawqIA','ggf100k']
             where:
                 - arch3k (Korte et al., 2009)
                 - cals3k (Korte and Constable, 2011)
                 - cals10k.1b (Korte et al., 2011)
                 - cals10k (legacy alias for cals10k.1b)
                 - pfm9k  (Nilsson et al., 2014)
+                - pfm9k.2 (Nilsson et al., 2022) [posterior mean; only dates from -7500 to 2000 allowed]
                 - hfm10k is the hfm.OL1.A1 of Constable et al. (2016)
                 - cals10k.2 (Constable et al., 2016)
                 - shadif14k (Pavon-Carrasco et al., 2014)
                 - shawq2k (Campuzano et al., 2019)
                 - shawqIA (Osete et al., 2020)
                 - ggf100k (Panovska et al., 2018) [only dates from -98050 to 1990 allowed]
-                - the first four of these models, are constrained to agree
-                - with gufm1 (Jackson et al., 2000) for the past four centuries
+            arch3k, cals3k, cals10k.1b and pfm9k are constrained to agree
+            with gufm1 (Jackson et al., 2000) for the past four centuries
         gh : path to file with l m g h data
 
     Returns:
@@ -5709,7 +5710,7 @@ def upload_magic(concat=False, dir_path='.',input_dir_path='.',validate=True,ver
                 print(
                     '-I- dropping these columns: {} from the {} table'.format(', '.join(DropKeys), file_type))
                 df.drop(DropKeys, axis=1, inplace=True)
-            ftype=file_type.split('/')[-1].split('.')[0]
+            ftype = os.path.splitext(os.path.basename(file_type))[0]
             if ftype in list(extra_RmKeys.keys()):
                 DropKeys = list(extra_RmKeys[ftype])
                 DropKeys = set(DropKeys).intersection(df.columns)
@@ -5764,7 +5765,6 @@ def upload_magic(concat=False, dir_path='.',input_dir_path='.',validate=True,ver
                 df.replace('-9999','',inplace=True)
                 #for col in df.columns:
                 #    df.loc[df[col]=='-9999',col]=""
-                ftype=file_type.split('/')[-1].split('.')[0] #
                 if first_file:
                     pmag.magic_write(up, df, ftype, dataframe=True)
                     first_file=False
@@ -7644,8 +7644,8 @@ def azdip_magic(orient_file='orient.txt', samp_file="samples.txt", samp_con="1",
             labaz, labdip = pmag.orient(float(orec[1]), float(orec[2]), or_con)
             bed_dip = float(orec[4])
             if bed_dip != 0:
-                bed_dip_dir = float(orec[3]) - \
-                    90.  # assume dip to right of strike
+                # assume dip to right of strike (right-hand rule)
+                bed_dip_dir = (float(orec[3]) + 90.) % 360.
             else:
                 bed_dip_dir = float(orec[3])  # assume dip to right of strike
             MagRec = {}
@@ -7731,207 +7731,6 @@ def read_core_csv_file(sum_file):
             return core_depth_key, core_label_key, Cores
     else:
         return False, False, []
-
-
-class Site(object):
-
-    ''' This Site class is for use within Jupyter/IPython notebooks. It reads in
-    MagIC-formatted data (text files) and compiles fits, separates them by type,
-    and plots equal-area projections inline. If means were not taken and output
-    within the Demag GUI, it should automatically compute the Fisher mean for each
-    fit type. Code is still a work in progress, but it is currently useful for
-    succinctly computing/displaying data in notebook format.
-    '''
-
-    def __init__(self, site_name, data_path, data_format="MagIC"):
-        '''
-        site_name: the name of the site
-        data_path: put all MagIC data (text files) in a single directory and
-        provide its path
-        data_format: MagIC-formatted data is necessary in this code, but future
-        compatibility with other formats possible (built-in CIT_magic conversion?)
-        *other keyword arguments not necessary*
-        '''
-        # import necessary functions to be used in the notebook
-        import os
-        from matplotlib import pyplot as plt
-        import pandas as pd
-        import re
-        dir_name = os.path.relpath(data_path)
-        self.all_file_names = os.listdir(dir_name)
-        os.path.join
-        self.file_names = []
-        for file_name in self.all_file_names:
-            if re.match('.*txt', file_name) is not None:
-                self.file_names.append(file_name)
-        for i in self.file_names:
-            path_to_open = os.path.join(dir_name, i)
-            text_file = open(path_to_open, 'r')
-            first_line = text_file.readlines()[0]
-            text_file.close()
-            if 'er_sites' in first_line:
-                self.er_sites_path = path_to_open
-            elif 'pmag_sites' in first_line:
-                self.mean_path = path_to_open
-            elif 'pmag_specimens' in first_line:
-                self.data_path = path_to_open
-        self.name = site_name
-        # self.data_path = data_path # default name of 'pmag_specimens'
-        self.data_format = data_format  # default name of 'pmag_sites'
-        # self.mean_path = mean_path # default name of 'er_sites'
-        #self.er_sites_path = er_sites_path
-        if self.data_format == "MagIC":
-            self.fits = pd.read_csv(self.data_path, sep="\t", skiprows=1)
-            if self.mean_path is not None:
-                self.means = pd.read_csv(self.mean_path, sep="\t", skiprows=1)
-            if self.er_sites_path is not None:
-                self.location = pd.read_csv(
-                    self.er_sites_path, sep="\t", skiprows=1)
-        else:
-            raise Exception("Please convert data to MagIC format")
-        self.parse_all_fits()
-        self.lat = float(self.location.site_lat)
-        self.lon = float(self.location.site_lon)
-        # the following exception won't be necessary if parse_all_fits is
-        # working properly
-        if self.mean_path is None:
-            raise Exception(
-                'Make fisher means within the demag GUI - functionality for handling this is in progress')
-
-    def parse_fits(self, fit_name):
-        '''USE PARSE_ALL_FITS unless otherwise necessary
-        Isolate fits by the name of the fit; we also set 'specimen_tilt_correction' to zero in order
-        to only include data in geographic coordinates - THIS NEEDS TO BE GENERALIZED
-        '''
-        fits = self.fits.loc[self.fits.specimen_comp_name ==
-                             fit_name].loc[self.fits.specimen_tilt_correction == 0]
-        fits.reset_index(inplace=True)
-        means = self.means.loc[self.means.site_comp_name ==
-                               fit_name].loc[self.means.site_tilt_correction == 0]
-        means.reset_index(inplace=True)
-        mean_name = str(fit_name) + "_mean"
-        setattr(self, fit_name, fits)
-        setattr(self, mean_name, means)
-
-    def parse_all_fits(self):
-        # This is run upon initialization of the Site class
-        self.fit_types = self.fits.specimen_comp_name.unique().tolist()
-        for fit_type in self.fit_types:
-            self.parse_fits(fit_type)
-        print("Data separated by ", self.fit_types,
-              "fits and can be accessed by <site_name>.<fit_name>")
-
-    def get_fit_names(self):
-        return self.fit_types
-
-    def get_fisher_mean(self, fit_name):
-        mean_name = str(fit_name) + "_mean"
-        if self.mean_path is not None:
-            self.fisher_dict = {'dec': float(getattr(self, mean_name).site_dec),
-                                'inc': float(getattr(self, mean_name).site_inc),
-                                'alpha95': float(getattr(self, mean_name).site_alpha95),
-                                'k': float(getattr(self, mean_name).site_k),
-                                'r': float(getattr(self, mean_name).site_r),
-                                'n': float(getattr(self, mean_name).site_n)}
-            return self.fisher_dict
-
-        else:
-            self.directions = []
-            for fit_num in range(0, len(getattr(self, fit_name))):
-                self.directions.append([list(getattr(self, fit_name).specimen_dec)[fit_num],
-                                        list(getattr(self, fit_name).specimen_inc)[fit_num], 1.])
-            #fish_mean = pmag.fisher_mean(directions)
-            self.fisher_dict = pmag.fisher_mean(self.directions)
-            # setattr(self,fisher_dict,fish_mean)
-            #self.fisher_dict = getattr(self,mean_name)
-            return self.fisher_dict
-
-    def get_lat(self):
-        return self.lat
-
-    def get_lon(self):
-        return self.lon
-
-    def get_site_coor(self):
-        return [self.lat, self.lon]
-
-    def get_name(self):
-        return self
-
-    def eq_plot_everything(self, title=None, clrs=None, size=(5, 5), **kwargs):
-        fignum = 0
-        plt.figure(num=fignum, figsize=size, dpi=200)
-        plot_net(fignum)
-        clr_idx = 0
-        for fits in self.fit_types:
-            mean_code = str(fits) + "_mean"
-            print(mean_code)
-            if clrs is not None:
-                plot_di(getattr(self, fits).specimen_dec,
-                        getattr(self, fits).specimen_inc, color=clrs[clr_idx], label=fits + ' directions')
-                print(float(getattr(self, mean_code).site_dec),
-                      float(getattr(self, mean_code).site_inc))
-                plot_di_mean(float(getattr(self, mean_code).site_dec),
-                             float(getattr(self, mean_code).site_inc),
-                             float(getattr(self, mean_code).site_alpha95),
-                             color=clrs[clr_idx], marker='s', label=fits + ' mean')
-                clr_idx += 1
-
-            else:
-                self.random_color = np.random.rand(3)
-                plot_di(getattr(self, fits).specimen_dec,
-                        getattr(self, fits).specimen_inc, color=self.random_color, label=fits + ' directions')
-                print(float(getattr(self, mean_code).site_dec),
-                      float(getattr(self, mean_code).site_inc))
-                plot_di_mean(float(getattr(self, mean_code).site_dec),
-                             float(getattr(self, mean_code).site_inc),
-                             float(getattr(self, mean_code).site_alpha95),
-                             color=self.random_color, marker='s', label=fits + ' mean')
-        plt.legend(**kwargs)
-        if title is not None:
-            plt.title(title)
-        plt.show()
-
-    def eq_plot(self, fit_name, title=None, clr=None, size=(5, 5), **kwargs):
-        fignum = 0
-        plt.figure(num=fignum, figsize=size, dpi=200)
-        plot_net(fignum)
-        mean_code = str(fit_name) + "_mean"
-        if clr is not None:
-            self.random_color = clr
-        else:
-            self.random_color = np.random.rand(3)
-        plot_di(getattr(self, fit_name).specimen_dec,
-                getattr(self, fit_name).specimen_inc,
-                color=self.random_color, label=fit_name + ' directions')
-        plot_di_mean(float(getattr(self, mean_code).site_dec),
-                     float(getattr(self, mean_code).site_inc),
-                     float(getattr(self, mean_code).site_alpha95), marker='s', label=fit_name + ' mean')
-        plt.legend(**kwargs)
-        if title is not None:
-            plt.title(title)
-        plt.show()
-
-    # def eq_plot_sidebyside(self, fit_name):
-    #     fig,ax = plt.subplots(1,2)
-    #     ax[0].plot(self.eq_plot_everything())
-    #     ax[1].plot(self.eq_plot(fit_name))
-    #     plt.show()
-
-    def get_site_data(self, description, fit_name, demag_type='Thermal', cong_test_result=None):
-        self.site_data = pd.Series({'site_type': str(description),
-                                    'site_lat': self.get_lat(),
-                                    'site_lon': self.get_lon(),
-                                    'demag_type': demag_type,
-                                    'dec': float(self.get_fisher_mean(fit_name)['dec']),
-                                    'inc': float(self.get_fisher_mean(fit_name)['inc']),
-                                    'a_95': float(self.get_fisher_mean(fit_name)['alpha95']),
-                                    'n': int(self.get_fisher_mean(fit_name)['n']),
-                                    'kappa': float(self.get_fisher_mean(fit_name)['k']),
-                                    'R': float(self.get_fisher_mean(fit_name)['r']),
-                                    'cong_test_result': cong_test_result},
-                                   name=str(self.name))
-        return self.site_data
 
 
 def dayplot_magic(path_to_file='.', hyst_file="specimens.txt", rem_file='',
@@ -8762,176 +8561,6 @@ def pmag_results_extract(res_file="pmag_results.txt", crit_file="", spec_file=""
         print('Selection criteria saved in: ', Critout)
         outfiles.append(Critout)
     return True, outfiles
-
-
-def demag_magic(path_to_file='.', file_name='magic_measurements.txt',
-                save=False, save_folder='.', fmt='svg', plot_by='loc',
-                treat=None, XLP="", individual=None, average_measurements=False,
-                single_plot=False):
-    '''
-    Takes demagnetization data (from magic_measurements file) and outputs
-    intensity plots (with optional save).
-
-    Parameters:
-        path_to_file : path to directory that contains files (default is current directory, '.')
-        file_name : name of measurements file (default is 'magic_measurements.txt')
-        save : boolean argument to save plots (default is False)
-        save_folder : relative directory where plots will be saved (default is current directory, '.')
-        fmt : format of saved figures (default is 'svg')
-        plot_by : specifies what sampling level you wish to plot the data at
-            ('loc' -- plots all samples of the same location on the same plot
-            'exp' -- plots all samples of the same expedition on the same plot
-            'site' -- plots all samples of the same site on the same plot
-            'sample' -- plots all measurements of the same sample on the same plot
-            'spc' -- plots each specimen individually)
-        treat : treatment step
-            'T' = thermal demagnetization
-            'AF' = alternating field demagnetization
-            'M' = microwave radiation demagnetization
-            (default is 'AF')
-        XLP : filter data by a particular method
-        individual : This function outputs all plots by default. If plotting by sample
-            or specimen, you may not wish to see (or wait for) every single plot. You can
-            therefore specify a particular plot by setting this keyword argument to
-            a string of the site/sample/specimen name.
-        average_measurements : Option to average demagnetization measurements by
-            the grouping specified with the 'plot_by' keyword argument (default is False)
-        single_plot : Option to output a single plot with all measurements (default is False)
-    '''
-
-    FIG = {}  # plot dictionary
-    FIG['demag'] = 1  # demag is figure 1
-    in_file, plot_key, LT = os.path.join(
-        path_to_file, file_name), 'er_location_name', "LT-AF-Z"
-    XLP = ""
-    norm = 1
-    units, dmag_key = 'T', 'treatment_ac_field'
-    plot_num = 0
-
-    if plot_by == 'loc':
-        plot_key = 'er_location_name'
-    elif plot_by == 'exp':
-        plot_key = 'er_expedition_name'
-    elif plot_by == 'site':
-        plot_key = 'er_site_name'
-    elif plot_by == 'sam':
-        plot_key = 'er_sample_name'
-    elif plot_by == 'spc':
-        plot_key = 'er_specimen_name'
-
-    if treat is not None:
-        LT = 'LT-' + treat + '-Z'  # get lab treatment for plotting
-        if LT == 'LT-T-Z':
-            units, dmag_key = 'K', 'treatment_temp'
-        elif LT == 'LT-AF-Z':
-            units, dmag_key = 'T', 'treatment_ac_field'
-        elif LT == 'LT-M-Z':
-            units, dmag_key = 'J', 'treatment_mw_energy'
-        else:
-            units = 'U'
-    else:
-        LT = 'LT-AF-Z'
-
-    plot_dict = {}
-    data, file_type = pmag.magic_read(in_file)
-    sids = pmag.get_specs(data)
-    plt.figure(num=FIG['demag'], figsize=(5, 5))
-    print(len(data), ' records read from ', in_file)
-    #
-    #
-    # find desired intensity data
-    #
-    # get plotlist
-    #
-    plotlist, intlist = [], ['measurement_magnitude', 'measurement_magn_moment',
-                             'measurement_magn_volume', 'measurement_magn_mass']
-    IntMeths = []
-    FixData = []
-    for rec in data:
-        meths = []
-        methcodes = rec['magic_method_codes'].split(':')
-        for meth in methcodes:
-            meths.append(meth.strip())
-        for key in list(rec.keys()):
-            if key in intlist and rec[key] != "":
-                if key not in IntMeths:
-                    IntMeths.append(key)
-                if rec[plot_key] not in plotlist and LT in meths:
-                    plotlist.append(rec[plot_key])
-                if 'measurement_flag' not in list(rec.keys()):
-                    rec['measurement_flag'] = 'g'
-                FixData.append(rec)
-        plotlist.sort()
-    if len(IntMeths) == 0:
-        print('No intensity information found')
-    data = FixData
-    # plot first intensity method found - normalized to initial value anyway -
-    # doesn't matter which used
-    int_key = IntMeths[0]
-    # print plotlist
-    if individual is not None:
-        if isinstance(individual, (list, tuple)):
-            plotlist = list(individual)
-        else:
-            plotlist = []
-            plotlist.append(individual)
-    for plot in plotlist:
-        print(plot, 'plotting by: ', plot_key)
-        # fish out all the data for this type of plot
-        PLTblock = pmag.get_dictitem(data, plot_key, plot, 'T')
-        # fish out all the dmag for this experiment type
-        PLTblock = pmag.get_dictitem(PLTblock, 'magic_method_codes', LT, 'has')
-        # get all with this intensity key non-blank
-        PLTblock = pmag.get_dictitem(PLTblock, int_key, '', 'F')
-        if XLP != "":
-            # reject data with XLP in method_code
-            PLTblock = pmag.get_dictitem(
-                PLTblock, 'magic_method_codes', XLP, 'not')
-    # for plot in plotlist:
-        if len(PLTblock) > 2:
-            title = PLTblock[0][plot_key]
-            spcs = []
-            for rec in PLTblock:
-                if rec['er_specimen_name'] not in spcs:
-                    spcs.append(rec['er_specimen_name'])
-            if average_measurements is False:
-                for spc in spcs:
-                    # plot specimen by specimen
-                    SPCblock = pmag.get_dictitem(
-                        PLTblock, 'er_specimen_name', spc, 'T')
-                    INTblock = []
-                    for rec in SPCblock:
-                        INTblock.append([float(rec[dmag_key]), 0, 0, float(
-                            rec[int_key]), 1, rec['measurement_flag']])
-                    if len(INTblock) > 2:
-                        pmagplotlib.plot_mag(
-                            FIG['demag'], INTblock, title, 0, units, norm)
-            else:
-                AVGblock = {}
-                for spc in spcs:
-                    # plot specimen by specimen
-                    SPCblock = pmag.get_dictitem(
-                        PLTblock, 'er_specimen_name', spc, 'T')
-                    for rec in SPCblock:
-                        if rec['measurement_flag'] == 'g':
-                            if float(rec[dmag_key]) not in list(AVGblock.keys()):
-                                AVGblock[float(rec[dmag_key])] = [
-                                    float(rec[int_key])]
-                            else:
-                                AVGblock[float(rec[dmag_key])].append(
-                                    float(rec[int_key]))
-                INTblock = []
-                for step in sorted(AVGblock.keys()):
-                    INTblock.append([float(step), 0, 0,
-                        float(sum(AVGblock[step]))/float(len(AVGblock[step])), 1, 'g'])
-                pmagplotlib.plot_mag(FIG['demag'], INTblock,
-                                     title, 0, units, norm)
-        if save:
-            plt.savefig(os.path.join(save_folder, title) + '.' + fmt)
-        if single_plot is False:
-            plt.show()
-    if single_plot is True:
-        plt.show()
 
 
 def iplot_hys(fignum, B, M, s):
@@ -10170,644 +9799,6 @@ def zeq(path_to_file='.', file='', data="", units='U', calculation_type="DE-BFL"
             for key in list(ZED.keys()):
                 files[key] = s+'_'+key+'.'+fmt
             pmagplotlib.save_plots(ZED, files)
-
-
-def aniso_magic_old(infile='specimens.txt', samp_file='samples.txt', site_file='sites.txt',
-                ipar=1, ihext=1, ivec=1, iplot=0, isite=1, iboot=1, vec=0,
-                Dir=[], PDir=[], comp=0, user="",
-                fmt="png", crd="s", verbose=True, plots=0,
-                num_bootstraps=1000, dir_path=".", input_dir_path=""):
-
-    def save(ANIS, fmt, title, con_id=""):
-        files = {}
-        for key in list(ANIS.keys()):
-            if pmagplotlib.isServer:
-                files[key] = title + '_TY:_aniso_' + key + '_.' + fmt
-            else:
-                files[key] = title.replace(
-                    '__', '_') + "_aniso-" + key + "." + fmt
-        if pmagplotlib.isServer:
-            titles = {}
-            titles['data'] = "Eigenvectors"
-            titles['tcdf'] = "Eigenvalue Confidence"
-            titles['conf'] = "Confidence Ellipses"
-            for key in files:
-                if key not in titles:
-                    titles[key] = key
-            pmagplotlib.add_borders(ANIS, titles, con_id=con_id)
-        pmagplotlib.save_plots(ANIS, files)
-
-    input_dir_path, dir_path = pmag.fix_directories(input_dir_path, dir_path)
-    # initialize some variables
-    version_num = pmag.get_version()
-    hpars, bpars = [], []
-    ResRecs = []
-
-    if crd == 'g':
-        CS = 0
-    elif crd == 't':
-        CS = 100
-    else:
-        CS = -1  # specimen
-
-    #
-    # set up plots
-    #
-    ANIS = {}
-    initcdf, inittcdf = 0, 0
-    ANIS['data'], ANIS['conf'] = 1, 2
-    if iboot == 1:
-        ANIS['tcdf'] = 3
-        if iplot == 1:
-            inittcdf = 1
-            pmagplotlib.plot_init(ANIS['tcdf'], 5, 5)
-        if comp == 1 and iplot == 1:
-            initcdf = 1
-            ANIS['vxcdf'], ANIS['vycdf'], ANIS['vzcdf'] = 4, 5, 6
-            pmagplotlib.plot_init(ANIS['vxcdf'], 5, 5)
-            pmagplotlib.plot_init(ANIS['vycdf'], 5, 5)
-            pmagplotlib.plot_init(ANIS['vzcdf'], 5, 5)
-    if iplot == 1:
-        pmagplotlib.plot_init(ANIS['conf'], 5, 5)
-        pmagplotlib.plot_init(ANIS['data'], 5, 5)
-    # read in the data
-    fnames = {'specimens': infile, 'samples': samp_file, 'sites': site_file}
-    con = cb.Contribution(input_dir_path, read_tables=['specimens', 'samples', 'sites', 'contribution'],
-                          custom_filenames=fnames)
-    con_id = ""
-    if 'contribution' in con.tables:
-        # try to get contribution id
-        if 'id' in con.tables['contribution'].df.columns:
-            con_id = con.tables['contribution'].df.iloc[0]['id']
-
-    con.propagate_location_to_specimens()
-    if isite:
-        con.propagate_name_down('site', 'specimens')
-    spec_container = con.tables['specimens']
-    #spec_df = spec_container.get_records_for_code('AE-', strict_match=False)
-    spec_df = spec_container.df
-    # get only anisotropy records
-    spec_df = spec_df.dropna(subset=['aniso_s']).copy()
-    if 'aniso_tilt_correction' not in spec_df.columns:
-        spec_df['aniso_tilt_correction'] = -1  # assume specimen coordinates
-    orlist = spec_df['aniso_tilt_correction'].dropna().unique()
-    if CS not in orlist:
-        if len(orlist) > 0:
-            CS = orlist[0]
-        else:
-            CS = -1
-        if CS == -1:
-            crd = 's'
-        if CS == 0:
-            crd = 'g'
-        if CS == 100:
-            crd = 't'
-        if verbose:
-            print("desired coordinate system not available, using available: ", crd)
-    if isite == 1:
-        if 'site' not in spec_df.columns:
-            print(
-                "cannot plot by site -- make sure you have a samples and site table available")
-            print("plotting all data instead")
-            isite = 0
-            plot = 1
-        else:
-            sitelist = sorted(spec_df['site'].unique())
-            plot = len(sitelist)
-    else:
-        plot = 1
-    k = 0
-    while k < plot:
-        site = ""
-        loc_name = ""
-        sdata, Ss = [], []  # list of S format data
-        if isite == 0:
-            sdata = spec_df
-            if 'location' in sdata.columns:
-                try:
-                    loc_name = ':'.join(sdata['location'].unique())
-                except TypeError:
-                    loc_name = ""
-        else:
-            site = sitelist[k]
-            sdata = spec_df[spec_df['site'] == site]
-            if 'location' in sdata.columns:
-                loc_name = sdata['location'].tolist()[0]
-        csrecs = sdata[sdata['aniso_tilt_correction'] == CS]
-        anitypes = csrecs['aniso_type'].unique()
-        for name in ['citations', 'location', 'site', 'sample']:
-            if name not in csrecs:
-                csrecs[name] = ""
-        Locs = csrecs['location'].unique()
-        #Sites = csrecs['site'].unique()
-        #Samples = csrecs['sample'].unique()
-        #Specimens = csrecs['specimen'].unique()
-        #Cits = csrecs['citations'].unique()
-        for ind, rec in csrecs.iterrows():
-            s = [float(i.strip()) for i in rec['aniso_s'].split(':')]
-            if s[0] <= 1.0:
-                Ss.append(s)  # protect against crap
-            ResRec = {}
-            ResRec['specimen'] = rec['specimen']
-            ResRec['sample'] = rec['sample']
-            ResRec['analysts'] = user
-            ResRec['citations'] = rec['citations']
-            ResRec['software_packages'] = version_num
-            ResRec['dir_tilt_correction'] = CS
-            ResRec["aniso_type"] = rec["aniso_type"]
-            # tau,Vdirs=pmag.doseigs(s)
-            if "aniso_s_n_measurements" not in rec.keys():
-                rec["aniso_s_n_measurements"] = "6"
-            if "aniso_s_sigma" not in rec.keys():
-                rec["aniso_s_sigma"] = "0"
-            fpars = pmag.dohext(
-                int(rec["aniso_s_n_measurements"]) - 6, float(rec["aniso_s_sigma"]), s)
-            aniso_v1 = " : ".join(
-                [str(i) for i in [fpars['t1'], fpars['v1_dec'], fpars['v1_inc']]])
-            aniso_v2 = " : ".join(
-                [str(i) for i in [fpars['t2'], fpars['v2_dec'], fpars['v2_inc']]])
-            aniso_v3 = " : ".join(
-                [str(i) for i in [fpars['t3'], fpars['v3_dec'], fpars['v3_inc']]])
-            ResRec['aniso_v1'] = aniso_v1
-            ResRec['aniso_v2'] = aniso_v2
-            ResRec['aniso_v3'] = aniso_v3
-            ResRec['aniso_ftest'] = fpars['F']
-            ResRec['aniso_ftest12'] = fpars['F12']
-            ResRec['aniso_ftest23'] = fpars['F23']
-            ResRec['description'] = 'F_crit: '+fpars['F_crit'] + \
-                '; F12,F23_crit: '+fpars['F12_crit']
-            ResRec['aniso_type'] = pmag.makelist(anitypes)
-            ResRecs.append(ResRec)
-        if len(Ss) > 1:
-            if pmagplotlib.isServer:  # use server plot naming convention
-                plot_name = "LO:_" + loc_name + '_SI:_' + site + '_SA:__SP:__CO:_' + crd
-                title = loc_name
-            else:  # use more readable plot naming convention
-                plot_name = "{}_{}_{}".format(loc_name, site, crd)
-                title = "{}_{}_{}".format(loc_name, site, crd)
-            bpars, hpars = pmagplotlib.plot_anis(ANIS, Ss, iboot, ihext, ivec, ipar,
-                                                 title, iplot, comp, vec, Dir, num_bootstraps)
-
-            if len(PDir) > 0:
-                pmagplotlib.plot_circ(ANIS['data'], PDir, 90., 'g')
-                pmagplotlib.plot_circ(ANIS['conf'], PDir, 90., 'g')
-            if verbose and not plots:
-                pmagplotlib.draw_figs(ANIS)
-            if plots:
-                save(ANIS, fmt, plot_name, con_id)
-
-            if hpars != [] and ihext == 1:
-                HextRec = {}
-                for key in ResRec.keys():
-                    HextRec[key] = ResRec[key]
-                # copy over stuff
-                # group these into HextRec['aniso_v1']
-                anisotropy_t1 = hpars["t1"]
-                anisotropy_v1_dec = hpars["v1_dec"]
-                anisotropy_v1_inc = hpars["v1_inc"]
-                eta_zeta = "eta/zeta"
-                anisotropy_v1_eta_dec = hpars["v2_dec"]
-                anisotropy_v1_eta_inc = hpars["v2_inc"]
-                anisotropy_v1_eta_semi_angle = hpars["e12"]
-                anisotropy_v1_zeta_dec = hpars["v3_dec"]
-                anisotropy_v1_zeta_inc = hpars["v3_inc"]
-                anisotropy_v1_zeta_semi_angle = hpars["e13"]
-                aniso_v1_list = [anisotropy_t1, anisotropy_v1_dec, anisotropy_v1_inc, eta_zeta,
-                                 anisotropy_v1_eta_dec, anisotropy_v1_eta_inc, anisotropy_v1_eta_semi_angle,
-                                 anisotropy_v1_zeta_dec, anisotropy_v1_zeta_inc, anisotropy_v1_zeta_semi_angle]
-                aniso_v1 = " : ".join([str(i) for i in aniso_v1_list])
-                HextRec['aniso_v1'] = aniso_v1
-
-                # for printing
-                HextRec["anisotropy_t1"] = '%10.8f' % (hpars["t1"])
-                HextRec["anisotropy_v1_dec"] = '%7.1f' % (hpars["v1_dec"])
-                HextRec["anisotropy_v1_inc"] = '%7.1f' % (hpars["v1_inc"])
-                HextRec["anisotropy_v1_eta_semi_angle"] = '%7.1f ' % (
-                    hpars["e12"])
-                HextRec["anisotropy_v1_eta_dec"] = '%7.1f ' % (hpars["v2_dec"])
-                HextRec["anisotropy_v1_eta_inc"] = '%7.1f ' % (hpars["v2_inc"])
-                HextRec["anisotropy_v1_zeta_semi_angle"] = '%7.1f ' % (
-                    hpars["e13"])
-                HextRec["anisotropy_v1_zeta_dec"] = '%7.1f ' % (
-                    hpars["v3_dec"])
-                HextRec["anisotropy_v1_zeta_inc"] = '%7.1f ' % (
-                    hpars["v3_inc"])
-
-                # group these into HextRec['aniso_v2']
-                aniso_v2 = " : ".join(
-                    [str(i) for i in [hpars["t2"], hpars["v2_dec"], hpars["v2_inc"]]])
-                aniso_v2 += " : eta/zeta : "
-                aniso_v2 += " : ".join([str(i) for i in [hpars['v1_dec'], hpars['v1_inc'], hpars['e12'],
-                                                         hpars['v3_dec'], hpars['v3_inc'], hpars['e23']]])
-                HextRec["aniso_v2"] = aniso_v2
-                # for printing
-                HextRec["anisotropy_v2_dec"] = '%7.1f' % (hpars["v2_dec"])
-                HextRec["anisotropy_v2_inc"] = '%7.1f' % (hpars["v2_inc"])
-                HextRec["anisotropy_t2"] = '%10.8f' % (hpars["t2"])
-                HextRec["anisotropy_v2_eta_semi_angle"] = '%7.1f ' % (
-                    hpars["e12"])
-                HextRec["anisotropy_v2_eta_dec"] = '%7.1f ' % (hpars["v1_dec"])
-                HextRec["anisotropy_v2_eta_inc"] = '%7.1f ' % (hpars["v1_inc"])
-                HextRec["anisotropy_v2_zeta_semi_angle"] = '%7.1f ' % (
-                    hpars["e23"])
-                HextRec["anisotropy_v2_zeta_dec"] = '%7.1f ' % (
-                    hpars["v3_dec"])
-                HextRec["anisotropy_v2_zeta_inc"] = '%7.1f ' % (
-                    hpars["v3_inc"])
-
-                # group these into HextRec['aniso_v3']
-                aniso_v3 = " : ".join(
-                    [str(i) for i in [hpars["t3"], hpars["v3_dec"], hpars["v3_inc"]]])
-                aniso_v3 += " : eta/zeta : "
-                aniso_v3 += " : ".join([str(i) for i in [hpars["v1_dec"],
-                                                         hpars["v1_inc"],
-                                                         hpars["e12"],
-                                                         hpars["v2_dec"],
-                                                         hpars["v2_inc"],
-                                                         hpars["e23"]]])
-                HextRec["aniso_v3"] = aniso_v3
-                # for printing
-                HextRec["anisotropy_v3_dec"] = '%7.1f' % (hpars["v3_dec"])
-                HextRec["anisotropy_v3_inc"] = '%7.1f' % (hpars["v3_inc"])
-                HextRec["anisotropy_t3"] = '%10.8f' % (hpars["t3"])
-                HextRec["anisotropy_v3_eta_semi_angle"] = '%7.1f ' % (
-                    hpars["e12"])
-                HextRec["anisotropy_v3_eta_dec"] = '%7.1f ' % (hpars["v1_dec"])
-                HextRec["anisotropy_v3_eta_inc"] = '%7.1f ' % (hpars["v1_inc"])
-                HextRec["anisotropy_v3_zeta_semi_angle"] = '%7.1f ' % (
-                    hpars["e23"])
-                HextRec["anisotropy_v3_zeta_dec"] = '%7.1f ' % (
-                    hpars["v2_dec"])
-                HextRec["anisotropy_v3_zeta_inc"] = '%7.1f ' % (
-                    hpars["v2_inc"])
-
-                # not valid MagIC columns (2.5 or 3)
-                HextRec["anisotropy_hext_F"] = '%7.1f ' % (hpars["F"])
-                HextRec["anisotropy_hext_F12"] = '%7.1f ' % (hpars["F12"])
-                HextRec["anisotropy_hext_F23"] = '%7.1f ' % (hpars["F23"])
-                #
-                HextRec["method_codes"] = 'LP-AN:AE-H'
-                if verbose:
-                    print("Hext Statistics: ")
-                    print(
-                        " tau_i, V_i_D, V_i_I, V_i_zeta, V_i_zeta_D, V_i_zeta_I, V_i_eta, V_i_eta_D, V_i_eta_I")
-                    print(HextRec["anisotropy_t1"],
-                          HextRec["anisotropy_v1_dec"], end=' ')
-                    print(HextRec["anisotropy_v1_inc"],
-                          HextRec["anisotropy_v1_eta_semi_angle"], end=' ')
-                    print(HextRec["anisotropy_v1_eta_dec"],
-                          HextRec["anisotropy_v1_eta_inc"], end=' ')
-                    print(HextRec["anisotropy_v1_zeta_semi_angle"],
-                          HextRec["anisotropy_v1_zeta_dec"], end=' ')
-                    print(HextRec["anisotropy_v1_zeta_inc"])
-                    #
-                    print(HextRec["anisotropy_t2"],
-                          HextRec["anisotropy_v2_dec"], end=' ')
-                    print(HextRec["anisotropy_v2_inc"],
-                          HextRec["anisotropy_v2_eta_semi_angle"], end=' ')
-                    print(HextRec["anisotropy_v2_eta_dec"],
-                          HextRec["anisotropy_v2_eta_inc"], end=' ')
-                    print(HextRec["anisotropy_v2_zeta_semi_angle"],
-                          HextRec["anisotropy_v2_zeta_dec"], end=' ')
-                    print(HextRec["anisotropy_v2_zeta_inc"])
-                    #
-                    print(HextRec["anisotropy_t3"],
-                          HextRec["anisotropy_v3_dec"], end=' ')
-                    print(HextRec["anisotropy_v3_inc"],
-                          HextRec["anisotropy_v3_eta_semi_angle"], end=' ')
-                    print(HextRec["anisotropy_v3_eta_dec"],
-                          HextRec["anisotropy_v3_eta_inc"], end=' ')
-                    print(HextRec["anisotropy_v3_zeta_semi_angle"],
-                          HextRec["anisotropy_v3_zeta_dec"], end=' ')
-                    print(HextRec["anisotropy_v3_zeta_inc"])
-                HextRec['software_packages'] = version_num
-                # strip out invalid keys
-                for key in HextRec.copy():
-                    if key.startswith('anisotropy_'):  # and 'hext' not in key:
-                        HextRec.pop(key)
-                ResRecs.append(HextRec)
-            if bpars != []:
-                BootRec = {}
-                for key in ResRec.keys():
-                    BootRec[key] = ResRec[key]
-                # copy over stuff
-
-                aniso_v1 = " : ".join([str(i) for i in [bpars['t1'], bpars['v1_dec'],
-                                                        bpars['v1_inc']]])
-                aniso_v1 += " : eta/zeta : "
-                aniso_v1 += " : ".join([str(i) for i in [bpars['v1_eta_dec'],
-                                                         bpars['v1_eta_inc'],
-                                                         bpars['v1_eta'],
-                                                         bpars['v1_zeta_dec'],
-                                                         bpars['v1_zeta_inc'],
-                                                         bpars['v1_zeta']]])
-                BootRec['aniso_v1'] = aniso_v1
-                # for printing
-                BootRec["anisotropy_v1_dec"] = '%7.1f' % (bpars["v1_dec"])
-                BootRec["anisotropy_v2_dec"] = '%7.1f' % (bpars["v2_dec"])
-                BootRec["anisotropy_v3_dec"] = '%7.1f' % (bpars["v3_dec"])
-                BootRec["anisotropy_v1_inc"] = '%7.1f' % (bpars["v1_inc"])
-                BootRec["anisotropy_v2_inc"] = '%7.1f' % (bpars["v2_inc"])
-                BootRec["anisotropy_v3_inc"] = '%7.1f' % (bpars["v3_inc"])
-                BootRec["anisotropy_t1"] = '%10.8f' % (bpars["t1"])
-                BootRec["anisotropy_t2"] = '%10.8f' % (bpars["t2"])
-                BootRec["anisotropy_t3"] = '%10.8f' % (bpars["t3"])
-                BootRec["anisotropy_v1_eta_inc"] = '%7.1f ' % (
-                    bpars["v1_eta_inc"])
-                BootRec["anisotropy_v1_eta_dec"] = '%7.1f ' % (
-                    bpars["v1_eta_dec"])
-                BootRec["anisotropy_v1_eta_semi_angle"] = '%7.1f ' % (
-                    bpars["v1_eta"])
-                BootRec["anisotropy_v1_zeta_inc"] = '%7.1f ' % (
-                    bpars["v1_zeta_inc"])
-                BootRec["anisotropy_v1_zeta_dec"] = '%7.1f ' % (
-                    bpars["v1_zeta_dec"])
-                BootRec["anisotropy_v1_zeta_semi_angle"] = '%7.1f ' % (
-                    bpars["v1_zeta"])
-
-                # group these into aniso_v2
-                aniso_v2 = " : ".join(
-                    [str(i) for i in [bpars["t2"], bpars["v2_dec"], bpars["v2_inc"]]])
-                aniso_v2 += " : eta/zeta : "
-                aniso_v2 += " : ".join([str(i) for i in [bpars['v2_eta_dec'],
-                                                         bpars['v2_eta_inc'],
-                                                         bpars['v2_eta'],
-                                                         bpars['v2_zeta_dec'],
-                                                         bpars['v2_zeta_inc'],
-                                                         bpars['v2_zeta']]])
-                BootRec['aniso_v2'] = aniso_v2
-                # for printing
-                BootRec["anisotropy_v2_eta_inc"] = '%7.1f ' % (
-                    bpars["v2_eta_inc"])
-                BootRec["anisotropy_v2_eta_dec"] = '%7.1f ' % (
-                    bpars["v2_eta_dec"])
-                BootRec["anisotropy_v2_eta_semi_angle"] = '%7.1f ' % (
-                    bpars["v2_eta"])
-                BootRec["anisotropy_v2_zeta_inc"] = '%7.1f ' % (
-                    bpars["v2_zeta_inc"])
-                BootRec["anisotropy_v2_zeta_dec"] = '%7.1f ' % (
-                    bpars["v2_zeta_dec"])
-                BootRec["anisotropy_v2_zeta_semi_angle"] = '%7.1f ' % (
-                    bpars["v2_zeta"])
-
-                # group into aniso_v3
-                aniso_v3 = " : ".join(
-                    [str(i) for i in [bpars["t3"], bpars["v3_dec"], bpars["v3_inc"]]])
-                aniso_v3 += " : eta/zeta : "
-                aniso_v3 += " : ".join([str(i) for i in [bpars["v3_eta_dec"],
-                                                         bpars["v3_eta_inc"],
-                                                         bpars["v3_eta"],
-                                                         bpars["v3_zeta_dec"],
-                                                         bpars["v3_zeta_inc"],
-                                                         bpars["v3_zeta"]]])
-                BootRec["aniso_v3"] = aniso_v3
-
-                # for printing
-                BootRec["anisotropy_v3_eta_inc"] = '%7.1f ' % (
-                    bpars["v3_eta_inc"])
-                BootRec["anisotropy_v3_eta_dec"] = '%7.1f ' % (
-                    bpars["v3_eta_dec"])
-                BootRec["anisotropy_v3_eta_semi_angle"] = '%7.1f ' % (
-                    bpars["v3_eta"])
-                BootRec["anisotropy_v3_zeta_inc"] = '%7.1f ' % (
-                    bpars["v3_zeta_inc"])
-                BootRec["anisotropy_v3_zeta_dec"] = '%7.1f ' % (
-                    bpars["v3_zeta_dec"])
-                BootRec["anisotropy_v3_zeta_semi_angle"] = '%7.1f ' % (
-                    bpars["v3_zeta"])
-
-                # not valid MagIC columns
-                BootRec["anisotropy_hext_F"] = ''
-                BootRec["anisotropy_hext_F12"] = ''
-                BootRec["anisotropy_hext_F23"] = ''
-                #
-                # regular bootstrap
-                BootRec["method_codes"] = 'LP-AN:AE-H:AE-BS'
-
-                if ipar == 1:
-                    # parametric bootstrap
-                    BootRec["method_codes"] = 'LP-AN:AE-H:AE-BS-P'
-                if verbose:
-                    print("Bootstrap Statistics: ")
-                    print(
-                        " tau_i, V_i_D, V_i_I, V_i_zeta, V_i_zeta_D, V_i_zeta_I, V_i_eta, V_i_eta_D, V_i_eta_I")
-                    print(BootRec["anisotropy_t1"],
-                          BootRec["anisotropy_v1_dec"], end=' ')
-                    print(BootRec["anisotropy_v1_inc"],
-                          BootRec["anisotropy_v1_eta_semi_angle"], end=' ')
-                    print(BootRec["anisotropy_v1_eta_dec"],
-                          BootRec["anisotropy_v1_eta_inc"], end=' ')
-                    print(BootRec["anisotropy_v1_zeta_semi_angle"],
-                          BootRec["anisotropy_v1_zeta_dec"], end=' ')
-                    print(BootRec["anisotropy_v1_zeta_inc"])
-                    #
-                    print(BootRec["anisotropy_t2"], BootRec["anisotropy_v2_dec"],
-                          BootRec["anisotropy_v2_inc"], end=' ')
-                    print(BootRec["anisotropy_v2_eta_semi_angle"],
-                          BootRec["anisotropy_v2_eta_dec"], end=' ')
-                    print(BootRec["anisotropy_v2_eta_inc"],
-                          BootRec["anisotropy_v2_zeta_semi_angle"], end=' ')
-                    print(BootRec["anisotropy_v2_zeta_dec"],
-                          BootRec["anisotropy_v2_zeta_inc"])
-                    #
-                    print(BootRec["anisotropy_t3"], BootRec["anisotropy_v3_dec"],
-                          BootRec["anisotropy_v3_inc"], end=' ')
-                    print(BootRec["anisotropy_v3_eta_semi_angle"],
-                          BootRec["anisotropy_v3_eta_dec"], end=' ')
-                    print(BootRec["anisotropy_v3_eta_inc"],
-                          BootRec["anisotropy_v3_zeta_semi_angle"], end=' ')
-                    print(BootRec["anisotropy_v3_zeta_dec"],
-                          BootRec["anisotropy_v3_zeta_inc"])
-                BootRec['software_packages'] = version_num
-                # strip out invalid keys
-                for key in BootRec.copy():
-                    if key.startswith('anisotropy_'):  # and 'hext' not in key:
-                        BootRec.pop(key)
-                # THESE SHOULD BE AT A DIFFERENT LEVEL??? MAYBE SITE?
-                ResRecs.append(BootRec)
-            k += 1
-            goon = 1
-            while goon == 1 and iplot == 1 and verbose:
-                if iboot == 1:
-                    print("compare with [d]irection ")
-                print(
-                    " plot [g]reat circle,  change [c]oord. system, change [e]llipse calculation,  s[a]ve plots, [q]uit ")
-                if isite == 1:
-                    print("  [p]revious, [s]ite, [q]uit, <return> for next ")
-                ans = input("")
-                if ans == "q":
-                    sys.exit()
-                if ans == "e":
-                    iboot, ipar, ihext, ivec = 1, 0, 0, 0
-                    e = input("Do Hext Statistics  1/[0]: ")
-                    if e == "1":
-                        ihext = 1
-                    e = input("Suppress bootstrap 1/[0]: ")
-                    if e == "1":
-                        iboot = 0
-                    if iboot == 1:
-                        e = input("Parametric bootstrap 1/[0]: ")
-                        if e == "1":
-                            ipar = 1
-                        e = input("Plot bootstrap eigenvectors:  1/[0]: ")
-                        if e == "1":
-                            ivec = 1
-                        if iplot == 1:
-                            if inittcdf == 0:
-                                ANIS['tcdf'] = 3
-                                pmagplotlib.plot_init(ANIS['tcdf'], 5, 5)
-                                inittcdf = 1
-                    bpars, hpars = pmagplotlib.plot_anis(ANIS, Ss, iboot, ihext, ivec, ipar, title, iplot,
-                                                         comp, vec, Dir, num_bootstraps)
-                    if verbose and not plots:
-                        pmagplotlib.draw_figs(ANIS)
-                if ans == "c":
-                    print("Current Coordinate system is: ")
-                    if CS == -1:
-                        print(" Specimen")
-                    if CS == 0:
-                        print(" Geographic")
-                    if CS == 100:
-                        print(" Tilt corrected")
-                    key = input(
-                        " Enter desired coordinate system: [s]pecimen, [g]eographic, [t]ilt corrected ")
-                    if key == 's':
-                        CS = -1
-                    if key == 'g':
-                        CS = 0
-                    if key == 't':
-                        CS = 100
-                    if CS not in orlist:
-                        if len(orlist) > 0:
-                            CS = orlist[0]
-                        else:
-                            CS = -1
-                        if CS == -1:
-                            crd = 's'
-                        if CS == 0:
-                            crd = 'g'
-                        if CS == 100:
-                            crd = 't'
-                        print(
-                            "desired coordinate system not available, using available: ", crd)
-                    k -= 1
-                    goon = 0
-                if ans == "":
-                    if isite == 1:
-                        goon = 0
-                    else:
-                        print("Good bye ")
-                        sys.exit()
-                if ans == 'd':
-                    if initcdf == 0:
-                        initcdf = 1
-                        ANIS['vxcdf'], ANIS['vycdf'], ANIS['vzcdf'] = 4, 5, 6
-                        pmagplotlib.plot_init(ANIS['vxcdf'], 5, 5)
-                        pmagplotlib.plot_init(ANIS['vycdf'], 5, 5)
-                        pmagplotlib.plot_init(ANIS['vzcdf'], 5, 5)
-                    Dir, comp = [], 1
-                    print("""
-                      Input: Vi D I to  compare  eigenvector Vi with direction D/I
-                             where Vi=1: principal
-                                   Vi=2: major
-                                   Vi=3: minor
-                                   D= declination of comparison direction
-                                   I= inclination of comparison direction
-                             example input: 1 15 20""")
-                    con = 1
-                    while con == 1:
-                        try:
-                            vdi = input("Vi D I: ").split()
-                            vec = int(vdi[0])-1
-                            Dir = [float(vdi[1]), float(vdi[2])]
-                            con = 0
-                        except IndexError:
-                            print(" Incorrect entry, try again ")
-                    bpars, hpars = pmagplotlib.plot_anis(ANIS, Ss, iboot, ihext, ivec, ipar, title,
-                                                         iplot, comp, vec, Dir, num_bootstraps)
-                    Dir, comp = [], 0
-                    if verbose and not plots:
-                        pmagplotlib.draw_figs(ANIS)
-                if ans == 'g':
-                    con, cnt = 1, 0
-                    while con == 1:
-                        try:
-                            print(
-                                " Input:  input pole to great circle ( D I) to  plot a great circle:   ")
-                            di = input(" D I: ").split()
-                            PDir.append(float(di[0]))
-                            PDir.append(float(di[1]))
-                            con = 0
-                        except Exception as e:
-                            cnt += 1
-                            if cnt < 10:
-                                print(
-                                    " enter the dec and inc of the pole on one line ")
-                            else:
-                                print("Error parsing input, please reconsider: ", e)
-                                sys.exit()
-                    if set_env.IS_WIN:
-                        # if windows, must re-draw everything
-                        pmagplotlib.plot_anis(ANIS, Ss, iboot, ihext, ivec, ipar,
-                                              title, iplot, comp, vec, Dir, num_bootstraps)
-                    pmagplotlib.plot_circ(ANIS['data'], PDir, 90., 'g')
-                    pmagplotlib.plot_circ(ANIS['conf'], PDir, 90., 'g')
-                    if verbose and not plots:
-                        pmagplotlib.draw_figs(ANIS)
-                if ans == "p":
-                    k -= 2
-                    goon = 0
-                if ans == "q":
-                    k = plot
-                    goon = 0
-                if ans == "s":
-                    keepon = 1
-                    site = input(" print site or part of site desired: ")
-                    while keepon == 1:
-                        try:
-                            k = sitelist.index(site)
-                            keepon = 0
-                        except Exception as e:
-                            print("Error finding site:", e)
-                            tmplist = []
-                            for qq in range(len(sitelist)):
-                                if site in sitelist[qq]:
-                                    tmplist.append(sitelist[qq])
-                            print(site, " not found, but this was: ")
-                            print(tmplist)
-                            site = input('Select one or try again\n ')
-                            k = sitelist.index(site)
-                    goon, ans = 0, ""
-                if ans == "a":
-                    locs = pmag.makelist(Locs)
-                    site_name = "_"
-                    if isite:
-                        site_name = site
-                    if pmagplotlib.isServer:  # use server plot naming convention
-                        title = "LO:_" + locs + '_SI:_' + site_name + '_SA:__SP:__CO:_' + crd
-                    else:  # use more readable plot naming convention
-                        title = "{}_{}_{}".format(locs, site_name, crd)
-                    save(ANIS, fmt, title)
-                    goon = 0
-        else:
-            if verbose:
-                print('skipping plot - not enough data points')
-            k += 1
-    #   put rmag_results stuff here
-    if len(ResRecs) > 0:
-        # for rec in ResRecs:
-        #    con.add_item('specimens', rec, rec['specimen'])
-        # sort records so that they are grouped by specimen ?
-        #con.write_table_to_file('specimens', 'custom_specimens.txt')
-        # ResOut,keylist=pmag.fillkeys(ResRecs)
-        # just make a fresh one
-        con.add_magic_table_from_data('specimens', ResRecs)
-    #   con.write_table_to_file('specimens', 'anisotropy_specimens.txt')
-
-    #    pmag.magic_write(outfile,ResOut,'rmag_results')
-    if verbose:
-        print(" Good bye ")
-
 
 
 def _aniso_rotate_specimen_tensors(spec_df, sample_df, correction):
@@ -12113,7 +11104,8 @@ def aarm_magic(meas_file, dir_path=".", input_dir_path="",
             output specimen file name, default "specimens.txt"
 
     Returns:
-            True or False indicating if conversion was successful and output file name written
+        Tuple : (True or False indicating if conversion was successful, output file name written
+        or, if unsuccessful, an error message)
 
     Info:
         Input for is a series of baseline, ARM pairs.
@@ -12147,7 +11139,7 @@ def aarm_magic(meas_file, dir_path=".", input_dir_path="",
             print(
                 "-E- {} is not a valid measurements file, {}".format(meas_file, file_type))
             print ('if you are using data model 2.0 please upgrade to data model 3.0')
-            return False
+            return False, "{} is not a valid measurements file".format(meas_file)
     old_specs=False
     old_spec_recs, file_type = pmag.magic_read(input_spec_file)
     if file_type != 'specimens':
@@ -12184,7 +11176,7 @@ def aarm_magic(meas_file, dir_path=".", input_dir_path="",
 
         if n_pos!= 6 and n_pos != 9 and n_pos != 15:
             print( 'aarm_magic only available for n=6,9,15')
-            return
+            return False, "{} has {} in-field (LT-AF-I) steps; aarm_magic is only available for n=6,9,15".format(spec, n_pos)
         else:
             aarm_df=meas_df[meas_df['method_codes'].str.contains('LP-AN-ARM')]
             aarm_df['treat_step_num']=range(len(aarm_df))
@@ -12236,6 +11228,7 @@ def aarm_magic(meas_file, dir_path=".", input_dir_path="",
     old_spec_df = old_spec_df.astype(object).fillna("")
     spec_dicts=old_spec_df.to_dict('records')
     pmag.magic_write(output_spec_file,spec_dicts,'specimens')
+    return True, output_spec_file
 
 
 def calculate_aniso_parameters(K,n_pos=6):
@@ -12256,16 +11249,10 @@ def calculate_aniso_parameters(K,n_pos=6):
     s_vec=[s1,s2,s3,s4,s5,s6]
     # calculate eigen vector,
     t, evectors = eig(s_matrix)
-    # sort vectors
-    t = list(t)
-    t1 = max(t)
-    ix_1 = t.index(t1)
-    t3 = min(t)
-    ix_3 = t.index(t3)
-    for tt in range(3):
-        if t[tt] != t1 and t[tt] != t3:
-            t2 = t[tt]
-            ix_2 = t.index(t2)
+    # sort vectors, from the largest eigenvalue to the smallest (equal
+    # eigenvalues, as in a uniaxial or isotropic tensor, keep their eig order)
+    ix_1, ix_2, ix_3 = np.argsort(-t.real, kind='stable')
+    t1, t2, t3 = t[ix_1], t[ix_2], t[ix_3]
     v1 = [evectors[0][ix_1], evectors[1][ix_1], evectors[2][ix_1]]
     v2 = [evectors[0][ix_2], evectors[1][ix_2], evectors[2][ix_2]]
     v3 = [evectors[0][ix_3], evectors[1][ix_3], evectors[2][ix_3]]
@@ -12296,8 +11283,7 @@ def calculate_aniso_parameters(K,n_pos=6):
             d = K[i] / trace - comp[i]  # del values
             S += d * d
         nf = float(n_pos * 3 - 6)  # number of degrees of freedom
-        if S > 0:
-            sigma = np.sqrt(S / nf)
+        sigma = np.sqrt(S / nf)  # 0 if the tensor fits the measurements exactly
         hpars = pmag.dohext(nf, sigma, [s1, s2, s3, s4, s5, s6])
         aniso_parameters['aniso_tilt_correction']=-1
         aniso_parameters['aniso_s_sigma'] = "%f" % sigma
@@ -12332,7 +11318,8 @@ def atrm_magic(meas_file, dir_path=".", input_dir_path="",
 
 
     Returns:
-        Tuple : (True or False indicating if conversion was successful, output file name written)
+        Tuple : (True or False indicating if conversion was successful, output file name written
+        or, if unsuccessful, an error message)
 
     Info:
         Input for is a series of ATRM measurements with optional alteration check
@@ -12346,6 +11333,16 @@ def atrm_magic(meas_file, dir_path=".", input_dir_path="",
                - labfield anti-parallel to Y
                - labfield anti-parallel to Z
                - optional: labfield parallel to X
+
+        The zero-field step (LT-T-Z) of the experiment is the baseline: its
+        remanence (the part not unblocked at the treatment temperature)
+        is subtracted from each in-field step before the tensor is fit, so
+        that it is not counted as misfit in sigma and the F tests. If there
+        is more than one zero-field step, their mean is the baseline; if
+        there is none, the in-field steps are fit as measured. The
+        alteration check (aniso_alt) is the percent difference between the
+        magnitudes of the check and of the in-field step in the same
+        position, both less the baseline.
 
     """
     # fix up file names
@@ -12363,7 +11360,7 @@ def atrm_magic(meas_file, dir_path=".", input_dir_path="",
             print(
                 "-E- {} is not a valid measurements file, {}".format(meas_file, file_type))
             print ('if you are using data model 2.0 please upgrade to data model 3.0')
-            return False
+            return False, "{} is not a valid measurements file".format(meas_file)
     old_specs=False
     old_spec_recs, file_type = pmag.magic_read(input_spec_file)
     if file_type != 'specimens':
@@ -12415,7 +11412,18 @@ def atrm_magic(meas_file, dir_path=".", input_dir_path="",
             atrm_df.sort_values(by=['order'],inplace=True)
             if np.array_equal(atrm_df['order'].values[0:6],np.arange(6)):
                 atrm_dirs=atrm_df[['dir_dec','dir_inc','magn_moment']].astype('float').values
-                M=pmag.dir2cart(atrm_dirs)
+                # the zero-field step is the baseline (remanence not unblocked at the
+                # treatment temperature), subtracted from each in-field step
+                baseline_df=meas_df[meas_df['method_codes'].str.contains('LT-T-Z')]
+                if len(baseline_df)>0:
+                    baseline_dirs=baseline_df[['dir_dec','dir_inc','magn_moment']].astype('float').values
+                    baseline=np.mean(pmag.dir2cart(baseline_dirs).reshape(-1,3),axis=0)
+                    if len(baseline_df)>1:
+                        print ('-I- using the mean of %i zero-field (LT-T-Z) baseline steps for '%(len(baseline_df)),spec)
+                else:
+                    baseline=np.zeros(3)
+                    print ('-W- no zero-field (LT-T-Z) baseline step for ',spec,'; fitting the in-field steps without baseline subtraction')
+                M=pmag.dir2cart(atrm_dirs)-baseline
                 K = np.zeros(3 * n_pos, 'f')
                 for i in range(n_pos):
                     K[i * 3] = M[i][0]
@@ -12430,8 +11438,10 @@ def atrm_magic(meas_file, dir_path=".", input_dir_path="",
                     base1=atrm_df[atrm_df['treat_dc_field_phi'].astype('float')==anis_alt_phi]
                     base1=base1[base1['treat_dc_field_theta']==anis_alt_theta]
                     if len(base1)>0:
-                        base1_M=base1[['magn_moment']].astype('float').values[0]
-                        base2_M=alt_check_df[['magn_moment']].astype('float').values[0]
+                        # magnitudes of the TRM acquired in the in-field step and in the
+                        # (last) check, both less the baseline
+                        base1_M=np.linalg.norm(pmag.dir2cart(base1[['dir_dec','dir_inc','magn_moment']].astype('float').values[0])-baseline)
+                        base2_M=np.linalg.norm(pmag.dir2cart(alt_check_df[['dir_dec','dir_inc','magn_moment']].astype('float').values[-1])-baseline)
                         aniso_alt=100*np.abs(base1_M-base2_M)/np.mean([base1_M,base2_M]) # anisotropy alteration percent
                 new_spec_df=pd.DataFrame.from_dict([aniso_parameters])
                 new_spec_df['specimen']=spec
@@ -12459,6 +11469,7 @@ def atrm_magic(meas_file, dir_path=".", input_dir_path="",
     old_spec_df = old_spec_df.astype(object).fillna("")
     spec_dicts=old_spec_df.to_dict('records')
     pmag.magic_write(output_spec_file,spec_dicts,'specimens')
+    return True, output_spec_file
 
 
 
@@ -12689,45 +11700,62 @@ def zeq_magic(meas_file='measurements.txt', spec_file='',crd='s', dir_path = "."
         datablock = None
         if (not len(spec_df_th.index) > 1) and (not len(spec_df_af.index) > 1):
             return False, False
+        # the magnetization column of this specimen: a table can combine specimens that have
+        # magn_moment with specimens that have only magn_volume or magn_mass
+        int_key = cb.get_intensity_col(pd.concat([spec_df_nrm, spec_df_th, spec_df_af]), require_complete=True)
+        if not int_key:
+            print('-W- No magnetization data for specimen {}, skipping'.format(s))
+            return False, False
+        # geographic or tilt-corrected coordinates need the sample's azimuth and dip; without them the
+        # specimen is drawn in specimen coordinates, with one warning
+        rotate = coord != "-1"
+        if rotate:
+            oriented = len(samp_df) > 0 and all(
+                col in samp_df.columns and samp_df[col].apply(cb.not_null, args=(False,)).any()
+                for col in ('azimuth', 'dip'))
+            if not oriented:
+                print('-W- No orientation for sample {} of specimen {}: plotted in specimen coordinates'.format(
+                    samp if len(samp_df) else '(none)', s))
+                rotate = False
         if len(spec_df_th.index) > 1:  # this is a thermal run
             this_spec_meas_df = pd.concat([spec_df_nrm, spec_df_th])
             # make sure all decs/incs are filled in
             n_rows = len(this_spec_meas_df)
-            this_spec_meas_df = this_spec_meas_df.dropna(how='any', subset=['dir_dec', 'dir_inc', 'magn_moment'])
+            this_spec_meas_df = this_spec_meas_df.dropna(how='any', subset=['dir_dec', 'dir_inc', int_key])
             if n_rows > len(this_spec_meas_df):
                 print('-W- Some dec/inc/moment data were missing for specimen {}, so {} measurement row(s) were excluded'.format(s, n_rows - len(this_spec_meas_df)))
             # geographic transformation
-            if coord != "-1" and len(samp_df):
+            if rotate:
                 this_spec_meas_df = transform_to_geographic(this_spec_meas_df, samp_df, samp, coord)
             units = 'K'  # units are kelvin
             try:
-                this_spec_meas_df['magn_moment'] = this_spec_meas_df['magn_moment'].astype(float)
+                this_spec_meas_df[int_key] = this_spec_meas_df[int_key].astype(float)
                 this_spec_meas_df['treat_temp'] = this_spec_meas_df['treat_temp'].astype(float)
             except (ValueError, KeyError):
                 print('-W- There are malformed or missing data for specimen {}, skipping'.format(spec))
                 return False, False
             datablock = this_spec_meas_df[['treat_temp', 'dir_dec', 'dir_inc',
-                                 'magn_moment', 'blank', 'quality']].values.tolist()
+                                 int_key, 'blank', 'quality']].values.tolist()
             ZED = pmagplotlib.plot_zed(ZED, datablock, angle, s, units)
         if len(spec_df_af.index) > 1:  # this is an af run
             this_spec_meas_df = pd.concat([spec_df_nrm, spec_df_af])
             # make sure all decs/incs are filled in
             n_rows = len(this_spec_meas_df)
-            this_spec_meas_df = this_spec_meas_df.dropna(how='any', subset=['dir_dec', 'dir_inc', 'magn_moment'])
+            this_spec_meas_df = this_spec_meas_df.dropna(how='any', subset=['dir_dec', 'dir_inc', int_key])
             if n_rows > len(this_spec_meas_df):
                 print('-W- Some dec/inc/moment data were missing for specimen {}, so {} measurement row(s) were excluded'.format(s, n_rows - len(this_spec_meas_df)))
             # geographic transformation
-            if coord != "-1" and len(samp_df):
+            if rotate:
                 this_spec_meas_df = transform_to_geographic(this_spec_meas_df, samp_df, samp, coord)
             units = 'T'  # these are AF data
             try:
-                this_spec_meas_df['magn_moment'] = this_spec_meas_df['magn_moment'].astype(float)
+                this_spec_meas_df[int_key] = this_spec_meas_df[int_key].astype(float)
                 this_spec_meas_df['treat_ac_field'] = this_spec_meas_df['treat_ac_field'].astype(float)
             except Exception:
                 print('-W- There are malformed or missing data for specimen {}, skipping'.format(spec))
                 return False, False
             datablock = this_spec_meas_df[['treat_ac_field', 'dir_dec', 'dir_inc',
-                                 'magn_moment', 'blank', 'quality']].values.tolist()
+                                 int_key, 'blank', 'quality']].values.tolist()
             ZED = pmagplotlib.plot_zed(ZED, datablock, angle, s, units)
         return plot_interpretations(ZED, spec_container, s, this_spec_meas_df, datablock, coord)
 
@@ -12793,16 +11821,15 @@ def zeq_magic(meas_file='measurements.txt', spec_file='',crd='s', dir_path = "."
             return False, [], []
         return False, []
     # check measurement table for req'd fields
-    missing = []
-    reqd_cols_present = meas_df.columns.intersection(['dir_dec', 'dir_inc', 'magn_moment'])
-    for col in ['dir_dec', 'dir_inc', 'magn_moment']:
-        if col not in reqd_cols_present:
-            missing.append(col)
-        if missing:
-            print('-W- Missing required column(s) {}, cannot run zeq_magic'.format(', '.join(missing)))
-            if image_records:
-                return False, [], []
-            return False, []
+    # directions, and a magnetization column (chosen for each specimen in make_plots)
+    missing = [col for col in ['dir_dec', 'dir_inc'] if col not in meas_df.columns]
+    if not cb.get_intensity_col(meas_df):
+        missing.append('magn_moment, magn_volume, magn_mass or magn_uncal')
+    if missing:
+        print('-W- Missing required column(s) {}, cannot run zeq_magic'.format(', '.join(missing)))
+        if image_records:
+            return False, [], []
+        return False, []
 
     cnt = fignum
     if n_plots != "all":
@@ -12818,7 +11845,7 @@ def zeq_magic(meas_file='measurements.txt', spec_file='',crd='s', dir_path = "."
         if not ZED:
             if pmagplotlib.verbose:
                 print('No plots could be created for specimen:', s)
-                continue
+            continue
         titles = {key: s + "_" + key + "." + fmt for key in ZED}
         # try to get the full hierarchy for plot names
         df_slice = meas_container.df[meas_container.df['specimen'] == s]
@@ -12883,6 +11910,8 @@ def transform_to_geographic(this_spec_meas_df, samp_df, samp, coord="0"):
     # transform geographic
     decs = this_spec_meas_df['dir_dec'].values.tolist()
     incs = this_spec_meas_df['dir_inc'].values.tolist()
+    if not len(decs):
+        return this_spec_meas_df
     or_info, az_type = pmag.get_orient(samp_df,samp,data_model=3)
     if 'azimuth' in or_info.keys() and cb.not_null(or_info['azimuth'], False):
         azimuths=len(decs)*[or_info['azimuth']]
@@ -12970,6 +11999,15 @@ def thellier_magic(meas_file="measurements.txt", dir_path=".", input_dir_path=""
         #cnt += 4  # increment the figure counter
         spec_df = thel_data[thel_data.specimen ==
                             this_specimen]  # get data for this specimen
+        # the magnetization column of this specimen: a table can combine specimens that have
+        # magn_moment with specimens that have only magn_volume or magn_mass. The other
+        # magnetization columns are left out, so that sortarai and find_dmag_rec read this one.
+        int_key = cb.get_intensity_col(spec_df, require_complete=True)
+        if not int_key:
+            return zed
+        spec_df = spec_df[spec_df[int_key].notnull() & (spec_df[int_key].astype(str).str.strip() != "")]
+        spec_df = spec_df.drop(columns=[col for col in ['magn_moment', 'magn_volume', 'magn_mass', 'magn_uncal']
+                                        if col in spec_df.columns and col != int_key])
         # get the data block for Arai plot
         if len(spec_df) >= 3:
             # just skip specimen if arai data is malformed
@@ -13024,16 +12062,12 @@ def thellier_magic(meas_file="measurements.txt", dir_path=".", input_dir_path=""
     # try to get contribution id for server plotting
     if pmagplotlib.isServer:
         con_id = contribution.get_con_id()
-    # get key for intensity records
-    int_key = cb.get_intensity_col(meas_df)
     # list for saved figs
     saved = []
-    # get all the records with measurement data
-    meas_data = meas_df[meas_df[int_key].notnull()]
-    # get all the Thellier data
-    thel_data = meas_data.dropna(subset=['method_codes'])
+    # get all the Thellier data; the magnetization column is chosen for each specimen (make_plots)
+    thel_data = meas_df.dropna(subset=['method_codes'])
     thel_data = thel_data[thel_data['method_codes'].str.contains('LP-PI-TRM')]
-    specimens = meas_data.specimen.unique()  # list of specimen names
+    specimens = thel_data.specimen.unique()  # list of specimen names
     if len(specimens) == 0:
         print('there are no data for plotting')
         if image_records:
@@ -13489,12 +12523,48 @@ def hysteresis_magic(output_dir_path=".", input_dir_path="", spec_file="specimen
         return True, [spec_file]
 
 
-def sites_extract(site_file='sites.txt', directions_file='directions.xls',
-                  intensity_file='intensity.xls', info_file='site_info.xls',
+def _excel_file_name(file_name):
+    """
+    Get the name to write an Excel table to, switching a legacy .xls name to .xlsx.
+
+    pandas (2.0 and later) can no longer write the old .xls format, so a .xls
+    name is changed to .xlsx, which pandas writes with openpyxl.
+
+    Args:
+        file_name (str): requested output file name
+
+    Returns:
+        str: file_name, with a .xls extension replaced by .xlsx
+    """
+    root, ext = os.path.splitext(file_name)
+    if ext.lower() == '.xls':
+        print('pandas cannot write .xls files; writing', root + '.xlsx', 'instead')
+        return root + '.xlsx'
+    return file_name
+
+
+def _latex_file_name(file_name):
+    """
+    Get the name to write a LaTeX table to, switching an Excel extension to .tex.
+
+    Args:
+        file_name (str): requested output file name
+
+    Returns:
+        str: file_name, with a .xls or .xlsx extension replaced by .tex
+    """
+    root, ext = os.path.splitext(file_name)
+    if ext.lower() in ('.xls', '.xlsx'):
+        return root + '.tex'
+    return file_name
+
+
+def sites_extract(site_file='sites.txt', directions_file='directions.xlsx',
+                  intensity_file='intensity.xlsx', info_file='site_info.xlsx',
                   output_dir_path='.', input_dir_path='', latex=False):
     """
     Extracts directional and/or intensity data from a MagIC 3.0 format sites.txt file.
-    Default output format is an Excel file.
+    Default output format is an Excel (.xlsx) file, written with openpyxl.
     Optional latex format longtable file which can be uploaded to Overleaf or
     typeset with latex on your own computer.
 
@@ -13533,8 +12603,7 @@ def sites_extract(site_file='sites.txt', directions_file='directions.xls',
     dir_file = pmag.resolve_file_name(directions_file, output_dir_path)
     if len(dir_df):
         if latex:
-            if dir_file.endswith('.xls'):
-                dir_file = dir_file[:-4] + ".tex"
+            dir_file = _latex_file_name(dir_file)
             directions_out = open(dir_file, 'w+', errors="backslashreplace")
             directions_out.write(r'\documentclass{article}\n')
             directions_out.write('\\usepackage{booktabs}\n')
@@ -13545,6 +12614,7 @@ def sites_extract(site_file='sites.txt', directions_file='directions.xls',
             directions_out.write(r'\end{document}\n')
             directions_out.close()
         else:
+            dir_file = _excel_file_name(dir_file)
             dir_df.to_excel(dir_file, index=False)
     else:
         print("No directional data for output.")
@@ -13553,8 +12623,7 @@ def sites_extract(site_file='sites.txt', directions_file='directions.xls',
     int_df = map_magic.convert_site_dm3_table_intensity(sites_df)
     if len(int_df):
         if latex:
-            if intensity_file.endswith('.xls'):
-                intensity_file = intensity_file[:-4] + ".tex"
+            intensity_file = _latex_file_name(intensity_file)
             intensities_out = open(intensity_file, 'w+',
                                    errors="backslashreplace")
             intensities_out.write(r'\documentclass{article}\n')
@@ -13566,6 +12635,7 @@ def sites_extract(site_file='sites.txt', directions_file='directions.xls',
             intensities_out.write(r'\end{document}\n')
             intensities_out.close()
         else:
+            intensity_file = _excel_file_name(intensity_file)
             int_df.to_excel(intensity_file, index=False)
     else:
         print("No intensity data for output.")
@@ -13592,8 +12662,7 @@ def sites_extract(site_file='sites.txt', directions_file='directions.xls',
         nfo_df.columns = SiteCols
         nfo_df = nfo_df.astype(object).fillna("")
         if latex:
-            if info_file.endswith('.xls'):
-                info_file = info_file[:-4] + ".tex"
+            info_file = _latex_file_name(info_file)
             info_out = open(info_file, 'w+', errors="backslashreplace")
             info_out.write(r'\documentclass{article}\n')
             info_out.write('\\usepackage{booktabs}\n')
@@ -13604,6 +12673,7 @@ def sites_extract(site_file='sites.txt', directions_file='directions.xls',
             info_out.write(r'\end{document}\n')
             info_out.close()
         else:
+            info_file = _excel_file_name(info_file)
             nfo_df.to_excel(info_file, index=False)
     else:
         print("No location information for output.")
@@ -13611,18 +12681,18 @@ def sites_extract(site_file='sites.txt', directions_file='directions.xls',
     return True, [fname for fname in [info_file, intensity_file, dir_file] if fname]
 
 
-def specimens_extract(spec_file='specimens.txt', output_file='specimens.xls', landscape=False,
+def specimens_extract(spec_file='specimens.txt', output_file='specimens.xlsx', landscape=False,
                       longtable=False, output_dir_path='.', input_dir_path='', latex=False):
     """
     Extracts specimen results  from a MagIC 3.0 format specimens.txt file.
-    Default output format is an Excel file.
+    Default output format is an Excel (.xlsx) file, written with openpyxl.
     typeset with latex on your own computer.
 
     Parameters
     ___________
     spec_file : str, default "specimens.txt"
          input file name
-    output_file : str, default "specimens.xls"
+    output_file : str, default "specimens.xlsx"
          output file name
     landscape : boolean, default False
            if True output latex landscape table
@@ -13639,7 +12709,7 @@ def specimens_extract(spec_file='specimens.txt', output_file='specimens.xls', la
         [True,False],  data table error type : True if successful
 
     Effects :
-        writes xls or latex formatted tables for use in publications
+        writes Excel (.xlsx) or latex formatted tables for use in publications
     """
     input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, output_dir_path)
     try:
@@ -13655,8 +12725,7 @@ def specimens_extract(spec_file='specimens.txt', output_file='specimens.xls', la
         table_df = map_magic.convert_specimen_dm3_table(spec_df)
         out_file = pmag.resolve_file_name(output_file, output_dir_path)
         if latex:
-            if out_file.endswith('.xls'):
-                out_file = out_file.rsplit('.')[0] + ".tex"
+            out_file = _latex_file_name(out_file)
             info_out = open(out_file, 'w+', errors="backslashreplace")
             info_out.write(r'\documentclass{article}\n')
             info_out.write('\\usepackage{booktabs}\n')
@@ -13674,6 +12743,7 @@ def specimens_extract(spec_file='specimens.txt', output_file='specimens.xls', la
             info_out.write(r'\end{document}\n')
             info_out.close()
         else:
+            out_file = _excel_file_name(out_file)
             table_df.to_excel(out_file, index=False)
 
     else:
@@ -13681,17 +12751,17 @@ def specimens_extract(spec_file='specimens.txt', output_file='specimens.xls', la
     return True, [out_file]
 
 
-def criteria_extract(crit_file='criteria.txt', output_file='criteria.xls',
+def criteria_extract(crit_file='criteria.txt', output_file='criteria.xlsx',
                      output_dir_path='.', input_dir_path='', latex=False):
     """
     Extracts criteria  from a MagIC 3.0 format criteria.txt file.
-    Default output format is an Excel file.
+    Default output format is an Excel (.xlsx) file, written with openpyxl.
     typeset with latex on your own computer.
 
     Parameters:
         crit_file : str, default "criteria.txt"
             input file name
-        output_file : str, default "criteria.xls"
+        output_file : str, default "criteria.xlsx"
             output file name
         output_dir_path : str, default "."
             output file directory
@@ -13704,7 +12774,7 @@ def criteria_extract(crit_file='criteria.txt', output_file='criteria.xls',
         [True,False],  data table error type : True if successful
 
     Notes:
-        writes xls or latex formatted tables for use in publications
+        writes Excel (.xlsx) or latex formatted tables for use in publications
     """
     input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, output_dir_path)
     try:
@@ -13725,8 +12795,7 @@ def criteria_extract(crit_file='criteria.txt', output_file='criteria.xls',
         crit_df.columns = ['Table', 'Statistic', 'Threshold', 'Operation']
 
         if latex:
-            if out_file.endswith('.xls'):
-                out_file = out_file.rsplit('.')[0] + ".tex"
+            out_file = _latex_file_name(out_file)
             crit_df.loc[crit_df['Operation'].str.contains(
                 '<'), 'operation'] = 'maximum'
             crit_df.loc[crit_df['Operation'].str.contains(
@@ -13744,11 +12813,424 @@ def criteria_extract(crit_file='criteria.txt', output_file='criteria.xls',
             info_out.write(r'\end{document}\n')
             info_out.close()
         else:
+            out_file = _excel_file_name(out_file)
             crit_df.to_excel(out_file, index=False)
 
     else:
         print("No criteria for output.")
     return True, [out_file]
+
+
+_MEAN_FIT_CODES = ('DE-BFL', 'DE-BFL-A', 'DE-BFL-O', 'DE-BFP', 'DE-FM', 'DE-VM')
+# the columns of a site or location row that hold results rather than what the row describes
+_RESULT_PREFIXES = ('dir_', 'vgp_', 'pole_', 'int_', 'paleolat')
+_RESULT_COLUMNS = ('specimens', 'samples', 'sites', 'result_type', 'result_quality', 'method_codes',
+                   'software_packages', 'description', 'criteria')
+
+
+def _mean_number(value):
+    """value as a float, or None when it is empty or not a number"""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return None if np.isnan(number) else number
+
+
+def _mean_codes(values):
+    """the distinct method codes in a list of colon-delimited strings, in order"""
+    codes = []
+    for value in values:
+        for code in str(value if value is not None else '').split(':'):
+            code = code.strip()
+            if code and code != 'nan' and code not in codes:
+                codes.append(code)
+    return codes
+
+
+def _mean_read(path, dtype):
+    """a MagIC table as a DataFrame of text (empty cells ""), or None if there is no such file"""
+    if not os.path.isfile(path):
+        return None
+    df = cb.MagicDataFrame(path, dtype=dtype).df.reset_index(drop=True)
+    return df.astype(object).where(df.notna(), '')
+
+
+def _mean_is_result(row):
+    """True if a row of a sites or locations table holds a result (a direction, VGP, pole or intensity)"""
+    return any(str(row.get(col, '')).strip() not in ('', 'nan')
+               for col in row.index if col.startswith(_RESULT_PREFIXES))
+
+
+def _mean_key(row, key_columns):
+    """the component and coordinate system of a row, with 0, "0" and "0.0" alike"""
+    key = []
+    for col in key_columns:
+        value = str(row.get(col, '')).strip()
+        number = _mean_number(value)
+        key.append(str(int(number)) if col == 'dir_tilt_correction' and number is not None else value)
+    return tuple(key)
+
+
+def _mean_merge(existing, new, level, key_columns):
+    """
+    The table with the new result rows of each name in place of its rows of the same component and
+    coordinate system, and of its rows that hold no result: the new rows take the values of those
+    rows that describe the site or location (position, ages, geology ...).
+    """
+    if existing is None or not len(existing):
+        return new
+    rows = []
+    names = set(new[level])
+    for name, group in existing.groupby(level, sort=False):
+        if name not in names:
+            rows.append(group)
+            continue
+        described = group[~group.apply(_mean_is_result, axis=1)]
+        source = described if len(described) else group
+        carried = {col: value for col, value in source.iloc[0].items()
+                   if not col.startswith(_RESULT_PREFIXES) and col not in _RESULT_COLUMNS
+                   and str(value).strip() not in ('', 'nan')}
+        field_codes = [code for code in _mean_codes(source['method_codes'] if 'method_codes' in source else [])
+                       if not code.startswith(('DE-', 'LP-'))]
+        mine = new[new[level] == name].copy()
+        for col, value in carried.items():
+            if col not in mine or (mine[col].astype(str).str.strip() == '').all():
+                mine[col] = value
+        mine['method_codes'] = [':'.join(_mean_codes([codes] + field_codes)) for codes in mine['method_codes']]
+        keys = {_mean_key(row, key_columns) for _, row in mine.iterrows()}
+        kept = group[group.apply(_mean_is_result, axis=1)]
+        if len(kept):
+            retained = []
+            for _, row in kept.iterrows():
+                if _mean_key(row, key_columns) not in keys:
+                    retained.append(row)
+                    continue
+                if any(str(row.get(col, '')).strip() not in ('', 'nan')
+                       for col in row.index if col.startswith(('int_', 'paleolat'))):
+                    row = row.copy()
+                    for col in row.index:
+                        if col.startswith(('dir_', 'vgp_', 'pole_')) and col not in key_columns:
+                            row[col] = ''
+                    retained.append(row)
+            kept = pd.DataFrame(retained, columns=kept.columns)
+        rows.extend([kept, mine])
+    rows.append(new[~new[level].isin(set(existing[level]))])
+    out = pd.concat([r for r in rows if len(r)], ignore_index=True, sort=False)
+    return out.astype(object).where(out.notna(), '')
+
+
+def site_means_magic(dir_path=".", input_dir_path="", spec_file="specimens.txt", samp_file="samples.txt",
+                     site_file="sites.txt", out_file="", coords=(0, 100), components=None,
+                     include_bad=False, write=True, average_by="specimens"):
+    """
+    Average the directions of the specimens table into the site means of the sites table.
+
+    The specimen directions (lines and planes, e.g. from Demag GUI, from a
+    lab-format converter or from a Paleomagnetism.org .col file) are taken as
+    they are in the specimens table, without fitting again. For each site,
+    component (dir_comp) and coordinate system, the mean is that of McFadden
+    and McElhinny (1988) for lines and planes (pmag.dolnp). Optionally, first
+    calculate a mean for each sample and average those equally at the site.
+    A sample with only one plane contributes that plane to the site mean; a
+    site with a single plane has no mean direction. Where the sites table gives
+    the site latitude and longitude, the VGP is calculated with pmag.dia_vgp.
+
+    Parameters
+    ----------
+    dir_path : str
+        output directory, default "."
+    input_dir_path : str
+        input directory IF different from dir_path, default ""
+    spec_file : str
+        specimens table, default "specimens.txt"
+    samp_file : str
+        samples table, which gives the site of each sample, default "samples.txt"
+    site_file : str
+        sites table that the means are added to, default "sites.txt"
+    out_file : str
+        output sites table, default "": site_file in dir_path
+    coords : sequence of int
+        coordinate systems averaged: 0 geographic, 100 tilt-corrected, -1
+        specimen; default (0, 100)
+    components : sequence of str
+        the components (dir_comp) averaged, default None: every component
+    include_bad : bool
+        include specimen directions with result_quality "b", default False
+    write : bool
+        write the sites table, default True
+    average_by : {"specimens", "samples"}
+        Average specimen directions directly (default), or average specimens
+        within each sample and give each sample equal weight at the site.
+        Sample identifiers are required for sample-weighted means. The
+        intermediate sample means are not written to the samples table.
+
+    Returns
+    -------
+    DataFrame of the site means (empty when there are none). Each row has
+    dir_comp_name, dir_tilt_correction, dir_dec, dir_inc, dir_alpha95, dir_k,
+    dir_r, dir_n_specimens (with dir_n_specimens_lines and
+    dir_n_specimens_planes), dir_n_samples, the specimens and samples
+    averaged, the VGP (vgp_lat, vgp_lon, vgp_dp, vgp_dm) where the site has a
+    position, and method_codes DE-FM (or DE-FM-LP with planes), DE-DI with a
+    VGP, and the lab protocol codes of the specimens. Specimen counts always
+    describe the underlying specimen directions, even when averaging samples.
+
+    Raises
+    ------
+    ValueError
+        If average_by is invalid or a sample-weighted input lacks a sample name.
+
+    Info
+    ----
+    The sites table written keeps every row of the sites without new means.
+    For a site with new means, a row of the same component and coordinate
+    system is replaced, and so is a row that holds no result: its values
+    (position, ages, geology, lithology ...) are copied to the new rows.
+    Other result rows of the site (e.g. intensities) are kept.
+    """
+    if average_by not in ('specimens', 'samples'):
+        raise ValueError("average_by must be 'specimens' or 'samples'")
+    input_dir_path, dir_path = pmag.fix_directories(input_dir_path, dir_path)
+    specimens = _mean_read(pmag.resolve_file_name(spec_file, input_dir_path), 'specimens')
+    if specimens is None or not len(specimens):
+        print('-W- no specimens table in', input_dir_path)
+        return pd.DataFrame()
+    samples = _mean_read(pmag.resolve_file_name(samp_file, input_dir_path), 'samples')
+    site_path = pmag.resolve_file_name(site_file, input_dir_path)
+    sites = _mean_read(site_path, 'sites')
+
+    # the site of each specimen, from the samples table (or the specimens table)
+    site_of = {}
+    if samples is not None and {'sample', 'site'} <= set(samples.columns):
+        site_of = {s: t for s, t in zip(samples['sample'], samples['site']) if str(t).strip()}
+    rows = []
+    for _, row in specimens.iterrows():
+        codes = _mean_codes([row.get('method_codes', '')])
+        fit = [code for code in codes if code in _MEAN_FIT_CODES]
+        dec, inc = _mean_number(row.get('dir_dec')), _mean_number(row.get('dir_inc'))
+        tilt = _mean_number(row.get('dir_tilt_correction'))
+        if not fit or dec is None or inc is None or tilt is None or int(tilt) not in [int(c) for c in coords]:
+            continue
+        if any(code.startswith('LP-PI') for code in codes):
+            continue
+        if not include_bad and str(row.get('result_quality', '')).strip() == 'b':
+            continue
+        component = str(row.get('dir_comp', '')).strip()
+        if components is not None and component not in components:
+            continue
+        site = str(row.get('site', '')).strip() or site_of.get(row.get('sample'), '')
+        if not site:
+            continue
+        rows.append({'site': site, 'dir_comp_name': component, 'dir_tilt_correction': int(tilt),
+                     'dir_dec': dec, 'dir_inc': inc, 'dir_type': 'p' if 'DE-BFP' in fit else 'l',
+                     'specimen': row['specimen'], 'sample': row.get('sample', ''),
+                     'codes': [code for code in codes if code.startswith('LP-')]})
+    if not rows:
+        print('-W- no specimen directions to average in', spec_file)
+        return pd.DataFrame()
+
+    position, location = {}, {}
+    if sites is not None and 'site' in sites:
+        for _, row in sites.iterrows():
+            lat, lon = _mean_number(row.get('lat')), _mean_number(row.get('lon'))
+            if lat is not None and lon is not None:
+                position.setdefault(row['site'], (lat, lon))
+            if str(row.get('location', '')).strip():
+                location.setdefault(row['site'], row['location'])
+
+    means = []
+    directions = pd.DataFrame(rows).drop_duplicates(subset=['specimen', 'dir_comp_name', 'dir_tilt_correction'])
+    if average_by == 'samples' and (directions['sample'].astype(str).str.strip() == '').any():
+        missing = directions.loc[directions['sample'].astype(str).str.strip() == '', 'specimen']
+        raise ValueError("Sample identifiers required for sample-weighted means: {}".format(
+            ', '.join(missing.astype(str))))
+    for (site, component, tilt), group in directions.groupby(['site', 'dir_comp_name', 'dir_tilt_correction'],
+                                                            sort=False):
+        records = group[['dir_dec', 'dir_inc', 'dir_tilt_correction', 'dir_type']].to_dict('records')
+        specimen_lines = sum(rec['dir_type'] == 'l' for rec in records)
+        specimen_planes = len(records) - specimen_lines
+        if average_by == 'samples':
+            records = []
+            for _, sample in group.groupby('sample', sort=False):
+                sample_records = sample[['dir_dec', 'dir_inc', 'dir_tilt_correction', 'dir_type']].to_dict('records')
+                sample_mean = pmag.dolnp(sample_records, 'dir_type')
+                single_plane = int(sample_mean['n_lines']) == 0 and int(sample_mean['n_planes']) == 1
+                records.append({'dir_dec': float(sample_mean['dec']), 'dir_inc': float(sample_mean['inc']),
+                                'dir_tilt_correction': tilt, 'dir_type': 'p' if single_plane else 'l'})
+        lnp = pmag.dolnp(records, 'dir_type')
+        n_lines, n_planes = int(lnp['n_lines']), int(lnp['n_planes'])
+        if n_lines == 0 and n_planes == 1:
+            continue  # the pole of a single plane is not a direction
+        mean = {'site': site, 'dir_comp_name': component, 'dir_tilt_correction': str(tilt),
+                'dir_dec': round(float(lnp['dec']), 1), 'dir_inc': round(float(lnp['inc']), 1),
+                'dir_n_specimens': str(specimen_lines + specimen_planes),
+                'dir_n_specimens_lines': str(specimen_lines),
+                'dir_n_specimens_planes': str(specimen_planes),
+                'dir_n_samples': str(len(set(group['sample']) - {''})),
+                'specimens': ':'.join(group['specimen']),
+                'samples': ':'.join(dict.fromkeys(s for s in group['sample'] if s)),
+                'result_type': 'a', 'result_quality': 'g', 'citations': 'This study',
+                'software_packages': pmag.get_version()}
+        for key, col, digits in (('alpha95', 'dir_alpha95', 1), ('K', 'dir_k', 1), ('R', 'dir_r', 4)):
+            value = _mean_number(lnp.get(key))
+            if value is not None and np.isfinite(value):
+                mean[col] = round(value, digits)
+        codes = _mean_codes([':'.join(c) for c in group['codes']]) + ['DE-FM-LP' if n_planes else 'DE-FM']
+        if site in location:
+            mean['location'] = location[site]
+        if site in position:
+            lat, lon = position[site]
+            plon, plat, dp, dm = pmag.dia_vgp(mean['dir_dec'], mean['dir_inc'], mean.get('dir_alpha95', 0.),
+                                              lat, lon)
+            mean.update(vgp_lat=round(plat, 1), vgp_lon=round(plon % 360., 1))
+            if 'dir_alpha95' in mean:
+                mean.update(vgp_dp=round(dp, 1), vgp_dm=round(dm, 1))
+            codes.append('DE-DI')
+        mean['method_codes'] = ':'.join(codes)
+        means.append(mean)
+    means = pd.DataFrame(means)
+    if not len(means):
+        print('-W- no site means: each site has a single plane only')
+        return means
+    if write:
+        merged = _mean_merge(sites, means, 'site', ('dir_comp_name', 'dir_tilt_correction'))
+        out = pmag.resolve_file_name(out_file or os.path.basename(site_file), dir_path)
+        cb.MagicDataFrame(dtype='sites', df=merged).write_magic_file(custom_name=out, dir_path=dir_path)
+    return means
+
+
+def location_means_magic(dir_path=".", input_dir_path="", site_file="sites.txt", loc_file="locations.txt",
+                         out_file="", coords=(0, 100), components=None, common_polarity=True,
+                         include_bad=False, write=True):
+    """
+    Average the site means of the sites table into the mean directions and poles of the locations table.
+
+    For each location, component (dir_comp_name) and coordinate system, the
+    mean direction is the Fisher mean of the site mean directions and the
+    pole the Fisher mean of their VGPs (pmag.fisher_mean). Site means are
+    made with site_means_magic or another program (e.g. Demag GUI).
+
+    Parameters
+    ----------
+    dir_path : str
+        output directory, default "."
+    input_dir_path : str
+        input directory IF different from dir_path, default ""
+    site_file : str
+        sites table with the site means, default "sites.txt"
+    loc_file : str
+        locations table that the means are added to, default "locations.txt"
+    out_file : str
+        output locations table, default "": loc_file in dir_path
+    coords : sequence of int
+        coordinate systems averaged: 0 geographic, 100 tilt-corrected, -1
+        specimen; default (0, 100)
+    components : sequence of str
+        the components (dir_comp_name) averaged, default None: every component
+    common_polarity : bool
+        bring the directions (and VGPs) to a common polarity before averaging,
+        about their principal axis (pmag.flip), default True. The share of
+        VGPs inverted is written to pole_reversed_perc.
+    include_bad : bool
+        include site means with result_quality "b", default False
+    write : bool
+        write the locations table, default True
+
+    Returns
+    -------
+    DataFrame of the location means (empty when there are none). Each row has
+    dir_tilt_correction, dir_dec, dir_inc, dir_alpha95, dir_k, dir_r,
+    dir_n_sites, dir_n_specimens, the sites averaged and, with two or more
+    VGPs, the pole (pole_lat, pole_lon, pole_alpha95, pole_k, pole_r,
+    pole_n_sites, pole_reversed_perc); pole_comp_name and the description name
+    the component. Method codes: DE-FM, DE-VGP with a pole, and the lab
+    protocol codes of the sites. Infinite k values are omitted, as for site means.
+
+    Info
+    ----
+    The locations table written keeps every row of the locations without new
+    means. For a location with new means, a row of the same component and
+    coordinate system is replaced, and so is a row that holds no result: its
+    values (bounds, location type, ages, geology ...) are copied to the new
+    rows.
+    """
+    input_dir_path, dir_path = pmag.fix_directories(input_dir_path, dir_path)
+    sites = _mean_read(pmag.resolve_file_name(site_file, input_dir_path), 'sites')
+    if sites is None or not {'site', 'location', 'dir_dec', 'dir_inc'} <= set(sites.columns):
+        print('-W- no site means in', site_file)
+        return pd.DataFrame()
+    locations = _mean_read(pmag.resolve_file_name(loc_file, input_dir_path), 'locations')
+
+    rows = []
+    for _, row in sites.iterrows():
+        dec, inc = _mean_number(row.get('dir_dec')), _mean_number(row.get('dir_inc'))
+        tilt = _mean_number(row.get('dir_tilt_correction'))
+        if dec is None or inc is None or tilt is None or int(tilt) not in [int(c) for c in coords]:
+            continue
+        if not str(row.get('location', '')).strip():
+            continue
+        if not include_bad and str(row.get('result_quality', '')).strip() == 'b':
+            continue
+        component = str(row.get('dir_comp_name', '')).strip()
+        if components is not None and component not in components:
+            continue
+        rows.append({'location': row['location'], 'component': component, 'tilt': int(tilt), 'site': row['site'],
+                     'dir': [dec, inc], 'vgp': [_mean_number(row.get('vgp_lon')), _mean_number(row.get('vgp_lat'))],
+                     'n_specimens': _mean_number(row.get('dir_n_specimens')) or 0,
+                     'codes': [c for c in _mean_codes([row.get('method_codes', '')]) if c.startswith('LP-')]})
+    if not rows:
+        print('-W- no site means to average in', site_file)
+        return pd.DataFrame()
+
+    def unify(block):
+        """the directions brought to the polarity of the majority, and the number inverted"""
+        if not common_polarity or len(block) < 2:
+            return block, 0
+        normal, reverse = pmag.flip(block)
+        if len(reverse) > len(normal):  # pmag.flip takes the sign of the principal axis
+            return [[(d + 180.) % 360., -i] for d, i in normal + reverse], len(normal)
+        return normal + reverse, len(reverse)
+
+    means = []
+    frame = pd.DataFrame(rows).drop_duplicates(subset=['location', 'component', 'tilt', 'site'])
+    for (location, component, tilt), group in frame.groupby(['location', 'component', 'tilt'], sort=False):
+        block, _ = unify([list(d) for d in group['dir']])
+        fpars = pmag.fisher_mean(block)
+        mean = {'location': location, 'dir_tilt_correction': str(tilt),
+                'dir_dec': round(fpars['dec'], 1), 'dir_inc': round(fpars['inc'], 1),
+                'dir_n_sites': str(len(block)), 'dir_n_specimens': str(int(group['n_specimens'].sum())),
+                'sites': ':'.join(group['site']), 'result_type': 'a', 'result_quality': 'g',
+                'citations': 'This study', 'software_packages': pmag.get_version(),
+                'description': '{} component'.format(component) if component else ''}
+        if len(block) > 1:
+            mean.update(dir_alpha95=round(fpars['alpha95'], 1), dir_r=round(fpars['r'], 4))
+            k = _mean_number(fpars['k'])
+            if k is not None and np.isfinite(k):
+                mean['dir_k'] = round(k, 1)
+        codes = _mean_codes([':'.join(c) for c in group['codes']]) + ['DE-FM']
+        vgps = [list(v) for v in group['vgp'] if v[0] is not None and v[1] is not None]
+        if len(vgps) > 1:
+            vgps, inverted = unify(vgps)
+            ppars = pmag.fisher_mean(vgps)
+            mean.update(pole_lat=round(ppars['inc'], 1), pole_lon=round(ppars['dec'] % 360., 1),
+                        pole_alpha95=round(ppars['alpha95'], 1), pole_r=round(ppars['r'], 4),
+                        pole_n_sites=str(len(vgps)), pole_comp_name=component,
+                        pole_reversed_perc=round(100. * inverted / len(vgps), 1))
+            k = _mean_number(ppars['k'])
+            if k is not None and np.isfinite(k):
+                mean['pole_k'] = round(k, 1)
+            codes.append('DE-VGP')
+        elif component:
+            mean['pole_comp_name'] = component
+        mean['method_codes'] = ':'.join(codes)
+        means.append(mean)
+    means = pd.DataFrame(means)
+    if write:
+        merged = _mean_merge(locations, means, 'location', ('pole_comp_name', 'dir_tilt_correction'))
+        out = pmag.resolve_file_name(out_file or os.path.basename(loc_file), dir_path)
+        cb.MagicDataFrame(dtype='locations', df=merged).write_magic_file(custom_name=out, dir_path=dir_path)
+    return means
 
 
 def eqarea_magic(in_file='sites.txt', dir_path=".", input_dir_path="",

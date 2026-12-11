@@ -6,6 +6,7 @@
 import wx
 import wx.grid
 import os
+import shlex
 import subprocess
 import sys
 from pmagpy import pmag
@@ -234,11 +235,10 @@ class combine_magic_dialog(wx.Frame):
     def on_okButton(self,event):
         os.chdir(self.WD) # make sure OS is working in self.WD (Windows issue)
         files_text=self.bSizer0.file_paths.GetValue()
-        files=files_text.strip('\n').replace(" ","")
-        if files:
-            files = files.split('\n')
-            files = [os.path.join(self.WD, f) for f in files]
-        COMMAND="combine_magic.py -F measurements.txt -f %s"%(" ".join(files) )
+        # one path per line; spaces within a path are significant
+        files = [f.strip() for f in files_text.splitlines() if f.strip()]
+        files = [os.path.join(self.WD, f) for f in files]
+        COMMAND="combine_magic.py -F measurements.txt -f %s"%(" ".join(shlex.quote(f) for f in files))
 
         if ipmag.combine_magic(files, 'measurements.txt', data_model=3.0):
             MSG="%i file are merged to one MagIC format file:\n measurements.txt.\n\nSee Terminal/message window for errors"%(len(files))
@@ -355,10 +355,9 @@ class combine_everything_dialog(wx.Frame):
         for bSizer in self.file_dias:
             full_list = bSizer.file_paths.GetValue()
             file_name = bSizer.text
-            files = full_list.strip('\n').replace(" ", "")
-            if files:
-                files = files.split('\n')
-            else:
+            # one path per line; spaces within a path are significant
+            files = [f.strip() for f in full_list.splitlines() if f.strip()]
+            if not files:
                 print('No files of {} type found, skipping'.format(file_name))
                 continue
             res = ipmag.combine_magic(files, file_name, data_model=3.0)
@@ -992,6 +991,10 @@ class convert_CIT_files_to_MagIC(convert_files_to_MagIC):
         TEXT="Number of measurement orientations (default=8)"
         self.bSizer9 = pw.labeled_text_field(pnl, TEXT)
 
+        #---sizer 10 ----
+        TEXT="Instrument code (optional, e.g. LAB-instrument):"
+        self.bSizer10 = pw.labeled_text_field(pnl, TEXT)
+
         #---buttons ---
         hboxok = pw.btn_panel(self, pnl)
 
@@ -1008,6 +1011,7 @@ class convert_CIT_files_to_MagIC(convert_files_to_MagIC):
         vbox.Add(self.bSizer6, flag=wx.ALIGN_LEFT|wx.TOP, border=10)
         vbox.Add(self.bSizer7, flag=wx.ALIGN_LEFT|wx.TOP, border=10)
         vbox.Add(self.bSizer9, flag=wx.ALIGN_LEFT|wx.TOP, border=10)
+        vbox.Add(self.bSizer10, flag=wx.ALIGN_LEFT|wx.TOP, border=10)
         vbox.AddSpacer(10)
         vbox.Add(wx.StaticLine(self.panel), 0, wx.ALL|wx.EXPAND, 5)
         vbox.Add(hboxok, flag=wx.ALIGN_CENTER)
@@ -1093,7 +1097,12 @@ class convert_CIT_files_to_MagIC(convert_files_to_MagIC):
             except ValueError:
                 pw.simple_warning("value for number of measured orienations must be a positive integer")
 
-        COMMAND = "cit_magic.py -WD {} -f {} -F {} {} {} {} {} -ncn {} {} -Fsp {} -Fsa {} -Fsi {} -Flo {} {} {} {} -mno {}".format(wd, CIT_file, outfile, particulars, spec_num, loc_name, user, ncn, ID, spec_outfile, samp_outfile, site_outfile, loc_outfile, replicate, dc_flag, dc_params, meas_n_orient)
+        instrument = self.bSizer10.return_value()
+        if instrument:
+            options_dict['instrument'] = instrument
+            instrument = "-inst " + instrument
+
+        COMMAND = "cit_magic.py -WD {} -f {} -F {} {} {} {} {} -ncn {} {} -Fsp {} -Fsa {} -Fsi {} -Flo {} {} {} {} -mno {} {}".format(wd, CIT_file, outfile, particulars, spec_num, loc_name, user, ncn, ID, spec_outfile, samp_outfile, site_outfile, loc_outfile, replicate, dc_flag, dc_params, meas_n_orient, instrument)
         # to run as module:
         program_ran, error_message = convert.cit(**options_dict)
         if program_ran:

@@ -8,7 +8,7 @@ shared_version_requirement = f'pmagpy=={version_num}'
 # skip the html header at the top of README.md
 with open('README.md', encoding='utf-8') as f:
     lines = f.readlines()[14:]
-    long_description = "\n".join(lines)
+    long_description = "".join(lines)
 
 
 setup(
@@ -16,6 +16,7 @@ setup(
     version=version_num,
     description='Analysis tools for paleo/rock magnetic data',
     long_description=long_description,
+    long_description_content_type='text/markdown',
     url='https://github.com/PmagPy/PmagPy',
     author='PmagPy team',
     author_email='ltauxe@ucsd.edu',
@@ -25,16 +26,13 @@ setup(
         'Development Status :: 4 - Beta',
         'License :: OSI Approved :: BSD License',
         'Programming Language :: Python :: 3',
-        'Programming Language :: Python :: 3.9',
-        'Programming Language :: Python :: 3.10',
-        'Programming Language :: Python :: 3.11',
         'Programming Language :: Python :: 3.12',
         'Programming Language :: Python :: 3.13',
     ],
 
     keywords='geology paleomagnetism',
 
-    python_requires='>=3.9',
+    python_requires='>=3.12',
 
     install_requires=[
         shared_version_requirement,
@@ -49,7 +47,7 @@ setup(
         'maps': ['pmagpy[maps]'],
     },
 
-    packages=find_packages(exclude=['pmagpy', 'pmag_env', 'pmagpy_tests']),
+    packages=find_packages(exclude=['pmagpy', 'pmag_env']),
     include_package_data=True,
 
     scripts=['bin/pmag_gui_anaconda', 'bin/magic_gui_anaconda',
