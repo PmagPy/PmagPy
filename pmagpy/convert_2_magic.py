@@ -1778,7 +1778,9 @@ def agm(agm_file, dir_path=".", input_dir_path="",
     instrument : str
         instrument name, default ""
     bak : bool
-       IRM backfield curve, default False
+       IRM backfield curve, default False. The remanence column of the file
+       is written as magn_moment (in 2900 ASCII files the third column; the
+       second is the moment measured in the back field)
     syn : bool
        synthetic, default False
     syntype : str
@@ -1790,7 +1792,9 @@ def agm(agm_file, dir_path=".", input_dir_path="",
     theta : str
        theta, orientation of applied field to sample ,default='0'
     fmt: str
-        input format, options: ('new', 'old', 'xy', default 'new')
+        input format, options: ('new', 'old', 'xy', default 'new');
+        unless 'xy' is given, the format is set from the file: 'old' for
+        files that start with "Model 2900 ASCII Data File", 'new' otherwise
     user : user name
 
     Returns
@@ -1823,8 +1827,8 @@ def agm(agm_file, dir_path=".", input_dir_path="",
     input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, dir_path)
     specnum = - int(specnum)
     if not specimen:
-        # grab the specimen name from the input file name
-        specimen = agm_file.split('.')[0]
+        # grab the specimen name from the input file name (without its folder)
+        specimen = os.path.basename(agm_file).split('.')[0]
     if not meas_outfile:
         meas_outfile = specimen + '.magic'
     if not spec_outfile:
@@ -1874,8 +1878,15 @@ def agm(agm_file, dir_path=".", input_dir_path="",
         print(__doc__)
         print("agm_file field is required option")
         return False, "agm_file field is required option"
-    if "ASCII" not in Data[0] and fmt != 'xy':
-        fmt = 'new'
+    if fmt != 'xy':
+        # the old MicroMag 2900 ASCII files start with "Model 2900 ASCII Data File"
+        if "ASCII" in Data[0]:
+            fmt = 'old'
+        else:
+            fmt = 'new'
+    # column of the moment written to magn_moment: for a back-field curve the
+    # remanence (measured after the field is switched off), not the moment in the field
+    moment_col = 1
     measnum, start, end = 1, 0, 0
     if fmt == 'new':  # new Micromag formatted file
         end = 2
@@ -1888,15 +1899,22 @@ def agm(agm_file, dir_path=".", input_dir_path="",
                 phi = rec[-1]
             if "Raw" in rec:
                 start = skip + 2
-            if ("Field" in rec) and ("Moment" in rec) and (not start):
+            if ("Field" in rec) and (("Moment" in rec) or ("Remanence" in rec)) and (not start):
                 start = skip + 2
-                break
-            if ("Field" in rec) and ("Remanence" in rec) and (not start):
-                start = skip + 2
+                if meth == "LP-IRM-DCD":
+                    if "Remanence" in rec:
+                        moment_col = rec.index("Remanence")
+                    else:
+                        print('-W- {}: back-field file without a Remanence column; '
+                              'the moment column is written as the remanence'.format(agm_file))
                 break
     elif fmt == 'old':
         start = 2
         end = 1
+        # a back-field (.irm) line of the 2900 ASCII format is field, moment
+        # in the field and remanence; a hysteresis (.agm) line is field and moment
+        if meth == "LP-IRM-DCD":
+            moment_col = 2
 
     MeasRecs, SpecRecs, SampRecs, SiteRecs, LocRecs = [], [], [], [], []
     version_num = pmag.get_version()
@@ -1990,11 +2008,17 @@ def agm(agm_file, dir_path=".", input_dir_path="",
             else:
                 MeasRec['meas_field_dc'] = '0'
                 MeasRec['treat_dc_field'] = '%10.3e' % (field)
+            if len(rec) <= moment_col or not rec[moment_col].strip():
+                message = '{}: no moment in column {} of line: {}'.format(
+                    agm_file, moment_col + 1, line.strip())
+                print('-E- ' + message)
+                return False, message
+            moment = rec[moment_col]
             if units == 'cgs':
                 MeasRec['magn_moment'] = '%10.3e' % (
-                    float(rec[1]) * 1e-3)  # convert from emu to Am^2
+                    float(moment) * 1e-3)  # convert from emu to Am^2
             else:
-                MeasRec['magn_moment'] = '%10.3e' % (float(rec[1]))  # Am^2
+                MeasRec['magn_moment'] = '%10.3e' % (float(moment))  # Am^2
             MeasRec['treat_temp'] = '273'  # temp in kelvin
             MeasRec['meas_temp'] = '273'  # temp in kelvin
             MeasRec['quality'] = 'g'
@@ -11026,7 +11050,8 @@ def mst(infile, spec_name='unknown', dir_path=".", input_dir_path="",
     samp_con : str
         sample/site naming convention, default '1', see info below
     labfield : float
-        DC_FIELD in Tesla, default : .5
+        field applied during the measurement in tesla, written to
+        meas_field_dc, default : .5
     location : str
         location name, default "unknown"
     syn : bool
@@ -11098,7 +11123,7 @@ def mst(infile, spec_name='unknown', dir_path=".", input_dir_path="",
     if data_model_num == 2:
         loc_col = "er_location_name"
         software_col = "magic_software_packages"
-        treat_dc_col = "treatment_dc_field"
+        field_dc_col = "treatment_dc_field"
         meas_temp_col = "measurement_temp"
         meth_codes_col = "magic_method_codes"
         meas_magnitude_col = "measurement_magnitude"
@@ -11118,7 +11143,7 @@ def mst(infile, spec_name='unknown', dir_path=".", input_dir_path="",
     else:
         loc_col = "location"
         software_col = "software_packages"
-        treat_dc_col = "treat_dc_field"
+        field_dc_col = "meas_field_dc"  # the field applied during the measurement
         meas_temp_col = "meas_temp"
         meth_codes_col = "method_codes"
         meas_magnitude_col = "magn_uncal"
@@ -11145,7 +11170,7 @@ def mst(infile, spec_name='unknown', dir_path=".", input_dir_path="",
             if syn == 0:
                 MagRec[loc_col] = location
             MagRec[software_col] = version_num
-            MagRec[treat_dc_col] = labfield
+            MagRec[field_dc_col] = labfield
             rec = line.split()
             T = float(rec[0])
             MagRec[meas_temp_col] = '%8.3e' % (
@@ -15305,7 +15330,7 @@ def utrecht(mag_file, dir_path=".",  input_dir_path="", meas_file="measurements.
 
 ### XPEEM experiments
 
-def xpeem(output_dir_path="", input_dir_path="", spec_name="", spec_id="", spec_type="", citation="", spec_age="", spec_age_1s="", dating_method="", dating_unit="", method="", sitenames=[''], nb_samples=[''], paleoint=[''], paleoint_1s=[''], x_spacing=float(), y_spacing=float(), meas_num=int(), exp_num=int()):
+def xpeem(output_dir_path="", input_dir_path="", spec_name="", spec_id="", spec_type="", citation="This study", spec_age="", spec_age_1s="", dating_method="GM-ARAR", dating_unit="Ga", method="LP-XPEEM-3", sitenames=[''], nb_samples=[''], paleoint=[''], paleoint_1s=[''], x_spacing=9.488e-9, y_spacing=9.709e-9, meas_num=1, exp_num=1):
     """
     Creates MagIC header file and converts average XPEEM text files into MagIC format for contribution to the MagIC database. The input text files are created from XPEEM average images and must be labelled as follows:
             identifier for the meteorite + interface + location (2 digit) + "-" + rotation (starting with "r") + energy level (on/off) + polarization (L/R)
@@ -15355,9 +15380,11 @@ def xpeem(output_dir_path="", input_dir_path="", spec_name="", spec_id="", spec_
 
     Returns
     -----------
-    type - int : True or False indicating if conversion was successful
+    type - Tuple : (True or False indicating if conversion was successful,
+        the folder of the measurement files or an error message)
     """
 
+    input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, output_dir_path)
     Header = dict()
     Header["name"] = spec_name
     Header["loc"] = spec_id
@@ -15374,7 +15401,7 @@ def xpeem(output_dir_path="", input_dir_path="", spec_name="", spec_id="", spec_
     Header["paleoint_1s"] = paleoint_1s
     Header["samples"] = [[str(k).zfill(2) for k in np.arange(1,Header["nbsamples"][j]+1)] for j in np.arange(len(Header["nbsamples"]))]
 
-    fp_header = open(output_dir_path+'/'+Header["name"]+'_MagIC_header.txt','w')
+    fp_header = open(os.path.join(output_dir_path, Header["name"]+'_MagIC_header.txt'),'w')
     ## Tab delimited locations ##
     fp_header.write('tab delimited'+'\t'+'locations'+'\n')
     fp_header.write('location'+'\t'+'location_type'+'\t'+'geologic_classes'+'\t'+'lithologies'+'\t'+'lat_s'+'\t'+'lat_n'+'\t'+'lon_w'+'\t'+'lon_e'+'\t'+'method_codes'+'\t'+'age'+'\t'+'age_sigma'+'\t'+'age_unit'+'\n')
@@ -15430,15 +15457,29 @@ def xpeem(output_dir_path="", input_dir_path="", spec_name="", spec_id="", spec_
         text_files_list.remove('measurements')
     if Header["name"]+'_MagIC_header.txt' in text_files_list:
         text_files_list.remove(Header["name"]+'_MagIC_header.txt')
-    if not os.path.exists(output_dir_path+'/measurements'):
-        os.mkdir(output_dir_path+'/measurements')
+    meas_dir = os.path.join(output_dir_path, 'measurements')
+    if not os.path.exists(meas_dir):
+        os.mkdir(meas_dir)
 
     for file in sorted(text_files_list):
-        if file.split('.')[1] == 'txt':
-            experiment_name=file.split('.')[0]
+        experiment_name, extension = os.path.splitext(file)
+        if extension == '.txt' and os.path.isfile(os.path.join(input_dir_path, file)):
             print(("file=",file))
             specimen=file.split('-')[0]
-            mf=open(output_dir_path+'/measurements/measurements'+str(exp_num)+'.txt','w')
+            xf=open(os.path.join(input_dir_path, file),'r')
+            line = xf.readline()
+            if ',' in line:
+                split_char=','
+            elif '\t' in line:
+                split_char='\t'
+            elif '  ' in line:
+                split_char=None  # any run of spaces
+            else:
+                message = '{}: the separator between values is not a comma, tab, or two spaces'.format(file)
+                print('-E- ' + message)
+                xf.close()
+                return False, message
+            mf=open(os.path.join(meas_dir, 'measurements'+str(exp_num)+'.txt'),'w')
             mf.write('tab\tmeasurements\n')
             mf.write('* experiment\t'+experiment_name+'\n')
             mf.write('* specimen\t'+ specimen+'\n')
@@ -15448,24 +15489,18 @@ def xpeem(output_dir_path="", input_dir_path="", spec_name="", spec_id="", spec_
             mf.write('* citations\t'+ Header["citation"]+'\n')
             mf.write('* derived_value\t'+ 'XPEEM,*,10.1088/1742-6596/430/1/012127\n')
             mf.write('measurement\tderived_value\tmeas_pos_x\tmeas_pos_y\n')
-            xf=open(output_dir_path+'/'+file,'r')
-            line = xf.readline()
-            if ',' in line:
-                split_char=','
-            elif '\t' in line:
-                split_char='\t'
-            elif '  ' in line:
-                split_char='  '
-            else:
-                print('The separator between values is not a comma, tab, or two spaces. Exiting.')
-                exit()
             y=0
             while line != "":
-                line=line[:-1]  #remove newline
+                line=line.rstrip('\r\n')
+                if not line.strip():  # blank line
+                    line = xf.readline()
+                    continue
                 values=line.split(split_char)
+                if values[-1].strip() == '':  # separator at the end of the line
+                    values = values[:-1]
                 x=0
                 for value in values:
-                    mline=str(meas_num)+'\t'+value+'\t'+str.format("{0:.7e}",x*x_spacing)+'\t'+str.format("{0:.7e}",y*y_spacing)+'\n'
+                    mline=str(meas_num)+'\t'+value.strip()+'\t'+str.format("{0:.7e}",x*x_spacing)+'\t'+str.format("{0:.7e}",y*y_spacing)+'\n'
                     mf.write(mline)
                     x+=1
                     meas_num+=1
@@ -15475,7 +15510,7 @@ def xpeem(output_dir_path="", input_dir_path="", spec_name="", spec_id="", spec_
             xf.close()
             mf.close()
 
-    return True
+    return True, meas_dir
 
 def vftb(vftb_file, dir_path=".", input_dir_path="",
         meas_outfile="", spec_outfile="", samp_outfile="",
