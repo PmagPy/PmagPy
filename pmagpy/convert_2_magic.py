@@ -5358,6 +5358,7 @@ def iodp_dscr_lore(dscr_file,dscr_ex_file="", dir_path=".", input_dir_path="",vo
         return False, ""
     LORE_specimens=list(specimens_df.specimen.unique())
     in_df=pd.read_csv(dscr_file)
+    in_df.columns=[iodp_header_label(col) for col in in_df.columns]
     lore_columns=['Timestamp (UTC)','Treatment Type','Treatment Value','Test No.','Comments',
                   'Declination background & drift corrected (deg)',
                   'Inclination background & drift corrected (deg)',
@@ -6678,6 +6679,7 @@ def iodp_srm_lore(srm_file, dir_path=".", input_dir_path="",noave=False,comp_dep
         return False, 'input file not found: ' + srm_file
     spec_file = pmag.resolve_file_name(spec_file, dir_path)
     in_df=pd.read_csv(srm_file,header=0)
+    in_df.columns=[iodp_header_label(col) for col in in_df.columns]
     lore_columns=['Timestamp (UTC)','Treatment Type','Treatment Value','Test No.',
                   'Declination background & drift corrected (deg)',
                   'Inclination background & drift corrected (deg)',
@@ -6751,19 +6753,27 @@ def iodp_srm_lore(srm_file, dir_path=".", input_dir_path="",noave=False,comp_dep
 
 def iodp_header_label(label):
     """
-    Spell the degree sign in a column label of an IODP LIMS export as 'deg'.
+    Bring a column label of an IODP LIMS export to the spelling the IODP
+    converters look up.
 
     LIMS exports give the unit of an angle as (deg) or (\u00b0), and a UTF-8 file
-    read as Latin-1 or cp1252 gives (\u00c2\u00b0); iodp_srm looks the columns up by
-    their (deg) spelling.
+    read as Latin-1 or cp1252 gives (\u00c2\u00b0); the degree sign is spelled
+    'deg'. The exports IODP publishes on Zenodo (e.g. Exp. 352,
+    10.5281/zenodo.7502606; Exp. 374, 10.5281/zenodo.6515885) write
+    "background tray corrected", "background and drift corrected" and (Am^2)
+    where the shipboard and LORE exports write "background & tray corrected",
+    "background & drift corrected" and (Am\u00b2); these are spelled as the latter.
 
     Args:
         label (str): column label as read from the file
 
     Returns:
-        str: the label with each degree sign replaced by 'deg'
+        str: the label in the spelling the converters use
     """
-    return label.replace('\u00c2\u00b0', 'deg').replace('\u00b0', 'deg')
+    label = label.replace('\u00c2\u00b0', 'deg').replace('\u00b0', 'deg')
+    label = label.replace('background and drift corrected', 'background & drift corrected')
+    label = label.replace('background tray corrected', 'background & tray corrected')
+    return label.replace('(Am^2)', '(Am\u00b2)')
 
 
 ### IODP_srm_magic conversion (old)

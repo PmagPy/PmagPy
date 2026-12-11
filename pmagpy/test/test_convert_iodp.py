@@ -15,6 +15,7 @@ converter output. Every converter writes into a temporary directory, never
 into data_files.
 """
 import os
+import shutil
 import subprocess
 import sys
 
@@ -23,12 +24,14 @@ import pandas as pd
 import pytest
 
 from pmagpy import convert_2_magic as convert
+from pmagpy import magic_validation, pmag
 from pmagpy.test.convert_helpers import WD, model_columns, read_table, table_type
 
 SRM_DIR = os.path.join(WD, 'data_files', 'convert_2_magic', 'iodp_srm_magic')
 JR6_DIR = os.path.join(WD, 'data_files', 'convert_2_magic', 'iodp_jr6_magic')
 UTESTA_SRM_DIR = os.path.join(WD, 'data_files', 'UTESTA', 'SRM_data')
 U999A_DIR = os.path.join(WD, 'data_files', 'iodp_magic', 'U999A')
+ZENODO_352_DIR = os.path.join(WD, 'data_files', 'iodp_magic', 'Zenodo_352')
 HOLE_LAT, HOLE_LON = -56.557775, -42.64212833333333
 
 
@@ -341,6 +344,43 @@ class TestIodpSrm:
                 assert code == 'LT-T-Z'
                 assert rec.treat_temp == pytest.approx(row['Treatment Value (mT or °C)'] + 273)
 
+    @pytest.mark.parametrize('noave', [True, False])
+    def test_zenodo_release(self, tmp_path, noave):
+        """
+        IODP's data releases on Zenodo spell the corrected columns
+        "background tray corrected" and the moments "(Am^2)". An excerpt of
+        Exp. 352, 352-U1439C-SRM-SECT.csv (Zenodo 10.5281/zenodo.7502606, CC0;
+        section 19R-3 at 0, 2.5 and 5 cm, 9 steps, with the NRM measured twice
+        at 0 and 5 cm) gives each step its file direction, level and
+        timestamp; with averaging, the two NRMs of a position become one row
+        """
+        ran, meas_file = convert.iodp_srm(csv_file='352-U1439C-SRM-SECT_19R-3.csv',
+                                          input_dir_path=ZENODO_352_DIR, dir_path=str(tmp_path),
+                                          noave=noave)
+        assert ran, meas_file
+        raw = pd.read_csv(os.path.join(ZENODO_352_DIR, '352-U1439C-SRM-SECT_19R-3.csv'))
+        meas = read_table(os.path.join(tmp_path, meas_file))
+        replicated = raw.duplicated(['Offset (cm)', 'Demag level (mT)'], keep=False)
+        assert replicated.sum() == 4
+        assert len(meas) == (len(raw) if noave else len(raw) - 2)
+        for _, row in raw[~replicated].iterrows():
+            rec = meas[(meas.specimen == '352-U1439C-019R_3A-{}'.format(row['Offset (cm)']))
+                       & np.isclose(meas.treat_ac_field, row['Demag level (mT)'] * 1e-3)]
+            assert len(rec) == 1
+            rec = rec.iloc[0]
+            assert rec.dir_dec == pytest.approx(row['Declination background tray corrected (deg)'])
+            assert rec.dir_inc == pytest.approx(row['Inclination background tray corrected (deg)'])
+            assert rec.timestamp == row['Timestamp (UTC)'].replace(' ', 'T') + 'Z'
+            assert rec.method_codes.split(':')[0] == ('LT-NO' if row['Demag level (mT)'] == 0 else 'LT-AF-Z')
+
+    @pytest.mark.parametrize('label, expected', [
+        ('Declination background and drift corrected (deg)', 'Declination background & drift corrected (deg)'),
+        ('Intensity background tray corrected (A/m)', 'Intensity background & tray corrected (A/m)'),
+        ('Magnetic moment x (Am^2)', 'Magnetic moment x (Am\u00b2)')])
+    def test_header_label_zenodo_spelling(self, label, expected):
+        """the spellings of the Zenodo releases are read as those of the 2019 LORE exports"""
+        assert convert.iodp_header_label(label) == expected
+
     @pytest.mark.parametrize('label', ['Declination background + tray corrected (°)',
                                        'Declination background + tray corrected (Â°)',
                                        'Declination background + tray corrected (deg)'])
@@ -632,6 +672,26 @@ class TestIodpDscrLore:
             expected_code = 'LT-AF-Z' if row['Treatment Type'] == 'IN-LINE AF DEMAG' else 'LT-NO'
             assert rec.method_codes.split(':')[0] == expected_code
 
+    def test_zenodo_spelling(self, lore_out, tmp_path):
+        """
+        a discrete export whose headers say "background and drift corrected"
+        and "(Am^2)", as IODP's Zenodo releases do (e.g. Exp. 374,
+        10.5281/zenodo.6515885), gives the same measurements as the 2019 spelling
+        """
+        results, out = lore_out
+        src = os.path.join(U999A_DIR, 'SRM_discrete_data', 'srmdiscrete_17_5_2019.csv')
+        with open(src, encoding='utf-8') as f:
+            header, body = f.read().split('\n', 1)
+        header = header.replace('background & drift corrected', 'background and drift corrected')
+        header = header.replace('(Am\u00b2)', '(Am^2)')
+        with open(tmp_path / 'dscr.csv', 'w', encoding='utf-8') as f:
+            f.write(header + '\n' + body)
+        shutil.copy(os.path.join(out, 'specimens.txt'), tmp_path)
+        ran, meas_file = convert.iodp_dscr_lore('dscr.csv', input_dir_path=str(tmp_path),
+                                                dir_path=str(tmp_path))
+        assert ran, meas_file
+        pd.testing.assert_frame_equal(read_table(meas_file), read_table(results['dscr'][1]))
+
     def test_order_of_measurement(self, lore_out):
         """
         the steps of each specimen follow the timestamps, which here differ
@@ -743,6 +803,29 @@ class TestIodpKly4sLore:
 
 
 class TestIodpSrmLore:
+
+    def test_zenodo_release_headers(self, tmp_path):
+        """
+        an export whose headers say "background and drift corrected" and
+        "(Am^2)", as in the Zenodo releases (Exp. 374, 10.5281/zenodo.6515885),
+        gives the same measurements as the 2019 spelling
+        """
+        src = os.path.join(U999A_DIR, 'SRM_archive_data', 'srmsection_17_5_2019.csv')
+        with open(src, encoding='utf-8') as f:
+            header, body = f.read().split('\n', 1)
+        for folder, head in [('lore', header),
+                             ('zenodo', header.replace('background & drift corrected',
+                                                       'background and drift corrected')
+                                              .replace('(Am\u00b2)', '(Am^2)'))]:
+            (tmp_path / folder).mkdir()
+            with open(tmp_path / folder / 'srm.csv', 'w', encoding='utf-8') as f:
+                f.write(head + '\n' + body)
+            ran, message = convert.iodp_srm_lore('srm.csv', input_dir_path=str(tmp_path / folder),
+                                                 dir_path=str(tmp_path / folder))
+            assert ran, message
+        lore = read_table(str(tmp_path / 'lore' / 'srm_arch_measurements.txt'))
+        zenodo = read_table(str(tmp_path / 'zenodo' / 'srm_arch_measurements.txt'))
+        pd.testing.assert_frame_equal(lore, zenodo)
 
     def test_archive_half_measurements(self, srm_lore_out):
         """
