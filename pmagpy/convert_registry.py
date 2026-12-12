@@ -814,6 +814,28 @@ def _looks_like_orient(head: str) -> bool:
     return "sample_name" in header and "mag_azimuth" in header
 
 
+_VFTB_EXTENSIONS = (".rmp", ".irm", ".coe", ".hys", ".curie", ".vftb")
+
+
+def _recognise_content(name: str, head: str, file_name: str = "") -> str:
+    """A format key from the beginning of a file whose extension other formats share; '' if none.
+
+    Ikayaki CSV exports and GTK DAT files start with "SQUID"; VFTB exports with "name: ... weight:";
+    NGU, East Anglia and Munich files are told apart by the geographic directions they store
+    (:func:`pmagpy.convert_2_magic.legacy_lab_format`).
+    """
+    first = head.split("\n", 1)[0]
+    if name.endswith(".csv"):
+        return "ikayaki" if first.startswith("SQUID;") and "\n#;" in head else ""
+    if name.endswith(_VFTB_EXTENSIONS):
+        return "vftb" if first.lower().startswith("name:") and "weight:" in first.lower() else ""
+    if name.endswith(".dat"):
+        if first.startswith("SQUID") and "Bstr" in head and "Xkomp" in head:
+            return "ikayaki"
+        return convert.legacy_lab_format(head, file_name)
+    return ""
+
+
 def guess_format(names: Sequence[str], directory: str = "") -> Tuple[str, Dict[str, str]]:
     """A format key from file names (and a peek inside ambiguous ones), and a role per file.
 
@@ -830,13 +852,19 @@ def guess_format(names: Sequence[str], directory: str = "") -> Tuple[str, Dict[s
             elif any(n.startswith(s) for s in stems):
                 roles[n] = "CIT specimen"
         return "cit", roles
-    orient_files = []
+    orient_files, rennes_files = [], []
+    recognised: Dict[str, List[str]] = {}    # format key -> files whose content says so
     for n in names:                      # a downloaded contribution is a .txt like any other: look inside
-        if lower[n].endswith((".txt", ".tsv")) and directory:
+        if lower[n].endswith((".txt", ".tsv", ".dat", ".csv") + _VFTB_EXTENSIONS) and directory:
             try:
                 with open(os.path.join(directory, n), encoding="utf-8-sig", errors="replace") as fh:
                     head = fh.read(4096)
+                    more = bool(fh.read(1))
             except OSError:
+                continue
+            if "Parameters sample & data" in head:
+                roles[n] = "Rennes file"
+                rennes_files.append(n)
                 continue
             if head.startswith("tab") and ">>>>>>>>>>" in head:
                 roles[n] = "MagIC contribution file"
@@ -844,9 +872,19 @@ def guess_format(names: Sequence[str], directory: str = "") -> Tuple[str, Dict[s
             if head.startswith("tab") and _looks_like_orient(head):
                 roles[n] = "Orientation file"
                 orient_files.append(n)
+                continue
+            key = _recognise_content(lower[n], head[:head.rfind("\n")] if more else head, n)
+            if key:
+                roles[n] = FORMATS[key].label
+                recognised.setdefault(key, []).append(n)
+    if rennes_files:
+        return "rennes", {n: roles[n] for n in rennes_files}
     if orient_files:
         return "orient", roles
-    for key in ("col", "jr6_jr6", "pmd", "tdt", "livdb", "agm", "utrecht", "2g_asc", "2g_bin"):
+    if recognised:                       # the format most of the files are in
+        key = max(recognised, key=lambda k: len(recognised[k]))
+        return key, {n: roles[n] for n in recognised[key]}
+    for key in ("col", "rs3", "jr6_jr6", "pmd", "tdt", "livdb", "agm", "utrecht", "2g_asc", "2g_bin"):
         fmt = FORMATS[key]
         hits = [n for n in names if fmt.accepts(n) and fmt.extensions]
         if hits:
@@ -1048,6 +1086,90 @@ _add(Format(
     notes="AGICO .jr6 binary-style export; one file can hold many specimens."))
 
 _add(Format(
+    "rs3", "Remasoft (.rs3)", convert.rs3,
+    fields=(LOCATION, SAMP_CON, SPECNUM, LAT, LON,
+            # every row is kept: the limits of the stored fits count the file's rows
+            Field("noave", "bool", "Replicate measurements", "Kept as separate rows: the limits of the fits "
+                  "saved in Remasoft refer to them.", default=True, choices=REPLICATES),
+            USER, INSTRUMENT,
+            Field("meth_code", "codes", "Orientation method codes", "How the samples were oriented "
+                  "(written as SO-NO when none is given).", choices=ORIENTATION_CODES),
+            Field("interpretations", "bool", "Bring in the saved fits",
+                  "The lines and great circles saved in Remasoft become the specimens table.", default=True),
+            Field("m_rows", "choice", "Steps with ID M", "When the step column's heading gives no unit (Step[ ]).",
+                  default="", choices=(("", "stop: the file does not say"), ("T", "thermal, °C"),
+                                       ("A", "alternating field, mT"))),
+            Field("specname", "bool", "Specimen name from file name",
+                  "Remasoft keeps only the first 8 characters of a name read from a 2G file.", default=False),
+            Field("tolerance", "float", "Orientation check (°)", "Largest angle allowed between the geographic "
+                  "directions in the file and those calculated from the converted orientation.", default=0.5)),
+    together=True,
+    extensions=(".rs3",),
+    examples=(("rs3_magic/PRG2-1C.rs3", {}), ("rs3_magic/BO6-6-3.rs3", {})),
+    notes="AGICO Remasoft files, one specimen each; choose them all. They are converted together, so a specimen "
+          "saved twice is found. The orientation parameters P1–P4 are converted to MagIC's azimuth and dip."))
+
+_add(Format(
+    "rennes", "Rennes (Geosciences Rennes)", convert.rennes,
+    fields=(LOCATION, LAT, LON, USER, INSTRUMENT,
+            Field("meth_code", "codes", "Orientation method codes", "How the samples were oriented (written as "
+                  "SO-NO when none is given); the file's magnetic and sun compass azimuths go to each sample's "
+                  "description.", choices=ORIENTATION_CODES),
+            Field("tolerance", "float", "Orientation check (°)", "Largest angle allowed between the in situ "
+                  "directions in the file and those calculated from the converted orientation.", default=0.5)),
+    together=True,
+    extensions=(".txt", ".dat"),
+    examples=(("rennes_magic/rennesFormat.txt", {}),),
+    notes="Text files of the Geosciences Rennes laboratory: specimen blocks with the site, sample and specimen "
+          "names, the AGICO orientation code and each step in specimen, in situ and tilt-corrected coordinates. "
+          "The orientation is checked against the file's own in situ directions."))
+
+DEMAG = Field("demag", "choice", "Demagnetization", "The file does not say.", required=True,
+              choices=(("AF", "alternating field, steps in mT"), ("T", "thermal, steps in °C")))
+LEGACY_VOLUME = Field("volume", "float", "Specimen volume (cm³)", "Used only when the file gives none.")
+LEGACY_UNITS = (" Intensities are read as mA/m and bedding as dip direction, as Paleomagnetism.org reads them; "
+                "neither is documented.")
+
+_add(Format(
+    "ngu", "NGU (Norway)", convert.ngu,
+    fields=(LOCATION, SAMP_CON, SPECNUM, LAT, LON, DEMAG, NOAVE, USER, INSTRUMENT, LEGACY_VOLUME),
+    extensions=(".dat",),
+    examples=(("ngu_magic/ngu.dat", {"demag": "T"}),),
+    notes="Geological Survey of Norway, one specimen per file; the stored geographic directions check the "
+          "orientation." + LEGACY_UNITS))
+
+_add(Format(
+    "anglia", "East Anglia", convert.anglia,
+    fields=(LOCATION, SAMP_CON, SPECNUM, LAT, LON, DEMAG, NOAVE, USER, INSTRUMENT, LEGACY_VOLUME),
+    extensions=(".dat",),
+    examples=(("anglia_magic/ANGLIA.dat", {"demag": "AF"}),),
+    notes="University of East Anglia, one specimen per file; the stored geographic directions check the "
+          "orientation." + LEGACY_UNITS))
+
+_add(Format(
+    "munich", "Munich (older LMU)", convert.munich,
+    fields=(LOCATION, SAMP_CON, SPECNUM, LAT, LON, DEMAG, NOAVE, USER, INSTRUMENT,
+            Field("volume", "float", "Specimen volume (cm³)", "The file gives none; with it, moments are written too.")),
+    extensions=(".dat",),
+    examples=(("munich_magic/munich.dat", {"demag": "AF"}),),
+    notes="Older LMU Munich format (LMU now writes PaleoMac .pmd); the stored geographic and tilt-corrected "
+          "directions check the orientation." + LEGACY_UNITS))
+
+_add(Format(
+    "ikayaki", "Ikayaki / GTK (Helsinki)", convert.ikayaki,
+    fields=(LOCATION, SAMP_CON, SPECNUM, LAT, LON, NOAVE, USER, INSTRUMENT,
+            Field("meth_code", "codes", "Orientation method codes", "How the samples were oriented "
+                  "(written as SO-NO when none is given).", choices=ORIENTATION_CODES),
+            Field("tolerance", "float", "Orientation check (°)", "Largest angle allowed between the geographic "
+                  "directions in the file and those calculated from the converted orientation.", default=0.5)),
+    together=True,
+    extensions=(".csv", ".dat"),
+    examples=(("ikayaki_magic/helsinki.csv", {}), ("ikayaki_magic/helsinki-block.csv", {}),
+              ("ikayaki_magic/GTK.dat", {})),
+    notes="Helsinki (Ikayaki) CSV exports and GTK DAT files, one specimen each; choose them all. Core and hand "
+          "samples are oriented as Ikayaki orients them, checked against the geographic directions in each file."))
+
+_add(Format(
     "jr6_txt", "JR6 (.txt)", convert.jr6_txt,
     fields=(LOCATION, SAMP_CON, Field("specnum", "int", "Specimen characters", SPECNUM.help, default=1), LAT, LON, NOAVE,
             USER, VOLUME, METH_CODE, TIMEZONE),
@@ -1148,6 +1270,50 @@ _add(Format(
     examples=(("agm_magic/agm_magic_example.agm", {"fmt": "old"}),
               ("agm_magic/agm_magic_example.irm", {"fmt": "old", "bak": True, "instrument": "SIO-FLO"})),
     notes="One file per curve; choose the hysteresis loops and backfield curves separately."))
+
+_add(Format(
+    "vftb", "VFTB (Petersen)", convert.vftb,
+    fields=(LOCATION, Field("samp_con", "naming", "Sample naming convention", "", default="5"), SPECNUM, USER,
+            INSTRUMENT, Field("specimen", "text", "Specimen name", "Blank to take it from the file name."),
+            Field("experiment_type", "choice", "Curve", "", default="",
+                  choices=(("", "from the file extension (.rmp, .irm, .coe, .hys)"),
+                           ("thermomagnetic", "thermomagnetic curve (LP-IMT)"), ("irm", "IRM acquisition (LP-IRM)"),
+                           ("backfield", "backfield (LP-IRM-DCD)"), ("hysteresis", "hysteresis loop (LP-HYS)"))),
+            Field("units", "choice", "Field units", "Used only when the column headings do not say.", default="cgs",
+                  choices=(("cgs", "Oe"), ("SI", "tesla")))),
+    file_kw="vftb_file",
+    outputs={"measurements": "meas_outfile", "specimens": "spec_outfile", "samples": "samp_outfile",
+             "sites": "site_outfile", "locations": "loc_outfile"},
+    extensions=(".rmp", ".irm", ".coe", ".hys", ".curie", ".vftb"),
+    examples=(("vftb_magic/PRG1-2.rmp", {}), ("vftb_magic/PRG1-2.hys", {}), ("vftb_magic/PRG1-2.coe", {})),
+    notes="Variable Field Translation Balance exports, one curve per file."))
+
+_add(Format(
+    "mst", "Curie balance (M–T)", convert.mst,
+    fields=(Field("spec_name", "text", "Specimen name", "", required=True), LOCATION, SAMP_CON, SPECNUM, USER,
+            Field("labfield", "float", "Applied field (T)", "The field the magnetization was measured in.",
+                  default=0.5)),
+    file_kw="infile",
+    outputs={"measurements": "meas_file"},
+    examples=(("mst_magic/curie_example.dat", {"spec_name": "curie1"}),),
+    notes="Two columns: temperature (°C) and magnetization. Writes measurements only."))
+
+_add(Format(
+    "s_magic", "Anisotropy tensors (.s)", convert.s_magic,
+    fields=(Field("atype", "choice", "Anisotropy type", "", default="AMS",
+                  choices=(("AMS", "AMS"), ("AARM", "AARM"), ("ATRM", "ATRM"))),
+            Field("coord_type", "choice", "Coordinates", "", default="s",
+                  choices=(("s", "specimen"), ("g", "geographic"), ("t", "tilt corrected"))),
+            Field("name_in_file", "bool", "Specimen name first on each line", "", default=False),
+            Field("spec", "text", "Specimen name", "When the lines do not name their specimens.", default="unknown"),
+            Field("sigma", "bool", "Last column is sigma", "", default=False),
+            Field("sitename", "text", "Site name", "", default="unknown"),
+            SAMP_CON, SPECNUM, LOCATION, USER),
+    file_kw="sfile",
+    outputs={"specimens": "anisfile"},
+    extensions=(".s",),
+    examples=(("s_magic/s_magic_example.dat", {}),),
+    notes="Six tensor elements per line (X11 X22 X33 X12 X23 X13), as k15_s and the AGICO exports give them."))
 
 _add(Format(
     "iodp_samples", "IODP samples (LIMS)", convert.iodp_samples_csv,

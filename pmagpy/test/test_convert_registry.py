@@ -652,6 +652,13 @@ class TestGuessFormat:
         key, roles = reg.guess_format(["orient_example.txt", "notes.txt"], str(tmp_path))
         assert key == "orient" and roles == {"orient_example.txt": "Orientation file"}
 
+    @pytest.mark.parametrize("key", ["ikayaki", "rennes", "ngu", "anglia", "munich", "rs3", "vftb"])
+    def test_files_recognised_by_their_content(self, key):
+        # .dat, .csv and the VFTB extensions are shared with other formats: the content decides
+        for rel, _ in reg.FORMATS[key].examples:
+            path = example_path(rel)
+            assert reg.guess_format([os.path.basename(path)], os.path.dirname(path))[0] == key, rel
+
     def test_looks_like_orient(self):
         assert reg._looks_like_orient("tab\tMcMurdo\nsample_name\tmag_azimuth\tfield_dip\nmc01a\t10\t20\n")
         assert not reg._looks_like_orient("tab\tsamples\nsample\tazimuth\tdip\n")
