@@ -10106,6 +10106,13 @@ def measurements_methods3(meas_data, noave,savelast=False):
             if ("LT-T-Z" in SpecMeths or "LT-LT-Z" in SpecMeths) and experiment_name == "":  # thermal demag steps
                 if TI == 0:
                     experiment_name = "LP-DIR-T"  # just ordinary thermal demag
+                    # alternating field and then thermal demagnetization (AF steps
+                    # after a low-temperature demagnetization are not LP-DIR-AFT)
+                    step_codes = [rec['method_codes'].split(':') for rec in NewSpecs]
+                    first_af = next((k for k, c in enumerate(step_codes) if "LT-AF-Z" in c), None)
+                    first_t = next((k for k, c in enumerate(step_codes) if "LT-T-Z" in c), None)
+                    if first_af is not None and first_t is not None and first_af < first_t:
+                        experiment_name = "LP-DIR-AFT"
                 elif TRM != 1:  # heart pounding - could be some  kind of TRM normalized paleointensity or LP-TRM-TD experiment
                     Temps = []
                     for step in Steps:  # check through the infield steps - if all at same temperature, then must be a demag of a total TRM with checks
