@@ -226,6 +226,9 @@ SAMP_CON = Field("samp_con", "naming", "Sample naming convention",
 SPECNUM = Field("specnum", "int", "Specimen characters",
                 "Characters at the end of a specimen name that are not part of the sample name (0: specimen = sample).",
                 default=0)
+JR6_SPECNUM = Field("specnum", "int", "Specimen characters", SPECNUM.help + " Specimens grouped into one "
+                    "sample must have the same orientation: if they do not, the conversion stops and names them.",
+                    default=0)
 LAT = Field("lat", "float", "Latitude", "Of the sites, in decimal degrees; leave blank to fill in later.")
 LON = Field("lon", "float", "Longitude", "Of the sites, in decimal degrees, east positive.")
 REPLICATES = ((True, "Keep replicate measurements"), (False, "Average replicate measurements"))
@@ -914,7 +917,7 @@ EXPERIMENT = Field("experiment", "choice", "Experiment", "What the treatment ste
                    required=True,                  # no default on purpose: the file cannot say, so the analyst must
                    choices=(("Demag", "AF and/or thermal demagnetization"), ("PI", "thermal paleointensity (ZI/IZ/IZZI)"),
                             ("ATRM 6", "anisotropy of TRM, 6 positions"), ("AARM 6", "anisotropy of ARM, 6 positions"),
-                            ("CR", "cooling rate"), ("NLT", "non-linear TRM")))
+                            ("CR", "cooling rate")))
 OR_CON = Field("or_con", "choice", "Orientation convention", "How the file's azimuth and dip give the lab arrow.",
                default="3", choices=(("1", "azimuth; dip = −hade"), ("2", "strike; dip = −hade"),
                                      ("3", "azimuth; dip = 90 − hade"), ("4", "azimuth and dip as given"),
@@ -1050,7 +1053,11 @@ _add(Format(
     "huji", "HUJI", convert.huji,
     fields=(LOCATION, SAMP_CON, SPECNUM, NOAVE, USER, Field("codelist", "codes", "Lab protocols", "Every protocol in the file.", required=True,
                                 choices=tuple(c for c in PROTOCOLS if c[0] in ("AF", "T", "N", "TRM", "ANI", "CR"))),
-            LABFIELD, PHI, THETA),
+            LABFIELD, PHI, THETA,
+            Field("datafile", "text", "Orientation file", "Optional: the .dat file of sample orientations, in the "
+                  "same folder as the data file."),
+            Field("CR_cooling_times", "text", "Cooling times", "For cooling-rate (CR) files: comma-separated K/min, "
+                  "in the order of the steps' cooling-rate codes.")),
     kwargs={"mag_file": "magfile"},
     extensions=(".txt", ".dat"),
     examples=(("huji_magic/Massada_AF_HUJI_new_format.txt", {"codelist": ["AF"]}),),
@@ -1058,7 +1065,9 @@ _add(Format(
 
 _add(Format(
     "ldeo", "LDEO", convert.ldeo,
-    fields=(LOCATION, SAMP_CON, SPECNUM, NOAVE, CODELIST, LABFIELD, PHI, THETA, PEAKFIELD,
+    fields=(LOCATION, SAMP_CON, SPECNUM, NOAVE,
+            Field("codelist", "codes", "Lab protocols", CODELIST.help + " Required: the file does not say.",
+                  required=True, choices=PROTOCOLS), LABFIELD, PHI, THETA, PEAKFIELD,
             Field("coil", "choice", "IRM coil", "ASC coil used when IRM fields are in volts.",
                   choices=(("", "fields in T"), ("1", "coil 1"), ("2", "coil 2"), ("3", "coil 3"))),
             Field("mass_or_vol", "choice", "Normalized by", "What the file's normalization column holds.", default="v",
@@ -1078,7 +1087,7 @@ _add(Format(
 
 _add(Format(
     "jr6_jr6", "JR6 (.jr6)", convert.jr6_jr6,
-    fields=(LOCATION, SAMP_CON, Field("specnum", "int", "Specimen characters", SPECNUM.help, default=1), LAT, LON, NOAVE,
+    fields=(LOCATION, SAMP_CON, JR6_SPECNUM, LAT, LON, NOAVE,
             USER, VOLUME, METH_CODE,
             Field("JR", "bool", "JR5 format", "The file came from an AGICO JR5, not a JR6.", default=False)),
     extensions=(".jr6",),
@@ -1171,7 +1180,7 @@ _add(Format(
 
 _add(Format(
     "jr6_txt", "JR6 (.txt)", convert.jr6_txt,
-    fields=(LOCATION, SAMP_CON, Field("specnum", "int", "Specimen characters", SPECNUM.help, default=1), LAT, LON, NOAVE,
+    fields=(LOCATION, SAMP_CON, JR6_SPECNUM, LAT, LON, NOAVE,
             USER, VOLUME, METH_CODE, TIMEZONE),
     extensions=(".txt",),
     examples=(("jr6_magic/AP12.txt", {}),),
@@ -1259,10 +1268,12 @@ _add(Format(
     "agm", "AGM / VSM (MicroMag)", convert.agm,
     fields=(LOCATION, SAMP_CON, SPECNUM, USER, INSTRUMENT,
             Field("specimen", "text", "Specimen name", "Blank to take it from the file name."),
-            Field("fmt", "choice", "File layout", "", default="new",
+            Field("fmt", "choice", "File layout", "MicroMag 2900 ASCII files are recognized from their header "
+                  "whatever is chosen here.", default="new",
                   choices=(("new", "current MicroMag header"), ("old", "old MicroMag header"), ("xy", "two columns: field, moment"))),
             Field("units", "choice", "Units in the file", "", default="cgs", choices=(("cgs", "cgs"), ("SI", "SI"))),
-            Field("bak", "bool", "Backfield (IRM) curve", "The file is a DCD/backfield run, not a hysteresis loop.", default=False)),
+            Field("bak", "bool", "Backfield (IRM) curve", "The file is a DCD/backfield run, not a hysteresis loop; its remanence column "
+                  "is written.", default=False)),
     file_kw="agm_file",
     outputs={"measurements": "meas_outfile", "specimens": "spec_outfile", "samples": "samp_outfile",
              "sites": "site_outfile", "locations": "loc_outfile"},
@@ -1378,7 +1389,8 @@ _add(Format(
 
 KLY_INSTRUMENT = Field("instrument", "text", "Instrument", INSTRUMENT.help, default="SIO-KLY4S")
 SUFAR_OR_CON = Field("or_con", "choice", "Orientation convention",
-                     "Leave 'as written' to take the file's azimuth and dip; otherwise how they give the lab arrow.",
+                     "Leave 'as written' to apply the file's AGICO orientation parameters (P1–P4); otherwise the "
+                     "azimuth and dip are read with this convention and P1–P3 are not used.",
                      default="", choices=(("", "as written in the file"), *OR_CON.choices))
 STATIC_15 = Field("static_15_position_mode", "bool", "Static 15-position mode",
                   "The file is from the static (not spinning) 15-position measurement scheme.", default=False)

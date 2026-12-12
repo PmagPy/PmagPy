@@ -116,7 +116,7 @@ class TestTheWorkingCopy:
 
     def test_a_study_with_a_very_long_folder_name_gets_its_copy(self, tmp_path, base, shipped):
         """<name>-<fingerprint> was longer than the 255 bytes a folder name may have."""
-        src = tmp_path / "studies" / ("é" * 130)            # 260 bytes in UTF-8
+        src = tmp_path / "studies" / ("é" * 125)            # 250 bytes: a folder may have it, but not with "-<fingerprint>"
         src.mkdir(parents=True)
         shutil.copy(os.path.join(MCMURDO, "measurements.txt"), src)
         copy = datasets.working_directory(str(src))

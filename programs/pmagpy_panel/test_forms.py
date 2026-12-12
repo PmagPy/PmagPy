@@ -69,14 +69,14 @@ class TestWidgets:
         assert len(form.panel()) == len(FORMATS["cit"].fields)
 
     def test_an_untouched_default_does_not_follow_into_a_format_that_defaults_the_other_way(self):
-        form = Form(FORMATS["sio"].fields)                       # SIO averages replicates unless told otherwise
-        assert form.values()["noave"] is False
-        form.set_fields(FORMATS["cit"].fields)                   # CIT keeps them: its own default must show
-        assert form.values()["noave"] is True
-        form.widgets["noave"].value = False                      # but a choice the analyst made does carry
-        form.set_fields(FORMATS["sio"].fields)
+        form = Form(FORMATS["utrecht"].fields)                   # Utrecht specimens end in one character
+        assert form.values()["specnum"] == 1
+        form.set_fields(FORMATS["cit"].fields)                   # CIT's own default must show
+        assert form.values()["specnum"] == 0
+        form.widgets["specnum"].value = 2                        # but a choice the analyst made does carry
+        form.set_fields(FORMATS["utrecht"].fields)
         form.set_fields(FORMATS["cit"].fields)
-        assert form.values()["noave"] is False
+        assert form.values()["specnum"] == 2
 
     def test_the_replicate_choice_names_both_ways(self):
         form = Form(FORMATS["cit"].fields)

@@ -41,8 +41,11 @@ BUSY_MIN_MS = 100
 # param takes the template's busy spinner (a widget, so a possible reference) for one it should
 # resolve, and warns once per application; the template wants the spinner itself, which is what
 # it gets (the warning is Panel's to fix). A filter set once, not around each template: a
-# catch_warnings block swaps the process's filters and is not thread-safe
-warnings.filterwarnings("ignore", message=r"Parameter 'busy_indicator' on <class 'panel\.template")
+# catch_warnings block swaps the process's filters and is not thread-safe. template() sets it
+# again, since a caller's catch_warnings (pytest's, around collection) can drop the one set at
+# import; filterwarnings replaces an identical filter rather than adding a second
+BUSY_WARNING = r"Parameter 'busy_indicator' on <class 'panel\.template"
+warnings.filterwarnings("ignore", message=BUSY_WARNING)
 STATUS_STYLE = "color:inherit;opacity:.88;font-size:0.85rem"   # follows the header's text colour
 #: a long status (a legacy .redo not read, a warning count) is cut at two lines rather than
 #: pushing the header down over the tabs; the whole text is its tooltip
@@ -286,6 +289,7 @@ def template(body: Body, logo: str, hub_url: str = "") -> pn.template.FastListTe
         header.append(back_link(hub_url))
     if body.header is not None:
         header.append(body.header)
+    warnings.filterwarnings("ignore", message=BUSY_WARNING)
     tmpl = pn.template.FastListTemplate(
         title=body.info.name, logo=asset_data_uri(logo), favicon=asset_url(body.info, "favicon.png"),
         main=[workspace.layout], header=header, theme_toggle=False,
