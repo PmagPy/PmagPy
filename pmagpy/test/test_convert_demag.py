@@ -541,6 +541,11 @@ class TestJr6Txt:
         # the geographic direction in the file is given to the nearest degree
         assert_geographic(344, -15, 19, -7, (2, -21), 1)
 
+    def test_specimen_method_codes(self, out):
+        specimens = read_table(os.path.join(out, 'specimens.txt')).set_index('specimen')
+        assert specimens['method_codes'].notnull().all()
+        assert specimens.loc['AP12-01B', 'method_codes'] == 'LP-DIR-AF'
+
     def test_file_ending_with_the_geographic_direction(self, tmp_path):
         # a file whose last block is not followed by a line of dashes (as the
         # REMA6 printouts of IODP Exp. 402) used to raise IndexError
@@ -637,6 +642,12 @@ class TestJr6Jr6:
         samples = read_table(os.path.join(out, 'samples.txt')).set_index('sample')
         assert samples['bed_dip'].isnull().all()
         assert samples['bed_dip_direction'].isnull().all()
+
+    def test_specimen_method_codes(self, out):
+        # MagIC requires method codes for every specimen: the protocol of its steps
+        specimens = read_table(os.path.join(out, 'specimens.txt')).set_index('specimen')
+        assert specimens['method_codes'].notnull().all()
+        assert specimens.loc['BR14B', 'method_codes'] == 'LP-DIR-AF'
 
     # BM351 from Staneczek, Szaniawski and Marynowski, Zenodo
     # 10.5281/zenodo.12594184 (CC BY 4.0), BM3.jr6, with its step label U7 (an
