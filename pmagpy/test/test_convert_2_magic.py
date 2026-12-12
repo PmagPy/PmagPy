@@ -15,6 +15,7 @@ fail the suite, once the defect is fixed, which is the reminder to remove the ma
 """
 import os
 
+import pandas as pd
 import pytest
 
 from pmagpy import convert_2_magic as convert
@@ -179,4 +180,69 @@ def test_naming_convention_needs_a_number(name, con, tmp_path):
     result, out_dir, cwd = convert_into(tmp_path, lambda out: call(con, out))
     assert result[0] is False
     assert '{}-Z'.format(con) in result[1]
+    assert os.listdir(out_dir) == []
+
+
+# sample naming conventions 4-Z (site = sample minus its last Z - 1 characters,
+# pmag.parse_site) and 7-Z (site = first Z characters of the sample): a "7-4"
+# must not be read as convention 4, and a 4-Z or 7-Z must keep its Z
+NAMING = {
+    'agm': (lambda con, out: convert.agm('agm_magic_example.agm', specimen='ABC12-3', fmt='old', samp_con=con,
+                                         input_dir_path=in_dir('agm_magic'), dir_path=out,
+                                         samp_outfile='samples.txt'), 'ABC12-3'),
+    'bgc': (lambda con, out: convert.bgc('15HHA1-2A', samp_con=con, input_dir_path=in_dir('bgc_magic'),
+                                         dir_path=out), '15HHA1-2A'),
+    'cit': (lambda con, out: convert.cit(magfile='PI47-.sam', specnum=1, samp_con=con,
+                                         input_dir_path=in_dir('cit_magic', 'PI47'), dir_path=out), 'PI47-1'),
+    'huji': (lambda con, out: convert.huji(magfile='magdelkrum.txt', codelist='AF', samp_con=con,
+                                           input_dir_path=in_dir('huji_magic'), dir_path=out), 'mk118'),
+    'ldeo': (lambda con, out: convert.ldeo('ldeo_magic_example.dat', codelist='AF', samp_con=con,
+                                           input_dir_path=in_dir('ldeo_magic'), dir_path=out), 'is031c2'),
+    'pmd': (lambda con, out: convert.pmd('ss0207a.pmd', specnum=1, samp_con=con,
+                                         input_dir_path=in_dir('pmd_magic', 'UCSC', 'PMD'), dir_path=out), 'ss0207'),
+    's_magic': (lambda con, out: convert.s_magic('s_magic_example.dat', spec='ABC12-3', samp_con=con,
+                                                 input_dir_path=in_dir('s_magic'), dir_path=out), 'ABC12-3'),
+    'sio': (lambda con, out: convert.sio('sio_af_example.dat', specnum=1, codelist='AF', samp_con=con,
+                                         input_dir_path=in_dir('sio_magic'), dir_path=out), 'sc12b'),
+    'utrecht': (lambda con, out: convert.utrecht('Utrecht_Example.af', samp_con=con,
+                                                 input_dir_path=in_dir('utrecht_magic'), dir_path=out), 'KO_86.1'),
+    'vftb': (lambda con, out: convert.vftb('PRG1-2.irm', specimen='ABC12-3', samp_con=con,
+                                           input_dir_path=in_dir('vftb_magic'), dir_path=out,
+                                           samp_outfile='samples.txt'), 'ABC12-3'),
+    'sufar4': (lambda con, out: convert.sufar4('sufar4-asc_magic_example.txt', sample_naming_con=con,
+                                               input_dir_path=in_dir('sufar_asc_magic'), dir_path=out),
+               '318-u1356a-1r-1-w-83'),
+    '_2g_asc': (lambda con, out: convert._2g_asc(mag_file='DR3B.asc', samp_con=con, dir_path=out,
+                                                 input_dir=in_dir('2g_asc_magic', '_2g_asc')), 'DR3B'),
+    'huji_sample': (lambda con, out: convert.huji_sample('magdelkrum_datafile.txt', samp_con=con, dir_path=out,
+                                                         input_dir_path=in_dir('huji_magic')), 'mk118'),
+    'k15': (lambda con, out: convert.k15('k15_example.dat', sample_naming_con=con, dir_path=out,
+                                         input_dir_path=in_dir('k15_magic')), 'tr245f'),
+    'jr6_txt': (lambda con, out: convert.jr6_txt('AP12.txt', samp_con=con, input_dir_path=in_dir('jr6_magic'),
+                                                 dir_path=out), 'AP12-01'),
+}
+
+
+@pytest.mark.parametrize('name, con', [(name, con) for name in NAMING for con in ('4-2', '4-3', '7-4', '7-2')])
+def test_naming_convention_site_names(name, con, tmp_path):
+    call, sample = NAMING[name]
+    result, out_dir, cwd = convert_into(tmp_path, lambda out: call(con, out))
+    assert result[0] is True, result
+    samples = pd.read_csv(os.path.join(out_dir, 'samples.txt'), sep='\t', header=1, dtype=str)
+    site = samples.set_index('sample').loc[sample, 'site']
+    if isinstance(site, pd.Series):
+        site = site.iloc[0]
+    convention, chars = con.split('-')
+    expected = sample[:-(int(chars) - 1)] if convention == '4' else sample[:int(chars)]
+    assert site == expected
+
+
+@pytest.mark.parametrize('name, con', [(name, con) for name in ('agm', 'pmd', 'utrecht', 'k15')
+                                       for con in ('4-1', '7-0', '4-x')])
+def test_naming_convention_without_a_site_name(name, con, tmp_path):
+    """a 4-1 or 7-0 would leave nothing of a sample name for its site"""
+    call, sample = NAMING[name]
+    result, out_dir, cwd = convert_into(tmp_path, lambda out: call(con, out))
+    assert result[0] is False
+    assert con.split('-')[0] + '-' in result[1]
     assert os.listdir(out_dir) == []
