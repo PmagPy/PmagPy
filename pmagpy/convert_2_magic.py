@@ -16,6 +16,78 @@ import pmagpy.pmag as pmag
 import pmagpy.contribution_builder as cb
 
 
+### shared by the converters
+
+def _fill_required_codes(SpecRecs, SampRecs, MeasRecs, citations="This study"):
+    """
+    Fill the method codes and citations that MagIC requires in the specimens
+    and samples tables (data model 3 records):
+
+    - a specimen without method codes gets the lab protocols (LP-) of its
+      measurements, or LP-NO (no demagnetization: NRM only) when it has none;
+      LP-NO is left out when the specimen has another protocol
+    - a sample keeps its sampling, orientation and other codes, loses any lab
+      protocol code (the converters' meth_code default is LP-NO, which says
+      how the specimens were measured, not how the sample was taken), and gets
+      SO-NO (unknown orientation method) if no code is left
+    - a record without citations gets the given citation
+
+    Args:
+        SpecRecs (list): specimen records (dicts), changed in place
+        SampRecs (list): sample records (dicts), changed in place
+        MeasRecs (list): measurement records (dicts), after pmag.measurements_methods3
+            where the converter uses it
+        citations (str): citation for records without one, default "This study"
+    """
+    protocols = {}
+    for rec in MeasRecs:
+        codes = protocols.setdefault(rec.get('specimen'), [])
+        for code in _text(rec.get('method_codes')).split(':'):
+            code = code.strip()
+            if code.startswith('LP-') and code not in codes:
+                codes.append(code)
+    for rec in SpecRecs:
+        if not _text(rec.get('method_codes')):
+            codes = protocols.get(rec.get('specimen'), [])
+            if len(codes) > 1:
+                codes = [code for code in codes if code != 'LP-NO']
+            rec['method_codes'] = ':'.join(codes) or 'LP-NO'
+    for rec in SampRecs:
+        codes = [c.strip() for c in _text(rec.get('method_codes')).split(':')
+                 if c.strip() and not c.strip().startswith('LP-')]
+        rec['method_codes'] = ':'.join(codes) if codes else 'SO-NO'
+    for rec in SpecRecs + SampRecs:
+        if not _text(rec.get('citations')):
+            rec['citations'] = citations or "This study"
+
+
+def _text(value):
+    """The stripped text of a table value, '' for None or NaN."""
+    if value is None or (isinstance(value, float) and np.isnan(value)):
+        return ''
+    return str(value).strip()
+
+
+def _fill_required_codes_in_contribution(con, citations="This study"):
+    """
+    _fill_required_codes for the specimens and samples tables of a
+    Contribution, for the converters that make those tables with
+    propagate_measurement_info or propagate_all_tables_info.
+
+    Args:
+        con (contribution_builder.Contribution): changed in place
+        citations (str): citation for records without one, default "This study"
+    """
+    meas = con.tables['measurements'].df.to_dict('records') if 'measurements' in con.tables else []
+    recs = {dtype: con.tables[dtype].df.to_dict('records') for dtype in ('specimens', 'samples')
+            if dtype in con.tables}
+    _fill_required_codes(recs.get('specimens', []), recs.get('samples', []), meas, citations)
+    for dtype, records in recs.items():
+        df = con.tables[dtype].df
+        for column in ('method_codes', 'citations'):
+            df[column] = [rec[column] for rec in records]
+
+
 ### _2g_bin_magic conversion
 
 _2G_BIN_DATE = re.compile(r'[A-Z][a-z]{2} [ 0-9][0-9] [0-9]{4}')
@@ -2005,6 +2077,7 @@ def agm(agm_file, dir_path=".", input_dir_path="",
                 ":" + 'LP-IMAG'
             recnum += 1
 #
+    _fill_required_codes(SpecRecs, SampRecs, MeasRecs, citations)
     con = cb.Contribution(output_dir_path, read_tables=[])
 
     # create MagIC tables
@@ -2267,13 +2340,14 @@ def bgc(mag_file, dir_path=".", input_dir_path="",
         MeasRec['meas_n_orient'] = '1'  # added due to magic.write error
         MeasRecs.append(MeasRec.copy())
 
+    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
+    _fill_required_codes(SpecRecs, SampRecs, MeasOuts)
     con = cb.Contribution(output_dir_path, read_tables=[])
 
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
     con.add_magic_table_from_data(dtype='samples', data=SampRecs)
     con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
     con.add_magic_table_from_data(dtype='locations', data=LocRecs)
-    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
     con.add_magic_table_from_data(dtype='measurements', data=MeasOuts)
 
     con.write_table_to_file('specimens', custom_name=spec_file, append=append)
@@ -2769,11 +2843,12 @@ def cit(dir_path=".", input_dir_path="", magfile="", user="", meas_file="measure
 
     con = cb.Contribution(output_dir_path, read_tables=[])
 
+    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
+    _fill_required_codes(SpecRecs, SampRecs, MeasOuts)
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
     con.add_magic_table_from_data(dtype='samples', data=SampRecs)
     con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
     con.add_magic_table_from_data(dtype='locations', data=LocRecs)
-    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
     con.add_magic_table_from_data(dtype='measurements', data=MeasOuts)
 
     con.tables['specimens'].write_magic_file(
@@ -3673,13 +3748,14 @@ def generic(magfile="", dir_path=".", meas_file="measurements.txt",
     # write tables to file
     # --
 
+    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
+    _fill_required_codes(SpecRecs, SampRecs, MeasOuts)
     con = cb.Contribution(dir_path, read_tables=[])
 
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
     con.add_magic_table_from_data(dtype='samples', data=SampRecs)
     con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
     con.add_magic_table_from_data(dtype='locations', data=LocRecs)
-    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
     con.add_magic_table_from_data(dtype='measurements', data=MeasOuts)
 
     con.tables['specimens'].write_magic_file(custom_name=spec_file,dir_path=dir_path)
@@ -5152,13 +5228,14 @@ def huji(magfile="", dir_path=".", input_dir_path="", datafile="", codelist="",
                     MeasRecs.append(MeasRec)
                     # continue
 
+    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
+    _fill_required_codes(SpecRecs, SampRecs, MeasOuts)
     con = cb.Contribution(dir_path, read_tables=[])
 
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
     con.add_magic_table_from_data(dtype='samples', data=SampRecs)
     con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
     con.add_magic_table_from_data(dtype='locations', data=LocRecs)
-    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
     con.add_magic_table_from_data(dtype='measurements', data=MeasOuts)
 
     con.tables['specimens'].write_magic_file(custom_name=spec_file,dir_path=dir_path)
@@ -6195,13 +6272,14 @@ def iodp_jr6(mag_file, dir_path=".", input_dir_path="",
               'frame (orientation left blank on purpose) need dip 0 instead'.format(
                   os.path.basename(mag_file), ', '.join(unrotated)))
 
+    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
+    _fill_required_codes(SpecRecs, SampRecs, MeasOuts, citations)
     con = cb.Contribution(output_dir_path, read_tables=[])
 
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
     con.add_magic_table_from_data(dtype='samples', data=SampRecs)
     con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
     con.add_magic_table_from_data(dtype='locations', data=LocRecs)
-    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
     con.add_magic_table_from_data(dtype='measurements', data=MeasOuts)
 
     con.tables['specimens'].write_magic_file(custom_name=spec_file,dir_path=dir_path)
@@ -6395,9 +6473,11 @@ def iodp_samples(samp_file, output_samp_file=None, output_dir_path='.',
                     volume = SampRec.pop('sample_volume')
                     if ODPRec[volume_key] == "":
                         volume = ""  # unknown
+                    # the specimen is the sample (method codes as in iodp_samples_csv)
                     SpecRecs.append({'specimen': SampRec[sample_name],
                                      'sample': SampRec[sample_name],
-                                     'volume': volume, 'citations': "This study"})
+                                     'volume': volume, 'citations': "This study",
+                                     'method_codes': SampRec[method_codes]})
                     SiteRec = {'site': SampRec[site_name],
                                'location': SampRec.pop(location_name),
                                'core_depth': SampRec.pop(core_depth),
@@ -7399,16 +7479,14 @@ def iodp_srm(csv_file="", dir_path=".", input_dir_path="",
         print("No .csv files were found")
         return (False, "No .csv files were found")
 
+    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
+    _fill_required_codes(SpecRecs, SampRecs, MeasOuts, citations)
     con = cb.Contribution(output_dir_path, read_tables=[])
 
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
     con.add_magic_table_from_data(dtype='samples', data=SampRecs)
     con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
     con.add_magic_table_from_data(dtype='locations', data=LocRecs)
-    #MeasSort=sorted(MeasRecs,key=lambda x: (x['specimen'], float(x['treat_ac_field'])))
-    #MeasSort=sorted(MeasRecs,key=lambda x: float(x['treat_ac_field']))
-    # MeasOuts=pmag.measurements_methods3(MeasSort,noave)
-    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
     con.add_magic_table_from_data(dtype='measurements', data=MeasOuts)
 
     con.write_table_to_file('specimens', custom_name=spec_file,dir_path=dir_path)
@@ -8412,13 +8490,14 @@ def jr6_jr6(mag_file, dir_path=".", input_dir_path="",
         print('-E- ' + message)
         return False, message
 
+    MeasOuts = pmag.measurements_methods3(MagRecs, noave)
+    _fill_required_codes(SpecRecs, SampRecs, MeasOuts)
     con = cb.Contribution(output_dir_path, read_tables=[])
 
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
     con.add_magic_table_from_data(dtype='samples', data=SampRecs)
     con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
     con.add_magic_table_from_data(dtype='locations', data=LocRecs)
-    MeasOuts = pmag.measurements_methods3(MagRecs, noave)
     con.add_magic_table_from_data(dtype='measurements', data=MeasOuts)
 
     con.tables['specimens'].write_magic_file(custom_name=spec_file)
@@ -8708,13 +8787,14 @@ def jr6_txt(mag_file, dir_path=".", input_dir_path="",
         print('-E- ' + message)
         return False, message
 
+    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
+    _fill_required_codes(SpecRecs, SampRecs, MeasOuts)
     con = cb.Contribution(output_dir_path, read_tables=[])
 
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
     con.add_magic_table_from_data(dtype='samples', data=SampRecs)
     con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
     con.add_magic_table_from_data(dtype='locations', data=LocRecs)
-    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
     con.add_magic_table_from_data(dtype='measurements', data=MeasOuts)
 
     con.tables['specimens'].write_magic_file(custom_name=spec_file,dir_path=dir_path)
@@ -9251,6 +9331,8 @@ def k15(k15file, dir_path='.', input_dir_path='',
                 k15, linecnt = [], 0
                 MeasRec, SpecRec, SampRec, SiteRec, AnisRec, ResRec = {}, {}, {}, {}, {}, {}
 
+    if data_model_num == 3:
+        _fill_required_codes([], SampRecs, [])
     # samples
     pmag.magic_write(samp_file, SampRecs, samp_table_name)
     # specimens / rmag_anisotropy / rmag_results
@@ -9261,6 +9343,7 @@ def k15(k15file, dir_path='.', input_dir_path='',
         for SpecRec in SpecRecs:
             for key in (site_name_col, loc_name_col):
                 SpecRec.pop(key, None)
+        _fill_required_codes(SpecRecs, [], MeasRecs)
         SpecRecs, keys = pmag.fillkeys(SpecRecs)
         pmag.magic_write(aniso_outfile, SpecRecs, 'specimens')
         pmag.magic_write(site_file, SiteRecs, site_table_name)
@@ -9788,6 +9871,11 @@ def kly4s(infile, specnum=0, locname="unknown", inst='SIO-KLY4S',
         full_SpecRecs, keys = pmag.fillkeys(full_SpecRecs)
         SpecRecs = full_SpecRecs
         print('anisotropy data added to specimen records')
+    if data_model_num == 3:
+        # only the specimens of this file: those of a specimens file appended to keep their codes
+        measured = set(rec.get(spec_name_col) for rec in MeasRecs)
+        _fill_required_codes([rec for rec in SpecRecs if rec.get(spec_name_col) in measured],
+                             SampRecs, MeasRecs)
     if AppSpec:
         pmag.magic_write(spec_infile, SpecRecs, spec_table_name)
         print('specimen information appended to {}'.format(spec_infile))
@@ -10126,11 +10214,12 @@ def ldeo(magfile, dir_path=".", input_dir_path="",
 
     con = cb.Contribution(output_dir_path, read_tables=[])
 
+    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
+    _fill_required_codes(SpecRecs, SampRecs, MeasOuts)
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
     con.add_magic_table_from_data(dtype='samples', data=SampRecs)
     con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
     con.add_magic_table_from_data(dtype='locations', data=LocRecs)
-    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
     con.add_magic_table_from_data(dtype='measurements', data=MeasOuts)
 
     con.tables['specimens'].write_magic_file(custom_name=spec_file)
@@ -11032,6 +11121,8 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
                         'locations': loc_out}
     con = cb.Contribution(output_dir_path, custom_filenames=custom_filenames)
     con.propagate_measurement_info()
+    if data_model_num == 3:
+        _fill_required_codes_in_contribution(con)
     # remove invalid columns
     con.remove_non_magic_cols()
     # write all data out to file
@@ -11221,6 +11312,7 @@ def mini(magfile, dir_path='.', meas_file='measurements.txt',
         con = cb.Contribution(dir_path, read_tables=['measurements'],
                               custom_filenames={'measurements': meas_file})
         con.propagate_measurement_info()
+        _fill_required_codes_in_contribution(con)
         for table in con.tables:
             con.write_table_to_file(table)
     print("results put in ", meas_file)
@@ -11450,8 +11542,10 @@ def mst(infile, spec_name='unknown', dir_path=".", input_dir_path="",
     # try to extract location/site/sample/specimen info into tables
     con = cb.Contribution(dir_path, custom_filenames={'measurements': meas_file})
     con.propagate_measurement_info()
+    if data_model_num == 3:
+        _fill_required_codes_in_contribution(con, citation)
     for table in con.tables:
-        if table in ['measurements', 'samples', 'sites', 'locations']:
+        if table in ['measurements', 'specimens', 'samples', 'sites', 'locations']:
             # add in location name by hand
             if table == 'sites':
                 con.tables['sites'].df['location'] = location
@@ -11676,11 +11770,12 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
 
     con = cb.Contribution(output_dir_path, read_tables=[])
 
+    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
+    _fill_required_codes(SpecRecs, SampRecs, MeasOuts)
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
     con.add_magic_table_from_data(dtype='samples', data=SampRecs)
     con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
     con.add_magic_table_from_data(dtype='locations', data=LocRecs)
-    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
     con.add_magic_table_from_data(dtype='measurements', data=MeasOuts)
 
     con.tables['specimens'].write_magic_file(custom_name=spec_file,dir_path=dir_path)
@@ -13223,6 +13318,8 @@ def sio(mag_file, dir_path=".", input_dir_path="",
             # print MeasRec['treat_temp']
             MeasRecs.append(MeasRec)
 
+    MeasOuts = pmag.measurements_methods3(MeasRecs, noave=noave)
+    _fill_required_codes(SpecRecs, SampRecs, MeasOuts)
     con = cb.Contribution(output_dir_path, read_tables=[])
 
     # create MagIC tables
@@ -13232,7 +13329,6 @@ def sio(mag_file, dir_path=".", input_dir_path="",
     con.add_magic_table_from_data(dtype='locations', data=LocRecs)
     #for rec in MeasRecs: 
     #    print (float(rec['treat_temp'])-273,rec['method_codes'])
-    MeasOuts = pmag.measurements_methods3(MeasRecs, noave=noave)
     #for rec in MeasOuts:
     #    print (float(rec['treat_temp'])-273,rec['method_codes'])
 
@@ -13436,6 +13532,8 @@ def s_magic(sfile, anisfile="specimens.txt", dir_path=".", atype="AMS",
     # try to extract location/site/sample info into tables
     con = cb.Contribution(dir_path, custom_filenames={"specimens": anisfile})
     con.propagate_all_tables_info()
+    if data_model_num == 3:
+        _fill_required_codes_in_contribution(con, citation)
     for table in con.tables:
         if table in ['samples', 'sites', 'locations'] or \
                 (table == 'specimens' and data_model_num == 3):
@@ -13876,6 +13974,7 @@ def sufar4(ascfile, meas_output='measurements.txt', spec_infile=None,
             full_SpecOut, keys = pmag.fillkeys(full_SpecOut)
         else:
             full_SpecOut = SpecOut
+    _fill_required_codes(full_SpecOut, SampRecs, MeasRecs)
     pmag.magic_write(spec_outfile, full_SpecOut, spec_table_name)
     print("specimen/anisotropy info put in ", spec_outfile)
     SampOut, keys = pmag.fillkeys(SampRecs)
@@ -15149,14 +15248,14 @@ def tdt(input_dir_path, experiment_name="Thellier", meas_file_name="measurements
     #  measurements.txt
     # -------------------------------------------
 
+    MeasOuts = pmag.measurements_methods3(MeasRecs, noave=True)
+    _fill_required_codes(SpecRecs, SampRecs, MeasOuts)
     con = cb.Contribution(output_dir_path, read_tables=[])
 
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
     con.add_magic_table_from_data(dtype='samples', data=SampRecs)
     con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
     con.add_magic_table_from_data(dtype='locations', data=LocRecs)
-    #MeasOuts = pmag.measurements_methods3(MeasRecs, noave=False)
-    MeasOuts = pmag.measurements_methods3(MeasRecs, noave=True)
     con.add_magic_table_from_data(dtype='measurements', data=MeasOuts)
     con.write_table_to_file('specimens', spec_file_name)
     con.write_table_to_file('samples', samp_file_name)
@@ -15530,12 +15629,13 @@ def utrecht(mag_file, dir_path=".",  input_dir_path="", meas_file="measurements.
 
     con = cb.Contribution(output_dir_path, read_tables=[])
 
+    # figures out method codes for measuremet data
+    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
+    _fill_required_codes(SpecRecs, SampRecs, MeasOuts)
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
     con.add_magic_table_from_data(dtype='samples', data=SampRecs)
     con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
     con.add_magic_table_from_data(dtype='locations', data=LocRecs)
-    # figures out method codes for measuremet data
-    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
     con.add_magic_table_from_data(dtype='measurements', data=MeasOuts)
 
     con.tables['specimens'].write_magic_file(custom_name=spec_file)
@@ -16043,6 +16143,7 @@ def vftb(vftb_file, dir_path=".", input_dir_path="",
 #
     meas_outfile = pmag.resolve_file_name(meas_outfile, output_dir_path)
     pmag.magic_write(meas_outfile,meas_df,file_type='measurements',dataframe=True)
+    _fill_required_codes(SpecRecs, SampRecs, meas_df.to_dict('records'))
     con = cb.Contribution(output_dir_path, read_tables=[])
     # create MagIC tables
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)

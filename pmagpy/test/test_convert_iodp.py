@@ -448,7 +448,9 @@ class TestIodpJr6:
         assert rec.magn_volume == pytest.approx(magn_volume, rel=1e-4)
         assert rec.magn_moment == pytest.approx(magn_volume * 7e-6, rel=1e-4)
         samples = read_table(os.path.join(out, 'samples.txt'))
-        assert samples.method_codes[0] == 'LP-NO:FS-C-DRILL-IODP:SP-SS-C:SO-V'
+        # the lab protocol (LP-NO: an NRM only) is the specimen's, not the sample's
+        assert samples.method_codes[0] == 'FS-C-DRILL-IODP:SP-SS-C:SO-V'
+        assert read_table(os.path.join(out, 'specimens.txt')).method_codes[0] == 'LP-NO'
         # the directions are in the IODP core frame
         assert samples.azimuth[0] == 0
         assert samples.dip[0] == 0

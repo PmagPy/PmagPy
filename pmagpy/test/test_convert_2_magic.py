@@ -158,6 +158,111 @@ def test_columns_are_in_the_data_model(converted):
     assert extra == {}
 
 
+def missing_required_codes(out_dir, files=None):
+    """
+    The specimens and samples tables in out_dir whose rows lack method codes or
+    citations (both required on MagIC), or whose sample method codes include a
+    lab protocol (LP-): the samples the converters write carry no results, so
+    their method codes say how they were taken and oriented.
+
+    Args:
+        out_dir (str): directory of the converted tables
+        files (dict): table name -> file name, default <table>.txt
+
+    Returns:
+        dict: table -> list of what is missing
+    """
+    files = files or {}
+    missing = {}
+    for table in ('specimens', 'samples'):
+        path = os.path.join(out_dir, files.get(table, table + '.txt'))
+        if not os.path.exists(path):
+            continue
+        df = read_table(path)
+        for column in ('method_codes', 'citations'):
+            if column not in df or df[column].isna().any() or (df[column].astype(str).str.strip() == '').any():
+                missing.setdefault(table, []).append(column)
+        if table == 'samples' and 'method_codes' in df:
+            if df['method_codes'].fillna('').astype(str).str.split(':').apply(
+                    lambda codes: any(c.strip().startswith('LP-') for c in codes)).any():
+                missing.setdefault(table, []).append('LP- code in method_codes')
+    return missing
+
+
+@pytest.mark.parametrize('converted', known_defect({
+}, 'MagIC requires method_codes and citations in the specimens and samples tables'), indirect=True)
+def test_specimens_and_samples_have_required_codes(converted):
+    """every specimen and sample row has method codes and citations (required on MagIC);
+    the method codes of a sample are not lab protocols (LP-)"""
+    name, result, out_dir, cwd = converted
+    assert missing_required_codes(out_dir) == {}
+
+
+# converters that are not in CONVERTERS, with the names of their specimens and
+# samples files
+IODP_SRM_DIR = in_dir('iodp_srm_magic')
+OTHER_CONVERTERS = {
+    'iodp_jr6': (lambda out: convert.iodp_jr6('test.jr6', input_dir_path=in_dir('iodp_jr6_magic'), dir_path=out,
+                                              site='U999A', expedition='999', volume=7), {}),
+    'iodp_samples': (lambda out: convert.iodp_samples('samples_318_U1359_B.csv', input_dir_path=IODP_SRM_DIR,
+                                                      output_dir_path=out), {}),
+    'iodp_srm': (lambda out: convert.iodp_srm(csv_file='IODP_Janus_312_U1256.csv', input_dir_path=IODP_SRM_DIR,
+                                              dir_path=out), {}),
+    'tdt': (lambda out: convert.tdt(in_dir('tdt_magic', 'garrotxa'), output_dir_path=out), {}),
+    'vftb': (lambda out: convert.vftb('PRG1-2.irm', input_dir_path=in_dir('vftb_magic'), dir_path=out),
+             {'specimens': 'PRG1-2_specimens.txt', 'samples': 'PRG1-2_samples.txt'}),
+    'agm': (lambda out: convert.agm('agm_magic_example.irm', input_dir_path=in_dir('agm_magic'), dir_path=out,
+                                    fmt='old', bak=True),
+            {'specimens': 'agm_magic_example_specimens.txt', 'samples': 'samples.txt'}),
+}
+
+
+@pytest.mark.parametrize('name', list(OTHER_CONVERTERS))
+def test_other_converters_have_required_codes(name, tmp_path):
+    call, files = OTHER_CONVERTERS[name]
+    result, out_dir, cwd = convert_into(tmp_path, call)
+    assert result[0] is True, result
+    for table in ('specimens', 'samples'):
+        assert os.path.exists(os.path.join(out_dir, files.get(table, table + '.txt'))), table
+    assert missing_required_codes(out_dir, files) == {}
+
+
+def test_fill_required_codes():
+    """the method codes and citations given to records without them"""
+    meas = [{'specimen': 'a1', 'method_codes': 'LT-NO:LP-DIR-AF'},
+            {'specimen': 'a1', 'method_codes': 'LT-AF-Z:LP-DIR-AF'},
+            {'specimen': 'b1', 'method_codes': 'LT-NO:LP-NO'},
+            {'specimen': 'c1', 'method_codes': 'LP-NO'},
+            {'specimen': 'c1', 'method_codes': 'LP-MW-I'}]
+    specimens = [{'specimen': 'a1'}, {'specimen': 'b1', 'method_codes': float('nan')},
+                 {'specimen': 'c1', 'method_codes': ' '}, {'specimen': 'd1'},
+                 {'specimen': 'e1', 'method_codes': 'LP-DIR-T:DE-BFL', 'citations': 'Smith et al., 2020'}]
+    samples = [{'sample': 'a', 'method_codes': 'LP-NO'}, {'sample': 'b', 'method_codes': 'FS-FD:SO-MAG:LP-DIR-AF'},
+               {'sample': 'c'}, {'sample': 'd', 'method_codes': 'SO-SUN', 'citations': ''}]
+    convert._fill_required_codes(specimens, samples, meas, citations='This study')
+    assert [rec['method_codes'] for rec in specimens] == [
+        'LP-DIR-AF', 'LP-NO', 'LP-MW-I', 'LP-NO', 'LP-DIR-T:DE-BFL']
+    assert [rec['method_codes'] for rec in samples] == ['SO-NO', 'FS-FD:SO-MAG', 'SO-NO', 'SO-SUN']
+    assert [rec['citations'] for rec in specimens + samples] == ['This study'] * 4 + ['Smith et al., 2020'] + [
+        'This study'] * 4
+
+
+@pytest.mark.parametrize('call', [
+    lambda out: convert.k15('k15_example.dat', input_dir_path=in_dir('k15_magic'), dir_path=out,
+                            data_model_num=2),
+    lambda out: convert.kly4s('KLY4S_magic_example.dat', input_dir_path=in_dir('kly4s_magic'), dir_path=out,
+                              data_model_num=2)])
+def test_data_model_2_tables_keep_their_columns(call, tmp_path):
+    """the MagIC 3 columns method_codes and citations are not added to data model 2 tables"""
+    result, out_dir, cwd = convert_into(tmp_path, call)
+    assert result[0] is True, result
+    for fname in os.listdir(out_dir):
+        with open(os.path.join(out_dir, fname)) as f:
+            f.readline()
+            columns = f.readline().strip('\n').split('\t')
+        assert 'method_codes' not in columns and 'citations' not in columns, fname
+
+
 WITH_NAMING_CONVENTION = {
     '_2g_bin': lambda con, out: convert._2g_bin(mag_file='mn001-1a.dat', samp_con=con, dir_path=out,
                                                 input_dir=in_dir('2g_bin_magic', 'mn1')),
