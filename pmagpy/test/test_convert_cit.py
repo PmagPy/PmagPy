@@ -284,3 +284,37 @@ class TestCitMissingSpecimenFile:
         assert '8 specimen file(s)' in message
         assert '7325B72' in message and '7325B79' in message and '7325B71,' not in message
         assert not os.path.exists('measurements.txt')
+
+
+class TestCitMixedProtocol:
+    """A specimen demagnetized with alternating fields and then heating (CIT labels AF, TT)."""
+
+    def test_af_then_thermal_is_lp_dir_aft(self, tmp_path, tmp_cwd):
+        in_dir = tmp_path / 'in'
+        shutil.copytree(USGS_BL9_DIR, in_dir)
+        spec_file = in_dir / 'BL9001-1'
+        lines = spec_file.read_text().splitlines(True)
+        # the last three AF steps (450, 600 and 800 G) become thermal steps at 200, 300 and 400 C
+        for k, temp in zip((-3, -2, -1), ('200', '300', '400')):
+            lines[k] = 'TT ' + temp + lines[k][6:]
+        spec_file.write_text(''.join(lines))
+        program_ran, _ = convert.cit(input_dir_path=str(in_dir), magfile='bl9-1.sam', noave=True)
+        assert program_ran is True
+        meas = cb.MagicDataFrame('measurements.txt').df
+        rows = meas[meas['specimen'] == 'BL9001-1']
+        codes = rows['method_codes'].str.split(':')
+        assert [c[0] for c in codes] == ['LT-NO'] + ['LT-AF-Z'] * 3 + ['LT-T-Z'] * 3
+        assert all('LP-DIR-AFT' in c and 'LP-DIR-T' not in c for c in codes)
+        # specimens with AF steps only keep LP-DIR-AF
+        assert all('LP-DIR-AF' in c.split(':') for c in meas[meas['specimen'] == 'BL9002-1']['method_codes'])
+
+    def test_mit_file_af_then_thermal(self, tmp_cwd):
+        """7325B74 and 7325B75 of the MIT example: AF to 8 steps, then thermal demagnetization"""
+        program_ran, _ = convert.cit(input_dir_path=MIT_7325B_DIR, magfile='7325B.sam')
+        assert program_ran is True
+        meas = cb.MagicDataFrame('measurements.txt').df
+        protocols = {spec: set(c for codes in rows['method_codes'] for c in codes.split(':') if c.startswith('LP-'))
+                     for spec, rows in meas.groupby('specimen')}
+        assert protocols == {'7325B71': {'LP-DIR-AF'}, '7325B72': {'LP-DIR-AF'}, '7325B73': {'LP-DIR-AF'},
+                             '7325B74': {'LP-DIR-AFT'}, '7325B75': {'LP-DIR-AFT'}, '7325B76': {'LP-DIR-T'},
+                             '7325B77': {'LP-DIR-T'}, '7325B78': {'LP-DIR-T'}, '7325B79': {'LP-DIR-T'}}

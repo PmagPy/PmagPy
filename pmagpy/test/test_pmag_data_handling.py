@@ -169,6 +169,52 @@ class TestParseSampCon:
 
 
 # ---------------------------------------------------------------------------
+# measurements_methods3: the lab protocol of a demagnetization
+# ---------------------------------------------------------------------------
+
+class TestMeasurementsMethods3Demagnetization:
+    """The lab protocol pmag.measurements_methods3 gives zero-field demagnetizations."""
+
+    @staticmethod
+    def protocols(steps):
+        """The LP- codes of each record of one specimen with the given (code, value) steps."""
+        import contextlib
+        import io
+        records = []
+        for code, value in steps:
+            temp = value + 273 if code in ('LT-T-Z', 'LT-LT-Z') else 273
+            field = value * 1e-3 if code == 'LT-AF-Z' else 0
+            records.append({'specimen': 'a', 'treat_temp': '%.2f' % temp, 'meas_temp': '273',
+                            'treat_ac_field': '%.4f' % field, 'treat_dc_field': '0',
+                            'method_codes': code, 'magn_moment': '1e-05', 'dir_dec': '10',
+                            'dir_inc': '40', 'description': ''})
+        with contextlib.redirect_stdout(io.StringIO()):
+            out = pmag.measurements_methods3(records, True)
+        return [[c for c in rec['method_codes'].split(':') if c.startswith('LP-')] for rec in out]
+
+    def test_af(self):
+        assert self.protocols([('LT-NO', 0), ('LT-AF-Z', 10), ('LT-AF-Z', 20)]) == [['LP-DIR-AF']] * 3
+
+    def test_thermal(self):
+        assert self.protocols([('LT-NO', 0), ('LT-T-Z', 100), ('LT-T-Z', 200)]) == [['LP-DIR-T']] * 3
+
+    def test_af_then_thermal(self):
+        """MagIC's LP-DIR-AFT, on every record, including the AF steps"""
+        steps = [('LT-NO', 0), ('LT-AF-Z', 5), ('LT-AF-Z', 10), ('LT-T-Z', 200), ('LT-T-Z', 300)]
+        assert self.protocols(steps) == [['LP-DIR-AFT']] * 5
+
+    def test_thermal_then_af(self):
+        """MagIC has no code for thermal and then AF demagnetization: LP-DIR-T as before"""
+        steps = [('LT-NO', 0), ('LT-T-Z', 200), ('LT-AF-Z', 10)]
+        assert self.protocols(steps) == [['LP-DIR-T']] * 3
+
+    def test_low_temperature_then_af(self):
+        """AF steps after a low-temperature demagnetization (no heating) are not LP-DIR-AFT"""
+        steps = [('LT-NO', 0), ('LT-LT-Z', -196), ('LT-AF-Z', 10), ('LT-AF-Z', 20)]
+        assert ['LP-DIR-AFT'] not in self.protocols(steps)
+
+
+# ---------------------------------------------------------------------------
 # get_specs: extract unique specimen names
 # ---------------------------------------------------------------------------
 
