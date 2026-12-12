@@ -7151,6 +7151,566 @@ def irm(mag_file, output_dir_path="./", input_dir_path="./", citation="This stud
     return(True, meas_file)
 
 
+### Ikayaki (Helsinki CSV, GTK DAT) conversion
+
+def _ikayaki_number(text):
+    """A number from a field of an Ikayaki or GTK file; None for an empty field or 'null'."""
+    text = str(text).strip()
+    if text in ('', 'null', 'NaN'):
+        return None
+    return float(text)
+
+
+def _ikayaki_read_csv(path):
+    """
+    Read a Helsinki (Ikayaki) CSV export: one specimen, semicolon-delimited.
+
+    Returns
+    ---------
+    head : dict of the header fields (label without the colon -> value)
+    steps : list of dicts with 'value' (the step, mT or degrees C), 'sample'
+        (X, Y, Z in sample coordinates, Am2) and 'geo' (dec, inc in geographic
+        coordinates, from X', Y', Z' in Am2)
+    step_label : the heading of the step column (e.g. 'AF (mT)')
+    """
+    # Ikayaki writes ISO-8859-1 (the degree and superscript-two signs); a copy
+    # saved again as UTF-8 is read as UTF-8
+    with open(path, 'rb') as f:
+        raw = f.read()
+    try:
+        text = raw.decode('utf-8')
+    except UnicodeDecodeError:
+        text = raw.decode('latin-1')
+    lines = text.lstrip('﻿').splitlines()
+    head, steps, columns = {}, [], None
+    for line in lines:
+        fields = line.split(';')
+        if columns is None:
+            if fields[0].strip() == '#':
+                columns = [c.strip() for c in fields]
+                continue
+            # header lines: "Label:;value;;Label:;value ..."
+            for k, field in enumerate(fields[:-1]):
+                if field.strip().endswith(':'):
+                    head[field.strip()[:-1].strip()] = fields[k + 1].strip()
+            continue
+        if not line.strip():
+            continue
+        steps.append(fields)
+    if columns is None:
+        raise ValueError('{}: no measurement table (a line starting "#;")'.format(os.path.split(path)[1]))
+    # the moments in Am2: M, then X', Y', Z' (geographic), then X, Y, Z (sample coordinates)
+    moment_col = [k for k, c in enumerate(columns) if c.startswith('M (Am')]
+    if not moment_col:
+        raise ValueError('{}: no "M (Am2)" column; only Ikayaki CSV files with moments in Am2 '
+                         'are read'.format(os.path.split(path)[1]))
+    m = moment_col[0]
+    rows = []
+    for fields in steps:
+        if len(fields) < m + 7:
+            raise ValueError('{}: row {!r} has {} fields, fewer than the {} of the table heading'.format(
+                os.path.split(path)[1], ';'.join(fields)[:40], len(fields), m + 7))
+        value = _ikayaki_number(fields[1])
+        sample = [_ikayaki_number(v) for v in fields[m + 4:m + 7]]
+        geo = [_ikayaki_number(v) for v in fields[m + 1:m + 4]]
+        if value is None or None in sample:
+            raise ValueError('{}: row {} could not be read'.format(os.path.split(path)[1], fields[0]))
+        rows.append({'value': value, 'sample': sample,
+                     'geo': pmag.cart2dir(geo)[:2] if None not in geo and any(geo) else None})
+    return head, rows, columns[1]
+
+
+def _ikayaki_read_dat(path):
+    """
+    Read a GTK DAT file (the fixed-width layout of the Geological Survey of
+    Finland's magnetometer program, which Ikayaki also writes): one specimen.
+
+    Returns
+    ---------
+    head : dict of the header fields (Name, Rocktype, Site, Sampletype, Comment,
+        Lat, Lon, Str, Dip, Bstr, Bdip, Vol, Mass) and 'program' (first line)
+    steps : list of dicts with 'value' (the step as written), 'sample' (Xkomp,
+        Ykomp, Zkomp as written) and 'geo' (Dec, Inc)
+    step_type : 'AF' or 'TH', from the heading of the step column
+    """
+    file_name = os.path.split(path)[1]
+    with open(path, encoding='latin-1') as f:
+        lines = f.read().splitlines()
+    head = {'program': lines[0][5:].strip() if lines else ''}
+    k = 1
+    while k < len(lines) and ':' in lines[k]:
+        key, _, value = lines[k].partition(':')
+        head[key.strip()] = value.strip()
+        k += 1
+    if k + 2 >= len(lines) or not lines[k].split() or lines[k].split()[0] != 'Lat':
+        raise ValueError('{}: no "Lat Lon Str Dip Bstr Bdip Vol Mass" header'.format(file_name))
+    for key, value in zip(lines[k].split(), lines[k + 1].split()):
+        head[key] = _ikayaki_number(value)
+    step_type = lines[k + 2][:2].upper()
+    if step_type not in ('AF', 'TH'):
+        raise ValueError('{}: the step column is headed {!r}, not AF or TH'.format(file_name, lines[k + 2][:2]))
+    rows = []
+    for line in lines[k + 3:]:
+        if not line.strip():
+            continue
+        # fixed widths: step 4, Dec 8, Inc 7, Int 11, Sus 9, T63 7, Xkomp, Ykomp, Zkomp 11
+        try:
+            value = float(line[0:4])
+            dec, inc = float(line[4:12]), float(line[12:19])
+            sample = [float(line[46:57]), float(line[57:68]), float(line[68:79])]
+        except ValueError:
+            parts = line.split()
+            try:
+                value, dec, inc = float(parts[0]), float(parts[1]), float(parts[2])
+                sample = [float(v) for v in parts[6:9]]
+            except (ValueError, IndexError):
+                raise ValueError('{}: line {!r} could not be read'.format(file_name, line))
+        rows.append({'value': value, 'sample': sample, 'geo': [dec, inc]})
+    return head, rows, step_type
+
+
+def ikayaki(mag_file="", dir_path=".", input_dir_path="",
+            meas_file="measurements.txt", spec_file="specimens.txt",
+            samp_file="samples.txt", site_file="sites.txt", loc_file="locations.txt",
+            specnum=0, samp_con='1', location="unknown", lat="", lon="",
+            noave=True, meth_code="", instrument="", user="", tolerance=0.5):
+    """
+    Convert Ikayaki files (University of Helsinki) and GTK DAT files
+    (Geological Survey of Finland) to MagIC format files.
+
+    Ikayaki is the program that runs the 2G magnetometer of the Solid Earth
+    Geophysics Laboratory in Helsinki (source: github.com/luontola/ikayaki).
+    It exports a project (one specimen) as a semicolon-delimited CSV file; the
+    DAT layout is that of the program of the Geological Survey of Finland
+    (GTK), which Ikayaki can also write. Both kinds of file are recognised
+    from their content.
+
+    Parameters
+    ----------
+    mag_file : str or list of str
+        input file name, or a list of file names; default "" converts every
+        .csv and .dat file in input_dir_path
+    dir_path : str
+        working directory, default "."
+    input_dir_path : str
+        input file directory IF different from dir_path, default ""
+    meas_file : str
+        output measurement file name, default "measurements.txt"
+    spec_file : str
+        output specimen file name, default "specimens.txt"
+    samp_file: str
+        output sample file name, default "samples.txt"
+    site_file : str
+        output site file name, default "sites.txt"
+    loc_file : str
+        output location file name, default "locations.txt"
+    specnum : int
+        number of characters to designate a specimen, default 0
+    samp_con : str
+        sample/site naming convention, default '1', see info below; a site
+        name in the file takes precedence
+    location : str
+        location name, default "unknown"
+    lat : float or str
+        latitude, used for sites whose file gives none, default ""
+    lon : float or str
+        longitude, used for sites whose file gives none, default ""
+    noave : bool
+        do not average repeated measurements of a step, default True
+    meth_code : str
+        colon-delimited sample orientation method codes, default "" (written as SO-NO)
+    instrument : str
+        instrument code for the measurements, default ""
+    user : str
+        analyst, default ""
+    tolerance : float
+        largest angle in degrees allowed between the geographic directions
+        stored in a file and those calculated from the converted orientation,
+        default 0.5
+
+    Returns
+    ---------
+    Tuple : (True or False indicating if conversion was successful, file name written)
+
+    Info
+    --------
+    Helsinki CSV:
+        The header gives the specimen, area and site, latitude and longitude,
+        the sample type (core or hand), the strike and dip of the sample, its
+        mass (g) and volume (cm3), and the project type (AF, Thermal or
+        Thellier). The table gives, for every step, the moment in Am2 in
+        geographic (X', Y', Z') and sample (X, Y, Z) coordinates, beside the
+        same components normalized by volume (mA/m) or mass (mAm2/kg); the
+        Am2 columns are used. Thellier projects are not converted. The step
+        column is in mT (heading "AF (mT)") or degrees C. Ikayaki has no
+        bedding.
+    GTK DAT:
+        A header (Name, Rocktype, Site, Sampletype, Comment), a line with Lat,
+        Lon, Str, Dip, Bstr, Bdip, Vol (cm3) and Mass (g), then a fixed-width
+        table: step, geographic Dec and Inc, intensity, susceptibility, T63
+        and the Xkomp, Ykomp, Zkomp components in sample coordinates. In a
+        file written by the GTK program the components are in mA/m (Satu
+        Mertanen, through Paleomagnetism.org); in a file written by Ikayaki
+        (first line "SQUID Ikayaki ...") they are in Am2, written with four
+        decimals (Project.exportToDAT), so that most moments are 0.0000: a
+        step whose components are all zero stops the conversion, and a
+        coarse one fails the orientation check; convert Ikayaki's CSV export
+        instead. Ikayaki also writes no volume or mass in the DAT file. AF
+        steps (column heading AF) are written in tenths of a mT, as Ikayaki
+        writes them (1600 is 160 mT); this is not documented for the GTK
+        program and a warning is printed. TH steps are in degrees C. Bedding (Bstr, Bdip) is
+        read as strike and dip with the right-hand rule (dip direction =
+        strike + 90); this is not documented and no file with bedding has been
+        checked, so a warning is printed when the bedding dip is not 0.
+
+    Intensities:
+        magn_moment (Am2) is written where the moment is known (CSV; GTK DAT
+        with a volume), with magn_volume (A/m) when the volume is given and
+        magn_mass (Am2/kg) when the mass is; a GTK DAT file without a volume
+        gives magn_volume only.
+
+    Orientation:
+        Ikayaki's transformation from sample to geographic coordinates
+        (Project.updateTransforms) is reproduced in the MagIC convention
+        (azimuth and dip of the specimen X axis, dip positive down, Y axis
+        horizontal):
+            core sample: the strike is the azimuth of the core and the dip
+                (0 to 180) its dip, the X axis is in the vertical plane of the
+                core axis: azimuth = strike, dip = dip - 90
+            hand sample: the X axis lies along the strike of the oriented
+                face and the Y axis down its dip, so the Y axis is not
+                horizontal; the specimen axes are turned about Z
+                (x = -Y, y = X) and azimuth = strike - 90, dip = -dip
+        The geographic directions in each file are calculated again from
+        the converted specimen directions and orientation (pmag.dogeo); a file
+        whose directions differ by more than tolerance is not converted. The
+        GTK core-sample branch has not been checked on a GTK file; the check
+        will stop the conversion if it does not hold.
+
+    Sample naming convention:
+        [1] XXXXY: where XXXX is an arbitrary length site designation and Y
+            is the single character sample designation.  e.g., TG001a is the
+            first sample from site TG001.    [default]
+        [2] XXXX-YY: YY sample from site XXXX (XXX, YY of arbitary length)
+        [3] XXXX.YY: YY sample from site XXXX (XXX, YY of arbitary length)
+        [4-Z] XXXX[YYY]:  YYY is sample designation with Z characters from site XXX
+        [5] site name = sample name
+        [6] site name entered in site_name column in the orient.txt format input file  -- NOT CURRENTLY SUPPORTED
+        [7-Z] [XXX]YYY:  XXX is site designation with Z characters from samples  XXXYYY
+    """
+    input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, dir_path)
+    specnum = - int(specnum)
+    samp_con = str(samp_con)
+    version_num = pmag.get_version()
+    if samp_con.startswith("4") or samp_con.startswith("7"):
+        if "-" not in samp_con:
+            message = "naming convention option [{}] must be in form {}-Z where Z is an integer".format(
+                samp_con[0], samp_con[0])
+            print(message)
+            return False, message
+        Z = samp_con.split("-")[1]
+        samp_con = samp_con[0]
+    else:
+        Z = 1
+
+    # input files
+    if isinstance(mag_file, (list, tuple)):
+        mag_files = [pmag.resolve_file_name(f, input_dir_path) for f in mag_file]
+    elif mag_file:
+        mag_files = [pmag.resolve_file_name(mag_file, input_dir_path)]
+    elif os.path.isdir(input_dir_path):
+        mag_files = sorted(os.path.join(input_dir_path, f) for f in os.listdir(input_dir_path)
+                           if f.lower().endswith(('.csv', '.dat')))
+    else:
+        mag_files = []
+    if not mag_files:
+        print('no Ikayaki or GTK files found in', input_dir_path)
+        return False, 'no Ikayaki or GTK files found'
+
+    meas_file = pmag.resolve_file_name(meas_file, output_dir_path)
+    spec_file = pmag.resolve_file_name(spec_file, output_dir_path)
+    samp_file = pmag.resolve_file_name(samp_file, output_dir_path)
+    site_file = pmag.resolve_file_name(site_file, output_dir_path)
+    loc_file = pmag.resolve_file_name(loc_file, output_dir_path)
+
+    SpecRecs, SampRecs, SiteRecs, MeasRecs = [], [], [], []
+    sample_names, site_names, specimen_names = [], [], []
+    for path in mag_files:
+        file_name = os.path.split(path)[1]
+        try:
+            with open(path, encoding='latin-1') as f:
+                first = f.readline()
+            if ';' in first:
+                head, rows, step_label = _ikayaki_read_csv(path)
+                kind = 'csv'
+            else:
+                head, rows, step_label = _ikayaki_read_dat(path)
+                kind = 'dat'
+        except (IOError, ValueError) as ex:
+            print(ex)
+            return False, str(ex)
+        if not rows:
+            print('-W- {} has no measurements, skipped'.format(file_name))
+            continue
+
+        # what the file says of the specimen, its orientation and the steps
+        if kind == 'csv':
+            specimen = head.get('Specimen', '') or os.path.splitext(file_name)[0]
+            sample_type = head.get('Sample type', '').lower()
+            strike, sample_dip = _ikayaki_number(head.get('Strike', '')), _ikayaki_number(head.get('Dip', ''))
+            volume, mass = _ikayaki_number(head.get('Volume [cm^3]', '')), _ikayaki_number(head.get('Mass [g]', ''))
+            file_site = head.get('Site', '')
+            file_lat, file_lon = _ikayaki_number(head.get('Latitude', '')), _ikayaki_number(head.get('Longitude', ''))
+            project = head.get('Project type', '')
+            label = step_label.lower()
+            if 'af' in label or 'mt' in label:
+                step_type = 'A'
+            elif 'c)' in label or label.startswith(('t', 'temp')):
+                step_type = 'T'
+            else:
+                step_type = {'af': 'A', 'thermal': 'T'}.get(project.lower(), '')
+            if project.lower() == 'thellier':
+                message = '{}: Thellier projects are not converted (the lab field steps are not in the file)'.format(
+                    file_name)
+                print(message)
+                return False, message
+            if not step_type:
+                message = '{}: the step column ({}) and project type ({}) do not say whether the steps are AF ' \
+                          'or thermal'.format(file_name, step_label, project)
+                print(message)
+                return False, message
+            af_scale = 1.
+            components = [row['sample'] for row in rows]                 # Am2
+            normalized = None
+            bed_strike, bed_dip = None, None
+            rock = head.get('Rock type', '')
+        else:
+            specimen = head.get('Name', '') or os.path.splitext(file_name)[0]
+            sample_type = head.get('Sampletype', '').lower()
+            strike, sample_dip = head.get('Str'), head.get('Dip')
+            volume, mass = head.get('Vol'), head.get('Mass')
+            file_site = head.get('Site', '')
+            file_lat, file_lon = head.get('Lat'), head.get('Lon')
+            step_type = 'A' if step_label == 'AF' else 'T'
+            af_scale = 0.1
+            if step_type == 'A':
+                print('-W- {}: AF steps read as tenths of a mT, as Ikayaki writes them ({:g} is {:g} mT)'.format(
+                    file_name, rows[-1]['value'], rows[-1]['value'] * af_scale))
+            if 'ikayaki' in head['program'].lower():
+                components = [row['sample'] for row in rows]             # Am2
+                normalized = None
+            else:
+                # mA/m: the magnetization is written; the moment needs the volume
+                normalized = [[1e-3 * v for v in row['sample']] for row in rows]
+                if volume:
+                    components = [[v * volume * 1e-6 for v in vec] for vec in normalized]
+                else:
+                    components = None
+                    print('-W- {}: no volume in the file, so the magnetizations (A/m) are written '
+                          'without moments'.format(file_name))
+            bed_strike, bed_dip = head.get('Bstr'), head.get('Bdip')
+            rock = head.get('Rocktype', '')
+        # Ikayaki writes 0 (CSV) or a negative number (DAT) when no volume or mass was entered
+        volume = volume if volume is not None and volume > 0 else None
+        mass = mass if mass is not None and mass > 0 else None
+        empty = [k + 1 for k, row in enumerate(rows) if not any(row['sample'])]
+        if empty:
+            # Ikayaki writes the DAT components in Am2 with four decimals, so most moments become 0.0000
+            message = ('{}: the components of step(s) {} are all zero; a DAT file written by Ikayaki keeps '
+                       'four decimals of the moment in Am2 - convert the CSV export instead').format(
+                           file_name, ', '.join(str(k) for k in empty))
+            print(message)
+            return False, message
+        if specimen in specimen_names:
+            message = '{}: specimen {} is in another file too'.format(file_name, specimen)
+            print(message)
+            return False, message
+        specimen_names.append(specimen)
+        if sample_type.startswith('core'):
+            sample_type = 'core'
+        elif sample_type.startswith('hand'):
+            sample_type = 'hand'
+        else:
+            message = '{}: sample type {!r} is neither core nor hand'.format(file_name, sample_type)
+            print(message)
+            return False, message
+        if kind == 'dat' and sample_type == 'core':
+            print('-W- {}: a GTK core sample is oriented as Ikayaki orients a core; this has not been '
+                  'checked on a GTK file before (the geographic directions in the file are)'.format(file_name))
+
+        # the specimen axes and orientation in the MagIC convention
+        vectors = components if components is not None else normalized
+        if sample_type == 'core':
+            spec_vectors = [list(v) for v in vectors]
+            azimuth, dip = None, None
+            if strike is not None and sample_dip is not None:
+                azimuth, dip = strike % 360., sample_dip - 90.
+            axes_note = ''
+        else:
+            spec_vectors = [[-v[1], v[0], v[2]] for v in vectors]
+            azimuth, dip = None, None
+            if strike is not None and sample_dip is not None:
+                azimuth, dip = (strike - 90.) % 360., -sample_dip
+            axes_note = ('hand sample: specimen x = -Y, y = X of the Ikayaki sample axes (X along the strike of '
+                         'the oriented face, Y down its dip), so that y is horizontal')
+        directions = [pmag.cart2dir(v) for v in spec_vectors]
+
+        # check the orientation against the geographic directions in the file
+        if azimuth is None:
+            print('-W- {}: no strike and dip in the file, so the sample is written without its '
+                  'orientation'.format(file_name))
+        else:
+            pairs = [(pmag.dogeo(d[0], d[1], azimuth, dip), row['geo'])
+                     for d, row in zip(directions, rows) if row['geo'] is not None and d[2] > 0]
+            if pairs:
+                misfit = np.max(pmag.angle(np.array([p[0] for p in pairs]), np.array([p[1] for p in pairs])))
+                if misfit > tolerance:
+                    message = ('{}: geographic directions calculated from the sample orientation differ from '
+                               'those in the file by up to {:.1f} degrees ({} sample, strike {}, dip {})').format(
+                                   file_name, misfit, sample_type, strike, sample_dip)
+                    print(message)
+                    return False, message
+
+        # names
+        sample = specimen[:specnum] if specnum != 0 else specimen
+        site = file_site or pmag.parse_site(sample, samp_con, Z)
+
+        bed_dip_direction = None
+        if bed_dip:
+            bed_dip_direction = (bed_strike + 90.) % 360.
+            print('-W- {}: bedding read as strike {} and dip {} (right-hand rule: dip direction {}); not '
+                  'checked against tilt-corrected directions, which the file does not give'.format(
+                      file_name, bed_strike, bed_dip, bed_dip_direction))
+
+        # measurements
+        rows_out = []
+        for k, (row, d) in enumerate(zip(rows, directions)):
+            MeasRec = {'specimen': specimen, 'citations': 'This study', 'software_packages': version_num,
+                       'treat_temp': '%8.3e' % (273), 'meas_temp': '%8.3e' % (273), 'treat_ac_field': '0',
+                       'quality': 'g', 'standard': 'u'}
+            value = row['value']
+            if k == 0 and value == 0:
+                meas_type = 'LT-NO'
+            elif step_type == 'A':
+                meas_type = 'LT-AF-Z'
+                MeasRec['treat_ac_field'] = '%8.3e' % (value * af_scale * 1e-3)   # mT -> tesla
+            else:
+                meas_type = 'LT-T-Z'
+                MeasRec['treat_temp'] = '%8.3e' % (value + 273.)                   # C -> kelvin
+            MeasRec['method_codes'] = meas_type
+            MeasRec['dir_dec'] = '%7.1f' % (d[0])
+            MeasRec['dir_inc'] = '%7.1f' % (d[1])
+            MeasRec['vector'] = spec_vectors[k]             # intensities are written from it below
+            if instrument:
+                MeasRec['instrument_codes'] = instrument
+            if user:
+                MeasRec['analysts'] = user
+            rows_out.append(MeasRec)
+        if not noave:
+            averaged = []
+            for MeasRec in rows_out:
+                last = averaged[-1] if averaged else None
+                key = (MeasRec['method_codes'], MeasRec['treat_temp'], MeasRec['treat_ac_field'])
+                if last is not None and (last[0]['method_codes'], last[0]['treat_temp'],
+                                         last[0]['treat_ac_field']) == key:
+                    last.append(MeasRec)
+                else:
+                    averaged.append([MeasRec])
+            rows_out = []
+            for group in averaged:
+                rec = dict(group[-1])
+                if len(group) > 1:
+                    mean = np.mean([g['vector'] for g in group], axis=0)
+                    d = pmag.cart2dir(mean)
+                    rec['dir_dec'], rec['dir_inc'] = '%7.1f' % (d[0]), '%7.1f' % (d[1])
+                    rec['vector'] = list(mean)
+                    rec['dir_csd'] = '%7.1f' % (pmag.fisher_mean([pmag.cart2dir(g['vector'])[:2] for g in group])['csd'])
+                    rec['description'] = 'average of {} measurements'.format(len(group))
+                    rec['averaged'] = True
+                rows_out.append(rec)
+        types = [rec['method_codes'] for rec in rows_out]
+        protocols = [code for meas_type, code in (('LT-T-Z', 'LP-DIR-T'), ('LT-AF-Z', 'LP-DIR-AF'))
+                     if meas_type in types] or ['LP-NO']
+        experiment = specimen + '_' + '_'.join(protocols)
+        for k, MeasRec in enumerate(rows_out):
+            # the moment (Am2), and the magnetization by volume (A/m) and by mass (Am2/kg) where known
+            intensity = pmag.cart2dir(MeasRec.pop('vector'))[2]
+            if components is not None:
+                MeasRec['magn_moment'] = '%10.4e' % (intensity)
+                if volume:
+                    MeasRec['magn_volume'] = '%10.4e' % (intensity / (volume * 1e-6))
+                if mass:
+                    MeasRec['magn_mass'] = '%10.4e' % (intensity / (mass * 1e-3))
+            else:
+                MeasRec['magn_volume'] = '%10.4e' % (intensity)
+            MeasRec['method_codes'] = ':'.join([MeasRec['method_codes']] + protocols + (
+                ['DE-VM'] if MeasRec.pop('averaged', False) else []))
+            MeasRec['experiment'] = experiment
+            MeasRec['measurement'] = '{}-{}'.format(experiment, k + 1)
+            MeasRec['treat_step_num'] = str(k + 1)
+            MeasRec['sequence'] = str(len(MeasRecs) + 1)
+            MeasRecs.append(MeasRec)
+
+        SpecRec = {'specimen': specimen, 'sample': sample, 'citations': 'This study',
+                   'experiments': experiment, 'method_codes': ':'.join(protocols)}
+        if volume:
+            SpecRec['volume'] = '%10.4e' % (volume * 1e-6)                        # cm3 -> m3
+        if mass:
+            SpecRec['weight'] = '%10.4e' % (mass * 1e-3)                          # g -> kg
+        if axes_note:
+            SpecRec['description'] = axes_note
+        if user:
+            SpecRec['analysts'] = user
+        SpecRecs.append(SpecRec)
+
+        if sample not in sample_names:
+            sample_names.append(sample)
+            SampRec = {'sample': sample, 'site': site, 'citations': 'This study',
+                       'method_codes': meth_code if meth_code else 'SO-NO'}
+            if azimuth is not None:
+                SampRec['azimuth'] = '%7.1f' % (azimuth)
+                SampRec['dip'] = '%7.1f' % (dip)
+            if bed_dip_direction is not None:
+                SampRec['bed_dip_direction'] = '%7.1f' % (bed_dip_direction)
+                SampRec['bed_dip'] = '%7.1f' % (bed_dip)
+            if rock:
+                SampRec['description'] = 'rock type in the file: {}'.format(rock)
+            if user:
+                SampRec['analysts'] = user
+            SampRecs.append(SampRec)
+        if site not in site_names:
+            site_names.append(site)
+            SiteRec = {'site': site, 'location': location, 'citations': 'This study', 'lat': lat, 'lon': lon}
+            # 0, 0 is what Ikayaki writes when no position was entered
+            if file_lat is not None and file_lon is not None and (file_lat, file_lon) != (0., 0.):
+                SiteRec['lat'], SiteRec['lon'] = file_lat, file_lon
+            SiteRecs.append(SiteRec)
+
+    if not MeasRecs:
+        print('no measurements found in the Ikayaki or GTK files')
+        return False, 'no measurements found in the Ikayaki or GTK files'
+
+    LocRec = {'location': location, 'citations': 'This study'}
+    site_lats = [float(rec['lat']) for rec in SiteRecs if str(rec['lat']).strip() != ""]
+    site_lons = [float(rec['lon']) for rec in SiteRecs if str(rec['lon']).strip() != ""]
+    if site_lats and site_lons:
+        LocRec['lat_n'], LocRec['lat_s'] = max(site_lats), min(site_lats)
+        LocRec['lon_e'], LocRec['lon_w'] = max(site_lons), min(site_lons)
+
+    con = cb.Contribution(output_dir_path, read_tables=[])
+    con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
+    con.add_magic_table_from_data(dtype='samples', data=SampRecs)
+    con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
+    con.add_magic_table_from_data(dtype='locations', data=[LocRec])
+    con.add_magic_table_from_data(dtype='measurements', data=MeasRecs)
+    con.tables['specimens'].write_magic_file(custom_name=spec_file, dir_path=dir_path)
+    con.tables['samples'].write_magic_file(custom_name=samp_file, dir_path=dir_path)
+    con.tables['sites'].write_magic_file(custom_name=site_file, dir_path=dir_path)
+    con.tables['locations'].write_magic_file(custom_name=loc_file, dir_path=dir_path)
+    con.tables['measurements'].write_magic_file(custom_name=meas_file, dir_path=dir_path)
+    return True, meas_file
+
+
 ### JR6_jr6_magic conversion
 
 def jr6_jr6(mag_file, dir_path=".", input_dir_path="",
