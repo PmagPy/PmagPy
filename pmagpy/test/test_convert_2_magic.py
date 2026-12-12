@@ -76,6 +76,16 @@ CONVERTERS = {
                                              dir_path=out), 'sufar4-asc_magic_example.txt'),
     'utrecht': (lambda f, out: convert.utrecht(f, input_dir_path=in_dir('utrecht_magic'),
                                                dir_path=out), 'Utrecht_Example.af'),
+    'ikayaki': (lambda f, out: convert.ikayaki(f, input_dir_path=in_dir('ikayaki_magic'),
+                                               dir_path=out), 'helsinki.csv'),
+    'ngu': (lambda f, out: convert.ngu(f, input_dir_path=in_dir('ngu_magic'), dir_path=out,
+                                       demag='T'), 'ngu.dat'),
+    'anglia': (lambda f, out: convert.anglia(f, input_dir_path=in_dir('anglia_magic'), dir_path=out,
+                                             demag='AF'), 'ANGLIA.dat'),
+    'munich': (lambda f, out: convert.munich(f, input_dir_path=in_dir('munich_magic'), dir_path=out,
+                                             demag='AF'), 'munich.dat'),
+    'rennes': (lambda f, out: convert.rennes(f, input_dir_path=in_dir('rennes_magic'),
+                                             dir_path=out), 'rennesFormat.txt'),
 }
 
 
@@ -325,6 +335,12 @@ NAMING = {
                                          input_dir_path=in_dir('k15_magic')), 'tr245f'),
     'jr6_txt': (lambda con, out: convert.jr6_txt('AP12.txt', samp_con=con, input_dir_path=in_dir('jr6_magic'),
                                                  dir_path=out), 'AP12-01'),
+    'ngu': (lambda con, out: convert.ngu('ngu.dat', demag='T', samp_con=con, input_dir_path=in_dir('ngu_magic'),
+                                         dir_path=out), 'ET1.1'),
+    'anglia': (lambda con, out: convert.anglia('ANGLIA.dat', demag='AF', samp_con=con,
+                                               input_dir_path=in_dir('anglia_magic'), dir_path=out), '140-8-1A'),
+    'munich': (lambda con, out: convert.munich('munich.dat', demag='AF', samp_con=con,
+                                               input_dir_path=in_dir('munich_magic'), dir_path=out), 'MR1-1B'),
 }
 
 
@@ -342,7 +358,7 @@ def test_naming_convention_site_names(name, con, tmp_path):
     assert site == expected
 
 
-@pytest.mark.parametrize('name, con', [(name, con) for name in ('agm', 'pmd', 'utrecht', 'k15')
+@pytest.mark.parametrize('name, con', [(name, con) for name in ('agm', 'pmd', 'utrecht', 'k15', 'ngu')
                                        for con in ('4-1', '7-0', '4-x')])
 def test_naming_convention_without_a_site_name(name, con, tmp_path):
     """a 4-1 or 7-0 would leave nothing of a sample name for its site"""

@@ -8389,16 +8389,10 @@ def ikayaki(mag_file="", dir_path=".", input_dir_path="",
     specnum = - int(specnum)
     samp_con = str(samp_con)
     version_num = pmag.get_version()
-    if samp_con.startswith("4") or samp_con.startswith("7"):
-        if "-" not in samp_con:
-            message = "naming convention option [{}] must be in form {}-Z where Z is an integer".format(
-                samp_con[0], samp_con[0])
-            print(message)
-            return False, message
-        Z = samp_con.split("-")[1]
-        samp_con = samp_con[0]
-    else:
-        Z = 1
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
     # input files
     if isinstance(mag_file, (list, tuple)):
@@ -8685,6 +8679,7 @@ def ikayaki(mag_file="", dir_path=".", input_dir_path="",
         LocRec['lon_e'], LocRec['lon_w'] = max(site_lons), min(site_lons)
 
     con = cb.Contribution(output_dir_path, read_tables=[])
+    _fill_required_codes(SpecRecs, SampRecs, MeasRecs)
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
     con.add_magic_table_from_data(dtype='samples', data=SampRecs)
     con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
@@ -11751,16 +11746,10 @@ def _legacy_lab_convert(parsed, format_label, dir_path, input_dir_path, meas_fil
     version_num = pmag.get_version()
     specnum = - int(specnum)
     samp_con = str(samp_con)
-    if samp_con.startswith("4") or samp_con.startswith("7"):
-        if "-" not in samp_con:
-            message = "naming convention option [{}] must be in form {}-Z where Z is an integer".format(
-                samp_con[0], samp_con[0])
-            print(message)
-            return False, message
-        Z = samp_con.split("-")[1]
-        samp_con = samp_con[0]
-    else:
-        Z = 1
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
     demag = str(demag).strip().upper()
     if demag not in ('AF', 'T'):
         message = ('{} files do not say how the specimens were demagnetized: give demag="AF" (steps in mT) '
@@ -11908,6 +11897,7 @@ def _legacy_lab_convert(parsed, format_label, dir_path, input_dir_path, meas_fil
         LocRec['lon_e'] = LocRec['lon_w'] = lon
 
     con = cb.Contribution(output_dir_path, read_tables=[])
+    _fill_required_codes(SpecRecs, SampRecs, MeasRecs)
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
     con.add_magic_table_from_data(dtype='samples', data=SampRecs)
     con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
@@ -13345,6 +13335,7 @@ def rennes(mag_file, dir_path=".", input_dir_path="",
         LocRec['lon_e'], LocRec['lon_w'] = max(site_lons), min(site_lons)
 
     con = cb.Contribution(output_dir_path, read_tables=[])
+    _fill_required_codes(SpecRecs, SampRecs, MeasRecs)
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
     con.add_magic_table_from_data(dtype='samples', data=SampRecs)
     con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
