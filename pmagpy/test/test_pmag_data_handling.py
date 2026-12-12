@@ -127,6 +127,48 @@ class TestParseSite:
 
 
 # ---------------------------------------------------------------------------
+# parse_samp_con: split a naming convention such as 4-2 or 7-3
+# ---------------------------------------------------------------------------
+
+class TestParseSampCon:
+    """Tests for pmag.parse_samp_con."""
+
+    def test_conventions_with_a_number(self):
+        """4-Z and 7-Z give the convention and Z, whatever digit Z is."""
+        assert pmag.parse_samp_con('4-2') == ('4', 2, '')
+        assert pmag.parse_samp_con('7-4') == ('7', 4, '')
+        assert pmag.parse_samp_con('4-7') == ('4', 7, '')
+        assert pmag.parse_samp_con(' 7-12 ') == ('7', 12, '')
+
+    def test_other_conventions(self):
+        """Other conventions are returned as text, with the default Z."""
+        assert pmag.parse_samp_con('1') == ('1', 1, '')
+        assert pmag.parse_samp_con(2) == ('2', 1, '')
+        assert pmag.parse_samp_con('5', Z=3) == ('5', 3, '')
+
+    def test_number_needed(self):
+        """4 and 7 without an integer number of characters give a message."""
+        for samp_con in ('4', '7', '4-', '7-x', '4-2.5'):
+            convention, Z, message = pmag.parse_samp_con(samp_con)
+            assert convention == samp_con[0]
+            assert '{}-Z'.format(samp_con[0]) in message
+
+    def test_no_empty_site_names(self):
+        """4-1 and 7-0 would give empty site names with parse_site."""
+        assert pmag.parse_site('TG001a', '4', 1) == ''
+        assert pmag.parse_site('TG001a', '7', 0) == ''
+        for samp_con in ('4-1', '4-0', '7-0'):
+            assert 'empty site names' in pmag.parse_samp_con(samp_con)[2]
+
+    def test_agrees_with_parse_site(self):
+        """The convention and Z go straight into parse_site."""
+        convention, Z, _ = pmag.parse_samp_con('7-4')
+        assert pmag.parse_site('SITE001A', convention, Z) == 'SITE'
+        convention, Z, _ = pmag.parse_samp_con('4-3')
+        assert pmag.parse_site('SITE001', convention, Z) == 'SITE0'
+
+
+# ---------------------------------------------------------------------------
 # get_specs: extract unique specimen names
 # ---------------------------------------------------------------------------
 

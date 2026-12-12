@@ -10463,6 +10463,50 @@ def measurements_methods3(meas_data, noave,savelast=False):
     return SpecOutsNoColons
 
 
+def parse_samp_con(samp_con, Z=1):
+    """
+    Split a sample naming convention such as "4-2" or "7-3" into the
+    convention and its number of characters, as parse_site uses them:
+    4-Z takes the site name to be the sample name without its last Z - 1
+    characters, 7-Z takes it to be the first Z characters of the sample name.
+
+    Parameters
+    ----------
+    samp_con : str
+        naming convention, e.g. "1", "4-2", "7-3"
+    Z : int
+        number of characters returned for conventions other than 4 and 7
+
+    Returns
+    -------
+    convention : str, e.g. "4"
+    Z : int
+    message : str, empty unless the convention is 4 or 7 without a number of
+        characters, or with one that would give empty site names (4-1 or 7-0)
+
+    Examples
+    --------
+    >>> pmag.parse_samp_con("7-4")
+    ('7', 4, '')
+    >>> pmag.parse_samp_con("2")
+    ('2', 1, '')
+    """
+    convention, _, chars = str(samp_con).strip().partition("-")
+    convention = convention.strip()
+    if convention not in ("4", "7"):
+        return convention, Z, ""
+    chars = chars.strip()
+    if not chars.isdecimal():
+        return convention, Z, ("naming convention option [{0}] must be in form "
+                               "{0}-Z where Z is an integer".format(convention))
+    Z = int(chars)
+    if (convention == "4" and Z < 2) or (convention == "7" and Z < 1):
+        return convention, Z, ("naming convention {}-{} would give empty site names "
+                               "(4-Z removes the last Z - 1 characters of the sample name, "
+                               "7-Z keeps the first Z)".format(convention, Z))
+    return convention, Z, ""
+
+
 def parse_site(sample, convention, Z):
     """
     Parse the site name from the sample name using the specified convention

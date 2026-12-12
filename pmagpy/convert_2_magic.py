@@ -326,14 +326,10 @@ def _2g_bin(dir_path=".", mag_file="", dec_corr=True,meas_file='measurements.txt
     specnum = -int(specnum)
     input_dir_path, dir_path = pmag.fix_directories(input_dir, dir_path)
     output_dir_path = dir_path
-    Z = 1
-    samp_con = str(samp_con) if samp_con else '2'
-    if samp_con.startswith('4') or samp_con.startswith('7'):
-        if "-" not in samp_con:
-            message = "option [{}] must be in form {}-Z where Z is an integer".format(samp_con[0], samp_con[0])
-            print(message)
-            return False, message
-        samp_con, Z = samp_con.split("-")[:2]
+    samp_con, Z, message = pmag.parse_samp_con(samp_con if samp_con else '2')
+    if message:
+        print(message)
+        return False, message
     if samp_con == '6':
         print('Naming convention option [6] not currently supported')
         return False, 'Naming convention option [6] not currently supported'
@@ -789,24 +785,13 @@ def _2g_asc(dir_path=".", mag_file="", meas_file='measurements.txt',
     specnum = -specnum
     input_dir_path, dir_path = pmag.fix_directories(input_dir, dir_path)
 
+    Z = 1
     if samp_con:
-        samp_con=str(samp_con)
-        Z = 1
-        if "4" in samp_con:
-            if "-" not in samp_con:
-                print("option [4] must be in form 4-Z where Z is an integer")
-                return False, "option [4] must be in form 4-Z where Z is an integer"
-            else:
-                Z = samp_con.split("-")[1]
-                samp_con = "4"
-        if "7" in samp_con:
-            if "-" not in samp_con:
-                print("option [7] must be in form 7-Z where Z is an integer")
-                return False, "option [7] must be in form 7-Z where Z is an integer"
-            else:
-                Z = samp_con.split("-")[1]
-                samp_con = "7"
-        if "6" in samp_con:
+        samp_con, Z, message = pmag.parse_samp_con(samp_con)
+        if message:
+            print(message)
+            return False, message
+        if samp_con == "6":
             print('Naming convention option [6] not currently supported')
             return False, 'Naming convention option [6] not currently supported'
     if not mag_file:
@@ -1310,15 +1295,10 @@ def _2g_tab(mag_file="", dir_path=".", input_dir_path="",
     """
     input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, dir_path)
     specnum = -int(specnum)
-    samp_con = str(samp_con) if samp_con else '2'
-    Z = 1
-    if samp_con.startswith('4') or samp_con.startswith('7'):
-        if '-' not in samp_con:
-            message = 'naming convention option [{}] must be in form {}-Z where Z is an integer'.format(
-                samp_con[0], samp_con[0])
-            print(message)
-            return False, message
-        samp_con, Z = samp_con.split('-')[:2]
+    samp_con, Z, message = pmag.parse_samp_con(samp_con if samp_con else '2')
+    if message:
+        print(message)
+        return False, message
     if samp_con not in ('1', '2', '3', '4', '5', '7'):
         message = 'naming convention option [{}] is not supported'.format(samp_con)
         print(message)
@@ -1842,24 +1822,10 @@ def agm(agm_file, dir_path=".", input_dir_path="",
     if bak:
         meth = "LP-IRM-DCD"
         output = output_dir_path + "/irm.magic"
-    if "4" == samp_con[0]:
-        if "-" not in samp_con:
-            print(
-                "naming convention option [4] must be in form 4-Z where Z is an integer")
-            print('---------------')
-            return False, "naming convention option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "4"
-    if "7" == samp_con[0]:
-        if "-" not in samp_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "7"
-    else:
-        Z = 0
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
     # read stuff in
     if site_infile:
@@ -2140,22 +2106,10 @@ def bgc(mag_file, dir_path=".", input_dir_path="",
     specnum = - int(specnum)
     volume *= 1e-6  # convert cc to m^3
 
-    if "4" in samp_con:
-        if "-" not in samp_con:
-            print("option [4] must be in form 4-Z where Z is an integer")
-            return False, "option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = int(samp_con.split("-")[1])
-            samp_con = "4"
-    if "7" in samp_con:
-        if "-" not in samp_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = int(samp_con.split("-")[1])
-            samp_con = "7"
-    else:
-        Z = 1
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
     # format variables
     mag_file = os.path.join(input_dir_path, mag_file)
@@ -2443,22 +2397,10 @@ def cit(dir_path=".", input_dir_path="", magfile="", user="", meas_file="measure
     GET_DC_PARAMS = False
     if locname == '' or locname == None:
         locname = 'unknown'
-    if "4" in samp_con:
-        if "-" not in samp_con:
-            print("option [4] must be in form 4-Z where Z is an integer")
-            return False, "naming convention option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "4"
-    elif "7" in samp_con:
-        if "-" not in samp_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "naming convention option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "7"
-    else:
-        Z = 1
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
     # get file names and open magfile to start reading data
     magfile = pmag.resolve_file_name(magfile, input_dir_path)
@@ -4715,22 +4657,10 @@ def huji(magfile="", dir_path=".", input_dir_path="", datafile="", codelist="",
 
     if specnum != 0:
         specnum = -specnum
-    if "4" in samp_con:
-        if "-" not in samp_con:
-            print("option [4] must be in form 4-Z where Z is an integer")
-            return False, "option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = int(samp_con.split("-")[1])
-            samp_con = "4"
-    if "7" in samp_con:
-        if "-" not in samp_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = int(samp_con.split("-")[1])
-            samp_con = "7"
-    else:
-        Z = 1
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
     if codelist:
         codes = codelist.split(':')
@@ -5302,11 +5232,10 @@ def huji_sample(orient_file, meths='FS-FD:SO-POM:SO-SUN', location_name='unknown
 
     """
 
-    try:
-        samp_con, Z = samp_con.split("-")
-    except ValueError:
-        samp_con = samp_con
-        Z = 1
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
     version_num = pmag.get_version()
     if data_model_num == 2:
@@ -8262,22 +8191,10 @@ def jr6_jr6(mag_file, dir_path=".", input_dir_path="",
 
     # format variables
     mag_file = pmag.resolve_file_name(mag_file, input_dir_path)
-    if samp_con.startswith("4"):
-        if "-" not in samp_con:
-            print("option [4] must be in form 4-Z where Z is an integer")
-            return False, "naming convention option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "4"
-    elif samp_con.startswith("7"):
-        if "-" not in samp_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "naming convention option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "7"
-    else:
-        Z = 1
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
     with open(mag_file,"r") as fin:
         # the same fixed-width fields in both layouts; on the JOIDES Resolution
@@ -8582,22 +8499,10 @@ def jr6_txt(mag_file, dir_path=".", input_dir_path="",
 
     # format variables
     mag_file = pmag.resolve_file_name(mag_file, input_dir_path)
-    if samp_con.startswith("4"):
-        if "-" not in samp_con:
-            print("option [4] must be in form 4-Z where Z is an integer")
-            return False, "naming convention option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "4"
-    elif samp_con.startswith("7"):
-        if "-" not in samp_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "naming convention option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "7"
-    else:
-        Z = 1
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
     # create data holders
     MeasRecs, SpecRecs, SampRecs, SiteRecs, LocRecs = [], [], [], [], []
@@ -9000,20 +8905,10 @@ def k15(k15file, dir_path='.', input_dir_path='',
 # pick off stuff from command line
     Z = ""
     sample_naming_con = str(sample_naming_con)
-    if sample_naming_con.startswith("4"):
-        if "-" not in sample_naming_con:
-            print("option [4] must be in form 4-Z where Z is an integer")
-            return False, "option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = sample_naming_con.split("-")[1]
-            sample_naming_con = "4"
-    elif sample_naming_con.startswith("7"):
-        if "-" not in sample_naming_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = sample_naming_con.split("-")[1]
-            sample_naming_con = "7"
+    sample_naming_con, Z, message = pmag.parse_samp_con(sample_naming_con)
+    if message:
+        print(message)
+        return False, message
     if sample_naming_con == '6':
         Samps, filetype = pmag.magic_read(
             os.path.join(input_dir_path, samp_table_name + ".txt"))
@@ -9581,20 +9476,10 @@ def kly4s(infile, specnum=0, locname="unknown", inst='SIO-KLY4S',
         meas_temp_col = "measurement_temp"
 
     # validate variables
-    if "4" in samp_con[0]:
-        if "-" not in samp_con:
-            print("option [4] must be in form 4-Z where Z is an integer")
-            return False, "option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "4"
-    if "7" in samp_con[0]:
-        if "-" not in samp_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "7"
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
     try:
         file_input = open(amsfile, 'r')
@@ -10019,24 +9904,10 @@ def ldeo(magfile, dir_path=".", input_dir_path="",
         return False, "mag_file field is required option"
 
     samp_con = str(samp_con)
-    if "4" in samp_con:
-        if "-" not in samp_con:
-            print(
-                "naming convention option [4] must be in form 4-Z where Z is an integer")
-            return False, "naming convention option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "4"
-    elif "7" in samp_con:
-        if "-" not in samp_con:
-            print(
-                "naming convention option [7] must be in form 7-Z where Z is an integer")
-            return False, "naming convention option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "4"
-    else:
-        Z = 1
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
     if not codelist:
         # the file does not say what its steps are; without a codelist every step would be
@@ -11662,23 +11533,10 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
     samp_con = str(samp_con)
     version_num = pmag.get_version()
 
-    if "4" in samp_con:
-        if "-" not in samp_con:
-            print(
-                "naming convention option [4] must be in form 4-Z where Z is an integer")
-            return False, "naming convention option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "4"
-    elif "7" in samp_con:
-        if "-" not in samp_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "naming convention option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "7"
-    else:
-        Z = 1
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
     # format variables
     mag_file = pmag.resolve_file_name(mag_file, input_dir_path)
@@ -11705,7 +11563,7 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
         sample = rec[0][:specnum]
     else:
         sample = rec[0]
-    if int(samp_con) < 6:
+    if samp_con != "6":
         site = pmag.parse_site(sample, samp_con, Z)
     else:
         if 'site' in list(SampRec.keys()):
@@ -12856,24 +12714,10 @@ def sio(mag_file, dir_path=".", input_dir_path="",
         return False, "mag_file field is required option"
     if specnum != 0:
         specnum = -specnum
-    if "4" == samp_con[0]:
-        if "-" not in samp_con:
-            print(
-                "naming convention option [4] must be in form 4-Z where Z is an integer")
-            print('---------------')
-            return False, "naming convention option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "4"
-    if "7" == samp_con[0]:
-        if "-" not in samp_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "7"
-    else:
-        Z = 0
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
     if codelist:
         codes = codelist.split(':')
@@ -13475,13 +13319,10 @@ def s_magic(sfile, anisfile="specimens.txt", dir_path=".", atype="AMS",
     con, Z = "", 1
     if samp_con:
         samp_con = str(samp_con)
-        if "4" in samp_con:
-            if "-" not in samp_con:
-                print("option [4] must be in form 4-Z where Z is an integer")
-                return False, "option [4] must be in form 4-Z where Z is an integer"
-            else:
-                Z = samp_con.split("-")[1]
-                samp_con = "4"
+        samp_con, Z, message = pmag.parse_samp_con(samp_con)
+        if message:
+            print(message)
+            return False, message
         if samp_con == '6':
             print("option [6] is not currently supported")
             return False, "naming convention option [6] is not currently supported"
@@ -13772,20 +13613,10 @@ def sufar4(ascfile, meas_output='measurements.txt', spec_infile=None,
     samp_outfile = os.path.join(output_dir_path, samp_outfile)
     site_outfile = os.path.join(output_dir_path, site_outfile)
 
-    if "4" in sample_naming_con:
-        if "-" not in sample_naming_con:
-            print("option [4] must be in form 4-Z where Z is an integer")
-            return False, "option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = sample_naming_con.split("-")[1]
-            sample_naming_con = "4"
-    if "7" in sample_naming_con:
-        if "-" not in sample_naming_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = sample_naming_con.split("-")[1]
-            sample_naming_con = "7"
+    sample_naming_con, Z, message = pmag.parse_samp_con(sample_naming_con)
+    if message:
+        print(message)
+        return False, message
 
     if static_15_position_mode:
         spin = 0
@@ -15490,22 +15321,10 @@ def utrecht(mag_file, dir_path=".",  input_dir_path="", meas_file="measurements.
     MeasRecs, SpecRecs, SampRecs, SiteRecs, LocRecs = [], [], [], [], []
     input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, dir_path)
     specnum = -int(specnum)
-    if "4" in samp_con:
-        if "-" not in samp_con:
-            print("option [4] must be in form 4-Z where Z is an integer")
-            return False, "naming convention option [4] must be in form 4-Z where Z is an integer"
-        else:
-            site_num = samp_con.split("-")[1]
-            samp_con = "4"
-    elif "7" in samp_con:
-        if "-" not in samp_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "naming convention option [7] must be in form 7-Z where Z is an integer"
-        else:
-            site_num = samp_con.split("-")[1]
-            samp_con = "7"
-    else:
-        site_num = 1
+    samp_con, site_num, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
     try:
         DC_FIELD = float(labfield)*1e-6
         DC_PHI = float(phi)
@@ -16028,24 +15847,10 @@ def vftb(vftb_file, dir_path=".", input_dir_path="",
         site_outfile = specimen + '_sites.txt'
     if loc_outfile=="":
         loc_outfile = specimen + '_locations.txt'
-    if "4" == samp_con[0]:
-        if "-" not in samp_con:
-            print(
-                "naming convention option [4] must be in form 4-Z where Z is an integer")
-            print('---------------')
-            return False, "naming convention option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "4"
-    if "7" == samp_con[0]:
-        if "-" not in samp_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "7"
-    else:
-        Z = 0
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
     # read stuff in
     version_num = pmag.get_version()
