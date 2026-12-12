@@ -15,6 +15,7 @@ fail the suite, once the defect is fixed, which is the reminder to remove the ma
 """
 import os
 
+import pandas as pd
 import pytest
 
 from pmagpy import convert_2_magic as convert
@@ -157,6 +158,111 @@ def test_columns_are_in_the_data_model(converted):
     assert extra == {}
 
 
+def missing_required_codes(out_dir, files=None):
+    """
+    The specimens and samples tables in out_dir whose rows lack method codes or
+    citations (both required on MagIC), or whose sample method codes include a
+    lab protocol (LP-): the samples the converters write carry no results, so
+    their method codes say how they were taken and oriented.
+
+    Args:
+        out_dir (str): directory of the converted tables
+        files (dict): table name -> file name, default <table>.txt
+
+    Returns:
+        dict: table -> list of what is missing
+    """
+    files = files or {}
+    missing = {}
+    for table in ('specimens', 'samples'):
+        path = os.path.join(out_dir, files.get(table, table + '.txt'))
+        if not os.path.exists(path):
+            continue
+        df = read_table(path)
+        for column in ('method_codes', 'citations'):
+            if column not in df or df[column].isna().any() or (df[column].astype(str).str.strip() == '').any():
+                missing.setdefault(table, []).append(column)
+        if table == 'samples' and 'method_codes' in df:
+            if df['method_codes'].fillna('').astype(str).str.split(':').apply(
+                    lambda codes: any(c.strip().startswith('LP-') for c in codes)).any():
+                missing.setdefault(table, []).append('LP- code in method_codes')
+    return missing
+
+
+@pytest.mark.parametrize('converted', known_defect({
+}, 'MagIC requires method_codes and citations in the specimens and samples tables'), indirect=True)
+def test_specimens_and_samples_have_required_codes(converted):
+    """every specimen and sample row has method codes and citations (required on MagIC);
+    the method codes of a sample are not lab protocols (LP-)"""
+    name, result, out_dir, cwd = converted
+    assert missing_required_codes(out_dir) == {}
+
+
+# converters that are not in CONVERTERS, with the names of their specimens and
+# samples files
+IODP_SRM_DIR = in_dir('iodp_srm_magic')
+OTHER_CONVERTERS = {
+    'iodp_jr6': (lambda out: convert.iodp_jr6('test.jr6', input_dir_path=in_dir('iodp_jr6_magic'), dir_path=out,
+                                              site='U999A', expedition='999', volume=7), {}),
+    'iodp_samples': (lambda out: convert.iodp_samples('samples_318_U1359_B.csv', input_dir_path=IODP_SRM_DIR,
+                                                      output_dir_path=out), {}),
+    'iodp_srm': (lambda out: convert.iodp_srm(csv_file='IODP_Janus_312_U1256.csv', input_dir_path=IODP_SRM_DIR,
+                                              dir_path=out), {}),
+    'tdt': (lambda out: convert.tdt(in_dir('tdt_magic', 'garrotxa'), output_dir_path=out), {}),
+    'vftb': (lambda out: convert.vftb('PRG1-2.irm', input_dir_path=in_dir('vftb_magic'), dir_path=out),
+             {'specimens': 'PRG1-2_specimens.txt', 'samples': 'PRG1-2_samples.txt'}),
+    'agm': (lambda out: convert.agm('agm_magic_example.irm', input_dir_path=in_dir('agm_magic'), dir_path=out,
+                                    fmt='old', bak=True),
+            {'specimens': 'agm_magic_example_specimens.txt', 'samples': 'samples.txt'}),
+}
+
+
+@pytest.mark.parametrize('name', list(OTHER_CONVERTERS))
+def test_other_converters_have_required_codes(name, tmp_path):
+    call, files = OTHER_CONVERTERS[name]
+    result, out_dir, cwd = convert_into(tmp_path, call)
+    assert result[0] is True, result
+    for table in ('specimens', 'samples'):
+        assert os.path.exists(os.path.join(out_dir, files.get(table, table + '.txt'))), table
+    assert missing_required_codes(out_dir, files) == {}
+
+
+def test_fill_required_codes():
+    """the method codes and citations given to records without them"""
+    meas = [{'specimen': 'a1', 'method_codes': 'LT-NO:LP-DIR-AF'},
+            {'specimen': 'a1', 'method_codes': 'LT-AF-Z:LP-DIR-AF'},
+            {'specimen': 'b1', 'method_codes': 'LT-NO:LP-NO'},
+            {'specimen': 'c1', 'method_codes': 'LP-NO'},
+            {'specimen': 'c1', 'method_codes': 'LP-MW-I'}]
+    specimens = [{'specimen': 'a1'}, {'specimen': 'b1', 'method_codes': float('nan')},
+                 {'specimen': 'c1', 'method_codes': ' '}, {'specimen': 'd1'},
+                 {'specimen': 'e1', 'method_codes': 'LP-DIR-T:DE-BFL', 'citations': 'Smith et al., 2020'}]
+    samples = [{'sample': 'a', 'method_codes': 'LP-NO'}, {'sample': 'b', 'method_codes': 'FS-FD:SO-MAG:LP-DIR-AF'},
+               {'sample': 'c'}, {'sample': 'd', 'method_codes': 'SO-SUN', 'citations': ''}]
+    convert._fill_required_codes(specimens, samples, meas, citations='This study')
+    assert [rec['method_codes'] for rec in specimens] == [
+        'LP-DIR-AF', 'LP-NO', 'LP-MW-I', 'LP-NO', 'LP-DIR-T:DE-BFL']
+    assert [rec['method_codes'] for rec in samples] == ['SO-NO', 'FS-FD:SO-MAG', 'SO-NO', 'SO-SUN']
+    assert [rec['citations'] for rec in specimens + samples] == ['This study'] * 4 + ['Smith et al., 2020'] + [
+        'This study'] * 4
+
+
+@pytest.mark.parametrize('call', [
+    lambda out: convert.k15('k15_example.dat', input_dir_path=in_dir('k15_magic'), dir_path=out,
+                            data_model_num=2),
+    lambda out: convert.kly4s('KLY4S_magic_example.dat', input_dir_path=in_dir('kly4s_magic'), dir_path=out,
+                              data_model_num=2)])
+def test_data_model_2_tables_keep_their_columns(call, tmp_path):
+    """the MagIC 3 columns method_codes and citations are not added to data model 2 tables"""
+    result, out_dir, cwd = convert_into(tmp_path, call)
+    assert result[0] is True, result
+    for fname in os.listdir(out_dir):
+        with open(os.path.join(out_dir, fname)) as f:
+            f.readline()
+            columns = f.readline().strip('\n').split('\t')
+        assert 'method_codes' not in columns and 'citations' not in columns, fname
+
+
 WITH_NAMING_CONVENTION = {
     '_2g_bin': lambda con, out: convert._2g_bin(mag_file='mn001-1a.dat', samp_con=con, dir_path=out,
                                                 input_dir=in_dir('2g_bin_magic', 'mn1')),
@@ -179,4 +285,69 @@ def test_naming_convention_needs_a_number(name, con, tmp_path):
     result, out_dir, cwd = convert_into(tmp_path, lambda out: call(con, out))
     assert result[0] is False
     assert '{}-Z'.format(con) in result[1]
+    assert os.listdir(out_dir) == []
+
+
+# sample naming conventions 4-Z (site = sample minus its last Z - 1 characters,
+# pmag.parse_site) and 7-Z (site = first Z characters of the sample): a "7-4"
+# must not be read as convention 4, and a 4-Z or 7-Z must keep its Z
+NAMING = {
+    'agm': (lambda con, out: convert.agm('agm_magic_example.agm', specimen='ABC12-3', fmt='old', samp_con=con,
+                                         input_dir_path=in_dir('agm_magic'), dir_path=out,
+                                         samp_outfile='samples.txt'), 'ABC12-3'),
+    'bgc': (lambda con, out: convert.bgc('15HHA1-2A', samp_con=con, input_dir_path=in_dir('bgc_magic'),
+                                         dir_path=out), '15HHA1-2A'),
+    'cit': (lambda con, out: convert.cit(magfile='PI47-.sam', specnum=1, samp_con=con,
+                                         input_dir_path=in_dir('cit_magic', 'PI47'), dir_path=out), 'PI47-1'),
+    'huji': (lambda con, out: convert.huji(magfile='magdelkrum.txt', codelist='AF', samp_con=con,
+                                           input_dir_path=in_dir('huji_magic'), dir_path=out), 'mk118'),
+    'ldeo': (lambda con, out: convert.ldeo('ldeo_magic_example.dat', codelist='AF', samp_con=con,
+                                           input_dir_path=in_dir('ldeo_magic'), dir_path=out), 'is031c2'),
+    'pmd': (lambda con, out: convert.pmd('ss0207a.pmd', specnum=1, samp_con=con,
+                                         input_dir_path=in_dir('pmd_magic', 'UCSC', 'PMD'), dir_path=out), 'ss0207'),
+    's_magic': (lambda con, out: convert.s_magic('s_magic_example.dat', spec='ABC12-3', samp_con=con,
+                                                 input_dir_path=in_dir('s_magic'), dir_path=out), 'ABC12-3'),
+    'sio': (lambda con, out: convert.sio('sio_af_example.dat', specnum=1, codelist='AF', samp_con=con,
+                                         input_dir_path=in_dir('sio_magic'), dir_path=out), 'sc12b'),
+    'utrecht': (lambda con, out: convert.utrecht('Utrecht_Example.af', samp_con=con,
+                                                 input_dir_path=in_dir('utrecht_magic'), dir_path=out), 'KO_86.1'),
+    'vftb': (lambda con, out: convert.vftb('PRG1-2.irm', specimen='ABC12-3', samp_con=con,
+                                           input_dir_path=in_dir('vftb_magic'), dir_path=out,
+                                           samp_outfile='samples.txt'), 'ABC12-3'),
+    'sufar4': (lambda con, out: convert.sufar4('sufar4-asc_magic_example.txt', sample_naming_con=con,
+                                               input_dir_path=in_dir('sufar_asc_magic'), dir_path=out),
+               '318-u1356a-1r-1-w-83'),
+    '_2g_asc': (lambda con, out: convert._2g_asc(mag_file='DR3B.asc', samp_con=con, dir_path=out,
+                                                 input_dir=in_dir('2g_asc_magic', '_2g_asc')), 'DR3B'),
+    'huji_sample': (lambda con, out: convert.huji_sample('magdelkrum_datafile.txt', samp_con=con, dir_path=out,
+                                                         input_dir_path=in_dir('huji_magic')), 'mk118'),
+    'k15': (lambda con, out: convert.k15('k15_example.dat', sample_naming_con=con, dir_path=out,
+                                         input_dir_path=in_dir('k15_magic')), 'tr245f'),
+    'jr6_txt': (lambda con, out: convert.jr6_txt('AP12.txt', samp_con=con, input_dir_path=in_dir('jr6_magic'),
+                                                 dir_path=out), 'AP12-01'),
+}
+
+
+@pytest.mark.parametrize('name, con', [(name, con) for name in NAMING for con in ('4-2', '4-3', '7-4', '7-2')])
+def test_naming_convention_site_names(name, con, tmp_path):
+    call, sample = NAMING[name]
+    result, out_dir, cwd = convert_into(tmp_path, lambda out: call(con, out))
+    assert result[0] is True, result
+    samples = pd.read_csv(os.path.join(out_dir, 'samples.txt'), sep='\t', header=1, dtype=str)
+    site = samples.set_index('sample').loc[sample, 'site']
+    if isinstance(site, pd.Series):
+        site = site.iloc[0]
+    convention, chars = con.split('-')
+    expected = sample[:-(int(chars) - 1)] if convention == '4' else sample[:int(chars)]
+    assert site == expected
+
+
+@pytest.mark.parametrize('name, con', [(name, con) for name in ('agm', 'pmd', 'utrecht', 'k15')
+                                       for con in ('4-1', '7-0', '4-x')])
+def test_naming_convention_without_a_site_name(name, con, tmp_path):
+    """a 4-1 or 7-0 would leave nothing of a sample name for its site"""
+    call, sample = NAMING[name]
+    result, out_dir, cwd = convert_into(tmp_path, lambda out: call(con, out))
+    assert result[0] is False
+    assert con.split('-')[0] + '-' in result[1]
     assert os.listdir(out_dir) == []
