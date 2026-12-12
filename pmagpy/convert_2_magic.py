@@ -10682,6 +10682,590 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
 
 
 
+### Legacy single-specimen laboratory formats: NGU, East Anglia, Munich
+
+_LEGACY_LAB_UNITS_NOTE = ('the intensity column is read as mA/m (as Paleomagnetism.org reads it); '
+                          'the file does not state its unit')
+
+
+def _legacy_lab_rows(lab_file):
+    """The non-blank lines of a legacy laboratory file, split on white space and commas."""
+    with open(lab_file, 'r', encoding='latin-1') as f:
+        lines = f.read().splitlines()
+    return [[p for p in re.split(r'[,\s]+', line.strip()) if p] for line in lines if line.strip()]
+
+
+def _legacy_lab_number(text, file_name, what):
+    try:
+        return float(text)
+    except ValueError:
+        raise ValueError('{}: {} "{}" is not a number'.format(file_name, what, text))
+
+
+def _legacy_lab_convert(parsed, format_label, dir_path, input_dir_path, meas_file, spec_file, samp_file,
+                        site_file, loc_file, specnum, samp_con, location, lat, lon, noave, meth_code,
+                        instrument, user, tolerance, demag, volume):
+    """
+    Write the MagIC tables for specimens read by one of the legacy single-specimen readers.
+
+    Each item of ``parsed`` is a dict with: file (name), specimen, azimuth and dip (MagIC
+    convention, of the specimen X axis), bed_dip_direction and bed_dip, volume (cm3, or None),
+    header_notes (header fields not converted), steps: dicts with step (the label as a number),
+    intensity (mA/m), Dsp, Isp (specimen coordinates), Dge, Ige (geographic, as stored in the
+    file) and Dtc, Itc (tilt corrected, or None).
+    """
+    version_num = pmag.get_version()
+    specnum = - int(specnum)
+    samp_con = str(samp_con)
+    if samp_con.startswith("4") or samp_con.startswith("7"):
+        if "-" not in samp_con:
+            message = "naming convention option [{}] must be in form {}-Z where Z is an integer".format(
+                samp_con[0], samp_con[0])
+            print(message)
+            return False, message
+        Z = samp_con.split("-")[1]
+        samp_con = samp_con[0]
+    else:
+        Z = 1
+    demag = str(demag).strip().upper()
+    if demag not in ('AF', 'T'):
+        message = ('{} files do not say how the specimens were demagnetized: give demag="AF" (steps in mT) '
+                   'or demag="T" (steps in degrees C)').format(format_label)
+        print(message)
+        return False, message
+    output_dir_path = dir_path
+    meas_file = pmag.resolve_file_name(meas_file, output_dir_path)
+    spec_file = pmag.resolve_file_name(spec_file, output_dir_path)
+    samp_file = pmag.resolve_file_name(samp_file, output_dir_path)
+    site_file = pmag.resolve_file_name(site_file, output_dir_path)
+    loc_file = pmag.resolve_file_name(loc_file, output_dir_path)
+    print('-W- {}: {}'.format(format_label, _LEGACY_LAB_UNITS_NOTE))
+
+    MeasRecs, SpecRecs, SampRecs, SiteRecs = [], [], [], []
+    orientations, site_names = {}, []
+    for item in parsed:
+        file_name, specimen = item['file'], item['specimen']
+        if specnum != 0:
+            sample = specimen[:specnum]
+        else:
+            sample = specimen
+        site = pmag.parse_site(sample, samp_con, Z)
+        if not site:
+            message = '{}: no site name from sample {} with naming convention {}'.format(
+                file_name, sample, samp_con)
+            print(message)
+            return False, message
+        azimuth, dip = item['azimuth'], item['dip']
+        bed_dip_direction, bed_dip = item['bed_dip_direction'], item['bed_dip']
+        steps = item['steps']
+
+        # the directions the file stores, calculated again from the orientation and bedding
+        calculated = [pmag.dogeo(s['Dsp'], s['Isp'], azimuth, dip) for s in steps]
+        misfit = np.max(pmag.angle(np.array(calculated), np.array([[s['Dge'], s['Ige']] for s in steps])))
+        if misfit > tolerance:
+            message = ('{}: geographic directions calculated from the sample orientation differ from those '
+                       'in the file by up to {:.1f} degrees').format(file_name, misfit)
+            print(message)
+            return False, message
+        print('{}: geographic directions reproduced to {:.2f} degrees'.format(file_name, misfit))
+        if bed_dip != 0:
+            print('-W- {}: the first bedding field is read as the dip direction (as Paleomagnetism.org '
+                  'reads it); no file with tilted bedding has been checked'.format(file_name))
+        tilted = [s for s in steps if s.get('Dtc') is not None]
+        if tilted:
+            calculated = [pmag.dotilt(s['Dge'], s['Ige'], bed_dip_direction, bed_dip) for s in tilted]
+            misfit = np.max(pmag.angle(np.array(calculated), np.array([[s['Dtc'], s['Itc']] for s in tilted])))
+            if misfit > tolerance:
+                message = ('{}: tilt-corrected directions calculated from the bedding differ from those in '
+                           'the file by up to {:.1f} degrees').format(file_name, misfit)
+                print(message)
+                return False, message
+
+        # specimen volume: from the file, or the volume argument
+        spec_volume = item['volume'] if item['volume'] else (float(volume) if volume else None)
+
+        # measurements
+        rows = []
+        for k, s in enumerate(steps):
+            MeasRec = {'specimen': specimen, 'citations': 'This study', 'software_packages': version_num,
+                       'treat_temp': '%8.3e' % (273), 'meas_temp': '%8.3e' % (273), 'treat_ac_field': '0',
+                       'quality': 'g', 'standard': 'u'}
+            treat = s['step']
+            # the first row is the NRM when its step is 0, or room temperature (25 C or less) for a thermal file
+            if k == 0 and (treat == 0 or (demag == 'T' and treat <= 25)):
+                meas_type = 'LT-NO'
+                if treat != 0:
+                    MeasRec['description'] = 'step {:g} in the file, taken as the NRM'.format(treat)
+            elif demag == 'T':
+                meas_type = 'LT-T-Z'
+                MeasRec['treat_temp'] = '%8.3e' % (treat + 273.)  # temp in kelvin
+            else:
+                meas_type = 'LT-AF-Z'
+                MeasRec['treat_ac_field'] = '%8.3e' % (treat * 1e-3)  # mT to tesla
+            magn_volume = s['intensity'] * 1e-3  # mA/m to A/m
+            MeasRec['magn_volume'] = '%10.3e' % magn_volume
+            if spec_volume:
+                MeasRec['magn_moment'] = '%10.3e' % (magn_volume * spec_volume * 1e-6)  # cm3 to m3
+            MeasRec['dir_dec'] = '%7.1f' % (s['Dsp'])
+            MeasRec['dir_inc'] = '%7.1f' % (s['Isp'])
+            MeasRec['method_codes'] = meas_type
+            if instrument:
+                MeasRec['instrument_codes'] = instrument
+            if user:
+                MeasRec['analysts'] = user
+            rows.append(MeasRec)
+        if not noave:
+            rows = _rs3_average_repeats(rows)
+            for MeasRec in rows:
+                if MeasRec.get('averaged') and spec_volume:
+                    # the moment of the mean magnetization, not that of the last repeat
+                    MeasRec['magn_moment'] = '%10.3e' % (float(MeasRec['magn_volume']) * spec_volume * 1e-6)
+        types = [row['method_codes'] for row in rows]
+        protocols = [code for meas_type, code in (('LT-T-Z', 'LP-DIR-T'), ('LT-AF-Z', 'LP-DIR-AF'))
+                     if meas_type in types] or ['LP-NO']
+        experiment = specimen + '_' + '_'.join(protocols)
+        for k, MeasRec in enumerate(rows):
+            MeasRec['method_codes'] = ':'.join([MeasRec['method_codes']] + protocols + (
+                ['DE-VM'] if MeasRec.pop('averaged', False) else []))
+            MeasRec['experiment'] = experiment
+            MeasRec['measurement'] = '{}-{}'.format(experiment, k + 1)
+            MeasRec['treat_step_num'] = str(k + 1)
+            MeasRec['sequence'] = str(len(MeasRecs) + 1)
+            MeasRecs.append(MeasRec)
+
+        SpecRec = {'specimen': specimen, 'sample': sample, 'citations': 'This study',
+                   'experiments': experiment, 'method_codes': ':'.join(protocols)}
+        if spec_volume:
+            SpecRec['volume'] = '%10.3e' % (spec_volume * 1e-6)
+        notes = ['{} file {}'.format(format_label, file_name)]
+        if item['header_notes']:
+            notes.append('header fields not converted: ' + ' '.join(item['header_notes']))
+        SpecRec['description'] = '; '.join(notes)
+        if user:
+            SpecRec['analysts'] = user
+        SpecRecs.append(SpecRec)
+
+        if sample not in orientations:
+            orientations[sample] = (azimuth, dip, bed_dip_direction, bed_dip)
+            SampRec = {'sample': sample, 'site': site, 'citations': 'This study',
+                       'azimuth': '%7.1f' % (azimuth % 360.), 'dip': '%7.1f' % (dip),
+                       'method_codes': meth_code if meth_code else 'SO-NO'}
+            if bed_dip != 0:
+                SampRec['bed_dip_direction'] = '%7.1f' % (bed_dip_direction % 360.)
+                SampRec['bed_dip'] = '%7.1f' % (bed_dip)
+            if user:
+                SampRec['analysts'] = user
+            SampRecs.append(SampRec)
+        elif orientations[sample] != (azimuth, dip, bed_dip_direction, bed_dip):
+            print('-W- specimen {} has a different orientation or bedding from an earlier specimen of '
+                  'sample {}; the sample keeps the first'.format(specimen, sample))
+        if site not in site_names:
+            site_names.append(site)
+            SiteRecs.append({'site': site, 'location': location, 'citations': 'This study',
+                             'lat': lat, 'lon': lon})
+
+    if not MeasRecs:
+        print('no measurements found in the {} files'.format(format_label))
+        return False, 'no measurements found in the {} files'.format(format_label)
+
+    LocRec = {'location': location, 'citations': 'This study'}
+    if str(lat).strip() != "" and str(lon).strip() != "":
+        LocRec['lat_n'] = LocRec['lat_s'] = lat
+        LocRec['lon_e'] = LocRec['lon_w'] = lon
+
+    con = cb.Contribution(output_dir_path, read_tables=[])
+    con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
+    con.add_magic_table_from_data(dtype='samples', data=SampRecs)
+    con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
+    con.add_magic_table_from_data(dtype='locations', data=[LocRec])
+    con.add_magic_table_from_data(dtype='measurements', data=MeasRecs)
+    con.tables['specimens'].write_magic_file(custom_name=spec_file, dir_path=dir_path)
+    con.tables['samples'].write_magic_file(custom_name=samp_file, dir_path=dir_path)
+    con.tables['sites'].write_magic_file(custom_name=site_file, dir_path=dir_path)
+    con.tables['locations'].write_magic_file(custom_name=loc_file, dir_path=dir_path)
+    con.tables['measurements'].write_magic_file(custom_name=meas_file, dir_path=dir_path)
+    return True, meas_file
+
+
+def _legacy_lab_files(mag_file, input_dir_path):
+    if isinstance(mag_file, (list, tuple)):
+        return [pmag.resolve_file_name(f, input_dir_path) for f in mag_file]
+    return [pmag.resolve_file_name(mag_file, input_dir_path)] if mag_file else []
+
+
+def _legacy_lab_read(mag_file, input_dir_path, read_one, format_label):
+    """Read every file with ``read_one``; returns (parsed list, '') or (None, message)."""
+    files = _legacy_lab_files(mag_file, input_dir_path)
+    if not files:
+        return None, 'no {} file given'.format(format_label)
+    parsed = []
+    for lab_file in files:
+        try:
+            parsed.append(read_one(lab_file))
+        except (IOError, ValueError, IndexError) as ex:
+            message = str(ex) if not isinstance(ex, IndexError) else '{}: a line has too few fields'.format(
+                os.path.split(lab_file)[1])
+            return None, message
+    return parsed, ''
+
+
+def _ngu_read_file(ngu_file, rows=None):
+    file_name = os.path.split(ngu_file)[1]
+    rows = _legacy_lab_rows(ngu_file) if rows is None else rows
+    head = rows[0]
+    num = lambda text, what: _legacy_lab_number(text, file_name, what)
+    item = {'file': file_name, 'specimen': head[0],
+            'azimuth': num(head[1], 'azimuth'), 'dip': -num(head[2], 'hade'),
+            'bed_dip_direction': num(head[3], 'bedding'), 'bed_dip': num(head[4], 'bedding dip'),
+            'volume': num(head[5], 'volume'), 'header_notes': head[6:], 'steps': []}
+    for row in rows[1:]:
+        item['steps'].append({'step': num(row[0], 'step'), 'intensity': num(row[1], 'intensity'),
+                              'Dge': num(row[2], 'declination'), 'Ige': num(row[3], 'inclination'),
+                              'Dsp': num(row[5], 'declination'), 'Isp': num(row[6], 'inclination')})
+    return item
+
+
+def _anglia_read_file(anglia_file, rows=None):
+    file_name = os.path.split(anglia_file)[1]
+    rows = _legacy_lab_rows(anglia_file) if rows is None else rows
+    head = rows[0]
+    num = lambda text, what: _legacy_lab_number(text, file_name, what)
+    item = {'file': file_name, 'specimen': head[0],
+            'azimuth': num(head[1], 'azimuth'), 'dip': num(head[2], 'core dip') - 90.,
+            'bed_dip_direction': num(head[3], 'bedding'), 'bed_dip': num(head[4], 'bedding dip'),
+            'volume': num(head[5], 'volume'), 'header_notes': head[6:], 'steps': []}
+    for row in rows[1:]:
+        # the specimen x axis points the other way: D in the file is 180 - D in MagIC's convention
+        item['steps'].append({'step': num(row[0], 'step'), 'intensity': num(row[1], 'intensity'),
+                              'Dge': num(row[2], 'declination'), 'Ige': num(row[3], 'inclination'),
+                              'Dsp': (180. - num(row[5], 'declination')) % 360.,
+                              'Isp': num(row[6], 'inclination')})
+    return item
+
+
+def _munich_read_file(munich_file, rows=None):
+    file_name = os.path.split(munich_file)[1]
+    rows = _legacy_lab_rows(munich_file) if rows is None else rows
+    head = rows[0]
+    num = lambda text, what: _legacy_lab_number(text, file_name, what)
+    item = {'file': file_name, 'specimen': head[0],
+            'azimuth': num(head[1], 'azimuth'), 'dip': -num(head[2], 'hade'),
+            'bed_dip_direction': num(head[3], 'bedding'), 'bed_dip': num(head[4], 'bedding dip'),
+            'volume': None, 'header_notes': head[5:], 'steps': []}
+    for row in rows[1:]:
+        item['steps'].append({'step': num(row[0], 'step'), 'intensity': num(row[1], 'intensity'),
+                              'Dsp': num(row[3], 'declination'), 'Isp': num(row[4], 'inclination'),
+                              'Dge': num(row[5], 'declination'), 'Ige': num(row[6], 'inclination'),
+                              'Dtc': num(row[7], 'declination'), 'Itc': num(row[8], 'inclination')})
+    return item
+
+
+def legacy_lab_format(text, file_name=''):
+    """
+    Which of the legacy single-specimen formats (NGU, East Anglia, Munich) a
+    file is in, from its text.
+
+    The three layouts are told apart by their stored geographic directions:
+    the file is read with each format's reader, and a format is recognised
+    when the orientation it reads reproduces the stored geographic directions
+    of every step to within 1 degree (NGU and East Anglia files have the same
+    layout but different orientation conventions).
+
+    Parameters
+    ----------
+    text : str
+        the text of the file, or its beginning (a last line cut short is
+        left out)
+    file_name : str
+        for messages only
+
+    Returns
+    ---------
+    str : 'ngu', 'anglia' or 'munich', or '' when none or more than one
+        format reproduces the stored directions
+    """
+    lines = text.splitlines()
+    rows = [[p for p in re.split(r'[,\s]+', line.strip()) if p] for line in lines if line.strip()]
+    if len(rows) < 2:
+        return ''
+    found = []
+    for key, read_one in (('ngu', _ngu_read_file), ('anglia', _anglia_read_file), ('munich', _munich_read_file)):
+        try:
+            item = read_one(file_name, rows=rows)
+            calculated = [pmag.dogeo(s['Dsp'], s['Isp'], item['azimuth'], item['dip']) for s in item['steps']]
+            stored = [[s['Dge'], s['Ige']] for s in item['steps']]
+            misfit = np.max(pmag.angle(np.array(calculated), np.array(stored)))
+        except (ValueError, IndexError):
+            continue
+        if misfit < 1.:
+            found.append(key)
+    return found[0] if len(found) == 1 else ''
+
+
+def ngu(mag_file, dir_path=".", input_dir_path="",
+        meas_file="measurements.txt", spec_file="specimens.txt",
+        samp_file="samples.txt", site_file="sites.txt", loc_file="locations.txt",
+        specnum=0, samp_con='1', location="unknown", lat="", lon="",
+        noave=True, meth_code="", instrument="", user="", tolerance=0.5, demag="", volume=""):
+    """
+    Convert files in the format of the Geological Survey of Norway (NGU) to MagIC format files.
+
+    The format is read as Paleomagnetism.org reads it (importNGU), with one
+    correction: of the two directions on each line, the first is geographic and
+    the second is in specimen coordinates (the specimen direction rotated with the
+    header's orientation reproduces the first to 0.1 degrees in the example file).
+
+    Parameters
+    ----------
+    mag_file : str or list of str
+        input file name(s), one specimen per file
+    dir_path : str
+        output directory, default "."
+    input_dir_path : str
+        input file directory IF different from dir_path, default ""
+    meas_file, spec_file, samp_file, site_file, loc_file : str
+        output file names, default measurements.txt, specimens.txt, samples.txt,
+        sites.txt, locations.txt
+    specnum : int
+        number of characters at the end of the specimen name that designate the
+        specimen, default 0
+    samp_con : str
+        sample/site naming convention, default '1', see info below
+    location : str
+        location name, default "unknown"
+    lat, lon : float or str
+        latitude and longitude of the sites, default ""
+    noave : bool
+        do not average repeated steps, default True
+    meth_code : str
+        colon-delimited sample orientation method codes, default "" (written as SO-NO)
+    instrument : str
+        instrument code for the measurements, default ""
+    user : str
+        analyst, default ""
+    tolerance : float
+        largest angle in degrees allowed between the geographic directions stored in
+        the file and those calculated from the converted orientation, default 0.5
+    demag : str
+        'AF' (steps in mT) or 'T' (steps in degrees C); required, since the file
+        does not say
+    volume : float
+        specimen volume in cm3, used only when the header gives none, default ""
+
+    Returns
+    ---------
+    Tuple : (True or False indicating if conversion was successful, file name written)
+
+    Info
+    --------
+    Layout:
+        header: specimen, core azimuth, hade, bedding dip direction, bedding dip,
+        volume (cm3), then two fields that are not documented (kept in the specimen
+        description). Each further line: step, intensity, geographic declination and
+        inclination, an error estimate (not converted), declination and inclination
+        in specimen coordinates, and the text NOT MS.
+
+    Orientation:
+        MagIC azimuth = core azimuth and dip = -hade, which reproduce the stored
+        geographic directions; the file is not converted when they differ by more
+        than tolerance. The first bedding field is read as the dip direction (as
+        Paleomagnetism.org reads it); no file with tilted bedding has been checked.
+
+    Units:
+        The intensity is read as mA/m (as Paleomagnetism.org reads it) and written
+        as magn_volume in A/m; with a volume, magn_moment is written too. The unit
+        is not stated in the file. A first step of 25 or less in a thermal file is
+        taken as the NRM at room temperature.
+
+    Sample naming convention:
+        [1] XXXXY: where XXXX is an arbitrary length site designation and Y
+            is the single character sample designation.  e.g., TG001a is the
+            first sample from site TG001.    [default]
+        [2] XXXX-YY: YY sample from site XXXX (XXX, YY of arbitrary length)
+        [3] XXXX.YY: YY sample from site XXXX (XXX, YY of arbitrary length)
+        [4-Z] XXXX[YYY]:  YYY is sample designation with Z characters from site XXX
+        [5] site name same as sample
+        [7-Z] [XXXX]YYY:  XXXX is site designation with Z characters with sample name XXXXYYYY
+    """
+    input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, dir_path)
+    parsed, message = _legacy_lab_read(mag_file, input_dir_path, _ngu_read_file, 'NGU')
+    if parsed is None:
+        print(message)
+        return False, message
+    return _legacy_lab_convert(parsed, 'NGU', output_dir_path, input_dir_path, meas_file, spec_file,
+                               samp_file, site_file, loc_file, specnum, samp_con, location, lat, lon,
+                               noave, meth_code, instrument, user, tolerance, demag, volume)
+
+
+def anglia(mag_file, dir_path=".", input_dir_path="",
+           meas_file="measurements.txt", spec_file="specimens.txt",
+           samp_file="samples.txt", site_file="sites.txt", loc_file="locations.txt",
+           specnum=0, samp_con='1', location="unknown", lat="", lon="",
+           noave=True, meth_code="", instrument="", user="", tolerance=0.5, demag="", volume=""):
+    """
+    Convert files in the format of the University of East Anglia to MagIC format files.
+
+    The format is read as Paleomagnetism.org reads it (importAnglia).
+
+    Parameters
+    ----------
+    mag_file : str or list of str
+        input file name(s), one specimen per file
+    dir_path : str
+        output directory, default "."
+    input_dir_path : str
+        input file directory IF different from dir_path, default ""
+    meas_file, spec_file, samp_file, site_file, loc_file : str
+        output file names, default measurements.txt, specimens.txt, samples.txt,
+        sites.txt, locations.txt
+    specnum : int
+        number of characters at the end of the specimen name that designate the
+        specimen, default 0
+    samp_con : str
+        sample/site naming convention, default '1' (see ngu)
+    location : str
+        location name, default "unknown"
+    lat, lon : float or str
+        latitude and longitude of the sites, default ""
+    noave : bool
+        do not average repeated steps, default True
+    meth_code : str
+        colon-delimited sample orientation method codes, default "" (written as SO-NO)
+    instrument : str
+        instrument code for the measurements, default ""
+    user : str
+        analyst, default ""
+    tolerance : float
+        largest angle in degrees allowed between the geographic directions stored in
+        the file and those calculated from the converted orientation, default 0.5
+    demag : str
+        'AF' (steps in mT) or 'T' (steps in degrees C); required, since the file
+        does not say
+    volume : float
+        specimen volume in cm3, used only when the header gives none, default ""
+
+    Returns
+    ---------
+    Tuple : (True or False indicating if conversion was successful, file name written)
+
+    Info
+    --------
+    Layout:
+        header: specimen, core azimuth, core dip, bedding dip direction, bedding
+        dip, volume (cm3), then two fields that are not documented (100 10 in the
+        example; kept in the specimen description). Each further line: step,
+        intensity, geographic declination and inclination, an error estimate (not
+        converted), declination and inclination in specimen coordinates, and a
+        code (CCL in the example; not converted).
+
+    Orientation:
+        MagIC azimuth = core azimuth and dip = core dip - 90. The specimen x axis
+        of the file points the other way from MagIC's: the specimen declination is
+        180 - D. These reproduce the stored geographic directions (0.09 degrees in
+        the example); the file is not converted when they differ by more than
+        tolerance. The first bedding field is read as the dip direction (as
+        Paleomagnetism.org reads it); no file with tilted bedding has been checked.
+
+    Units:
+        The intensity is read as mA/m (as Paleomagnetism.org reads it) and written
+        as magn_volume in A/m; with a volume, magn_moment is written too. The unit
+        is not stated in the file. A first step of 25 or less in a thermal file is
+        taken as the NRM at room temperature.
+    """
+    input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, dir_path)
+    parsed, message = _legacy_lab_read(mag_file, input_dir_path, _anglia_read_file, 'East Anglia')
+    if parsed is None:
+        print(message)
+        return False, message
+    return _legacy_lab_convert(parsed, 'East Anglia', output_dir_path, input_dir_path, meas_file, spec_file,
+                               samp_file, site_file, loc_file, specnum, samp_con, location, lat, lon,
+                               noave, meth_code, instrument, user, tolerance, demag, volume)
+
+
+def munich(mag_file, dir_path=".", input_dir_path="",
+           meas_file="measurements.txt", spec_file="specimens.txt",
+           samp_file="samples.txt", site_file="sites.txt", loc_file="locations.txt",
+           specnum=0, samp_con='1', location="unknown", lat="", lon="",
+           noave=True, meth_code="", instrument="", user="", tolerance=0.5, demag="", volume=""):
+    """
+    Convert files in the older Munich (LMU) format to MagIC format files.
+
+    The format is read as Paleomagnetism.org reads it (importMunich). LMU now
+    writes PaleoMac .pmd files (see pmd).
+
+    Parameters
+    ----------
+    mag_file : str or list of str
+        input file name(s), one specimen per file
+    dir_path : str
+        output directory, default "."
+    input_dir_path : str
+        input file directory IF different from dir_path, default ""
+    meas_file, spec_file, samp_file, site_file, loc_file : str
+        output file names, default measurements.txt, specimens.txt, samples.txt,
+        sites.txt, locations.txt
+    specnum : int
+        number of characters at the end of the specimen name that designate the
+        specimen, default 0
+    samp_con : str
+        sample/site naming convention, default '1' (see ngu)
+    location : str
+        location name, default "unknown"
+    lat, lon : float or str
+        latitude and longitude of the sites, default ""
+    noave : bool
+        do not average repeated steps, default True
+    meth_code : str
+        colon-delimited sample orientation method codes, default "" (written as SO-NO)
+    instrument : str
+        instrument code for the measurements, default ""
+    user : str
+        analyst, default ""
+    tolerance : float
+        largest angle in degrees allowed between the geographic and tilt-corrected
+        directions stored in the file and those calculated from the converted
+        orientation and bedding, default 0.5
+    demag : str
+        'AF' (steps in mT) or 'T' (steps in degrees C); required, since the file
+        does not say (Paleomagnetism.org guesses from the last step)
+    volume : float
+        specimen volume in cm3, the file gives none; with it, magn_moment is
+        written as well as magn_volume, default ""
+
+    Returns
+    ---------
+    Tuple : (True or False indicating if conversion was successful, file name written)
+
+    Info
+    --------
+    Layout:
+        header: specimen, core azimuth, hade, bedding dip direction, bedding dip and
+        a label (NRM in the example; kept in the specimen description). Each further
+        line: step, intensity, an error estimate (not converted), declination and
+        inclination in specimen, geographic and tilt-corrected coordinates.
+
+    Orientation:
+        MagIC azimuth = core azimuth and dip = -hade, which reproduce the stored
+        geographic directions (0.07 degrees in the example); the bedding, read as
+        dip direction and dip, must reproduce the stored tilt-corrected directions.
+        The file is not converted when either differs by more than tolerance. No
+        file with tilted bedding has been checked.
+
+    Units:
+        The intensity is read as mA/m (as Paleomagnetism.org reads it) and written
+        as magn_volume in A/m. The unit is not stated in the file. A first step of
+        25 or less in a thermal file is taken as the NRM at room temperature.
+    """
+    input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, dir_path)
+    parsed, message = _legacy_lab_read(mag_file, input_dir_path, _munich_read_file, 'Munich')
+    if parsed is None:
+        print(message)
+        return False, message
+    return _legacy_lab_convert(parsed, 'Munich', output_dir_path, input_dir_path, meas_file, spec_file,
+                               samp_file, site_file, loc_file, specnum, samp_con, location, lat, lon,
+                               noave, meth_code, instrument, user, tolerance, demag, volume)
+
+
 # MINI_magic conversion
 
 def mini(magfile, dir_path='.', meas_file='measurements.txt',
