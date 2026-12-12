@@ -11926,6 +11926,410 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
     return True, meas_file
 
 
+### Rennes conversion
+
+# the step codes of the Geosciences Rennes format, as its file header lists them: the treatment,
+# the MagIC code for the axes of an AF step (written after LT-AF-Z) and a description
+_RENNES_STEP_CODES = {
+    'N0': ('LT-NO', '', 'NRM'),
+    'D+': ('LT-T-Z', '', 'heated with the specimen along +Z in the furnace (MMTD)'),
+    'D-': ('LT-T-Z', '', 'heated with the specimen along -Z in the furnace (MMTD)'),
+    'F+': ('LT-AF-Z', 'LT-AF-Z-XZY', 'three-axis AF, coil sequence X, Z, Y'),
+    'F-': ('LT-AF-Z', 'LT-AF-Z-YZX', 'three-axis AF, coil sequence Y, Z, X'),
+    'FX': ('LT-AF-Z', 'LT-AF-Z-X', 'AF along X only'),
+    'FY': ('LT-AF-Z', 'LT-AF-Z-Y', 'AF along Y only'),
+    'FZ': ('LT-AF-Z', 'LT-AF-Z-Z', 'AF along Z only'),
+    'FG': ('LT-AF-Z', '', 'FX, FY and FZ combined to remove a GRM (calculated, not measured)'),
+}
+_RENNES_MAGNETOMETERS = {
+    'C1': '2G magnetometer, one measurement between two zeros',
+    'C4': '2G magnetometer, four measurements between two zeros',
+    'Mo': 'Molspin spinner, 6 positions',
+    'Ja': 'JR6A spinner, automated mode',
+    'J2': 'JR6/JR5 spinner, 2 positions',
+}
+
+
+def _rennes_value(text):
+    """A number from a Rennes column, None for '--' or n.d."""
+    try:
+        return float(text)
+    except (TypeError, ValueError):
+        return None
+
+
+def _rennes_blocks(text):
+    """The specimen blocks of a Rennes file, each as (header dict, list of step dicts)."""
+    blocks = []
+    for block in re.split(r'-+\s*Parameters sample & data\s*-+', text)[1:]:
+        lines = block.splitlines()
+        head, steps, in_steps = {}, [], False
+        for line in lines:
+            if not line.strip():
+                continue
+            if line.strip().startswith('Step code'):
+                in_steps = True
+                continue
+            if in_steps:
+                parts = line.split()
+                if len(parts) < 11 or _rennes_value(parts[0]) is None:
+                    continue
+                steps.append({'step': float(parts[0]), 'code': parts[1],
+                              'moment': _rennes_value(parts[2]), 'volume': _rennes_value(parts[3]),
+                              'mass': _rennes_value(parts[4]),
+                              'Dsp': _rennes_value(parts[5]), 'Isp': _rennes_value(parts[6]),
+                              'Dge': _rennes_value(parts[7]), 'Ige': _rennes_value(parts[8]),
+                              'Dtc': _rennes_value(parts[9]), 'Itc': _rennes_value(parts[10]),
+                              'q': parts[11],
+                              'magnetometer': parts[12] if len(parts) > 12 else '',
+                              'K': _rennes_value(parts[13]) if len(parts) > 13 else None})
+                continue
+            # header lines hold one or more "key : value" pairs
+            for key, pattern in (('Site', r'^\s*Site\s*:\s*(\S+)'), ('Sample', r'^\s*Sample\s*:\s*(\S+)'),
+                                 ('Specimen', r'^\s*Specimen\s*:\s*(\S+)'),
+                                 ('Volume', r'Volume\s*:\s*(\S+)'), ('Mass', r'masse\s*:\s*(\S+)'),
+                                 ('Lat', r'Lat\s*:\s*(\S+)'), ('Long', r'Long\s*:\s*(\S+)'),
+                                 ('Elevation', r'Elevation\s*:\s*(\S+)'),
+                                 ('Sampling date', r'Sampling date\s*:\s*(\d+)\s+(\d+)\s+(\d+)'),
+                                 ('Sampling time', r'Sampling time UTM\s*:\s*(\d+)\s+(\d+)'),
+                                 ('azimuth mag', r'azimuth mag\s*:\s*(\S+)'),
+                                 ('IGRF declination', r'IGRF\s+Declination\s*:\s*(\S+)'),
+                                 ('azimuth sun', r'azimuth sun\s*:\s*(\S+)'),
+                                 ('Local declination', r'Local Declination\s*:\s*(\S+)'),
+                                 ('Orientation', r'Orientation\s*:\s*"?([^"]*)"?'),
+                                 ('core azimuth', r'core azimuth\s*:\s*(\S+)'), ('core dip', r'core dip\s*:\s*(\S+)'),
+                                 ('Strike bedding', r'Strike bedding\s*:\s*(\S+)'),
+                                 ('Dip bedding', r'Dip bedding\s*:\s*(\S+)'),
+                                 ('Formation', r'Formation\s*:\s*"?([^"]*)"?'), ('Age', r'^\s*Age\s*:\s*"?([^"]*)"?'),
+                                 ('Lithology', r'Lithology\s*:\s*"?([^"]*)"?'),
+                                 ('Locality', r'Locality\s*:\s*"?([^"]*)"?'),
+                                 ('Observation', r'Observation\s*:\s*"?([^"]*)"?'),
+                                 ('dc field', r'dc applied magnetic field\s*:\s*(\S+)')):
+                match = re.search(pattern, line)
+                if match and key not in head:
+                    head[key] = match.groups() if len(match.groups()) > 1 else match.group(1).strip()
+        blocks.append((head, steps))
+    return blocks
+
+
+def rennes(mag_file, dir_path=".", input_dir_path="",
+           meas_file="measurements.txt", spec_file="specimens.txt",
+           samp_file="samples.txt", site_file="sites.txt", loc_file="locations.txt",
+           location="unknown", lat="", lon="", meth_code="", instrument="", user="",
+           tolerance=0.5):
+    """
+    Convert files of the paleomagnetic laboratory of Geosciences Rennes to MagIC format files.
+
+    A Rennes file holds one or more specimen blocks, each starting with
+    "--------------  Parameters sample & data   ----------------". The block
+    names the site, sample and specimen, gives the volume (cm3) and mass, the
+    site coordinates, the magnetic and sun compass azimuths with their
+    declinations, the AGICO orientation code, the core azimuth and dip, the
+    bedding strike and dip, the formation, age, lithology and locality, and
+    then one row per step::
+
+        Step code Mag(Am2) A/m Am2/kg Dsc Isc Dis Iis Dtc Itc q Mag K
+
+    with the direction in specimen (sc), in situ (is) and tilt-corrected (tc)
+    coordinates, and the magnetometer used (Mag).
+
+    Parameters
+    ----------
+    mag_file : str or list of str
+        input file name, or a list of file names
+    dir_path : str
+        output directory, default "."
+    input_dir_path : str
+        input file directory IF different from dir_path, default ""
+    meas_file, spec_file, samp_file, site_file, loc_file : str
+        output file names, default "measurements.txt", "specimens.txt",
+        "samples.txt", "sites.txt", "locations.txt"
+    location : str
+        location name, default "unknown"
+    lat, lon : float or str
+        site coordinates for blocks that give none, default ""
+    meth_code : str
+        colon-delimited sample orientation method codes, default "" (written
+        as SO-NO); the magnetic and sun compass azimuths in the file go to the
+        sample's description
+    instrument : str
+        instrument code for the measurements, default "" (the magnetometer
+        named in the Mag column goes to each measurement's description)
+    user : str
+        analyst, default ""
+    tolerance : float
+        largest angle in degrees allowed between the in situ (or
+        tilt-corrected) directions in the file and those calculated from the
+        converted orientation (or bedding), default 0.5
+
+    Returns
+    ---------
+    Tuple : (True or False indicating if conversion was successful, file name written or message)
+
+    Info
+    --------
+    Steps:
+        The step codes are those the file header lists: N0 the NRM; D+ and D-
+        thermal steps (the specimen is turned along +Z or -Z in the furnace
+        between steps); F+ and F- three-axis AF with the two coil sequences;
+        FX, FY and FZ AF along one axis, and FG those combined to remove a
+        GRM. Thermal steps are in degrees C and AF steps in mT. AF steps get
+        LT-AF-Z and the MagIC code of their axes: LT-AF-Z-XZY (F+),
+        LT-AF-Z-YZX (F-), LT-AF-Z-X, -Y, -Z (FX, FY, FZ); FG gets LT-AF-Z
+        only. Every row is kept, so FX, FY and FZ at the same field are three
+        measurements. The paleointensity codes (R, V, P) are not converted: a
+        file with them stops with a message.
+
+    Units:
+        magn_moment is the Mag(Am2) column; magn_volume (A/m) and magn_mass
+        (Am2/kg) are written where the file gives them. The susceptibility
+        column (K) is not converted. The q column is not documented in the
+        file header: a value other than 0 is written to the measurement's
+        description.
+
+    Orientation:
+        The AGICO code A<P1>_<P2>_<P3>_<P4> gives the orientation parameters,
+        read as in rs3: the core azimuth is that of the P3 o'clock direction,
+        the core dip that of the frontal side (P2 = 0) or the plunge of the
+        core axis (P2 = 90), the fiducial mark (the specimen X axis) is at P1
+        o'clock, and the bedding is a strike (P4 = 90, dip direction = strike
+        + 90) or a dip direction (P4 = 0). A bedding dip of 0 is read as no
+        bedding. The in situ and tilt-corrected directions in the file are
+        recalculated from the converted orientation with pmag.dogeo and
+        pmag.dotilt, and a file that differs by more than tolerance is not
+        converted.
+
+    Names:
+        The site, sample and specimen are the names in the block.
+    """
+    version_num = pmag.get_version()
+    input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, dir_path)
+    files = [mag_file] if isinstance(mag_file, str) else list(mag_file)
+    MeasRecs, SpecRecs, SampRecs, SiteRecs = [], [], [], []
+    orientations, site_names, specimens = {}, [], []
+    for name in files:
+        path = pmag.resolve_file_name(name, input_dir_path)
+        file_name = os.path.basename(path)
+        if not os.path.isfile(path):
+            message = '{}: no such file'.format(path)
+            print(message)
+            return False, message
+        with open(path, encoding='latin-1') as finput:
+            blocks = _rennes_blocks(finput.read())
+        if not blocks:
+            message = '{}: no "Parameters sample & data" block; not a Rennes file'.format(file_name)
+            print(message)
+            return False, message
+        with_susceptibility = []
+        for head, steps in blocks:
+            specimen, sample, site = head.get('Specimen'), head.get('Sample'), head.get('Site')
+            if not (specimen and sample and site):
+                message = '{}: a block without its site, sample and specimen names'.format(file_name)
+                print(message)
+                return False, message
+            if specimen in specimens:
+                message = '{}: specimen {} is in the files twice'.format(file_name, specimen)
+                print(message)
+                return False, message
+            specimens.append(specimen)
+            if not steps:
+                print('-W- {}: specimen {} has no measurements and is left out'.format(file_name, specimen))
+                continue
+            unknown = sorted(set(s['code'] for s in steps) - set(_RENNES_STEP_CODES))
+            if unknown:
+                message = ('{}: specimen {} has step codes {} that are not converted (only N0, D+/D-, '
+                           'F+/F-, FX/FY/FZ and FG are)').format(file_name, specimen, ', '.join(unknown))
+                print(message)
+                return False, message
+
+            # orientation, from the AGICO code, checked against the in situ directions in the file
+            code = re.search(r'A(\d+)_(\d+)_(\d+)_(\d+)', head.get('Orientation', ''))
+            if not code:
+                message = '{}: specimen {} has no AGICO orientation code ({})'.format(
+                    file_name, specimen, head.get('Orientation', ''))
+                print(message)
+                return False, message
+            P1, P2, P3, P4 = [int(p) for p in code.groups()]
+            if P1 not in (12, 3, 6, 9) or P3 not in (12, 3, 6, 9) or P2 not in (0, 90) or P4 not in (0, 90):
+                message = '{}: AGICO orientation code {} is not supported'.format(file_name, code.group(0))
+                print(message)
+                return False, message
+            try:
+                core_azimuth, core_dip = float(head['core azimuth']), float(head['core dip'])
+            except (KeyError, ValueError):
+                message = '{}: specimen {} has no core azimuth and dip'.format(file_name, specimen)
+                print(message)
+                return False, message
+            azimuth = (core_azimuth - 30. * P3) % 360.
+            dip = core_dip - 90. if P2 == 90 else -core_dip
+            rotation_note = ''
+            if P1 == 6:
+                azimuth, dip = (azimuth + 180.) % 360., -dip
+            elif P1 in (3, 9):
+                rotation_note = ('declination in specimen coordinates rotated by {:.0f} degrees from the fiducial '
+                                 'mark to the 12 o\'clock line of the core (AGICO P1 = {})').format(30. * P1, P1)
+                print('-W- {}: {}'.format(file_name, rotation_note))
+                for step in steps:
+                    if step['Dsp'] is not None:
+                        step['Dsp'] = (step['Dsp'] + 30. * P1) % 360.
+            oriented = [s for s in steps if None not in (s['Dsp'], s['Isp'], s['Dge'], s['Ige'])]
+            if oriented:
+                calculated = [pmag.dogeo(s['Dsp'], s['Isp'], azimuth, dip) for s in oriented]
+                misfit = np.max(pmag.angle(np.array(calculated), np.array([[s['Dge'], s['Ige']] for s in oriented])))
+                if misfit > tolerance:
+                    message = ('{}: specimen {}: in situ directions calculated from the orientation differ from '
+                               'those in the file by up to {:.1f} degrees ({})').format(
+                                   file_name, specimen, misfit, code.group(0))
+                    print(message)
+                    return False, message
+            bed_dip_direction, bed_dip = "", ""
+            strike, bedding_dip = _rennes_value(head.get('Strike bedding')), _rennes_value(head.get('Dip bedding'))
+            if bedding_dip:
+                bed_dip = bedding_dip
+                bed_dip_direction = (strike + 90.) % 360. if P4 == 90 else strike % 360.
+                tilted = [s for s in steps if None not in (s['Dge'], s['Ige'], s['Dtc'], s['Itc'])]
+                if tilted:
+                    calculated = [pmag.dotilt(s['Dge'], s['Ige'], bed_dip_direction, bed_dip) for s in tilted]
+                    misfit = np.max(pmag.angle(np.array(calculated), np.array([[s['Dtc'], s['Itc']] for s in tilted])))
+                    if misfit > tolerance:
+                        message = ('{}: specimen {}: tilt-corrected directions calculated from the bedding differ '
+                                   'from those in the file by up to {:.1f} degrees (P4 = {})').format(
+                                       file_name, specimen, misfit, P4)
+                        print(message)
+                        return False, message
+
+            # samples and sites
+            if sample not in orientations:
+                orientations[sample] = (azimuth, dip, bed_dip_direction, bed_dip)
+                SampRec = {'sample': sample, 'site': site, 'citations': 'This study',
+                           'azimuth': '%7.1f' % azimuth, 'dip': '%7.1f' % dip,
+                           'method_codes': meth_code if meth_code else 'SO-NO'}
+                if bed_dip != "":
+                    SampRec['bed_dip_direction'] = '%7.1f' % bed_dip_direction
+                    SampRec['bed_dip'] = '%7.1f' % bed_dip
+                compass = []
+                if head.get('azimuth mag'):
+                    compass.append('magnetic compass azimuth {} (IGRF declination {})'.format(
+                        head['azimuth mag'], head.get('IGRF declination', 'n.d.')))
+                if head.get('azimuth sun'):
+                    compass.append('sun compass azimuth {} (local declination {})'.format(
+                        head['azimuth sun'], head.get('Local declination', 'n.d.')))
+                if compass:
+                    SampRec['description'] = '; '.join(compass)
+                if head.get('Sampling date'):
+                    year, month, day = [int(v) for v in head['Sampling date']]
+                    hour, minute = [int(v) for v in head.get('Sampling time', (0, 0))]
+                    SampRec['timestamp'] = '{:04d}-{:02d}-{:02d}T{:02d}:{:02d}:00Z'.format(
+                        year, month, day, hour, minute)
+                if user:
+                    SampRec['analysts'] = user
+                SampRecs.append(SampRec)
+            elif orientations[sample] != (azimuth, dip, bed_dip_direction, bed_dip):
+                print('-W- specimen {} has a different orientation or bedding from an earlier specimen of '
+                      'sample {}; the sample keeps the first'.format(specimen, sample))
+            if site not in site_names:
+                site_names.append(site)
+                SiteRec = {'site': site, 'location': location, 'citations': 'This study',
+                           'lat': head.get('Lat') or lat, 'lon': head.get('Long') or lon}
+                if _rennes_value(head.get('Elevation')):
+                    SiteRec['height'] = head['Elevation']
+                notes = ['{}: {}'.format(key, head[key]) for key in ('Formation', 'Age', 'Lithology', 'Locality')
+                         if head.get(key) and head[key].lower() not in ('none', 'n.d', 'n.d.')]
+                if notes:
+                    SiteRec['description'] = '; '.join(notes)
+                SiteRecs.append(SiteRec)
+
+            if any(step['K'] for step in steps):
+                with_susceptibility.append(specimen)
+
+            # measurements
+            rows = []
+            for step in steps:
+                meas_type, axes_code, note = _RENNES_STEP_CODES[step['code']]
+                if step['moment'] is None or step['Dsp'] is None or step['Isp'] is None:
+                    message = '{}: specimen {}: step {} {} could not be read'.format(
+                        file_name, specimen, step['step'], step['code'])
+                    print(message)
+                    return False, message
+                MeasRec = {'specimen': specimen, 'citations': 'This study', 'software_packages': version_num,
+                           'treat_temp': '%8.3e' % 273, 'meas_temp': '%8.3e' % 273, 'treat_ac_field': '0',
+                           'quality': 'g', 'standard': 'u', 'method_codes': meas_type,
+                           'magn_moment': '%10.3e' % step['moment'],
+                           'dir_dec': '%7.1f' % step['Dsp'], 'dir_inc': '%7.1f' % step['Isp']}
+                if meas_type == 'LT-T-Z':
+                    MeasRec['treat_temp'] = '%8.3e' % (step['step'] + 273.)     # degrees C to kelvin
+                elif meas_type == 'LT-AF-Z':
+                    MeasRec['treat_ac_field'] = '%8.3e' % (step['step'] * 1e-3)  # mT to tesla
+                if step['volume'] is not None:
+                    MeasRec['magn_volume'] = '%10.3e' % step['volume']
+                if step['mass'] is not None:
+                    MeasRec['magn_mass'] = '%10.3e' % step['mass']
+                notes = ['{} ({})'.format(note, step['code'])]
+                if step['q'] not in ('0', '--'):
+                    # the q column is not documented in the file header; it is kept, not interpreted
+                    notes.append('q = {} in the file'.format(step['q']))
+                if step['magnetometer']:
+                    notes.append(_RENNES_MAGNETOMETERS.get(step['magnetometer'], 'magnetometer ' + step['magnetometer']))
+                if rotation_note:
+                    notes.append(rotation_note)
+                MeasRec['description'] = '; '.join(notes)
+                if instrument:
+                    MeasRec['instrument_codes'] = instrument
+                if user:
+                    MeasRec['analysts'] = user
+                MeasRec['axes'] = axes_code
+                rows.append(MeasRec)
+            types = [row['method_codes'] for row in rows]
+            protocols = [code for meas_type, code in (('LT-T-Z', 'LP-DIR-T'), ('LT-AF-Z', 'LP-DIR-AF'))
+                         if meas_type in types] or ['LP-NO']
+            experiment = specimen + '_' + '_'.join(protocols)
+            for k, MeasRec in enumerate(rows):
+                axes_code = MeasRec.pop('axes')
+                MeasRec['method_codes'] = ':'.join([MeasRec['method_codes']] + ([axes_code] if axes_code else [])
+                                                   + protocols)
+                MeasRec['experiment'] = experiment
+                MeasRec['measurement'] = '{}-{}'.format(experiment, k + 1)
+                MeasRec['treat_step_num'] = str(k + 1)
+                MeasRec['sequence'] = str(len(MeasRecs) + 1)
+                MeasRecs.append(MeasRec)
+            SpecRec = {'specimen': specimen, 'sample': sample, 'citations': 'This study',
+                       'experiments': experiment, 'method_codes': ':'.join(protocols)}
+            volume_cc = _rennes_value(head.get('Volume'))
+            if volume_cc:
+                SpecRec['volume'] = '%10.3e' % (volume_cc * 1e-6)                  # cm3 to m3
+            mass_g = _rennes_value(head.get('Mass'))
+            if mass_g:
+                SpecRec['weight'] = '%10.3e' % (mass_g * 1e-3)                     # g to kg
+            if user:
+                SpecRec['analysts'] = user
+            SpecRecs.append(SpecRec)
+        if with_susceptibility:
+            print('-W- {}: the susceptibility column (K) is not converted ({} of {} specimens have values)'.format(
+                file_name, len(with_susceptibility), len(blocks)))
+
+    if not MeasRecs:
+        print('no measurements found in the Rennes files')
+        return False, 'no measurements found in the Rennes files'
+
+    LocRec = {'location': location, 'citations': 'This study'}
+    site_lats = [float(rec['lat']) for rec in SiteRecs if str(rec['lat']).strip() != ""]
+    site_lons = [float(rec['lon']) for rec in SiteRecs if str(rec['lon']).strip() != ""]
+    if site_lats and site_lons:
+        LocRec['lat_n'], LocRec['lat_s'] = max(site_lats), min(site_lats)
+        LocRec['lon_e'], LocRec['lon_w'] = max(site_lons), min(site_lons)
+
+    con = cb.Contribution(output_dir_path, read_tables=[])
+    con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
+    con.add_magic_table_from_data(dtype='samples', data=SampRecs)
+    con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
+    con.add_magic_table_from_data(dtype='locations', data=[LocRec])
+    con.add_magic_table_from_data(dtype='measurements', data=MeasRecs)
+    for table, name in (('specimens', spec_file), ('samples', samp_file), ('sites', site_file),
+                        ('locations', loc_file), ('measurements', meas_file)):
+        con.tables[table].write_magic_file(custom_name=name, dir_path=output_dir_path)
+    return True, meas_file
+
+
 ### RS3_magic conversion
 
 def _rs3_number(text):
