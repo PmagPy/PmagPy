@@ -3,8 +3,10 @@ Tests for coordinate transformation functions in pmag.py.
 
 Covers dotilt/dotilt_V (bedding tilt correction), dogeo/dogeo_V
 (specimen → geographic rotation), doflip (upper → lower hemisphere),
-flip (separate normal/reversed populations), and get_tilt (recovering
-a bedding orientation from geographic and tilt-corrected directions).
+flip (separate normal/reversed populations), get_tilt (recovering
+a bedding orientation from geographic and tilt-corrected directions), get_azpl,
+and get_azpl_from_pairs and get_tilt_from_pairs (the orientation that fits
+several pairs of directions).
 """
 import numpy as np
 from numpy.testing import assert_allclose
@@ -425,3 +427,90 @@ class TestGetAzpl:
         gdec2, ginc2 = pmag.dogeo(cdec, cinc, az_rec, pl_rec)
         err = pmag.angle([gdec, ginc], [gdec2, ginc2])[0]
         assert err < 1e-6
+
+
+# ---------------------------------------------------------------------------
+# get_azpl_from_pairs / get_tilt_from_pairs: the orientation that fits
+# several pairs of directions
+# ---------------------------------------------------------------------------
+
+def geo_pairs(directions, az, pl, decimals=None):
+    """[cdec, cinc, gdec, ginc] for specimen directions rotated with (az, pl)"""
+    pairs = [[dec, inc] + list(pmag.dogeo(dec, inc, az, pl)) for dec, inc in directions]
+    return np.round(pairs, decimals) if decimals is not None else np.array(pairs)
+
+
+def orientation_angle(az1, pl1, az2, pl2):
+    """largest angle between the X axes and the Y axes of two orientations"""
+    axes1 = [pmag.dir2cart([az1, pl1, 1.]), pmag.dir2cart([az1 + 90., 0., 1.])]
+    axes2 = [pmag.dir2cart([az2, pl2, 1.]), pmag.dir2cart([az2 + 90., 0., 1.])]
+    return max(np.degrees(np.arccos(np.clip(np.dot(a, b), -1, 1))) for a, b in zip(axes1, axes2))
+
+
+class TestGetAzplFromPairs:
+    """
+    get_azpl_from_pairs fits (az, pl) to all pairs; one pair, or parallel
+    directions, leave two orientations, which it reports.
+    """
+
+    # the plunges of get_azpl's range and beyond, with directions on either side of the Y axis
+    ORIENTATIONS = [(40., -30.), (120., 60.), (250., 10.), (300., 75.), (15., 170.), (200., -89.)]
+
+    def test_exact_pairs(self):
+        directions = [(10., 20.), (200., -45.), (95., 5.)]
+        for az, pl in self.ORIENTATIONS:
+            az_rec, pl_rec, misfit, alternative = pmag.get_azpl_from_pairs(geo_pairs(directions, az, pl))
+            assert orientation_angle(az_rec, pl_rec, az, pl) < 1e-5
+            assert misfit < 1e-5
+            assert alternative is None
+
+    def test_rounded_and_close_to_parallel(self):
+        """single-component specimens: 8 directions within 3 degrees, given to 0.1 degree"""
+        rng = np.random.default_rng(3)
+        for az, pl in self.ORIENTATIONS:
+            directions = [pmag.dodirot(*pmag.fshdev(1. / np.radians(3.) ** 2), 60., 30.) for _ in range(8)]
+            az_rec, pl_rec, misfit, alternative = pmag.get_azpl_from_pairs(
+                geo_pairs(directions, az, pl, decimals=1))
+            assert orientation_angle(az_rec, pl_rec, az, pl) < 0.5
+            assert misfit < 0.2
+            assert alternative is None
+
+    def test_one_pair_has_two_solutions(self):
+        for az, pl in self.ORIENTATIONS:
+            pairs = geo_pairs([(10., 20.)], az, pl)
+            az_rec, pl_rec, misfit, alternative = pmag.get_azpl_from_pairs(pairs)
+            assert alternative is not None
+            # both reproduce the geographic direction; one of them is the true orientation
+            for a, p in [(az_rec, pl_rec), alternative]:
+                g = pmag.dogeo(10., 20., a, p)
+                assert_allclose(pmag.dir2cart([g[0], g[1], 1.]), pmag.dir2cart([pairs[0][2], pairs[0][3], 1.]),
+                                atol=1e-6)
+            assert min(orientation_angle(a, p, az, pl) for a, p in [(az_rec, pl_rec), alternative]) < 1e-4
+            # as do the same direction measured twice
+            assert pmag.get_azpl_from_pairs(np.vstack([pairs, pairs]))[3] is not None
+
+    def test_directions_along_y_leave_the_plunge_open(self):
+        az, pl, misfit, alternative = pmag.get_azpl_from_pairs(geo_pairs([(90., 0.), (270., 1.)], 50., 25.))
+        assert alternative is not None
+
+
+class TestGetTiltFromPairs:
+
+    def test_exact_pairs(self):
+        directions = [(10., 20.), (200., -45.), (95., 5.)]
+        for bed_dip_direction, bed_dip in [(90., 30.), (200., 45.), (10., 20.), (135., 120.)]:
+            pairs = [[dec, inc] + list(pmag.dotilt(dec, inc, bed_dip_direction, bed_dip)) for dec, inc in directions]
+            dip_direction, dip, misfit = pmag.get_tilt_from_pairs(pairs)
+            assert_allclose([dip_direction, dip], [bed_dip_direction, bed_dip], atol=1e-6)
+            assert misfit < 1e-6
+
+    def test_horizontal_bedding(self):
+        pairs = [[10., 20., 10., 20.], [200., -45., 200., -45.]]
+        assert pmag.get_tilt_from_pairs(pairs) == (0., 0., 0.)
+
+    def test_direction_along_strike(self):
+        """a direction along the strike is not rotated, so on its own it gives no bedding"""
+        directions = [(0., 0.), (180., 0.5), (100., 40.)]  # strike 0 for a dip direction of 90
+        pairs = np.round([[dec, inc] + list(pmag.dotilt(dec, inc, 90., 30.)) for dec, inc in directions], 1)
+        dip_direction, dip, misfit = pmag.get_tilt_from_pairs(pairs)
+        assert_allclose([dip_direction, dip], [90., 30.], atol=0.2)

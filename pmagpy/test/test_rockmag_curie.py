@@ -15,6 +15,7 @@ Synthetic curves with known analytical answers are used throughout:
   maximum-curvature estimate is checked against the legacy ipmag.curie
   result (552 C with a 10-degree smoothing window).
 """
+import ast
 import os
 
 import numpy as np
@@ -851,6 +852,76 @@ class TestAddCurieEstimatesToSpecimensTable:
         assert row["critical_temp"] == pytest.approx(580.0 + 273.15, abs=1.0)
         assert row["critical_temp_type"] == "Curie"
         assert "ms_squared_extrapolation" in row["description"]
+
+    def test_archives_fit_range_in_kelvin(self, curie_weiss_chi):
+        """The Curie-Weiss fitting window is written to the description in
+        Kelvin, matching critical_temp."""
+        T, chi = curie_weiss_chi
+        df = pd.DataFrame({
+            "meas_temp": T + 273.15,
+            "susc_chi_mass": chi,
+            "specimen": "chi-syn", "experiment": "SYN-LP-X-T-1",
+        })
+        estimates = rmag.curie_temperature_estimates(
+            df, remove_holder=False, branches=("heating",),
+            methods=("inverse_susceptibility",),
+            method_kwargs={"inverse_susceptibility": {"fit_range": (620, 700)}})
+        specimens = pd.DataFrame({
+            "specimen": ["chi-syn"],
+            "experiments": ["SYN-LP-X-T-1"],
+            "description": [np.nan],
+        })
+        rmag.add_curie_estimates_to_specimens_table(
+            specimens, "SYN-LP-X-T-1", estimates,
+            method="inverse_susceptibility")
+        description = ast.literal_eval(specimens.iloc[0]["description"])
+        assert description["curie_fit_range_K"] == pytest.approx(
+            [620 + 273.15, 700 + 273.15])
+
+    def test_archives_two_tangent_ranges(self, heat_cool_experiment):
+        estimates = rmag.curie_temperature_estimates(
+            heat_cool_experiment, magnetic_column="magn_mass",
+            methods=("two_tangent",),
+            method_kwargs={"two_tangent": {"lower_range": (540, 570),
+                                           "upper_range": (620, 680)}})
+        specimens = pd.DataFrame({
+            "specimen": ["synthetic-01"],
+            "experiments": ["SYN-LP-MST-1"],
+            "description": [np.nan],
+        })
+        rmag.add_curie_estimates_to_specimens_table(
+            specimens, "SYN-LP-MST-1", estimates, method="two_tangent")
+        description = ast.literal_eval(specimens.iloc[0]["description"])
+        assert description["curie_lower_tangent_range_K"] == pytest.approx(
+            [540 + 273.15, 570 + 273.15])
+        assert description["curie_upper_tangent_range_K"] == pytest.approx(
+            [620 + 273.15, 680 + 273.15])
+        assert "curie_fit_range_K" not in description
+
+    def test_archives_derivative_t_range_only_when_given(
+            self, heat_cool_experiment):
+        specimens = pd.DataFrame({
+            "specimen": ["synthetic-01"],
+            "experiments": ["SYN-LP-MST-1"],
+            "description": [np.nan],
+        })
+        estimates = rmag.curie_temperature_estimates(
+            heat_cool_experiment, magnetic_column="magn_mass",
+            methods=("inflection",))
+        rmag.add_curie_estimates_to_specimens_table(
+            specimens, "SYN-LP-MST-1", estimates, method="inflection")
+        description = ast.literal_eval(specimens.iloc[0]["description"])
+        assert "curie_t_range_K" not in description
+
+        estimates = rmag.curie_temperature_estimates(
+            heat_cool_experiment, magnetic_column="magn_mass",
+            methods=("inflection",),
+            method_kwargs={"inflection": {"t_range": (450, 650)}})
+        rmag.add_curie_estimates_to_specimens_table(
+            specimens, "SYN-LP-MST-1", estimates, method="inflection")
+        description = ast.literal_eval(specimens.iloc[0]["description"])
+        assert description["curie_t_range_K"] == pytest.approx(
+            [450 + 273.15, 650 + 273.15])
 
     def test_nan_experiments_rows_are_skipped(self, heat_cool_experiment):
         """Real specimens tables include rows with no experiments recorded

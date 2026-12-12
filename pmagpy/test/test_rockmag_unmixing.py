@@ -1265,6 +1265,18 @@ class TestBayesianUnmixing:
         assert locations[:, 0].min() >= 2.2 and locations[:, 0].max() <= 2.6
         assert locations[:, 1].min() >= 2.7 and locations[:, 1].max() <= 3.0
 
+    def test_default_prior_orders_mean_coercivity_with_free_skew(self):
+        """With free skew, every posterior draw under the default prior has
+        component 1 as the lower-mean-coercivity component."""
+        x, curve = synthetic_curve(noise=0.005, n=BAYES_N)
+        result = rmag.unmix_coercivity_bayes(x, curve, n_components=2,
+                                             vary_skew=True, random_seed=4,
+                                             **FAST_BAYES)
+        b_mean = result['bayes']['samples']['B_mean_mT']
+        assert (b_mean[:, 0] <= b_mean[:, 1]).all()
+        params = result['params']
+        assert params['B_mean_mT'].iloc[0] < params['B_mean_mT'].iloc[1]
+
 
 class TestOrderedUniformTransform:
     """The order-statistics prior transform used for component locations."""
@@ -1285,6 +1297,50 @@ class TestOrderedUniformTransform:
             rng.uniform(size=3), 0.0, 1.0) for _ in range(20000)])
         expected = np.array([1, 2, 3]) / 4.0
         assert np.allclose(draws.mean(axis=0), expected, atol=0.01)
+
+
+class TestOrderedMeanLocations:
+    """The default Bayesian location prior, which orders components by mean
+    coercivity."""
+
+    @staticmethod
+    def _random_draws(n_draws=5000, K=3, seed=7):
+        rng = np.random.default_rng(seed)
+        u = rng.uniform(size=(n_draws, K))
+        dp = np.exp(rng.uniform(np.log(0.02), np.log(1.0), size=(n_draws, K)))
+        skew = rng.uniform(-10.0, 10.0, size=(n_draws, K))
+        return u, dp, skew
+
+    def test_means_are_ordered_for_any_skew(self):
+        u, dp, skew = self._random_draws()
+        for u_k, dp_k, skew_k in zip(u, dp, skew):
+            locations = rmag._ordered_mean_locations(u_k, dp_k, skew_k,
+                                                     0.0, 3.5)
+            means = [rmag.skewnormal_stats(loc, d, s)['mean']
+                     for loc, d, s in zip(locations, dp_k, skew_k)]
+            assert (np.diff(means) >= 0).all()
+            # the means are the ordered-uniform order statistics
+            assert np.allclose(means, rmag._ordered_uniform_transform(
+                u_k, 0.0, 3.5))
+
+    def test_symmetric_components_match_ordered_locations(self):
+        u, dp, _skew = self._random_draws(n_draws=200)
+        for u_k, dp_k in zip(u, dp):
+            assert np.allclose(
+                rmag._ordered_mean_locations(u_k, dp_k, np.zeros(3), 0.0, 3.5),
+                rmag._ordered_uniform_transform(u_k, 0.0, 3.5))
+
+    def test_ordered_locations_alone_can_invert_means(self):
+        """The reason for ordering means: with free skew, ordered location
+        parameters leave the mean coercivities out of order in some draws."""
+        u, dp, skew = self._random_draws()
+        inverted = 0
+        for u_k, dp_k, skew_k in zip(u, dp, skew):
+            locations = rmag._ordered_uniform_transform(u_k, 0.0, 3.5)
+            means = [rmag.skewnormal_stats(loc, d, s)['mean']
+                     for loc, d, s in zip(locations, dp_k, skew_k)]
+            inverted += np.any(np.diff(means) < 0)
+        assert inverted > 0
 
 
 @pytest.fixture(scope='module')
