@@ -15,6 +15,7 @@ converter output. Every converter writes into a temporary directory, never
 into data_files.
 """
 import os
+import shutil
 import subprocess
 import sys
 
@@ -23,12 +24,14 @@ import pandas as pd
 import pytest
 
 from pmagpy import convert_2_magic as convert
+from pmagpy import magic_validation, pmag
 from pmagpy.test.convert_helpers import WD, model_columns, read_table, table_type
 
 SRM_DIR = os.path.join(WD, 'data_files', 'convert_2_magic', 'iodp_srm_magic')
 JR6_DIR = os.path.join(WD, 'data_files', 'convert_2_magic', 'iodp_jr6_magic')
 UTESTA_SRM_DIR = os.path.join(WD, 'data_files', 'UTESTA', 'SRM_data')
 U999A_DIR = os.path.join(WD, 'data_files', 'iodp_magic', 'U999A')
+ZENODO_352_DIR = os.path.join(WD, 'data_files', 'iodp_magic', 'Zenodo_352')
 HOLE_LAT, HOLE_LON = -56.557775, -42.64212833333333
 
 
@@ -341,6 +344,43 @@ class TestIodpSrm:
                 assert code == 'LT-T-Z'
                 assert rec.treat_temp == pytest.approx(row['Treatment Value (mT or °C)'] + 273)
 
+    @pytest.mark.parametrize('noave', [True, False])
+    def test_zenodo_release(self, tmp_path, noave):
+        """
+        IODP's data releases on Zenodo spell the corrected columns
+        "background tray corrected" and the moments "(Am^2)". An excerpt of
+        Exp. 352, 352-U1439C-SRM-SECT.csv (Zenodo 10.5281/zenodo.7502606, CC0;
+        section 19R-3 at 0, 2.5 and 5 cm, 9 steps, with the NRM measured twice
+        at 0 and 5 cm) gives each step its file direction, level and
+        timestamp; with averaging, the two NRMs of a position become one row
+        """
+        ran, meas_file = convert.iodp_srm(csv_file='352-U1439C-SRM-SECT_19R-3.csv',
+                                          input_dir_path=ZENODO_352_DIR, dir_path=str(tmp_path),
+                                          noave=noave)
+        assert ran, meas_file
+        raw = pd.read_csv(os.path.join(ZENODO_352_DIR, '352-U1439C-SRM-SECT_19R-3.csv'))
+        meas = read_table(os.path.join(tmp_path, meas_file))
+        replicated = raw.duplicated(['Offset (cm)', 'Demag level (mT)'], keep=False)
+        assert replicated.sum() == 4
+        assert len(meas) == (len(raw) if noave else len(raw) - 2)
+        for _, row in raw[~replicated].iterrows():
+            rec = meas[(meas.specimen == '352-U1439C-019R_3A-{}'.format(row['Offset (cm)']))
+                       & np.isclose(meas.treat_ac_field, row['Demag level (mT)'] * 1e-3)]
+            assert len(rec) == 1
+            rec = rec.iloc[0]
+            assert rec.dir_dec == pytest.approx(row['Declination background tray corrected (deg)'])
+            assert rec.dir_inc == pytest.approx(row['Inclination background tray corrected (deg)'])
+            assert rec.timestamp == row['Timestamp (UTC)'].replace(' ', 'T') + 'Z'
+            assert rec.method_codes.split(':')[0] == ('LT-NO' if row['Demag level (mT)'] == 0 else 'LT-AF-Z')
+
+    @pytest.mark.parametrize('label, expected', [
+        ('Declination background and drift corrected (deg)', 'Declination background & drift corrected (deg)'),
+        ('Intensity background tray corrected (A/m)', 'Intensity background & tray corrected (A/m)'),
+        ('Magnetic moment x (Am^2)', 'Magnetic moment x (Am\u00b2)')])
+    def test_header_label_zenodo_spelling(self, label, expected):
+        """the spellings of the Zenodo releases are read as those of the 2019 LORE exports"""
+        assert convert.iodp_header_label(label) == expected
+
     @pytest.mark.parametrize('label', ['Declination background + tray corrected (°)',
                                        'Declination background + tray corrected (Â°)',
                                        'Declination background + tray corrected (deg)'])
@@ -363,18 +403,20 @@ class TestIodpSrm:
 
 def jr6_line(step, x, y, z, exponent):
     """
-    A line of an IODP JR6 file (columns: specimen, step, -z, y, x, exponent,
-    then orientation fields).
+    A line of an IODP JR6 file for a cube placed as usual (azimuth 0, dip 90,
+    orientation parameters 12 0 12 0), so that the JR-6A columns are the
+    IODP-frame components -z, y, x.
 
     Args:
         step (str): treatment label, e.g. NRM, AD020, TD300
-        x, y, z (float): magnetization components, in units of 10**exponent A/m
+        x, y, z (float): magnetization components in the IODP frame, in units
+            of 10**exponent A/m
         exponent (int): power of ten of the components
 
     Returns:
         str: the line
     """
-    return '0_6599951 {:<8} {:.2f} {:.2f} {:.2f} {} 0 0 0 0 0 0 12 0 12 0 0\n'.format(
+    return '0_6599951 {:<8} {:.2f} {:.2f} {:.2f} {} 0 90 0 0 0 0 12 0 12 0 0\n'.format(
         step, -z, y, x, exponent)
 
 
@@ -382,8 +424,11 @@ class TestIodpJr6:
 
     def test_converts_spinner_file(self, jr6_out):
         """
-        the x, y, -z components and exponent become a direction and a
-        magnetization, and the moment is that magnetization times the volume
+        the components and exponent become a direction in the IODP frame and a
+        magnetization, and the moment is that magnetization times the volume;
+        test.jr6 has azimuth and dip 0 (not entered), so the usual placement
+        (azimuth 0, dip 90) is assumed and the IODP-frame components are the
+        file's z, y and -x
         """
         (ran, meas_file), out = jr6_out
         assert ran
@@ -403,7 +448,12 @@ class TestIodpJr6:
         assert rec.magn_volume == pytest.approx(magn_volume, rel=1e-4)
         assert rec.magn_moment == pytest.approx(magn_volume * 7e-6, rel=1e-4)
         samples = read_table(os.path.join(out, 'samples.txt'))
-        assert samples.method_codes[0] == 'LP-NO:FS-C-DRILL-IODP:SP-SS-C:SO-V'
+        # the lab protocol (LP-NO: an NRM only) is the specimen's, not the sample's
+        assert samples.method_codes[0] == 'FS-C-DRILL-IODP:SP-SS-C:SO-V'
+        assert read_table(os.path.join(out, 'specimens.txt')).method_codes[0] == 'LP-NO'
+        # the directions are in the IODP core frame
+        assert samples.azimuth[0] == 0
+        assert samples.dip[0] == 0
         assert read_table(os.path.join(out, 'locations.txt')).location[0] == '999U999A'
 
     def test_treatment_steps(self, tmp_path):
@@ -434,6 +484,93 @@ class TestIodpJr6:
             assert rec.treat_ac_field == pytest.approx(ac_field)
             assert rec.treat_dc_field == pytest.approx(dc_field)
             assert rec.treat_temp == pytest.approx(temp)
+
+    def test_exp402_lines(self, tmp_path, capsys):
+        """
+        lines of 402-SPINNER-76867711-U1612A.jr6 (IODP Exp. 402, Zenodo
+        10.5281/zenodo.15238686, CC BY 4.0), whose names are 9-character text
+        IDs without '-' or '_' (an UnboundLocalError before), convert: each
+        specimen is its own sample, and the directions are the geographic
+        (IODP-frame) directions LIMS gives for the same measurements in
+        402-U1612A-SPINNER.csv of that release
+        """
+        lines = ['E13016941 NRM      16.24 -9.29-10.65  -3   0  90   0   0   0   0 12  0 12  0   2\n',
+                 'E13017801 AD100     0.51-23.12 -4.99  -4   0  90   0   0   0   0 12  0 12  0   2\n']
+        lims_geographic = {'E13016941': (221.1, -49.0), 'E13017801': (257.8, -1.2)}
+        with open(tmp_path / 'exp402.jr6', 'w') as f:
+            f.writelines(lines)
+        ran, meas_file = convert.iodp_jr6('exp402.jr6', input_dir_path=str(tmp_path),
+                                          dir_path=str(tmp_path), noave=True)
+        assert ran, meas_file
+        assert 'not entered' not in capsys.readouterr().out
+        meas = read_table(os.path.join(tmp_path, meas_file))
+        specimens = read_table(os.path.join(tmp_path, 'specimens.txt'))
+        samples = read_table(os.path.join(tmp_path, 'samples.txt'))
+        assert list(specimens.specimen) == list(specimens['sample']) == ['E13016941', 'E13017801']
+        assert (samples.azimuth == 0).all() and (samples.dip == 0).all()
+        for _, rec in meas.iterrows():
+            dec, inc = lims_geographic[rec.specimen]
+            assert angle_between(rec.dir_dec, rec.dir_inc, dec, inc) < 0.15
+
+    @pytest.mark.parametrize('azimuth, dip', [(0, 90), (180, 90), (30, 60)])
+    def test_orientation_entered(self, tmp_path, azimuth, dip):
+        """
+        the directions are rotated with the azimuth and dip of the line as
+        REMA6 does for P1-P4 = 12 0 12 0 (e.g. 180 and 90 for samples in the
+        archive frame): they equal the geographic directions jr6_jr6 gives
+        for the same file, and so do the MagIC geographic directions, as the
+        sample azimuth and dip are 0
+        """
+        # the fixed-width layout of REMA6, which jr6_jr6 reads
+        line = '{:<10}{:<8}{:6.2f}{:6.2f}{:6.2f}{:4d}{:4d}{:4d}{:16}{:3d}{:3d}{:3d}{:3d}{:4d}\n'.format(
+            'A-1', 'NRM', 1.0, 2.0, -3.0, -3, azimuth, dip, '   0   0   0   0', 12, 0, 12, 0, 0)
+        with open(tmp_path / 'one.jr6', 'w') as f:
+            f.write(line)
+        ran, meas_file = convert.iodp_jr6('one.jr6', input_dir_path=str(tmp_path), dir_path=str(tmp_path))
+        assert ran, meas_file
+        rec = read_table(os.path.join(tmp_path, meas_file)).iloc[0]
+        agico = tmp_path / 'jr6_jr6'
+        agico.mkdir()
+        ran, agico_meas = convert.jr6_jr6('one.jr6', input_dir_path=str(tmp_path), dir_path=str(agico),
+                                          specnum=0)
+        assert ran
+        agico_rec = read_table(agico_meas).iloc[0]
+        agico_sample = read_table(str(agico / 'samples.txt')).iloc[0]
+        geographic = pmag.dogeo(agico_rec.dir_dec, agico_rec.dir_inc,
+                                agico_sample.azimuth, agico_sample.dip)
+        assert angle_between(rec.dir_dec, rec.dir_inc, *geographic) < 0.1
+        sample = read_table(os.path.join(tmp_path, 'samples.txt')).iloc[0]
+        assert angle_between(*pmag.dogeo(rec.dir_dec, rec.dir_inc, sample.azimuth, sample.dip),
+                             *geographic) < 0.1
+
+    def test_orientation_not_entered(self, tmp_path, capsys):
+        """
+        a line with azimuth and dip 0 (as the last step of UTESTA.jr6) is
+        rotated as the usual placement, azimuth 0 and dip 90, with a warning
+        """
+        with open(tmp_path / 'two.jr6', 'w') as f:
+            f.write('A-1 NRM 1.00 2.00 -3.00 -3 0 90 0 0 0 0 12 0 12 0 0\n')
+            f.write('B-1 NRM 1.00 2.00 -3.00 -3 0 0 0 0 0 0 12 0 12 0 0\n')
+        ran, meas_file = convert.iodp_jr6('two.jr6', input_dir_path=str(tmp_path), dir_path=str(tmp_path))
+        assert ran
+        assert 'not entered) in lines of B-1;' in capsys.readouterr().out
+        meas = read_table(os.path.join(tmp_path, meas_file))
+        meas.index = meas.specimen
+        assert meas.loc['B-1', 'dir_dec'] == pytest.approx(meas.loc['A-1', 'dir_dec'])
+        assert meas.loc['B-1', 'dir_inc'] == pytest.approx(meas.loc['A-1', 'dir_inc'])
+        # IODP frame: x, y, z = file z, y, -x
+        x, y, z = -3.0, 2.0, -1.0
+        assert meas.loc['B-1', 'dir_dec'] == pytest.approx(np.degrees(np.arctan2(y, x)) % 360, abs=0.05)
+        assert meas.loc['B-1', 'dir_inc'] == pytest.approx(
+            np.degrees(np.arcsin(z / np.sqrt(x**2 + y**2 + z**2))), abs=0.05)
+
+    def test_other_orientation_parameters(self, tmp_path):
+        """a file with orientation parameters other than 12 0 12 0 is refused"""
+        with open(tmp_path / 'other.jr6', 'w') as f:
+            f.write('A-1 NRM 1.00 2.00 -3.00 -3 0 90 0 0 0 0 6 0 6 0 0\n')
+        ran, message = convert.iodp_jr6('other.jr6', input_dir_path=str(tmp_path), dir_path=str(tmp_path))
+        assert ran is False
+        assert '6 0 6 0' in message and 'jr6_jr6' in message
 
     def test_unknown_treatment(self, tmp_path):
         """a treatment label iodp_jr6 does not know returns False"""
@@ -480,6 +617,45 @@ class TestIodpSamples:
         assert site.location == 'U1359B'
         assert list(locations.location) == ['U1359B']
         assert locations.expedition_name[0] == 318
+
+    def test_timestamps_are_iso(self, samples_out):
+        """
+        the date logged (6/18/10 14:02) is written as an ISO 8601 timestamp,
+        which MagIC accepts (the data model 2 form 2010:06:18:14:02:00.00 is
+        refused); the column gives no time zone, so none is written
+        """
+        (ran, samp_file), out = samples_out
+        samples = read_table(samp_file)
+        assert samples.timestamp[0] == '2010-06-18T14:02:00'
+        assert samples.timestamp.str.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:00').all()
+        assert all(magic_validation.is_timestamp(value) for value in samples.timestamp)
+
+    @pytest.mark.parametrize('folder, fname, first', [
+        (os.path.join(WD, 'data_files', 'UTESTA'), 'samples-XXX-UTEST-A.csv', '2015-04-10T03:04:00'),
+        (U999A_DIR, 'samples_17_5_2019.csv', '2019-01-31T13:33:14')])
+    def test_date_layouts(self, tmp_path, folder, fname, first):
+        """
+        a one-digit hour (4/10/15 3:04, UTESTA) is padded, and the LORE layout
+        (2019-01-31 13:33:14, U999A), which gave no timestamp, is read
+        """
+        ran, samp_file = convert.iodp_samples(fname, input_dir_path=folder, output_dir_path=str(tmp_path))
+        assert ran
+        samples = read_table(samp_file)
+        assert samples.timestamp[0] == first
+        assert all(magic_validation.is_timestamp(value) for value in samples.timestamp)
+
+    @pytest.mark.parametrize('value, utc, data_model_num, expected', [
+        ('6/18/10 14:02', False, 3, '2010-06-18T14:02:00'),
+        ('2019-01-31 13:33:14', True, 3, '2019-01-31T13:33:14Z'),
+        ('4/10/15 3:04', False, 2, '2015:04:10:03:04:00.00'),
+        ('', False, 3, ''),
+        ('not logged', False, 3, '')])
+    def test_sample_date(self, value, utc, data_model_num, expected):
+        """
+        LIMS sample dates become MagIC timestamps; Z only for a column in UTC;
+        a blank or unreadable date gives a blank timestamp
+        """
+        assert convert.iodp_sample_date(value, utc=utc, data_model_num=data_model_num) == expected
 
     def test_keeps_other_records(self, tmp_path):
         """
@@ -632,6 +808,26 @@ class TestIodpDscrLore:
             expected_code = 'LT-AF-Z' if row['Treatment Type'] == 'IN-LINE AF DEMAG' else 'LT-NO'
             assert rec.method_codes.split(':')[0] == expected_code
 
+    def test_zenodo_spelling(self, lore_out, tmp_path):
+        """
+        a discrete export whose headers say "background and drift corrected"
+        and "(Am^2)", as IODP's Zenodo releases do (e.g. Exp. 374,
+        10.5281/zenodo.6515885), gives the same measurements as the 2019 spelling
+        """
+        results, out = lore_out
+        src = os.path.join(U999A_DIR, 'SRM_discrete_data', 'srmdiscrete_17_5_2019.csv')
+        with open(src, encoding='utf-8') as f:
+            header, body = f.read().split('\n', 1)
+        header = header.replace('background & drift corrected', 'background and drift corrected')
+        header = header.replace('(Am\u00b2)', '(Am^2)')
+        with open(tmp_path / 'dscr.csv', 'w', encoding='utf-8') as f:
+            f.write(header + '\n' + body)
+        shutil.copy(os.path.join(out, 'specimens.txt'), tmp_path)
+        ran, meas_file = convert.iodp_dscr_lore('dscr.csv', input_dir_path=str(tmp_path),
+                                                dir_path=str(tmp_path))
+        assert ran, meas_file
+        pd.testing.assert_frame_equal(read_table(meas_file), read_table(results['dscr'][1]))
+
     def test_order_of_measurement(self, lore_out):
         """
         the steps of each specimen follow the timestamps, which here differ
@@ -711,6 +907,51 @@ class TestIodpJr6Lore:
         assert arm_step.treat_dc_field == pytest.approx(50e-6)
 
 
+EXP402_SPINNER = """\
+Exp,Site,Hole,Core,Type,Sect,A/W,Top offset (cm),Top depth CSF-A (m),Top depth CSF-B (m),Treatment type,Treatment value (mT or deg C or Agico code),Inclination (deg),Declination (deg),Inclination geographic (deg),Declination geographic (deg),Total intensity (A/m),Intensity X (A/m),Intensity Y (A/m),Intensity Z (A/m),Azimuth (deg),Dip (deg),Sample type,Remasoft TXT file,Remasoft JR6ODP file,Remasoft JR6 file,Remasoft DAT file,Instrument,Timestamp (UTC),Text ID,Test No.,Sample comments,Test comments,Result comments
+402,U1612,A,4,R,3,W,19.0,30.57,30.570,NRM,0,1.8,173.4,83.2,74.6,0.020081,-1.99E-02," 2.31E-03"," 6.38E-04",0,90,CUBE,402-SPINNER-76867721-U1612A.txt,,402-SPINNER-76867711-U1612A.jr6,,JR6,2024-02-17 15:53:34,CUBE13017301,130856711,,,
+402,U1612,A,4,R,3,W,19.0,30.57,30.570,AD,20,3.0,173.2,82.6,65.8,0.006911,-6.85E-03," 8.17E-04"," 3.68E-04",0,90,CUBE,402-SPINNER-76867721-U1612A.txt,,402-SPINNER-76867711-U1612A.jr6,,JR6,2024-02-17 15:53:39,CUBE13017301,130856871,,,
+402,U1612,A,4,R,3,W,19.0,30.57,30.570,IRM,0,61.9,180.0,0.0,0.0,0.002864,-1.35E-03," 0.00E+00"," 2.53E-03",0,0,CUBE,402-SPINNER-76944991-U1612A_IRM.txt,,402-SPINNER-76944981-U1612A_IRM.jr6,,JR6,2024-02-21 15:49:35,CUBE13017301,130880161,,,
+"""
+
+
+class TestIodpJr6LoreZenodo:
+
+    def test_exp402_release(self, tmp_path, capsys):
+        """
+        rows of 402-U1612A-SPINNER.csv (IODP Exp. 402, Zenodo
+        10.5281/zenodo.15238686, CC BY 4.0), whose labels differ from the 2019
+        LORE export ("Inclination (deg)", "Treatment value (mT or deg C or
+        Agico code)", "Dip (deg)"; a KeyError before), convert: the NRM and AF
+        rows (azimuth 0, dip 90) match the file's geographic directions; an
+        IRM step gets its field as treat_dc_field (it was written as an AF
+        field); the IRM row without azimuth and dip (0, 0) is rotated as the
+        usual placement, with a warning
+        """
+        lines = EXP402_SPINNER.splitlines(keepends=True)
+        # an IRM step: the 0 mT row with a field of 300 mT
+        lines.append(lines[3].replace(',IRM,0,', ',IRM,300,').replace(',130880161,', ',130880162,'))
+        with open(tmp_path / 'spinner.csv', 'w') as f:
+            f.writelines(lines)
+        (tmp_path / 'specimens.txt').write_text('tab\tspecimens\nspecimen\tsample\nx\tx\n')
+        ran, meas_file = convert.iodp_jr6_lore('spinner.csv', input_dir_path=str(tmp_path),
+                                               dir_path=str(tmp_path), noave=True)
+        assert ran, meas_file
+        assert 'not entered) in 2 rows' in capsys.readouterr().out
+        meas = read_table(meas_file).fillna(0)
+        meas.index = meas.external_database_ids
+        for test_no, (dec, inc) in [(130856711, (74.6, 83.2)), (130856871, (65.8, 82.6))]:
+            rec = meas.loc['LORE[{}]'.format(test_no)]
+            assert angle_between(rec.dir_dec, rec.dir_inc, dec, inc) < 0.2
+        irm = meas.loc['LORE[130880162]']
+        assert irm.method_codes.split(':')[0] == 'LT-IRM'
+        assert irm.treat_dc_field == pytest.approx(0.3)
+        assert irm.treat_ac_field == 0
+        assert angle_between(irm.dir_dec, irm.dir_inc, *pmag.dogeo(180.0, 61.9, 0, -90)) < 0.1
+        assert meas.loc['LORE[130856871]'].treat_ac_field == pytest.approx(0.02)
+        assert meas.loc['LORE[130880161]'].method_codes.split(':')[0] == 'LT-NO'
+
+
 class TestIodpKly4sLore:
 
     def test_ams_specimens_and_bulk_susceptibility(self, lore_out):
@@ -743,6 +984,29 @@ class TestIodpKly4sLore:
 
 
 class TestIodpSrmLore:
+
+    def test_zenodo_release_headers(self, tmp_path):
+        """
+        an export whose headers say "background and drift corrected" and
+        "(Am^2)", as in the Zenodo releases (Exp. 374, 10.5281/zenodo.6515885),
+        gives the same measurements as the 2019 spelling
+        """
+        src = os.path.join(U999A_DIR, 'SRM_archive_data', 'srmsection_17_5_2019.csv')
+        with open(src, encoding='utf-8') as f:
+            header, body = f.read().split('\n', 1)
+        for folder, head in [('lore', header),
+                             ('zenodo', header.replace('background & drift corrected',
+                                                       'background and drift corrected')
+                                              .replace('(Am\u00b2)', '(Am^2)'))]:
+            (tmp_path / folder).mkdir()
+            with open(tmp_path / folder / 'srm.csv', 'w', encoding='utf-8') as f:
+                f.write(head + '\n' + body)
+            ran, message = convert.iodp_srm_lore('srm.csv', input_dir_path=str(tmp_path / folder),
+                                                 dir_path=str(tmp_path / folder))
+            assert ran, message
+        lore = read_table(str(tmp_path / 'lore' / 'srm_arch_measurements.txt'))
+        zenodo = read_table(str(tmp_path / 'zenodo' / 'srm_arch_measurements.txt'))
+        pd.testing.assert_frame_equal(lore, zenodo)
 
     def test_archive_half_measurements(self, srm_lore_out):
         """

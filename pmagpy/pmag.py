@@ -10106,6 +10106,13 @@ def measurements_methods3(meas_data, noave,savelast=False):
             if ("LT-T-Z" in SpecMeths or "LT-LT-Z" in SpecMeths) and experiment_name == "":  # thermal demag steps
                 if TI == 0:
                     experiment_name = "LP-DIR-T"  # just ordinary thermal demag
+                    # alternating field and then thermal demagnetization (AF steps
+                    # after a low-temperature demagnetization are not LP-DIR-AFT)
+                    step_codes = [rec['method_codes'].split(':') for rec in NewSpecs]
+                    first_af = next((k for k, c in enumerate(step_codes) if "LT-AF-Z" in c), None)
+                    first_t = next((k for k, c in enumerate(step_codes) if "LT-T-Z" in c), None)
+                    if first_af is not None and first_t is not None and first_af < first_t:
+                        experiment_name = "LP-DIR-AFT"
                 elif TRM != 1:  # heart pounding - could be some  kind of TRM normalized paleointensity or LP-TRM-TD experiment
                     Temps = []
                     for step in Steps:  # check through the infield steps - if all at same temperature, then must be a demag of a total TRM with checks
@@ -10463,6 +10470,50 @@ def measurements_methods3(meas_data, noave,savelast=False):
     return SpecOutsNoColons
 
 
+def parse_samp_con(samp_con, Z=1):
+    """
+    Split a sample naming convention such as "4-2" or "7-3" into the
+    convention and its number of characters, as parse_site uses them:
+    4-Z takes the site name to be the sample name without its last Z - 1
+    characters, 7-Z takes it to be the first Z characters of the sample name.
+
+    Parameters
+    ----------
+    samp_con : str
+        naming convention, e.g. "1", "4-2", "7-3"
+    Z : int
+        number of characters returned for conventions other than 4 and 7
+
+    Returns
+    -------
+    convention : str, e.g. "4"
+    Z : int
+    message : str, empty unless the convention is 4 or 7 without a number of
+        characters, or with one that would give empty site names (4-1 or 7-0)
+
+    Examples
+    --------
+    >>> pmag.parse_samp_con("7-4")
+    ('7', 4, '')
+    >>> pmag.parse_samp_con("2")
+    ('2', 1, '')
+    """
+    convention, _, chars = str(samp_con).strip().partition("-")
+    convention = convention.strip()
+    if convention not in ("4", "7"):
+        return convention, Z, ""
+    chars = chars.strip()
+    if not chars.isdecimal():
+        return convention, Z, ("naming convention option [{0}] must be in form "
+                               "{0}-Z where Z is an integer".format(convention))
+    Z = int(chars)
+    if (convention == "4" and Z < 2) or (convention == "7" and Z < 1):
+        return convention, Z, ("naming convention {}-{} would give empty site names "
+                               "(4-Z removes the last Z - 1 characters of the sample name, "
+                               "7-Z keeps the first Z)".format(convention, Z))
+    return convention, Z, ""
+
+
 def parse_site(sample, convention, Z):
     """
     Parse the site name from the sample name using the specified convention
@@ -10620,6 +10671,231 @@ def get_tilt(dec_geo, inc_geo, dec_tilt, inc_tilt):
     return DipDir, Dip
 
 
+def _unit_vectors(decs, incs):
+    """unit vectors (n x 3) of declinations and inclinations in degrees"""
+    decs, incs = np.radians(decs), np.radians(incs)
+    return np.column_stack([np.cos(decs) * np.cos(incs), np.sin(decs) * np.cos(incs),
+                            np.sin(incs)])
+
+
+def _angles_between(decs1, incs1, decs2, incs2):
+    """angles in degrees between two sets of directions, element by element"""
+    dots = np.sum(_unit_vectors(decs1, incs1) * _unit_vectors(decs2, incs2), axis=1)
+    return np.degrees(np.arccos(np.clip(dots, -1., 1.)))
+
+
+def _azpl_misfits(pairs, az, pl):
+    """angles in degrees between the geographic directions of pairs of
+    [cdec, cinc, gdec, ginc] and the specimen directions rotated with (az, pl)"""
+    n = len(pairs)
+    gdec, ginc = dogeo_V(np.column_stack([pairs[:, 0], pairs[:, 1], np.full(n, az), np.full(n, pl)]))
+    return _angles_between(gdec, ginc, pairs[:, 2], pairs[:, 3])
+
+
+def _refine_azpl(pairs, az, pl):
+    """
+    Least-squares (az, pl) for pairs of [cdec, cinc, gdec, ginc], starting
+    from (az, pl). Also returns the change in (az, pl), in degrees, along
+    which the misfit grows the least, and the root mean square misfit
+    (in radians) that a change of one degree in that direction adds.
+    """
+    from scipy.optimize import least_squares
+    n = len(pairs)
+    observed = _unit_vectors(pairs[:, 2], pairs[:, 3])
+
+    def residuals(params):
+        gdec, ginc = dogeo_V(np.column_stack([pairs[:, 0], pairs[:, 1],
+                                              np.full(n, params[0]), np.full(n, params[1])]))
+        return (_unit_vectors(gdec, ginc) - observed).ravel()
+
+    fit = least_squares(residuals, [az, pl])
+    eigenvalues, eigenvectors = np.linalg.eigh(fit.jac.T @ fit.jac)
+    az, pl = fit.x
+    return (float(az) % 360., (float(pl) + 180.) % 360. - 180., eigenvectors[:, 0],
+            np.sqrt(max(eigenvalues[0], 0.) / n))
+
+
+def _azpl_axes_angle(az1, pl1, az2, pl2):
+    """the larger of the angles between the X axes and between the Y axes of
+    two sample orientations, in degrees"""
+    axes1 = _unit_vectors([az1, az1 + 90.], [pl1, 0.])
+    axes2 = _unit_vectors([az2, az2 + 90.], [pl2, 0.])
+    return np.degrees(np.arccos(np.clip(np.sum(axes1 * axes2, axis=1), -1., 1.))).max()
+
+
+def get_azpl_from_pairs(pairs, tolerance=0.2, separation=5.):
+    """
+    Recover the sample orientation (azimuth and plunge of the specimen X axis)
+    from several pairs of specimen and geographic directions, so that
+    dogeo(cdec, cinc, az, pl) gives (gdec, ginc) for all of them.
+
+    One pair has two solutions (see get_azpl), and a general rotation fitted to
+    the pairs ignores the constraint built into dogeo (the Y axis is
+    horizontal), so it is not determined when the directions are close to
+    parallel. Instead, both solutions of every pair are tried on all the pairs,
+    and the one with the smallest root mean square misfit is refined by least
+    squares on all of them.
+
+    Parameters
+    ----------
+    pairs : list of [cdec, cinc, gdec, ginc]
+        specimen and geographic directions of the same vectors, e.g. the
+        demagnetization steps of the specimens of one sample
+    tolerance : float
+        misfit in degrees below which a second orientation fits as well as
+        the returned one (default 1)
+    separation : float
+        angle in degrees by which the X or Y axis of a second orientation must
+        differ from the returned one to be reported as an alternative
+        (default 5)
+
+    Returns
+    -------
+    az : float
+        azimuth of the X axis (0-360)
+    pl : float
+        plunge of the X axis (positive down, -180 to 180)
+    misfit : float
+        largest angle in degrees between a given geographic direction and the
+        specimen direction rotated with (az, pl)
+    alternative : tuple or None
+        (az, pl) of an orientation that differs by more than separation and
+        fits all pairs within max(tolerance, misfit), so that the pairs cannot
+        tell the two apart (as for one direction, or directions that are all
+        close to parallel); None if there is none
+
+    Examples
+    --------
+    >>> pairs = [[d, i] + list(pmag.dogeo(d, i, 120., 60.)) for d, i in [[10., 20.], [200., -45.]]]
+    >>> az, pl, misfit, alternative = pmag.get_azpl_from_pairs(pairs)
+    >>> round(az, 6), round(pl, 6), alternative
+    (120.0, 60.0, None)
+    """
+    pairs = np.atleast_2d(np.asarray(pairs, dtype=float))
+    if pairs.size == 0:
+        raise ValueError('get_azpl_from_pairs needs at least one pair of directions')
+    candidates = []
+    for cdec, cinc, gdec, ginc in pairs:
+        for az, pl in _azpl_candidates(cdec, cinc, gdec, ginc):
+            misfits = _azpl_misfits(pairs, az, pl)
+            candidates.append((np.sqrt(np.mean(misfits ** 2)), az, pl))
+    candidates.sort(key=lambda c: c[0])
+    az, pl, weakest, sensitivity = _refine_azpl(pairs, *candidates[0][1:])
+    misfit = _azpl_misfits(pairs, az, pl).max()
+    within = max(tolerance, 2. * misfit)
+    alternative = None
+    # a continuum of solutions: e.g. directions along the specimen Y axis
+    # leave the plunge undetermined
+    if sensitivity * separation < np.radians(within):
+        other_az, other_pl = az + 2. * separation * weakest[0], pl + 2. * separation * weakest[1]
+        alternative = (float(other_az) % 360., (float(other_pl) + 180.) % 360. - 180.)
+    # a second, separate solution: e.g. the two solutions of one direction
+    for rms, other_az, other_pl in candidates[1:]:
+        if alternative is not None or rms > within + separation:
+            break  # sorted: the rest fit worse still
+        if _azpl_axes_angle(az, pl, other_az, other_pl) <= separation:
+            continue
+        other_az, other_pl = _refine_azpl(pairs, other_az, other_pl)[:2]
+        if _azpl_axes_angle(az, pl, other_az, other_pl) <= separation:
+            continue
+        if _azpl_misfits(pairs, other_az, other_pl).max() <= within:
+            alternative = (other_az, other_pl)
+    return az, pl, float(misfit), alternative
+
+
+def get_tilt_from_pairs(pairs):
+    """
+    Recover the bedding orientation (dip direction, dip) from several pairs of
+    geographic and tilt-corrected directions, so that dotilt(dec_geo, inc_geo,
+    dip_direction, dip) gives (dec_tilt, inc_tilt) for all of them.
+
+    get_tilt solves for one pair, which is poorly determined when that
+    direction is close to the strike of the bedding (or to the geographic
+    direction itself). The solution of every pair, and horizontal bedding, are
+    tried on all the pairs, and the one with the smallest root mean square
+    misfit is returned.
+
+    Parameters
+    ----------
+    pairs : list of [dec_geo, inc_geo, dec_tilt, inc_tilt]
+
+    Returns
+    -------
+    dip_direction : float
+        bedding dip direction (0-360)
+    dip : float
+        bedding dip
+    misfit : float
+        largest angle in degrees between a given tilt-corrected direction and
+        the geographic direction corrected with (dip_direction, dip)
+
+    Examples
+    --------
+    >>> pairs = [[d, i] + list(pmag.dotilt(d, i, 200., 45.)) for d, i in [[10., 20.], [200., -45.]]]
+    >>> dip_direction, dip, misfit = pmag.get_tilt_from_pairs(pairs)
+    >>> round(dip_direction, 6), round(dip, 6)
+    (200.0, 45.0)
+    """
+    pairs = np.atleast_2d(np.asarray(pairs, dtype=float))
+    if pairs.size == 0:
+        raise ValueError('get_tilt_from_pairs needs at least one pair of directions')
+    n = len(pairs)
+    candidates = [(0., 0.)] + [get_tilt(*pair) for pair in pairs]
+    scored = []
+    for dip_direction, dip in candidates:
+        tdec, tinc = dotilt_V(np.column_stack([pairs[:, 0], pairs[:, 1],
+                                               np.full(n, dip_direction), np.full(n, dip)]))
+        misfits = _angles_between(tdec, tinc, pairs[:, 2], pairs[:, 3])
+        scored.append((np.sqrt(np.mean(misfits ** 2)), misfits.max(), dip_direction, dip))
+    _, misfit, dip_direction, dip = min(scored, key=lambda s: s[0])
+    return float(dip_direction) % 360., float(dip), float(misfit)
+
+
+def _azpl_candidates(cdec, cinc, gdec, ginc):
+    """
+    The orientations (az, pl) for which dogeo(cdec, cinc, az, pl) gives
+    (gdec, ginc): two in general, with plunges in [-180, 180); one, with
+    plunge 0, when the specimen direction is along the +/- y axis and the
+    plunge is undetermined. See get_azpl.
+    """
+    X = np.asarray(dir2cart([cdec, cinc, 1.]), dtype=float)
+    Xp = np.asarray(dir2cart([gdec, ginc, 1.]), dtype=float)
+    a, b = float(X[0]), float(X[2])
+    zp = float(Xp[2])
+    # Solve a*sin(pl) + b*cos(pl) = zp for pl by writing the LHS as
+    # R*sin(pl + phi) with R = sqrt(a^2 + b^2), phi = atan2(b, a).
+    r2 = a * a + b * b
+    if r2 < 1e-12:
+        # Specimen direction along +/- y axis: plunge has no effect on
+        # how X maps to Xp, so it is undetermined. Default to pl = 0.
+        plunges = [0.0]
+    else:
+        R = np.sqrt(r2)
+        phi = np.arctan2(b, a)
+        s = np.arcsin(np.clip(zp / R, -1.0, 1.0))
+        # Two candidate plunges; both round-trip exactly through dogeo.
+        plunges = [(raw + np.pi) % (2 * np.pi) - np.pi
+                   for raw in (s - phi, np.pi - s - phi)]
+    solutions = []
+    for pl_rad in plunges:
+        # With pl known, az comes from the 2D rotation
+        #     [xp, yp] = R(az) . [u, v]
+        # where u = cos(pl)*X[0] - sin(pl)*X[2] and v = X[1].
+        u = np.cos(pl_rad) * a - np.sin(pl_rad) * b
+        v = float(X[1])
+        xp, yp = float(Xp[0]), float(Xp[1])
+        az_deg = float(np.degrees(np.arctan2(yp * u - xp * v,
+                                             xp * u + yp * v)))
+        # Wrap to [0, 360); guard against tiny negative float values that
+        # would otherwise alias to 360.
+        if az_deg < 0:
+            az_deg += 360.
+        if az_deg >= 360.:
+            az_deg -= 360.
+        solutions.append((az_deg, float(np.degrees(pl_rad))))
+    return solutions
+
+
 def get_azpl(cdec, cinc, gdec, ginc):
     """
     Recover the sample-orientation azimuth and plunge (az, pl) such that
@@ -10652,44 +10928,11 @@ def get_azpl(cdec, cinc, gdec, ginc):
     >>> pmag.get_azpl(85, 110, 80.2, 112.3)
     (324.08509406620256, -12.050207555689255)
     """
-    X = np.asarray(dir2cart([cdec, cinc, 1.]), dtype=float)
-    Xp = np.asarray(dir2cart([gdec, ginc, 1.]), dtype=float)
-    a, b = float(X[0]), float(X[2])
-    zp = float(Xp[2])
-    # Solve a*sin(pl) + b*cos(pl) = zp for pl by writing the LHS as
-    # R*sin(pl + phi) with R = sqrt(a^2 + b^2), phi = atan2(b, a).
-    r2 = a * a + b * b
-    if r2 < 1e-12:
-        # Specimen direction along +/- y axis: plunge has no effect on
-        # how X maps to Xp, so it is undetermined. Default to pl = 0.
-        pl_rad = 0.0
-    else:
-        R = np.sqrt(r2)
-        phi = np.arctan2(b, a)
-        s = np.arcsin(np.clip(zp / R, -1.0, 1.0))
-        # Two candidate plunges; both round-trip exactly through dogeo.
-        candidates = [(raw + np.pi) % (2 * np.pi) - np.pi
-                      for raw in (s - phi, np.pi - s - phi)]
-        # Match the previous function's scan range pl in [-90, 180]
-        # degrees; otherwise accept the smaller candidate.
-        in_range = [c for c in candidates
-                    if -np.pi / 2 - 1e-9 <= c <= np.pi + 1e-9]
-        pl_rad = min(in_range) if in_range else min(candidates)
-    # With pl known, az comes from the 2D rotation
-    #     [xp, yp] = R(az) . [u, v]
-    # where u = cos(pl)*X[0] - sin(pl)*X[2] and v = X[1].
-    u = np.cos(pl_rad) * a - np.sin(pl_rad) * b
-    v = float(X[1])
-    xp, yp = float(Xp[0]), float(Xp[1])
-    az_deg = float(np.degrees(np.arctan2(yp * u - xp * v,
-                                         xp * u + yp * v)))
-    # Wrap to [0, 360); guard against tiny negative float values that
-    # would otherwise alias to 360.
-    if az_deg < 0:
-        az_deg += 360.
-    if az_deg >= 360.:
-        az_deg -= 360.
-    return az_deg, float(np.degrees(pl_rad))
+    candidates = _azpl_candidates(cdec, cinc, gdec, ginc)
+    # Match the previous function's scan range pl in [-90, 180]
+    # degrees; otherwise accept the smaller candidate.
+    in_range = [c for c in candidates if -90. - 1e-7 <= c[1] <= 180. + 1e-7]
+    return min(in_range or candidates, key=lambda c: c[1])
 
 
 def set_priorities(SO_methods, ask):

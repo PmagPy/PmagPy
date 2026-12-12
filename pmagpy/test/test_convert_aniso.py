@@ -392,3 +392,299 @@ class TestSufar4:
             preserve_case=True))
         meas = read_table(os.path.join(out, 'measurements.txt'))
         assert meas['specimen'].iloc[0] == '318-U1356A-1R-1-W-83'
+
+
+# Blocks of three AGICO .asc printouts, each with the normed tensor printed in
+# specimen, geographic and tilt-corrected ("Paleo 1") coordinates:
+# - ALB3001 of ALB30.asc, Safyr7, O.P. 12 0 12 0, bedding 28/19 as dip
+#   direction/dip (Feriozzi et al., Zenodo 10.5281/zenodo.17975895, CC BY 4.0)
+# - BH411_Kre of BH4.asc, Safyr7, O.P. 6 0 6 0, bedding 0/21 as dip direction/dip
+#   (Staneczek et al., Zenodo 10.5281/zenodo.12592231, CC BY 4.0)
+# - LL1-1A of LL1.ASC, SUSAR, O.P. 12 90 12 90, bedding 81/49 as strike/dip
+#   (Simon-Muzas et al., Zenodo 10.5281/zenodo.17652160, CC BY 4.0)
+SAFYR7_ALB3001 = """ALB3001          ANISOTROPY OF SUSCEPTIBILITY    Program Safyr7
+*******
+
+Azi   348      O.P. :  12   0  12   0                 Nom. vol. 10.00
+
+Dip    67      Demag. fac. :  NO   Holder  10.3E-06   Act. vol.  9.50
+
+
+T1          F1          L1                T2          F2          L2
+
+B0        28/19        0/0                00         0/0         0/0
+
+  Field         Mean      Standard              Tests for anisotropy
+
+  [A/m]         susc.     err. [%]             F        F12        F23
+
+ 400 F1       130.8E-06    0.0593         1048.2       51.7     1588.6
+
+
+          Normed principal                     95% confidence angles
+
+          susceptibilities                   Ax1        Ax2        Ax3
+
+   1.0182      1.0111      0.9706           10.3        1.7        1.5
+
++- 0.0004      0.0004      0.0004            1.5       10.3        1.7
+
+           Anisotropy factors (principal values positive)
+
+       L       F       P      Pj           T       U       Q       E
+
+   1.007   1.042   1.049   1.053       0.707   0.701   0.161   1.034
+
+
+
+                  Principal directions             Normed tensor
+
+Specimen  D         26     285     195        0.9741   1.0084   1.0175
+system    I         83       1       7       -0.0100   0.0017   0.0056
+
+Geograph  D        351      85     213        1.0137   1.0097   0.9766
+system    I         16      13      69       -0.0035   0.0072   0.0135
+
+Paleo 1   D        353      83     245        1.0181   1.0111   0.9707
+system    I          1       3      87       -0.0009   0.0019   0.0010
+
+Tecto 1   D        353      83     245        1.0181   1.0111   0.9707
+system    I          1       3      87       -0.0009   0.0019   0.0010
+
+
+03-06-2024
+"""
+
+SAFYR7_BH411 = """BH411_Kre        ANISOTROPY OF SUSCEPTIBILITY    Program Safyr7
+*****
+
+Azi     4      O.P. :   6   0   6   0                 Nom. vol. 10.00
+
+Dip    20      Demag. fac. :  NO   Holder -2.43E-06   Act. vol. 10.00
+
+
+T1          F1          L1                T2          F2          L2
+
+B0        0/21         0/0                00         0/0         0/0
+
+  Field         Mean      Standard              Tests for anisotropy
+
+  [A/m]         susc.     err. [%]             F        F12        F23
+
+ 400 F1       285.5E-06    0.0177       228825.8      481.6    45706.0
+
+
+          Normed principal                     95% confidence angles
+
+          susceptibilities                   E12        E23        E13
+
+   1.0347      1.0261      0.9392            2.3        0.2        0.2
+
++- 0.0003      0.0003      0.0003
+
+           Anisotropy factors (principal values positive)
+
+       L       F       P      Pj           T       U       Q       E
+
+   1.008   1.093   1.102   1.113       0.829   0.821   0.094   1.084
+
+
+
+                  Principal directions             Normed tensor
+
+Specimen  D        262     352      87        1.0263   1.0335   0.9402
+system    I          6       0      84        0.0011  -0.0100  -0.0006
+
+Geograph  D        265     356     167        1.0161   1.0340   0.9499
+system    I          3      20      69        0.0032  -0.0071   0.0277
+
+Paleo 1   D        266     176      78        1.0261   1.0340   0.9399
+system    I          5       1      85        0.0004  -0.0078  -0.0015
+
+Tecto 1   D        266     176      78        1.0261   1.0340   0.9399
+system    I          5       1      85        0.0004  -0.0078  -0.0015
+
+
+13-12-2023
+"""
+
+SUSAR_LL1_1A = """LL1-1A              ANISOTROPY OF SUSCEPTIBILITY       PROGRAM  SUSAR
+******
+
+Azi   344      O.P. :  12  90  12  90                 Nom. vol. 10.00
+
+Dip    69      Demag. fac. : YES   Holder -3.31E-06   Act. vol. 10.00
+
+
+T1          F1          L1                T2          F2          L2
+
+S0        81/49       81/0                00         0/0         0/0
+
+
+  Mean         Norming    Standard              Tests for anisotropy
+
+  susc.        factor     err. [%]             F        F12        F23
+
+ 952.9E-06    952.9E-06     0.022          800.2      816.7      160.4
+
+
+          Normed principal                     95% confidence angles
+
+          susceptibilities                   Ax1        Ax2        Ax3
+
+   1.0098      0.9979      0.9924            2.1        4.3        1.5
+
++- 0.0002      0.0002      0.0002            1.5        2.1        4.3
+
+           Anisotropy factors (principal values positive)
+
+       L       F       P      'P           T       U       Q       E
+
+   1.012   1.006   1.018   1.018      -0.365  -0.369   1.040   0.994
+
+
+
+                  Principal directions             Normed tensor
+
+Specimen  D        124     325     230        0.9965   0.9966   1.0069
+system    I         61      27       9       -0.0039   0.0048  -0.0023
+
+Geograph  D         65     313     219        0.9954   0.9976   1.0071
+system    I         66       9      22       -0.0016   0.0051   0.0033
+
+Paleo 1   D        139     293      36        0.9981   0.9988   1.0032
+system    I         43      44      13       -0.0056   0.0032  -0.0055
+
+Tecto 1   D        148     302      45        0.9998   0.9970   1.0032
+system    I         43      44      13       -0.0054   0.0023  -0.0059
+
+
+04-07-2021
+"""
+
+# block: (text, specimen, sample azimuth and dip, bedding dip direction and dip,
+# mean susceptibility, printed normed tensors by aniso_tilt_correction)
+AGICO_BLOCKS = {
+    'Safyr7 12 0 12 0': (SAFYR7_ALB3001, 'ALB3001', (348, -67), (28, 19), 130.8e-6, {
+        -1: [0.9741, 1.0084, 1.0175, -0.0100, 0.0017, 0.0056],
+        0: [1.0137, 1.0097, 0.9766, -0.0035, 0.0072, 0.0135],
+        100: [1.0181, 1.0111, 0.9707, -0.0009, 0.0019, 0.0010]}),
+    # P3 = 6: the 12 o'clock line has azimuth 4 - 180 and dips 20 up (P2 = 0);
+    # P1 = 6: the X axis is the opposite line, azimuth 4 and dip +20
+    'Safyr7 6 0 6 0': (SAFYR7_BH411, 'BH411_Kre', (4, 20), (0, 21), 285.5e-6, {
+        -1: [1.0263, 1.0335, 0.9402, 0.0011, -0.0100, -0.0006],
+        0: [1.0161, 1.0340, 0.9499, 0.0032, -0.0071, 0.0277],
+        100: [1.0261, 1.0340, 0.9399, 0.0004, -0.0078, -0.0015]}),
+    # P2 = 90: Dip is the plunge of the core axis; P4 = 90: strike 81, dip direction 171
+    'SUSAR 12 90 12 90': (SUSAR_LL1_1A, 'LL1-1A', (344, -21), (171, 49), 952.9e-6, {
+        -1: [0.9965, 0.9966, 1.0069, -0.0039, 0.0048, -0.0023],
+        0: [0.9954, 0.9976, 1.0071, -0.0016, 0.0051, 0.0033],
+        100: [0.9981, 0.9988, 1.0032, -0.0056, 0.0032, -0.0055]}),
+}
+
+
+def convert_block(tmp_path_factory, text, **kwargs):
+    """convert one .asc block with sufar4; returns the output directory"""
+    in_path = tmp_path_factory.mktemp('asc_in')
+    (in_path / 'block.asc').write_text(text)
+    result, out_dir, cwd = convert_into(tmp_path_factory.mktemp('asc_out'), lambda out: convert.sufar4(
+        'block.asc', input_dir_path=str(in_path), dir_path=out, preserve_case=True, **kwargs))
+    assert result[0], result
+    return out_dir
+
+
+@pytest.fixture(scope='module', params=sorted(AGICO_BLOCKS))
+def block(request, tmp_path_factory):
+    """an AGICO block converted with sufar4, with its expected values"""
+    text, specimen, orientation, bedding, mean, tensors = AGICO_BLOCKS[request.param]
+    return convert_block(tmp_path_factory, text), specimen, orientation, bedding, mean, tensors
+
+
+class TestSufar4AgicoPrintouts:
+    """
+    sufar4 against the tensors that SAFYR and SUSAR printed in each coordinate
+    system, for the orientation parameters (O.P.) 12 0 12 0, 6 0 6 0 and
+    12 90 12 90, with bedding as dip direction (P4 = 0) and as strike (P4 = 90)
+    """
+
+    def test_tensor_in_each_coordinate_system(self, block):
+        out, specimen, orientation, bedding, mean, tensors = block
+        specimens = read_table(os.path.join(out, 'specimens.txt'))
+        for tilt_correction, printed in tensors.items():
+            row = ams_row(specimens, specimen, tilt_correction)
+            np.testing.assert_allclose(tensor(row['aniso_s']) * 3, printed, atol=0.0005)
+
+    def test_orientation_and_bedding(self, block):
+        out, specimen, orientation, bedding, mean, tensors = block
+        sample = read_table(os.path.join(out, 'samples.txt')).set_index('sample').loc[specimen]
+        assert (sample['azimuth'], sample['dip']) == pytest.approx(orientation)
+        assert (sample['bed_dip_direction'], sample['bed_dip']) == pytest.approx(bedding)
+
+    def test_mean_susceptibility_and_unit(self, block):
+        # SAFYR writes the frequency (F1) between the field and the mean; SUSAR
+        # writes the mean first
+        out, specimen, orientation, bedding, mean, tensors = block
+        meas = read_table(os.path.join(out, 'measurements.txt'))
+        assert meas['susc_chi_volume'].iloc[0] == pytest.approx(mean)
+        specimens = read_table(os.path.join(out, 'specimens.txt'))
+        assert ams_row(specimens, specimen, -1)['aniso_s_unit'] == 'Normalized by trace'
+
+
+class TestSufar4FiducialMark:
+    """
+    P1 = 3 or 9: the fiducial mark (specimen X axis) at 3 or 9 o'clock of the
+    frontal side, which cannot be written as a sample azimuth and dip. ALB3001
+    is given with the fiducial mark moved: its printed specimen tensor rotated
+    by hand by -90 degrees (P1 = 3), +90 (P1 = 9) or 180 (P1 = 6) about z
+    (declinations decreasing by 30 * P1). The geographic tensor must be the
+    one printed for the fiducial mark at 12 o'clock.
+    """
+    # x11 x22 x33 x12 x23 x13 of the printed specimen tensor
+    # 0.9741 1.0084 1.0175 -0.0100 0.0017 0.0056
+    moved = {3: '1.0084   0.9741   1.0175', 9: '1.0084   0.9741   1.0175', 6: '0.9741   1.0084   1.0175'}
+    moved_off_diagonal = {3: '0.0100  -0.0056   0.0017', 9: '0.0100   0.0056  -0.0017',
+                          6: '-0.0100  -0.0017  -0.0056'}
+
+    def converted(self, tmp_path_factory, P1, **kwargs):
+        text = SAFYR7_ALB3001.replace('O.P. :  12   0  12   0', 'O.P. :  {:2d}   0  12   0'.format(P1))
+        text = text.replace('0.9741   1.0084   1.0175', self.moved[P1])
+        text = text.replace('-0.0100   0.0017   0.0056', self.moved_off_diagonal[P1])
+        out = convert_block(tmp_path_factory, text, **kwargs)
+        return read_table(os.path.join(out, 'specimens.txt')), read_table(os.path.join(out, 'samples.txt'))
+
+    @pytest.mark.parametrize('P1', [3, 6, 9])
+    def test_geographic_tensor(self, tmp_path_factory, P1):
+        specimens, samples = self.converted(tmp_path_factory, P1)
+        printed = AGICO_BLOCKS['Safyr7 12 0 12 0'][5]
+        for tilt_correction in (0, 100):
+            row = ams_row(specimens, 'ALB3001', tilt_correction)
+            np.testing.assert_allclose(tensor(row['aniso_s']) * 3, printed[tilt_correction], atol=0.0005)
+        specimen_row = ams_row(specimens, 'ALB3001', -1)
+        if P1 == 6:
+            # the opposite line is written as the sample orientation
+            assert (samples.iloc[0]['azimuth'], samples.iloc[0]['dip']) == pytest.approx((168, 67))
+        else:
+            # the specimen tensor is rotated to the 12 o'clock line, which the description says
+            np.testing.assert_allclose(tensor(specimen_row['aniso_s']) * 3, printed[-1], atol=0.0005)
+            assert 'P1 = {}'.format(P1) in specimen_row['description']
+            assert (samples.iloc[0]['azimuth'], samples.iloc[0]['dip']) == pytest.approx((348, -67))
+
+    def test_unsupported_orientation_parameters(self, tmp_path):
+        (tmp_path / 'block.asc').write_text(
+            SAFYR7_ALB3001.replace('O.P. :  12   0  12   0', 'O.P. :   1   0  12   0'))
+        result, out, cwd = convert_into(tmp_path, lambda out: convert.sufar4(
+            'block.asc', input_dir_path=str(tmp_path), dir_path=out))
+        assert result[0] is False
+        assert 'O.P.' in result[1]
+
+
+def test_sufar4_orientation_convention(tmp_path_factory):
+    # with or_con, Azi and Dip are converted with that convention and not with
+    # the O.P.: in convention 1 the lab arrow dip is minus the field dip, which
+    # for ALB3001 is the orientation that the O.P. 12 0 12 0 also give
+    out = convert_block(tmp_path_factory, SAFYR7_ALB3001, or_con='1')
+    samples = read_table(os.path.join(out, 'samples.txt')).set_index('sample')
+    assert (samples.loc['ALB3001', 'azimuth'], samples.loc['ALB3001', 'dip']) == pytest.approx((348, -67))
+    specimens = read_table(os.path.join(out, 'specimens.txt'))
+    np.testing.assert_allclose(tensor(ams_row(specimens, 'ALB3001', 0)['aniso_s']) * 3,
+                               AGICO_BLOCKS['Safyr7 12 0 12 0'][5][0], atol=0.0005)

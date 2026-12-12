@@ -15,6 +15,7 @@ import pytest
 
 from pmagpy import convert_2_magic as convert
 from pmagpy import contribution_builder as cb
+from pmagpy import pmag
 
 
 # USGS Boring volcanic field test data: 9 specimens, 7 AF demag steps each.
@@ -207,3 +208,113 @@ class TestCitFailureModes:
         program_ran, message = _run_bl9(samp_con='4')
         assert program_ran is False
         assert '4-Z' in message
+
+
+MIT_7325B_DIR = os.path.join(
+    os.path.dirname(__file__), os.pardir, os.pardir,
+    'data_files', 'convert_2_magic', 'cit_magic', 'MIT', '7325B'
+)
+
+
+class TestCitThreeDigitExponent:
+    """
+    MIT files with a three-digit exponent (5.92e-007) keep their core-frame
+    directions: the extra digit shifted them by one column, so the last digit of
+    the declination was lost (057.3 read as 057.)
+    """
+
+    @pytest.mark.parametrize('specimen, n_steps', [('7325B72', 19), ('7325B73', 85)])
+    def test_directions_read_after_the_exponent_is_fixed(self, tmp_cwd, specimen, n_steps):
+        program_ran, _ = convert.cit(input_dir_path=MIT_7325B_DIR, magfile='7325B.sam', noave=True)
+        assert program_ran is True
+        meas = cb.MagicDataFrame('measurements.txt').df
+        sample = cb.MagicDataFrame('samples.txt').df.loc[specimen]
+        with open(os.path.join(MIT_7325B_DIR, specimen)) as f:
+            lines = [l for l in f.read().splitlines()[2:] if l.strip()]
+        rows = meas[meas['specimen'] == specimen]
+        assert len(rows) == len(lines) == n_steps
+        for (_, row), line in zip(rows.iterrows(), lines):
+            # step, geographic dec, inc, tilt-corrected dec, inc, moment, csd, core dec, inc
+            fields = line.split()
+            assert float(row['dir_dec']) == pytest.approx(float(fields[7]), abs=1e-6)
+            assert float(row['dir_inc']) == pytest.approx(float(fields[8]), abs=1e-6)
+            # with the sample orientation the converter writes, the stored geographic
+            # direction (given to 0.1 degree) is reproduced
+            geo = pmag.dogeo(float(row['dir_dec']), float(row['dir_inc']),
+                             float(sample['azimuth']), float(sample['dip']))
+            assert pmag.angle(list(geo), [float(fields[1]), float(fields[2])])[0] < 0.3
+
+
+class TestCitNormalization:
+    """Volumes and masses are written in SI for every norm option."""
+
+    @pytest.mark.parametrize('norm, column, value', [
+        ('cc', 'volume', 10.5e-6), ('m3', 'volume', 10.5), ('gm', 'weight', 10.5e-3), ('g', 'weight', 10.5e-3),
+        ('kg', 'weight', 10.5)])
+    def test_norm(self, tmp_path, tmp_cwd, norm, column, value):
+        # the example files all end their header with 1.0 (no volume or mass), so one is given 10.5
+        in_dir = tmp_path / 'in'
+        shutil.copytree(USGS_BL9_DIR, in_dir)
+        spec_file = in_dir / 'BL9001-1'
+        lines = spec_file.read_text().splitlines(True)
+        assert lines[1].rstrip().endswith(' 1.00')
+        lines[1] = lines[1].rstrip()[:-5] + '10.50\n'
+        spec_file.write_text(''.join(lines))
+        program_ran, _ = convert.cit(input_dir_path=str(in_dir), magfile='bl9-1.sam', norm=norm)
+        assert program_ran is True
+        specs = cb.MagicDataFrame('specimens.txt').df
+        assert float(specs.loc['BL9001-1', column]) == pytest.approx(value)
+        if norm in ('cc', 'gm', 'g'):
+            # the file's intensity is per cc (or g) in emu: times 10.5, in Am^2
+            nrm = cb.MagicDataFrame('measurements.txt').df.iloc[0]
+            intensity = float(next(line for line in lines[2:] if line.strip())[31:39])
+            assert float(nrm['magn_moment']) == pytest.approx(intensity * 10.5 * 1e-3, rel=1e-2)
+
+
+class TestCitMissingSpecimenFile:
+
+    def test_listed_specimen_file_missing_returns_error(self, tmp_path, tmp_cwd):
+        in_dir = tmp_path / 'in'
+        in_dir.mkdir()
+        shutil.copy(os.path.join(MIT_7325B_DIR, '7325B.sam'), in_dir)
+        shutil.copy(os.path.join(MIT_7325B_DIR, '7325B71'), in_dir)
+        program_ran, message = convert.cit(input_dir_path=str(in_dir), magfile='7325B.sam')
+        assert program_ran is False
+        # every missing file is named, and nothing is written
+        assert '8 specimen file(s)' in message
+        assert '7325B72' in message and '7325B79' in message and '7325B71,' not in message
+        assert not os.path.exists('measurements.txt')
+
+
+class TestCitMixedProtocol:
+    """A specimen demagnetized with alternating fields and then heating (CIT labels AF, TT)."""
+
+    def test_af_then_thermal_is_lp_dir_aft(self, tmp_path, tmp_cwd):
+        in_dir = tmp_path / 'in'
+        shutil.copytree(USGS_BL9_DIR, in_dir)
+        spec_file = in_dir / 'BL9001-1'
+        lines = spec_file.read_text().splitlines(True)
+        # the last three AF steps (450, 600 and 800 G) become thermal steps at 200, 300 and 400 C
+        for k, temp in zip((-3, -2, -1), ('200', '300', '400')):
+            lines[k] = 'TT ' + temp + lines[k][6:]
+        spec_file.write_text(''.join(lines))
+        program_ran, _ = convert.cit(input_dir_path=str(in_dir), magfile='bl9-1.sam', noave=True)
+        assert program_ran is True
+        meas = cb.MagicDataFrame('measurements.txt').df
+        rows = meas[meas['specimen'] == 'BL9001-1']
+        codes = rows['method_codes'].str.split(':')
+        assert [c[0] for c in codes] == ['LT-NO'] + ['LT-AF-Z'] * 3 + ['LT-T-Z'] * 3
+        assert all('LP-DIR-AFT' in c and 'LP-DIR-T' not in c for c in codes)
+        # specimens with AF steps only keep LP-DIR-AF
+        assert all('LP-DIR-AF' in c.split(':') for c in meas[meas['specimen'] == 'BL9002-1']['method_codes'])
+
+    def test_mit_file_af_then_thermal(self, tmp_cwd):
+        """7325B74 and 7325B75 of the MIT example: AF to 8 steps, then thermal demagnetization"""
+        program_ran, _ = convert.cit(input_dir_path=MIT_7325B_DIR, magfile='7325B.sam')
+        assert program_ran is True
+        meas = cb.MagicDataFrame('measurements.txt').df
+        protocols = {spec: set(c for codes in rows['method_codes'] for c in codes.split(':') if c.startswith('LP-'))
+                     for spec, rows in meas.groupby('specimen')}
+        assert protocols == {'7325B71': {'LP-DIR-AF'}, '7325B72': {'LP-DIR-AF'}, '7325B73': {'LP-DIR-AF'},
+                             '7325B74': {'LP-DIR-AFT'}, '7325B75': {'LP-DIR-AFT'}, '7325B76': {'LP-DIR-T'},
+                             '7325B77': {'LP-DIR-T'}, '7325B78': {'LP-DIR-T'}, '7325B79': {'LP-DIR-T'}}

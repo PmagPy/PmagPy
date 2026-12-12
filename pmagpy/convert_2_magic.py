@@ -16,6 +16,78 @@ import pmagpy.pmag as pmag
 import pmagpy.contribution_builder as cb
 
 
+### shared by the converters
+
+def _fill_required_codes(SpecRecs, SampRecs, MeasRecs, citations="This study"):
+    """
+    Fill the method codes and citations that MagIC requires in the specimens
+    and samples tables (data model 3 records):
+
+    - a specimen without method codes gets the lab protocols (LP-) of its
+      measurements, or LP-NO (no demagnetization: NRM only) when it has none;
+      LP-NO is left out when the specimen has another protocol
+    - a sample keeps its sampling, orientation and other codes, loses any lab
+      protocol code (the converters' meth_code default is LP-NO, which says
+      how the specimens were measured, not how the sample was taken), and gets
+      SO-NO (unknown orientation method) if no code is left
+    - a record without citations gets the given citation
+
+    Args:
+        SpecRecs (list): specimen records (dicts), changed in place
+        SampRecs (list): sample records (dicts), changed in place
+        MeasRecs (list): measurement records (dicts), after pmag.measurements_methods3
+            where the converter uses it
+        citations (str): citation for records without one, default "This study"
+    """
+    protocols = {}
+    for rec in MeasRecs:
+        codes = protocols.setdefault(rec.get('specimen'), [])
+        for code in _text(rec.get('method_codes')).split(':'):
+            code = code.strip()
+            if code.startswith('LP-') and code not in codes:
+                codes.append(code)
+    for rec in SpecRecs:
+        if not _text(rec.get('method_codes')):
+            codes = protocols.get(rec.get('specimen'), [])
+            if len(codes) > 1:
+                codes = [code for code in codes if code != 'LP-NO']
+            rec['method_codes'] = ':'.join(codes) or 'LP-NO'
+    for rec in SampRecs:
+        codes = [c.strip() for c in _text(rec.get('method_codes')).split(':')
+                 if c.strip() and not c.strip().startswith('LP-')]
+        rec['method_codes'] = ':'.join(codes) if codes else 'SO-NO'
+    for rec in SpecRecs + SampRecs:
+        if not _text(rec.get('citations')):
+            rec['citations'] = citations or "This study"
+
+
+def _text(value):
+    """The stripped text of a table value, '' for None or NaN."""
+    if value is None or (isinstance(value, float) and np.isnan(value)):
+        return ''
+    return str(value).strip()
+
+
+def _fill_required_codes_in_contribution(con, citations="This study"):
+    """
+    _fill_required_codes for the specimens and samples tables of a
+    Contribution, for the converters that make those tables with
+    propagate_measurement_info or propagate_all_tables_info.
+
+    Args:
+        con (contribution_builder.Contribution): changed in place
+        citations (str): citation for records without one, default "This study"
+    """
+    meas = con.tables['measurements'].df.to_dict('records') if 'measurements' in con.tables else []
+    recs = {dtype: con.tables[dtype].df.to_dict('records') for dtype in ('specimens', 'samples')
+            if dtype in con.tables}
+    _fill_required_codes(recs.get('specimens', []), recs.get('samples', []), meas, citations)
+    for dtype, records in recs.items():
+        df = con.tables[dtype].df
+        for column in ('method_codes', 'citations'):
+            df[column] = [rec[column] for rec in records]
+
+
 ### _2g_bin_magic conversion
 
 _2G_BIN_DATE = re.compile(r'[A-Z][a-z]{2} [ 0-9][0-9] [0-9]{4}')
@@ -326,14 +398,10 @@ def _2g_bin(dir_path=".", mag_file="", dec_corr=True,meas_file='measurements.txt
     specnum = -int(specnum)
     input_dir_path, dir_path = pmag.fix_directories(input_dir, dir_path)
     output_dir_path = dir_path
-    Z = 1
-    samp_con = str(samp_con) if samp_con else '2'
-    if samp_con.startswith('4') or samp_con.startswith('7'):
-        if "-" not in samp_con:
-            message = "option [{}] must be in form {}-Z where Z is an integer".format(samp_con[0], samp_con[0])
-            print(message)
-            return False, message
-        samp_con, Z = samp_con.split("-")[:2]
+    samp_con, Z, message = pmag.parse_samp_con(samp_con if samp_con else '2')
+    if message:
+        print(message)
+        return False, message
     if samp_con == '6':
         print('Naming convention option [6] not currently supported')
         return False, 'Naming convention option [6] not currently supported'
@@ -789,24 +857,13 @@ def _2g_asc(dir_path=".", mag_file="", meas_file='measurements.txt',
     specnum = -specnum
     input_dir_path, dir_path = pmag.fix_directories(input_dir, dir_path)
 
+    Z = 1
     if samp_con:
-        samp_con=str(samp_con)
-        Z = 1
-        if "4" in samp_con:
-            if "-" not in samp_con:
-                print("option [4] must be in form 4-Z where Z is an integer")
-                return False, "option [4] must be in form 4-Z where Z is an integer"
-            else:
-                Z = samp_con.split("-")[1]
-                samp_con = "4"
-        if "7" in samp_con:
-            if "-" not in samp_con:
-                print("option [7] must be in form 7-Z where Z is an integer")
-                return False, "option [7] must be in form 7-Z where Z is an integer"
-            else:
-                Z = samp_con.split("-")[1]
-                samp_con = "7"
-        if "6" in samp_con:
+        samp_con, Z, message = pmag.parse_samp_con(samp_con)
+        if message:
+            print(message)
+            return False, message
+        if samp_con == "6":
             print('Naming convention option [6] not currently supported')
             return False, 'Naming convention option [6] not currently supported'
     if not mag_file:
@@ -827,7 +884,7 @@ def _2g_asc(dir_path=".", mag_file="", meas_file='measurements.txt',
                       'bed_dip','bed_dip_direction']
     site_reqd_columns=['site','location','lat','lon','geologic_classes','geologic_types','lithologies',\
                       'citations','method_codes']
-    loc_reqd_columns=['location','location_type','geologic_classes','geologic_types','lithologies',\
+    loc_reqd_columns=['location','location_type','geologic_classes','lithologies',\
                       'citations','method_codes','lat_s','lat_n','lon_w','lon_e','age_low','age_high',\
                      'age_unit']
     meta_dict={}
@@ -1310,15 +1367,10 @@ def _2g_tab(mag_file="", dir_path=".", input_dir_path="",
     """
     input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, dir_path)
     specnum = -int(specnum)
-    samp_con = str(samp_con) if samp_con else '2'
-    Z = 1
-    if samp_con.startswith('4') or samp_con.startswith('7'):
-        if '-' not in samp_con:
-            message = 'naming convention option [{}] must be in form {}-Z where Z is an integer'.format(
-                samp_con[0], samp_con[0])
-            print(message)
-            return False, message
-        samp_con, Z = samp_con.split('-')[:2]
+    samp_con, Z, message = pmag.parse_samp_con(samp_con if samp_con else '2')
+    if message:
+        print(message)
+        return False, message
     if samp_con not in ('1', '2', '3', '4', '5', '7'):
         message = 'naming convention option [{}] is not supported'.format(samp_con)
         print(message)
@@ -1778,7 +1830,9 @@ def agm(agm_file, dir_path=".", input_dir_path="",
     instrument : str
         instrument name, default ""
     bak : bool
-       IRM backfield curve, default False
+       IRM backfield curve, default False. The remanence column of the file
+       is written as magn_moment (in 2900 ASCII files the third column; the
+       second is the moment measured in the back field)
     syn : bool
        synthetic, default False
     syntype : str
@@ -1790,7 +1844,9 @@ def agm(agm_file, dir_path=".", input_dir_path="",
     theta : str
        theta, orientation of applied field to sample ,default='0'
     fmt: str
-        input format, options: ('new', 'old', 'xy', default 'new')
+        input format, options: ('new', 'old', 'xy', default 'new');
+        unless 'xy' is given, the format is set from the file: 'old' for
+        files that start with "Model 2900 ASCII Data File", 'new' otherwise
     user : user name
 
     Returns
@@ -1823,8 +1879,8 @@ def agm(agm_file, dir_path=".", input_dir_path="",
     input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, dir_path)
     specnum = - int(specnum)
     if not specimen:
-        # grab the specimen name from the input file name
-        specimen = agm_file.split('.')[0]
+        # grab the specimen name from the input file name (without its folder)
+        specimen = os.path.basename(agm_file).split('.')[0]
     if not meas_outfile:
         meas_outfile = specimen + '.magic'
     if not spec_outfile:
@@ -1838,24 +1894,10 @@ def agm(agm_file, dir_path=".", input_dir_path="",
     if bak:
         meth = "LP-IRM-DCD"
         output = output_dir_path + "/irm.magic"
-    if "4" == samp_con[0]:
-        if "-" not in samp_con:
-            print(
-                "naming convention option [4] must be in form 4-Z where Z is an integer")
-            print('---------------')
-            return False, "naming convention option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "4"
-    if "7" == samp_con[0]:
-        if "-" not in samp_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "7"
-    else:
-        Z = 0
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
     # read stuff in
     if site_infile:
@@ -1874,8 +1916,15 @@ def agm(agm_file, dir_path=".", input_dir_path="",
         print(__doc__)
         print("agm_file field is required option")
         return False, "agm_file field is required option"
-    if "ASCII" not in Data[0] and fmt != 'xy':
-        fmt = 'new'
+    if fmt != 'xy':
+        # the old MicroMag 2900 ASCII files start with "Model 2900 ASCII Data File"
+        if "ASCII" in Data[0]:
+            fmt = 'old'
+        else:
+            fmt = 'new'
+    # column of the moment written to magn_moment: for a back-field curve the
+    # remanence (measured after the field is switched off), not the moment in the field
+    moment_col = 1
     measnum, start, end = 1, 0, 0
     if fmt == 'new':  # new Micromag formatted file
         end = 2
@@ -1888,15 +1937,22 @@ def agm(agm_file, dir_path=".", input_dir_path="",
                 phi = rec[-1]
             if "Raw" in rec:
                 start = skip + 2
-            if ("Field" in rec) and ("Moment" in rec) and (not start):
+            if ("Field" in rec) and (("Moment" in rec) or ("Remanence" in rec)) and (not start):
                 start = skip + 2
-                break
-            if ("Field" in rec) and ("Remanence" in rec) and (not start):
-                start = skip + 2
+                if meth == "LP-IRM-DCD":
+                    if "Remanence" in rec:
+                        moment_col = rec.index("Remanence")
+                    else:
+                        print('-W- {}: back-field file without a Remanence column; '
+                              'the moment column is written as the remanence'.format(agm_file))
                 break
     elif fmt == 'old':
         start = 2
         end = 1
+        # a back-field (.irm) line of the 2900 ASCII format is field, moment
+        # in the field and remanence; a hysteresis (.agm) line is field and moment
+        if meth == "LP-IRM-DCD":
+            moment_col = 2
 
     MeasRecs, SpecRecs, SampRecs, SiteRecs, LocRecs = [], [], [], [], []
     version_num = pmag.get_version()
@@ -1990,11 +2046,17 @@ def agm(agm_file, dir_path=".", input_dir_path="",
             else:
                 MeasRec['meas_field_dc'] = '0'
                 MeasRec['treat_dc_field'] = '%10.3e' % (field)
+            if len(rec) <= moment_col or not rec[moment_col].strip():
+                message = '{}: no moment in column {} of line: {}'.format(
+                    agm_file, moment_col + 1, line.strip())
+                print('-E- ' + message)
+                return False, message
+            moment = rec[moment_col]
             if units == 'cgs':
                 MeasRec['magn_moment'] = '%10.3e' % (
-                    float(rec[1]) * 1e-3)  # convert from emu to Am^2
+                    float(moment) * 1e-3)  # convert from emu to Am^2
             else:
-                MeasRec['magn_moment'] = '%10.3e' % (float(rec[1]))  # Am^2
+                MeasRec['magn_moment'] = '%10.3e' % (float(moment))  # Am^2
             MeasRec['treat_temp'] = '273'  # temp in kelvin
             MeasRec['meas_temp'] = '273'  # temp in kelvin
             MeasRec['quality'] = 'g'
@@ -2015,6 +2077,7 @@ def agm(agm_file, dir_path=".", input_dir_path="",
                 ":" + 'LP-IMAG'
             recnum += 1
 #
+    _fill_required_codes(SpecRecs, SampRecs, MeasRecs, citations)
     con = cb.Contribution(output_dir_path, read_tables=[])
 
     # create MagIC tables
@@ -2092,6 +2155,11 @@ def bgc(mag_file, dir_path=".", input_dir_path="",
 
     Info
     --------
+    Sample orientation: the sample azimuth is the header's azimuth plus its local
+    declination ("Lcl Dcl", also written to azimuth_dec_correction), and the sample
+    dip is minus the header's hade. With these, the converted measurements reproduce
+    the geographic directions the file stores (MGD, MGI).
+
     Sample naming convention:
         [1] XXXXY: where XXXX is an arbitrary length site designation and Y
             is the single character sample designation.  e.g., TG001a is the
@@ -2111,22 +2179,10 @@ def bgc(mag_file, dir_path=".", input_dir_path="",
     specnum = - int(specnum)
     volume *= 1e-6  # convert cc to m^3
 
-    if "4" in samp_con:
-        if "-" not in samp_con:
-            print("option [4] must be in form 4-Z where Z is an integer")
-            return False, "option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = int(samp_con.split("-")[1])
-            samp_con = "4"
-    if "7" in samp_con:
-        if "-" not in samp_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = int(samp_con.split("-")[1])
-            samp_con = "7"
-    else:
-        Z = 1
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
     # format variables
     mag_file = os.path.join(input_dir_path, mag_file)
@@ -2144,15 +2200,23 @@ def bgc(mag_file, dir_path=".", input_dir_path="",
     line = pre_data.readline()
     line = pre_data.readline()
     line_items = line.split('\t')
-    azimuth = float(line_items[1])
-    dip = float(line_items[2])
+    # the values are Lcl Dcl, Azimuth, Hade, Dip Dir, Bed Dir, Longitude, Latitude,
+    # Volume, #Runs, Lcl Inc (AutoCore2 files leave "Hade" out of the names line,
+    # but not out of the values)
+    declination = float(line_items[0])
+    # the azimuth is magnetic: add the local declination; the hade is the angle of the
+    # drill direction from vertical, so the X axis dips -hade (Pomeroy convention)
+    azimuth = (float(line_items[1]) + declination) % 360
+    dip = 0. - float(line_items[2])
+    if declination != 0:
+        meth_code = meth_code + ":SO-CMD-NORTH" if meth_code else "SO-CMD-NORTH"
     bed_dip = line_items[3]
     sample_bed_azimuth = line_items[4]
-    lon = line_items[5]
-    lat = line_items[6]
-    tmp_volume = line_items[7]
+    lon = '%.6f' % (float(line_items[5]) % 360)
+    lat = '%.6f' % float(line_items[6])
+    tmp_volume = float(line_items[7])
     if tmp_volume != 0.0:
-        volume = float(tmp_volume) * 1e-6
+        volume = tmp_volume * 1e-6
     pre_data.close()
 
     data = pd.read_csv(mag_file, sep='\t', header=3, index_col=False)
@@ -2191,6 +2255,7 @@ def bgc(mag_file, dir_path=".", input_dir_path="",
             SampRec['site'] = site
             SampRec['azimuth'] = azimuth
             SampRec['dip'] = dip
+            SampRec['azimuth_dec_correction'] = declination
             SampRec['bed_dip_direction'] = sample_bed_azimuth
             SampRec['bed_dip'] = bed_dip
             SampRec['method_codes'] = meth_code
@@ -2275,13 +2340,14 @@ def bgc(mag_file, dir_path=".", input_dir_path="",
         MeasRec['meas_n_orient'] = '1'  # added due to magic.write error
         MeasRecs.append(MeasRec.copy())
 
+    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
+    _fill_required_codes(SpecRecs, SampRecs, MeasOuts)
     con = cb.Contribution(output_dir_path, read_tables=[])
 
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
     con.add_magic_table_from_data(dtype='samples', data=SampRecs)
     con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
     con.add_magic_table_from_data(dtype='locations', data=LocRecs)
-    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
     con.add_magic_table_from_data(dtype='measurements', data=MeasOuts)
 
     con.write_table_to_file('specimens', custom_name=spec_file, append=append)
@@ -2321,7 +2387,7 @@ def cit(dir_path=".", input_dir_path="", magfile="", user="", meas_file="measure
     sampname : sample name set by user instead of using samp_con
     methods : colon delimited list of sample method codes. full list here (https://www2.earthref.org/MagIC/method-codes) (default : none, SO-CMD-NORTH is always added; e.g. SO-MAG:SO-SUN)
     specnum : number of terminal characters that identify a specimen
-    norm : is volume or mass normalization using cgs or si units (options : cc,m3,g,kg) (default : cc)
+    norm : unit of the volume or mass in the specimen files' header (options : cc, m3, g (or gm), kg) (default : cc)
     noave : average measurement data or not. False is average, True is don't average. (default : False)
     samp_con : sample naming convention options as follows:
         [1] XXXXY: where XXXX is an arbitrary length site designation and Y
@@ -2405,22 +2471,10 @@ def cit(dir_path=".", input_dir_path="", magfile="", user="", meas_file="measure
     GET_DC_PARAMS = False
     if locname == '' or locname == None:
         locname = 'unknown'
-    if "4" in samp_con:
-        if "-" not in samp_con:
-            print("option [4] must be in form 4-Z where Z is an integer")
-            return False, "naming convention option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "4"
-    elif "7" in samp_con:
-        if "-" not in samp_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "naming convention option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "7"
-    else:
-        Z = 1
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
     # get file names and open magfile to start reading data
     magfile = pmag.resolve_file_name(magfile, input_dir_path)
@@ -2474,6 +2528,15 @@ def cit(dir_path=".", input_dir_path="", magfile="", user="", meas_file="measure
                 continue
             specimen = rec[0]
             specimens.append(specimen)
+    missing = [specimen for specimen in specimens
+               if not os.path.isfile(os.path.join(input_dir_path, specimen))]
+    if missing:
+        message = '{} lists {} specimen file(s) that are not in {}: {}'.format(
+            os.path.basename(magfile), len(missing), input_dir_path, ', '.join(missing))
+        print('-E- ' + message)
+        return False, message
+    if norm == 'g':  # as cit_magic.py -n documents it
+        norm = 'gm'
     for specimen in specimens:
         SpecRec, SampRec, SiteRec = {}, {}, {}
         if sampname == "":
@@ -2521,10 +2584,10 @@ def cit(dir_path=".", input_dir_path="", magfile="", user="", meas_file="measure
             SpecRec['method_codes'] = 'LP-NOMAG'
         elif norm == "gm":
             SpecRec['volume'] = ''
-            SpecRec['weight'] = '%10.3e' % volmass*1e-3
+            SpecRec['weight'] = '%10.3e' % (volmass*1e-3)  # grams to kg
         elif norm == "kg":
             SpecRec['volume'] = ''
-            SpecRec['weight'] = '%10.3e'*volmass
+            SpecRec['weight'] = '%10.3e' % volmass
         elif norm == "cc":
             SpecRec['weight'] = ""
             SpecRec['volume'] = '%10.3e' % (volmass*1e-6)
@@ -2743,14 +2806,15 @@ def cit(dir_path=".", input_dir_path="", magfile="", user="", meas_file="measure
                 MeasRec['treat_ac_field'] = '0'
             else:
                 print("trouble with your treatment steps")
-            MeasRec['dir_dec'] = line[46:51]
-            MeasRec['dir_inc'] = line[52:58]
 #           Some MIT files have and extra digit in the exponent of the magnetude.
 #           That makes those files not compliant with the cit measurement file spec.
 #           Not sure if we should just print an error message and exit. For now we accept the file and fix it.
 #           The first digit of the exponent, which should always be zero, is cut out of the line if column 39 is not ' '
+#           (before the core-frame direction is read, since the extra digit shifts it by one column)
             if line[39] != ' ':
                 line = line[0:37] + line[38:]
+            MeasRec['dir_dec'] = line[46:51]
+            MeasRec['dir_inc'] = line[52:58]
             M = '%8.2e' % (float(line[31:39])*volmass*1e-3)  # convert to Am2
             MeasRec['magn_moment'] = M
             MeasRec['dir_csd'] = '%7.1f' % (eval(line[41:46]))
@@ -2779,11 +2843,12 @@ def cit(dir_path=".", input_dir_path="", magfile="", user="", meas_file="measure
 
     con = cb.Contribution(output_dir_path, read_tables=[])
 
+    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
+    _fill_required_codes(SpecRecs, SampRecs, MeasOuts)
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
     con.add_magic_table_from_data(dtype='samples', data=SampRecs)
     con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
     con.add_magic_table_from_data(dtype='locations', data=LocRecs)
-    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
     con.add_magic_table_from_data(dtype='measurements', data=MeasOuts)
 
     con.tables['specimens'].write_magic_file(
@@ -2830,15 +2895,15 @@ def generic(magfile="", dir_path=".", meas_file="measurements.txt",
     user : str
         user name, default ""
     labfield : float
-        dc lab field (in micro tesla)
+        dc lab field (in micro tesla); written to the measurements in tesla
     labfield_phi : float
-        declination 0-360
+        declination 0-360 (-1 with labfield_theta -1: not given)
     labfield_theta : float
         inclination -90 - 90
     experiment : str
         experiment type, see info below
-    cooling_times_list : list
-        cooling times in [K/minutes] separated by comma,
+    cooling_times_list : list or str
+        cooling rates in [K/minutes], as a list or a string separated by commas,
         ordered at the same order as XXX.10,XXX.20 ...XX.70
     sample_nc : list
         sample naming convention, default [1, 0], see info below
@@ -2881,7 +2946,15 @@ def generic(magfile="", dir_path=".", meas_file="measurements.txt",
             But users need to make sure that there are no duplicate meaurements in the file
 
         NLT:
-            non-linear-TRM experiment
+            non-linear-TRM experiment (not supported yet)
+
+    Sample orientation:
+        Where the file gives directions in specimen (dec_s, inc_s) and geographic
+        (dec_g, inc_g) coordinates, the sample azimuth and dip are fitted to every
+        step of every specimen of the sample (pmag.get_azpl_from_pairs), and the
+        bedding likewise from the geographic and tilt-corrected (dec_t, inc_t)
+        directions (pmag.get_tilt_from_pairs). They are left blank, with a warning,
+        where the directions fit two orientations (e.g. a single direction) or none.
 
     Specimen-sample naming convention:
         X determines which kind of convention (initial characters, terminal characters, or delimiter
@@ -3118,7 +3191,7 @@ def generic(magfile="", dir_path=".", meas_file="measurements.txt",
     # format and validate variables
 
     input_dir_path, dir_path = pmag.fix_directories(input_dir_path, dir_path)
-    labfield = float(labfield)
+    labfield = float(labfield) * 1e-6  # microtesla to tesla
     labfield_phi = float(labfield_phi)
     labfield_theta = float(labfield_theta)
 
@@ -3153,18 +3226,77 @@ def generic(magfile="", dir_path=".", meas_file="measurements.txt",
             aarm_n_pos = 6
 
     if experiment == 'CR':
-        if command_line:
-            ind = sys.argv.index("CR")
-            cooling_times = sys.argv[ind+1]
-            cooling_times_list = cooling_times.split(',')
+        # a list, or a string of rates separated by commas (as on the command line)
+        if isinstance(cooling_times_list, str):
+            cooling_times_list = cooling_times_list.split(',')
+        cooling_times_list = [str(c).strip() for c in cooling_times_list if str(c).strip()]
+        if not cooling_times_list:
+            message = "cooling_times_list (the cooling rates in K/min) is required for a CR experiment"
+            print("-E- " + message)
+            return False, message
         noave = True
-        # if not command line, cooling_times_list is already set
+
+    if 'NLT' in experiment:
+        message = "NLT experiments are not supported yet"
+        print("-E- " + message)
+        return False, message
+
+    # PHI, THETA = -1, -1 stands for a field direction that changes (anisotropy);
+    # it is not a direction, so it is left blank where the field is fixed
+    lab_field_direction_given = not (labfield_phi == -1 and labfield_theta == -1)
+    if experiment in ['PI', 'CR'] and not lab_field_direction_given:
+        print("-W- WARNING: lab field direction given as -1 -1; treat_dc_field_phi and "
+              "treat_dc_field_theta are left blank")
 
     # --------------------------------------
     # read data from generic file
     # --------------------------------------
 
     mag_data = read_generic_file(magfile, not noave)
+
+    # --------------------------------------
+    # sample orientation and bedding, from every step of every specimen
+    # of the sample that gives directions in two coordinate systems
+    # --------------------------------------
+
+    def has_direction(line, coordinates):
+        return line.get("dec_" + coordinates, "") != "" and line.get("inc_" + coordinates, "") != ""
+
+    geo_pairs, tilt_pairs = {}, {}
+    for specimen in mag_data:
+        sample = get_upper_level_name(specimen, sample_nc)
+        for line in mag_data[specimen]:
+            if has_direction(line, "s") and has_direction(line, "g"):
+                geo_pairs.setdefault(sample, []).append(
+                    [float(line[key]) for key in ["dec_s", "inc_s", "dec_g", "inc_g"]])
+            if has_direction(line, "g") and has_direction(line, "t"):
+                tilt_pairs.setdefault(sample, []).append(
+                    [float(line[key]) for key in ["dec_g", "inc_g", "dec_t", "inc_t"]])
+    # largest misfit (degrees) of a recovered orientation that is accepted:
+    # directions given to whole degrees are fitted within 1.5 degrees
+    max_orientation_misfit = 2.
+    sample_orientations = {}
+    for sample, pairs in geo_pairs.items():
+        az, pl, misfit, alternative = pmag.get_azpl_from_pairs(pairs)
+        if misfit > max_orientation_misfit:
+            print("-W- WARNING: no single azimuth and dip of sample %s reproduces its "
+                  "geographic directions (misfit up to %.1f degrees); its orientation is "
+                  "left blank" % (sample, misfit))
+        elif alternative is not None:
+            print("-W- WARNING: the directions of sample %s fit two orientations, azimuth/dip "
+                  "%.1f/%.1f and %.1f/%.1f (e.g. a single direction, or parallel directions); "
+                  "its orientation is left blank" % (sample, az, pl, alternative[0], alternative[1]))
+        else:
+            sample_orientations[sample] = ("%.1f" % az, "%.1f" % pl)
+    sample_beddings = {}
+    for sample, pairs in tilt_pairs.items():
+        bed_dip_direction, bed_dip, misfit = pmag.get_tilt_from_pairs(pairs)
+        if misfit > max_orientation_misfit:
+            print("-W- WARNING: no single bedding orientation of sample %s reproduces its "
+                  "tilt-corrected directions (misfit up to %.1f degrees); its bedding is "
+                  "left blank" % (sample, misfit))
+        else:
+            sample_beddings[sample] = ("%.1f" % bed_dip_direction, "%.1f" % bed_dip)
 
     # --------------------------------------
     # for each specimen get the data, and translate it to MagIC format
@@ -3214,13 +3346,20 @@ def generic(magfile="", dir_path=".", meas_file="measurements.txt",
                 treatment.append(0)
             else:
                 treatment.append(float(treatment_code[1]))
+            if experiment == 'Demag':
+                # X is the temperature or peak field itself (Y is always 0)
+                treatment[0] = float(meas_line['treatment'])
+            elif treatment[1] >= 10 and treatment[1] % 10 == 0:
+                # step codes written with two digits: XXX.10, XXX.20 ... XXX.70
+                treatment[1] = treatment[1] / 10
 
             # ------------------
             #  lab field direction
             # ------------------
 
             if experiment in ['PI', 'NLT', 'CR']:
-                if float(treatment[1]) in [0., 3.]:  # zerofield step or tail check
+                # zerofield step, or tail check (in a CR experiment, Y=3 is the third rate)
+                if treatment[1] == 0 or (experiment == 'PI' and treatment[1] == 3):
                     MeasRec["treat_dc_field"] = "0"
                     MeasRec["treat_dc_field_phi"] = "0"
                     MeasRec["treat_dc_field_theta"] = "0"
@@ -3230,10 +3369,14 @@ def generic(magfile="", dir_path=".", meas_file="measurements.txt",
                     return False, "labfield (-dc) is a required argument for this experiment type"
                 else:
                     MeasRec["treat_dc_field"] = '%8.3e' % (float(labfield))
-                    MeasRec["treat_dc_field_phi"] = "%.2f" % (
-                        float(labfield_phi))
-                    MeasRec["treat_dc_field_theta"] = "%.2f" % (
-                        float(labfield_theta))
+                    if lab_field_direction_given:
+                        MeasRec["treat_dc_field_phi"] = "%.2f" % (
+                            float(labfield_phi))
+                        MeasRec["treat_dc_field_theta"] = "%.2f" % (
+                            float(labfield_theta))
+                    else:
+                        MeasRec["treat_dc_field_phi"] = ""
+                        MeasRec["treat_dc_field_theta"] = ""
             else:
                 MeasRec["treat_dc_field"] = ""
                 MeasRec["treat_dc_field_phi"] = ""
@@ -3361,6 +3504,10 @@ def generic(magfile="", dir_path=".", meas_file="measurements.txt",
                             LT = "LT-T-I"
                     else:
                         LT = "LT-AF-I"
+                    if not labfield:
+                        print(
+                            "-W- WARNING: labfield (-dc) is a required argument for this experiment type")
+                        return False, "labfield (-dc) is a required argument for this experiment type"
                     MeasRec["treat_dc_field"] = '%8.3e' % (float(labfield))
 
                     # find the direction of the lab field in two ways:
@@ -3416,7 +3563,6 @@ def generic(magfile="", dir_path=".", meas_file="measurements.txt",
 
             elif experiment == "CR":
 
-                cooling_times_list
                 LP = "LP-CR-TRM"
                 MeasRec["treat_temp"] = '%8.3e' % (
                     float(treatment[0])+273.)  # temp in kelvin
@@ -3431,28 +3577,21 @@ def generic(magfile="", dir_path=".", meas_file="measurements.txt",
                         LT = "LT-PTRM-I"
                     else:
                         LT = "LT-T-I"
-                    MeasRec["treat_dc_field"] = '%8.3e' % (labfield)
-                    MeasRec["treat_dc_field_phi"] = '%7.1f' % (
-                        labfield_phi)  # labfield phi
-                    MeasRec["treat_dc_field_theta"] = '%7.1f' % (
-                        labfield_theta)  # labfield theta
+                    # the lab field and its direction are set above
 
                     indx = int(treatment[1])-1
                     # alteration check matjed as 0.7 in the measurement file
                     if indx == 6:
                         cooling_time = cooling_times_list[-1]
-                    else:
+                    elif indx < len(cooling_times_list):
                         cooling_time = cooling_times_list[indx]
-                    MeasRec["measurement_description"] = "cooling_rate" + \
+                    else:
+                        message = ("specimen %s step %s has no cooling rate in cooling_times_list (%s)" %
+                                   (specimen, meas_line['treatment'], ",".join(cooling_times_list)))
+                        print("-E- " + message)
+                        return False, message
+                    MeasRec["description"] = "cooling_rate" + \
                         ":"+cooling_time+":"+"K/min"
-
-            # ---------------------
-            # Lab treatment and lab protocoal for NLT experiment
-            # ---------------------
-
-            elif 'NLT' in experiment:
-                print(
-                    "Do not support yet NLT rate experiment file. Contact rshaar@ucsd.edu")
 
             # ---------------------
             # method_codes for this measurement only
@@ -3502,16 +3641,11 @@ def generic(magfile="", dir_path=".", meas_file="measurements.txt",
             # specimen coordinates: yes
             # geographic coordinates: yes
             #
-            # commant: Ron, this need to be tested !!
+            # the orientation is fitted above to every step of the sample
+            # (one pair of directions has two solutions)
             # -----------------------------
-            if found_geo and found_s:
-                cdec, cinc = float(meas_line["dec_s"]), float(
-                    meas_line["inc_s"])
-                gdec, ginc = float(meas_line["dec_g"]), float(
-                    meas_line["inc_g"])
-                az, pl = pmag.get_azpl(cdec, cinc, gdec, ginc)
-                azimuth = "%.1f" % az
-                dip = "%.1f" % pl
+            if found_geo and found_s and sample in sample_orientations:
+                azimuth, dip = sample_orientations[sample]
 
             # -----------------------------
             # specimen coordinates: yes
@@ -3532,22 +3666,17 @@ def generic(magfile="", dir_path=".", meas_file="measurements.txt",
             # tilt-corrected coordinates: yes
             # geographic coordinates: yes
             # -----------------------------
-            if found_tilt and found_geo:
-                dec_geo, inc_geo = float(
-                    meas_line["dec_g"]), float(meas_line["inc_g"])
-                dec_tilt, inc_tilt = float(
-                    meas_line["dec_t"]), float(meas_line["inc_t"])
-                if dec_geo == dec_tilt and inc_geo == inc_tilt:
-                    DipDir, Dip = 0., 0.
-                else:
-                    DipDir, Dip = pmag.get_tilt(
-                        dec_geo, inc_geo, dec_tilt, inc_tilt)
+            # (fitted above to every step of the sample)
+            if found_tilt and found_geo and sample in sample_beddings:
+                DipDir, Dip = sample_beddings[sample]
 
             # -----------------------------
-            # samples method codes
-            # geographic coordinates: no
+            # samples method codes: an orientation recovered from the
+            # specimen and geographic directions, or else unknown
             # -----------------------------
-            if found_tilt or found_geo:
+            if found_geo and found_s and sample in sample_orientations:
+                sample_method_codes = "SO-REC"
+            elif found_tilt or found_geo:
                 sample_method_codes = "SO-NO"
 
             if specimen != "" and specimen not in [x['specimen'] if 'specimen' in list(x.keys()) else "" for x in SpecRecs]:
@@ -3619,13 +3748,14 @@ def generic(magfile="", dir_path=".", meas_file="measurements.txt",
     # write tables to file
     # --
 
+    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
+    _fill_required_codes(SpecRecs, SampRecs, MeasOuts)
     con = cb.Contribution(dir_path, read_tables=[])
 
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
     con.add_magic_table_from_data(dtype='samples', data=SampRecs)
     con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
     con.add_magic_table_from_data(dtype='locations', data=LocRecs)
-    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
     con.add_magic_table_from_data(dtype='measurements', data=MeasOuts)
 
     con.tables['specimens'].write_magic_file(custom_name=spec_file,dir_path=dir_path)
@@ -4540,10 +4670,10 @@ def huji(magfile="", dir_path=".", input_dir_path="", datafile="", codelist="",
         sample/site naming convention, default '1', see info below
     labfield : float
         dc lab field (in micro tesla)
-    labfield_phi : float
-        declination 0-360
-    labfield_theta : float
-        inclination -90 - 90
+    phi : float
+        declination of the lab field, 0-360
+    theta : float
+        inclination of the lab field, -90 - 90
     location : str
         location name, default "unknown"
     CR_cooling_times : list
@@ -4586,8 +4716,8 @@ def huji(magfile="", dir_path=".", input_dir_path="", datafile="", codelist="",
     # format and validate variables
     specnum = int(specnum)
     labfield = float(labfield) * 1e-6
-    phi = int(theta)
-    theta = int(theta)
+    phi = float(phi)
+    theta = float(theta)
     input_dir_path, dir_path = pmag.fix_directories(input_dir_path, dir_path)
     if magfile:
         try:
@@ -4603,22 +4733,10 @@ def huji(magfile="", dir_path=".", input_dir_path="", datafile="", codelist="",
 
     if specnum != 0:
         specnum = -specnum
-    if "4" in samp_con:
-        if "-" not in samp_con:
-            print("option [4] must be in form 4-Z where Z is an integer")
-            return False, "option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = int(samp_con.split("-")[1])
-            samp_con = "4"
-    if "7" in samp_con:
-        if "-" not in samp_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = int(samp_con.split("-")[1])
-            samp_con = "7"
-    else:
-        Z = 1
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
     if codelist:
         codes = codelist.split(':')
@@ -4626,6 +4744,7 @@ def huji(magfile="", dir_path=".", input_dir_path="", datafile="", codelist="",
         print(
             "-E- Must select experiment type (codelist/-LP, options are: [AF, T, ANI, TRM, CR])")
         return False, "Must select experiment type (codelist/-LP, options are: [AF, T, ANI, TRM, CR])"
+    demag = ""
     if "AF" in codes:
         demag = 'AF'
         LPcode = "LP-DIR-AF"
@@ -4654,9 +4773,21 @@ def huji(magfile="", dir_path=".", input_dir_path="", datafile="", codelist="",
             return False, "missing lab field option"
 
         LPcode = "LP-CR-TRM"  # TRM in different cooling rates
-        if command_line:
-            ind = sys.argv.index("-LP")
-            CR_cooling_times = sys.argv[ind+2].split(",")
+        if not CR_cooling_times:
+            message = "a cooling rate experiment needs CR_cooling_times"
+            print("-E- " + message)
+            return False, message
+        if isinstance(CR_cooling_times, str):
+            CR_cooling_times = CR_cooling_times.split(",")
+        CR_cooling_times = [str(cooling_time).strip() for cooling_time in CR_cooling_times]
+        # the steps at one temperature differ only in their cooling rate: averaging
+        # them as replicates would merge the experiment
+        noave = True
+
+    if not demag:
+        message = "codelist {} has no step type this converter reads (AF, T, TRM or CR)".format(codelist)
+        print("-E- " + message)
+        return False, message
 
     version_num = pmag.get_version()
 
@@ -4684,6 +4815,11 @@ def huji(magfile="", dir_path=".", input_dir_path="", datafile="", codelist="",
         date = rec[2].split("/")
         hour = rec[3].split(":")
         treatment_type = rec[4]
+        if treatment_type == "A" and demag != "AF":
+            message = ("{}: step A {} of specimen {} is an alternating-field step; "
+                       "convert alternating-field files with codelist='AF'".format(magfile, rec[5], rec[0]))
+            print("-E- " + message)
+            return False, message
         treatment = rec[5].split(".")
         dec_core = rec[6]
         inc_core = rec[7]
@@ -4722,6 +4858,10 @@ def huji(magfile="", dir_path=".", input_dir_path="", datafile="", codelist="",
     print("-I- done reading file %s" % magfile)
 
     if datafile:
+        datafile = pmag.resolve_file_name(datafile, input_dir_path)
+        if not os.path.isfile(datafile):
+            print("-E- no such datafile: {}".format(datafile))
+            return False, "no such datafile: {}".format(datafile)
         dinfile = open(datafile)
         for line in dinfile.readlines():
             data = line.split()
@@ -4796,7 +4936,8 @@ def huji(magfile="", dir_path=".", input_dir_path="", datafile="", codelist="",
             MeasRec["meas_temp"] = '%8.3e' % (273)  # room temp in kelvin
             MeasRec["magn_moment"] = '%10.3e' % (
                 float(this_line_data['moment_emu'])*1e-3)  # moment in Am^2 (from emu)
-            MeasRec["dir_dec"] = this_line_data['dec_core']
+            # some files give declinations of 360 and more (e.g. 614.3)
+            MeasRec["dir_dec"] = '%g' % (float(this_line_data['dec_core']) % 360)
             MeasRec["dir_inc"] = this_line_data['inc_core']
 
             date = this_line_data['date']
@@ -5052,41 +5193,49 @@ def huji(magfile="", dir_path=".", input_dir_path="", datafile="", codelist="",
                 # ----------------------------------------
 
                 if LPcode == "LP-CR-TRM":
-                    index = int(treatment[1][0])
-                    # print index,"index"
-                    # print CR_cooling_times,"CR_cooling_times"
-                    # print CR_cooling_times[index-1]
-                    # print CR_cooling_times[0:index-1]
-                    if index == 7 or index == 70:  # alteration check as final measurement
-                        meas_type = "LT-PTRM-I:LP-CR-TRM"
-                        CR_cooling_time = CR_cooling_times[-1]
-                    else:
-                        meas_type = "LT-T-I:LP-CR-TRM"
-                        CR_cooling_time = CR_cooling_times[index-1]
-                    MeasRec["method_codes"] = meas_type
                     MeasRec["experiment"] = specimen + ":" + LPcode
                     MeasRec["treat_temp"] = '%8.3e' % (
                         float(treatment[0])+273.)  # temp in kelvin
-                    # labfield in tesla (convert from microT)
-                    MeasRec["treat_dc_field"] = '%8.3e' % (labfield)
-                    MeasRec["treat_dc_field_phi"] = '%7.1f' % (
-                        phi)  # labfield phi
-                    MeasRec["treat_dc_field_theta"] = '%7.1f' % (
-                        theta)  # labfield theta
+                    if treatment_type == "N" or len(treatment) == 1 or treatment[1][0] == '0':
+                        # NRM, or the optional zero-field baseline XXX.00
+                        index = 0
+                        if float(treatment[0]) == 0:
+                            meas_type = "LT-NO:LP-CR-TRM"
+                        else:
+                            meas_type = "LT-T-Z:LP-CR-TRM"
+                        MeasRec["treat_dc_field"] = '0'
+                        MeasRec["treat_dc_field_phi"] = '0'
+                        MeasRec["treat_dc_field_theta"] = '0'
+                    else:
+                        index = int(treatment[1][0])
+                        if index == 7:  # alteration check as final measurement
+                            meas_type = "LT-PTRM-I:LP-CR-TRM"
+                            CR_cooling_time = CR_cooling_times[-1]
+                        else:
+                            meas_type = "LT-T-I:LP-CR-TRM"
+                            CR_cooling_time = CR_cooling_times[index-1]
+                        # labfield in tesla (convert from microT)
+                        MeasRec["treat_dc_field"] = '%8.3e' % (labfield)
+                        MeasRec["treat_dc_field_phi"] = '%7.1f' % (
+                            phi)  # labfield phi
+                        MeasRec["treat_dc_field_theta"] = '%7.1f' % (
+                            theta)  # labfield theta
+                        MeasRec["description"] = "cooling_rate" + \
+                            ":"+CR_cooling_time+":"+"K/min"
+                    MeasRec["method_codes"] = meas_type
                     MeasRec["treat_step_num"] = "%i" % index
-                    MeasRec["description"] = "cooling_rate" + \
-                        ":"+CR_cooling_time+":"+"K/min"
                     #MeasRec["description"]="%.1f minutes per cooling time"%int(CR_cooling_time)
                     MeasRecs.append(MeasRec)
                     # continue
 
+    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
+    _fill_required_codes(SpecRecs, SampRecs, MeasOuts)
     con = cb.Contribution(dir_path, read_tables=[])
 
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
     con.add_magic_table_from_data(dtype='samples', data=SampRecs)
     con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
     con.add_magic_table_from_data(dtype='locations', data=LocRecs)
-    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
     con.add_magic_table_from_data(dtype='measurements', data=MeasOuts)
 
     con.tables['specimens'].write_magic_file(custom_name=spec_file,dir_path=dir_path)
@@ -5160,11 +5309,10 @@ def huji_sample(orient_file, meths='FS-FD:SO-POM:SO-SUN', location_name='unknown
 
     """
 
-    try:
-        samp_con, Z = samp_con.split("-")
-    except ValueError:
-        samp_con = samp_con
-        Z = 1
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
     version_num = pmag.get_version()
     if data_model_num == 2:
@@ -5358,6 +5506,7 @@ def iodp_dscr_lore(dscr_file,dscr_ex_file="", dir_path=".", input_dir_path="",vo
         return False, ""
     LORE_specimens=list(specimens_df.specimen.unique())
     in_df=pd.read_csv(dscr_file)
+    in_df.columns=[iodp_header_label(col) for col in in_df.columns]
     lore_columns=['Timestamp (UTC)','Treatment Type','Treatment Value','Test No.','Comments',
                   'Declination background & drift corrected (deg)',
                   'Inclination background & drift corrected (deg)',
@@ -5525,6 +5674,11 @@ def iodp_jr6_lore(jr6_file, dir_path=".", input_dir_path="",volume=7,noave=False
     files using convert_2_magic.iodp_samples_csv from files downloaded from the LIMS online
     repository and that all samples are in that file.
 
+    The specimen-coordinate directions are rotated into the IODP frame with
+    the azimuth and dip of each row (0 and 90 for the usual placement, which
+    is assumed where they are 0 and 0), so they match the geographic
+    directions of the file. IRM steps get their field as treat_dc_field.
+
     Parameters
     ----------
     jr6_file : str
@@ -5582,12 +5736,22 @@ def iodp_jr6_lore(jr6_file, dir_path=".", input_dir_path="",volume=7,noave=False
     meas_out = os.path.join(output_dir_path, meas_file)
     citations = "This study"
     in_df=pd.read_csv(jr6_file)
-#     import pdb; pdb.set_trace()
     if len(in_df)==0:
         print ('you must download a csv file from the LIMS database and place it in your input_dir_path')
         return False, ""
-    try: in_df.sort_values(by='Treatment value (mT or °C or ex. B14)',inplace=True)
-    except KeyError as e: in_df.sort_values(by='Treatment value',inplace=True)
+    # (deg) or (\u00b0) in the labels; the treatment value is "Treatment value
+    # (mT or \u00b0C or ex. B14)" in the 2019 LORE exports and "Treatment value (mT
+    # or deg C or Agico code)" in the Zenodo releases (e.g. Exp. 402)
+    in_df.columns=[iodp_header_label(col) for col in in_df.columns]
+    value_keys=[col for col in in_df.columns if col.lower().startswith('treatment value')]
+    value_key=value_keys[0] if value_keys else 'Treatment value'
+    lore_columns=['Timestamp (UTC)','Treatment type',value_key,'Test No.',
+                  'Declination (deg)','Inclination (deg)']
+    missing=[col for col in lore_columns if col not in in_df.columns]
+    if missing:
+        print('-W- missing columns:', missing)
+        return False, 'Could not find the LORE columns {} in {}'.format(missing, jr6_file)
+    in_df.sort_values(by=value_key,inplace=True)
     hole,jr6_specimens=iodp_sample_names(in_df)
     for spec in list(jr6_specimens.unique()):
         if spec not in LORE_specimens:
@@ -5614,12 +5778,26 @@ def iodp_jr6_lore(jr6_file, dir_path=".", input_dir_path="",volume=7,noave=False
     measurements_df['instrument_codes']="IODP-JR6" # assume all measurements on shipboard JR6
     measurements_df['timestamp']=pd.to_datetime(\
                                in_df['Timestamp (UTC)']).dt.strftime("%Y-%m-%dT%H:%M:%S")+'Z'
-    # use the sample coordinates, assume was placed correctly in the JR6 and use az=0,pl=-90 to
-    # put into 'geographic' coordinates
-    incs=in_df['Inclination (°)'].values
-    decs=in_df['Declination (°)'].values
-    azs=np.ones(len(decs))*0
-    pls=np.ones(len(decs))*-90
+    # rotate the JR-6A (specimen) directions into the IODP frame with the
+    # azimuth and dip entered at measurement, as REMA6 does for P1-P4 = 12 0 12 0
+    # (the X axis has azimuth = azimuth and plunge = -dip); where they were not
+    # entered (0 and 0), or the file has no such columns, assume the usual
+    # placement, azimuth 0 and dip 90 (see iodp_jr6)
+    incs=in_df['Inclination (deg)'].values
+    decs=in_df['Declination (deg)'].values
+    azimuth_key=[col for col in ['Azimuth','Azimuth (deg)'] if col in in_df.columns]
+    dip_key=[col for col in ['Dip','Dip (deg)'] if col in in_df.columns]
+    if azimuth_key and dip_key:
+        azs=in_df[azimuth_key[0]].fillna(0).values.astype(float)
+        dips=in_df[dip_key[0]].fillna(0).values.astype(float)
+    else:
+        azs,dips=np.zeros(len(decs)),np.zeros(len(decs))
+    not_entered=(azs==0)&(dips==0)
+    if not_entered.any() and azimuth_key and dip_key:
+        print('-W- azimuth and dip are 0 (not entered) in {} rows of {}; the usual placement '
+              '(azimuth 0, dip 90) is assumed for them'.format(not_entered.sum(), os.path.basename(jr6_file)))
+    dips[not_entered]=90.
+    pls=-dips
     geo=np.vstack((decs,incs,azs,pls)).transpose()
     drot,irot=pmag.dogeo_V(geo)
 
@@ -5629,7 +5807,7 @@ def iodp_jr6_lore(jr6_file, dir_path=".", input_dir_path="",volume=7,noave=False
     except KeyError as e: measurements_df['magn_volume']=in_df['Total intensity (A/m)'] # magnetization
     measurements_df['magn_moment']=measurements_df['magn_volume']*volume # moment in Am^2
     measurements_df['description']=in_df['Treatment type']
-    measurements_df['treat_ac_field']=in_df['Treatment value (mT or °C or ex. B14)']*1e-3 # initialize all treatments to AF in mT
+    measurements_df['treat_ac_field']=in_df[value_key]*1e-3 # initialize all treatments to AF in mT
     measurements_df.loc[measurements_df['description']=='AD',\
                         'method_codes']='LT-AF-Z'
     measurements_df.loc[measurements_df['description']=='AD',\
@@ -5645,10 +5823,13 @@ def iodp_jr6_lore(jr6_file, dir_path=".", input_dir_path="",volume=7,noave=False
     measurements_df.loc[measurements_df['description']=='TD',\
                         'instrument_codes']='IODP-SRM:IODP-TDS'
     measurements_df.loc[measurements_df['description']=='TD',"treat_temp"] =\
-                        in_df['Treatment value (mT or °C or ex. B14)']+273
-    #measurements_df.loc[measurements_df['description']=='IRM','method_codes']='LT-IRM'
-    #measurements_df.loc[measurements_df['description']=='IRM',\
-       #                 'instrument_codes']='IODP-SRM:IODP-IRM'
+                        in_df[value_key]+273
+    # IRM steps: the value is the IRM field, not an AF field (an IRM "step" of
+    # 0 mT is left as LT-NO with no field)
+    irm=(measurements_df['description']=='IRM') & (in_df[value_key]!=0)
+    measurements_df.loc[irm,'method_codes']='LT-IRM'
+    measurements_df.loc[irm,'treat_ac_field']=0
+    measurements_df.loc[irm,'treat_dc_field']=in_df.loc[irm,value_key]*1e-3
 
     measurements_df = measurements_df.astype(object).fillna("")
     meas_dicts = measurements_df.to_dict('records')
@@ -5837,6 +6018,25 @@ def iodp_jr6(mag_file, dir_path=".", input_dir_path="",
     """
     Conversion for IODP jr6 format files into MagIC file(s)
 
+    The .jr6 files of the shipboard JR-6A spinner magnetometer are written by
+    AGICO's REMA6: each line has the specimen name (the sample Text ID,
+    truncated to 9 characters), the treatment, the x, y, z components in the
+    JR-6A frame, the exponent, the azimuth and dip entered at measurement and
+    the orientation parameters P1-P4, which IODP sets to 12 0 12 0. Following
+    the JR-6A User/Quick Start Guide of the JRSO, cubes are placed in the
+    holder so that an azimuth of 0 and a dip of 90 rotate the JR-6A frame into
+    the IODP frame (REMA6 prints the result as "geographic" coordinates, and
+    LIMS stores it as the geographic declination and inclination). The
+    directions are rotated with the azimuth and dip of each line (e.g. 180 and
+    90 for samples in the archive-half frame), so they are written in the IODP
+    core frame, and the samples get an azimuth and dip of 0, as in the other
+    IODP converters. A line with azimuth 0 and dip 0 (not entered; e.g. the
+    last step of UTESTA.jr6) is rotated as the usual placement, azimuth 0 and
+    dip 90, and a warning lists those specimens: hard-rock cubes measured in
+    the IODP frame with the orientation left blank (the guide's option 2)
+    then need correcting. Files with other orientation parameters are
+    refused; use jr6_jr6.
+
     Parameters
     ----------
     mag_file : str
@@ -5924,11 +6124,34 @@ def iodp_jr6(mag_file, dir_path=".", input_dir_path="",
         print("problem with temp file")
     citations = "This study"
     MeasRecs, SpecRecs, SampRecs, SiteRecs, LocRecs = [], [], [], [], []
+    unrotated = []  # specimens with lines without azimuth and dip
     for line in lines:
         MeasRec, SpecRec, SampRec, SiteRec, LocRec = {}, {}, {}, {}, {}
         line = line.split()
+        if not line:
+            continue
         spec_text_id = line[0]
         specimen = spec_text_id
+        # columns: name, treatment, x, y, z, exponent, azimuth, dip, foliation
+        # (2), lineation (2), P1, P2, P3, P4, precision
+        if len(line) < 16:
+            message = '{}: line of {} has {} columns, a .jr6 line has at least 16'.format(
+                os.path.basename(mag_file), specimen, len(line))
+            print(message)
+            return False, message
+        try:
+            params = [float(p) for p in line[12:16]]
+        except ValueError:
+            params = []
+        if params != [12, 0, 12, 0]:
+            message = ('{}: {} has orientation parameters {}; iodp_jr6 reads the IODP setting '
+                       '12 0 12 0, use jr6_jr6 for other files').format(
+                           os.path.basename(mag_file), specimen, ' '.join(line[12:16]))
+            print(message)
+            return False, message
+        # text IDs of current expeditions (e.g. E13016931, Exp. 402) have no
+        # separator: the specimen is its own sample
+        sample = specimen
         for dem in ['-', '_']:
             if dem in spec_text_id:
                 sample = dem.join(spec_text_id.split(dem)[:-1])
@@ -5945,8 +6168,9 @@ def iodp_jr6(mag_file, dir_path=".", input_dir_path="",
             SampRec['sample'] = sample
             SampRec['site'] = site
             SampRec['citations'] = citations
-            SampRec['azimuth'] = line[6]
-            SampRec['dip'] = line[7]
+            # the directions are written in the IODP core frame
+            SampRec['azimuth'] = '0'
+            SampRec['dip'] = '0'
             SampRec['bed_dip_direction'] = line[8]
             SampRec['bed_dip'] = line[9]
             SampRec['method_codes'] = meth_code
@@ -5978,20 +6202,27 @@ def iodp_jr6(mag_file, dir_path=".", input_dir_path="",
         MeasRec["treat_step_num"] = '1'
         MeasRec["treat_ac_field"] = '0'
 
-        x = float(line[4])
-        y = float(line[3])
-        negz = float(line[2])
-        cart = np.array([x, y, -negz]).transpose()
-        direction = pmag.cart2dir(cart).transpose()
+        # x, y, z in the JR-6A frame; with P1-P4 = 12 0 12 0, REMA6 rotates
+        # them with the azimuth and dip entered into its "geographic" frame,
+        # which for IODP placements is the core frame: in MagIC terms, the
+        # X axis has azimuth = azimuth and plunge = -dip
+        cart = np.array([float(line[2]), float(line[3]), float(line[4])])
+        direction = pmag.cart2dir(cart)
+        spec_azimuth, spec_dip = float(line[6]), float(line[7])
+        if spec_azimuth == 0 and spec_dip == 0:
+            # not entered: assume the usual placement (azimuth 0, dip 90)
+            if specimen not in unrotated:
+                unrotated.append(specimen)
+            spec_dip = 90.
+        core_dec, core_inc = pmag.dogeo(direction[0], direction[1], spec_azimuth, -spec_dip)
         expon = float(line[5])
         magn_volume = direction[2] * (10.0**expon)
         moment = magn_volume * volume
 
         MeasRec["magn_moment"] = str(moment)
-        # str(direction[2] * (10.0 ** expon))
         MeasRec["magn_volume"] = str(magn_volume)
-        MeasRec["dir_dec"] = '%7.1f' % (direction[0])
-        MeasRec["dir_inc"] = '%7.1f' % (direction[1])
+        MeasRec["dir_dec"] = '%7.1f' % (core_dec % 360.)
+        MeasRec["dir_inc"] = '%7.1f' % (core_inc)
 
         step = line[1]
         if step == 'NRM':
@@ -6035,13 +6266,20 @@ def iodp_jr6(mag_file, dir_path=".", input_dir_path="",
         MeasRec['method_codes'] = meas_type
         MeasRecs.append(MeasRec.copy())
 
+    if unrotated:
+        print('-W- {}: azimuth and dip are 0 (not entered) in lines of {}; the usual placement '
+              '(azimuth 0, dip 90) is assumed for them. Hard-rock cubes measured in the IODP '
+              'frame (orientation left blank on purpose) need dip 0 instead'.format(
+                  os.path.basename(mag_file), ', '.join(unrotated)))
+
+    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
+    _fill_required_codes(SpecRecs, SampRecs, MeasOuts, citations)
     con = cb.Contribution(output_dir_path, read_tables=[])
 
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
     con.add_magic_table_from_data(dtype='samples', data=SampRecs)
     con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
     con.add_magic_table_from_data(dtype='locations', data=LocRecs)
-    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
     con.add_magic_table_from_data(dtype='measurements', data=MeasOuts)
 
     con.tables['specimens'].write_magic_file(custom_name=spec_file,dir_path=dir_path)
@@ -6155,6 +6393,7 @@ def iodp_samples(samp_file, output_samp_file=None, output_dir_path='.',
         text_key = "Text identifier"
     elif "Text ID" in keys:
         text_key = "Text ID"
+    date_key = ""
     if "Sample Date Logged" in keys:
         date_key = "Sample Date Logged"
     elif "Sample date logged" in keys:
@@ -6224,29 +6463,21 @@ def iodp_samples(samp_file, output_samp_file=None, output_dir_path='.',
                     SampRec['sample_volume'] = '1'
                 if comp_depth_key != "":
                     SampRec[composite_depth] = ODPRec[comp_depth_key]
-                dates = ODPRec[date_key].split()
-                if '/' in dates[0]:  # have a date
-                    mmddyy = dates[0].split('/')
-                    yyyy = '20' + mmddyy[2]
-                    mm = mmddyy[0]
-                    if len(mm) == 1:
-                        mm = '0' + mm
-                    dd = mmddyy[1]
-                    if len(dd) == 1:
-                        dd = '0' + dd
-                    date = yyyy + ':' + mm + ':' + \
-                        dd + ':' + dates[1] + ":00.00"
-                else:
-                    date = ""
+                date = ""
+                if date_key:
+                    date = iodp_sample_date(ODPRec[date_key], utc=(date_key == "Timestamp (UTC)"),
+                                            data_model_num=data_model_num)
                 SampRec[timestamp] = date
                 if data_model_num == 3:
                     # MagIC 3 keeps these in the specimens, sites and locations tables
                     volume = SampRec.pop('sample_volume')
                     if ODPRec[volume_key] == "":
                         volume = ""  # unknown
+                    # the specimen is the sample (method codes as in iodp_samples_csv)
                     SpecRecs.append({'specimen': SampRec[sample_name],
                                      'sample': SampRec[sample_name],
-                                     'volume': volume, 'citations': "This study"})
+                                     'volume': volume, 'citations': "This study",
+                                     'method_codes': SampRec[method_codes]})
                     SiteRec = {'site': SampRec[site_name],
                                'location': SampRec.pop(location_name),
                                'core_depth': SampRec.pop(core_depth),
@@ -6281,6 +6512,42 @@ def iodp_samples(samp_file, output_samp_file=None, output_dir_path='.',
             recs, _ = pmag.fillkeys(recs)
             pmag.magic_write(out, recs, dtype)
     return True, samp_out
+
+
+def iodp_sample_date(value, utc=False, data_model_num=3):
+    """
+    Convert the date of a LIMS sample export to a MagIC timestamp.
+
+    LIMS sample exports give the date the sample was logged as M/D/YY H:MM
+    (e.g. 6/18/10 14:02, Exp. 318) or YYYY-MM-DD HH:MM:SS (LORE, 2019). Only
+    the "Timestamp (UTC)" column states its time zone; the "Date sample
+    logged" columns do not, so their timestamps are written without one.
+
+    Args:
+        value (str): the date as given in the file
+        utc (bool): the column is in UTC, default False
+        data_model_num (int): MagIC data model, 3 (ISO 8601) or 2
+            (yyyy:mm:dd:hh:mm:ss.00), default 3
+
+    Returns:
+        str: the timestamp, or "" if the value is blank or not a date
+    """
+    value = value.strip().strip('"')
+    if not value:
+        return ""
+    for fmt in ['%m/%d/%y %H:%M', '%m/%d/%Y %H:%M', '%m/%d/%y %H:%M:%S', '%m/%d/%Y %H:%M:%S',
+                '%Y-%m-%d %H:%M:%S', '%Y-%m-%d %H:%M', '%Y-%m-%dT%H:%M:%S']:
+        try:
+            date = datetime.datetime.strptime(value, fmt)
+            break
+        except ValueError:
+            continue
+    else:
+        print('-W- could not read the date {}; the timestamp is left blank'.format(value))
+        return ""
+    if int(data_model_num) == 2:
+        return date.strftime('%Y:%m:%d:%H:%M:%S.00')
+    return date.strftime('%Y-%m-%dT%H:%M:%S') + ('Z' if utc else '')
 
 
 def iodp_sample_names(df):
@@ -6678,6 +6945,7 @@ def iodp_srm_lore(srm_file, dir_path=".", input_dir_path="",noave=False,comp_dep
         return False, 'input file not found: ' + srm_file
     spec_file = pmag.resolve_file_name(spec_file, dir_path)
     in_df=pd.read_csv(srm_file,header=0)
+    in_df.columns=[iodp_header_label(col) for col in in_df.columns]
     lore_columns=['Timestamp (UTC)','Treatment Type','Treatment Value','Test No.',
                   'Declination background & drift corrected (deg)',
                   'Inclination background & drift corrected (deg)',
@@ -6751,19 +7019,27 @@ def iodp_srm_lore(srm_file, dir_path=".", input_dir_path="",noave=False,comp_dep
 
 def iodp_header_label(label):
     """
-    Spell the degree sign in a column label of an IODP LIMS export as 'deg'.
+    Bring a column label of an IODP LIMS export to the spelling the IODP
+    converters look up.
 
     LIMS exports give the unit of an angle as (deg) or (\u00b0), and a UTF-8 file
-    read as Latin-1 or cp1252 gives (\u00c2\u00b0); iodp_srm looks the columns up by
-    their (deg) spelling.
+    read as Latin-1 or cp1252 gives (\u00c2\u00b0); the degree sign is spelled
+    'deg'. The exports IODP publishes on Zenodo (e.g. Exp. 352,
+    10.5281/zenodo.7502606; Exp. 374, 10.5281/zenodo.6515885) write
+    "background tray corrected", "background and drift corrected" and (Am^2)
+    where the shipboard and LORE exports write "background & tray corrected",
+    "background & drift corrected" and (Am\u00b2); these are spelled as the latter.
 
     Args:
         label (str): column label as read from the file
 
     Returns:
-        str: the label with each degree sign replaced by 'deg'
+        str: the label in the spelling the converters use
     """
-    return label.replace('\u00c2\u00b0', 'deg').replace('\u00b0', 'deg')
+    label = label.replace('\u00c2\u00b0', 'deg').replace('\u00b0', 'deg')
+    label = label.replace('background and drift corrected', 'background & drift corrected')
+    label = label.replace('background tray corrected', 'background & tray corrected')
+    return label.replace('(Am^2)', '(Am\u00b2)')
 
 
 ### IODP_srm_magic conversion (old)
@@ -7203,16 +7479,14 @@ def iodp_srm(csv_file="", dir_path=".", input_dir_path="",
         print("No .csv files were found")
         return (False, "No .csv files were found")
 
+    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
+    _fill_required_codes(SpecRecs, SampRecs, MeasOuts, citations)
     con = cb.Contribution(output_dir_path, read_tables=[])
 
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
     con.add_magic_table_from_data(dtype='samples', data=SampRecs)
     con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
     con.add_magic_table_from_data(dtype='locations', data=LocRecs)
-    #MeasSort=sorted(MeasRecs,key=lambda x: (x['specimen'], float(x['treat_ac_field'])))
-    #MeasSort=sorted(MeasRecs,key=lambda x: float(x['treat_ac_field']))
-    # MeasOuts=pmag.measurements_methods3(MeasSort,noave)
-    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
     con.add_magic_table_from_data(dtype='measurements', data=MeasOuts)
 
     con.write_table_to_file('specimens', custom_name=spec_file,dir_path=dir_path)
@@ -7853,6 +8127,29 @@ def irm(mag_file, output_dir_path="./", input_dir_path="./", citation="This stud
 
 ### JR6_jr6_magic conversion
 
+def _jr6_sample_conflicts(conflicts, what):
+    """
+    The message for jr6_jr6 and jr6_txt when specimens of one sample have
+    different orientations, so that no one sample orientation fits them.
+
+    Parameters
+    ----------
+    conflicts : list of (specimen, first specimen of the sample, sample)
+    what : str
+        what differs, e.g. 'orientations or bedding'
+
+    Returns
+    -------
+    str
+    """
+    pairs = ', '.join('{} and {} (sample {})'.format(*conflict) for conflict in conflicts[:5])
+    if len(conflicts) > 5:
+        pairs += ' and {} more'.format(len(conflicts) - 5)
+    return ('specimens of one sample have different {}: {}; the sample orientation would be '
+            'that of the first specimen only. Set specnum so that each sample is named '
+            'correctly (specnum=0: every specimen is its own sample)').format(what, pairs)
+
+
 def jr6_jr6(mag_file, dir_path=".", input_dir_path="",
             meas_file="measurements.txt", spec_file="specimens.txt",
             samp_file="samples.txt", site_file="sites.txt", loc_file="locations.txt",
@@ -7933,8 +8230,13 @@ def jr6_jr6(mag_file, dir_path=".", input_dir_path="",
         (right-hand rule, dip direction = strike + 90). A bedding dip of 0 is
         read as no bedding (REMA6 writes 0 0 when none was entered) and
         bed_dip_direction and bed_dip are left blank. The sample takes the
-        orientation and bedding of its first line; a warning is printed for
-        a specimen whose lines differ from it.
+        orientation and bedding of its first line. If another specimen of the
+        same sample (as named with specnum) starts with a different
+        orientation or bedding, the conversion stops and names the specimens:
+        set specnum so that they are different samples (specnum=0: each
+        specimen is its own sample). If the orientation or bedding of one
+        specimen changes between its lines, a warning is printed and the
+        sample keeps the first.
 
     """
 
@@ -7967,22 +8269,10 @@ def jr6_jr6(mag_file, dir_path=".", input_dir_path="",
 
     # format variables
     mag_file = pmag.resolve_file_name(mag_file, input_dir_path)
-    if samp_con.startswith("4"):
-        if "-" not in samp_con:
-            print("option [4] must be in form 4-Z where Z is an integer")
-            return False, "naming convention option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "4"
-    elif samp_con.startswith("7"):
-        if "-" not in samp_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "naming convention option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "7"
-    else:
-        Z = 1
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
     with open(mag_file,"r") as fin:
         # the same fixed-width fields in both layouts; on the JOIDES Resolution
@@ -8048,6 +8338,7 @@ def jr6_jr6(mag_file, dir_path=".", input_dir_path="",
     # put data into magic tables
     MagRecs, SpecRecs, SampRecs, SiteRecs, LocRecs = [], [], [], [], []
     orientations, warned = {}, []
+    first_specimen, conflicts, seen_specimens = {}, [], set()
     for rowNum, row in data.iterrows():
         MeasRec, SpecRec, SampRec, SiteRec, LocRec = {}, {}, {}, {}, {}
         specimen = row['specimen']
@@ -8102,10 +8393,17 @@ def jr6_jr6(mag_file, dir_path=".", input_dir_path="",
             SampRec['method_codes'] = meth_code
             SampRecs.append(SampRec)
             orientations[sample] = orientation
+            first_specimen[sample] = specimen
         elif sample in orientations and orientations[sample] != orientation and specimen not in warned:
             warned.append(specimen)
-            print('-W- {} has a different orientation or bedding from an earlier line of sample {}; '
-                  'the sample keeps the first'.format(specimen, sample))
+            if specimen not in seen_specimens:
+                # the first line of another specimen of this sample has a different
+                # orientation: the sample name (specnum) does not fit this file
+                conflicts.append((specimen, first_specimen[sample], sample))
+            else:
+                print('-W- {} has a different orientation or bedding from an earlier line of sample {}; '
+                      'the sample keeps the first'.format(specimen, sample))
+        seen_specimens.add(specimen)
         if site != "" and site not in [x['site'] if 'site' in list(x.keys()) else "" for x in SiteRecs]:
             SiteRec['site'] = site
             SiteRec['location'] = location
@@ -8187,13 +8485,19 @@ def jr6_jr6(mag_file, dir_path=".", input_dir_path="",
         MeasRec['method_codes'] = meas_type
         MagRecs.append(MeasRec)
 
+    if conflicts:
+        message = _jr6_sample_conflicts(conflicts, 'orientations or bedding')
+        print('-E- ' + message)
+        return False, message
+
+    MeasOuts = pmag.measurements_methods3(MagRecs, noave)
+    _fill_required_codes(SpecRecs, SampRecs, MeasOuts)
     con = cb.Contribution(output_dir_path, read_tables=[])
 
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
     con.add_magic_table_from_data(dtype='samples', data=SampRecs)
     con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
     con.add_magic_table_from_data(dtype='locations', data=LocRecs)
-    MeasOuts = pmag.measurements_methods3(MagRecs, noave)
     con.add_magic_table_from_data(dtype='measurements', data=MeasOuts)
 
     con.tables['specimens'].write_magic_file(custom_name=spec_file)
@@ -8238,7 +8542,10 @@ def jr6_txt(mag_file, dir_path=".", input_dir_path="",
     user : str
         user name, default ""
     specnum : int
-        number of characters to designate a specimen, default 0
+        number of characters to designate a specimen, default 1. If
+        specimens of one sample have different orientations, the
+        conversion stops and names them; set specnum=0 to make each
+        specimen its own sample
     samp_con : str
         sample/site naming convention, default '1', see info below
     location : str
@@ -8271,22 +8578,10 @@ def jr6_txt(mag_file, dir_path=".", input_dir_path="",
 
     # format variables
     mag_file = pmag.resolve_file_name(mag_file, input_dir_path)
-    if samp_con.startswith("4"):
-        if "-" not in samp_con:
-            print("option [4] must be in form 4-Z where Z is an integer")
-            return False, "naming convention option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "4"
-    elif samp_con.startswith("7"):
-        if "-" not in samp_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "naming convention option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "7"
-    else:
-        Z = 1
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
     # create data holders
     MeasRecs, SpecRecs, SampRecs, SiteRecs, LocRecs = [], [], [], [], []
@@ -8304,6 +8599,7 @@ def jr6_txt(mag_file, dir_path=".", input_dir_path="",
     n = 0
     end = False
     orientations, warned = {}, []
+    first_specimen, conflicts, seen_specimens = {}, [], set()
     # loop through records
     while not end:
         first_line = data[n].split()
@@ -8385,10 +8681,15 @@ def jr6_txt(mag_file, dir_path=".", input_dir_path="",
         orientation = (float(specimenAngleDec), float(specimenAngleInc), orient_param2, orient_param3)
         if sample in orientations and orientations[sample] != orientation and specimen not in warned:
             warned.append(specimen)
-            print('-W- {} has a different orientation from an earlier block of sample {}; '
-                  'the sample keeps the first'.format(specimen, sample))
+            if specimen not in seen_specimens:
+                conflicts.append((specimen, first_specimen[sample], sample))
+            else:
+                print('-W- {} has a different orientation from an earlier block of sample {}; '
+                      'the sample keeps the first'.format(specimen, sample))
+        seen_specimens.add(specimen)
         if sample != "" and sample not in [x['sample'] if 'sample' in list(x.keys()) else "" for x in SampRecs]:
             orientations[sample] = orientation
+            first_specimen[sample] = specimen
             SampRec['sample'] = sample
             SampRec['site'] = site
             SampRec["citations"] = "This study"
@@ -8481,13 +8782,19 @@ def jr6_txt(mag_file, dir_path=".", input_dir_path="",
 
         # end of data while loop
 
+    if conflicts:
+        message = _jr6_sample_conflicts(conflicts, 'orientations')
+        print('-E- ' + message)
+        return False, message
+
+    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
+    _fill_required_codes(SpecRecs, SampRecs, MeasOuts)
     con = cb.Contribution(output_dir_path, read_tables=[])
 
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
     con.add_magic_table_from_data(dtype='samples', data=SampRecs)
     con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
     con.add_magic_table_from_data(dtype='locations', data=LocRecs)
-    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
     con.add_magic_table_from_data(dtype='measurements', data=MeasOuts)
 
     con.tables['specimens'].write_magic_file(custom_name=spec_file,dir_path=dir_path)
@@ -8678,20 +8985,10 @@ def k15(k15file, dir_path='.', input_dir_path='',
 # pick off stuff from command line
     Z = ""
     sample_naming_con = str(sample_naming_con)
-    if sample_naming_con.startswith("4"):
-        if "-" not in sample_naming_con:
-            print("option [4] must be in form 4-Z where Z is an integer")
-            return False, "option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = sample_naming_con.split("-")[1]
-            sample_naming_con = "4"
-    elif sample_naming_con.startswith("7"):
-        if "-" not in sample_naming_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = sample_naming_con.split("-")[1]
-            sample_naming_con = "7"
+    sample_naming_con, Z, message = pmag.parse_samp_con(sample_naming_con)
+    if message:
+        print(message)
+        return False, message
     if sample_naming_con == '6':
         Samps, filetype = pmag.magic_read(
             os.path.join(input_dir_path, samp_table_name + ".txt"))
@@ -9034,6 +9331,8 @@ def k15(k15file, dir_path='.', input_dir_path='',
                 k15, linecnt = [], 0
                 MeasRec, SpecRec, SampRec, SiteRec, AnisRec, ResRec = {}, {}, {}, {}, {}, {}
 
+    if data_model_num == 3:
+        _fill_required_codes([], SampRecs, [])
     # samples
     pmag.magic_write(samp_file, SampRecs, samp_table_name)
     # specimens / rmag_anisotropy / rmag_results
@@ -9044,6 +9343,7 @@ def k15(k15file, dir_path='.', input_dir_path='',
         for SpecRec in SpecRecs:
             for key in (site_name_col, loc_name_col):
                 SpecRec.pop(key, None)
+        _fill_required_codes(SpecRecs, [], MeasRecs)
         SpecRecs, keys = pmag.fillkeys(SpecRecs)
         pmag.magic_write(aniso_outfile, SpecRecs, 'specimens')
         pmag.magic_write(site_file, SiteRecs, site_table_name)
@@ -9259,20 +9559,10 @@ def kly4s(infile, specnum=0, locname="unknown", inst='SIO-KLY4S',
         meas_temp_col = "measurement_temp"
 
     # validate variables
-    if "4" in samp_con[0]:
-        if "-" not in samp_con:
-            print("option [4] must be in form 4-Z where Z is an integer")
-            return False, "option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "4"
-    if "7" in samp_con[0]:
-        if "-" not in samp_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "7"
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
     try:
         file_input = open(amsfile, 'r')
@@ -9581,6 +9871,11 @@ def kly4s(infile, specnum=0, locname="unknown", inst='SIO-KLY4S',
         full_SpecRecs, keys = pmag.fillkeys(full_SpecRecs)
         SpecRecs = full_SpecRecs
         print('anisotropy data added to specimen records')
+    if data_model_num == 3:
+        # only the specimens of this file: those of a specimens file appended to keep their codes
+        measured = set(rec.get(spec_name_col) for rec in MeasRecs)
+        _fill_required_codes([rec for rec in SpecRecs if rec.get(spec_name_col) in measured],
+                             SampRecs, MeasRecs)
     if AppSpec:
         pmag.magic_write(spec_infile, SpecRecs, spec_table_name)
         print('specimen information appended to {}'.format(spec_infile))
@@ -9642,7 +9937,7 @@ def ldeo(magfile, dir_path=".", input_dir_path="",
             "8" synthetic - has no site name
             "9" ODP naming convention
 
-    codelist : colon delimited string of lab protocols (e.g., codelist="AF"), default ""
+    codelist : colon delimited string of lab protocols (e.g., codelist="AF"), required
         AF:  af demag
         T: thermal including thellier but not trm acquisition
         S: Shaw method
@@ -9654,9 +9949,9 @@ def ldeo(magfile, dir_path=".", input_dir_path="",
         G: triple AF demag (GRM protocol)
     coil : 1,2, or 3 unist of IRM field in volts using ASC coil #1,2 or 3, default ""
     arm_labfield : dc field for ARM in tesla, default 50e-6
-    peakfield : peak af field for ARM, default 873.
-    trm_peakT : peak temperature for TRM, default 0
-    labfield : lab field in tesla for TRM, default 0
+    peakfield : peak af field for ARM in tesla, default 0
+    trm_peakT : peak temperature for TRM in kelvin, default 873.
+    labfield : lab field in microtesla for TRM, default 0
     phi, theta : direction of lab field, default 0, 0
     mass_or_vol : is the parameter in the file mass 'm' or volume 'v', default "v"
     noave : boolean, if False, average replicates, default False
@@ -9680,9 +9975,9 @@ def ldeo(magfile, dir_path=".", input_dir_path="",
 
     # format/organize variables
     input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, dir_path)
-    labfield = int(labfield) * 1e-6
-    phi = int(phi)
-    theta = int(theta)
+    labfield = float(labfield) * 1e-6  # microtesla to tesla
+    phi = float(phi)
+    theta = float(theta)
     specnum = - int(specnum)
 
     if magfile:
@@ -9697,25 +9992,16 @@ def ldeo(magfile, dir_path=".", input_dir_path="",
         return False, "mag_file field is required option"
 
     samp_con = str(samp_con)
-    if "4" in samp_con:
-        if "-" not in samp_con:
-            print(
-                "naming convention option [4] must be in form 4-Z where Z is an integer")
-            return False, "naming convention option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "4"
-    elif "7" in samp_con:
-        if "-" not in samp_con:
-            print(
-                "naming convention option [7] must be in form 7-Z where Z is an integer")
-            return False, "naming convention option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "4"
-    else:
-        Z = 1
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
+    if not codelist:
+        # the file does not say what its steps are; without a codelist every step would be
+        # read as an NRM and averaged into one
+        print("-E- codelist is required (e.g. codelist='AF' or 'T')")
+        return False, "codelist is required (e.g. codelist='AF' or 'T')"
     codes = codelist.split(':')
     if "AF" in codes:
         demag = 'AF'
@@ -9755,11 +10041,12 @@ def ldeo(magfile, dir_path=".", input_dir_path="",
     if demag == "T" and "ANI" in codes:
         methcode = "LP-AN-TRM"
     if demag == "AF" and "ANI" in codes:
-        methcode = "LP-AN-ARM"
-        if labfield == 0:
-            labfield = 50e-6
-        if peakfield == 0:
-            peakfield = .180
+        # the AARM branch below reads a position code from the treatment that is never
+        # parsed (it raised a NameError), and the LDEO coding of AARM positions is not
+        # documented
+        message = "AF anisotropy (AARM) files are not supported by the LDEO converter"
+        print("-E- " + message)
+        return False, message
     MeasRecs, SpecRecs, SampRecs, SiteRecs, LocRecs = [], [], [], [], []
     version_num = pmag.get_version()
     # find start of data:
@@ -9795,7 +10082,7 @@ def ldeo(magfile, dir_path=".", input_dir_path="",
             if mass > 0:
                 # convert to SI (assume Bartington, 10-5 SI)
                 susc_chi_mass = '%10.3e' % (
-                    float(rec[11])*1e-5) / mass
+                    float(rec[11])*1e-5 / mass)
             else:
                 # convert to SI (assume Bartington, 10-5 SI)
                 susc_chi_mass = '%10.3e' % (float(rec[11])*1e-5)
@@ -9805,12 +10092,17 @@ def ldeo(magfile, dir_path=".", input_dir_path="",
         if specimen != "" and specimen not in [x['specimen'] if 'specimen' in list(x.keys()) else "" for x in SpecRecs]:
             SpecRec['specimen'] = specimen
             SpecRec['sample'] = sample
+            # SUSC and M/V of 0 mean not measured: leave them blank
             if mass_or_vol == 'v':
-                SpecRec["susc_chi_volume"] = susc_chi_volume
-                SpecRec["volume"] = volume
+                if float(rec[11]) != 0:
+                    SpecRec["susc_chi_volume"] = susc_chi_volume
+                if volume > 0:
+                    SpecRec["volume"] = volume
             else:
-                SpecRec["susc_chi_mass"] = susc_chi_mass
-                SpecRec["magn_mass"] = mass
+                if float(rec[11]) != 0:
+                    SpecRec["susc_chi_mass"] = susc_chi_mass
+                if mass > 0:
+                    SpecRec["weight"] = mass
             SpecRecs.append(SpecRec)
         if sample != "" and sample not in [x['sample'] if 'sample' in list(x.keys()) else "" for x in SampRecs]:
             SampRec['sample'] = sample
@@ -9831,10 +10123,13 @@ def ldeo(magfile, dir_path=".", input_dir_path="",
             LocRecs.append(LocRec)
 
         # fill measurements
-        if mass_or_vol == 'v':
-            MeasRec["susc_chi_volume"] = susc_chi_volume
-        else:
-            SpecRec["susc_chi_mass"] = susc_chi_mass
+        # SUSC 0 means not measured: a susceptibility on a row makes measurements_methods3 add
+        # LP-X, and pmag.find_dmag_rec and Demag GUI then leave the step out
+        if float(rec[11]) != 0:
+            if mass_or_vol == 'v':
+                MeasRec["susc_chi_volume"] = susc_chi_volume
+            else:
+                MeasRec["susc_chi_mass"] = susc_chi_mass
         MeasRec["treat_temp"] = '%8.3e' % (273)  # room temp in kelvin
         MeasRec["meas_temp"] = '%8.3e' % (273)  # room temp in kelvin
         MeasRec["treat_ac_field"] = '0'
@@ -9919,11 +10214,12 @@ def ldeo(magfile, dir_path=".", input_dir_path="",
 
     con = cb.Contribution(output_dir_path, read_tables=[])
 
+    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
+    _fill_required_codes(SpecRecs, SampRecs, MeasOuts)
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
     con.add_magic_table_from_data(dtype='samples', data=SampRecs)
     con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
     con.add_magic_table_from_data(dtype='locations', data=LocRecs)
-    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
     con.add_magic_table_from_data(dtype='measurements', data=MeasOuts)
 
     con.tables['specimens'].write_magic_file(custom_name=spec_file)
@@ -10236,8 +10532,10 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
     # Read file and sort data by specimen
     # -----------------------------------
 
+    livdb_files = []
     for files in os.listdir(input_dir_path):
         if files.endswith(".livdb") or files.endswith(".livdb.csv") or files.endswith(".csv"):
+            livdb_files.append(files)
             fname = os.path.join(input_dir_path, files)
             print("Open file: ", fname)
             fin = open(fname, 'r')
@@ -10333,6 +10631,7 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
                             tmp_data[meas_codes[i]] = this_line_data[i]
                         Data[specimen][Experiment_Type]['meas_data'].append(
                             tmp_data)
+            fin.close()
 
             # -----------------------------------
             # Convert to MagIC
@@ -10415,23 +10714,26 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
                             # room temp in kelvin
                             MagRec[meas_temp_col] = '273.'
 
-                            # Date and time
-                            if "-" in meas_line['Measurement Date']:
-                                date = meas_line['Measurement Date'].strip(
-                                    "\"").split('-')
-                            elif "/" in meas_line['Measurement Date']:
-                                date = meas_line['Measurement Date'].strip(
-                                    "\"").split('/')
-                            else:
-                                print(
-                                    "-E- ERROR: line no. %i please use one of the following convention for date: MM-DD-YYYY or MM/DD/YYYY" % i)
-                            yyyy = date[2]
-                            dd = date[1]
-                            mm = date[0]
-                            hour = meas_line['Measurement Time'].strip(
-                                "\"")
-                            MagRec[date_col] = yyyy + \
-                                ':'+mm+":"+dd+":"+hour
+                            # Date (MM-DD-YYYY or MM/DD/YYYY) and time, written as ISO 8601
+                            # (local time; the files do not give a time zone). LIVDB writes
+                            # 99/99/9999 and 99:99 when there is no date: leave it blank
+                            date = meas_line['Measurement Date'].strip().strip("\"")
+                            hour = meas_line['Measurement Time'].strip().strip("\"")
+                            MagRec[date_col] = ""
+                            if not date.startswith("99"):
+                                stamp = None
+                                for fmt in ("%m-%d-%Y %H:%M:%S", "%m/%d/%Y %H:%M:%S",
+                                            "%m-%d-%Y %H:%M", "%m/%d/%Y %H:%M"):
+                                    try:
+                                        stamp = datetime.datetime.strptime(date + " " + hour, fmt)
+                                        break
+                                    except ValueError:
+                                        continue
+                                if stamp is None:
+                                    print("-W- specimen {}: could not read the date and time '{} {}'; "
+                                          "timestamp left blank".format(specimen, date, hour))
+                                else:
+                                    MagRec[date_col] = stamp.strftime("%Y-%m-%dT%H:%M:%S")
 
                             # lab field data: distinguish between PI experiments to AF/Thermal
                             if Experiment_Type == "TH-D" or Experiment_Type == "AF-D":
@@ -10463,7 +10765,7 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
                                 treatment = meas_line['TH Demag/Remag Peak Temperature']
                             elif "AF-" in Experiment_Type:
                                 MagRec[ac_field_col] = '%8.3e' % (
-                                    float(meas_line['TH Demag/Remag Peak Temperature'])*1e-3)  # peak field in tesla
+                                    float(meas_line['AF Demag/Remag Peak Field'])*1e-3)  # peak field in tesla
                                 treatment = meas_line['AF Demag/Remag Peak Field']
 
                             # -----------------------------------
@@ -10682,14 +10984,11 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
                             # -----------------------------------
 
                             if Experiment_Type in ['TH-D']:
-                                # first line
-                                if len(experiment_treatments) == 0 and lab_treatment == "":
-                                    if float(treatment) == 0:
-                                        lab_treatment = "LT-NO"
-                                    else:
-                                        lab_treatment = "LT-T-Z"
+                                # the NRM step (found above, or a treatment of 0) is LT-NO
+                                lab_protocols_string = "LP-DIR-T"
+                                if lab_treatment == "LT-NO" or float(treatment) == 0:
+                                    lab_treatment = "LT-NO"
                                 else:
-                                    lab_protocols_string = "LP-DIR-T"
                                     lab_treatment = "LT-T-Z"
 
                                 # experiment_treatments.append(treatment)
@@ -10699,14 +10998,11 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
                             # -----------------------------------
 
                             if Experiment_Type in ['AF-D']:
-                                # first line
-                                if len(experiment_treatments) == 0 and lab_treatment == "":
-                                    if float(treatment) == 0:
-                                        lab_treatment = "LT-NO"
-                                    else:
-                                        lab_treatment = "LT-AF-Z"
+                                # the NRM step (found above, or a peak field of 0) is LT-NO
+                                lab_protocols_string = "LP-DIR-AF"
+                                if lab_treatment == "LT-NO" or float(treatment) == 0:
+                                    lab_treatment = "LT-NO"
                                 else:
-                                    lab_protocols_string = "LP-DIR-AF"
                                     lab_treatment = "LT-AF-Z"
 
                             experiment_treatments.append(treatment)
@@ -10766,10 +11062,14 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
                             ErRec[spec_azimuth_col] = ""
                         ErRec[spec_height_col] = header_line['Height']
                         ErRec[spec_descr_col] = header_line['Specimen/Experiment Comment']
+                        # Sample Volume is in cc; 0, 999 and -99 mean not given
                         try:
-                            ErRec[spec_vol_col] = "%f" % float(
-                                header_line['Sample Volume'])*1e-6
-                        except:
+                            sample_volume = float(header_line['Sample Volume'])
+                        except ValueError:
+                            sample_volume = 0
+                        if sample_volume > 0 and sample_volume != 999:
+                            ErRec[spec_vol_col] = "%e" % (sample_volume*1e-6)
+                        else:
                             ErRec[spec_vol_col] = ""
 
                         ErRec[spec_density_col] = header_line['Sample Density']
@@ -10781,7 +11081,26 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
                                 specimen_headers.append(key)
 
 
-    fin.close()
+    if not MagRecs:
+        if livdb_files:
+            message = "no measurements of a supported experiment type in {}".format(", ".join(livdb_files))
+        else:
+            message = "no .livdb, .livdb.csv or .csv files in {}".format(input_dir_path)
+        print("-E- " + message)
+        return False, message
+    # LIVDB writes 999 (phi) and 99 (theta), or -99, where the field direction is not
+    # given; MagIC wants a blank, and phi in 0-360
+    for rec in MagRecs:
+        for col, placeholders in [(dc_field_phi_col, (999, -99)), (dc_field_theta_col, (99, -99))]:
+            value = str(rec.get(col, "")).strip()
+            try:
+                number = float(value)
+            except ValueError:  # blank, or not a number: keep as in the file
+                continue
+            if number in placeholders:
+                rec[col] = ""
+            elif col == dc_field_phi_col:
+                rec[col] = "%g" % (number % 360)
     # -------------------------------------------
     #  measurements.txt
     # -------------------------------------------
@@ -10802,6 +11121,8 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
                         'locations': loc_out}
     con = cb.Contribution(output_dir_path, custom_filenames=custom_filenames)
     con.propagate_measurement_info()
+    if data_model_num == 3:
+        _fill_required_codes_in_contribution(con)
     # remove invalid columns
     con.remove_non_magic_cols()
     # write all data out to file
@@ -10991,6 +11312,7 @@ def mini(magfile, dir_path='.', meas_file='measurements.txt',
         con = cb.Contribution(dir_path, read_tables=['measurements'],
                               custom_filenames={'measurements': meas_file})
         con.propagate_measurement_info()
+        _fill_required_codes_in_contribution(con)
         for table in con.tables:
             con.write_table_to_file(table)
     print("results put in ", meas_file)
@@ -11026,7 +11348,8 @@ def mst(infile, spec_name='unknown', dir_path=".", input_dir_path="",
     samp_con : str
         sample/site naming convention, default '1', see info below
     labfield : float
-        DC_FIELD in Tesla, default : .5
+        field applied during the measurement in tesla, written to
+        meas_field_dc, default : .5
     location : str
         location name, default "unknown"
     syn : bool
@@ -11098,7 +11421,7 @@ def mst(infile, spec_name='unknown', dir_path=".", input_dir_path="",
     if data_model_num == 2:
         loc_col = "er_location_name"
         software_col = "magic_software_packages"
-        treat_dc_col = "treatment_dc_field"
+        field_dc_col = "treatment_dc_field"
         meas_temp_col = "measurement_temp"
         meth_codes_col = "magic_method_codes"
         meas_magnitude_col = "measurement_magnitude"
@@ -11118,7 +11441,7 @@ def mst(infile, spec_name='unknown', dir_path=".", input_dir_path="",
     else:
         loc_col = "location"
         software_col = "software_packages"
-        treat_dc_col = "treat_dc_field"
+        field_dc_col = "meas_field_dc"  # the field applied during the measurement
         meas_temp_col = "meas_temp"
         meth_codes_col = "method_codes"
         meas_magnitude_col = "magn_uncal"
@@ -11145,7 +11468,7 @@ def mst(infile, spec_name='unknown', dir_path=".", input_dir_path="",
             if syn == 0:
                 MagRec[loc_col] = location
             MagRec[software_col] = version_num
-            MagRec[treat_dc_col] = labfield
+            MagRec[field_dc_col] = labfield
             rec = line.split()
             T = float(rec[0])
             MagRec[meas_temp_col] = '%8.3e' % (
@@ -11219,8 +11542,10 @@ def mst(infile, spec_name='unknown', dir_path=".", input_dir_path="",
     # try to extract location/site/sample/specimen info into tables
     con = cb.Contribution(dir_path, custom_filenames={'measurements': meas_file})
     con.propagate_measurement_info()
+    if data_model_num == 3:
+        _fill_required_codes_in_contribution(con, citation)
     for table in con.tables:
-        if table in ['measurements', 'samples', 'sites', 'locations']:
+        if table in ['measurements', 'specimens', 'samples', 'sites', 'locations']:
             # add in location name by hand
             if table == 'sites':
                 con.tables['sites'].df['location'] = location
@@ -11302,23 +11627,10 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
     samp_con = str(samp_con)
     version_num = pmag.get_version()
 
-    if "4" in samp_con:
-        if "-" not in samp_con:
-            print(
-                "naming convention option [4] must be in form 4-Z where Z is an integer")
-            return False, "naming convention option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "4"
-    elif "7" in samp_con:
-        if "-" not in samp_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "naming convention option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "7"
-    else:
-        Z = 1
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
     # format variables
     mag_file = pmag.resolve_file_name(mag_file, input_dir_path)
@@ -11345,7 +11657,7 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
         sample = rec[0][:specnum]
     else:
         sample = rec[0]
-    if int(samp_con) < 6:
+    if samp_con != "6":
         site = pmag.parse_site(sample, samp_con, Z)
     else:
         if 'site' in list(SampRec.keys()):
@@ -11458,11 +11770,12 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
 
     con = cb.Contribution(output_dir_path, read_tables=[])
 
+    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
+    _fill_required_codes(SpecRecs, SampRecs, MeasOuts)
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
     con.add_magic_table_from_data(dtype='samples', data=SampRecs)
     con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
     con.add_magic_table_from_data(dtype='locations', data=LocRecs)
-    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
     con.add_magic_table_from_data(dtype='measurements', data=MeasOuts)
 
     con.tables['specimens'].write_magic_file(custom_name=spec_file,dir_path=dir_path)
@@ -11827,6 +12140,8 @@ def rs3(mag_file="", dir_path=".", input_dir_path="",
             C row flagged O    DE-BFL-O  (origin included as a point), or DE-BFL-A (see below)
             C row flagged A    DE-BFL    (anchored to the last step; said in the description)
             G row              DE-BFP    (direction is the pole of the plane)
+        A G row with every direction 0.0 (a great circle saved without a
+        pole) is left out, with a warning.
         Remasoft offers "Include ORIGIN" and "Anchor to last point" for a line,
         and both together anchor it to the origin. Each line flagged OA, O or
         not flagged is recalculated in specimen coordinates from the steps
@@ -11967,6 +12282,16 @@ def rs3(mag_file="", dir_path=".", input_dir_path="",
             sample = specimen[:specnum]
         else:
             sample = specimen
+        # Remasoft can save a great circle with every direction 0.0, that is
+        # without a pole; it is left out (before any rotation for P1 = 3 or 9)
+        poleless = [fit['ID'] == 'G' and all(not fit[key] for key in
+                                             ('Dsp', 'Isp', 'Dge', 'Ige', 'Dtc', 'Itc', 'Dfc', 'Ifc'))
+                    for fit in fits]
+        if any(poleless):
+            print('-W- {}: great circle {} is stored without a pole (every direction 0.0) and is '
+                  'left out'.format(file_name, ', '.join(fit['name'] for fit, no_pole in zip(fits, poleless)
+                                                          if no_pole)))
+            fits = [fit for fit, no_pole in zip(fits, poleless) if not no_pole]
         if head.get('Site'):
             site = head['Site']
         else:
@@ -12484,24 +12809,10 @@ def sio(mag_file, dir_path=".", input_dir_path="",
         return False, "mag_file field is required option"
     if specnum != 0:
         specnum = -specnum
-    if "4" == samp_con[0]:
-        if "-" not in samp_con:
-            print(
-                "naming convention option [4] must be in form 4-Z where Z is an integer")
-            print('---------------')
-            return False, "naming convention option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "4"
-    if "7" == samp_con[0]:
-        if "-" not in samp_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "7"
-    else:
-        Z = 0
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
     if codelist:
         codes = codelist.split(':')
@@ -13007,6 +13318,8 @@ def sio(mag_file, dir_path=".", input_dir_path="",
             # print MeasRec['treat_temp']
             MeasRecs.append(MeasRec)
 
+    MeasOuts = pmag.measurements_methods3(MeasRecs, noave=noave)
+    _fill_required_codes(SpecRecs, SampRecs, MeasOuts)
     con = cb.Contribution(output_dir_path, read_tables=[])
 
     # create MagIC tables
@@ -13016,7 +13329,6 @@ def sio(mag_file, dir_path=".", input_dir_path="",
     con.add_magic_table_from_data(dtype='locations', data=LocRecs)
     #for rec in MeasRecs: 
     #    print (float(rec['treat_temp'])-273,rec['method_codes'])
-    MeasOuts = pmag.measurements_methods3(MeasRecs, noave=False)
     #for rec in MeasOuts:
     #    print (float(rec['treat_temp'])-273,rec['method_codes'])
 
@@ -13103,13 +13415,10 @@ def s_magic(sfile, anisfile="specimens.txt", dir_path=".", atype="AMS",
     con, Z = "", 1
     if samp_con:
         samp_con = str(samp_con)
-        if "4" in samp_con:
-            if "-" not in samp_con:
-                print("option [4] must be in form 4-Z where Z is an integer")
-                return False, "option [4] must be in form 4-Z where Z is an integer"
-            else:
-                Z = samp_con.split("-")[1]
-                samp_con = "4"
+        samp_con, Z, message = pmag.parse_samp_con(samp_con)
+        if message:
+            print(message)
+            return False, message
         if samp_con == '6':
             print("option [6] is not currently supported")
             return False, "naming convention option [6] is not currently supported"
@@ -13223,6 +13532,8 @@ def s_magic(sfile, anisfile="specimens.txt", dir_path=".", atype="AMS",
     # try to extract location/site/sample info into tables
     con = cb.Contribution(dir_path, custom_filenames={"specimens": anisfile})
     con.propagate_all_tables_info()
+    if data_model_num == 3:
+        _fill_required_codes_in_contribution(con, citation)
     for table in con.tables:
         if table in ['samples', 'sites', 'locations'] or \
                 (table == 'specimens' and data_model_num == 3):
@@ -13236,6 +13547,17 @@ def s_magic(sfile, anisfile="specimens.txt", dir_path=".", atype="AMS",
 
 
 ### SUFAR 4 ASC conversion
+
+def _rotate_s(s, angle):
+    """
+    Rotate a tensor in s format (s1..s6 = x11, x22, x33, x12, x23, x13) by angle
+    degrees about the z axis (declinations increase by angle).
+    """
+    a = pmag.s2a(s)
+    r = np.radians(angle)
+    R = np.array([[np.cos(r), -np.sin(r), 0.], [np.sin(r), np.cos(r), 0.], [0., 0., 1.]])
+    return list(pmag.a2s(R.dot(a).dot(R.T)))
+
 
 def sufar4(ascfile, meas_output='measurements.txt', spec_infile=None, 
            spec_outfile='specimens.txt', samp_outfile='samples.txt',
@@ -13280,7 +13602,8 @@ def sufar4(ascfile, meas_output='measurements.txt', spec_infile=None,
     input_dir_path : str
         input file directory IF different from dir_path, default ""
     or_con : int
-        Orientation convention, default is False
+        Orientation convention (see below), default False: the AGICO
+        orientation parameters of each block are used
     preserve_case : bool
         the default is to put names into lower case
 
@@ -13290,6 +13613,19 @@ def sufar4(ascfile, meas_output='measurements.txt', spec_infile=None,
 
     Info
     --------
+    Orientation:
+        By default Azi and Dip are read with the AGICO orientation parameters
+        (O.P. P1-P4) of each block, as in rs3 and the Remasoft manual: P3 and
+        P2 give the azimuth and dip of the 12 o'clock line of the frontal
+        side, which are written as the sample azimuth and dip; for P1 = 6 (the
+        fiducial mark at 6 o'clock) the opposite line is written; for P1 = 3
+        or 9 the specimen tensor is rotated by 30 * P1 degrees about the
+        specimen z axis, from the fiducial mark to the 12 o'clock line, which
+        the description of the record says. P4 is 0 if the bedding (F1) is
+        given as dip direction/dip, 90 if as strike (right-hand rule)/dip.
+        P1 and P3 must be 12, 3, 6 or 9, and P2 and P4 0 or 90. If or_con is
+        given, Azi and Dip are converted with that convention instead and
+        P1-P3 are not used.
     Sample naming convention:
         [1] XXXXY: where XXXX is an arbitrary length site designation and Y
             is the single character sample designation.  e.g., TG001a is the
@@ -13359,6 +13695,7 @@ def sufar4(ascfile, meas_output='measurements.txt', spec_infile=None,
     aniso_sigma_col = 'aniso_s_sigma'
     aniso_unit_col = 'aniso_s_unit'
     aniso_tilt_corr_col = 'aniso_tilt_correction'
+    aniso_description_col = 'description'
     meas_table_name = 'measurements'
     spec_table_name = 'specimens'
     samp_table_name = 'samples'
@@ -13374,20 +13711,10 @@ def sufar4(ascfile, meas_output='measurements.txt', spec_infile=None,
     samp_outfile = os.path.join(output_dir_path, samp_outfile)
     site_outfile = os.path.join(output_dir_path, site_outfile)
 
-    if "4" in sample_naming_con:
-        if "-" not in sample_naming_con:
-            print("option [4] must be in form 4-Z where Z is an integer")
-            return False, "option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = sample_naming_con.split("-")[1]
-            sample_naming_con = "4"
-    if "7" in sample_naming_con:
-        if "-" not in sample_naming_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = sample_naming_con.split("-")[1]
-            sample_naming_con = "7"
+    sample_naming_con, Z, message = pmag.parse_samp_con(sample_naming_con)
+    if message:
+        print(message)
+        return False, message
 
     if static_15_position_mode:
         spin = 0
@@ -13418,6 +13745,7 @@ def sufar4(ascfile, meas_output='measurements.txt', spec_infile=None,
         words = line.split()
         if "ANISOTROPY" in words:  # first line of data for the spec
             MeasRec, AniRec, SpecRec, SampRec, SiteRec = {}, {}, {}, {}, {}
+            bed_dip, dip_direction, rotation = "", "", 0.
             if specname:
                 if preserve_case:
                     specimen = ascfile.split('.')[0]+words[0]
@@ -13482,45 +13810,75 @@ def sufar4(ascfile, meas_output='measurements.txt', spec_infile=None,
             else:
                 AniRec[aniso_n_col] = "15"
         if 'Azi' in words and isspec == '0':
-            az = float(words[1])
-            P1 = float(words[4])
-            P2 = float(words[5])
-            P3 = float(words[6])
-            # P4 relates to a fabric or bedding measurement -- not dealt with
-            # here
-            P4 = float(words[7])
-            az = az + P1 * 360. / 12. - P3 * 360. / 12.
-            if az >= 360:
-                az = az - 360
-            elif az <= -360:
-                az = az + 360
-            labaz = az
-            if not or_con:SampRec[azimuth_col] = str(round(az, 1))
+            # AGICO orientation parameters (O.P.), as in the Remasoft manual:
+            # P1 clock position of the fiducial mark (specimen X axis), P2 0 if
+            # Dip is the dip of the frontal side, 90 if it is the plunge of the
+            # core axis, P3 clock position of the direction whose azimuth (Azi)
+            # was measured, P4 0 if the bedding is given as dip direction/dip,
+            # 90 if as strike (right-hand rule)/dip
+            field_az = float(words[1])
+            P1, P2, P3, P4 = [int(word) for word in words[4:8]]
+            if P1 not in (12, 3, 6, 9) or P3 not in (12, 3, 6, 9) or P2 not in (0, 90) or P4 not in (0, 90):
+                message = '{}: orientation parameters (O.P.) {} {} {} {} are not supported'.format(
+                    specimen, P1, P2, P3, P4)
+                print('-E- ' + message)
+                return False, message
         if 'Dip' in words:
             # convert actual volume to m^3 from cm^3
             SpecRec[spec_volume_col] = '%8.3e' % (float(words[10]) * 1e-6)
-            dip = float(words[1])
-            if P2 == 90:
-                dip = dip - 90.
-            labdip = dip
-            if not or_con:SampRec[samp_dip_col] = str(round(dip, 1))
+            field_dip = float(words[1])
+            if or_con:
+                # the orientation convention given replaces P1-P3: Azi and Dip
+                # are read as mag_azimuth and field_dip of that convention
+                lab_orientation = pmag.orient(field_az, field_dip, or_con)
+                if lab_orientation is None:
+                    message = 'orientation convention {} is not supported'.format(or_con)
+                    print('-E- ' + message)
+                    return False, message
+                labaz, labdip = lab_orientation
+            else:
+                # azimuth and dip of the 12 o'clock line of the frontal side
+                labaz = (field_az - 30. * P3) % 360.
+                if P2 == 90:
+                    labdip = field_dip - 90.
+                else:
+                    labdip = -field_dip
+                if P1 == 6:
+                    # the X axis is the opposite line
+                    labaz, labdip = (labaz + 180.) % 360., -labdip
+                elif P1 in (3, 9):
+                    # rotate the specimen tensor from the fiducial mark to the 12 o'clock line
+                    rotation = 30. * P1
+            labdip = labdip + 0.  # no -0.0
+            SampRec[azimuth_col] = str(round(labaz, 1))
+            SampRec[samp_dip_col] = str(round(labdip, 1))
         if 'T1' in words and 'F1' in words:
             k += 2  # read in fourth line down
             line = Data[k]
             rec = line.split()
             dd = rec[1].split('/')
-            dip_direction = int(dd[0]) + 90
+            dip_direction = float(dd[0]) % 360.
+            if P4 == 90:  # strike, right-hand rule
+                dip_direction = (dip_direction + 90.) % 360.
             SampRec[bed_dip_direction_col] = '%i' % (dip_direction)
             SampRec[bed_dip_col] = dd[1]
             bed_dip = float(dd[1])
         if "Mean" in words:
+            # SUFAR: field, mean susceptibility, error; SAFYR and Safyr: field,
+            # frequency (F1, F2, F3), mean, error; SUSAR: mean, norming factor, error
+            susar = words[0] == 'Mean'
             k += 4  # read in fourth line down
             line = Data[k]
             rec = line.split()
-            MeasRec[chi_vol_col] = rec[1]
-            sigma = .01 * float(rec[2]) / 3.
+            if susar:
+                mean, err = rec[0], rec[2]
+            elif rec[1].startswith('F'):
+                mean, err = rec[2], rec[3]
+            else:
+                mean, err = rec[1], rec[2]
+            MeasRec[chi_vol_col] = mean
+            sigma = .01 * float(err) / 3.
             AniRec[aniso_sigma_col] = '%7.4f' % (sigma)
-            AniRec[aniso_unit_col] = 'SI'
         if "factors" in words:
             k += 4  # read in second line down
             line = Data[k]
@@ -13538,6 +13896,11 @@ def sufar4(ascfile, meas_output='measurements.txt', spec_infile=None,
             s5_val = '%7.4f' % (float(rec[6]) / 3.)
             s6_val = '%7.4f' % (float(rec[7]) / 3.)
             vals = (s1_val, s2_val, s3_val, s4_val, s5_val, s6_val)
+            if rotation:
+                rotated = _rotate_s([float(v) for v in vals], rotation)
+                vals = tuple('%7.4f' % v for v in rotated)
+                AniRec[aniso_description_col] = ("tensor rotated by {:.0f} degrees about the specimen z axis, "
+                                                 "from the fiducial mark to the 12 o'clock line (AGICO P1 = {})").format(rotation, P1)
             AniRec['aniso_s'] = ":".join([v.strip() for v in vals])
             #
             AniRec[aniso_tilt_corr_col] = '-1'
@@ -13547,19 +13910,10 @@ def sufar4(ascfile, meas_output='measurements.txt', spec_infile=None,
                 AniRecG[key] = AniRec[key]
             for key in list(AniRec.keys()):
                 AniRecT[key] = AniRec[key]
-            if or_con: 
-                az,dip=pmag.orient(labaz,labdip,or_con)
-                SampRec[samp_dip_col]=str(round(dip,1))
-                SampRec[azimuth_col]=str(round(az,1))
-                labaz = az
-                labdip = dip
-            sbar = []
-            sbar.append(float(s1_val))
-            sbar.append(float(s2_val))
-            sbar.append(float(s3_val))
-            sbar.append(float(s4_val))
-            sbar.append(float(s5_val))
-            sbar.append(float(s6_val))
+            # the rotation note is about the specimen coordinates only
+            AniRecG.pop(aniso_description_col, None)
+            AniRecT.pop(aniso_description_col, None)
+            sbar = [float(v) for v in vals]
             sbarg = pmag.dosgeo(sbar, labaz, labdip)
             s1_g = '%12.10f' % (sbarg[0])
             s2_g = '%12.10f' % (sbarg[1])
@@ -13620,6 +13974,7 @@ def sufar4(ascfile, meas_output='measurements.txt', spec_infile=None,
             full_SpecOut, keys = pmag.fillkeys(full_SpecOut)
         else:
             full_SpecOut = SpecOut
+    _fill_required_codes(full_SpecOut, SampRecs, MeasRecs)
     pmag.magic_write(spec_outfile, full_SpecOut, spec_table_name)
     print("specimen/anisotropy info put in ", spec_outfile)
     SampOut, keys = pmag.fillkeys(SampRecs)
@@ -14893,14 +15248,14 @@ def tdt(input_dir_path, experiment_name="Thellier", meas_file_name="measurements
     #  measurements.txt
     # -------------------------------------------
 
+    MeasOuts = pmag.measurements_methods3(MeasRecs, noave=True)
+    _fill_required_codes(SpecRecs, SampRecs, MeasOuts)
     con = cb.Contribution(output_dir_path, read_tables=[])
 
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
     con.add_magic_table_from_data(dtype='samples', data=SampRecs)
     con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
     con.add_magic_table_from_data(dtype='locations', data=LocRecs)
-    #MeasOuts = pmag.measurements_methods3(MeasRecs, noave=False)
-    MeasOuts = pmag.measurements_methods3(MeasRecs, noave=True)
     con.add_magic_table_from_data(dtype='measurements', data=MeasOuts)
     con.write_table_to_file('specimens', spec_file_name)
     con.write_table_to_file('samples', samp_file_name)
@@ -15065,22 +15420,10 @@ def utrecht(mag_file, dir_path=".",  input_dir_path="", meas_file="measurements.
     MeasRecs, SpecRecs, SampRecs, SiteRecs, LocRecs = [], [], [], [], []
     input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, dir_path)
     specnum = -int(specnum)
-    if "4" in samp_con:
-        if "-" not in samp_con:
-            print("option [4] must be in form 4-Z where Z is an integer")
-            return False, "naming convention option [4] must be in form 4-Z where Z is an integer"
-        else:
-            site_num = samp_con.split("-")[1]
-            samp_con = "4"
-    elif "7" in samp_con:
-        if "-" not in samp_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "naming convention option [7] must be in form 7-Z where Z is an integer"
-        else:
-            site_num = samp_con.split("-")[1]
-            samp_con = "7"
-    else:
-        site_num = 1
+    samp_con, site_num, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
     try:
         DC_FIELD = float(labfield)*1e-6
         DC_PHI = float(phi)
@@ -15286,12 +15629,13 @@ def utrecht(mag_file, dir_path=".",  input_dir_path="", meas_file="measurements.
 
     con = cb.Contribution(output_dir_path, read_tables=[])
 
+    # figures out method codes for measuremet data
+    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
+    _fill_required_codes(SpecRecs, SampRecs, MeasOuts)
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
     con.add_magic_table_from_data(dtype='samples', data=SampRecs)
     con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
     con.add_magic_table_from_data(dtype='locations', data=LocRecs)
-    # figures out method codes for measuremet data
-    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
     con.add_magic_table_from_data(dtype='measurements', data=MeasOuts)
 
     con.tables['specimens'].write_magic_file(custom_name=spec_file)
@@ -15305,7 +15649,7 @@ def utrecht(mag_file, dir_path=".",  input_dir_path="", meas_file="measurements.
 
 ### XPEEM experiments
 
-def xpeem(output_dir_path="", input_dir_path="", spec_name="", spec_id="", spec_type="", citation="", spec_age="", spec_age_1s="", dating_method="", dating_unit="", method="", sitenames=[''], nb_samples=[''], paleoint=[''], paleoint_1s=[''], x_spacing=float(), y_spacing=float(), meas_num=int(), exp_num=int()):
+def xpeem(output_dir_path="", input_dir_path="", spec_name="", spec_id="", spec_type="", citation="This study", spec_age="", spec_age_1s="", dating_method="GM-ARAR", dating_unit="Ga", method="LP-XPEEM-3", sitenames=[''], nb_samples=[''], paleoint=[''], paleoint_1s=[''], x_spacing=9.488e-9, y_spacing=9.709e-9, meas_num=1, exp_num=1):
     """
     Creates MagIC header file and converts average XPEEM text files into MagIC format for contribution to the MagIC database. The input text files are created from XPEEM average images and must be labelled as follows:
             identifier for the meteorite + interface + location (2 digit) + "-" + rotation (starting with "r") + energy level (on/off) + polarization (L/R)
@@ -15355,9 +15699,11 @@ def xpeem(output_dir_path="", input_dir_path="", spec_name="", spec_id="", spec_
 
     Returns
     -----------
-    type - int : True or False indicating if conversion was successful
+    type - Tuple : (True or False indicating if conversion was successful,
+        the folder of the measurement files or an error message)
     """
 
+    input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, output_dir_path)
     Header = dict()
     Header["name"] = spec_name
     Header["loc"] = spec_id
@@ -15374,7 +15720,7 @@ def xpeem(output_dir_path="", input_dir_path="", spec_name="", spec_id="", spec_
     Header["paleoint_1s"] = paleoint_1s
     Header["samples"] = [[str(k).zfill(2) for k in np.arange(1,Header["nbsamples"][j]+1)] for j in np.arange(len(Header["nbsamples"]))]
 
-    fp_header = open(output_dir_path+'/'+Header["name"]+'_MagIC_header.txt','w')
+    fp_header = open(os.path.join(output_dir_path, Header["name"]+'_MagIC_header.txt'),'w')
     ## Tab delimited locations ##
     fp_header.write('tab delimited'+'\t'+'locations'+'\n')
     fp_header.write('location'+'\t'+'location_type'+'\t'+'geologic_classes'+'\t'+'lithologies'+'\t'+'lat_s'+'\t'+'lat_n'+'\t'+'lon_w'+'\t'+'lon_e'+'\t'+'method_codes'+'\t'+'age'+'\t'+'age_sigma'+'\t'+'age_unit'+'\n')
@@ -15430,15 +15776,29 @@ def xpeem(output_dir_path="", input_dir_path="", spec_name="", spec_id="", spec_
         text_files_list.remove('measurements')
     if Header["name"]+'_MagIC_header.txt' in text_files_list:
         text_files_list.remove(Header["name"]+'_MagIC_header.txt')
-    if not os.path.exists(output_dir_path+'/measurements'):
-        os.mkdir(output_dir_path+'/measurements')
+    meas_dir = os.path.join(output_dir_path, 'measurements')
+    if not os.path.exists(meas_dir):
+        os.mkdir(meas_dir)
 
     for file in sorted(text_files_list):
-        if file.split('.')[1] == 'txt':
-            experiment_name=file.split('.')[0]
+        experiment_name, extension = os.path.splitext(file)
+        if extension == '.txt' and os.path.isfile(os.path.join(input_dir_path, file)):
             print(("file=",file))
             specimen=file.split('-')[0]
-            mf=open(output_dir_path+'/measurements/measurements'+str(exp_num)+'.txt','w')
+            xf=open(os.path.join(input_dir_path, file),'r')
+            line = xf.readline()
+            if ',' in line:
+                split_char=','
+            elif '\t' in line:
+                split_char='\t'
+            elif '  ' in line:
+                split_char=None  # any run of spaces
+            else:
+                message = '{}: the separator between values is not a comma, tab, or two spaces'.format(file)
+                print('-E- ' + message)
+                xf.close()
+                return False, message
+            mf=open(os.path.join(meas_dir, 'measurements'+str(exp_num)+'.txt'),'w')
             mf.write('tab\tmeasurements\n')
             mf.write('* experiment\t'+experiment_name+'\n')
             mf.write('* specimen\t'+ specimen+'\n')
@@ -15448,24 +15808,18 @@ def xpeem(output_dir_path="", input_dir_path="", spec_name="", spec_id="", spec_
             mf.write('* citations\t'+ Header["citation"]+'\n')
             mf.write('* derived_value\t'+ 'XPEEM,*,10.1088/1742-6596/430/1/012127\n')
             mf.write('measurement\tderived_value\tmeas_pos_x\tmeas_pos_y\n')
-            xf=open(output_dir_path+'/'+file,'r')
-            line = xf.readline()
-            if ',' in line:
-                split_char=','
-            elif '\t' in line:
-                split_char='\t'
-            elif '  ' in line:
-                split_char='  '
-            else:
-                print('The separator between values is not a comma, tab, or two spaces. Exiting.')
-                exit()
             y=0
             while line != "":
-                line=line[:-1]  #remove newline
+                line=line.rstrip('\r\n')
+                if not line.strip():  # blank line
+                    line = xf.readline()
+                    continue
                 values=line.split(split_char)
+                if values[-1].strip() == '':  # separator at the end of the line
+                    values = values[:-1]
                 x=0
                 for value in values:
-                    mline=str(meas_num)+'\t'+value+'\t'+str.format("{0:.7e}",x*x_spacing)+'\t'+str.format("{0:.7e}",y*y_spacing)+'\n'
+                    mline=str(meas_num)+'\t'+value.strip()+'\t'+str.format("{0:.7e}",x*x_spacing)+'\t'+str.format("{0:.7e}",y*y_spacing)+'\n'
                     mf.write(mline)
                     x+=1
                     meas_num+=1
@@ -15475,7 +15829,7 @@ def xpeem(output_dir_path="", input_dir_path="", spec_name="", spec_id="", spec_
             xf.close()
             mf.close()
 
-    return True
+    return True, meas_dir
 
 def vftb(vftb_file, dir_path=".", input_dir_path="",
         meas_outfile="", spec_outfile="", samp_outfile="",
@@ -15593,24 +15947,10 @@ def vftb(vftb_file, dir_path=".", input_dir_path="",
         site_outfile = specimen + '_sites.txt'
     if loc_outfile=="":
         loc_outfile = specimen + '_locations.txt'
-    if "4" == samp_con[0]:
-        if "-" not in samp_con:
-            print(
-                "naming convention option [4] must be in form 4-Z where Z is an integer")
-            print('---------------')
-            return False, "naming convention option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "4"
-    if "7" == samp_con[0]:
-        if "-" not in samp_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "7"
-    else:
-        Z = 0
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
     # read stuff in
     version_num = pmag.get_version()
@@ -15803,6 +16143,7 @@ def vftb(vftb_file, dir_path=".", input_dir_path="",
 #
     meas_outfile = pmag.resolve_file_name(meas_outfile, output_dir_path)
     pmag.magic_write(meas_outfile,meas_df,file_type='measurements',dataframe=True)
+    _fill_required_codes(SpecRecs, SampRecs, meas_df.to_dict('records'))
     con = cb.Contribution(output_dir_path, read_tables=[])
     # create MagIC tables
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
