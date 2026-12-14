@@ -76,10 +76,22 @@ def angle_between(dec1, inc1, dec2, inc2):
     return np.degrees(np.arccos(np.clip(cos_angle, -1, 1)))
 
 
+# the cubes of hole U999A that were taken from the same interval; CUBE9790501 is at
+# 15 cm in the sample report and at 140 cm in the discrete SRM file
+U999A_SHARED_INTERVALS = {
+    'CUBE9805321': '999-U999A-1H-1-W-26.0-CUBE9805321',
+    'CUBE9805311': '999-U999A-1H-1-W-26.0-CUBE9805311',
+    'CUBE9852571': '999-U999A-1H-1-W-26.0-CUBE9852571',
+    'CUBE9693471': '999-U999A-1H-2-W-15.0-CUBE9693471',
+    'CUBE9790491': '999-U999A-1H-2-W-15.0-CUBE9790491',
+    'CUBE9790501': '999-U999A-1H-2-W-15.0-CUBE9790501'}
+
+
 def lore_specimen_name(row, offset_key):
     """
     The specimen name the LORE converters build from a row of a LORE csv
-    file: exp-SiteHole-CoreType-Sect-A/W-offset, with the offset as a float.
+    file: exp-SiteHole-CoreType-Sect-A/W-offset, with the offset as a float,
+    and the Text ID for the U999A cubes that share an interval.
 
     Args:
         row (pandas.Series): row of a LORE csv file
@@ -88,6 +100,8 @@ def lore_specimen_name(row, offset_key):
     Returns:
         str: the specimen name
     """
+    if row.get('Text ID') in U999A_SHARED_INTERVALS:
+        return U999A_SHARED_INTERVALS[row['Text ID']]
     return '{}-{}{}-{}{}-{}-{}-{}'.format(row['Exp'], row['Site'], row['Hole'],
                                          row['Core'], row['Type'], row['Sect'],
                                          row['A/W'], float(row[offset_key]))
@@ -601,6 +615,12 @@ class TestIodpSamples:
         sites = read_table(os.path.join(out, 'sites.txt'))
         locations = read_table(os.path.join(out, 'locations.txt'))
         assert len(samples) == len(specimens) == len(sites) == len(with_interval)
+        # three pairs of cubes are from the same interval, e.g. 318-U1359B-5H-3-W 95/97
+        for table, column in [(samples, 'sample'), (specimens, 'specimen'), (sites, 'site')]:
+            assert table[column].is_unique
+            assert {'318-U1359B-005H-3-W-95-CUBE2171461',
+                    '318-U1359B-005H-3-W-95-CUBE2171491'} <= set(table[column])
+            assert table[column].str.contains('CUBE').sum() == 6
         row = with_interval.iloc[0]   # 318-U1359B-2H-1-W 40/42-Tauxe
         rec = samples.iloc[0]
         assert rec['sample'] == '318-U1359B-002H-1-W-40'
@@ -708,6 +728,7 @@ class TestIodpSamplesCsv:
         locations = read_table(os.path.join(out, 'locations.txt'))
         names = [lore_specimen_name(row, 'Top offset (cm)') for _, row in complete.iterrows()]
         assert list(specimens.specimen) == names
+        assert specimens.specimen.is_unique
         assert list(samples['sample']) == names
         assert list(sites.site) == names
         assert specimens.volume.values == pytest.approx(complete['Volume (cm3)'].values * 1e-6)
@@ -728,14 +749,19 @@ class TestIodpSamplesCsv:
             ages.get('age_low', ''), ages.get('age_high', ''), unit)
 
     def test_keeps_existing_specimens(self, tmp_path):
-        """specimens already in dir_path are kept when new ones are added"""
+        """
+        specimens already in dir_path are kept when new ones are added, except
+        for a name that three cubes shared
+        """
         out = tmp_path / 'out'
         out.mkdir()
-        (out / 'specimens.txt').write_text('tab\tspecimens\nspecimen\tsample\nold-spec\told-samp\n')
+        (out / 'specimens.txt').write_text('tab\tspecimens\nspecimen\tsample\nold-spec\told-samp\n'
+                                           '999-U999A-1H-1-W-26.0\t999-U999A-1H-1-W-26.0\n')
         convert.iodp_samples_csv('samples_17_5_2019.csv', input_dir_path=U999A_DIR,
                                  dir_path=str(out))
         specimens = read_table(out / 'specimens.txt').specimen.values
         assert 'old-spec' in specimens
+        assert '999-U999A-1H-1-W-26.0' not in specimens
         assert '999-U999A-1H-1-W-10.0' in specimens
 
     def test_location_of_each_hole(self, tmp_path):
@@ -871,16 +897,25 @@ class TestIodpDscrLore:
         assert result.returncode == 1, result.stdout + result.stderr
         assert 'samples table' in result.stdout
 
-    def test_warns_about_unknown_specimens(self, tmp_path, capsys):
-        """a specimen that is not in the specimens table is named in a warning"""
-        convert.iodp_samples_csv('samples_17_5_2019.csv', input_dir_path=U999A_DIR,
-                                 dir_path=str(tmp_path))
+    def test_cubes_not_in_the_specimens_table(self, tmp_path, capsys):
+        """
+        a cube that is not in the specimens table is named in a warning, and is
+        not taken for the cube of the same interval that is in the table
+        """
+        samples = pd.read_csv(os.path.join(U999A_DIR, 'samples_17_5_2019.csv'))
+        samples[samples['Text ID'].isin(['CUBE9805321', 'CUBE9693461'])].to_csv(
+            tmp_path / 'samples.csv', index=False)
+        convert.iodp_samples_csv('samples.csv', input_dir_path=str(tmp_path), dir_path=str(tmp_path))
+        assert list(read_table(tmp_path / 'specimens.txt').specimen) == [
+            '999-U999A-1H-1-W-20.0', '999-U999A-1H-1-W-26.0']
         capsys.readouterr()
-        convert.iodp_dscr_lore('srmdiscrete_17_5_2019.csv',
-                               input_dir_path=os.path.join(U999A_DIR, 'SRM_discrete_data'),
-                               dir_path=str(tmp_path))
+        ran, meas_file = convert.iodp_dscr_lore(
+            'srmdiscrete_17_5_2019.csv', dir_path=str(tmp_path),
+            input_dir_path=os.path.join(U999A_DIR, 'SRM_discrete_data'))
         out = capsys.readouterr().out
-        assert '999-U999A-1H-2-W-140.0' in out and 'not found in specimens table' in out
+        for name in ['999-U999A-1H-1-W-26.0-CUBE9805311', '999-U999A-1H-2-W-140.0']:
+            assert name in set(read_table(meas_file).specimen)
+            assert name + '  not found in specimens table' in out
 
 
 class TestIodpJr6Lore:

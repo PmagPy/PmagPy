@@ -5597,7 +5597,7 @@ def iodp_dscr_lore(dscr_file,dscr_ex_file="", dir_path=".", input_dir_path="",vo
     if dscr_ex_file and not offline_meas_file:
         print ("You must specify an output file for the offline measurements with dscr_ex_file")
         return False, ""
-    hole,srm_specimens=iodp_sample_names(in_df)
+    srm_specimens=_iodp_specimens_in_table(in_df,specimens_df)
     for spec in list(srm_specimens.unique()):
         if spec not in LORE_specimens:
             print (' -W- ',spec, ' not found in specimens table ')
@@ -5809,7 +5809,7 @@ def iodp_jr6_lore(jr6_file, dir_path=".", input_dir_path="",volume=7,noave=False
         return False, 'Could not find the LORE columns {} in {}'.format(missing, jr6_file)
     in_df.sort_values(by='Timestamp (UTC)',key=pd.to_datetime,kind='stable',inplace=True)
     in_df.sort_values(by=value_key,kind='stable',inplace=True)
-    hole,jr6_specimens=iodp_sample_names(in_df)
+    jr6_specimens=_iodp_specimens_in_table(in_df,specimens_df)
     for spec in list(jr6_specimens.unique()):
         if spec not in LORE_specimens:
             print (spec, ' not found in sample table')
@@ -5969,7 +5969,7 @@ def iodp_kly4s_lore(kly4s_file, meas_out='measurements.txt',
         return False, ""
     measurements_df=pd.DataFrame(columns=meas_reqd_columns)
     specimens_df=pd.DataFrame(columns=spec_reqd_columns)
-    hole,kly4s_specimens=iodp_sample_names(in_df)
+    kly4s_specimens=_iodp_specimens_in_table(in_df,specs)
     for spec in list(kly4s_specimens.unique()):
         if spec not in LORE_specimens:
             print (spec, ' not found in specimen table')
@@ -6362,6 +6362,8 @@ def iodp_samples(samp_file, output_samp_file=None, output_dir_path='.',
     With data model 3, the specimen volumes, the site depths and locations and
     the expedition go into specimens, sites and locations tables; records
     already in those tables are kept unless a new record has the same name.
+    Samples are named by their interval; samples from the same interval have
+    their Text ID added to the name.
 
     Parameters
     ----------
@@ -6552,9 +6554,16 @@ def iodp_samples(samp_file, output_samp_file=None, output_dir_path='.',
                                         'citations': "This study"})
                 ErSamples.append(SampRec)
                 samples.append(SampRec[sample_name])
+    interval_names = samples
+    samples = list(_iodp_distinct_names(pd.Series(interval_names, dtype=object), pd.Series(
+        [rec[sample_alternatives] for rec in ErSamples], dtype=object)))
+    for k, name in enumerate(samples):
+        ErSamples[k][sample_name] = ErSamples[k][site_name] = name
+        if data_model_num == 3:
+            SpecRecs[k]['specimen'] = SpecRecs[k]['sample'] = SiteRecs[k]['site'] = name
     if len(Samps) > 0:
         for samp in Samps:
-            if samp[sample_name] not in samples:
+            if samp[sample_name] not in samples + interval_names:
                 ErSamples.append(samp)
     Recs, keys = pmag.fillkeys(ErSamples)
     pmag.magic_write(samp_out, Recs, file_type)
@@ -6566,7 +6575,7 @@ def iodp_samples(samp_file, output_samp_file=None, output_dir_path='.',
             out = os.path.join(output_dir_path, fname)
             name = dtype[:-1]
             if os.path.exists(out):  # keep the records of other names
-                new_names = [rec[name] for rec in recs]
+                new_names = [rec[name] for rec in recs] + interval_names
                 old_recs, _ = pmag.magic_read(out)
                 recs = recs + [rec for rec in old_recs if rec.get(name) not in new_names]
             recs, _ = pmag.fillkeys(recs)
@@ -6628,6 +6637,8 @@ def iodp_sample_names(df):
 
     specimens : pandas Series
             series with sample names, e.g. 999-U999A-1H-1-W-1
+            (cubes from the same interval have the same name here, see
+            _iodp_distinct_names)
 
 
     """
@@ -6644,6 +6655,68 @@ def iodp_sample_names(df):
               '-'+df['Sect'].astype('str')+ '-' + df['A/W']+'-'+ interval
     return holes, specimens
 
+
+def _iodp_distinct_names(specimens, text_ids):
+    """
+    Tell apart the cubes that were taken from the same interval.
+
+    Names made from the interval are the same for such cubes; the LIMS Text ID
+    (e.g. CUBE9805311) is unique. It is added to the name of every cube that
+    shares its interval with another one (999-U999A-1H-1-W-26.0-CUBE9805311);
+    all other names stay as they are.
+
+    Args:
+        specimens (pandas.Series): names made from the interval
+        text_ids (pandas.Series): the Text ID of each row, with the same index
+
+    Returns:
+        pandas.Series: the names
+    """
+    text_ids = text_ids.astype(object).where(text_ids.notna(), '').astype(str).str.strip()
+    text_ids = text_ids.where(text_ids != '')
+    shared = text_ids.groupby(specimens).transform('nunique') > 1
+    return specimens.where(~shared | text_ids.isna(), specimens + '-' + text_ids)
+
+
+def _iodp_specimens_in_table(df, specimens_df):
+    """
+    The specimen names of a LORE measurement file, as in the specimens table.
+
+    iodp_samples_csv writes the LIMS Text ID of each specimen to
+    specimen_alternatives. The measurement files have it too, so each row gets
+    the name of the specimen with its Text ID. A row whose Text ID is not in the
+    table gets the name of its interval, with the Text ID added if that is the
+    name of another cube in the file or in the table.
+
+    Args:
+        df (pandas.DataFrame): the measurement file
+        specimens_df (pandas.DataFrame): the specimens table
+
+    Returns:
+        pandas.Series: the specimen names
+    """
+    _, specimens = iodp_sample_names(df)
+    if 'Text ID' not in df.columns:
+        return specimens
+    text_ids = df['Text ID'].astype(str).str.strip()
+    specimen_of, named_otherwise = {}, set()
+    if 'specimen_alternatives' in specimens_df.columns:
+        table = specimens_df.dropna(subset=['specimen_alternatives'])
+        for specimen, alternatives in zip(table['specimen'], table['specimen_alternatives']):
+            named_otherwise.add(specimen)
+            for alternative in str(alternatives).split(':'):
+                specimen_of.setdefault(alternative.strip(), specimen)
+    in_table = text_ids.map(specimen_of)
+    names = _iodp_distinct_names(specimens, df['Text ID'])
+    other_cube = specimens.isin(named_otherwise) & df['Text ID'].notna()
+    names = names.where(~other_cube, specimens + '-' + text_ids)
+    for interval, text_id, specimen in sorted(set(zip(specimens, text_ids, in_table.fillna('')))):
+        if specimen not in ('', interval, interval + '-' + text_id):
+            print('-W- {} is at {} in the measurement file but is {} in the specimens table, '
+                  'which is the name used'.format(text_id, interval, specimen))
+    return in_table.where(in_table.notna(), names)
+
+
 def iodp_samples_csv(lims_sample_file, spec_file='specimens.txt',samp_file="samples.txt",
                      site_file="sites.txt",loc_file="locations.txt",dir_path='.',
                      input_dir_path='',comp_depth_key="",lat="",lon="",
@@ -6651,6 +6724,12 @@ def iodp_samples_csv(lims_sample_file, spec_file='specimens.txt',samp_file="samp
     """
     Convert IODP samples data file downloaded from LIMS as .csv file into datamodel 3.0 MagIC samples file.
     Default is to overwrite samples.txt in your working directory.
+
+    Specimens, samples and sites are named by their interval, e.g.
+    999-U999A-1H-1-W-10.0. Cubes from the same interval have their Text ID added,
+    e.g. 999-U999A-1H-1-W-26.0-CUBE9805311. The Text ID of every specimen is in
+    specimen_alternatives, by which iodp_dscr_lore, iodp_jr6_lore and
+    iodp_kly4s_lore find the specimen of each measurement.
 
     Parameters
     ----------
@@ -6749,7 +6828,8 @@ def iodp_samples_csv(lims_sample_file, spec_file='specimens.txt',samp_file="samp
         volume_key = 'Volume (cc)' # LIMS exports of about 2015
     # convert the meta data in the sample master to MagIC datamodel 3
     # construct the sample name
-    holes,specimens=iodp_sample_names(iodp_sample_data)
+    holes,interval_names=iodp_sample_names(iodp_sample_data)
+    specimens=_iodp_distinct_names(interval_names,iodp_sample_data[text_key])
     # put the sample name in the specimen, sample, site
     specimens_df['specimen']=specimens
     specimens_df['sample']=specimens
@@ -6814,6 +6894,9 @@ def iodp_samples_csv(lims_sample_file, spec_file='specimens.txt',samp_file="samp
     # combine with old specimen records if available
     if os.path.exists(spec_out):
         old_specimens = cb.MagicDataFrame(spec_out)
+        # a name that several cubes shared is replaced by the names of these cubes
+        shared_names = set(interval_names) - set(specimens)
+        old_specimens.df = old_specimens.df[~old_specimens.df['specimen'].isin(shared_names)]
         old_specimens.df = old_specimens.merge_dfs(specimens_df)
         old_specimens.write_magic_file(spec_out)
     else:
