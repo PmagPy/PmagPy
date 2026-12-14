@@ -1450,10 +1450,18 @@ def vspec_magic(data):
 def vspec_magic3(data):
     """
     Takes average vector of replicate measurements.
+
+    Consecutive records with the same treatment are averaged into the last of
+    them. The direction is that of the vector mean weighted by magn_moment or,
+    without moments, by magn_volume or magn_mass; each of the three columns gets
+    the length of its own vector mean, so that moment, volume and mass
+    normalized values of a record stay in proportion. A column that is blank in
+    some of the averaged records is left blank.
     """
-    vdata, Dirdata, step_meth = [], [], ""
+    vdata, step_meth = [], ""
     if len(data) == 0:
         return vdata
+    intensity_cols = ["magn_moment", "magn_volume", "magn_mass"]
     treat_init = ["treat_temp", "treat_temp_decay_rate", "treat_temp_dc_on", "treat_temp_dc_off", "treat_ac_field", "treat_ac_field_decay_rate", "treat_ac_field_dc_on",
                   "treat_ac_field_dc_off", "treat_dc_field", "treat_dc_field_decay_rate", "treat_dc_field_ac_on", "treat_dc_field_ac_off", "treat_dc_field_phi", "treat_dc_field_theta",'description']
     treats = []
@@ -1476,7 +1484,7 @@ def vspec_magic3(data):
         DataState0[key] = data[0][key]  # set beginning treatment
     k, R = 1, 0
     for i in range(k, len(data)):
-        FDirdata, Dirdata, DataStateCurr, newstate = [], [], {}, 0
+        FDirdata, DataStateCurr, newstate = [], {}, 0
         for key in treats:  # check if anything changed
             DataStateCurr[key] = data[i][key]
             DataStateCurr[key] = str(DataStateCurr[key])
@@ -1491,16 +1499,28 @@ def vspec_magic3(data):
                 for l in range(k - 1, i):
                     if 'orientation' in data[l]['description']:
                         data[l]['description'] = ""
-                    Dirdata.append([float(data[l]['dir_dec']), float(
-                        data[l]['dir_inc']), float(data[l]['magn_moment'])])
                     FDirdata.append(
                         [float(data[l]['dir_dec']), float(data[l]['dir_inc'])])
-                dir, R = vector_mean(Dirdata)
                 Fpars = fisher_mean(FDirdata)
                 vrec = data[i - 1]
+                # vector mean with each intensity column that all records have
+                dir, means = None, {}
+                for col in intensity_cols:
+                    values = [str(rec.get(col, "")).strip() for rec in data[k - 1:i]]
+                    if "" in values:
+                        if col in vrec:
+                            means[col] = ""
+                        continue
+                    col_dir, R = vector_mean([direction + [float(value)] for direction, value
+                                              in zip(FDirdata, values)])
+                    means[col] = '%8.3e' % (R / (i - k + 1))
+                    if dir is None:
+                        dir = col_dir
+                if dir is None:
+                    dir, R = vector_mean([direction + [1.] for direction in FDirdata])
                 vrec['dir_dec'] = '%7.1f' % (dir[0])
                 vrec['dir_inc'] = '%7.1f' % (dir[1])
-                vrec['magn_moment'] = '%8.3e' % (R / (i - k + 1))
+                vrec.update(means)
                 vrec['dir_csd'] = '%7.1f' % (Fpars['csd'])
                 vrec['meas_n_orient'] = '%7.1f' % (Fpars['n'])
                 descr=vrec['description']+': average of multiple measurements'
@@ -1532,16 +1552,14 @@ def get_specs(data):
     Takes a magic format file and returns a list of unique specimen names.
     """
     # sort the specimen names
-    speclist = []
+    speclist = set()
     for rec in data:
         try:
             spec = rec["er_specimen_name"]
         except KeyError as e:
             spec = rec["specimen"]
-        if spec not in speclist:
-            speclist.append(spec)
-    speclist.sort()
-    return speclist
+        speclist.add(spec)
+    return sorted(speclist)
 
 
 def vector_mean(data):
@@ -9899,6 +9917,23 @@ def _keep_tail_check_marks_of_whole_runs(records):
         run = [rec]
 
 
+def _records_by_specimen(recs):
+    """
+    Group measurement records by specimen name.
+
+    Args:
+        recs (list): measurement records (dicts)
+
+    Returns:
+        dict: specimen name: list of records
+    """
+    groups = {}
+    for rec in recs:
+        if 'specimen' in rec:
+            groups.setdefault(rec['specimen'], []).append(rec)
+    return groups
+
+
 def measurements_methods3(meas_data, noave,savelast=False):
     """
     Add necessary method codes, experiment names, sequence, etc.
@@ -9918,12 +9953,13 @@ def measurements_methods3(meas_data, noave,savelast=False):
 # step through spec by spec
 #
     SpecTmps, SpecOuts = [], []
+    recs_of = _records_by_specimen(meas_data)
     for spec in sids:
         TRM, IRM3D, ATRM, CR, AC = 0, 0, 0, 0, 0
         expcodes = ""
 # first collect all data for this specimen and do lab treatments
         # list  of measurement records for this specimen
-        SpecRecs = get_dictitem(meas_data, 'specimen', spec, 'T')
+        SpecRecs = recs_of[spec]
         for rec in SpecRecs:
             if 'quality' not in list(rec.keys()):
                 rec['quality'] = 'g'
@@ -9950,6 +9986,9 @@ def measurements_methods3(meas_data, noave,savelast=False):
 # Bypass overwriting method codes if "B" and "D" demag types used by Scott Bogue have been used
             elif rec['method_codes'] == "LP-ARM:LT-NO:LP-DIR-AF" or rec['method_codes'] == "LP-ARM-AFD:LT-AF-Z:LP-DIR-AF":
                 pass
+# microwave steps have no temperature, so the rules below would take them for NRMs and IRMs
+            elif any(code.startswith(("LT-M-", "LT-PMRM")) for code in tmpmeths):
+                meths = [code for code in tmpmeths if code.startswith("LT-")]
 #
 # otherwise write over existing method codes
 #
@@ -10038,6 +10077,7 @@ def measurements_methods3(meas_data, noave,savelast=False):
             SpecTmps.append(rec)
 # ready for second pass through, step through specimens, check whether ptrm, ptrm tail checks, or AARM, etc.
 #
+    recs_of = _records_by_specimen(SpecTmps)
     for spec in sids:
         MD, pTRM, IZ, ZI = 0, 0, 0, 0  # these are flags for the lab protocol codes
         expcodes = ""
@@ -10049,7 +10089,7 @@ def measurements_methods3(meas_data, noave,savelast=False):
             experiment_name = "LP-AN-TRM"
         if CR == 1:
             experiment_name = "LP-CR"
-        NewSpecs = get_dictitem(SpecTmps, 'specimen', spec, 'T')
+        NewSpecs = list(recs_of[spec])
 #
 # first look for replicate measurements
 #
@@ -10425,7 +10465,10 @@ def measurements_methods3(meas_data, noave,savelast=False):
             else:  # not a Thellier-Thellier  or a Shaw experiemnt
                 for rec in NewSpecs:
                     if experiment_name == "":
-                        rec["method_codes"] = "LT-NO"
+                        # a single treatment step (ARM, IRM, TRM...) measured with NRMs keeps its code
+                        if not any(code.startswith("LT-") and code != "LT-NO"
+                                   for code in rec["method_codes"].split(":")):
+                            rec["method_codes"] = "LT-NO"
                         rec["experiment"] = spec + ":LT-NO"
                         rec['treat_step_num'] = '%i' % (
                             measnum)  # assign measurement numbers
