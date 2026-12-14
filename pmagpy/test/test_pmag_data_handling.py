@@ -253,9 +253,10 @@ class TestMeasurementsMethods3Records:
 
     @pytest.mark.parametrize('step', [
         {'treat_ac_field': '0.1', 'treat_dc_field': '5e-05', 'method_codes': 'LT-AF-I'},
-        {'treat_temp': '873', 'treat_dc_field': '5e-05', 'method_codes': 'LT-T-I'}])
+        {'treat_temp': '873', 'treat_dc_field': '5e-05', 'method_codes': 'LT-T-I'},
+        {'treat_temp': '', 'treat_dc_field': '5e-05', 'method_codes': 'LT-M-I'}])
     def test_single_step(self, step):
-        """an ARM or a TRM measured with an NRM is not written as an NRM"""
+        """an ARM, a TRM or a microwave step measured with an NRM is not written as an NRM"""
         out = pmag.measurements_methods3(self.records({'magn_moment': '1e-8'}, dict(step, magn_moment='1e-6')), True)
         assert [rec['method_codes'] for rec in out] == ['LT-NO', step['method_codes']]
 

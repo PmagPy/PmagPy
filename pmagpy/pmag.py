@@ -9986,6 +9986,9 @@ def measurements_methods3(meas_data, noave,savelast=False):
 # Bypass overwriting method codes if "B" and "D" demag types used by Scott Bogue have been used
             elif rec['method_codes'] == "LP-ARM:LT-NO:LP-DIR-AF" or rec['method_codes'] == "LP-ARM-AFD:LT-AF-Z:LP-DIR-AF":
                 pass
+# microwave steps have no temperature, so the rules below would take them for NRMs and IRMs
+            elif any(code.startswith(("LT-M-", "LT-PMRM")) for code in tmpmeths):
+                meths = [code for code in tmpmeths if code.startswith("LT-")]
 #
 # otherwise write over existing method codes
 #
