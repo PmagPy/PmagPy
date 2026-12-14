@@ -136,13 +136,14 @@ def eigenparameters(s) -> dict:
 
     Returns:
         ``tau1..tau3``, ``v1_dec``, ``v1_inc`` … ``v3_inc`` (lower hemisphere)
-        and the :func:`shape_parameters`.
+        and the :func:`shape_parameters`, which are ratios and so NaN when an
+        eigenvalue is not positive (the susceptibility of a diamagnetic specimen).
     """
     tau, V = eigen(s)
     out = {'tau1': float(tau[0]), 'tau2': float(tau[1]), 'tau3': float(tau[2])}
     for i, (dec, inc) in enumerate(V, start=1):
         out[f'v{i}_dec'], out[f'v{i}_inc'] = dec, inc
-    out.update(shape_parameters(tau))
+    out.update(shape_parameters(tau) if min(tau) > 0 else dict.fromkeys(shape_parameters([1, 1, 1]), np.nan))
     return out
 
 

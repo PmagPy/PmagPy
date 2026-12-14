@@ -908,7 +908,9 @@ class DemagData:
             raise ValueError("Contribution has no measurements table")
         if "method_codes" not in meas.columns or "specimen" not in meas.columns:
             raise ValueError("measurements table needs 'specimen' and 'method_codes' columns")
-        intensity_col = _intensity_column(meas)
+        # of the rows with a direction: a study's hysteresis loops may be in moments and its steps in A/m
+        directed = meas[pd.to_numeric(meas["dir_dec"], errors="coerce").notna()] if "dir_dec" in meas.columns else meas
+        intensity_col = _intensity_column(directed) or _intensity_column(meas)
         if intensity_col is None:
             raise ValueError("measurements table needs one of %s" % (INTENSITY_COLUMNS,))
         self.intensity_column = intensity_col
