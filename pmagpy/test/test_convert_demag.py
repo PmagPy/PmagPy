@@ -1319,6 +1319,48 @@ class TestUtrecht:
         # KO_86.3: 0.0, 2.0363E+3, 6.0421E+2, 2.8818E+3,0.99,6/9/2007,8:22:55 AM
         assert first['KO_86.3'] == '2007-06-09T06:22:55Z'
 
+    def write(self, tmp_path, file_name, specimens):
+        """a Utrecht file of specimens given as (header, steps)"""
+        lines = ['"operator","2G"']
+        for header, steps in specimens:
+            lines.append(header)
+            lines += ['{},-1.48E+03,4.58E+02,2.82E+03,0.99,"5/31/2007","12:00:00"'.format(step) for step in steps]
+            lines.append('9999')
+        (tmp_path / file_name).write_text('\n'.join(lines + ['END']) + '\n')
+
+    def test_names(self, run, tmp_path):
+        """
+        names padded in their quotes; a name used for two specimens, as ITIBIT7.10B in the published
+        IT_Shaw.th, or for a second run; and one for two parts of the same specimen
+        """
+        same = '"AB7.11","",10,20,10,270,0'
+        self.write(tmp_path, 'names.af', [('"AB7.10B   ","",119.5,66,6.5,270,0', [0, 10]),
+                                          ('"AB7.10B","",270,90,2.6,270,0', [0, 10]),
+                                          (same, [0, 10]), (same, [20, 30]), (same, [0, 10])])
+        out = run('utrecht_names', lambda out: convert.utrecht('names.af', input_dir_path=str(tmp_path), dir_path=out,
+                                                               samp_con='3'))
+        meas = read_table(os.path.join(out, 'measurements.txt'))
+        assert meas.groupby('specimen').size().to_dict() == {'AB7.10B': 2, 'AB7.10B_2': 2, 'AB7.11': 4, 'AB7.11_2': 2}
+        specimens = read_table(os.path.join(out, 'specimens.txt'))
+        assert list(specimens['specimen']) == ['AB7.10B', 'AB7.10B_2', 'AB7.11', 'AB7.11_2']
+        assert list(specimens['volume']) == pytest.approx([6.5e-6, 2.6e-6, 10e-6, 10e-6])
+        samples = read_table(os.path.join(out, 'samples.txt'))
+        assert list(samples['azimuth']) == [119.5, 270, 10, 10]
+        assert set(samples['site'].astype(str)) == {'AB7'}
+        # the number is not taken for a part of the sample name
+        out = run('utrecht_names', lambda out: convert.utrecht('names.af', input_dir_path=str(tmp_path), dir_path=out,
+                                                               samp_con='3', specnum=1))
+        assert set(read_table(os.path.join(out, 'samples.txt'))['sample'].astype(str)) == {'AB7.10', 'AB7.1'}
+
+    @pytest.mark.parametrize('file_name, steps, warned', [
+        ('a.af', [0, 130, 200, 0, 10, 20], True), ('a.af', [0, 0, 10, 20], False),
+        ('a.th', [0, 5, 10, 15, 20, 60, 90], True), ('a.th', [0, 50, 100, 1000], True), ('a.th', [20, 80, 100, 200], False)])
+    def test_steps_of_the_other_type(self, run, tmp_path, capsys, file_name, steps, warned):
+        """a warning for heating before an AF demagnetization, and for AF steps in a thermal file"""
+        self.write(tmp_path, file_name, [('"AB1","",10,20,10,0,0', steps)])
+        convert.utrecht(file_name, input_dir_path=str(tmp_path), dir_path=str(tmp_path))
+        assert ('they are written as wrong' in capsys.readouterr().out) == warned
+
     @pytest.mark.parametrize('dmy_flag', [False, True])
     @pytest.mark.parametrize('dates, expected', [
         # one order reads the whole file
