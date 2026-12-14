@@ -6,6 +6,8 @@ extraction from sample names), and get_specs (unique specimen name
 extraction) — infrastructure functions used throughout PmagPy for
 MagIC data manipulation.
 """
+import pytest
+
 from pmagpy import pmag
 
 
@@ -212,6 +214,37 @@ class TestMeasurementsMethods3Demagnetization:
         """AF steps after a low-temperature demagnetization (no heating) are not LP-DIR-AFT"""
         steps = [('LT-NO', 0), ('LT-LT-Z', -196), ('LT-AF-Z', 10), ('LT-AF-Z', 20)]
         assert ['LP-DIR-AFT'] not in self.protocols(steps)
+
+
+class TestMeasurementsMethods3Records:
+    """What pmag.measurements_methods3 does to the records of a specimen."""
+
+    @staticmethod
+    def records(*steps):
+        base = {'specimen': 'a', 'treat_temp': '273', 'meas_temp': '273', 'treat_ac_field': '0',
+                'treat_dc_field': '0', 'method_codes': 'LT-NO', 'dir_dec': '0', 'dir_inc': '0',
+                'description': ''}
+        return [dict(base, **step) for step in steps]
+
+    @pytest.mark.parametrize('columns, scales', [
+        (['magn_moment', 'magn_volume', 'magn_mass'], [8e-6, 1, 5e-4]),
+        (['magn_volume'], [1])])
+    def test_replicates(self, columns, scales):
+        """
+        two replicates of intensity 3 to the north and 4 to the east average to
+        (1.5, 2): intensity 2.5, declination 53.1; each intensity column of the
+        records is averaged, so that their ratios (here a volume of 8 cm^3 and
+        a specific volume) stay the same, and the moment is not needed
+        """
+        replicates = [dict({'dir_dec': dec}, **{column: str(size * scale)
+                                                for column, scale in zip(columns, scales)})
+                      for dec, size in [('0', 3.), ('90', 4.)]]
+        out = pmag.measurements_methods3(self.records(*replicates), False)
+        assert len(out) == 1
+        assert float(out[0]['dir_dec']) == pytest.approx(53.1, abs=0.05)
+        for column, scale in zip(columns, scales):
+            assert float(out[0][column]) == pytest.approx(2.5 * scale)
+        assert set(out[0]) & {'magn_moment', 'magn_volume', 'magn_mass'} == set(columns)
 
 
 # ---------------------------------------------------------------------------
