@@ -6,6 +6,7 @@ dosgeo (specimen â†’ geographic rotation of tensors), and dostilt (geographic â†
 tilt-corrected rotation of tensors).
 """
 import numpy as np
+import pytest
 from numpy.testing import assert_allclose
 
 from pmagpy import pmag
@@ -135,6 +136,21 @@ class TestDostilt:
         s = [0.335, 0.328, 0.337, 0.006, 0.004, -0.001]
         result = pmag.dostilt(s, 90, 0)
         assert_allclose(result, s, atol=1e-4)
+
+    @pytest.mark.parametrize('s', [
+        [-0.3306, -0.3368, -0.3326, 0.0007, -0.0044, 0.0077],  # diamagnetic: trace -1
+        [34., 35., 31., 0.5, 0.2, 0.1],                        # not normalized: trace 100
+        [0.34, 0.34, 0.32, 0., 0., 0.],                        # two equal eigenvalues
+        [0.1, 0.1, -0.2, 0.01, 0.02, 0.03],                    # trace 0
+    ])
+    def test_any_tensor(self, s):
+        """
+        Undoing a dip of 90 degrees to the east turns down into east and east
+        into up, whatever the trace and eigenvalues of the tensor (#1087).
+        """
+        x11, x22, x33, x12, x23, x13 = s
+        expected = [x11, x33, x22, x13, -x23, -x12]
+        assert_allclose(pmag.dostilt(s, 90, 90), expected, rtol=1e-5, atol=1e-6)
 
     def test_trace_preserved(self):
         """Tilt correction preserves the trace."""
