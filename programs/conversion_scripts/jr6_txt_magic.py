@@ -43,7 +43,8 @@ OPTIONS
     -tz: timezone in pytz library format. list of timzones can be found at http://pytz.sourceforge.net/. (default: UTC)
 
 INPUT
-    JR6 .txt format file
+    JR6 .txt format file (printout of REMA6). The sample orientation (SPEC.ANGLES) and bedding (TECT.ANGLES) are
+    converted with the orientation parameters P1-P4 (O.P) of each block
 """
 import sys
 from pmagpy import convert_2_magic as convert
