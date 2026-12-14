@@ -7281,6 +7281,10 @@ def iodp_srm(csv_file="", dir_path=".", input_dir_path="",
     "Sample volume" column if the file has no moments), and magn_moment is their
     product; both are left blank if the file has neither.
 
+    The samples are cores and the sites are holes, which have no single depth, so
+    the depths of the intervals are not written (iodp_srm_lore makes a site with
+    its depth of every interval of a LORE file).
+
     Parameters
     ----------
     csv_file : str
@@ -7388,24 +7392,6 @@ def iodp_srm(csv_file="", dir_path=".", input_dir_path="",
             else:
                 print("couldn't find interval or offset amount")
                 return False, "couldn't find interval or offset amount in " + f
-            # get depth key
-            if "Top Depth (m)" in keys:
-                depth_key = "Top Depth (m)"
-            elif "CSF-A Top (m)" in keys:
-                depth_key = "CSF-A Top (m)"
-            elif "Depth CSF-A (m)" in keys:
-                depth_key = "Depth CSF-A (m)"
-            else:
-                print("couldn't find depth")
-                return False, "couldn't find depth in " + f
-            # get comp depth key
-            if "CSF-B Top (m)" in keys:
-                comp_depth_key = "CSF-B Top (m)"  # use this model if available
-            elif "Depth CSF-B (m)" in keys:
-                comp_depth_key = "Depth CSF-B (m)"
-            else:
-                comp_depth_key = ""
-                print("couldn't find composite depth")
             if "Demag level (mT)" in keys:
                 demag_key = "Demag level (mT)"
             elif "Demag Level (mT)" in keys:
@@ -7575,9 +7561,6 @@ def iodp_srm(csv_file="", dir_path=".", input_dir_path="",
                     SiteRec['citations'] = citations
                     SiteRec['lat'] = lat
                     SiteRec['lon'] = lon
-                    SiteRec['core_depth'] = InRec[depth_key]
-                    if comp_depth_key != '':
-                        SiteRec['composite_depth'] = InRec[comp_depth_key]
                     SiteRecs.append(SiteRec)
                 if location != "" and location not in locations:
                     locations.add(location)

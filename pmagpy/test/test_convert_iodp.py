@@ -291,8 +291,8 @@ class TestIodpSrm:
         assert len(samples) == raw[['Core', 'Type']].drop_duplicates().shape[0]
         sites = read_table(os.path.join(out, names['site_file']))
         assert list(sites.site) == ['312-U1256D']
-        assert sites.core_depth[0] == pytest.approx(float(raw['Depth CSF-A (m)'].iloc[0]))
-        assert sites.composite_depth[0] == pytest.approx(float(raw['Depth CSF-B (m)'].iloc[0]))
+        # a hole has no single depth
+        assert not {'core_depth', 'composite_depth'} & set(sites.columns)
         assert list(locations.location) == ['U1256D']
         assert locations.lat_n[0] == pytest.approx(HOLE_LAT)
 
