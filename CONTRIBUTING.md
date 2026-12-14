@@ -56,7 +56,7 @@ To see a notebook with examples of how to run most of the command-line programs,
 To actually run these notebooks, see the [Jupyter notebook setup guide](https://pmagpy.github.io/PmagPy-docs/documentation_notebooks/Jupyter.html) for how to get notebooks up and running.
 
 #### dialogs
-The `dialogs` directory contains GUI components that are used to build the graphical elements of the PmagPy GUIs.
+The `dialogs` directory contains GUI components that are used to build the graphical elements of the PmagPy GUIs, along with the help text that the GUIs display.
 
 #### data_files
 `data_files` contains example files used in testing and in the [PmagPy documentation notebooks](https://pmagpy.github.io/PmagPy-docs/documentation_notebooks/PmagPy_introduction.html).
@@ -66,8 +66,6 @@ The `dialogs` directory contains GUI components that are used to build the graph
 
 
 ### Less key directories
-
-- `help_files` contains html help that is used in the GUIs.
 
 - `setup_scripts` contains scripts that are used in creating standalone releases of the GUIs for Mac and Windows.
 
@@ -86,7 +84,6 @@ Here is a visual representation of the directory structure:
 │   └── notebooks
 ├── dialogs
 │   └── help_files
-├── help_files
 ├── pmag_env
 ├── pmagpy
 │   ├── data_model
