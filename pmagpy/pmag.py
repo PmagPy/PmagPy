@@ -9919,19 +9919,18 @@ def _keep_tail_check_marks_of_whole_runs(records):
 
 def _records_by_specimen(recs):
     """
-    Group measurement records by specimen name in lower case; a look up in the
-    result gives the records of get_dictitem(recs, 'specimen', specimen, 'T').
+    Group measurement records by specimen name.
 
     Args:
         recs (list): measurement records (dicts)
 
     Returns:
-        dict: lower case specimen name: list of records
+        dict: specimen name: list of records
     """
     groups = {}
     for rec in recs:
         if 'specimen' in rec:
-            groups.setdefault(str(rec['specimen']).lower(), []).append(rec)
+            groups.setdefault(rec['specimen'], []).append(rec)
     return groups
 
 
@@ -9960,7 +9959,7 @@ def measurements_methods3(meas_data, noave,savelast=False):
         expcodes = ""
 # first collect all data for this specimen and do lab treatments
         # list  of measurement records for this specimen
-        SpecRecs = recs_of.get(str(spec).lower(), [])
+        SpecRecs = recs_of[spec]
         for rec in SpecRecs:
             if 'quality' not in list(rec.keys()):
                 rec['quality'] = 'g'
@@ -10087,7 +10086,7 @@ def measurements_methods3(meas_data, noave,savelast=False):
             experiment_name = "LP-AN-TRM"
         if CR == 1:
             experiment_name = "LP-CR"
-        NewSpecs = list(recs_of.get(str(spec).lower(), []))
+        NewSpecs = list(recs_of[spec])
 #
 # first look for replicate measurements
 #

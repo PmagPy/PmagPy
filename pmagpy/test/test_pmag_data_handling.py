@@ -246,6 +246,11 @@ class TestMeasurementsMethods3Records:
             assert float(out[0][column]) == pytest.approx(2.5 * scale)
         assert set(out[0]) & {'magn_moment', 'magn_volume', 'magn_mass'} == set(columns)
 
+    def test_names_that_differ_in_case(self):
+        out = pmag.measurements_methods3(self.records({'specimen': 'M3C', 'magn_moment': '1'},
+                                                      {'specimen': 'M3c', 'magn_moment': '2'}), True)
+        assert [(rec['specimen'], rec['magn_moment']) for rec in out] == [('M3C', '1'), ('M3c', '2')]
+
     @pytest.mark.parametrize('step', [
         {'treat_ac_field': '0.1', 'treat_dc_field': '5e-05', 'method_codes': 'LT-AF-I'},
         {'treat_temp': '873', 'treat_dc_field': '5e-05', 'method_codes': 'LT-T-I'}])
