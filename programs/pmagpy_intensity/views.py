@@ -31,9 +31,9 @@ from pmagpy_panel.chooser import DirectoryChooser, shorten
 from pmagpy_panel.widgets import HeightSplitter, Hotkeys, LayoutHold
 from pmagpy_panel.theme import (ACCENT, BUTTON_GROUP_CSS, CHECKBOX_CSS, INPUT_CSS, KPI_ITEM,
                                 MUTED_STYLE, SECTION_STYLE, STATS_TABLE_CSS, TABLE_ROW_CSS, kpi)
+from pmagpy_plots.arai import AraiPlot
 from . import APP_NAME
-from .plots import (AraiPlot, ChecksPlot, DecayPlot, GroupPlot, SpecimenZijderveldPlot,
-                    StepNetPlot)
+from .plots import ChecksPlot, DecayPlot, GroupPlot, SpecimenZijderveldPlot, StepNetPlot
 from .session import AUTOSAVE_NAME, LEGACY_REDO_NAMES, RECENT_FILE, REDO_NAME, SESSION_NAME, Session, env
 
 #: The four companion figures are a 2 x 2 block beside the Arai plot, and a

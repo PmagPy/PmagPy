@@ -33,6 +33,10 @@ own, and how a change in one reaches the others.
                 (4092 lines)            (3946 lines)
                             └───────────┬───────────┘
                                         ▼
+   shared figures           programs/pmagpy_plots/
+                            steps · logger · arai · tensors          (the hub draws from it too)
+                                        │
+                                        ▼
    presentation             programs/pmagpy_panel/   (2056 lines)
                             theme · APP_COLORS · shell · widgets · nets
                             chooser · datasets · runtime · launch
@@ -58,6 +62,10 @@ The arrows point one way and there is no arrow between two applications.
 application may import another. Both rules are enforced by tests, and the
 second is the one that matters day to day: when one application needs something
 another has, the answer is never to import it, it is to move it down a layer.
+A figure that knows the science (a Zijderveld diagram, an Arai plot) moves to
+`programs/pmagpy_plots/`, not into the toolkit: Directions, Intensity,
+Anisotropy and the hub's Inspect page draw from it, so each plot has one
+implementation. It computes nothing; the numbers come from `pmagpy`.
 
 The hub is the one exception in shape rather than in direction: it does not
 import an application's *code*, it mounts the `shell.Body` the application

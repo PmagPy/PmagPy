@@ -18,21 +18,12 @@ import pandas as pd
 from bokeh.models import ColumnDataSource, HoverTool, Span
 from bokeh.plotting import figure
 
-from pmagpy import demag
 from pmagpy.anisotropy import bootstrap_ellipses, hext_ellipses
 from pmagpy_panel.nets import net_figure
 from pmagpy_panel.theme import MUTED_STYLE, style_figure  # noqa: F401  (MUTED_STYLE re-exported for views)
+from pmagpy_plots.tensors import AXES, NET_SIZE, axes_xy, specimen_net  # noqa: F401  (specimen_net re-exported)
 
-AXES = (("v1", "square", "#c8102e", "V1"), ("v2", "triangle", "#1f4e9c", "V2"), ("v3", "circle", "#2b2b2b", "V3"))
 COMPARISON_COLOR = "#1a7f5a"
-NET_SIZE = 360
-
-
-def _xy(dec, inc):
-    """Equal-area coordinates of axes: every direction flipped into the lower hemisphere first."""
-    dec, inc = np.asarray(dec, float), np.asarray(inc, float)
-    dec = np.where(inc < 0, (dec + 180) % 360, dec)
-    return demag.equal_area_xy(dec, np.abs(inc))
 
 
 def _ellipse_segments(points: np.ndarray):
@@ -43,35 +34,10 @@ def _ellipse_segments(points: np.ndarray):
     breaks = np.flatnonzero(np.diff(upper.astype(int)) != 0) + 1
     xs, ys = [], []
     for run in np.split(np.arange(len(points)), breaks):
-        x, y = _xy(points[run, 0], points[run, 1])
+        x, y = axes_xy(points[run, 0], points[run, 1])
         xs.append(list(x))
         ys.append(list(y))
     return xs, ys
-
-
-def specimen_net(tensors: pd.DataFrame, size: int = NET_SIZE, title: str = "eigenvectors of the specimens"):
-    """Every specimen's three eigenvectors on an equal-area net, with hover."""
-    fig = net_figure(title, size, tools="pan,wheel_zoom,reset,save")
-    for key, marker, color, label in AXES:
-        if not len(tensors):
-            continue
-        x, y = _xy(tensors[f"{key}_dec"], tensors[f"{key}_inc"])
-        src = ColumnDataSource(dict(x=x, y=y, specimen=tensors["specimen"].astype(str),
-                                    dec=tensors[f"{key}_dec"], inc=np.abs(tensors[f"{key}_inc"]),
-                                    tau=tensors[f"tau{key[1]}"]))
-        r = fig.scatter("x", "y", source=src, marker=marker, size=8, color=color, alpha=0.75,
-                        line_color=color, legend_label=label)
-        fig.add_tools(HoverTool(renderers=[r], tooltips=[("specimen", "@specimen"), (label, "@dec{0.0} / @inc{0.0}"),
-                                                         ("τ", "@tau{0.0000}")]))
-    if len(tensors):
-        fig.legend.location = "bottom_left"
-        fig.legend.label_text_font_size = "8pt"
-        fig.legend.glyph_height = 12
-        fig.legend.glyph_width = 12
-        fig.legend.spacing = 0
-        fig.legend.padding = 4
-        fig.legend.background_fill_alpha = 0.7
-    return fig
 
 
 def mean_net(stats: Optional[dict], size: int = NET_SIZE, show_hext: bool = True, show_bootstrap: bool = True,
@@ -93,7 +59,7 @@ def mean_net(stats: Optional[dict], size: int = NET_SIZE, show_hext: bool = True
     if cloud and boot is not None:
         vectors = boot["vectors"]
         for i, (key, marker, color, label) in enumerate(AXES):
-            x, y = _xy(vectors[:, i, 0], vectors[:, i, 1])
+            x, y = axes_xy(vectors[:, i, 0], vectors[:, i, 1])
             fig.scatter(x, y, marker=marker, size=3, color=color, alpha=0.15, line_color=None)
     if show_hext and hpars is not None:
         for key, ell in hext_ellipses(hpars).items():
@@ -106,14 +72,14 @@ def mean_net(stats: Optional[dict], size: int = NET_SIZE, show_hext: bool = True
             color = dict((a[0], a[2]) for a in AXES)[key]
             fig.multi_line(xs, ys, color=color, line_width=1.5, line_dash="dashed")
     for key, marker, color, label in AXES:
-        x, y = _xy([stats[f"{key}_dec"]], [stats[f"{key}_inc"]])
+        x, y = axes_xy([stats[f"{key}_dec"]], [stats[f"{key}_inc"]])
         src = ColumnDataSource(dict(x=x, y=y, dec=[stats[f"{key}_dec"]], inc=[abs(stats[f"{key}_inc"])],
                                     tau=[stats[f"tau{key[1]}"]]))
         r = fig.scatter("x", "y", source=src, marker=marker, size=13, color=color, line_color="white", line_width=1.2,
                         legend_label=label)
         fig.add_tools(HoverTool(renderers=[r], tooltips=[(label, "@dec{0.0} / @inc{0.0}"), ("τ", "@tau{0.0000}")]))
     if comparison is not None:
-        x, y = _xy([comparison[0]], [comparison[1]])
+        x, y = axes_xy([comparison[0]], [comparison[1]])
         fig.scatter(x, y, marker="star", size=16, color=COMPARISON_COLOR, line_color="white",
                     legend_label="comparison")
     fig.legend.location = "bottom_left"

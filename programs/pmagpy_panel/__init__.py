@@ -30,7 +30,8 @@ launch    the one-command launcher (dev mode, restarts, opens the browser)
 
 What is *not* here: anything that knows about demagnetization or about
 paleointensity. The science belongs in ``pmagpy`` (``pmagpy/demag.py`` for the
-directions core), and the panes that present it belong to each application.
+directions core), the figures more than one application draws in ``pmagpy_plots``,
+and the panes that present them belong to each application.
 
 An application supplies its own identity — its name, the id it stamps on files
 and the environment prefixes it answers to — through ``AppInfo``; nothing here

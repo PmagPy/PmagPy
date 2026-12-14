@@ -2550,13 +2550,7 @@ class DemagData:
             if col not in locations.columns:
                 locations[col] = np.nan
             locations[col] = locations[col].astype(object)
-            union = {}
-            for loc, grp in sites.groupby(sites["location"].astype(str)):
-                values = []
-                for cell in grp[col].dropna().astype(str):
-                    values += [v.strip() for v in cell.split(":") if v.strip()]
-                if values:
-                    union[loc] = ":".join(sorted(set(values)))
+            union = mp.union_by(sites, "location", col)
             empty = locations[col].isna() | (locations[col].astype(str).str.strip() == "")
             locations.loc[empty, col] = locations.loc[empty, "location"].astype(str).map(union)
         return locations

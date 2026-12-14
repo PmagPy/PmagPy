@@ -240,7 +240,7 @@ class TestTheme:
 class TestLoggerRows:
     def test_logger_component_row_model(self, workdir):
         pytest.importorskip("panel")
-        from pmagpy_directions.logger import StepLogger
+        from pmagpy_plots.logger import StepLogger
         src, out = workdir
         logger = StepLogger()
         logger.rows = [dict(i=0, step="NRM", dec="1.0", inc="2.0", M="1e-6", csd="", q="g")]
@@ -602,7 +602,7 @@ class TestSpecimenView:
     def test_tiled_panels_fit_their_figures_and_remember_the_layout(self, tmp_path):
         """The panels tile the canvas; each figure is fitted to its panel, in one batch, and
         a rearrangement (a drop, a divider, the height) is kept for the next session."""
-        from pmagpy_directions.plots import DecayPlot, ZijderveldPlot
+        from pmagpy_plots.steps import DecayPlot, ZijderveldPlot
         from pmagpy_directions.views import SpecimenView, LAYOUT_FILE
         from pmagpy_panel.widgets import LayoutHold, TileCanvas
         s = Session(_DMAG, output_dir=str(tmp_path))
@@ -708,7 +708,7 @@ class TestSpecimenView:
         """The auto-ranges fit the renderers' data, not the axis spans: an invisible point at the
         origin keeps it in every first view, whichever side of the axes the steps lie on."""
         from bokeh.models import DataRange1d
-        from pmagpy_directions.plots import ZijderveldPlot
+        from pmagpy_plots.steps import ZijderveldPlot
         zij = ZijderveldPlot()
         assert isinstance(zij.fig.x_range, DataRange1d) and isinstance(zij.fig.y_range, DataRange1d)
         assert zij.fig.x_range.renderers in ("auto", [])                  # every renderer counts
@@ -843,7 +843,7 @@ class TestSpecimenView:
 
     def test_a_bad_step_is_faded_and_left_out_of_the_path(self, tmp_path):
         """Flagging a step bad fades its symbol on the net and the M/M₀ strip and breaks the connecting line there."""
-        from pmagpy_directions.plots import BAD_ALPHA
+        from pmagpy_plots.steps import BAD_ALPHA
         from pmagpy_directions.views import SpecimenView
         s = Session(_DMAG, output_dir=str(tmp_path))
         view = SpecimenView(s)

@@ -16,10 +16,11 @@ import panel as pn
 
 import pmagpy.demag as dc
 
-from .logger import StepLogger, valid_widths
+from pmagpy_plots.logger import StepLogger, step_rows, valid_widths
 from pmagpy_panel import tiling
 from pmagpy_panel.widgets import HeightSplitter, Hotkeys, LayoutHold, TileCanvas
-from .plots import DecayPlot, DirectionsPlot, PoleMapPlot, StepEqualAreaPlot, ZijderveldPlot
+from pmagpy_plots.steps import DecayPlot, StepEqualAreaPlot, ZijderveldPlot
+from .plots import DirectionsPlot, PoleMapPlot
 from .session import REDO_NAME, AUTOSAVE_NAME, LAYOUT_FILE, RECENT_FILE, Session, env
 from pmagpy_panel import runtime
 from pmagpy_panel.chooser import DirectoryChooser
@@ -799,11 +800,7 @@ class SpecimenView:
         self.decay.update(spec, fits)
         self.levels.redraw()
 
-        dec_col, inc_col = dc.COORD_COLUMNS[coord]
-        steps = spec.steps
-        self.logger.rows = [dict(i=int(r.sequence), step=r.label, dec=f"{r[dec_col]:.1f}", inc=f"{r[inc_col]:.1f}",
-                                 M=f"{r.moment:.2e}", csd="" if np.isnan(r.csd) else f"{r.csd:.1f}", q=r.quality)
-                            for _, r in steps.iterrows()]
+        self.logger.rows = step_rows(spec, coord)
         highlight = {}
         cur_res = next((res for c, res, col in fits if cur is not None and c.key() == cur.key()), None)
         if cur is not None and cur_res is not None:

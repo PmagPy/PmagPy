@@ -92,6 +92,16 @@ def join_codes(codes) -> str:
     return ":".join(sorted(set(c for c in codes if c)))
 
 
+def union_by(df: pd.DataFrame, key: str, column: str) -> dict:
+    """name in ``key`` -> the distinct values of a colon-delimited column over its rows: a location's lithologies
+    from the sites table. Values keep their spelling; a name with none is left out."""
+    if not {key, column} <= set(df.columns):
+        return {}
+    found = {str(name): join_codes(v for cell in group for v in split_codes(cell))
+             for name, group in df[column].groupby(df[key].astype(str)) if str(name)}
+    return {name: values for name, values in found.items() if values}
+
+
 def natural_key(name: str):
     """Sort key that orders 'sp2' before 'sp10'."""
     return [int(tok) if tok.isdigit() else tok.lower() for tok in re.split(r"(\d+)", str(name))]

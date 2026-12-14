@@ -23,13 +23,16 @@ programs/pmagpy_panel/         shared by this application and the paleointensity
 ├── datasets.py            choosing, remembering and validating a MagIC directory
 └── launch.py              the one-command launcher, given an app and a prefix
 
+programs/pmagpy_plots/      figures more than one application draws
+├── steps.py               one specimen's steps: Zijderveld, net, M/M₀
+└── logger.py              the step logger (its columns are demagnetization steps)
+
 programs/pmagpy_directions/
 ├── app.py                 assembles the template (title "PmagPy Directions", PmagPy logo, favicon)
 ├── views.py               Specimen · Fits · Means · Poles · Export panes
-├── plots.py               Bokeh figures (Zijderveld, nets, M/M₀, globe)
+├── plots.py               Bokeh figures of many directions and poles (nets, globe)
 ├── publication.py         matplotlib publication figures
 ├── session.py             shared state, persistence, export policy plumbing
-├── logger.py              the step logger (its columns are demagnetization steps)
 ├── assets/                logos, favicon
 ├── pmagpy_directions.py   served file:  panel serve programs/pmagpy_directions/pmagpy_directions.py --show
 ├── launch.py              names the app and its settings; the work is in pmagpy_panel

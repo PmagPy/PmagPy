@@ -29,6 +29,7 @@ from typing import Dict, Iterable, List, Optional, Tuple
 import pandas as pd
 
 from pmagpy import magic_project as mp
+from pmagpy import pmag
 
 #: the tables this module edits, in the order the hierarchy runs, then the criteria that judge them
 TABLES = ("locations", "sites", "samples", "specimens", "ages", "criteria")
@@ -1123,38 +1124,24 @@ def _lay_over(df: pd.DataFrame, incoming: pd.DataFrame, replace: bool) -> Tuple[
 
 
 def fold_longitudes(df: pd.DataFrame) -> Tuple[pd.DataFrame, int]:
-    """Longitudes from -180 to 0 written as 180 to 360, the range MagIC takes. Returns (frame, cells changed)."""
+    """Negative longitudes written from 0 to 360 (``pmag.adjust_val_to_360``), the range MagIC takes.
+
+    Returns (frame, cells changed). ``ipmag.upload_magic`` does the same to the upload file.
+    """
     df = df.copy()
     changed = 0
     for c in LONGITUDE_COLUMNS:
         if c not in df.columns:
             continue
-        lon = pd.to_numeric(df[c], errors="coerce")
-        west = (lon < 0) & (lon >= -180)
-        if west.any():
-            df.loc[west, c] = [_plain(v) for v in (lon[west] + 360)]
-            changed += int(west.sum())
+        west = pd.to_numeric(df[c], errors="coerce").between(-180, 0, inclusive="left")
+        df.loc[west, c] = [_plain(pmag.adjust_val_to_360(v)) for v in df.loc[west, c]]
+        changed += int(west.sum())
     return df, changed
 
 
 def _plain(value: float) -> str:
     """A number as text without the noise of binary arithmetic (317.35787166667, not 317.35787166666665)."""
     return f"{round(float(value), 8):.8f}".rstrip("0").rstrip(".")
-
-
-def _union(cells: Iterable[str]) -> str:
-    """The distinct items of colon-delimited cells, in the order they first appear."""
-    return ":".join(dict.fromkeys(item.strip() for cell in cells for item in str(cell).split(":") if item.strip()))
-
-
-def child_unions(directory: str, table: str, column_name: str) -> Dict[str, str]:
-    """name -> the distinct values of ``column_name`` among the rows beneath (a location's lithologies from its sites)."""
-    child, key = CHILD.get(table), NAME_COLUMN.get(table)
-    below = read_table(directory, child) if child else None
-    if below is None or not {key, column_name} <= set(below.columns):
-        return {}
-    found = {str(name): _union(group[column_name]) for name, group in below.groupby(key, sort=False) if str(name)}
-    return {name: value for name, value in found.items() if value}
 
 
 #: codes that say a method is not known or not applicable: no use to a site that has real ones
@@ -1255,11 +1242,12 @@ def complete_from_tables(directory: str) -> List[str]:
                 changes += n
             done.extend(f"{table}: not dated, {note}" for note in notes)
         if table == "locations":
+            sites = read_table(directory, "sites")
             df, n = fill_location_bounds(directory, df)
             say(table, n, f"bound{'s' if n != 1 else ''} taken from the site coordinates")
             changes += n
             for column_name in ("geologic_classes", "lithologies"):
-                df, n = _fill_lookup(df, key, column_name, child_unions(directory, table, column_name))
+                df, n = _fill_lookup(df, key, column_name, mp.union_by(sites, key, column_name) if sites is not None else {})
                 say(table, n, f"row{'s' if n != 1 else ''} given {column_name} from {'their' if n != 1 else 'its'} sites")
                 changes += n
         if changes:
