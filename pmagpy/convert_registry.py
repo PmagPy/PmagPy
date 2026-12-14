@@ -1244,7 +1244,7 @@ _add(Format(
 _add(Format(
     "2g_asc", "2G ASCII", convert._2g_asc,
     fields=(LOCATION, Field("samp_con", "naming", "Sample naming convention", "", default="2"), SPECNUM, LAT, LON, NOAVE, USER,
-            OR_CON, GMETHS, EXPERIMENT, INSTRUMENT, SAVELAST),
+            replace(OR_CON, default="5"), GMETHS, EXPERIMENT, INSTRUMENT, SAVELAST),
     kwargs={"instrument": "inst"},
     input_dir_kw="input_dir",
     extensions=(".asc",),
