@@ -474,7 +474,8 @@ def convert_files(fmt: Format, inputs: Sequence[str], values: dict, dir_path: st
     if n_ok == 0:
         message = f"Nothing converted: {failed[0][1]}" if len(failed) == 1 else f"None of the {len(inputs)} files converted."
         return ConversionResult(False, message, "\n".join(logs), tables, failed, removed)
-    what = f"{n_ok} of {len(inputs)} files" if failed else (f"{n_ok} files" if n_ok > 1 else os.path.basename(inputs[0]))
+    read = only or directory_inputs(fmt, inputs[0]) if fmt.takes_directory else inputs
+    what = f"{n_ok} of {len(inputs)} files" if failed else (f"{len(read)} files" if len(read) > 1 else os.path.basename(read[0]))
     message = f"{what} converted · {describe_tables(tables)}" + (f" · {len(failed)} failed" if failed else "")
     result = ConversionResult(True, message, "\n".join(logs), tables, failed, removed, [doubt] if doubt else [])
     if record and tables:
@@ -706,8 +707,8 @@ def conversion_sources(entries: Sequence[dict]) -> List[dict]:
 #: the fields that say which specimens make a sample and which samples a site, under every format's name for them
 NAMING_FIELDS = ("samp_con", "specnum", "sample_nc_how", "sample_nc_n", "site_nc_how", "site_nc_n", "samp_name_con",
                  "samp_name_chars", "samp_num_chars", "site_name_con", "site_name_chars", "site_num_chars")
-#: the fields whose defaults shape the tables: the grouping, the place, what the steps are, and the units
-SHAPING_FIELDS = NAMING_FIELDS + ("location", "codelist", "experiment", "meth_code", "demag", "volume", "actual_volume",
+#: the fields whose defaults shape the tables: the grouping, the place, what the steps are, the orientation and the units
+SHAPING_FIELDS = NAMING_FIELDS + ("location", "or_con", "codelist", "experiment", "meth_code", "demag", "volume", "actual_volume",
                                   "norm", "mass_or_vol", "units", "moment_units")
 
 
@@ -737,6 +738,17 @@ def naming_warning(fmt: Format, levels: Dict[str, pd.DataFrame]) -> str:
     settings = ", ".join(f"“{f.label}”" for f in fmt.fields if f.name in NAMING_FIELDS and f.label[0] != "…")
     return (f"Each of the {n.pop()} specimens became its own sample and its own site{which}. If several specimens come "
             f"from one site, their names are not read as they are built: change {settings}.")
+
+
+def printed_warnings(log: str) -> List[Tuple[str, int]]:
+    """The converters' own warnings (``-W-``) in a conversion's log, the most frequent first, with how many
+    there are of each: those that differ only in their numbers, or in the file they name, are one."""
+    alike: Dict[str, List[str]] = {}
+    for line in log.splitlines():
+        if line.strip().startswith("-W-"):
+            text = line.strip()[3:].strip()
+            alike.setdefault(re.sub(r"\d+(\.\d+)?", "#", re.sub(r"^\S+: ", "", text)), []).append(text)
+    return sorted(((texts[0], len(texts)) for texts in alike.values()), key=lambda pair: -pair[1])
 
 
 def shown_value(f: Field, value) -> str:
@@ -1226,7 +1238,8 @@ _add(Format(
     input_dir_kw="input_dir",
     extensions=(".dat",),
     examples=(("2g_bin_magic/mn1/mn001-1a.dat", {}),),
-    notes="One binary file per specimen; choose them all."))
+    notes="One binary file per specimen; choose them all. The geographic directions stored in the files check the "
+          "orientation convention: if the converter warns that they do not follow from it, try “azimuth; dip = dip − 90”."))
 
 _add(Format(
     "2g_asc", "2G ASCII", convert._2g_asc,

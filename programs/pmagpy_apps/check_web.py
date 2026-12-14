@@ -277,6 +277,17 @@ def visit(page, url: str, shots: str, work: str) -> None:
     check(seen("study.zip opened"), "the .zip can be dropped in again")
     check(button("4 · Describe").is_enabled(), "and carried on with")
 
+    button("Start over").click()
+    if button("Yes, discard everything").count():
+        button("Yes, discard everything").click()
+    folder = os.path.join(work, "many")
+    os.makedirs(os.path.join(folder, "inner"))
+    for i in range(300):
+        with open(os.path.join(folder, "inner" if i % 2 else "", f"s{i:03d}.jr6"), "w") as fh:
+            fh.write("x")
+    page.locator("input[type=file]").nth(1).set_input_files(folder)
+    check(seen("300 files", 20), "a folder of 300 files is taken at once")
+
 
 def compare_converters(page) -> None:
     """Every registry example, converted in the page and here."""

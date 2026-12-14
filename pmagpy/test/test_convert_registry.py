@@ -693,6 +693,10 @@ class TestAdvice:
         # added to tables that are in order, the new specimens alone are judged
         assert reg.convert_files(fmt, [example_path(rel)], values, str(tmp_path), append=True).warnings == []
 
+    def test_the_converters_warnings_are_counted_by_kind(self):
+        log = "── a\n-W- a1.dat: 12 of 12 steps off by 154 degrees\n── b\n-W- b2.dat: 9 of 11 steps off by 99.5 degrees\n-I- done\n-W- no volume\n"
+        assert reg.printed_warnings(log) == [("a1.dat: 12 of 12 steps off by 154 degrees", 2), ("no volume", 1)]
+
     def test_the_options_left_at_their_defaults(self):
         fmt = reg.FORMATS["jr6_jr6"]
         assert reg.defaults_used(fmt, {"location": "Osler", "specnum": 0}) == [

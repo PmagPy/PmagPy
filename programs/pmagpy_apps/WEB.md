@@ -12,7 +12,7 @@ or a form improved for `pmagpy-apps` is improved here too.
 
 | Step | What it does | Code |
 |---|---|---|
-| 1 Files | Takes lab files, a .zip, MagIC tables, a contribution file, or a .zip saved from the last step | `web.py` |
+| 1 Files | Takes lab files, a folder of them, a .zip, MagIC tables, a contribution file, or a .zip saved from the last step | `web.py` |
 | 2 Convert | Every format of `pmagpy.convert_registry`. Says which format the files look like, from their content, and leaves the choice to the analyst. After a conversion it points out names that do not seem to be read as they are built (every specimen its own sample and site), and lists the options that shape the tables and were left at their defaults | `convert.py` |
 | 3 Plot | The data as measured, to see that they were read right before describing them: Zijderveld diagram, net, decay curve and steps of each specimen, the Arai plot of a paleointensity experiment, the whole study at once, hysteresis and thermomagnetic curves, anisotropy tensors. Values that look like a unit read wrongly are named. No fits are made | `inspector.py`, figures in `pmagpy/pmagplotlib_interactive.py` |
 | 4 Describe | Lists what MagIC still asks for, and fills it in: from the study's own tables, one description for many sites, or a spreadsheet (text or Excel, a filled-in FAIR template too) matched by name. "Edit the tables" is the Metadata grid | `enrich.py`, `metadata.py` |
@@ -56,6 +56,10 @@ not publish it.
 
 * **The first visit takes longest.** The browser downloads Python, pandas,
   SciPy and matplotlib (about 50 MB) and keeps them in its cache.
+* **Large studies take a while.** On a desktop computer, 1,029 2G files are
+  converted in half a minute; a contribution of 30 MB takes minutes to
+  validate, and one of tens of thousands of specimens (a core measured in half
+  sections) is better worked on with PmagPy installed.
 * **Closing the tab loses the work.** The browser asks first while there are
   tables that have not been downloaded.
 * **It does not upload to MagIC.** EarthRef's API does not accept requests from

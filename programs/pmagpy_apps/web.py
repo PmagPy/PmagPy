@@ -45,7 +45,7 @@ from pmagpy import version
 from pmagpy.convert_registry import CONVERSION_LOG, FORMATS, record_conversion
 from pmagpy_panel import AppInfo, shell, text_on
 from pmagpy_panel.theme import MUTED_STYLE
-from pmagpy_panel.widgets import LayoutHold, LeaveGuard
+from pmagpy_panel.widgets import FileDrop, LayoutHold, LeaveGuard
 from .convert import CHOOSE, ConvertView
 from .enrich import NEEDS_CSS, EnrichView, FAIL_COLOR, OK_COLOR, WARN_COLOR, say, step_html
 from .home import CSS, HubSession
@@ -133,6 +133,10 @@ class Intake:
         self.problems: List[str] = []          # what was refused, and why
 
     def take(self, files: Dict[str, bytes]) -> None:
+        twice = self._twice(files)
+        if twice:
+            self.problems.append(f"There is more than one file called {twice} in these folders: drop one folder at a time")
+            return
         for name, data in sorted(files.items(), key=lambda item: item[0] not in TABLE_FILES):
             if isinstance(data, str):
                 data = data.encode("utf-8")
@@ -142,15 +146,21 @@ class Intake:
             elif name:
                 self._put(name, data)
 
+    @staticmethod
+    def _twice(paths) -> str:
+        """The names, if any, that files in different folders share: the study is one folder."""
+        names = [os.path.basename(p.replace("\\", "/")) for p in paths]
+        return ", ".join(sorted({n for n in names if names.count(n) > 1})[:5])
+
     def _take_zip(self, name: str, data: bytes) -> None:
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as archive:
                 members = [m for m in archive.infolist() if not m.is_dir() and "__MACOSX" not in m.filename
                            and not os.path.basename(m.filename).startswith(".")]
                 names = [os.path.basename(m.filename) for m in members]
-                twice = sorted({n for n in names if names.count(n) > 1})
+                twice = self._twice(names)
                 if twice:
-                    self.problems.append(f"{name} has more than one file called {', '.join(twice[:5])} in its folders: "
+                    self.problems.append(f"{name} has more than one file called {twice} in its folders: "
                                          "zip one folder at a time")
                     return
                 # tables first: a contribution file beside them is the upload built from them, not to be unpacked
@@ -250,14 +260,14 @@ class WebConvert:
             self.inspector.root.visible = step == "plot"      # it reads the study, and takes the arrow keys, only on show
             self._label_steps()
             self._refresh_feedback()
-        if step == "plot":
-            self.inspector.reset()
-        elif step == "describe":
-            (self.enrich if self.mode.value == "guided" else self.metadata).reset()
-        elif step == "validate":
-            self.validation.reset()
-        elif step == "download":
-            self._refresh_download()
+        fill = {"plot": self.inspector.reset, "validate": self.validation.reset, "download": self._refresh_download,
+                "describe": self.enrich.reset if self.mode.value == "guided" else self.metadata.reset}.get(step)
+        if fill:
+            self.pages[step].loading = True          # a large study takes seconds to read: not an empty page meanwhile
+            try:
+                fill()
+            finally:
+                self.pages[step].loading = False
         return True
 
     def _keep_grid_edits(self) -> bool:
@@ -326,9 +336,7 @@ class WebConvert:
 
     # ----- 1 · files ---------------------------------------------------------------------------------
     def _files_page(self) -> pn.Column:
-        self.drop = pn.widgets.FileDropper(multiple=True, sizing_mode="stretch_width", max_width=640, height=130,
-                                           margin=(8, 10))
-        self.drop.param.watch(self._dropped, "value")
+        self.drop = FileDrop(self.add_files, sizing_mode="stretch_width", max_width=640, margin=(8, 10))
         self.example_btn = pn.widgets.Button(name="Try it with example files", button_type="default", width=200)
         self.example_btn.on_click(lambda e: self.open_example())
         self.example_btn.visible = bool(example_files())
@@ -338,13 +346,11 @@ class WebConvert:
         self.next_btn.on_click(lambda e: self.turn_to("plot" if self.has_tables else "convert"))
         self.files_msg = pn.pane.HTML("", sizing_mode="stretch_width", min_height=22)
         self.files_pane = pn.pane.HTML("", stylesheets=[NEEDS_CSS], sizing_mode="stretch_width")
-        self._taken: Dict[str, object] = {}
-        self._clearing = False
         intro = ('<div class="home"><div class="section">PmagPy</div><h1>Lab files to MagIC, in your browser</h1></div>')
         lead = ("Drop in the files your magnetometer or rock-magnetic instrument wrote. The page converts them to MagIC "
                 "tables, helps you describe the sites, checks the result with MagIC’s rules and gives you the file to upload. "
                 "<b>Your files stay on this computer</b>: everything runs in this tab, and nothing is kept when you close it.")
-        more = ("A .zip of a folder works too, and so does a MagIC contribution file or a .zip saved from the Download step, "
+        more = ("A .zip works too, and so does a MagIC contribution file or a .zip saved from the Download step, "
                 "to check it or carry on with it.")
         return pn.Column(
             pn.pane.HTML(intro, stylesheets=[CSS], sizing_mode="stretch_width"),
@@ -359,20 +365,6 @@ class WebConvert:
                          sizing_mode="stretch_width"),
             sizing_mode="stretch_width", max_width=1100, margin=(18, 40, 40, 40),
         )
-
-    def _dropped(self, event=None) -> None:
-        """Files arrived in the drop box, or were taken back out of it."""
-        if self._clearing:
-            return
-        value = dict(self.drop.value or {})
-        new = {n: data for n, data in value.items() if self._taken.get(n) is not data}
-        gone = [n for n in self._taken if n not in value]
-        self._taken = value
-        for name in gone:
-            path = os.path.join(self.study, os.path.basename(name))
-            if os.path.basename(name) not in TABLE_FILES and os.path.isfile(path):
-                os.remove(path)
-        self.add_files(new)
 
     def add_files(self, files: Dict[str, bytes]) -> Intake:
         """Put files into the study and read it again."""
@@ -404,12 +396,6 @@ class WebConvert:
             return
         shutil.rmtree(self.study)
         os.makedirs(self.study)
-        self._clearing = True
-        try:
-            self._taken = {}
-            self.drop.value = {}
-        finally:
-            self._clearing = False
         self.metadata.dirty = False
         self.session.load(self.study)
         self.convert.reset()
@@ -537,7 +523,7 @@ class WebConvert:
 
 def create_app(root: str = "") -> pn.template.FastListTemplate:
     """The page as a servable template, with ``web`` (the :class:`WebConvert`) set on it."""
-    shell.setup("filedropper")
+    shell.setup()
     web = WebConvert(root)
     template = shell.template(web.body(), logo=LOGO)
     template.web = web

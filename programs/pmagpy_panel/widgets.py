@@ -9,9 +9,10 @@ analyst presses while working.
 """
 from __future__ import annotations
 
+import base64
 import weakref
 from contextlib import contextmanager
-from typing import Optional
+from typing import Callable, Dict, Optional
 
 import panel as pn
 import param
@@ -408,6 +409,107 @@ class LeaveGuard(JSComponent):
       return document.createElement('span');
     }
     """
+
+
+class FileDrop(JSComponent):
+    """A box to drop files and folders into, or choose them from; hands them over all at once.
+
+    Panel's ``FileDropper`` takes about a second per file, whatever its size, and
+    reports each on its own: ten minutes for a study of one file per specimen.
+
+    Args:
+        on_files: called with ``{path: bytes}`` for what was dropped or chosen; a file in a folder has its path
+            in it, and files whose name begins with a dot are left out.
+    """
+
+    handled = param.Integer(default=0, doc="incremented when Python has dealt with what it was handed")
+
+    _stylesheets = ["""
+    .drop { box-sizing:border-box; border:2px dashed #b9c2cf; border-radius:8px; background:#fff; padding:26px 20px;
+            text-align:center; font-size:.95rem; line-height:1.7 }
+    .drop.over { border-color:#1f4e9c; background:#eef3fb }
+    .drop button { font:inherit; color:#1f4e9c; background:none; border:0; padding:0; text-decoration:underline; cursor:pointer }
+    .drop .status { min-height:1.7em; color:#6b7280 }
+    """]
+
+    _esm = """
+    const base64 = (file) => new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result.slice(reader.result.indexOf(',') + 1));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(file);
+    });
+    // everything under a dropped file or folder, as [path, File]
+    async function within(entry, found) {
+      if (entry.isFile) {
+        found.push([entry.fullPath.slice(1), await new Promise((yes, no) => entry.file(yes, no))]);
+        return;
+      }
+      const reader = entry.createReader();
+      for (;;) {                                         // readEntries gives at most 100 at a time
+        const some = await new Promise((yes, no) => reader.readEntries(yes, no));
+        if (!some.length) return;
+        for (const inner of some) await within(inner, found);
+      }
+    }
+    export function render({ model }) {
+      const box = document.createElement('div');
+      box.className = 'drop';
+      box.innerHTML = '<div>Drop files or a folder here</div><div>or <button type="button">choose files</button> · ' +
+        '<button type="button">choose a folder</button></div><div class="status" role="status"></div>' +
+        '<input type="file" multiple hidden><input type="file" webkitdirectory hidden>';
+      const status = box.querySelector('.status');
+      const inputs = box.querySelectorAll('input');
+      async function hand(files) {
+        files = files.filter(([path]) => !path.split('/').pop().startsWith('.'));
+        if (!files.length) return;
+        status.textContent = `Reading ${files.length} file${files.length > 1 ? 's' : ''} …`;
+        let batch = [], size = 0;
+        for (const [path, file] of files) {
+          batch.push({ name: path, data: await base64(file) });
+          size += file.size;
+          if (size > 4e6) { model.send_msg({ files: batch, last: false }); batch = []; size = 0; }
+        }
+        model.send_msg({ files: batch, last: true });
+      }
+      const attempt = (work) => work.catch((error) => { status.textContent = `Could not read that: ${error.message || error}`; });
+      box.querySelectorAll('button').forEach((button, i) => button.addEventListener('click', () => inputs[i].click()));
+      inputs.forEach((input) => input.addEventListener('change', () => {
+        const files = [...input.files].map((f) => [f.webkitRelativePath || f.name, f]);
+        input.value = '';                                // the same file can be chosen again after a change
+        attempt(hand(files));
+      }));
+      box.addEventListener('dragover', (e) => { e.preventDefault(); box.classList.add('over'); });
+      box.addEventListener('dragleave', () => box.classList.remove('over'));
+      box.addEventListener('drop', (e) => {
+        e.preventDefault();
+        box.classList.remove('over');
+        const entries = [...e.dataTransfer.items].map((i) => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
+        const found = entries.length ? [] : [...e.dataTransfer.files].map((f) => [f.name, f]);
+        attempt((async () => {
+          for (const entry of entries) await within(entry, found);
+          await hand(found);
+        })());
+      });
+      model.on('handled', () => { status.textContent = ''; });
+      return box;
+    }
+    """
+
+    def __init__(self, on_files: Callable[[Dict[str, bytes]], object], **params):
+        super().__init__(**params)
+        self._on_files = on_files
+        self._arrived: Dict[str, bytes] = {}
+
+    def _handle_msg(self, data: dict) -> None:
+        for item in data["files"]:
+            self._arrived[item["name"]] = base64.b64decode(item["data"])
+        if data["last"]:
+            files, self._arrived = self._arrived, {}
+            try:
+                self._on_files(files)
+            finally:
+                self.handled += 1
 
 
 class Hotkeys(JSComponent):

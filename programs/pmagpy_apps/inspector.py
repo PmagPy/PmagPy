@@ -379,8 +379,11 @@ class InspectorView:
                 self._draw_curve()
             elif mode == ANISOTROPY:
                 tensors = self._tensors(COORDS[self.coord.value])
+                negative = list(tensors.loc[tensors["tau3"] <= 0, "specimen"])
                 self.tensor_box.objects = [
-                    _note(f"The eigenvectors of {len(tensors)} specimens, {self.coord.value} coordinates."),
+                    _note(f"The eigenvectors of {len(tensors)} specimens, {self.coord.value} coordinates."
+                          + (f" With a susceptibility that is not positive in some direction: {html.escape(_some(negative))}."
+                             if negative else "")),
                     pn.pane.Bokeh(eigenvector_net(tensors, size=440, title=None))]
 
     def _draw_one(self) -> None:

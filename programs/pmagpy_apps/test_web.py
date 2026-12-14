@@ -3,6 +3,7 @@
     pytest programs/pmagpy_apps/test_web.py -q
 """
 import asyncio
+import base64
 import html
 import io
 import os
@@ -123,6 +124,7 @@ class TestFeedback:
         page.add_files({"a.JR6": b"x"})
         assert "the files look like JR6 (.jr6)" in report() and "a.JR6" not in report()
         page.convert.format.value = "sio"
+        assert "look like JR6 (.jr6) instead" in page.convert.notes.object
         page.turn_to("convert")
         assert "File format: SIO\nStep: 2 · Convert" in report()
 
@@ -158,11 +160,19 @@ class TestIntake:
         assert sorted(os.listdir(page.study)) == ["outside.dat", "up.dat"]
 
     def test_bytes_that_are_not_utf8_arrive_unchanged(self, page):
-        page.drop.value = {"old.dat": "40° N".encode("latin-1"), "new.txt": "40° N"}
+        def message(last, **files):
+            page.drop._handle_msg({"last": last, "files": [{"name": f"run/{n}.dat", "data": base64.b64encode(data).decode()}
+                                                           for n, data in files.items()]})
+        message(False, old=b"40\xb0 N")
+        assert os.listdir(page.study) == []                                  # the rest is on its way
+        message(True, new=b"\x00\x01")
+        assert sorted(os.listdir(page.study)) == ["new.dat", "old.dat"] and page.drop.handled == 1
         with open(os.path.join(page.study, "old.dat"), "rb") as fh:
             assert fh.read() == b"40\xb0 N"
-        page.drop.value = {"new.txt": page.drop.value["new.txt"]}            # taken back out of the box
-        assert os.listdir(page.study) == ["new.txt"]
+
+    def test_two_folders_with_a_name_in_common_are_not_merged(self, page):
+        intake = page.add_files({"a/run.jr6": b"1", "b/run.jr6": b"2"})
+        assert "run.jr6" in intake.problems[0] and not os.listdir(page.study)
 
     def test_starting_over_asks_once_there_is_work_to_lose(self, converted):
         converted.start_over()

@@ -207,6 +207,8 @@ def main(argv: Optional[Sequence[str]] = None, out=None) -> int:
         print(f"Tables written to {dir_path}", file=out)
         for text in result.warnings:
             print(f"Check: {text}", file=out)
+        for text, count in reg.printed_warnings(result.log):
+            print(f"Warning: {text}" + (f" ({count - 1} more like it)" if count > 1 else ""), file=out)
         defaults = reg.defaults_used(fmt, values)
         if defaults:
             print("Left at their defaults: " + "; ".join(f"{label}: {value}" for label, value in defaults), file=out)

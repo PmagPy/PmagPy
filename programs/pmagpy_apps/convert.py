@@ -35,14 +35,14 @@ from __future__ import annotations
 import asyncio
 import html
 import os
-from typing import Callable, List, Optional
+from typing import Callable, Dict, List, Optional
 
 import panel as pn
 
 from pmagpy import magic_project as mp
 from pmagpy.convert_registry import (FORMATS, MAGIC_TABLES, NEW_FOLDER, REPLACE, Format, already_converted,  # noqa: F401
                                      convert_files, dated_folder, defaults_used, directory_inputs, lab_folder, log_name,
-                                     record_conversion, where_choices)
+                                     record_conversion, where_choices, printed_warnings)
 from pmagpy.magic_metadata import BACKUP_DIR
 from pmagpy_panel import datasets
 from pmagpy_panel.forms import Form
@@ -55,6 +55,7 @@ from .validation import TABLES as VALIDATED_TABLES, VALIDATION_CSS, summary, sum
 FAIL_COLOR = "#c0392b"
 OK_COLOR = "#1a7f5a"
 WARN_COLOR = "#b45309"
+MAX_WARNINGS = 5           # kinds of converter warning shown above the log
 MAGIC_FILE = "magic"       # the pseudo-format for a contribution file
 CHOOSE = ""                # no format chosen yet: the page never chooses one for the analyst
 
@@ -67,6 +68,27 @@ def has_tables(directory: str) -> bool:
 def same(a: str, b: str) -> bool:
     """Whether two paths name one folder."""
     return os.path.realpath(a) == os.path.realpath(b)
+
+
+def reasons(failed: List[tuple], fmt: Format, folder: str) -> List[str]:
+    """Why files did not convert, as lines of HTML: each reason once, with the files it holds for.
+
+    A setting a converter names by its keyword (``specname=True``) is named as the form does, and the folder
+    the files are in, a temporary one in the web edition, is not spelled out.
+    """
+    files: Dict[str, List[str]] = {}
+    for name, why in failed:
+        for path in sorted({folder, os.path.realpath(folder)}, key=len, reverse=True):
+            why = why.replace(path + os.sep, "").replace(path, "the folder")
+        for f in fmt.fields:
+            why = why.replace(f"{fmt.keyword(f.name)}=True", f"“{f.label}”")
+        # "no measurements in a.dat" for a.dat and "no measurements in b.dat" for b.dat are one reason
+        files.setdefault(why.replace(f"{name}: ", "").replace(f" in {name}", ""), []).append(name)
+    lines = []
+    for why, names in files.items():
+        who = ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+        lines.append(f"<b>{html.escape(who)}</b>: {html.escape(why)}")
+    return lines
 
 
 def format_options() -> dict:
@@ -220,12 +242,17 @@ class ConvertView:
                        + (fmt.notes or ""))
             return
         self.files.disabled = False
-        accepted = [n for n in names if fmt.accepts(n)]
+        roles = {f.name: f.role for f in inv.files if f.role} if inv.format_key == fmt.key else {}
+        # a file whose content is the format's is offered whatever its extension (a 2G file called .txt)
+        accepted = [n for n in names if fmt.accepts(n) or roles.get(n) == fmt.label]
         # when the guess was this format, the files it recognised are the ones chosen — not every
         # .txt beside a field notebook
-        recognised = [f.name for f in inv.files if f.role and f.name in accepted] if inv.format_key == fmt.key else []
-        self._offer(accepted or names, recognised or accepted)
+        self._offer(accepted or names, [n for n in accepted if n in roles] or accepted)
         self._note(fmt.notes or "")
+        guess = FORMATS.get(inv.format_key)
+        if guess and guess is not fmt and set(self.files.value) <= {f.name for f in inv.files if f.role == guess.label}:
+            self.notes.object += (f'<div style="color:{WARN_COLOR};margin:2px 0 6px">These files look like '
+                                  f'{html.escape(guess.label)} instead.</div>')
 
     def _offer(self, options, chosen) -> None:
         """The file list: the files this format takes, sized to them, the likely ones chosen."""
@@ -248,10 +275,17 @@ class ConvertView:
                            f'overflow:auto;white-space:pre-wrap">{html.escape(text.strip())}</pre>')
 
     def _advise(self, fmt: Format, result, values: dict, given) -> None:
-        """Under the result: the registry's warnings, and the options that shape it and were left at their defaults."""
+        """Under the result: the registry's warnings and the converter's, and the options that shape it and were left at their defaults."""
         lines = [f'<div style="color:{WARN_COLOR}"><b>Check the names.</b> {html.escape(text)} '
                  "Then convert again, to replace these tables.</div>"
                  for text in result.warnings]
+        said = printed_warnings(result.log)
+        if said:
+            items = [html.escape(text) + (f" <b>({count - 1:,} more like it)</b>" if count > 1 else "") for text, count in said[:MAX_WARNINGS]]
+            if len(said) > MAX_WARNINGS:
+                items.append(f"… and {len(said) - MAX_WARNINGS} other warnings, in the log below")
+            lines.append(f'<div style="color:{WARN_COLOR};margin-top:4px"><b>The converter warns:</b>'
+                         f'<ul style="margin:2px 0;padding-left:18px">{"".join(f"<li>{item}</li>" for item in items)}</ul></div>')
         defaults = defaults_used(fmt, values, given)
         if defaults:
             lines.append(f'<div style="{MUTED_STYLE};margin-top:4px">Left at their defaults, so worth a look: '
@@ -398,7 +432,9 @@ class ConvertView:
         self._show_log(result.log)
         if not result.ok:
             self._forget(target, tables)
-            self._say(html.escape(result.message), FAIL_COLOR)
+            why = reasons(result.failed, fmt, folder)
+            self._say(html.escape(result.message) + "".join(f"<br>{line}" for line in why) if len(result.failed) > 1
+                      else why[0] if why else html.escape(result.message), FAIL_COLOR)
             return False
         if not self.s.load(target):
             self._say(html.escape(self.s.status), FAIL_COLOR)
@@ -413,7 +449,7 @@ class ConvertView:
         if left_out:
             lines.append(f"left out, in these tables already: {html.escape(', '.join(left_out))}")
         if result.failed:
-            lines.append("; ".join(f"<b>{html.escape(n)}</b>: {html.escape(why)}" for n, why in result.failed))
+            lines.append("not converted: " + "; ".join(reasons(result.failed, fmt, folder)))
         copy = self.s.directory if datasets.working_copy_source(self.s.directory) else ""
         if copy:
             lines.append(f"the tables are in {html.escape(shorten_home(target))}; the working copy the applications "
