@@ -9480,7 +9480,7 @@ def k15(k15file, dir_path='.', input_dir_path='',
 ### kly4s_magic conversion
 
 def kly4s(infile, specnum=0, locname="unknown", inst='SIO-KLY4S',
-          samp_con="1", or_con='3', user='', measfile='measurements.txt',
+          samp_con="1", or_con='5', user='', measfile='measurements.txt',
           aniso_outfile='rmag_anisotropy.txt', samp_infile='', spec_infile='',
           spec_outfile='specimens.txt', azdip_infile='', dir_path='.',
           input_dir_path='', data_model_num=3, samp_outfile='samples.txt',
@@ -9500,7 +9500,8 @@ def kly4s(infile, specnum=0, locname="unknown", inst='SIO-KLY4S',
     samp_con : str
         sample/site naming convention, default '1', see info below
     or_con : number
-        orientation convention, default '3', see info below
+        orientation convention of an AZDIP file, default '5' (azimuth and plunge of the drill
+        direction, as in ipmag.azdip_magic), see pmag.orient
     user : str
         user name, default ""
     measfile : str
@@ -9747,7 +9748,7 @@ def kly4s(infile, specnum=0, locname="unknown", inst='SIO-KLY4S',
                     SampRec[key] = AniRec[key]
                 for oline in AzDipDat:  # look for exact match first
                     orec = oline.replace('\n', '').split()
-                    if orec[0].upper() in specname.upper():  # we have a match
+                    if orec and orec[0].upper() == specname.upper():  # we have a match
                         labaz, labdip = pmag.orient(
                             float(orec[1]), float(orec[2]), or_con)
                         # assume dip to right of strike (right-hand rule)
@@ -9757,14 +9758,26 @@ def kly4s(infile, specnum=0, locname="unknown", inst='SIO-KLY4S',
                 if labaz == "":  # found no exact match - now look at sample level
                     for oline in AzDipDat:
                         orec = oline.split()
-                        if orec[0].upper() == sampname.upper():  # we have a match
+                        if orec and orec[0].upper() == sampname.upper():  # we have a match
                             labaz, labdip = pmag.orient(
                                 float(orec[1]), float(orec[2]), or_con)
                             # assume dip to right of strike (right-hand rule)
                             bed_dip_direction = (float(orec[3]) + 90.) % 360.
                             bed_dip = float(orec[4])
                             break
-                if labaz == "":  # found no exact match - now look at sample level
+                if labaz == "":
+                    # a sample whose name starts that of the specimen (NW002a for nw002a1, not A1 for A10)
+                    names = [line.split()[0] for line in AzDipDat if line.strip()]
+                    starts = [name for name in names if specname.upper().startswith(name.upper()) and
+                              not (name[-1].isdigit() and specname[len(name)].isdigit())]
+                    if starts:
+                        name = max(starts, key=len)
+                        orec = next(line.split() for line in AzDipDat if line.split()[:1] == [name])
+                        labaz, labdip = pmag.orient(float(orec[1]), float(orec[2]), or_con)
+                        bed_dip_direction = (float(orec[3]) + 90.) % 360.
+                        bed_dip = float(orec[4])
+                        print('specimen {} gets the orientation of {}'.format(specname, name))
+                if labaz == "":
                     print('found no orientation data - will use specimen coordinates')
                     #raw_input("<return> to continue")
                 else:
