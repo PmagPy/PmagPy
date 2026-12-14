@@ -117,6 +117,7 @@ class ConvertView:
                                              description="Convert into a scratch folder and look at the result "
                                                          "first; nothing is written into the study.")
         self.preview_btn.on_click(self._preview)
+        self.new_folders = True                 # a fresh conversion may go into a dated folder of its own
         self._confirming = False
         self._running = 0                       # the conversion whose progress lines may still be shown
         self._held = False                      # the tables folder has tables a conversion could add to
@@ -280,7 +281,16 @@ class ConvertView:
         self.run_btn.name, self.run_btn.button_type, self.run_btn.width = "Convert", "success", 130
 
     def _ask_where(self, tables: str, can_add: bool = True) -> None:
-        """The first click of a fresh conversion into a folder that has tables: ask where the new ones go."""
+        """The first click of a fresh conversion into a folder that has tables: ask where the new ones go, or,
+        where they can only replace these (``new_folders`` is off), whether they should."""
+        if not self.new_folders:
+            self.where.options = {"Replace the tables": REPLACE}
+            self.where.value = REPLACE
+            self._confirming = True
+            self._label_confirm()
+            self._say("The study has MagIC tables already. Click again to replace them all, with anything filled in since "
+                      "they were made" + (", or tick “Add to the tables already here”." if can_add else "."), WARN_COLOR)
+            return
         self.where.options = where_choices(self.folder, tables, BACKUP_DIR)
         self.where.value = NEW_FOLDER
         self.where.visible = True

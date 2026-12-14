@@ -11,6 +11,7 @@ on:
       - 'pmagpy/**'
       - 'programs/pmagpy_apps/**'
       - 'programs/pmagpy_panel/**'
+      - 'programs/pmagpy_plots/**'
       - 'setup_scripts/build_web_convert.py'
       - 'setup.py'
       - '.github/workflows/web-convert.yml'

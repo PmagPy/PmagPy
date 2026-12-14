@@ -84,6 +84,31 @@ class TestSteps:
         assert converted.metadata.table == "locations" and converted.metadata.findings
 
 
+class TestPlot:
+    def test_the_data_are_shown_between_converting_and_describing(self, converted):
+        page = converted
+        assert "look at the data" in page.convert.validation_btn.name
+        page.convert.validation_btn.clicks += 1
+        assert page.step == "plot" and page.inspector.specimen.value == "PI47-1a"
+        assert page.inspector.coord.options == ["specimen", "geographic", "tilt-corrected"]
+        assert not page.inspector.fits_box.visible
+        page.good_btn.clicks += 1
+        assert page.step == "describe" and page.inspector.keys.keys == []
+
+    def test_converting_again_replaces_the_study_in_its_place(self, converted):
+        """The web study is one folder: a second conversion may not go into a dated folder of its own."""
+        page = converted
+        page.turn_to("plot")
+        page.redo_btn.clicks += 1
+        view = page.convert
+        assert page.step == "convert" and view.form.value_of("samp_con") == "2" and not view.append.value
+        view.form.widgets["samp_con"].value = "5"
+        assert asyncio.run(view._convert()) is False and "Click again to replace" in view.message.object
+        assert asyncio.run(view._convert()) is True
+        assert page.session.directory == page.study
+        assert len(mm.read_table(page.study, "sites")) == 9                    # each sample its own site now
+
+
 class TestIntake:
     def test_the_saved_zip_carries_on_where_it_left_off(self, converted, tmp_path):
         data = converted.study_zip().getvalue()

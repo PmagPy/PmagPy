@@ -1,5 +1,5 @@
 """
-PmagPy Convert: the web edition, five steps from lab files to a MagIC contribution, in the browser.
+PmagPy Convert: the web edition, from lab files to a MagIC contribution in six steps, in the browser.
 
 The page is built with ``panel convert`` (``setup_scripts/build_web_convert.py``)
 and runs in the visitor's browser through Pyodide: a static site, no server, and
@@ -8,11 +8,13 @@ folder in the browser's memory:
 
 1. *Files*: lab files, a .zip, MagIC tables or a whole contribution file dropped in;
 2. *Convert*: :class:`~pmagpy_apps.convert.ConvertView`;
-3. *Describe*: :class:`~pmagpy_apps.enrich.EnrichView`, or the tables cell by cell
+3. *Plot*: :class:`~pmagpy_apps.inspector.InspectorView`, the data as measured, to
+   see that the conversion read them right, before work goes into describing them;
+4. *Describe*: :class:`~pmagpy_apps.enrich.EnrichView`, or the tables cell by cell
    in :class:`~pmagpy_apps.metadata.MetadataView`;
-4. *Validate*: :class:`~pmagpy_apps.validation.ValidationView`, MagIC's rules
+5. *Validate*: :class:`~pmagpy_apps.validation.ValidationView`, MagIC's rules
    applied offline;
-5. *Download*: the file MagIC takes, or everything in a .zip that can be dropped
+6. *Download*: the file MagIC takes, or everything in a .zip that can be dropped
    in again later to carry on.
 
 Nothing here needs the browser: :func:`create_app` serves the same page from
@@ -46,6 +48,7 @@ from pmagpy_panel.widgets import LayoutHold, LeaveGuard
 from .convert import CHOOSE, ConvertView
 from .enrich import NEEDS_CSS, EnrichView, FAIL_COLOR, OK_COLOR, WARN_COLOR, say, step_html
 from .home import CSS, HubSession
+from .inspector import InspectorView
 from .metadata import MetadataView
 from .upload import MAGIC_UPLOAD_URL, size_text
 from .validation import ValidationView, summary, summary_html, verdict
@@ -57,9 +60,9 @@ LAB_FOLDER = "lab_files"                       # where a saved .zip keeps the fi
 BUILD_FILE = "pmagpy_build.json"               # written by the site build: the commit the page was made from
 EXAMPLE_FOLDER = "example_lab_files"           # packed by the site build
 EXAMPLE_FORMAT = "cit"
-STEPS = ("files", "convert", "describe", "validate", "download")
-LABELS = {"files": "1 · Files", "convert": "2 · Convert", "describe": "3 · Describe", "validate": "4 · Validate",
-          "download": "5 · Download"}
+STEPS = ("files", "convert", "plot", "describe", "validate", "download")
+LABELS = {"files": "1 · Files", "convert": "2 · Convert", "plot": "3 · Plot", "describe": "4 · Describe",
+          "validate": "5 · Validate", "download": "6 · Download"}
 TABLE_FILES = {f"{t}.txt" for t in mu.UPLOAD_TABLES + ("contribution",)}
 SOURCE_URL = "https://github.com/PmagPy/PmagPy"
 
@@ -169,16 +172,18 @@ class WebConvert:
         self.convert = ConvertView(self.session)
         self.convert.preview_btn.visible = False
         self.convert.offer_validation = True
-        self.convert.validation_btn.name, self.convert.validation_btn.width = "Next: describe the study →", 230
+        self.convert.new_folders = False         # the study is one folder: a dated one inside it would be another study
+        self.convert.validation_btn.name, self.convert.validation_btn.width = "Next: look at the data →", 230
         self.convert.validation_btn.button_type = "primary"
+        self.inspector = InspectorView(self.session)
         self.enrich = EnrichView(self.session, on_checked=self._checked)
         self.metadata = MetadataView(self.session)
         self.validation = ValidationView(self.session, open_table=self.open_in_grid)
-        for view in (self.convert, self.metadata, self.validation):
+        for view in (self.convert, self.inspector, self.metadata, self.validation):
             view.home_btn.visible = False
             view.heading.stylesheets = list(view.heading.stylesheets) + [".path { display:none }"]
 
-        self.nav = {s: pn.widgets.Button(name=LABELS[s], button_type="default", width=190 if s == "describe" else 140,
+        self.nav = {s: pn.widgets.Button(name=LABELS[s], button_type="default", width=185 if s == "describe" else 125,
                                          margin=(6, 4)) for s in STEPS}
         for s, button in self.nav.items():
             button.on_click(lambda e, s=s: self.turn_to(s))
@@ -188,11 +193,13 @@ class WebConvert:
         self.enrich_page, self.grid_page = self.enrich.panel(), self.metadata.panel()
         self.grid_page.visible = False
         self.pages = {"files": self._files_page(), "convert": self.convert.panel(),
+                      "plot": self._plot_page(),
                       "describe": pn.Column(self.mode, self.enrich_page, self.grid_page, sizing_mode="stretch_width"),
                       "validate": self.validation.panel(), "download": self._download_page()}
         for s, page in self.pages.items():
             page.visible = s == "files"
-        self.convert.validation_btn.on_click(lambda e: self.turn_to("describe"))
+        self.inspector.root.visible = False
+        self.convert.validation_btn.on_click(lambda e: self.turn_to("plot"))
         self.session.param.watch(lambda e: self._study_changed(), "directory")
         self._study_changed()
         self._label_steps()
@@ -210,8 +217,11 @@ class WebConvert:
             self.step = step
             for s, page in self.pages.items():
                 page.visible = s == step
+            self.inspector.root.visible = step == "plot"      # it reads the study, and takes the arrow keys, only on show
             self._label_steps()
-        if step == "describe":
+        if step == "plot":
+            self.inspector.reset()
+        elif step == "describe":
             (self.enrich if self.mode.value == "guided" else self.metadata).reset()
         elif step == "validate":
             self.validation.reset()
@@ -243,7 +253,7 @@ class WebConvert:
     def _label_steps(self) -> None:
         for s, button in self.nav.items():
             button.button_type = "primary" if s == self.step else "default"
-            button.disabled = s in ("describe", "validate", "download") and not self.has_tables or \
+            button.disabled = s in ("plot", "describe", "validate", "download") and not self.has_tables or \
                 s == "convert" and not (self.has_tables or self.session.inventory.files)
 
     def _checked(self, needs: List[mm.Need]) -> None:
@@ -277,7 +287,7 @@ class WebConvert:
         self.clear_btn = pn.widgets.Button(name="Start over", button_type="default", width=130)
         self.clear_btn.on_click(lambda e: self.start_over())
         self.next_btn = pn.widgets.Button(name="Next: convert →", button_type="primary", width=200, visible=False)
-        self.next_btn.on_click(lambda e: self.turn_to("describe" if self.has_tables else "convert"))
+        self.next_btn.on_click(lambda e: self.turn_to("plot" if self.has_tables else "convert"))
         self.files_msg = pn.pane.HTML("", sizing_mode="stretch_width", min_height=22)
         self.files_pane = pn.pane.HTML("", stylesheets=[NEEDS_CSS], sizing_mode="stretch_width")
         self._taken: Dict[str, object] = {}
@@ -286,7 +296,7 @@ class WebConvert:
         lead = ("Drop in the files your magnetometer or rock-magnetic instrument wrote. The page converts them to MagIC "
                 "tables, helps you describe the sites, checks the result with MagIC’s rules and gives you the file to upload. "
                 "<b>Your files stay on this computer</b>: everything runs in this tab, and nothing is kept when you close it.")
-        more = ("A .zip of a folder works too, and so does a MagIC contribution file or a .zip saved from step 5, "
+        more = ("A .zip of a folder works too, and so does a MagIC contribution file or a .zip saved from the Download step, "
                 "to check it or carry on with it.")
         return pn.Column(
             pn.pane.HTML(intro, stylesheets=[CSS], sizing_mode="stretch_width"),
@@ -367,7 +377,7 @@ class WebConvert:
         inv = self.session.inventory
         names = [f.name for f in inv.files]
         self.next_btn.visible = bool(names or inv.tables)
-        self.next_btn.name = "Next: describe →" if inv.tables else "Next: convert →"
+        self.next_btn.name = "Next: plot →" if inv.tables else "Next: convert →"
         self.clear_btn.visible = bool(names or inv.tables)
         rows = []
         if names:
@@ -381,7 +391,23 @@ class WebConvert:
                         f'<a href="{mp.MAGIC_UPGRADE_URL}" target="_blank" rel="noopener">MagIC</a> first</td></tr>')
         return f'<table class="needs">{"".join(rows)}</table>' if rows else ""
 
-    # ----- 5 · download --------------------------------------------------------------------------------
+    # ----- 3 · plot ------------------------------------------------------------------------------------
+    def _plot_page(self) -> pn.Column:
+        self.good_btn = pn.widgets.Button(name="Looks right: describe the study →", button_type="primary", width=280)
+        self.good_btn.on_click(lambda e: self.turn_to("describe"))
+        self.redo_btn = pn.widgets.Button(name="Not right? Convert again", button_type="default", width=220)
+        self.redo_btn.on_click(lambda e: self.convert_again())
+        return pn.Column(self.inspector.panel(), pn.Row(self.good_btn, self.redo_btn, margin=(0, 40, 60, 40)),
+                         sizing_mode="stretch_width")
+
+    def convert_again(self) -> None:
+        """Back to the Convert step, as it was filled in, for a conversion that replaces this one."""
+        self.turn_to("convert")
+        self.convert.append.value = False
+        self.convert._say("Change what was wrong (the naming convention, the units, the volume …) and convert again: "
+                          "the new tables replace these.")
+
+    # ----- 6 · download --------------------------------------------------------------------------------
     def _download_page(self) -> pn.Column:
         self.ready_pane = pn.pane.HTML("", stylesheets=[NEEDS_CSS], sizing_mode="stretch_width")
         self.magic_btn = pn.widgets.FileDownload(callback=self.magic_file, filename="MagIC_upload.txt",

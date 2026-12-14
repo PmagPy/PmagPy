@@ -5,8 +5,8 @@
     python programs/pmagpy_apps/check_web.py dist/web_convert --browser webkit
 
 Serves the site as a static host would and goes through it as a visitor does:
-the example files, the conversion, the description, the validation and the
-downloads, which are then read back and validated by the PmagPy running this
+the example files, the conversion, the plots, the description, the validation and
+the downloads, which are then read back and validated by the PmagPy running this
 script. Then every example of the conversion registry is converted by the
 PmagPy inside the page and by this one, and the tables are compared. Exits
 non-zero on failure.
@@ -43,6 +43,8 @@ K15_TOLERANCE = (1e-3, 1e-6)
 #: Panel announces each root of a template twice when the page starts, one of them before the browser knows it
 #: (the same on a page with nothing in it but a button)
 KNOWN_ERROR = "isn't known"
+#: WebKit's notice that a layout took more than one frame; nothing is lost
+LAYOUT_NOTICE = "ResizeObserver loop"
 SITE_SHEET = "Site name,Rock type,Geologic type,Age (Ma),Colour\nPI47,\"basalt\",Lava Flow,1100,grey\nPI99,basalt,Dike,1,red\n"
 
 #: runs in this process and in the page: every example through its converter, the tables as text
@@ -138,8 +140,21 @@ def choose(page, label: str, text: str) -> None:
     box.press("Escape")
 
 
+def plotted(page, name: str) -> int:
+    """How many points the first scatter of a named figure holds in the browser (0 when it is not drawn)."""
+    return page.evaluate("""(name) => {
+        const doc = Bokeh.documents[0];
+        const all = doc._all_models ?? doc.all_models;
+        const figure = [...(all instanceof Map ? all.values() : all)].find(m => m.name === name && m.inner_width > 0);
+        if (!figure) return 0;
+        const sizes = figure.renderers.filter(r => r.data_source && r.glyph && r.glyph.type === 'Scatter')
+                                      .map(r => r.data_source.get_length() ?? 0);
+        return Math.max(0, ...sizes);
+    }""", name)
+
+
 def visit(page, url: str, shots: str, work: str) -> None:
-    """The visitor's way through the five steps."""
+    """The visitor's way through the six steps."""
     def shot(name):
         if shots:
             page.wait_for_timeout(400)
@@ -150,7 +165,7 @@ def visit(page, url: str, shots: str, work: str) -> None:
 
     def seen(text, seconds=60):
         try:
-            page.get_by_text(text).first.wait_for(timeout=seconds * 1000)
+            page.get_by_text(text).locator("visible=true").first.wait_for(timeout=seconds * 1000)
             return True
         except Exception:
             return False
@@ -158,7 +173,7 @@ def visit(page, url: str, shots: str, work: str) -> None:
     page.goto(url + "index.html")
     button("Try it with example files").wait_for(timeout=240_000)
     check(True, "the page starts")
-    check(button("5 · Download").is_disabled(), "later steps are shut until there are tables")
+    check(button("6 · Download").is_disabled(), "later steps are shut until there are tables")
     shot("1_files")
 
     button("Try it with example files").click()
@@ -168,8 +183,21 @@ def visit(page, url: str, shots: str, work: str) -> None:
     check(seen("266 measurements"), "they are converted")
     shot("2_convert")
 
-    button("Next: describe the study").click()
-    check(seen("more things before it takes this study"), "step 3 lists what MagIC asks for")
+    button("Next: look at the data").click()
+    check(seen("azimuth 233.1, dip -16"), "the plot step opens on a specimen")
+    check(plotted(page, "zijderveld") == 28, "its 28 steps are on the Zijderveld diagram")
+    shot("3_plot")
+    button("geographic", exact=True).click()
+    page.keyboard.press("ArrowRight")
+    page.wait_for_timeout(800)
+    check(page.get_by_label("Specimen", exact=True).input_value() == "PI47-2a", "the arrow keys go to the next specimen")
+    button("All specimens").click()
+    check(seen("Click one to open that specimen"), "every specimen is drawn together")
+    page.wait_for_timeout(800)
+    check(plotted(page, "first_moments") == 9, "all nine of them")
+    shot("3_plot_all")
+    button("Looks right: describe the study").click()
+    check(seen("more things before it takes this study"), "step 4 lists what MagIC asks for")
     check(seen("to do)"), "and the step says how many")
     page.locator("input[type=file]").last.set_input_files(
         files=[{"name": "field.csv", "mimeType": "text/csv", "buffer": SITE_SHEET.encode()}])
@@ -181,7 +209,7 @@ def visit(page, url: str, shots: str, work: str) -> None:
     check(seen("written into the sites table"), "the form writes into the sites")
     button("Fill in from the tables").click()
     check(seen("given lithologies from its sites"), "the location is filled in from its sites")
-    shot("3_describe")
+    shot("4_describe")
     button("Locations", exact=True).click()
     page.get_by_label("Location Type *").last.select_option("Outcrop")
     button("Write into every location").click()
@@ -192,14 +220,14 @@ def visit(page, url: str, shots: str, work: str) -> None:
     cells.filter(has_text="Lava Flow").first.wait_for()
     shown = cells.all_inner_texts()
     check({"PI47", "Extrusive", "Lava Flow", "SO-CMD-NORTH:LP-DIR-T"} <= set(shown), "the grid shows what was filled in")
-    shot("3_grid")
-    button("4 · Validate").click()
+    shot("4_grid")
+    button("5 · Validate").click()
     check(seen("The tables pass MagIC's validator"), "the validator passes the study")
-    shot("4_validate")
+    shot("5_validate")
 
-    button("5 · Download").click()
+    button("6 · Download").click()
     check(seen("Take it to MagIC"), "the download step opens")
-    shot("5_download")
+    shot("6_download")
     for name, label in (("upload.txt", "Download the MagIC upload file"), ("study.zip", "Download everything (.zip)")):
         with page.expect_download(timeout=60_000) as download:
             page.get_by_text(label).click()
@@ -216,7 +244,7 @@ def visit(page, url: str, shots: str, work: str) -> None:
     button("Start over").click()
     page.locator("input[type=file]").first.set_input_files(os.path.join(work, "study.zip"))
     check(seen("study.zip opened"), "the .zip can be dropped in again")
-    check(button("3 · Describe").is_enabled(), "and carried on with")
+    check(button("4 · Describe").is_enabled(), "and carried on with")
 
 
 def compare_converters(page) -> None:
@@ -275,6 +303,7 @@ def main() -> int:
             check(False, f"stopped: {str(err)[:600]}")
             if args.shots:
                 page.screenshot(path=f"{args.shots}_stopped.png", full_page=True)
+        errors = [e for e in errors if LAYOUT_NOTICE not in e]
         unknown = [e for e in errors if KNOWN_ERROR not in e]
         check(not unknown and len(errors) <= 1, f"no errors in the page {[e[-400:] for e in unknown] or len(errors)}")
         browser.close()

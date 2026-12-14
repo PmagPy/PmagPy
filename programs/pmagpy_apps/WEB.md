@@ -12,13 +12,14 @@ or a form improved for `pmagpy-apps` is improved here too.
 
 | Step | What it does | Code |
 |---|---|---|
-| 1 Files | Takes lab files, a .zip, MagIC tables, a contribution file, or a .zip saved from step 5 | `web.py` |
+| 1 Files | Takes lab files, a .zip, MagIC tables, a contribution file, or a .zip saved from the last step | `web.py` |
 | 2 Convert | Every format of `pmagpy.convert_registry` | `convert.py` |
-| 3 Describe | Lists what MagIC still asks for, and fills it in: from the study's own tables, one description for many sites, or a spreadsheet matched by name. "Edit the tables" is the Metadata grid | `enrich.py`, `metadata.py` |
-| 4 Validate | `pmagpy.magic_validation`, the port of MagIC's validator, offline | `validation.py` |
-| 5 Download | The MagIC upload file, or everything in a .zip to carry on with later | `web.py` |
+| 3 Plot | The data as measured, to see that they were read right before describing them: Zijderveld diagram, net, decay curve and steps of each specimen, the Arai plot of a paleointensity experiment, the whole study at once, hysteresis and thermomagnetic curves, anisotropy tensors. Values that look like a unit read wrongly are named. No fits are made | `inspector.py`, figures in `pmagpy_plots` |
+| 4 Describe | Lists what MagIC still asks for, and fills it in: from the study's own tables, one description for many sites, or a spreadsheet matched by name. "Edit the tables" is the Metadata grid | `enrich.py`, `metadata.py` |
+| 5 Validate | `pmagpy.magic_validation`, the port of MagIC's validator, offline | `validation.py` |
+| 6 Download | The MagIC upload file, or everything in a .zip to carry on with later | `web.py` |
 
-The work behind step 3 has no UI in it and is in `pmagpy.magic_metadata`
+The work behind step 4 has no UI in it and is in `pmagpy.magic_metadata`
 (`needs`, `complete_from_tables`, `fill_values`, `read_sheet`, `merge_sheet`),
 for a script or notebook to use as well.
 
@@ -34,7 +35,7 @@ To work on the page itself, serve it from Python, with no build:
 `panel serve programs/pmagpy_apps/web.py --show`.
 
 `programs/pmagpy_apps/check_web.py dist/web_convert` drives the built site with
-Playwright (`--browser firefox` or `webkit` for the others): through the five
+Playwright (`--browser firefox` or `webkit` for the others): through the six
 steps, reading the downloads back with the PmagPy it runs under, and then
 through every example of the registry, whose tables must be the ones native
 Python makes. The *web-convert* workflow does both on every change to the

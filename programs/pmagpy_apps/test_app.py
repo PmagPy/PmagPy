@@ -1556,7 +1556,7 @@ class TestLauncher:
         node = next(n.value for n in ast.walk(tree)
                     if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "app_packages")
         shipped = ast.literal_eval(node)
-        assert set(shipped) == {"pmagpy_panel", "pmagpy_apps", *launch.APPLICATIONS}
+        assert set(shipped) == {"pmagpy_panel", "pmagpy_plots", "pmagpy_apps", *launch.APPLICATIONS}
         assert all(v == f"programs/{k}" and os.path.isdir(os.path.join(root, v)) for k, v in shipped.items())
         extras = next(kw.value for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "setup"
                       for kw in n.keywords if kw.arg == "extras_require")
@@ -1624,33 +1624,82 @@ class TestInspect:
         return str(out)
 
     def test_the_data_of_a_specimen(self, tmp_path):
-        tables = inspector.read_tables(self.converted(tmp_path))
-        assert inspector.specimen_names(tables) == {"28E": ["28E1A", "28E2B", "28E4A", "28E5B"]}
-        assert inspector.available_coords(tables, "28E1A") == ["specimen", "geographic", "tilt-corrected"]
-        block, units = inspector.steps(tables, "28E1A", "geographic")
-        assert units == "T" and len(block) == 15 and [r[5] for r in block[:3]] == ["b", "b", "g"]
-        fits = inspector.fits(tables, "28E1A", "geographic")
-        assert list(fits["component"]) == ["ChRM"] and fits.iloc[0]["type"] == "DE-BFL"
-        info = inspector.context(tables, "28E1A")
-        assert info["site"] == "28E" and info["lithologies"] == "Andesite"
-        table = inspector.steps_table(tables, "28E1A")
-        assert list(table.columns[:2]) == ["step mT", "dec"] and table.iloc[-1]["step mT"] == 140
-        fig = inspector.figure(tables, "28E1A", "geographic")
-        assert len(fig.axes) == 3 and fig.axes[2].get_xlabel() == "Step (mT)"
+        study = inspector.read_study(self.converted(tmp_path))
+        assert study.modes() == [inspector.ONE, inspector.ALL]
+        assert study.demag.specimen_names == ["28E1A", "28E2B", "28E4A", "28E5B"]
+        spec = study.demag.specimens["28E1A"]
+        assert spec.n_steps == 15 and list(spec.steps["quality"][:3]) == ["b", "b", "g"]
+        text = inspector.place(study, spec)
+        assert "28E" in text and "Andesite" in text and "bedding" in text
+
+    def test_the_stored_fits_are_drawn_and_listed(self, tmp_path):
+        view = inspector.InspectorView(home.HubSession())
+        view.show_directory(self.converted(tmp_path))
+        assert view.fits_box.visible and list(view.fits_pane.value["component"]) == ["ChRM"]
+        assert view.fits_pane.value.iloc[0]["type"] == "DE-BFL" and len(view.zij.fits.data["xs"]) == 2
+        view.specimen.value = "28E2B"
+        assert not view.fits_box.visible and not view.zij.fits.data["xs"]
 
     def test_the_page_follows_the_study_and_steps_through_specimens(self, tmp_path):
         session = home.HubSession(self.converted(tmp_path))
         body = app.build_body(session)
         view = body.tools["inspect"]
         button = next(b for b in body.pages["home"][1][0] if getattr(b, "name", "") == "Inspect…")
-        assert button.visible
+        assert button.visible and view.keys.keys == []
         button.clicks += 1
-        assert body.pages["inspect"].visible and view.specimen.value == "28E1A"
-        assert view.plot.object is not None and len(view.steps_pane.value) == 15
+        assert body.pages["inspect"].visible and view.specimen.value == "28E1A" and view.keys.keys
+        assert len(view.logger.rows) == 15 and view.coord.options == ["specimen", "geographic", "tilt-corrected"]
+        before = list(view.net.src.data["x"])
+        view.coord.value = "geographic"
+        assert list(view.net.src.data["x"]) != before
         view.next_btn.clicks += 1
-        assert view.specimen.value == "28E2B" and len(view.fits_pane.value) == 0
-        view.coord.value = "tilt-corrected"
-        assert "bedding" in view.context_pane.object
+        assert view.specimen.value == "28E2B"
+        view.keys.key, view.keys.n = "ArrowLeft", view.keys.n + 1
+        assert view.specimen.value == "28E1A"
+        view.logger.clicked = {"row": 4, "button": "left", "n": 1}
+        assert view.selected == 4 and all(len(p.mark_src.data["x"]) for p in (view.zij, view.net, view.decay))
+
+    def test_the_whole_study_opens_a_specimen_on_a_click(self, tmp_path):
+        view = inspector.InspectorView(home.HubSession())
+        view.show_directory(self.converted(tmp_path))
+        view.mode.value = inspector.ALL
+        assert view.all.visible and not view.one.visible and len(view.overview.objects) == 3     # net, AF curves, moments
+        net = view.overview.objects[0].object
+        source = next(r.data_source for r in net.renderers if "name" in r.data_source.data)
+        source.selected.indices = [2]
+        assert view.mode.value == inspector.ONE and view.specimen.value == "28E4A"
+
+    @pytest.mark.parametrize("key, modes", [
+        ("tdt", [inspector.ONE, inspector.ALL]), ("agm", [inspector.CURVES]), ("vftb", [inspector.CURVES]),
+        ("s_magic", [inspector.ANISOTROPY]), ("k15", [inspector.ANISOTROPY]), ("orient", [])])
+    def test_every_kind_of_data_has_its_view(self, key, modes, tmp_path):
+        from pmagpy import convert_registry as reg
+        fmt = reg.FORMATS[key]
+        source = os.path.normpath(os.path.join(os.path.dirname(MCMURDO), "..", "convert_2_magic", fmt.examples[0][0]))
+        assert reg.convert_files(fmt, [source], fmt.examples[0][1], str(tmp_path)).ok
+        view = inspector.InspectorView(home.HubSession())
+        view.show_directory(str(tmp_path))
+        assert view.study.modes() == modes
+        for mode in modes:
+            view.mode.value = mode
+        assert view.arai_box.visible == (key == "tdt")
+        if key == "agm":
+            curve = view.study.curves[0]
+            assert "Field (T)" in curve.x_label and curve.x.min() < -1 < 1 < curve.x.max()
+            assert "Moments above 0.01 Am²: agm_magic_example" in view.notes_pane.object        # 46 Am², as converted
+        if not modes:
+            assert "No measurements to draw" in view.notes_pane.object
+
+    def test_signs_of_a_unit_read_wrongly_are_named(self, tmp_path):
+        import pandas as pd
+        steps = [("LT-NO", 0), ("LT-AF-Z", 1.0), ("LT-AF-Z", 2.0), ("LT-AF-Z", 4.0)]                  # oersted / 100, say
+        mp.magic_write(str(tmp_path / "measurements.txt"), pd.DataFrame(
+            [{"measurement": str(i), "specimen": "a", "experiment": "a", "method_codes": f"{code}:LP-DIR-AF", "quality": "g",
+              "treat_ac_field": field, "dir_dec": 10, "dir_inc": 20, "magn_moment": 0.5} for i, (code, field) in enumerate(steps)]),
+            "measurements")
+        found = " ".join(inspector.read_study(str(tmp_path)).notes)
+        for words in ("above 500 mT: a", "above 0.01 Am²: a", "the same direction at every step: a", "no sample orientations"):
+            assert words in found, found
 
     def test_a_preview_converts_into_a_scratch_folder_and_writes_nothing(self, tmp_path):
         lab = tmp_path / "lab"
