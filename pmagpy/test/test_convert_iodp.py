@@ -107,6 +107,21 @@ def lore_specimen_name(row, offset_key):
                                          row['A/W'], float(row[offset_key]))
 
 
+def lims_volume(raw):
+    """
+    The volume that LIMS used between moment and intensity.
+
+    Args:
+        raw (pandas.DataFrame): rows of an SRM file, all of one specimen
+
+    Returns:
+        float: median of raw moment / raw intensity, in m^3
+    """
+    raw_moment = np.linalg.norm(raw[['Magnetic moment {} (Am²)'.format(axis) for axis in 'xyz']].astype(float),
+                                axis=1)
+    return np.median(raw_moment / raw['Intensity raw (A/m)'].astype(float))
+
+
 @pytest.fixture(autouse=True, scope='module')
 def separate_cwd(tmp_path_factory):
     """
@@ -230,9 +245,10 @@ class TestIodpSrm:
 
     def test_janus_section_half_export(self, srm_janus):
         """
-        one measurement per data row, with the corrected direction, the
-        intensity times the default 15.59 cc as moment, AF steps in tesla, and
-        continuous-measurement names exp-SiteHole-CoreType_SectHalf-offset
+        one measurement per data row, with the corrected direction and
+        intensity, that intensity times the volume LIMS used as moment, AF steps
+        in tesla, and continuous-measurement names
+        exp-SiteHole-CoreType_SectHalf-offset
         """
         (ran, meas_file), out, names, raw_file = srm_janus
         assert ran
@@ -242,6 +258,10 @@ class TestIodpSrm:
         raw = pd.read_csv(raw_file, dtype=str)
         meas = read_table(os.path.join(out, meas_file))
         assert len(meas) == len(raw)
+        specimens = read_table(os.path.join(out, names['spec_file']))
+        specimen_volume = specimens.set_index('specimen')['volume']
+        # 15.59 cm^2 times the response lengths of the x and z pickup coils, 6.07 and 9.92 cm
+        assert specimens.volume.between(94.5e-6, 155e-6).all()
         nrm_row = raw[raw['Demag level (mT)'] == '0'].iloc[0]
         af_row = raw[raw['Demag level (mT)'] != '0'].iloc[0]
         for row in (nrm_row, af_row):
@@ -256,16 +276,18 @@ class TestIodpSrm:
                 row['Declination background & tray corrected (deg)']))
             assert rec.dir_inc == pytest.approx(float(
                 row['Inclination background & tray corrected (deg)']))
-            assert rec.magn_moment == pytest.approx(float(
-                row['Intensity background & tray corrected (A/m)']) * 15.59e-6, rel=1e-3)
+            intensity = float(row['Intensity background & tray corrected (A/m)'])
+            volume = lims_volume(raw[(raw[['Core', 'Sect', 'Offset (cm)']]
+                                      == row[['Core', 'Sect', 'Offset (cm)']]).all(axis=1)])
+            assert rec.magn_volume == pytest.approx(intensity)
+            assert rec.magn_moment == pytest.approx(intensity * volume, rel=1e-3)
+            assert specimen_volume[specimen] == pytest.approx(volume)
             expected_code = 'LT-NO' if field == 0 else 'LT-AF-Z'
             assert rec.method_codes.split(':')[0] == expected_code
             assert rec.external_database_ids == 'LIMS[{}]'.format(row['Test No.'])
-        specimens = read_table(os.path.join(out, names['spec_file']))
         samples = read_table(os.path.join(out, names['samp_file']))
         locations = read_table(os.path.join(out, names['loc_file']))
         assert set(meas.specimen) == set(specimens.specimen)
-        assert specimens.volume.values == pytest.approx(15.59e-6)  # m^3
         assert len(samples) == raw[['Core', 'Type']].drop_duplicates().shape[0]
         sites = read_table(os.path.join(out, names['site_file']))
         assert list(sites.site) == ['312-U1256D']
@@ -325,7 +347,8 @@ class TestIodpSrm:
         a LIMS discrete export whose levels are in 'Treatment type' and
         'Treatment Value (mT or °C)' (its demag level is 0) gives one record
         per step: offline AF steps in tesla, thermal steps in kelvin (the
-        thermal case relabels the AF steps and adds 100 to their levels)
+        thermal case relabels the AF steps and adds 100 to their levels), with
+        the moment of a cube of 8 cm^3, the sample volume in the file
         """
         position = '"344","U1414","A","1","H","2","","37.0",'
         write_subset(os.path.join(SRM_DIR, 'IODP_LIMS_SRMdiscrete_344_1414A.csv'),
@@ -347,6 +370,8 @@ class TestIodpSrm:
         assert not meas.method_codes.str.contains('DE-VM').any()
         for (_, rec), (_, row) in zip(meas.iterrows(), raw.iterrows()):
             assert rec.dir_dec == pytest.approx(row['Declination background & tray corrected (deg)'])
+            assert rec.magn_moment == pytest.approx(
+                row['Intensity background & tray corrected (A/m)'] * 8e-6, rel=1e-3)
             code = rec.method_codes.split(':')[0]
             if pd.isna(row['Treatment type']):
                 assert code == 'LT-NO'
@@ -820,8 +845,8 @@ class TestIodpDscrLore:
     def test_discrete_srm_measurements(self, lore_out):
         """
         each row becomes a measurement matched by its LORE test number: the
-        drift-corrected direction, the magnetization times 7 cc as moment, and
-        in-line AF steps in tesla
+        drift-corrected direction, the magnetization times the 8 cc LIMS used as
+        moment, and in-line AF steps in tesla
         """
         results, out = lore_out
         ran, meas_file = results['dscr']
@@ -838,10 +863,43 @@ class TestIodpDscrLore:
             assert rec.dir_inc == pytest.approx(row['Inclination background & drift corrected (deg)'])
             assert rec.magn_volume == pytest.approx(row['Intensity background & drift corrected (A/m)'])
             assert rec.magn_moment == pytest.approx(
-                row['Intensity background & drift corrected (A/m)'] * 7e-6)
+                row['Intensity background & drift corrected (A/m)'] * 8e-6, rel=1e-4)
             assert rec.treat_ac_field == pytest.approx(row['Treatment Value'] * 1e-3)
             expected_code = 'LT-AF-Z' if row['Treatment Type'] == 'IN-LINE AF DEMAG' else 'LT-NO'
             assert rec.method_codes.split(':')[0] == expected_code
+
+    @pytest.mark.parametrize('volume, columns, expected, warning', [
+        (7, 'as exported', {'CUBE9805311': 7, 'CUBE9790501': 7}, 'LIMS used 8.00 cm3 for 34 of 34 rows'),
+        (None, 'no moments', {'CUBE9805311': 8, 'CUBE9790501': 10}, None),
+        (None, 'no volume', {'CUBE9805311': None, 'CUBE9790501': None}, 'the moments are left blank')])
+    def test_volume(self, lore_out, tmp_path, capsys, volume, columns, expected, warning):
+        """
+        a given volume is used, with a warning if LIMS used another one; without
+        moments in the file the volume is that of the sample report (8 and
+        10 cm^3 for these cubes); without any volume the moments are blank
+        """
+        raw = pd.read_csv(os.path.join(U999A_DIR, 'SRM_discrete_data', 'srmdiscrete_17_5_2019.csv'))
+        if columns != 'as exported':
+            raw = raw[[col for col in raw.columns if not col.startswith('Magnetic moment')]]
+        raw.to_csv(tmp_path / 'dscr.csv', index=False)
+        specimens = read_table(os.path.join(lore_out[1], 'specimens.txt'))
+        if columns == 'no volume':
+            specimens = specimens.drop(columns='volume')
+        with open(tmp_path / 'specimens.txt', 'w') as f:
+            f.write('tab\tspecimens\n' + specimens.to_csv(sep='\t', index=False))
+        capsys.readouterr()
+        ran, meas_file = convert.iodp_dscr_lore('dscr.csv', dir_path=str(tmp_path), volume=volume)
+        assert ran, meas_file
+        out = capsys.readouterr().out
+        assert (warning in out) if warning else ('cm3' not in out and 'blank' not in out)
+        meas = read_table(meas_file)
+        for cube, cm3 in expected.items():
+            recs = meas[meas.specimen == U999A_SHARED_INTERVALS[cube]]
+            assert len(recs) == 17
+            if cm3 is None:
+                assert 'magn_moment' not in recs or recs.magn_moment.isna().all()
+            else:
+                assert recs.magn_moment.values == pytest.approx(recs.magn_volume.values * cm3 * 1e-6)
 
     def test_zenodo_spelling(self, lore_out, tmp_path):
         """
@@ -924,7 +982,8 @@ class TestIodpJr6Lore:
         """
         the sample-coordinate directions rotated with azimuth 0 and plunge -90
         match the geographic directions LIMS gives; AF and ARM steps get their
-        method codes and fields in tesla
+        method codes and fields in tesla; the moments are for the 8 cm^3 that the
+        sample report gives for both cubes (the JR6 file has a blank volume)
         """
         results, out = lore_out
         ran, meas_file = results['jr6']
@@ -941,7 +1000,7 @@ class TestIodpJr6Lore:
             assert angle_between(rec.dir_dec, rec.dir_inc,
                                  row['Declination (geographic) (°)'],
                                  row['Inclination (geographic) (°)']) < 0.2
-            assert rec.magn_moment == pytest.approx(row['Intensity raw (A/m)'] * 7e-6)
+            assert rec.magn_moment == pytest.approx(row['Intensity raw (A/m)'] * 8e-6)
         af_step = meas.loc['LORE[113381431]']     # AD 50 mT
         assert af_step.method_codes.split(':')[0] == 'LT-AF-Z'
         assert af_step.treat_ac_field == pytest.approx(0.05)
@@ -1055,8 +1114,9 @@ class TestIodpSrmLore:
     def test_archive_half_measurements(self, srm_lore_out):
         """
         with noave each row is a measurement: drift-corrected direction and
-        magnetization, moment from the x, y, z moments, AF steps in tesla, and
-        the specimen, sample and site tables written alongside
+        magnetization, the moment that is this magnetization times the specimen
+        volume, AF steps in tesla, and the specimen, sample and site tables
+        written alongside
         """
         (ran, meas_file), out, raw = srm_lore_out
         assert ran
@@ -1064,6 +1124,7 @@ class TestIodpSrmLore:
             assert os.path.isfile(os.path.join(out, fname))
         meas = read_table(meas_file)
         assert len(meas) == len(raw)
+        volume = read_table(os.path.join(out, 'srm_arch_specimens.txt')).volume.iloc[0]
         meas.index = meas.external_database_ids
         for _, row in raw.iterrows():
             rec = meas.loc['LORE[{}]'.format(row['Test No.'])]
@@ -1071,9 +1132,8 @@ class TestIodpSrmLore:
             assert rec.dir_dec == pytest.approx(row['Declination background & drift corrected (deg)'])
             assert rec.dir_inc == pytest.approx(row['Inclination background & drift corrected (deg)'])
             assert rec.magn_volume == pytest.approx(row['Intensity background & drift corrected (A/m)'])
-            assert rec.magn_moment == pytest.approx(np.linalg.norm(
-                [row['Magnetic moment x (Am²)'], row['Magnetic moment y (Am²)'],
-                 row['Magnetic moment z (Am²)']]))
+            assert rec.magn_moment == pytest.approx(
+                row['Intensity background & drift corrected (A/m)'] * volume)
             assert rec.treat_ac_field == pytest.approx(row['Treatment Value'] * 1e-3)
             expected_code = 'LT-AF-Z' if row['Treatment Type'] == 'IN-LINE AF DEMAG' else 'LT-NO'
             assert rec.method_codes.split(':')[0] == expected_code
@@ -1117,7 +1177,8 @@ class TestIodpSrmLore:
     def test_replicates_are_averaged(self, tmp_path):
         """
         by default measurements of the same step one after the other become one
-        record, the vector mean of their moments, marked DE-VM
+        record, the vector mean of their magnetizations, marked DE-VM; the
+        moment is in proportion
         """
         (ran, meas_file), raw = run_srm_lore(tmp_path, noave=False, position=REPEATS_POSITION)
         assert ran
@@ -1132,17 +1193,17 @@ class TestIodpSrmLore:
             assert rec.treat_ac_field == pytest.approx(group['Treatment Value'].iloc[0] * 1e-3)
             decs = np.radians(group['Declination background & drift corrected (deg)'].values)
             incs = np.radians(group['Inclination background & drift corrected (deg)'].values)
-            moments = np.linalg.norm(group[['Magnetic moment x (Am²)', 'Magnetic moment y (Am²)',
-                                            'Magnetic moment z (Am²)']].values, axis=1)
-            mean = (moments[:, None] * np.column_stack([np.cos(incs) * np.cos(decs),
-                                                        np.cos(incs) * np.sin(decs),
-                                                        np.sin(incs)])).mean(axis=0)
+            magnetizations = group['Intensity background & drift corrected (A/m)'].values
+            mean = (magnetizations[:, None] * np.column_stack([np.cos(incs) * np.cos(decs),
+                                                               np.cos(incs) * np.sin(decs),
+                                                               np.sin(incs)])).mean(axis=0)
             norm = np.linalg.norm(mean)
             assert ('DE-VM' in rec.method_codes.split(':')) == (len(group) > 1)
             assert rec.dir_dec == pytest.approx(np.degrees(np.arctan2(mean[1], mean[0])) % 360,
                                                 abs=0.1)
             assert rec.dir_inc == pytest.approx(np.degrees(np.arcsin(mean[2] / norm)), abs=0.1)
-            assert rec.magn_moment == pytest.approx(norm, rel=1e-3)
+            assert rec.magn_volume == pytest.approx(norm, rel=1e-3)
+            assert rec.magn_moment == pytest.approx(norm * lims_volume(raw), rel=1e-3)
 
     def test_one_row_per_specimen(self, srm_lore_out):
         """the specimens, samples and sites tables list each name once"""
@@ -1159,9 +1220,7 @@ class TestIodpSrmLore:
         _, out, raw = srm_lore_out
         spec = read_table(os.path.join(out, 'srm_arch_specimens.txt')).iloc[0]
         assert spec.specimen_alternatives == raw['Text ID'].iloc[0]
-        raw_moment = np.linalg.norm(raw[['Magnetic moment x (Am²)', 'Magnetic moment y (Am²)',
-                                         'Magnetic moment z (Am²)']].values, axis=1)
-        assert spec.volume == pytest.approx(np.median(raw_moment / raw['Intensity raw (A/m)']))
+        assert spec.volume == pytest.approx(lims_volume(raw))
 
 
 # -------------------------------------------------- shared failure behaviour

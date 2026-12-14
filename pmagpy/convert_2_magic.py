@@ -5491,7 +5491,7 @@ def huji_sample(orient_file, meths='FS-FD:SO-POM:SO-SUN', location_name='unknown
 
 
 ### IODP_dscr_magic conversion
-def iodp_dscr_lore(dscr_file,dscr_ex_file="", dir_path=".", input_dir_path="",volume=7,noave=False,
+def iodp_dscr_lore(dscr_file,dscr_ex_file="", dir_path=".", input_dir_path="",volume=None,noave=False,
                    meas_file="measurements.txt", offline_meas_file="",spec_file="specimens.txt"):
     """
     Convert IODP discrete measurement files into MagIC file(s). This program
@@ -5520,7 +5520,10 @@ def iodp_dscr_lore(dscr_file,dscr_ex_file="", dir_path=".", input_dir_path="",vo
         specimens file name created by, for example, convert_2_magic.iodp_samples_csv, default "specimens.txt"
         file should already be in dir_path
     volume : float
-        volume in cm^3 assumed during measurement on SRM.  The so-called "Japanese" cubes have a volume of 7cc
+        volume in cm^3 by which the intensities are multiplied to get the moments. Default None: the
+        volume LIMS used for the intensities, i.e. moment / intensity in the file (8.00 cm^3 for the
+        U999A example; the so-called "Japanese" cubes have a volume of 7cc), or else the volume in the
+        specimens table. A given volume is used even if LIMS used another one, with a warning
     noave : Boolean
          if False, average replicate measurements
 
@@ -5532,8 +5535,6 @@ def iodp_dscr_lore(dscr_file,dscr_ex_file="", dir_path=".", input_dir_path="",vo
     version_num = pmag.get_version()
     # format variables
     input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, dir_path)
-    # convert cc to m^3
-    volume = float(volume) * 1e-6
     meas_reqd_columns=['specimen','measurement','experiment','sequence','quality','method_codes',\
                        'instrument_codes','citations',\
                        'treat_temp','treat_ac_field','treat_dc_field',\
@@ -5630,7 +5631,8 @@ def iodp_dscr_lore(dscr_file,dscr_ex_file="", dir_path=".", input_dir_path="",vo
     measurements_df['dir_dec']=in_df['Declination background & drift corrected (deg)'] # declination
     measurements_df['dir_inc']=in_df['Inclination background & drift corrected (deg)'] # inclination
     measurements_df['magn_volume']=in_df['Intensity background & drift corrected (A/m)'] # magnetization
-    measurements_df['magn_moment']=measurements_df['magn_volume']*volume # moment in Am^2
+    measurements_df['magn_moment']=measurements_df['magn_volume']*_iodp_cube_volume(
+        in_df,srm_specimens,specimens_df,volume,os.path.basename(dscr_file)) # moment in Am^2
     measurements_df['description']=in_df['Treatment Type'] # temporary column
     measurements_df['treat_ac_field']=in_df['Treatment Value']*1e-3 # assume all treatments are AF
     measurements_df.loc[measurements_df['description']=='IN-LINE AF DEMAG',\
@@ -5722,7 +5724,7 @@ def iodp_dscr_lore(dscr_file,dscr_ex_file="", dir_path=".", input_dir_path="",vo
 
 ### IODP_jr6_magic
 
-def iodp_jr6_lore(jr6_file, dir_path=".", input_dir_path="",volume=7,noave=False,dc_field=50e-6,
+def iodp_jr6_lore(jr6_file, dir_path=".", input_dir_path="",volume=None,noave=False,dc_field=50e-6,
                   meas_file="measurements.txt", spec_file="specimens.txt", specnum=0):
     """
     Convert IODP JR6 measurement files in MagIC file(s). This program
@@ -5749,7 +5751,9 @@ def iodp_jr6_lore(jr6_file, dir_path=".", input_dir_path="",volume=7,noave=False
         specimens file name created by, for example, convert_2_magic.iodp_samples_csv, default "specimens.txt"
         file should already be in dir_path
     volume : float
-        volume in cm^3 assumed during measurement on SRM.  The so-called "Japanese" cubes have a volume of 7cc
+        volume in cm^3 by which the intensities are multiplied to get the moments. Default None: the
+        "Sample volume" of the file or, where that is blank, the volume in the specimens table. A given
+        volume is used even if the file has another one, with a warning
     noave : Boolean
          if False, average replicate measurements
     dc_field : float
@@ -5763,8 +5767,6 @@ def iodp_jr6_lore(jr6_file, dir_path=".", input_dir_path="",volume=7,noave=False
     version_num = pmag.get_version()
     # format variables
     input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, dir_path)
-    # convert cc to m^3
-    volume = float(volume) * 1e-6
     meas_reqd_columns=['specimen','measurement','experiment','sequence','quality','method_codes',\
                        'instrument_codes','citations',\
                        'treat_temp','treat_ac_field','treat_dc_field',\
@@ -5864,7 +5866,8 @@ def iodp_jr6_lore(jr6_file, dir_path=".", input_dir_path="",volume=7,noave=False
     measurements_df['dir_inc']=irot # inclination
     try: measurements_df['magn_volume']=in_df['Intensity raw (A/m)'] # magnetization
     except KeyError as e: measurements_df['magn_volume']=in_df['Total intensity (A/m)'] # magnetization
-    measurements_df['magn_moment']=measurements_df['magn_volume']*volume # moment in Am^2
+    measurements_df['magn_moment']=measurements_df['magn_volume']*_iodp_cube_volume(
+        in_df,jr6_specimens,specimens_df,volume,os.path.basename(jr6_file)) # moment in Am^2
     measurements_df['description']=in_df['Treatment type']
     measurements_df['treat_ac_field']=in_df[value_key]*1e-3 # initialize all treatments to AF in mT
     measurements_df.loc[measurements_df['description']=='AD',\
@@ -6073,7 +6076,7 @@ def iodp_jr6(mag_file, dir_path=".", input_dir_path="",
              meas_file="measurements.txt", spec_file="specimens.txt",
              samp_file="samples.txt", site_file="sites.txt", loc_file="locations.txt",
              site="unknown", expedition="unknown", lat="", lon="",
-             noave=False, volume=12, meth_code="LP-NO"):
+             noave=False, volume=None, meth_code="LP-NO"):
 
     """
     Conversion for IODP jr6 format files into MagIC file(s)
@@ -6126,7 +6129,8 @@ def iodp_jr6(mag_file, dir_path=".", input_dir_path="",
     noave : bool
        do not average duplicate measurements, default False (so by default, DO average)
     volume : float
-        volume in ccs, default 12
+        volume in ccs. A .jr6 file does not have it: the default None takes 12 (a one inch core one
+        inch long) with a warning; IODP cubes are 7 or 8
     meth_code : str
         default "LP-NO"
         NB: additional codes "FS-C-DRILL-IODP:SP-SS-C:SO-V" will be added automatically
@@ -6159,8 +6163,12 @@ def iodp_jr6(mag_file, dir_path=".", input_dir_path="",
     demag = "N"
     version_num = pmag.get_version()
     input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, dir_path)
+    if volume is None:
+        volume = 12
+        print('-W- no volume given: the moments are calculated with 12 cm3, the volume of a one inch core '
+              'one inch long. IODP cubes are 7 or 8 cm3')
     # convert cc to m^3
-    volume = volume * 1e-6
+    volume = float(volume) * 1e-6
     meth_code = meth_code+":FS-C-DRILL-IODP:SP-SS-C:SO-V"
     meth_code = meth_code.strip(":")
     if not mag_file:
@@ -6717,6 +6725,80 @@ def _iodp_specimens_in_table(df, specimens_df):
     return in_table.where(in_table.notna(), names)
 
 
+def _iodp_lims_volume(df, specimens):
+    """
+    The volumes with which LIMS calculated the intensities of a file.
+
+    An IODP SRM file has the raw moment (x, y, z) and the raw intensity of each
+    measurement, so their ratio is the volume used: 7.00 or 8.00 cm^3 for the
+    cubes of the example files. For section halves it is not the volume of a
+    piece of core but that sensed by the pickup coils, 15.59 cm^2 times the
+    response length of each axis (about 6.07, 6.21 and 9.92 cm for x, y and z),
+    so it lies between 95 and 155 cm^3 and depends on the direction of the
+    moment. A specimen gets the median of its measurements, so that its moments
+    stay proportional to its magnetizations.
+
+    Args:
+        df (pandas.DataFrame): the file, a row per measurement
+        specimens (pandas.Series): the specimen name of each row, with the same index
+
+    Returns:
+        pandas.Series: the volume in m^3 for each row. Without moments and
+            raw intensities it is that of the "Sample volume" column, or NaN
+    """
+    moment_cols = [col for col in df.columns if col.startswith('Magnetic moment ')]
+    intensity_cols = [col for col in df.columns if col.startswith('Intensity raw')]
+    volume_cols = [col for col in df.columns if col.startswith('Sample volume')]
+    volume = pd.Series(np.nan, index=df.index)
+    if len(moment_cols) == 3 and intensity_cols:
+        raw_moment = np.sqrt((df[moment_cols].apply(pd.to_numeric, errors='coerce')**2).sum(
+            axis=1, skipna=False))
+        raw_intensity = pd.to_numeric(df[intensity_cols[0]], errors='coerce')
+        measured = (raw_moment > 0) & (raw_intensity > 0) & np.isfinite(raw_intensity)
+        volume = (raw_moment / raw_intensity.where(measured)).groupby(specimens).transform('median')
+    if volume_cols:
+        volume = volume.fillna(pd.to_numeric(df[volume_cols[0]], errors='coerce') * 1e-6)
+    return volume
+
+
+def _iodp_cube_volume(df, specimens, specimens_df, volume, file_name):
+    """
+    The volume that turns the intensity of each row of a LORE file into a moment.
+
+    That is the given volume; else the volume LIMS used (_iodp_lims_volume);
+    else that of the specimen in the specimens table. A warning is printed where
+    a given volume is not the one LIMS used, and where the volume is unknown.
+
+    Args:
+        df (pandas.DataFrame): the file, a row per measurement
+        specimens (pandas.Series): the specimen name of each row
+        specimens_df (pandas.DataFrame): the specimens table
+        volume (float): volume in cm^3, or None (or "") if not given
+        file_name (str): for the warnings
+
+    Returns:
+        pandas.Series: the volume in m^3 for each row, NaN if unknown
+    """
+    lims_volume = _iodp_lims_volume(df, specimens)
+    if volume not in (None, ''):
+        volume = float(volume) * 1e-6
+        other = lims_volume[abs(lims_volume / volume - 1) > 0.01]
+        if len(other) > 0:
+            print('-W- {}: the moments are the intensities times the given volume, {:.2f} cm3, but LIMS '
+                  'used {} cm3 for {} of {} rows'.format(
+                      file_name, volume * 1e6, ', '.join(sorted(set('{:.2f}'.format(v * 1e6) for v in other))),
+                      len(other), len(df)))
+        return pd.Series(volume, index=df.index)
+    if 'volume' in specimens_df.columns:
+        table = specimens_df.drop_duplicates('specimen').set_index('specimen')['volume']
+        lims_volume = lims_volume.fillna(specimens.map(pd.to_numeric(table, errors='coerce')))
+    unknown = specimens[lims_volume.isna()]
+    if len(unknown) > 0:
+        print('-W- {}: no volume for {}; the moments are left blank unless you give a volume'.format(
+            file_name, ', '.join(unknown.astype(str).unique())))
+    return lims_volume
+
+
 def iodp_samples_csv(lims_sample_file, spec_file='specimens.txt',samp_file="samples.txt",
                      site_file="sites.txt",loc_file="locations.txt",dir_path='.',
                      input_dir_path='',comp_depth_key="",lat="",lon="",
@@ -6883,8 +6965,7 @@ def iodp_samples_csv(lims_sample_file, spec_file='specimens.txt',samp_file="samp
     specimens_df['specimen_alternatives']=iodp_sample_data[text_key]
     specimens_df['result_quality']='g'
     specimens_df['method_codes']='FS-C-DRILL-IODP:SP-SS-C:SO-V'
-    iodp_sample_data[volume_key] = iodp_sample_data[volume_key].replace(r'^\s*$', 7, regex=True) #Hard coded default, seems as if volume not passed in. Need to check later.
-    specimens_df['volume']=iodp_sample_data[volume_key]*1e-6 # convert from cm^3 to m^3
+    specimens_df['volume']=pd.to_numeric(iodp_sample_data[volume_key],errors='coerce')*1e-6 # convert from cm^3 to m^3
     specimens_df['citations']='This study'
     # fill in the np.nan with blanks
     specimens_df = specimens_df.astype(object).fillna("")
@@ -7014,13 +7095,7 @@ def iodp_samples_srm(df, spec_file='specimens.txt',samp_file="samples.txt",site_
     specimens_df['citations']='This study'
     if text_key in df.columns:
         specimens_df['specimen_alternatives']=df[text_key]
-    moment_keys=['Magnetic moment x (Am²)','Magnetic moment y (Am²)','Magnetic moment z (Am²)']
-    if 'Intensity raw (A/m)' in df.columns and all(key in df.columns for key in moment_keys):
-        # the volume (m^3) LIMS used between moment and intensity: raw moment / raw
-        # intensity, the median of the measurements of each specimen
-        raw_moment=np.sqrt((df[moment_keys]**2).sum(axis=1))
-        volume=(raw_moment/df['Intensity raw (A/m)']).replace([np.inf,-np.inf],np.nan)
-        specimens_df['volume']=volume.groupby(specimens).transform('median')
+    specimens_df['volume']=_iodp_lims_volume(df,specimens)
     # df has a row per measurement: keep one row per specimen, sample and site
     specimens_df = specimens_df.drop_duplicates(subset='specimen')
     samples_df = samples_df.drop_duplicates(subset='sample')
@@ -7044,6 +7119,11 @@ def iodp_srm_lore(srm_file, dir_path=".", input_dir_path="",noave=False,comp_dep
                   samp_file='srm_arch_samples.txt',site_file='srm_arch_sites.txt',lat="",lon=""):
     """
     Convert IODP archive half measurement files into MagIC file(s).
+
+    Directions and magnetizations (magn_volume) are the background and drift
+    corrected ones. LIMS gives moments only for the raw data, so magn_moment is
+    magn_volume times the volume of the specimen: raw moment / raw intensity, the
+    volume sensed by the pickup coils.
 
     Parameters
     ----------
@@ -7137,11 +7217,11 @@ def iodp_srm_lore(srm_file, dir_path=".", input_dir_path="",noave=False,comp_dep
     measurements_df['dir_dec']=in_df['Declination background & drift corrected (deg)'] # declination
     measurements_df['dir_inc']=in_df['Inclination background & drift corrected (deg)'] # inclination
     measurements_df['magn_volume']=in_df['Intensity background & drift corrected (A/m)'] # magnetization
-    Xs=in_df['Magnetic moment x (Am²)']
-    Ys=in_df['Magnetic moment y (Am²)']
-    Zs=in_df['Magnetic moment z (Am²)']
-    magn_moment=np.sqrt(Xs**2+Ys**2+Zs**2)
-    measurements_df['magn_moment']=magn_moment # moment in Am^2
+    volume=_iodp_lims_volume(in_df,srm_specimens)
+    if volume.isna().any():
+        print('-W- {}: no volume for {} of {} measurements; their moments are left blank'.format(
+            os.path.basename(srm_file), volume.isna().sum(), len(volume)))
+    measurements_df['magn_moment']=measurements_df['magn_volume']*volume # moment in Am^2
     measurements_df['description']=in_df['Treatment Type'] # temporary column
     measurements_df['treat_ac_field']=in_df['Treatment Value']*1e-3 # assume all treatments are AF
     measurements_df.loc[measurements_df['description']=='IN-LINE AF DEMAG',\
@@ -7195,6 +7275,11 @@ def iodp_srm(csv_file="", dir_path=".", input_dir_path="",
     """
     Converts IODP LIMS and LORE SRM archive half sample format files
     to measurements format files.
+
+    The magnetization (magn_volume) is the corrected intensity of the file. The
+    specimen volume is the one LIMS used for it, raw moment / raw intensity (the
+    "Sample volume" column if the file has no moments), and magn_moment is their
+    product; both are left blank if the file has neither.
 
     Parameters
     ----------
@@ -7421,6 +7506,11 @@ def iodp_srm(csv_file="", dir_path=".", input_dir_path="",
                     treat_type_key = k
                 elif k.lower().startswith('treatment value') and not treat_value_key:
                     treat_value_key = k
+            # the columns that give the volume LIMS used
+            volume_keys = [k for k in keys if k.startswith(
+                ('Magnetic moment ', 'Intensity raw', 'Sample volume'))]
+            volume_rows = []
+            first_meas = len(MeasRecs)
             for line in file_input[1:]:
                 InRec = {}
                 test = 0
@@ -7435,9 +7525,6 @@ def iodp_srm(csv_file="", dir_path=".", input_dir_path="",
                     continue
                 run_number = ""
                 inst = "IODP-SRM"
-                volume = '15.59'  # set default volume to this
-                if 'Sample Area (cm?)' in list(InRec.keys()) and InRec['Sample Area (cm?)'] != "":
-                    volume = InRec['Sample Area (cm?)']
                 MeasRec, SpecRec, SampRec, SiteRec, LocRec = {}, {}, {}, {}, {}
                 expedition = InRec['Exp']
                 location = InRec['Site']+InRec['Hole']
@@ -7466,7 +7553,7 @@ def iodp_srm(csv_file="", dir_path=".", input_dir_path="",
                     SpecRec['specimen'] = specimen
                     SpecRec['sample'] = sample
                     SpecRec['citations'] = citations
-                    SpecRec['volume'] = float(volume) * 1e-6  # convert from cc to m^3
+                    SpecRec['volume'] = ''
                     SpecRec['specimen_alternatives'] = InRec[text_id]
                     SpecRecs.append(SpecRec)
                 if sample != "" and sample not in samples:
@@ -7604,26 +7691,38 @@ def iodp_srm(csv_file="", dir_path=".", input_dir_path="",
                     # AF demag in treat mT => T
                     MeasRec["treat_ac_field"] = treatment_value
                 MeasRec["standard"] = 'u'  # assume all data are "good"
-                vol = float(volume)*1e-6  # convert from cc to m^3
                 if run_number != "":
                     MeasRec['external_database_ids'] = 'LIMS[' + run_number + ']'
                 else:
                     MeasRec['external_database_ids'] = ""
                 MeasRec['dir_inc'] = InRec[inc_key]
                 MeasRec['dir_dec'] = InRec[dec_key]
-                intens = InRec[int_key]
+                MeasRec['magn_moment'] = ''
                 try:
-                    # convert intensity from A/m to Am^2 using vol
-                    MeasRec['magn_moment'] = '%8.3e' % (float(intens)*vol)
+                    MeasRec['magn_volume'] = float(InRec[int_key])
                 except ValueError:
+                    MeasRec['magn_volume'] = ''
                     print("couldn't find magnetic moment for specimen %s and int_key %s; leaving this field blank you'll have to fix this manually" % (
                         specimen, int_key))
-                    MeasRec['magn_moment'] = ''
                 MeasRec['instrument_codes'] = inst
                 MeasRec['treat_step_num'] = 0
                 MeasRec['dir_csd'] = '0'
                 MeasRec['meas_n_orient'] = ''
                 MeasRecs.append(MeasRec)
+                volume_rows.append([InRec[k] for k in volume_keys])
+            # moments from the intensities (A/m) and volumes (m^3)
+            measured = pd.Series([rec['specimen'] for rec in MeasRecs[first_meas:]], dtype=object)
+            volumes = _iodp_lims_volume(pd.DataFrame(volume_rows, columns=volume_keys), measured)
+            for rec, volume in zip(MeasRecs[first_meas:], volumes):
+                if rec['magn_volume'] != '' and not np.isnan(volume):
+                    rec['magn_moment'] = '%8.3e' % (rec['magn_volume'] * volume)
+            volume_of = dict(zip(measured, volumes))
+            for SpecRec in SpecRecs:
+                if SpecRec['volume'] == '' and not np.isnan(volume_of.get(SpecRec['specimen'], np.nan)):
+                    SpecRec['volume'] = volume_of[SpecRec['specimen']]
+            if volumes.isna().any():
+                print('-W- {}: no volume for {} of {} measurements; their moments are left blank'.format(
+                    f, volumes.isna().sum(), len(volumes)))
     if not file_found:
         print("No .csv files were found")
         return (False, "No .csv files were found")
