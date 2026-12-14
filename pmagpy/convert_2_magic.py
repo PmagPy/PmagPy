@@ -16,6 +16,86 @@ import pmagpy.pmag as pmag
 import pmagpy.contribution_builder as cb
 
 
+### shared by the converters
+
+def _fill_required_codes(SpecRecs, SampRecs, MeasRecs, citations="This study"):
+    """
+    Fill the method codes and citations that MagIC requires in the specimens
+    and samples tables (data model 3 records):
+
+    - a specimen without method codes gets the lab protocols (LP-) of its
+      measurements; LP-NO is left out when the specimen has another protocol.
+      When they have none (a single step), it is LP-DIR-AF or LP-DIR-T for a
+      demagnetization step and LP-NO (no demagnetization) for an NRM
+    - a sample keeps its sampling, orientation and other codes, loses any lab
+      protocol code (the converters' meth_code default is LP-NO, which says
+      how the specimens were measured, not how the sample was taken), and gets
+      SO-NO (unknown orientation method) if no code is left
+    - a record without citations gets the given citation
+
+    Args:
+        SpecRecs (list): specimen records (dicts), changed in place
+        SampRecs (list): sample records (dicts), changed in place
+        MeasRecs (list): measurement records (dicts), after pmag.measurements_methods3
+            where the converter uses it
+        citations (str): citation for records without one, default "This study"
+    """
+    protocols, single_steps = {}, {}
+    for rec in MeasRecs:
+        codes = protocols.setdefault(rec.get('specimen'), [])
+        for code in _text(rec.get('method_codes')).split(':'):
+            code = code.strip()
+            if code.startswith('LP-') and code not in codes:
+                codes.append(code)
+            if code in ('LT-AF-Z', 'LT-T-Z'):
+                single_steps[rec.get('specimen')] = {'LT-AF-Z': 'LP-DIR-AF', 'LT-T-Z': 'LP-DIR-T'}[code]
+    for rec in SpecRecs:
+        if not _text(rec.get('method_codes')):
+            codes = protocols.get(rec.get('specimen'), [])
+            if len(codes) > 1:
+                codes = [code for code in codes if code != 'LP-NO']
+            rec['method_codes'] = ':'.join(codes) or single_steps.get(rec.get('specimen'), 'LP-NO')
+    for rec in SampRecs:
+        codes = [c.strip() for c in _text(rec.get('method_codes')).split(':')
+                 if c.strip() and not c.strip().startswith('LP-')]
+        rec['method_codes'] = ':'.join(codes) if codes else 'SO-NO'
+    for rec in SpecRecs + SampRecs:
+        if not _text(rec.get('citations')):
+            rec['citations'] = citations or "This study"
+
+
+def _text(value):
+    """The stripped text of a table value, '' for None or NaN."""
+    if value is None or (isinstance(value, float) and np.isnan(value)):
+        return ''
+    return str(value).strip()
+
+
+def _fill_required_codes_in_contribution(con, citations="This study"):
+    """
+    _fill_required_codes for the specimens and samples tables of a
+    Contribution, for the converters that make those tables with
+    propagate_measurement_info or propagate_all_tables_info. The Contribution
+    also holds the records that were already in the output folder, so only
+    the specimens measured and the samples without method codes are changed.
+
+    Args:
+        con (contribution_builder.Contribution): changed in place
+        citations (str): citation for records without one, default "This study"
+    """
+    meas = con.tables['measurements'].df.to_dict('records') if 'measurements' in con.tables else []
+    recs = {dtype: con.tables[dtype].df.to_dict('records') for dtype in ('specimens', 'samples')
+            if dtype in con.tables}
+    measured = set(rec.get('specimen') for rec in meas)
+    _fill_required_codes([rec for rec in recs.get('specimens', []) if rec.get('specimen') in measured],
+                         [rec for rec in recs.get('samples', []) if not _text(rec.get('method_codes'))],
+                         meas, citations)
+    for dtype, records in recs.items():
+        df = con.tables[dtype].df
+        for column in ('method_codes', 'citations'):
+            df[column] = [rec.get(column, '') for rec in records]
+
+
 ### _2g_bin_magic conversion
 
 _2G_BIN_DATE = re.compile(r'[A-Z][a-z]{2} [ 0-9][0-9] [0-9]{4}')
@@ -326,14 +406,10 @@ def _2g_bin(dir_path=".", mag_file="", dec_corr=True,meas_file='measurements.txt
     specnum = -int(specnum)
     input_dir_path, dir_path = pmag.fix_directories(input_dir, dir_path)
     output_dir_path = dir_path
-    Z = 1
-    samp_con = str(samp_con) if samp_con else '2'
-    if samp_con.startswith('4') or samp_con.startswith('7'):
-        if "-" not in samp_con:
-            message = "option [{}] must be in form {}-Z where Z is an integer".format(samp_con[0], samp_con[0])
-            print(message)
-            return False, message
-        samp_con, Z = samp_con.split("-")[:2]
+    samp_con, Z, message = pmag.parse_samp_con(samp_con if samp_con else '2')
+    if message:
+        print(message)
+        return False, message
     if samp_con == '6':
         print('Naming convention option [6] not currently supported')
         return False, 'Naming convention option [6] not currently supported'
@@ -789,24 +865,13 @@ def _2g_asc(dir_path=".", mag_file="", meas_file='measurements.txt',
     specnum = -specnum
     input_dir_path, dir_path = pmag.fix_directories(input_dir, dir_path)
 
+    Z = 1
     if samp_con:
-        samp_con=str(samp_con)
-        Z = 1
-        if "4" in samp_con:
-            if "-" not in samp_con:
-                print("option [4] must be in form 4-Z where Z is an integer")
-                return False, "option [4] must be in form 4-Z where Z is an integer"
-            else:
-                Z = samp_con.split("-")[1]
-                samp_con = "4"
-        if "7" in samp_con:
-            if "-" not in samp_con:
-                print("option [7] must be in form 7-Z where Z is an integer")
-                return False, "option [7] must be in form 7-Z where Z is an integer"
-            else:
-                Z = samp_con.split("-")[1]
-                samp_con = "7"
-        if "6" in samp_con:
+        samp_con, Z, message = pmag.parse_samp_con(samp_con)
+        if message:
+            print(message)
+            return False, message
+        if samp_con == "6":
             print('Naming convention option [6] not currently supported')
             return False, 'Naming convention option [6] not currently supported'
     if not mag_file:
@@ -1310,15 +1375,10 @@ def _2g_tab(mag_file="", dir_path=".", input_dir_path="",
     """
     input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, dir_path)
     specnum = -int(specnum)
-    samp_con = str(samp_con) if samp_con else '2'
-    Z = 1
-    if samp_con.startswith('4') or samp_con.startswith('7'):
-        if '-' not in samp_con:
-            message = 'naming convention option [{}] must be in form {}-Z where Z is an integer'.format(
-                samp_con[0], samp_con[0])
-            print(message)
-            return False, message
-        samp_con, Z = samp_con.split('-')[:2]
+    samp_con, Z, message = pmag.parse_samp_con(samp_con if samp_con else '2')
+    if message:
+        print(message)
+        return False, message
     if samp_con not in ('1', '2', '3', '4', '5', '7'):
         message = 'naming convention option [{}] is not supported'.format(samp_con)
         print(message)
@@ -1838,24 +1898,10 @@ def agm(agm_file, dir_path=".", input_dir_path="",
     if bak:
         meth = "LP-IRM-DCD"
         output = output_dir_path + "/irm.magic"
-    if "4" == samp_con[0]:
-        if "-" not in samp_con:
-            print(
-                "naming convention option [4] must be in form 4-Z where Z is an integer")
-            print('---------------')
-            return False, "naming convention option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "4"
-    if "7" == samp_con[0]:
-        if "-" not in samp_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "7"
-    else:
-        Z = 0
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
     # read stuff in
     if site_infile:
@@ -2015,6 +2061,7 @@ def agm(agm_file, dir_path=".", input_dir_path="",
                 ":" + 'LP-IMAG'
             recnum += 1
 #
+    _fill_required_codes(SpecRecs, SampRecs, MeasRecs, citations)
     con = cb.Contribution(output_dir_path, read_tables=[])
 
     # create MagIC tables
@@ -2116,22 +2163,10 @@ def bgc(mag_file, dir_path=".", input_dir_path="",
     specnum = - int(specnum)
     volume *= 1e-6  # convert cc to m^3
 
-    if "4" in samp_con:
-        if "-" not in samp_con:
-            print("option [4] must be in form 4-Z where Z is an integer")
-            return False, "option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = int(samp_con.split("-")[1])
-            samp_con = "4"
-    if "7" in samp_con:
-        if "-" not in samp_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = int(samp_con.split("-")[1])
-            samp_con = "7"
-    else:
-        Z = 1
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
     # format variables
     mag_file = os.path.join(input_dir_path, mag_file)
@@ -2292,13 +2327,14 @@ def bgc(mag_file, dir_path=".", input_dir_path="",
         MeasRec['meas_n_orient'] = '1'  # added due to magic.write error
         MeasRecs.append(MeasRec.copy())
 
+    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
+    _fill_required_codes(SpecRecs, SampRecs, MeasOuts)
     con = cb.Contribution(output_dir_path, read_tables=[])
 
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
     con.add_magic_table_from_data(dtype='samples', data=SampRecs)
     con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
     con.add_magic_table_from_data(dtype='locations', data=LocRecs)
-    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
     con.add_magic_table_from_data(dtype='measurements', data=MeasOuts)
 
     con.write_table_to_file('specimens', custom_name=spec_file, append=append)
@@ -2422,22 +2458,10 @@ def cit(dir_path=".", input_dir_path="", magfile="", user="", meas_file="measure
     GET_DC_PARAMS = False
     if locname == '' or locname == None:
         locname = 'unknown'
-    if "4" in samp_con:
-        if "-" not in samp_con:
-            print("option [4] must be in form 4-Z where Z is an integer")
-            return False, "naming convention option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "4"
-    elif "7" in samp_con:
-        if "-" not in samp_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "naming convention option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "7"
-    else:
-        Z = 1
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
     # get file names and open magfile to start reading data
     magfile = pmag.resolve_file_name(magfile, input_dir_path)
@@ -2806,11 +2830,12 @@ def cit(dir_path=".", input_dir_path="", magfile="", user="", meas_file="measure
 
     con = cb.Contribution(output_dir_path, read_tables=[])
 
+    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
+    _fill_required_codes(SpecRecs, SampRecs, MeasOuts)
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
     con.add_magic_table_from_data(dtype='samples', data=SampRecs)
     con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
     con.add_magic_table_from_data(dtype='locations', data=LocRecs)
-    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
     con.add_magic_table_from_data(dtype='measurements', data=MeasOuts)
 
     con.tables['specimens'].write_magic_file(
@@ -3710,13 +3735,14 @@ def generic(magfile="", dir_path=".", meas_file="measurements.txt",
     # write tables to file
     # --
 
+    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
+    _fill_required_codes(SpecRecs, SampRecs, MeasOuts)
     con = cb.Contribution(dir_path, read_tables=[])
 
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
     con.add_magic_table_from_data(dtype='samples', data=SampRecs)
     con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
     con.add_magic_table_from_data(dtype='locations', data=LocRecs)
-    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
     con.add_magic_table_from_data(dtype='measurements', data=MeasOuts)
 
     con.tables['specimens'].write_magic_file(custom_name=spec_file,dir_path=dir_path)
@@ -4694,22 +4720,10 @@ def huji(magfile="", dir_path=".", input_dir_path="", datafile="", codelist="",
 
     if specnum != 0:
         specnum = -specnum
-    if "4" in samp_con:
-        if "-" not in samp_con:
-            print("option [4] must be in form 4-Z where Z is an integer")
-            return False, "option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = int(samp_con.split("-")[1])
-            samp_con = "4"
-    if "7" in samp_con:
-        if "-" not in samp_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = int(samp_con.split("-")[1])
-            samp_con = "7"
-    else:
-        Z = 1
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
     if codelist:
         codes = codelist.split(':')
@@ -5206,13 +5220,14 @@ def huji(magfile="", dir_path=".", input_dir_path="", datafile="", codelist="",
                     MeasRecs.append(MeasRec)
                     # continue
 
+    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
+    _fill_required_codes(SpecRecs, SampRecs, MeasOuts)
     con = cb.Contribution(dir_path, read_tables=[])
 
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
     con.add_magic_table_from_data(dtype='samples', data=SampRecs)
     con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
     con.add_magic_table_from_data(dtype='locations', data=LocRecs)
-    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
     con.add_magic_table_from_data(dtype='measurements', data=MeasOuts)
 
     con.tables['specimens'].write_magic_file(custom_name=spec_file,dir_path=dir_path)
@@ -5286,11 +5301,10 @@ def huji_sample(orient_file, meths='FS-FD:SO-POM:SO-SUN', location_name='unknown
 
     """
 
-    try:
-        samp_con, Z = samp_con.split("-")
-    except ValueError:
-        samp_con = samp_con
-        Z = 1
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
     version_num = pmag.get_version()
     if data_model_num == 2:
@@ -6254,13 +6268,14 @@ def iodp_jr6(mag_file, dir_path=".", input_dir_path="",
               'frame (orientation left blank on purpose) need dip 0 instead'.format(
                   os.path.basename(mag_file), ', '.join(unrotated)))
 
+    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
+    _fill_required_codes(SpecRecs, SampRecs, MeasOuts, citations)
     con = cb.Contribution(output_dir_path, read_tables=[])
 
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
     con.add_magic_table_from_data(dtype='samples', data=SampRecs)
     con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
     con.add_magic_table_from_data(dtype='locations', data=LocRecs)
-    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
     con.add_magic_table_from_data(dtype='measurements', data=MeasOuts)
 
     con.tables['specimens'].write_magic_file(custom_name=spec_file,dir_path=dir_path)
@@ -6454,9 +6469,11 @@ def iodp_samples(samp_file, output_samp_file=None, output_dir_path='.',
                     volume = SampRec.pop('sample_volume')
                     if ODPRec[volume_key] == "":
                         volume = ""  # unknown
+                    # the specimen is the sample (method codes as in iodp_samples_csv)
                     SpecRecs.append({'specimen': SampRec[sample_name],
                                      'sample': SampRec[sample_name],
-                                     'volume': volume, 'citations': "This study"})
+                                     'volume': volume, 'citations': "This study",
+                                     'method_codes': SampRec[method_codes]})
                     SiteRec = {'site': SampRec[site_name],
                                'location': SampRec.pop(location_name),
                                'core_depth': SampRec.pop(core_depth),
@@ -7458,16 +7475,14 @@ def iodp_srm(csv_file="", dir_path=".", input_dir_path="",
         print("No .csv files were found")
         return (False, "No .csv files were found")
 
+    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
+    _fill_required_codes(SpecRecs, SampRecs, MeasOuts, citations)
     con = cb.Contribution(output_dir_path, read_tables=[])
 
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
     con.add_magic_table_from_data(dtype='samples', data=SampRecs)
     con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
     con.add_magic_table_from_data(dtype='locations', data=LocRecs)
-    #MeasSort=sorted(MeasRecs,key=lambda x: (x['specimen'], float(x['treat_ac_field'])))
-    #MeasSort=sorted(MeasRecs,key=lambda x: float(x['treat_ac_field']))
-    # MeasOuts=pmag.measurements_methods3(MeasSort,noave)
-    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
     con.add_magic_table_from_data(dtype='measurements', data=MeasOuts)
 
     con.write_table_to_file('specimens', custom_name=spec_file,dir_path=dir_path)
@@ -8251,22 +8266,10 @@ def jr6_jr6(mag_file, dir_path=".", input_dir_path="",
 
     # format variables
     mag_file = pmag.resolve_file_name(mag_file, input_dir_path)
-    if samp_con.startswith("4"):
-        if "-" not in samp_con:
-            print("option [4] must be in form 4-Z where Z is an integer")
-            return False, "naming convention option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "4"
-    elif samp_con.startswith("7"):
-        if "-" not in samp_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "naming convention option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "7"
-    else:
-        Z = 1
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
     with open(mag_file,"r") as fin:
         # the same fixed-width fields in both layouts; on the JOIDES Resolution
@@ -8484,13 +8487,14 @@ def jr6_jr6(mag_file, dir_path=".", input_dir_path="",
         print('-E- ' + message)
         return False, message
 
+    MeasOuts = pmag.measurements_methods3(MagRecs, noave)
+    _fill_required_codes(SpecRecs, SampRecs, MeasOuts)
     con = cb.Contribution(output_dir_path, read_tables=[])
 
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
     con.add_magic_table_from_data(dtype='samples', data=SampRecs)
     con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
     con.add_magic_table_from_data(dtype='locations', data=LocRecs)
-    MeasOuts = pmag.measurements_methods3(MagRecs, noave)
     con.add_magic_table_from_data(dtype='measurements', data=MeasOuts)
 
     con.tables['specimens'].write_magic_file(custom_name=spec_file)
@@ -8571,22 +8575,10 @@ def jr6_txt(mag_file, dir_path=".", input_dir_path="",
 
     # format variables
     mag_file = pmag.resolve_file_name(mag_file, input_dir_path)
-    if samp_con.startswith("4"):
-        if "-" not in samp_con:
-            print("option [4] must be in form 4-Z where Z is an integer")
-            return False, "naming convention option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "4"
-    elif samp_con.startswith("7"):
-        if "-" not in samp_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "naming convention option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "7"
-    else:
-        Z = 1
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
     # create data holders
     MeasRecs, SpecRecs, SampRecs, SiteRecs, LocRecs = [], [], [], [], []
@@ -8792,13 +8784,14 @@ def jr6_txt(mag_file, dir_path=".", input_dir_path="",
         print('-E- ' + message)
         return False, message
 
+    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
+    _fill_required_codes(SpecRecs, SampRecs, MeasOuts)
     con = cb.Contribution(output_dir_path, read_tables=[])
 
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
     con.add_magic_table_from_data(dtype='samples', data=SampRecs)
     con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
     con.add_magic_table_from_data(dtype='locations', data=LocRecs)
-    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
     con.add_magic_table_from_data(dtype='measurements', data=MeasOuts)
 
     con.tables['specimens'].write_magic_file(custom_name=spec_file,dir_path=dir_path)
@@ -8989,20 +8982,10 @@ def k15(k15file, dir_path='.', input_dir_path='',
 # pick off stuff from command line
     Z = ""
     sample_naming_con = str(sample_naming_con)
-    if sample_naming_con.startswith("4"):
-        if "-" not in sample_naming_con:
-            print("option [4] must be in form 4-Z where Z is an integer")
-            return False, "option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = sample_naming_con.split("-")[1]
-            sample_naming_con = "4"
-    elif sample_naming_con.startswith("7"):
-        if "-" not in sample_naming_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = sample_naming_con.split("-")[1]
-            sample_naming_con = "7"
+    sample_naming_con, Z, message = pmag.parse_samp_con(sample_naming_con)
+    if message:
+        print(message)
+        return False, message
     if sample_naming_con == '6':
         Samps, filetype = pmag.magic_read(
             os.path.join(input_dir_path, samp_table_name + ".txt"))
@@ -9345,6 +9328,8 @@ def k15(k15file, dir_path='.', input_dir_path='',
                 k15, linecnt = [], 0
                 MeasRec, SpecRec, SampRec, SiteRec, AnisRec, ResRec = {}, {}, {}, {}, {}, {}
 
+    if data_model_num == 3:
+        _fill_required_codes([], SampRecs, [])
     # samples
     pmag.magic_write(samp_file, SampRecs, samp_table_name)
     # specimens / rmag_anisotropy / rmag_results
@@ -9355,6 +9340,7 @@ def k15(k15file, dir_path='.', input_dir_path='',
         for SpecRec in SpecRecs:
             for key in (site_name_col, loc_name_col):
                 SpecRec.pop(key, None)
+        _fill_required_codes(SpecRecs, [], MeasRecs)
         SpecRecs, keys = pmag.fillkeys(SpecRecs)
         pmag.magic_write(aniso_outfile, SpecRecs, 'specimens')
         pmag.magic_write(site_file, SiteRecs, site_table_name)
@@ -9570,20 +9556,10 @@ def kly4s(infile, specnum=0, locname="unknown", inst='SIO-KLY4S',
         meas_temp_col = "measurement_temp"
 
     # validate variables
-    if "4" in samp_con[0]:
-        if "-" not in samp_con:
-            print("option [4] must be in form 4-Z where Z is an integer")
-            return False, "option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "4"
-    if "7" in samp_con[0]:
-        if "-" not in samp_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "7"
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
     try:
         file_input = open(amsfile, 'r')
@@ -9892,6 +9868,11 @@ def kly4s(infile, specnum=0, locname="unknown", inst='SIO-KLY4S',
         full_SpecRecs, keys = pmag.fillkeys(full_SpecRecs)
         SpecRecs = full_SpecRecs
         print('anisotropy data added to specimen records')
+    if data_model_num == 3:
+        # only the specimens of this file: those of a specimens file appended to keep their codes
+        measured = set(rec.get(spec_name_col) for rec in MeasRecs)
+        _fill_required_codes([rec for rec in SpecRecs if rec.get(spec_name_col) in measured],
+                             SampRecs, MeasRecs)
     if AppSpec:
         pmag.magic_write(spec_infile, SpecRecs, spec_table_name)
         print('specimen information appended to {}'.format(spec_infile))
@@ -10008,24 +9989,10 @@ def ldeo(magfile, dir_path=".", input_dir_path="",
         return False, "mag_file field is required option"
 
     samp_con = str(samp_con)
-    if "4" in samp_con:
-        if "-" not in samp_con:
-            print(
-                "naming convention option [4] must be in form 4-Z where Z is an integer")
-            return False, "naming convention option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "4"
-    elif "7" in samp_con:
-        if "-" not in samp_con:
-            print(
-                "naming convention option [7] must be in form 7-Z where Z is an integer")
-            return False, "naming convention option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "4"
-    else:
-        Z = 1
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
     if not codelist:
         # the file does not say what its steps are; without a codelist every step would be
@@ -10249,11 +10216,12 @@ def ldeo(magfile, dir_path=".", input_dir_path="",
 
     con = cb.Contribution(output_dir_path, read_tables=[])
 
+    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
+    _fill_required_codes(SpecRecs, SampRecs, MeasOuts)
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
     con.add_magic_table_from_data(dtype='samples', data=SampRecs)
     con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
     con.add_magic_table_from_data(dtype='locations', data=LocRecs)
-    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
     con.add_magic_table_from_data(dtype='measurements', data=MeasOuts)
 
     con.tables['specimens'].write_magic_file(custom_name=spec_file)
@@ -11158,6 +11126,8 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
                         'locations': loc_out}
     con = cb.Contribution(output_dir_path, custom_filenames=custom_filenames)
     con.propagate_measurement_info()
+    if data_model_num == 3:
+        _fill_required_codes_in_contribution(con)
     # remove invalid columns
     con.remove_non_magic_cols()
     # write all data out to file
@@ -11347,6 +11317,7 @@ def mini(magfile, dir_path='.', meas_file='measurements.txt',
         con = cb.Contribution(dir_path, read_tables=['measurements'],
                               custom_filenames={'measurements': meas_file})
         con.propagate_measurement_info()
+        _fill_required_codes_in_contribution(con)
         for table in con.tables:
             con.write_table_to_file(table)
     print("results put in ", meas_file)
@@ -11428,21 +11399,10 @@ def mst(infile, spec_name='unknown', dir_path=".", input_dir_path="",
         Samps = []
 
     # parse out samp_con
-    Z = 1
-    if "4" in samp_con:
-        if "-" not in samp_con:
-            print("option [4] must be in form 4-Z where Z is an integer")
-            return False, "option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "4"
-    if "7" in samp_con:
-        if "-" not in samp_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "7"
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
     # initialize some stuff
     specnum = - int(specnum)
@@ -11575,8 +11535,10 @@ def mst(infile, spec_name='unknown', dir_path=".", input_dir_path="",
     # try to extract location/site/sample/specimen info into tables
     con = cb.Contribution(dir_path, custom_filenames={'measurements': meas_file})
     con.propagate_measurement_info()
+    if data_model_num == 3:
+        _fill_required_codes_in_contribution(con, citation)
     for table in con.tables:
-        if table in ['measurements', 'samples', 'sites', 'locations']:
+        if table in ['measurements', 'specimens', 'samples', 'sites', 'locations']:
             # add in location name by hand
             if table == 'sites':
                 con.tables['sites'].df['location'] = location
@@ -11782,26 +11744,12 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
     samp_con = str(samp_con)
     version_num = pmag.get_version()
 
-    if "4" in samp_con:
-        if "-" not in samp_con:
-            print(
-                "naming convention option [4] must be in form 4-Z where Z is an integer")
-            return False, "naming convention option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "4"
-    elif "7" in samp_con:
-        if "-" not in samp_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "naming convention option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "7"
-    elif samp_con == "6":
-        print("naming convention option [6] is not supported")
-        return False, "naming convention option [6] is not supported"
-    else:
-        Z = 1
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if samp_con == "6":
+        message = "naming convention option [6] is not supported"
+    if message:
+        print(message)
+        return False, message
     dmg = str(dmg).strip().lower()
     if dmg not in ("", "af", "t"):
         print("dmg must be 't' or 'af', not " + dmg)
@@ -11989,11 +11937,12 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
 
     con = cb.Contribution(output_dir_path, read_tables=[])
 
+    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
+    _fill_required_codes(SpecRecs, SampRecs, MeasOuts)
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
     con.add_magic_table_from_data(dtype='samples', data=SampRecs)
     con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
     con.add_magic_table_from_data(dtype='locations', data=LocRecs)
-    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
     con.add_magic_table_from_data(dtype='measurements', data=MeasOuts)
 
     con.tables['specimens'].write_magic_file(custom_name=spec_file,dir_path=dir_path)
@@ -12410,23 +12359,10 @@ def rs3(mag_file="", dir_path=".", input_dir_path="",
         print(message)
         return False, message
 
-    # the convention is the number before the hyphen ("7-4" is convention 7)
-    if samp_con.startswith("4"):
-        if "-" not in samp_con:
-            print("naming convention option [4] must be in form 4-Z where Z is an integer")
-            return False, "naming convention option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "4"
-    elif samp_con.startswith("7"):
-        if "-" not in samp_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "naming convention option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "7"
-    else:
-        Z = 1
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
     # input files
     if isinstance(mag_file, (list, tuple)):
@@ -13027,24 +12963,10 @@ def sio(mag_file, dir_path=".", input_dir_path="",
         return False, "mag_file field is required option"
     if specnum != 0:
         specnum = -specnum
-    if "4" == samp_con[0]:
-        if "-" not in samp_con:
-            print(
-                "naming convention option [4] must be in form 4-Z where Z is an integer")
-            print('---------------')
-            return False, "naming convention option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "4"
-    if "7" == samp_con[0]:
-        if "-" not in samp_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "7"
-    else:
-        Z = 0
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
     if codelist:
         codes = codelist.split(':')
@@ -13550,6 +13472,8 @@ def sio(mag_file, dir_path=".", input_dir_path="",
             # print MeasRec['treat_temp']
             MeasRecs.append(MeasRec)
 
+    MeasOuts = pmag.measurements_methods3(MeasRecs, noave=noave)
+    _fill_required_codes(SpecRecs, SampRecs, MeasOuts)
     con = cb.Contribution(output_dir_path, read_tables=[])
 
     # create MagIC tables
@@ -13559,7 +13483,6 @@ def sio(mag_file, dir_path=".", input_dir_path="",
     con.add_magic_table_from_data(dtype='locations', data=LocRecs)
     #for rec in MeasRecs: 
     #    print (float(rec['treat_temp'])-273,rec['method_codes'])
-    MeasOuts = pmag.measurements_methods3(MeasRecs, noave=noave)
     #for rec in MeasOuts:
     #    print (float(rec['treat_temp'])-273,rec['method_codes'])
 
@@ -13646,13 +13569,10 @@ def s_magic(sfile, anisfile="specimens.txt", dir_path=".", atype="AMS",
     con, Z = "", 1
     if samp_con:
         samp_con = str(samp_con)
-        if "4" in samp_con:
-            if "-" not in samp_con:
-                print("option [4] must be in form 4-Z where Z is an integer")
-                return False, "option [4] must be in form 4-Z where Z is an integer"
-            else:
-                Z = samp_con.split("-")[1]
-                samp_con = "4"
+        samp_con, Z, message = pmag.parse_samp_con(samp_con)
+        if message:
+            print(message)
+            return False, message
         if samp_con == '6':
             print("option [6] is not currently supported")
             return False, "naming convention option [6] is not currently supported"
@@ -13766,6 +13686,8 @@ def s_magic(sfile, anisfile="specimens.txt", dir_path=".", atype="AMS",
     # try to extract location/site/sample info into tables
     con = cb.Contribution(dir_path, custom_filenames={"specimens": anisfile})
     con.propagate_all_tables_info()
+    if data_model_num == 3:
+        _fill_required_codes_in_contribution(con, citation)
     for table in con.tables:
         if table in ['samples', 'sites', 'locations'] or \
                 (table == 'specimens' and data_model_num == 3):
@@ -13943,20 +13865,10 @@ def sufar4(ascfile, meas_output='measurements.txt', spec_infile=None,
     samp_outfile = os.path.join(output_dir_path, samp_outfile)
     site_outfile = os.path.join(output_dir_path, site_outfile)
 
-    if "4" in sample_naming_con:
-        if "-" not in sample_naming_con:
-            print("option [4] must be in form 4-Z where Z is an integer")
-            return False, "option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = sample_naming_con.split("-")[1]
-            sample_naming_con = "4"
-    if "7" in sample_naming_con:
-        if "-" not in sample_naming_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = sample_naming_con.split("-")[1]
-            sample_naming_con = "7"
+    sample_naming_con, Z, message = pmag.parse_samp_con(sample_naming_con)
+    if message:
+        print(message)
+        return False, message
 
     if static_15_position_mode:
         spin = 0
@@ -14216,6 +14128,7 @@ def sufar4(ascfile, meas_output='measurements.txt', spec_infile=None,
             full_SpecOut, keys = pmag.fillkeys(full_SpecOut)
         else:
             full_SpecOut = SpecOut
+    _fill_required_codes(full_SpecOut, SampRecs, MeasRecs)
     pmag.magic_write(spec_outfile, full_SpecOut, spec_table_name)
     print("specimen/anisotropy info put in ", spec_outfile)
     SampOut, keys = pmag.fillkeys(SampRecs)
@@ -14407,20 +14320,10 @@ def sufar4_dm2(ascfile, meas_output='measurements.txt', aniso_output='rmag_aniso
     samp_outfile = os.path.join(output_dir_path, samp_outfile)
     site_outfile = os.path.join(output_dir_path, site_outfile)
 
-    if "4" in sample_naming_con:
-        if "-" not in sample_naming_con:
-            print("option [4] must be in form 4-Z where Z is an integer")
-            return False, "option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = sample_naming_con.split("-")[1]
-            sample_naming_con = "4"
-    if "7" in sample_naming_con:
-        if "-" not in sample_naming_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = sample_naming_con.split("-")[1]
-            sample_naming_con = "7"
+    sample_naming_con, Z, message = pmag.parse_samp_con(sample_naming_con)
+    if message:
+        print(message)
+        return False, message
 
     if static_15_position_mode:
         spin = 0
@@ -15489,14 +15392,14 @@ def tdt(input_dir_path, experiment_name="Thellier", meas_file_name="measurements
     #  measurements.txt
     # -------------------------------------------
 
+    MeasOuts = pmag.measurements_methods3(MeasRecs, noave=True)
+    _fill_required_codes(SpecRecs, SampRecs, MeasOuts)
     con = cb.Contribution(output_dir_path, read_tables=[])
 
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
     con.add_magic_table_from_data(dtype='samples', data=SampRecs)
     con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
     con.add_magic_table_from_data(dtype='locations', data=LocRecs)
-    #MeasOuts = pmag.measurements_methods3(MeasRecs, noave=False)
-    MeasOuts = pmag.measurements_methods3(MeasRecs, noave=True)
     con.add_magic_table_from_data(dtype='measurements', data=MeasOuts)
     con.write_table_to_file('specimens', spec_file_name)
     con.write_table_to_file('samples', samp_file_name)
@@ -15661,22 +15564,10 @@ def utrecht(mag_file, dir_path=".",  input_dir_path="", meas_file="measurements.
     MeasRecs, SpecRecs, SampRecs, SiteRecs, LocRecs = [], [], [], [], []
     input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, dir_path)
     specnum = -int(specnum)
-    if "4" in samp_con:
-        if "-" not in samp_con:
-            print("option [4] must be in form 4-Z where Z is an integer")
-            return False, "naming convention option [4] must be in form 4-Z where Z is an integer"
-        else:
-            site_num = samp_con.split("-")[1]
-            samp_con = "4"
-    elif "7" in samp_con:
-        if "-" not in samp_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "naming convention option [7] must be in form 7-Z where Z is an integer"
-        else:
-            site_num = samp_con.split("-")[1]
-            samp_con = "7"
-    else:
-        site_num = 1
+    samp_con, site_num, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
     try:
         DC_FIELD = float(labfield)*1e-6
         DC_PHI = float(phi)
@@ -15882,12 +15773,13 @@ def utrecht(mag_file, dir_path=".",  input_dir_path="", meas_file="measurements.
 
     con = cb.Contribution(output_dir_path, read_tables=[])
 
+    # figures out method codes for measuremet data
+    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
+    _fill_required_codes(SpecRecs, SampRecs, MeasOuts)
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
     con.add_magic_table_from_data(dtype='samples', data=SampRecs)
     con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
     con.add_magic_table_from_data(dtype='locations', data=LocRecs)
-    # figures out method codes for measuremet data
-    MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
     con.add_magic_table_from_data(dtype='measurements', data=MeasOuts)
 
     con.tables['specimens'].write_magic_file(custom_name=spec_file)
@@ -16189,24 +16081,10 @@ def vftb(vftb_file, dir_path=".", input_dir_path="",
         site_outfile = specimen + '_sites.txt'
     if loc_outfile=="":
         loc_outfile = specimen + '_locations.txt'
-    if "4" == samp_con[0]:
-        if "-" not in samp_con:
-            print(
-                "naming convention option [4] must be in form 4-Z where Z is an integer")
-            print('---------------')
-            return False, "naming convention option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "4"
-    if "7" == samp_con[0]:
-        if "-" not in samp_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "7"
-    else:
-        Z = 0
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
     # read stuff in
     version_num = pmag.get_version()
@@ -16399,6 +16277,7 @@ def vftb(vftb_file, dir_path=".", input_dir_path="",
 #
     meas_outfile = pmag.resolve_file_name(meas_outfile, output_dir_path)
     pmag.magic_write(meas_outfile,meas_df,file_type='measurements',dataframe=True)
+    _fill_required_codes(SpecRecs, SampRecs, meas_df.to_dict('records'))
     con = cb.Contribution(output_dir_path, read_tables=[])
     # create MagIC tables
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
