@@ -24,8 +24,9 @@ def _fill_required_codes(SpecRecs, SampRecs, MeasRecs, citations="This study"):
     and samples tables (data model 3 records):
 
     - a specimen without method codes gets the lab protocols (LP-) of its
-      measurements, or LP-NO (no demagnetization: NRM only) when it has none;
-      LP-NO is left out when the specimen has another protocol
+      measurements; LP-NO is left out when the specimen has another protocol.
+      When they have none (a single step), it is LP-DIR-AF or LP-DIR-T for a
+      demagnetization step and LP-NO (no demagnetization) for an NRM
     - a sample keeps its sampling, orientation and other codes, loses any lab
       protocol code (the converters' meth_code default is LP-NO, which says
       how the specimens were measured, not how the sample was taken), and gets
@@ -39,19 +40,21 @@ def _fill_required_codes(SpecRecs, SampRecs, MeasRecs, citations="This study"):
             where the converter uses it
         citations (str): citation for records without one, default "This study"
     """
-    protocols = {}
+    protocols, single_steps = {}, {}
     for rec in MeasRecs:
         codes = protocols.setdefault(rec.get('specimen'), [])
         for code in _text(rec.get('method_codes')).split(':'):
             code = code.strip()
             if code.startswith('LP-') and code not in codes:
                 codes.append(code)
+            if code in ('LT-AF-Z', 'LT-T-Z'):
+                single_steps[rec.get('specimen')] = {'LT-AF-Z': 'LP-DIR-AF', 'LT-T-Z': 'LP-DIR-T'}[code]
     for rec in SpecRecs:
         if not _text(rec.get('method_codes')):
             codes = protocols.get(rec.get('specimen'), [])
             if len(codes) > 1:
                 codes = [code for code in codes if code != 'LP-NO']
-            rec['method_codes'] = ':'.join(codes) or 'LP-NO'
+            rec['method_codes'] = ':'.join(codes) or single_steps.get(rec.get('specimen'), 'LP-NO')
     for rec in SampRecs:
         codes = [c.strip() for c in _text(rec.get('method_codes')).split(':')
                  if c.strip() and not c.strip().startswith('LP-')]
@@ -72,7 +75,9 @@ def _fill_required_codes_in_contribution(con, citations="This study"):
     """
     _fill_required_codes for the specimens and samples tables of a
     Contribution, for the converters that make those tables with
-    propagate_measurement_info or propagate_all_tables_info.
+    propagate_measurement_info or propagate_all_tables_info. The Contribution
+    also holds the records that were already in the output folder, so only
+    the specimens measured and the samples without method codes are changed.
 
     Args:
         con (contribution_builder.Contribution): changed in place
@@ -81,11 +86,14 @@ def _fill_required_codes_in_contribution(con, citations="This study"):
     meas = con.tables['measurements'].df.to_dict('records') if 'measurements' in con.tables else []
     recs = {dtype: con.tables[dtype].df.to_dict('records') for dtype in ('specimens', 'samples')
             if dtype in con.tables}
-    _fill_required_codes(recs.get('specimens', []), recs.get('samples', []), meas, citations)
+    measured = set(rec.get('specimen') for rec in meas)
+    _fill_required_codes([rec for rec in recs.get('specimens', []) if rec.get('specimen') in measured],
+                         [rec for rec in recs.get('samples', []) if not _text(rec.get('method_codes'))],
+                         meas, citations)
     for dtype, records in recs.items():
         df = con.tables[dtype].df
         for column in ('method_codes', 'citations'):
-            df[column] = [rec[column] for rec in records]
+            df[column] = [rec.get(column, '') for rec in records]
 
 
 ### _2g_bin_magic conversion
@@ -11391,21 +11399,10 @@ def mst(infile, spec_name='unknown', dir_path=".", input_dir_path="",
         Samps = []
 
     # parse out samp_con
-    Z = 1
-    if "4" in samp_con:
-        if "-" not in samp_con:
-            print("option [4] must be in form 4-Z where Z is an integer")
-            return False, "option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "4"
-    if "7" in samp_con:
-        if "-" not in samp_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "7"
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
     # initialize some stuff
     specnum = - int(specnum)
@@ -12362,23 +12359,10 @@ def rs3(mag_file="", dir_path=".", input_dir_path="",
         print(message)
         return False, message
 
-    # the convention is the number before the hyphen ("7-4" is convention 7)
-    if samp_con.startswith("4"):
-        if "-" not in samp_con:
-            print("naming convention option [4] must be in form 4-Z where Z is an integer")
-            return False, "naming convention option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "4"
-    elif samp_con.startswith("7"):
-        if "-" not in samp_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "naming convention option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "7"
-    else:
-        Z = 1
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
     # input files
     if isinstance(mag_file, (list, tuple)):
@@ -14336,20 +14320,10 @@ def sufar4_dm2(ascfile, meas_output='measurements.txt', aniso_output='rmag_aniso
     samp_outfile = os.path.join(output_dir_path, samp_outfile)
     site_outfile = os.path.join(output_dir_path, site_outfile)
 
-    if "4" in sample_naming_con:
-        if "-" not in sample_naming_con:
-            print("option [4] must be in form 4-Z where Z is an integer")
-            return False, "option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = sample_naming_con.split("-")[1]
-            sample_naming_con = "4"
-    if "7" in sample_naming_con:
-        if "-" not in sample_naming_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = sample_naming_con.split("-")[1]
-            sample_naming_con = "7"
+    sample_naming_con, Z, message = pmag.parse_samp_con(sample_naming_con)
+    if message:
+        print(message)
+        return False, message
 
     if static_15_position_mode:
         spin = 0

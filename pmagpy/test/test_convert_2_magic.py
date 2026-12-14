@@ -19,6 +19,7 @@ import pandas as pd
 import pytest
 
 from pmagpy import convert_2_magic as convert
+from pmagpy import ipmag
 from pmagpy.test.convert_helpers import (CONVERT_DIR, convert_into, model_columns,
                                          read_table, table_type)
 
@@ -233,18 +234,36 @@ def test_fill_required_codes():
             {'specimen': 'a1', 'method_codes': 'LT-AF-Z:LP-DIR-AF'},
             {'specimen': 'b1', 'method_codes': 'LT-NO:LP-NO'},
             {'specimen': 'c1', 'method_codes': 'LP-NO'},
-            {'specimen': 'c1', 'method_codes': 'LP-MW-I'}]
+            {'specimen': 'c1', 'method_codes': 'LP-MW-I'},
+            {'specimen': 'f1', 'method_codes': 'LT-AF-Z'}, {'specimen': 'g1', 'method_codes': 'LT-NO'}]
     specimens = [{'specimen': 'a1'}, {'specimen': 'b1', 'method_codes': float('nan')},
                  {'specimen': 'c1', 'method_codes': ' '}, {'specimen': 'd1'},
-                 {'specimen': 'e1', 'method_codes': 'LP-DIR-T:DE-BFL', 'citations': 'Smith et al., 2020'}]
+                 {'specimen': 'e1', 'method_codes': 'LP-DIR-T:DE-BFL', 'citations': 'Smith et al., 2020'},
+                 {'specimen': 'f1'}, {'specimen': 'g1'}]
     samples = [{'sample': 'a', 'method_codes': 'LP-NO'}, {'sample': 'b', 'method_codes': 'FS-FD:SO-MAG:LP-DIR-AF'},
                {'sample': 'c'}, {'sample': 'd', 'method_codes': 'SO-SUN', 'citations': ''}]
     convert._fill_required_codes(specimens, samples, meas, citations='This study')
     assert [rec['method_codes'] for rec in specimens] == [
-        'LP-DIR-AF', 'LP-NO', 'LP-MW-I', 'LP-NO', 'LP-DIR-T:DE-BFL']
+        'LP-DIR-AF', 'LP-NO', 'LP-MW-I', 'LP-NO', 'LP-DIR-T:DE-BFL', 'LP-DIR-AF', 'LP-NO']
     assert [rec['method_codes'] for rec in samples] == ['SO-NO', 'FS-FD:SO-MAG', 'SO-NO', 'SO-SUN']
     assert [rec['citations'] for rec in specimens + samples] == ['This study'] * 4 + ['Smith et al., 2020'] + [
-        'This study'] * 4
+        'This study'] * 6
+
+
+def test_orientations_combined_with_converted_samples(tmp_path):
+    """a converter's SO-NO sample row without an orientation gives way to the row that has one"""
+    result, out_dir, cwd = convert_into(tmp_path, lambda out: convert.sio(
+        'sio_af_example.dat', codelist='AF', samp_file='converted.txt', input_dir_path=in_dir('sio_magic'),
+        dir_path=out))
+    assert result[0] is True, result
+    with open(os.path.join(out_dir, 'azdip.txt'), 'w') as f:
+        f.write('sc12b1 120 30 40 25\n')
+    ipmag.azdip_magic('azdip.txt', 'oriented.txt', '1', 1, 'FS-FD', output_dir=out_dir, input_dir=out_dir)
+    ipmag.combine_magic([os.path.join(out_dir, f) for f in ('converted.txt', 'oriented.txt')], 'samples.txt',
+                        data_model=3, dir_path=out_dir)
+    samples = read_table(os.path.join(out_dir, 'samples.txt'))
+    assert len(samples) == 1
+    assert [samples.azimuth[0], samples.dip[0], samples.bed_dip[0]] == [120, 60, 25]
 
 
 @pytest.mark.parametrize('call', [
