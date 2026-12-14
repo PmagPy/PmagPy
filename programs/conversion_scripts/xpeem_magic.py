@@ -134,7 +134,7 @@ def main():
         ind=sys.argv.index('-y')
         kwargs['y_spacing'] = float(sys.argv[ind+1])
     else:
-        kwargs['x_spacing'] = 9.709e-9
+        kwargs['y_spacing'] = 9.709e-9
     if '-measnum' in sys.argv:
         ind=sys.argv.index('-measnum')
         kwargs['meas_num'] = int(sys.argv[ind+1])
@@ -146,7 +146,9 @@ def main():
     else:
         kwargs['exp_num'] = 1
         
-    convert.xpeem(**kwargs)
+    program_ran, message = convert.xpeem(**kwargs)
+    if not program_ran:
+        sys.exit(message)
 
 if __name__ == "__main__":
     main()
