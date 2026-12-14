@@ -1917,6 +1917,9 @@ def agm(agm_file, dir_path=".", input_dir_path="",
         # in the field and remanence; a hysteresis (.agm) line is field and moment
         if meth == "LP-IRM-DCD":
             moment_col = 2
+        elif len(Data) > start and len(Data[start].split(',')) == 3:
+            print('-W- {}: the data have a third (remanence) column, as in back-field files; '
+                  'use bak=True to convert a back-field curve'.format(agm_file))
         # some of these files are in microemu and the rest in emu. The header
         # gives the moment range the instrument was set to, in the unit of the
         # file (0.05 emu is 5.0E-02 or 5.0E+04), and the instrument measures no
@@ -15399,7 +15402,7 @@ def xpeem(output_dir_path="", input_dir_path="", spec_name="", spec_id="", spec_
         the folder of the measurement files or an error message)
     """
 
-    input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, output_dir_path)
+    input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path or '.', output_dir_path)
     Header = dict()
     Header["name"] = spec_name
     Header["loc"] = spec_id
@@ -15476,6 +15479,7 @@ def xpeem(output_dir_path="", input_dir_path="", spec_name="", spec_id="", spec_
     if not os.path.exists(meas_dir):
         os.mkdir(meas_dir)
 
+    first_exp_num = exp_num
     for file in sorted(text_files_list):
         experiment_name, extension = os.path.splitext(file)
         if extension == '.txt' and os.path.isfile(os.path.join(input_dir_path, file)):
@@ -15525,6 +15529,10 @@ def xpeem(output_dir_path="", input_dir_path="", spec_name="", spec_id="", spec_
             xf.close()
             mf.close()
 
+    if exp_num == first_exp_num:
+        message = 'no .txt image files in {}'.format(input_dir_path)
+        print('-E- ' + message)
+        return False, message
     return True, meas_dir
 
 def vftb(vftb_file, dir_path=".", input_dir_path="",

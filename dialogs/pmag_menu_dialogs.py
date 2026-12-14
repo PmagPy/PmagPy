@@ -815,14 +815,18 @@ class ImportAgmFile(wx.Frame):
         options_dict['site_outfile'] = SITE_OUTFILE
         options_dict['loc_outfile'] = LOC_OUTFILE
         options_dict['specnum'] =spc
+        options_dict['input_dir_path'] = ID
+        options_dict['bak'] = backfield_curve
+        options_dict['units'] = units
         COMMAND = "agm_magic.py -WD {} -ID {} -f {} -F {} -Fsp {} {} -spc {} -ncn {} {} {} -u {} {}".format(WD, ID, infile, outfile, spec_outfile, usr, spc, ncn, loc, ins, units, bak)
         samp_infile = None
         print("COMMAND: ",COMMAND)
-        if convert.agm(**options_dict):
+        program_ran, error_msg = convert.agm(**options_dict)
+        if program_ran:
             pw.close_window(self,COMMAND,outfile)
             pw.simple_warning('You have created the following files: {}\nMake sure to go to Pmag GUI step 1 to combine and rename them before proceeding to analysis or upload!'.format(outfile))
         else:
-            pw.simple_warning()
+            pw.simple_warning("Something went wrong.\n{}".format(error_msg))
 
 
     def on_cancelButton(self,event):
@@ -969,6 +973,8 @@ class ImportAgmFolder(wx.Frame):
             options_dict['samp_outfile'] = SAMP_OUTFILE
             options_dict['site_outfile'] = SITE_OUTFILE
             options_dict['fmt'] = fmt
+            options_dict['bak'] = bak_curve
+            options_dict['units'] = units
             COMMAND = "agm_magic.py -WD {} -ID {} -f {} -F {} -Fsp {} {} -spc {} -ncn {} {} {} -u {} {}".format(WD, ID, f, outfile, SPEC_OUTFILE, usr, spc, ncn, loc, ins, units, bak)
             samp_infile = None
             print("COMMAND: ",COMMAND)
