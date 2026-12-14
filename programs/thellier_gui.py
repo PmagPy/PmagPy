@@ -5745,7 +5745,7 @@ You can combine multiple measurement files into one measurement file using Pmag 
                     'lab_cooling_rate' in list(self.Data[self.s]['cooling_rate_data'].keys()):
                 ancient_cooling_rate = self.Data[self.s]['cooling_rate_data']['ancient_cooling_rate']
                 lab_cooling_rate = self.Data[self.s]['cooling_rate_data']['lab_cooling_rate']
-                x0 = np.math.log(lab_cooling_rate / ancient_cooling_rate)
+                x0 = np.log(lab_cooling_rate / ancient_cooling_rate)
                 y0 = 1. / \
                     self.Data[self.s]['cooling_rate_data']['CR_correction_factor']
                 lan_cooling_rates = self.Data[self.s]['cooling_rate_data']['lan_cooling_rates']
@@ -7068,7 +7068,7 @@ You can combine multiple measurement files into one measurement file using Pmag 
                     beta_0 = 2e4
                     popt, pcov = curve_fit(
                         tan_h, B_NLT, M_NLT, p0=(alpha_0, beta_0))
-                    M_lab = popt[0] * np.math.tanh(labfield * popt[1])
+                    M_lab = popt[0] * np.tanh(labfield * popt[1])
 
                     # Now  fit tanh function to the normalized curve
                     M_NLT_norm = M_NLT / M_lab
@@ -7132,55 +7132,38 @@ You can combine multiple measurement files into one measurement file using Pmag 
                 try:
                     ancient_cooling_rate = float(
                         self.Data_info["er_samples"][sample]['sample_cooling_rate'])
+                    # np.log gives nan or -inf where math.log raised, so
+                    # reject rates that have no logarithm here
+                    if not np.isfinite(ancient_cooling_rate) or ancient_cooling_rate <= 0:
+                        raise ValueError(f"invalid cooling rate: {ancient_cooling_rate}")
                     ancient_cooling_rate = ancient_cooling_rate / \
                         (1e6 * 365. * 24. * 60.)  # change to K/minute
-                except:
+                except (KeyError, TypeError, ValueError):
                     self.GUI_log.write(
                         "-W- Can't find ancient cooling rate estimation for sample %s\n" % sample)
                     continue
                 # self.Data_info["er_samples"]
-                cooling_rate_data = {}
-                cooling_rate_data['pairs'] = []
-                cooling_rates_list = []
-                cooling_rate_data['alteration_check'] = []
-                for rec in Data[s]['crblock']:
-                    magic_method_codes = rec['magic_method_codes'].strip(
-                        ' ').strip('\n').split(":")
-                    try:
-                        measurement_description = rec['measurement_description'].strip(
-                            ' ').strip('\n').split(":")
-                        index = measurement_description.index("K/min")
-                        cooling_rate = float(
-                            measurement_description[index - 1])
-                        cooling_rates_list.append(cooling_rate)
-                    except:
-                        measurement_description = []
-                    if "LT-T-Z" in magic_method_codes:
-                        cooling_rate_data['baseline'] = float(
-                            rec['measurement_magn_moment'])
-                        continue
-                    moment = float(rec['measurement_magn_moment'])
-                    if "LT-T-I" in magic_method_codes:
-                        cooling_rate_data['pairs'].append(
-                            [cooling_rate, moment])
-                    if "LT-PTRM-I" in magic_method_codes:
-                        cooling_rate_data['alteration_check'] = [
-                            cooling_rate, moment]
-                lab_cooling_rate = max(cooling_rates_list)
-                cooling_rate_data['lab_cooling_rate'] = lab_cooling_rate
+                cooling_rate_data = thellier_gui_lib.get_cooling_rate_data(
+                    Data[s]['crblock'])
+                if cooling_rate_data is None:
+                    self.GUI_log.write(
+                        "-W- Skipping cooling rate correction for specimen %s: "
+                        "need two in-field cooling rates and an alteration check "
+                        "with rates in K/min\n" % s)
+                    continue
                 #lab_cooling_rate = self.Data[self.s]['cooling_rate_data']['lab_cooling_rate']
                 moments = []
                 lab_fast_cr_moments = []
                 lan_cooling_rates = []
                 for pair in cooling_rate_data['pairs']:
-                    lan_cooling_rates.append(np.math.log(
+                    lan_cooling_rates.append(np.log(
                         cooling_rate_data['lab_cooling_rate'] / pair[0]))
                     moments.append(pair[1])
                     if pair[0] == cooling_rate_data['lab_cooling_rate']:
                         lab_fast_cr_moments.append(pair[1])
                 #print (s, cooling_rate_data['alteration_check'])
                 #print (cooling_rate_data['lab_cooling_rate'],cooling_rate_data['alteration_check']) # DELETE
-                lan_cooling_rates.append(np.math.log(
+                lan_cooling_rates.append(np.log(
                     cooling_rate_data['lab_cooling_rate'] / cooling_rate_data['alteration_check'][0]))
                 lab_fast_cr_moments.append(
                     cooling_rate_data['alteration_check'][1])
@@ -7190,7 +7173,7 @@ You can combine multiple measurement files into one measurement file using Pmag 
                 moment_norm = np.array(moments) / lab_fast_cr_moment
                 (a, b) = np.polyfit(lan_cooling_rates, moment_norm, 1)
                 # ancient_cooling_rate=0.41
-                x0 = np.math.log(
+                x0 = np.log(
                     cooling_rate_data['lab_cooling_rate'] / ancient_cooling_rate)
                 y0 = a * x0 + b
                 MAX = max(lab_fast_cr_moments)
@@ -7291,7 +7274,10 @@ You can combine multiple measurement files into one measurement file using Pmag 
             # Fix zijderveld block for Thellier-Thellier protocol (II)
             # (take the vector subtruction instead of the zerofield steps)
 
-            if "LP-PI-II" in Data[s]['datablock'][0]["magic_method_codes"] or "LP-PI-M-II" in Data[s]['datablock'][0]["magic_method_codes"] or "LP-PI-T-II" in Data[s]['datablock'][0]["magic_method_codes"]:
+            ii_protocols = {"LP-PI-II", "LP-PI-M-II", "LP-PI-T-II"}
+            if any(method.strip() in ii_protocols
+                   for rec in datablock
+                   for method in rec["magic_method_codes"].split(":")):
                 Data[s]['zijdblock'] = []
                 for zerofield in araiblock[0]:
                     Data[s]['zijdblock'].append(

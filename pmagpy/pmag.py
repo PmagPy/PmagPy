@@ -1,9 +1,10 @@
-import codecs
+import bisect
 import math
 import os
 import sys
 import time
 import importlib
+import warnings
 
 import numpy as np
 from numpy import linalg
@@ -395,46 +396,38 @@ def find_f(data):
                         return Es, Is, Fs, V2s
     return [0], [0], [0], [0]
 
-
-def cooling_rate(SpecRec, SampRecs, crfrac, crtype):
-    CrSpecRec, frac, crmcd = {}, 0, 'DA-CR'
-    for key in list(SpecRec.keys()):
-        CrSpecRec[key] = SpecRec[key]
-    if len(SampRecs) > 0:
-        frac = .01 * float(SampRecs[0]['cooling_rate_corr'])
-        if 'DA-CR' in SampRecs[0]['cooling_rate_mcd']:
-            crmcd = SampRecs[0]['cooling_rate_mcd']
-        else:
-            crmcd = 'DA-CR'
-    elif crfrac != 0:
-        frac = crfrac
-        crmcd = crtype
-    if frac != 0:
-        inten = frac * float(CrSpecRec['specimen_int'])
-        # adjust specimen intensity by cooling rate correction
-        CrSpecRec["specimen_int"] = '%9.4e ' % (inten)
-        CrSpecRec['magic_method_codes'] = CrSpecRec['magic_method_codes'] + ':crmcd'
-        CrSpecRec["specimen_correction"] = 'c'
-        return CrSpecRec
-    else:
-        return []
-
-
-def convert_lat(Recs):
+  
+def convert_lat(Recs, data_model=2.5):
     """
-    Uses lat, for age<5Ma, model_lat if present, else tries to use average_inc to estimate plat.
+    Derive paleolatitude from latitude, an existing value, or inclination.
     
     Parameters
     ----------
-    Recs : list of dictionaries in data model by data_model
-        This list of dictionaries must only include data with ages less than 5 Ma
+    Recs : list of dictionaries
+        Ages used for latitude selection must be in Ma.
+    data_model : float
+        Use 3 for DM3 fields; the default preserves legacy field behavior.
     
     Returns
     -------
-    New : list of dictionaries with plat estimate
+    New : list of dictionaries with the estimate in paleolat (DM3) or model_lat
     """
     New = []
     for rec in Recs:
+        if data_model == 3:
+            if (rec.get('age') not in ('', None) and float(rec['age']) < 5.
+                    and rec.get('lat') not in ('', None)):
+                rec['paleolat'] = rec['lat']
+            elif rec.get('paleolat') not in ('', None):
+                pass
+            elif rec.get('model_lat') not in ('', None):
+                rec['paleolat'] = rec['model_lat']
+            elif rec.get('dir_inc') not in ('', None):
+                rec['paleolat'] = '%7.1f' % plat(float(rec['dir_inc']))
+            else:
+                continue
+            New.append(rec)
+            continue
         if 'model_lat' in list(rec.keys()) and rec['model_lat'] != "":
             New.append(rec)
         elif 'average_age' in list(rec.keys()) and rec['average_age'] != "" and float(rec['average_age']) <= 5.:
@@ -447,14 +440,24 @@ def convert_lat(Recs):
     return New
 
 
-def convert_ages(Recs, data_model=3):
+def convert_ages(Recs, data_model=3, precision=4):
     r"""
-    Converts ages in a list of dictionaries to units of Millions of years ago, Ma. 
+    Converts ages and their bounds and uncertainties to Millions of years ago, Ma.
+    AD dates are converted to years before present with present as 1950,
+    the BP convention also used by age_to_BP. Converting an AD range reverses
+    its order, so age_low and age_high are swapped to keep age_low the younger
+    bound.
     
     Parameters
     ----------
     Recs : list of dictionaries in data model by data_model
     data_model : MagIC data model (default is 3)
+    precision : number of digits after the decimal in scientific notation
+
+    Raises
+    ------
+    ValueError
+        If an age has a missing or unsupported unit.
     
     Returns
     -------
@@ -477,11 +480,11 @@ def convert_ages(Recs, data_model=3):
     9    800.0
     Name: age, dtype: float64
     CONVERTED AGES FILE: 
-     0    1.9110e-03
-    1    1.3860e-03
-    2    1.3860e-03
-    3    1.2610e-03
-    4    1.2110e-03
+     0    1.8500e-03
+    1    1.3250e-03
+    2    1.3250e-03
+    3    1.2000e-03
+    4    1.1500e-03
     Name: age, dtype: object
     """
     if data_model == 3:
@@ -494,24 +497,41 @@ def convert_ages(Recs, data_model=3):
         if agekey != "":
             keybase = agekey.split('_')[0] + '_'
 
+    unit_scales = {
+        'Ga': 1000., 'Ma': 1., 'ka': 0.001, 'Ka': 0.001,
+        'Years AD (+/-)': 1e-6, 'Years Cal AD (+/-)': 1e-6,
+        'Years BP': 1e-6, 'Years Cal BP': 1e-6,
+    }
+    ad_units = ('Years AD (+/-)', 'Years Cal AD (+/-)')
     New = []
     for rec in Recs:
         age = ''
-        if rec[keybase + 'age'] != "":
+        if rec.get(keybase + 'age', '') != "":
             age = float(rec[keybase + "age"])
-        elif rec[keybase + 'age_low'] != "" and rec[keybase + 'age_high'] != '':
-            age = np.mean([rec[keybase + 'age_high'],
-                           rec[keybase + "age_low"]])
+        elif rec.get(keybase + 'age_low', '') != "" and rec.get(keybase + 'age_high', '') != '':
+            age = np.mean([float(rec[keybase + 'age_high']),
+                           float(rec[keybase + "age_low"])])
         if age != '':
-            rec[keybase + 'age_unit']
-            if rec[keybase + 'age_unit'] == 'Ma':
-                rec[keybase + 'age'] = '%10.4e' % (age)
-            elif rec[keybase + 'age_unit'] == 'ka' or rec[keybase + 'age_unit'] == 'Ka':
-                rec[keybase + 'age'] = '%10.4e' % (age * .001)
-            elif rec[keybase + 'age_unit'] == 'Years AD (+/-)':
-                rec[keybase + 'age'] = '%10.4e' % ((2011 - age) * 1e-6)
-            elif rec[keybase + 'age_unit'] == 'Years BP':
-                rec[keybase + 'age'] = '%10.4e' % ((age) * 1e-6)
+            unit = rec.get(keybase + 'age_unit', '')
+            if unit not in unit_scales:
+                raise ValueError("Unsupported or missing age unit: {}".format(unit))
+            converted = {}
+            for field in ('age', 'age_low', 'age_high', 'age_sigma'):
+                value = age if field == 'age' else rec.get(keybase + field, '')
+                if value != '':
+                    value = float(value)
+                    if unit in ad_units and field != 'age_sigma':
+                        value = age_to_BP(value, unit)
+                    converted[field] = value * unit_scales[unit]
+            if unit in ad_units and ('age_low' in converted or 'age_high' in converted):
+                # a later AD year is a younger age, so the bounds swap
+                converted['age_low'], converted['age_high'] = (
+                    converted.get('age_high', ''), converted.get('age_low', ''))
+            for field, value in converted.items():
+                if value != '':
+                    rec[keybase + field] = '%10.*e' % (precision, value)
+                else:
+                    rec[keybase + field] = ''
             rec[keybase + 'age_unit'] = 'Ma'
             New.append(rec)
         else:
@@ -918,138 +938,6 @@ def get_list(data, key):  # return a colon delimited list of unique key values
     return keystring[1:]
 
 
-def ParseSiteFile(site_file):
-    Sites, file_type = magic_read(site_file)
-    LocNames, Locations = [], []
-    for site in Sites:
-        if site['er_location_name'] not in LocNames:  # new location name
-            LocNames.append(site['er_location_name'])
-            # get all sites for this loc
-            sites_locs = get_dictitem(
-                Sites, 'er_location_name', site['er_location_name'], 'T')
-            # get all the latitudes as floats
-            lats = get_dictkey(sites_locs, 'site_lat', 'f')
-            # get all the longitudes as floats
-            lons = get_dictkey(sites_locs, 'site_lon', 'f')
-            LocRec = {'er_citation_names': 'This study',
-                      'er_location_name': site['er_location_name'], 'location_type': ''}
-            LocRec['location_begin_lat'] = str(min(lats))
-            LocRec['location_end_lat'] = str(max(lats))
-            LocRec['location_begin_lon'] = str(min(lons))
-            LocRec['location_end_lon'] = str(max(lons))
-            Locations.append(LocRec)
-    return Locations
-
-
-def ParseMeasFile(measfile, sitefile, instout, specout):  # fix up some stuff for uploading
-    #
-    # read in magic_measurements file to get specimen, and instrument names
-    #
-    master_instlist = []
-    InstRecs = []
-    meas_data, file_type = magic_read(measfile)
-    if file_type != 'magic_measurements':
-        print(file_type, "This is not a valid magic_measurements file ")
-        return
-    # read in site data
-    if sitefile != "":
-        SiteNFO, file_type = magic_read(sitefile)
-        if file_type == "bad_file":
-            print("Bad  or no er_sites file - lithology, etc will not be imported")
-    else:
-        SiteNFO = []
-    # define the Er_specimen records to create a new er_specimens.txt file
-    #
-    suniq, ErSpecs = [], []
-    for rec in meas_data:
-        # fill in some potentially missing fields
-        if "magic_instrument_codes" in list(rec.keys()):
-            lst = (rec["magic_instrument_codes"])
-            lst.strip()
-            tmplist = lst.split(":")
-            for inst in tmplist:
-                if inst not in master_instlist:
-                    master_instlist.append(inst)
-                    InstRec = {}
-                    InstRec["magic_instrument_code"] = inst
-                    InstRecs.append(InstRec)
-        if "measurement_standard" not in list(rec.keys()):
-            # make this an unknown if not specified
-            rec['measurement_standard'] = 'u'
-        if rec["er_specimen_name"] not in suniq and rec["measurement_standard"] != 's':  # exclude standards
-            suniq.append(rec["er_specimen_name"])
-            ErSpecRec = {}
-            ErSpecRec["er_citation_names"] = "This study"
-            ErSpecRec["er_specimen_name"] = rec["er_specimen_name"]
-            ErSpecRec["er_sample_name"] = rec["er_sample_name"]
-            ErSpecRec["er_site_name"] = rec["er_site_name"]
-            ErSpecRec["er_location_name"] = rec["er_location_name"]
-    #
-    # attach site litho, etc. to specimen if not already there
-            sites = get_dictitem(SiteNFO, 'er_site_name',
-                                 rec['er_site_name'], 'T')
-            if len(sites) == 0:
-                site = {}
-                print('site record in er_sites table not found for: ',
-                      rec['er_site_name'])
-            else:
-                site = sites[0]
-            if 'site_class' not in list(site.keys()) or 'site_lithology' not in list(site.keys()) or 'site_type' not in list(site.keys()):
-                site['site_class'] = 'Not Specified'
-                site['site_lithology'] = 'Not Specified'
-                site['site_type'] = 'Not Specified'
-            if 'specimen_class' not in list(ErSpecRec.keys()):
-                ErSpecRec["specimen_class"] = site['site_class']
-            if 'specimen_lithology' not in list(ErSpecRec.keys()):
-                ErSpecRec["specimen_lithology"] = site['site_lithology']
-            if 'specimen_type' not in list(ErSpecRec.keys()):
-                ErSpecRec["specimen_type"] = site['site_type']
-            if 'specimen_volume' not in list(ErSpecRec.keys()):
-                ErSpecRec["specimen_volume"] = ""
-            if 'specimen_weight' not in list(ErSpecRec.keys()):
-                ErSpecRec["specimen_weight"] = ""
-            ErSpecs.append(ErSpecRec)
-    #
-    #
-    # save the data
-    #
-    magic_write(specout, ErSpecs, "er_specimens")
-    print(" Er_Specimen data (with updated info from site if necessary)  saved in ", specout)
-    #
-    # write out the instrument list
-    if len(InstRecs) > 0:
-        magic_write(instout, InstRecs, "magic_instruments")
-        print(" Instruments data saved in ", instout)
-    else:
-        print("No instruments found")
-
-
-# take care of re-ordering sample table, putting used orientations first
-def ReorderSamples(specfile, sampfile, outfile):
-    UsedSamps, RestSamps = [], []
-    Specs, filetype = magic_read(specfile)  # read in specimen file
-    Samps, filetype = magic_read(sampfile)  # read in sample file
-    for rec in Specs:  # hunt through specimen by specimen
-        meths = rec['magic_method_codes'].strip().strip('\n').split(':')
-        for meth in meths:
-            methtype = meth.strip().strip('\n').split('-')
-            if 'SO' in methtype:
-                SO_meth = meth  # find the orientation method code
-        samprecs = get_dictitem(Samps, 'er_sample_name',
-                                rec['er_sample_name'], 'T')
-        used = get_dictitem(samprecs, 'magic_method_codes', SO_meth, 'has')
-        if len(used) > 0:
-            UsedSamps.append(used[0])
-        else:
-            print('orientation not found for: ', rec['er_specimen_name'])
-        rest = get_dictitem(samprecs, 'magic_method_codes', SO_meth, 'not')
-        for rec in rest:
-            RestSamps.append(rec)
-    for rec in RestSamps:
-        UsedSamps.append(rec)  # append the unused ones to the end of the file
-    magic_write(outfile, UsedSamps, 'er_samples')
-
-
 def orient(mag_azimuth, field_dip, or_con):
     """
     Uses specified orientation convention to convert user supplied orientations
@@ -1438,7 +1326,7 @@ def get_curve(araiblock,**kwargs):
     y_Arai=first_Z[3]/first_Z[3][0]
     krv_data=lib_k.AraiCurvature(x=x_Arai,y=y_Arai)
     pars['int_k']=krv_data[0]
-    pars['int_k_sse']=krv_data[1]
+    pars['int_k_sse']=krv_data[3]
     # segment
     if 'start' in kwargs.keys() and 'end' in kwargs.keys():
         start=kwargs['start']
@@ -1447,7 +1335,7 @@ def get_curve(araiblock,**kwargs):
         y_Arai_segment = y_Arai[start:end + 1]  # chosen segent in the Arai plot
         krv_data=lib_k.AraiCurvature(x=x_Arai_segment,y=y_Arai_segment)
         pars['int_k_prime']=krv_data[0]
-        pars['int_k_prime_sse']=krv_data[1]
+        pars['int_k_prime_sse']=krv_data[3]
     return pars
 
 def dovds(data):
@@ -1725,10 +1613,12 @@ def find_dmag_rec(s, data, **kwargs):
     units : list of units found ['T','K','J'] for tesla, kelvin or joules
     """
     if 'version' in list(kwargs.keys()) and kwargs['version'] == 3:
+        # data model 3 keeps the good/bad flag of a measurement in 'quality'
+        flag_key = 'quality' if 'quality' in data.columns else 'flag'
         # convert dataframe to list of dictionaries
         data = data.to_dict('records')
         spec_key, dec_key, inc_key = 'specimen', 'dir_dec', 'dir_inc'
-        flag_key, temp_key, ac_key = 'flag', 'treat_temp', 'treat_ac_field'
+        temp_key, ac_key = 'treat_temp', 'treat_ac_field'
         meth_key = 'method_codes'
         power_key, time_key = 'treat_mw_power', 'treat_mw_time'
         Mkeys = ['magn_moment', 'magn_volume', 'magn_mass', 'magnitude']
@@ -1753,7 +1643,7 @@ def find_dmag_rec(s, data, **kwargs):
     units = []
     spec_meas = get_dictitem(data, spec_key, s, 'T')
     for rec in spec_meas:
-        if flag_key not in list(rec.keys()):
+        if flag_key not in list(rec.keys()) or rec[flag_key] != 'b':
             rec[flag_key] = 'g'
         skip = 1
         tr = ""
@@ -1839,7 +1729,7 @@ def open_file(infile, verbose=True):
         all lines in the file
     """
     try:
-        with codecs.open(infile, "r", "utf-8") as f:
+        with open(infile, "r", encoding="utf-8") as f:
             lines = list(f.readlines())
     # file might not exist
     except FileNotFoundError:
@@ -1850,7 +1740,7 @@ def open_file(infile, verbose=True):
     # encoding might be wrong
     except UnicodeDecodeError:
         try:
-            with codecs.open(infile, "r", "Latin-1") as f:
+            with open(infile, "r", encoding="Latin-1") as f:
                 print(
                     '-I- Using less strict decoding for {}, output may have formatting errors'.format(infile))
                 lines = list(f.readlines())
@@ -1861,9 +1751,10 @@ def open_file(infile, verbose=True):
     except Exception as ex:
         print("-W- ", type(ex), ex)
         return []
-    # don't leave a blank line at the end
+    # don't leave a blank line at the end; an empty file (e.g. one left by
+    # an interrupted write) gives an empty list, not an IndexError
     i = 0
-    while i < 10:
+    while i < 10 and lines:
         if not len(lines[-1].strip("\n").strip("\t")):
             lines = lines[:-1]
             i += 1
@@ -2119,52 +2010,6 @@ def first_rec(ofile, Rec, file_type):
     pmag_out.write(keystring[1:])
     pmag_out.close()
     return keylist
-
-
-def magic_write_old(ofile, Recs, file_type):
-    """
-    Writes out a magic format list of dictionaries to ofile.
-
-    Parameters
-    ----------
-    ofile : path to output file
-    Recs : list of dictionaries in MagIC format, or Pandas Dataframe
-    file_type : MagIC table type (e.g., specimens)
-
-    Effects
-    -------
-    writes a MagIC formatted file from Recs
-    """
-    if len(Recs) < 1:
-        print ('nothing to write')
-        return
-    pmag_out = open(ofile, 'w')
-    outstring = "tab \t" + file_type + "\n"
-    pmag_out.write(outstring)
-    keystring = ""
-    keylist = []
-    for key in list(Recs[0].keys()):
-        keylist.append(key)
-    keylist.sort()
-    for key in keylist:
-        keystring = keystring + '\t' + key.strip()
-    keystring = keystring + '\n'
-    pmag_out.write(keystring[1:])
-    for Rec in Recs:
-        outstring = ""
-        for key in keylist:
-            try:
-                outstring = outstring + '\t' + str(Rec[key].strip())
-            except:
-                if 'er_specimen_name' in list(Rec.keys()):
-                    print(Rec['er_specimen_name'])
-                elif 'er_specimen_names' in list(Rec.keys()):
-                    print(Rec['er_specimen_names'])
-                print(key, Rec[key])
-                # raw_input()
-        outstring = outstring + '\n'
-        pmag_out.write(outstring[1:])
-    pmag_out.close()
 
 
 def magic_write(ofile, Recs, file_type, dataframe=False,append=False):
@@ -2727,34 +2572,6 @@ def Tmatrix(X):
     return T
 
 
-def vspec(data):
-    """
-    Takes the vector mean of replicate measurements at a given step. Used in zeq_magic2.py.
-    """
-    vdata, Dirdata, step_meth = [], [], []
-    tr0 = data[0][0]  # set beginning treatment
-    data.append("Stop")
-    k, R = 1, 0
-    for i in range(k, len(data)):
-        Dirdata = []
-        if data[i][0] != tr0:
-            if i == k:  # sample is unique
-                vdata.append(data[i - 1])
-                step_meth.append(" ")
-            else:  # sample is not unique
-                for l in range(k - 1, i):
-                    Dirdata.append([data[l][1], data[l][2], data[l][3]])
-                dir, R = vector_mean(Dirdata)
-                vdata.append([data[i - 1][0], dir[0], dir[1], R / (i - k + 1), '1', 'g'])
-                step_meth.append("DE-VM")
-            tr0 = data[i][0]
-            k = i + 1
-            if tr0 == "stop":
-                break
-    del data[-1]
-    return step_meth, vdata
-
-
 def dir2cart(d):
     """
     Converts a list or array of vector directions in degrees (declination,
@@ -2891,12 +2708,30 @@ def domean(data, start, end, calculation_type):
     end : step being used as end of fit (often temperature maximum)
     calculation_type : string describing type of calculation to be made
     'DE-BFL' (line), 'DE-BFL-A' (line-anchored), 'DE-BFL-O' (line-with-origin),
-    'DE-BFP' (plane), 'DE-FM' (Fisher mean)
+    'DE-VM' (vector mean), 'DE-BFP' (plane), 'DE-FM' (Fisher mean)
 
     Returns
     -------
-    mpars : dictionary 
+    mpars : dictionary
         The keys within are "specimen_n","measurement_step_min", "measurement_step_max","specimen_mad","specimen_dec","specimen_inc".
+
+    Notes
+    -----
+    Lines and planes are principal component fits (Kirschvink, 1980). A free
+    line ('DE-BFL') is fit about the centre of mass of the selected steps; an
+    anchored line ('DE-BFL-A') is the principal eigenvector of the orientation
+    tensor taken about the origin, and its MAD is calculated from the same
+    tensor. Free lines point along the vector removed between the first and
+    last steps. Anchored lines point toward the selected steps (along their
+    vector sum), whichever of the first and last steps is the larger.
+    'specimen_dang' is not returned for anchored lines. A line with the
+    origin ('DE-BFL-O') is a free line fit to the selected steps and the
+    origin, which is added as a point: the line passes through the centre of
+    mass of the N steps and the origin, the mean of N + 1 points.
+    'specimen_n' is the number of steps, N: the origin is not a
+    measurement, and the method code says it was used. A vector mean
+    ('DE-VM') is the direction of the sum of the selected steps, including
+    their intensities; it has no MAD, and its 'specimen_dang' is -1.
     """
     mpars = {}
     datablock = []
@@ -2933,7 +2768,7 @@ def domean(data, start, end, calculation_type):
 #
     fdata = []
     for k in range(start, end + 1):
-        if calculation_type == 'DE-BFL' or calculation_type == 'DE-BFL-A' or calculation_type == 'DE-BFL-O':  # best-fit line
+        if calculation_type in ('DE-BFL', 'DE-BFL-A', 'DE-BFL-O', 'DE-VM'):  # lines and vector means use intensity
             data = [datablock[k][1], datablock[k][2], datablock[k][3]]
         else:
             data = [datablock[k][1], datablock[k][2], 1.0]  # unit weight
@@ -2942,7 +2777,9 @@ def domean(data, start, end, calculation_type):
         X.append(cart)
     if calculation_type == 'DE-BFL-O':  # include origin as point
         X.append([0., 0., 0.])
-        # pass
+        # the origin is one of the points: the centre of mass is the mean of
+        # the selected steps and the origin (not of the steps alone)
+        Nrec += 1.
     if calculation_type == 'DE-FM':  # for fisher means
         fpars = fisher_mean(fdata)
         mpars["specimen_direction_type"] = 'l'
@@ -2954,6 +2791,17 @@ def domean(data, start, end, calculation_type):
         mpars["measurement_step_min"] = indata[start0][0]
         mpars["measurement_step_max"] = indata[end0][0]
         mpars["center_of_mass"] = cm
+        mpars["specimen_dang"] = -1
+        return mpars
+    if calculation_type == 'DE-VM':  # vector mean, including the magnitudes of the steps
+        Dir, R = vector_mean(fdata)
+        mpars["specimen_direction_type"] = 'l'
+        mpars["specimen_dec"] = Dir[0]
+        mpars["specimen_inc"] = Dir[1]
+        mpars["specimen_n"] = len(fdata)
+        mpars["measurement_step_min"] = indata[start0][0]
+        mpars["measurement_step_max"] = indata[end0][0]
+        mpars["center_of_mass"] = cm  # the mean is drawn through the origin
         mpars["specimen_dang"] = -1
         return mpars
 #
@@ -2989,10 +2837,26 @@ def domean(data, start, end, calculation_type):
         print("Error in calculation")
         return mpars
     v1, v3 = V[0], V[2]
+    # eigenvalues that are zero can come out slightly negative from rounding: for a free line
+    # through two steps the centred points are collinear and the second and third are zero, and
+    # a negative sum would make the MAD NaN instead of 0
     if t[2] < 0:
         t[2] = 0  # make positive
+    if t[1] < 0:
+        t[1] = 0
     if calculation_type == 'DE-BFL-A':
-        Dir, R = vector_mean(fdata)
+        # anchored line: the principal eigenvector of the orientation tensor
+        # taken about the origin (Kirschvink, 1980). The line passes through
+        # the origin, so it points toward the selected steps (along their
+        # vector sum); the vector removed between the first and last steps,
+        # used for free lines, reverses when the last step is the larger
+        v1 = np.array(v1).real
+        control = np.sum([dir2cart(step) for step in fdata], axis=0)
+        if np.dot(v1, control) == 0:  # steps balanced about the origin
+            control = np.array(dir2cart(fdata[0])) - np.array(dir2cart(fdata[-1]))
+        if np.dot(v1, control) < 0:
+            v1 = -v1
+        Dir = cart2dir(v1)
         mpars["specimen_direction_type"] = 'l'
         mpars["specimen_dec"] = Dir[0]
         mpars["specimen_inc"] = Dir[1]
@@ -3004,7 +2868,6 @@ def domean(data, start, end, calculation_type):
         MAD = np.arctan(np.sqrt(t[1] + t[2]) / s1) / rad
         if np.iscomplexobj(MAD):
             MAD = MAD.real
-        # I think this is how it is done - i never anchor the "PCA" - check
         mpars["specimen_mad"] = MAD
         return mpars
     if calculation_type != 'DE-BFP':
@@ -3055,12 +2918,46 @@ def domean(data, start, end, calculation_type):
     mpars["specimen_dec"] = Dir[0]
     mpars["specimen_inc"] = Dir[1]
     mpars["specimen_mad"] = MAD
-    # mpars["specimen_n"]=int(Nrec)
-    mpars["specimen_n"] = len(X)
+    # the number of steps in the fit: for DE-BFL-O the origin is not a measurement (its use is
+    # given by the method code)
+    mpars["specimen_n"] = len(fdata)
     mpars["specimen_dang"] = dang[0]
     mpars["measurement_step_min"] = indata[start0][0]
     mpars["measurement_step_max"] = indata[end0][0]
     return mpars
+
+
+def anchored_line_stored_as_vector_mean(data, start, end, dec, inc, tolerance=0.1):
+    """
+    Checks whether a direction stored as an anchored line (DE-BFL-A) is the
+    vector mean of its steps, as PmagPy computed anchored lines until they
+    became anchored principal components (#963).
+
+    Parameters
+    ----------
+    data : nested list of demagnetization data, as for domean
+    start : index of the first step of the fit
+    end : index of the last step of the fit
+    dec : stored declination of the fit
+    inc : stored inclination of the fit
+    tolerance : angle in degrees within which the stored direction matches
+        a fit (default 0.1, for directions stored to one decimal place)
+
+    Returns
+    -------
+    float or None
+        if the stored direction is the vector mean of the steps (DE-VM) and
+        not their anchored line, the angle in degrees between the stored
+        direction and the anchored line refit to the steps; otherwise None
+    """
+    anchored = domean(data, start, end, 'DE-BFL-A')
+    vector_mean = domean(data, start, end, 'DE-VM')
+    stored = [float(dec), float(inc), 1.]
+    to_anchored = angle(stored, [anchored['specimen_dec'], anchored['specimen_inc'], 1.])[0]
+    to_vector_mean = angle(stored, [vector_mean['specimen_dec'], vector_mean['specimen_inc'], 1.])[0]
+    if to_vector_mean <= tolerance < to_anchored:
+        return to_anchored
+    return None
 
 
 def circ(dec, dip, alpha,npts=201):
@@ -3281,6 +3178,22 @@ def PintPars(datablock, araiblock, zijdblock, start, end, accept, **kwargs):
     xi, yi, diffcum = [], [], 0
     xiz, xzi, yiz, yzi = [], [], [], []
     Nptrm, dmax = 0, -1e-22
+    # A check after heating above the fit range cannot assess that range.
+    # Retain the heating history across consecutive lower-temperature checks.
+    ptrm_starts, zptrm_starts = {}, {}
+    if len(ptrm_check) or len(zptrm_check):
+        peak_temp = float('-inf')
+        for rec in datablock:
+            temperature = rec.get(temp_key)
+            if temperature is None or temperature == "":
+                continue
+            temperature = float(temperature)
+            methods = [m.strip() for m in rec.get(meth_key, "").split(":")]
+            if "LT-PTRM-I" in methods:
+                ptrm_starts.setdefault(temperature, peak_temp)
+            if "LT-PTRM-Z" in methods:
+                zptrm_starts.setdefault(temperature, peak_temp)
+            peak_temp = max(peak_temp, temperature)
 # check if even zero and infield steps
     if len(first_Z) > len(first_I):
         maxe = len(first_I) - 1
@@ -3394,6 +3307,10 @@ def PintPars(datablock, araiblock, zijdblock, start, end, accept, **kwargs):
     pars[z_key] = ZigZag
     pars[meth_key] = methcode
 # do drats
+    # A repeat check needs an original in-field step at the same temperature.
+    infield_steps = {rec[0] for rec in first_I}
+    ptrm_check = [rec for rec in ptrm_check if rec[0] in infield_steps]
+    zptrm_check = [rec for rec in zptrm_check if rec[0] in infield_steps]
     if len(ptrm_check) != 0:
         diffcum, drat_max = 0, 0
         for prec in ptrm_check:
@@ -3402,7 +3319,9 @@ def PintPars(datablock, araiblock, zijdblock, start, end, accept, **kwargs):
             zend = end
             while zend > len(zijdblock) - 1:
                 zend = zend - 2  # don't count alteration that happens after this step
-            if step < zijdblock[zend][0]:
+            # Preprocessed callers may not supply raw check records.
+            if (step < zijdblock[zend][0]
+                    and ptrm_starts.get(step, step) <= zijdblock[zend][0]):
                 Nptrm += 1
                 for irec in first_I:
                     if irec[0] == step:
@@ -3420,7 +3339,8 @@ def PintPars(datablock, araiblock, zijdblock, start, end, accept, **kwargs):
             zend = end
             while zend > len(zijdblock) - 1:
                 zend = zend - 1
-            if step < zijdblock[zend][0]:
+            if (step < zijdblock[zend][0]
+                    and zptrm_starts.get(step, step) <= zijdblock[zend][0]):
                 Nptrm += 1
                 for irec in first_I:
                     if irec[0] == step:
@@ -3772,487 +3692,6 @@ def PintPars(datablock, araiblock, zijdblock, start, end, accept, **kwargs):
     return pars, 0
 
 
-def getkeys(table):
-    """
-    Customize by commenting out unwanted keys.
-    """
-    keys = []
-    if table == "ER_expedition":
-        pass
-    if table == "ER_citations":
-        keys.append("er_citation_name")
-        keys.append("long_authors")
-        keys.append("year")
-        keys.append("title")
-        keys.append("citation_type")
-        keys.append("doi")
-        keys.append("journal")
-        keys.append("volume")
-        keys.append("pages")
-        keys.append("book_title")
-        keys.append("book_editors")
-        keys.append("publisher")
-        keys.append("city")
-    if table == "ER_locations":
-        keys.append("er_location_name")
-        keys.append("er_scientist_mail_names")
-#        keys.append("er_location_alternatives" )
-        keys.append("location_type")
-        keys.append("location_begin_lat")
-        keys.append("location_begin_lon")
-#        keys.append("location_begin_elevation" )
-        keys.append("location_end_lat")
-        keys.append("location_end_lon")
-#        keys.append("location_end_elevation" )
-        keys.append("continent_ocean")
-        keys.append("country")
-        keys.append("region")
-        keys.append("plate_block")
-        keys.append("terrane")
-        keys.append("tectonic_setting")
-#        keys.append("er_citation_names")
-    if table == "ER_Formations":
-        keys.append("er_formation_name")
-        keys.append("formation_class")
-        keys.append("formation_lithology")
-        keys.append("formation_paleo_environment")
-        keys.append("formation_thickness")
-        keys.append("formation_description")
-    if table == "ER_sections":
-        keys.append("er_section_name")
-        keys.append("er_section_alternatives")
-        keys.append("er_expedition_name")
-        keys.append("er_location_name")
-        keys.append("er_formation_name")
-        keys.append("er_member_name")
-        keys.append("section_definition")
-        keys.append("section_class")
-        keys.append("section_lithology")
-        keys.append("section_type")
-        keys.append("section_n")
-        keys.append("section_begin_lat")
-        keys.append("section_begin_lon")
-        keys.append("section_begin_elevation")
-        keys.append("section_begin_height")
-        keys.append("section_begin_drill_depth")
-        keys.append("section_begin_composite_depth")
-        keys.append("section_end_lat")
-        keys.append("section_end_lon")
-        keys.append("section_end_elevation")
-        keys.append("section_end_height")
-        keys.append("section_end_drill_depth")
-        keys.append("section_end_composite_depth")
-        keys.append("section_azimuth")
-        keys.append("section_dip")
-        keys.append("section_description")
-        keys.append("er_scientist_mail_names")
-        keys.append("er_citation_names")
-    if table == "ER_sites":
-        keys.append("er_location_name")
-        keys.append("er_site_name")
-#        keys.append("er_site_alternatives")
-#        keys.append("er_formation_name")
-#        keys.append("er_member_name")
-#        keys.append("er_section_name")
-        keys.append("er_scientist_mail_names")
-        keys.append("site_class")
-#        keys.append("site_type")
-#        keys.append("site_lithology")
-#        keys.append("site_height")
-#        keys.append("site_drill_depth")
-#        keys.append("site_composite_depth")
-#        keys.append("site_lithology")
-#        keys.append("site_description")
-        keys.append("site_lat")
-        keys.append("site_lon")
-#        keys.append("site_location_precision")
-#        keys.append("site_elevation")
-    if table == "ER_samples":
-        keys.append("er_location_name")
-        keys.append("er_site_name")
-#       keys.append("er_sample_alternatives")
-        keys.append("sample_azimuth")
-        keys.append("sample_dip")
-        keys.append("sample_bed_dip")
-        keys.append("sample_bed_dip_direction")
-#       keys.append("sample_cooling_rate")
-#       keys.append("sample_type")
-#       keys.append("sample_lat")
-#       keys.append("sample_lon")
-        keys.append("magic_method_codes")
-    if table == "ER_ages":
-        #       keys.append("er_location_name")
-        #       keys.append("er_site_name")
-        #       keys.append("er_section_name")
-        #       keys.append("er_formation_name")
-        #       keys.append("er_member_name")
-        #       keys.append("er_site_name")
-        #       keys.append("er_sample_name")
-        #       keys.append("er_specimen_name")
-        #       keys.append("er_fossil_name")
-        #       keys.append("er_mineral_name")
-        #       keys.append("tiepoint_name")
-        keys.append("age")
-        keys.append("age_sigma")
-        keys.append("age_unit")
-        keys.append("age_range_low")
-        keys.append("age_range_hi")
-        keys.append("timescale_eon")
-        keys.append("timescale_era")
-        keys.append("timescale_period")
-        keys.append("timescale_epoch")
-        keys.append("timescale_stage")
-        keys.append("biostrat_zone")
-        keys.append("conodont_zone")
-        keys.append("magnetic_reversal_chron")
-        keys.append("astronomical_stage")
-#       keys.append("age_description")
-#       keys.append("magic_method_codes")
-#       keys.append("er_timescale_citation_names")
-#       keys.append("er_citation_names")
-    if table == "MAGIC_measurements":
-        keys.append("er_location_name")
-        keys.append("er_site_name")
-        keys.append("er_sample_name")
-        keys.append("er_specimen_name")
-        keys.append("measurement_positions")
-        keys.append("treatment_temp")
-        keys.append("treatment_ac_field")
-        keys.append("treatment_dc_field")
-        keys.append("treatment_dc_field_phi")
-        keys.append("treatment_dc_field_theta")
-        keys.append("magic_experiment_name")
-        keys.append("magic_instrument_codes")
-        keys.append("measurement_temp")
-        keys.append("magic_method_codes")
-        keys.append("measurement_inc")
-        keys.append("measurement_dec")
-        keys.append("measurement_magn_moment")
-        keys.append("measurement_csd")
-    return keys
-
-
-def magic_help(keyhelp):
-    """
-    Returns a help message for a given magic key.
-    
-    Parameters
-    ----------
-    keyhelp : str
-        key name that the user seeks more information about
-        
-    Returns
-    -------
-    str 
-        Information about the input key
-    
-    Examples
-    --------
-    >>> pmag.magic_help('location_url')
-    'Website URL for the location explicitly'
-    """
-    helpme = {}
-    helpme["er_location_name"] = "Name for location or drill site"
-    helpme["er_location_alternatives"] = "Colon-delimited list of alternative names and abbreviations"
-    helpme["location_type"] = "Location type"
-    helpme["location_begin_lat"] = "Begin of section or core or outcrop -- latitude"
-    helpme["location_begin_lon"] = "Begin of section or core or outcrop -- longitude"
-    helpme["location_begin_elevation"] = "Begin of section or core or outcrop -- elevation relative to sealevel"
-    helpme["location_end_lat"] = "Ending of section or core -- latitude "
-    helpme["location_end_lon"] = "Ending of section or core -- longitude "
-    helpme["location_end_elevation"] = "Ending of section or core -- elevation relative to sealevel"
-    helpme["location_geoid"] = "Geoid used in determination of latitude and longitude:  WGS84, GEOID03, USGG2003, GEOID99, G99SSS , G99BM, DEFLEC99 "
-    helpme["continent_ocean"] = "Name for continent or ocean island region"
-    helpme["ocean_sea"] = "Name for location in an ocean or sea"
-    helpme["country"] = "Country name"
-    helpme["region"] = "Region name"
-    helpme["plate_block"] = "Plate or tectonic block name"
-    helpme["terrane"] = "Terrane name"
-    helpme["tectonic_setting"] = "Tectonic setting"
-    helpme["location_description"] = "Detailed description"
-    helpme["location_url"] = "Website URL for the location explicitly"
-    helpme["er_scientist_mail_names"] = "Colon-delimited list of names for scientists who described location"
-    helpme["er_citation_names"] = "Colon-delimited list of citations"
-    helpme["er_formation_name"] = "Name for formation"
-    helpme["er_formation_alternatives"] = "Colon-delimited list of alternative names and abbreviations"
-    helpme["formation_class"] = "General lithology class: igneous, metamorphic or sedimentary"
-    helpme["formation_lithology"] = "Lithology: e.g., basalt, sandstone, etc."
-    helpme["formation_paleo_enviroment"] = "Depositional environment"
-    helpme["formation_thickness"] = "Formation thickness"
-    helpme["er_member_name"] = "Name for member"
-    helpme["er_member_alternatives"] = "Colon-delimited list of alternative names and abbreviations"
-    helpme["er_formation_name"] = "Name for formation"
-    helpme["member_class"] = "General lithology type"
-    helpme["member_lithology"] = "Lithology"
-    helpme["member_paleo_environment"] = "Depositional environment"
-    helpme["member_thickness"] = "Member thickness"
-    helpme["member_description"] = "Detailed description"
-    helpme["er_section_name"] = "Name for section or core"
-    helpme["er_section_alternatives"] = "Colon-delimited list of alternative names and abbreviations"
-    helpme["er_expedition_name"] = "Name for seagoing or land expedition"
-    helpme["er_location_name"] = "Name for location or drill site"
-    helpme["er_formation_name"] = "Name for formation"
-    helpme["er_member_name"] = "Name for member"
-    helpme["section_definition"] = "General definition of section"
-    helpme["section_class"] = "General lithology type"
-    helpme["section_lithology"] = "Section lithology or archeological classification"
-    helpme["section_type"] = "Section type"
-    helpme["section_n"] = "Number of subsections included composite (stacked) section"
-    helpme["section_begin_lat"] = "Begin of section or core -- latitude"
-    helpme["section_begin_lon"] = "Begin of section or core -- longitude"
-    helpme["section_begin_elevation"] = "Begin of section or core -- elevation relative to sealevel"
-    helpme["section_begin_height"] = "Begin of section or core -- stratigraphic height"
-    helpme["section_begin_drill_depth"] = "Begin of section or core -- depth in MBSF as used by ODP"
-    helpme["section_begin_composite_depth"] = "Begin of section or core -- composite depth in MBSF as used by ODP"
-    helpme["section_end_lat"] = "End of section or core -- latitude "
-    helpme["section_end_lon"] = "End of section or core -- longitude "
-    helpme["section_end_elevation"] = "End of section or core -- elevation relative to sealevel"
-    helpme["section_end_height"] = "End of section or core -- stratigraphic height"
-    helpme["section_end_drill_depth"] = "End of section or core -- depth in MBSF as used by ODP"
-    helpme["section_end_composite_depth"] = "End of section or core -- composite depth in MBSF as used by ODP"
-    helpme["section_azimuth"] = "Section azimuth as measured clockwise from the north"
-    helpme["section_dip"] = "Section dip as measured into the outcrop"
-    helpme["section_description"] = "Detailed description"
-    helpme["er_site_name"] = "Name for site"
-    helpme["er_site_alternatives"] = "Colon-delimited list of alternative names and abbreviations"
-    helpme["er_expedition_name"] = "Name for seagoing or land expedition"
-    helpme["er_location_name"] = "Name for location or drill site"
-    helpme["er_section_name"] = "Name for section or core"
-    helpme["er_formation_name"] = "Name for formation"
-    helpme["er_member_name"] = "Name for member"
-    helpme["site_definition"] = "General definition of site"
-    helpme["site_class"] = "[A]rchaeologic,[E]xtrusive,[I]ntrusive,[M]etamorphic,[S]edimentary"
-    helpme["site_lithology"] = "Site lithology or archeological classification"
-    helpme["site_type"] = "Site type: slag, lava flow, sediment layer, etc."
-    helpme["site_lat"] = "Site location -- latitude"
-    helpme["site_lon"] = "Site location -- longitude"
-    helpme["site_location_precision"] = "Site location -- precision in latitude and longitude"
-    helpme["site_elevation"] = "Site location -- elevation relative to sealevel"
-    helpme["site_height"] = "Site location -- stratigraphic height"
-    helpme["site_drill_depth"] = "Site location -- depth in MBSF as used by ODP"
-    helpme["site_composite_depth"] = "Site location -- composite depth in MBSF as used by ODP"
-    helpme["site_description"] = "Detailed description"
-    helpme["magic_method_codes"] = "Colon-delimited list of method codes"
-    helpme["er_sample_name"] = "Name for sample"
-    helpme["er_sample_alternatives"] = "Colon-delimited list of alternative names and abbreviations"
-    helpme["er_expedition_name"] = "Name for seagoing or land expedition"
-    helpme["er_location_name"] = "Name for location or drill site"
-    helpme["er_section_name"] = "Name for section or core"
-    helpme["er_formation_name"] = "Name for formation"
-    helpme["er_member_name"] = "Name for member"
-    helpme["er_site_name"] = "Name for site"
-    helpme["sample_class"] = "General lithology type"
-    helpme["sample_lithology"] = "Sample lithology or archeological classification"
-    helpme["sample_type"] = "Sample type"
-    helpme["sample_texture"] = "Sample texture"
-    helpme["sample_alteration"] = "Sample alteration grade"
-    helpme["sample_alteration_type"] = "Sample alteration type"
-    helpme["sample_lat"] = "Sample location -- latitude"
-    helpme["sample_lon"] = "Sample location -- longitude"
-    helpme["sample_location_precision"] = "Sample location -- precision in latitude and longitude"
-    helpme["sample_elevation"] = "Sample location -- elevation relative to sealevel"
-    helpme["sample_height"] = "Sample location -- stratigraphic height"
-    helpme["sample_drill_depth"] = "Sample location -- depth in MBSF as used by ODP"
-    helpme["sample_composite_depth"] = "Sample location -- composite depth in MBSF as used by ODP"
-    helpme["sample_date"] = "Sampling date"
-    helpme["sample_time_zone"] = "Sampling time zone"
-    helpme["sample_azimuth"] = "Sample azimuth as measured clockwise from the north"
-    helpme["sample_dip"] = "Sample dip as measured into the outcrop"
-    helpme["sample_bed_dip_direction"] = "Direction of the dip of a paleo-horizontal plane in the bedding"
-    helpme["sample_bed_dip"] = "Dip of the bedding as measured to the right of strike direction"
-    helpme["sample_cooling_rate"] = "Estimated ancient in-situ cooling rate per Ma"
-    helpme["er_specimen_name"] = "Name for specimen"
-    helpme["er_specimen_alternatives"] = "Colon-delimited list of alternative names and abbreviations"
-    helpme["er_expedition_name"] = "Name for seagoing or land expedition"
-    helpme["er_location_name"] = "Name for location or drill site"
-    helpme["er_section_name"] = "Name for section or core"
-    helpme["er_formation_name"] = "Name for formation"
-    helpme["er_member_name"] = "Name for member"
-    helpme["er_site_name"] = "Name for site"
-    helpme["er_sample_name"] = "Name for sample"
-    helpme["specimen_class"] = "General lithology type"
-    helpme["specimen_lithology"] = "Specimen lithology or archeological classification"
-    helpme["specimen_type"] = "Specimen type"
-    helpme["specimen_texture"] = "Specimen texture"
-    helpme["specimen_alteration"] = "Specimen alteration grade"
-    helpme["specimen_alteration_type"] = "Specimen alteration type"
-    helpme["specimen_elevation"] = "Specimen location -- elevation relative to sealevel"
-    helpme["specimen_height"] = "Specimen location -- stratigraphic height"
-    helpme["specimen_drill_depth"] = "Specimen location -- depth in MBSF as used by ODP"
-    helpme["specimen_composite_depth"] = "Specimen location -- composite depth in MBSF as used by ODP"
-    helpme["specimen_azimuth"] = "Specimen azimuth as measured clockwise from the north"
-    helpme["specimen_dip"] = "Specimen dip as measured into the outcrop"
-    helpme["specimen_volume"] = "Specimen volume"
-    helpme["specimen_weight"] = "Specimen weight"
-    helpme["specimen_density"] = "Specimen density"
-    helpme["specimen_size"] = "Specimen grain size fraction"
-    helpme["er_expedition_name"] = "Name for seagoing or land expedition"
-    helpme["er_location_name"] = "Name for location or drill site"
-    helpme["er_formation_name"] = "Name for formation"
-    helpme["er_member_name"] = "Name for member"
-    helpme["er_site_name"] = "Name for site"
-    helpme["er_sample_name"] = "Name for sample"
-    helpme["er_specimen_name"] = "Name for specimen"
-    helpme["er_fossil_name"] = "Name for fossil"
-    helpme["er_mineral_name"] = "Name for mineral"
-    helpme["GM-ALPHA"] = "Age determination by using alpha counting"
-    helpme["GM-ARAR"] = "40Ar/39Ar age determination"
-    helpme["GM-ARAR-AP"] = "40Ar/39Ar age determination: Age plateau"
-    helpme["GM-ARAR-II"] = "40Ar/39Ar age determination: Inverse isochron"
-    helpme["GM-ARAR-NI"] = "40Ar/39Ar age determination: Normal isochron"
-    helpme["GM-ARAR-TF"] = "40Ar/39Ar age determination: Total fusion or recombined age"
-    helpme["GM-C14"] = "Radiocarbon age determination"
-    helpme["GM-C14-AMS"] = "Radiocarbon age determination: AMS"
-    helpme["GM-C14-BETA"] = "Radiocarbon age determination: Beta decay counting"
-    helpme["GM-C14-CAL"] = "Radiocarbon age determination: Calibrated"
-    helpme["GM-CC"] = "Correlation chronology"
-    helpme["GM-CC-ARCH"] = "Correlation chronology: Archeology"
-    helpme["GM-CC-ARM"] = "Correlation chronology: ARM"
-    helpme["GM-CC-ASTRO"] = "Correlation chronology: Astronomical"
-    helpme["GM-CC-CACO3"] = "Correlation chronology: Calcium carbonate"
-    helpme["GM-CC-COLOR"] = "Correlation chronology: Color or reflectance"
-    helpme["GM-CC-GRAPE"] = "Correlation chronology: Gamma Ray Polarimeter Experiment"
-    helpme["GM-CC-IRM"] = "Correlation chronology: IRM"
-    helpme["GM-CC-ISO"] = "Correlation chronology: Stable isotopes"
-    helpme["GM-CC-REL"] = "Correlation chronology: Relative chronology other than stratigraphic successions"
-    helpme["GM-CC-STRAT"] = "Correlation chronology: Stratigraphic succession"
-    helpme["GM-CC-TECT"] = "Correlation chronology: Tectites and microtectites"
-    helpme["GM-CC-TEPH"] = "Correlation chronology: Tephrochronology"
-    helpme["GM-CC-X"] = "Correlation chronology: Susceptibility"
-    helpme["GM-CHEM"] = "Chemical chronology"
-    helpme["GM-CHEM-AAR"] = "Chemical chronology: Amino acid racemization"
-    helpme["GM-CHEM-OH"] = "Chemical chronology: Obsidian hydration"
-    helpme["GM-CHEM-SC"] = "Chemical chronology: Stoan coatings CaCO3"
-    helpme["GM-CHEM-TH"] = "Chemical chronology: Tephra hydration"
-    helpme["GM-COSMO"] = "Cosmogenic age determination"
-    helpme["GM-COSMO-AL26"] = "Cosmogenic age determination: 26Al"
-    helpme["GM-COSMO-AR39"] = "Cosmogenic age determination: 39Ar"
-    helpme["GM-COSMO-BE10"] = "Cosmogenic age determination: 10Be"
-    helpme["GM-COSMO-C14"] = "Cosmogenic age determination: 14C"
-    helpme["GM-COSMO-CL36"] = "Cosmogenic age determination: 36Cl"
-    helpme["GM-COSMO-HE3"] = "Cosmogenic age determination: 3He"
-    helpme["GM-COSMO-KR81"] = "Cosmogenic age determination: 81Kr"
-    helpme["GM-COSMO-NE21"] = "Cosmogenic age determination: 21Ne"
-    helpme["GM-COSMO-NI59"] = "Cosmogenic age determination: 59Ni"
-    helpme["GM-COSMO-SI32"] = "Cosmogenic age determination: 32Si"
-    helpme["GM-DENDRO"] = "Dendrochronology"
-    helpme["GM-ESR"] = "Electron Spin Resonance"
-    helpme["GM-FOSSIL"] = "Age determined from fossil record"
-    helpme["GM-FT"] = "Fission track age determination"
-    helpme["GM-HIST"] = "Historically recorded geological event"
-    helpme["GM-INT"] = "Age determination through interpolation between at least two geological units of known age"
-    helpme["GM-INT-L"] = "Age determination through interpolation between at least two geological units of known age: Linear"
-    helpme["GM-INT-S"] = "Age determination through interpolation between at least two geological units of known age: Cubic spline"
-    helpme["GM-ISO"] = "Age determined by isotopic dating, but no further details available"
-    helpme["GM-KAR"] = "40K-40Ar age determination"
-    helpme["GM-KAR-I"] = "40K-40Ar age determination: Isochron"
-    helpme["GM-KAR-MA"] = "40K-40Ar age determination: Model age"
-    helpme["GM-KCA"] = "40K-40Ca age determination"
-    helpme["GM-KCA-I"] = "40K-40Ca age determination: Isochron"
-    helpme["GM-KCA-MA"] = "40K-40Ca age determination: Model age"
-    helpme["GM-LABA"] = "138La-138Ba age determination"
-    helpme["GM-LABA-I"] = "138La-138Ba age determination: Isochron"
-    helpme["GM-LABA-MA"] = "138La-138Ba age determination: Model age"
-    helpme["GM-LACE"] = "138La-138Ce age determination"
-    helpme["GM-LACE-I"] = "138La-138Ce age determination: Isochron"
-    helpme["GM-LACE-MA"] = "138La-138Ce age determination: Model age"
-    helpme["GM-LICHE"] = "Lichenometry"
-    helpme["GM-LUHF"] = "176Lu-176Hf age determination"
-    helpme["GM-LUHF-I"] = "176Lu-176Hf age determination: Isochron"
-    helpme["GM-LUHF-MA"] = "176Lu-176Hf age determination: Model age"
-    helpme["GM-LUM"] = "Luminescence"
-    helpme["GM-LUM-IRS"] = "Luminescence: Infrared stimulated luminescence"
-    helpme["GM-LUM-OS"] = "Luminescence: Optically stimulated luminescence"
-    helpme["GM-LUM-TH"] = "Luminescence: Thermoluminescence"
-    helpme["GM-MOD"] = "Model curve fit to available age dates"
-    helpme["GM-MOD-L"] = "Model curve fit to available age dates: Linear"
-    helpme["GM-MOD-S"] = "Model curve fit to available age dates: Cubic spline"
-    helpme["GM-MORPH"] = "Geomorphic chronology"
-    helpme["GM-MORPH-DEF"] = "Geomorphic chronology: Rate of deformation"
-    helpme["GM-MORPH-DEP"] = "Geomorphic chronology: Rate of deposition"
-    helpme["GM-MORPH-POS"] = "Geomorphic chronology: Geomorphology position"
-    helpme["GM-MORPH-WEATH"] = "Geomorphic chronology: Rock and mineral weathering"
-    helpme["GM-NO"] = "Unknown geochronology method"
-    helpme["GM-O18"] = "Oxygen isotope dating"
-    helpme["GM-PBPB"] = "207Pb-206Pb age determination"
-    helpme["GM-PBPB-C"] = "207Pb-206Pb age determination: Common Pb"
-    helpme["GM-PBPB-I"] = "207Pb-206Pb age determination: Isochron"
-    helpme["GM-PLEO"] = "Pleochroic haloes"
-    helpme["GM-PMAG-ANOM"] = "Paleomagnetic age determination: Magnetic anomaly identification"
-    helpme["GM-PMAG-APWP"] = "Paleomagnetic age determination: Comparing paleomagnetic data to APWP"
-    helpme["GM-PMAG-ARCH"] = "Paleomagnetic age determination: Archeomagnetism"
-    helpme["GM-PMAG-DIR"] = "Paleomagnetic age determination: Directions"
-    helpme["GM-PMAG-POL"] = "Paleomagnetic age determination: Polarities"
-    helpme["GM-PMAG-REGSV"] = "Paleomagnetic age determination: Correlation to a regional secular variation curve"
-    helpme["GM-PMAG-RPI"] = "Paleomagnetic age determination: Relative paleointensity"
-    helpme["GM-PMAG-VEC"] = "Paleomagnetic age determination: Full vector"
-    helpme["GM-RATH"] = "226Ra-230Th age determination"
-    helpme["GM-RBSR"] = "87Rb-87Sr age determination"
-    helpme["GM-RBSR-I"] = "87Rb-87Sr age determination: Isochron"
-    helpme["GM-RBSR-MA"] = "87Rb-87Sr age determination: Model age"
-    helpme["GM-REOS"] = "187Re-187Os age determination"
-    helpme["GM-REOS-I"] = "187Re-187Os age determination: Isochron"
-    helpme["GM-REOS-MA"] = "187Re-187Os age determination: Model age"
-    helpme["GM-REOS-PT"] = "187Re-187Os age determination: Pt normalization of 186Os"
-    helpme["GM-SCLERO"] = "Screlochronology"
-    helpme["GM-SHRIMP"] = "SHRIMP age dating"
-    helpme["GM-SMND"] = "147Sm-143Nd age determination"
-    helpme["GM-SMND-I"] = "147Sm-143Nd age determination: Isochron"
-    helpme["GM-SMND-MA"] = "147Sm-143Nd age determination: Model age"
-    helpme["GM-THPB"] = "232Th-208Pb age determination"
-    helpme["GM-THPB-I"] = "232Th-208Pb age determination: Isochron"
-    helpme["GM-THPB-MA"] = "232Th-208Pb age determination: Model age"
-    helpme["GM-UPA"] = "235U-231Pa age determination"
-    helpme["GM-UPB"] = "U-Pb age determination"
-    helpme["GM-UPB-CC-T0"] = "U-Pb age determination: Concordia diagram age, upper intersection"
-    helpme["GM-UPB-CC-T1"] = "U-Pb age determination: Concordia diagram age, lower intersection"
-    helpme["GM-UPB-I-206"] = "U-Pb age determination: 238U-206Pb isochron"
-    helpme["GM-UPB-I-207"] = "U-Pb age determination: 235U-207Pb isochron"
-    helpme["GM-UPB-MA-206"] = "U-Pb age determination: 238U-206Pb model age"
-    helpme["GM-UPB-MA-207"] = "U-Pb age determination: 235U-207Pb model age"
-    helpme["GM-USD"] = "Uranium series disequilibrium age determination"
-    helpme["GM-USD-PA231-TH230"] = "Uranium series disequilibrium age determination: 231Pa-230Th"
-    helpme["GM-USD-PA231-U235"] = "Uranium series disequilibrium age determination: 231Pa-235U"
-    helpme["GM-USD-PB210"] = "Uranium series disequilibrium age determination: 210Pb"
-    helpme["GM-USD-RA226-TH230"] = "Uranium series disequilibrium age determination: 226Ra-230Th"
-    helpme["GM-USD-RA228-TH232"] = "Uranium series disequilibrium age determination: 228Ra-232Th"
-    helpme["GM-USD-TH228-TH232"] = "Uranium series disequilibrium age determination: 228Th-232Th"
-    helpme["GM-USD-TH230"] = "Uranium series disequilibrium age determination: 230Th"
-    helpme["GM-USD-TH230-TH232"] = "Uranium series disequilibrium age determination: 230Th-232Th"
-    helpme["GM-USD-TH230-U234"] = "Uranium series disequilibrium age determination: 230Th-234U"
-    helpme["GM-USD-TH230-U238"] = "Uranium series disequilibrium age determination: 230Th-238U"
-    helpme["GM-USD-U234-U238"] = "Uranium series disequilibrium age determination: 234U-238U"
-    helpme["GM-UTH"] = "238U-230Th age determination"
-    helpme["GM-UTHHE"] = "U-Th-He age determination"
-    helpme["GM-UTHPB"] = "U-Th-Pb age determination"
-    helpme["GM-UTHPB-CC-T0"] = "U-Th-Pb age determination: Concordia diagram intersection age, upper intercept"
-    helpme["GM-UTHPB-CC-T1"] = "U-Th-Pb age determination: Concordia diagram intersection age, lower intercept"
-    helpme["GM-VARVE"] = "Age determined by varve counting"
-    helpme["tiepoint_name"] = "Name for tiepoint horizon"
-    helpme["tiepoint_alternatives"] = "Colon-delimited list of alternative names and abbreviations"
-    helpme["tiepoint_height"] = "Tiepoint stratigraphic height relative to reference tiepoint"
-    helpme["tiepoint_height_sigma"] = "Tiepoint stratigraphic height uncertainty"
-    helpme["tiepoint_elevation"] = "Tiepoint elevation relative to sealevel"
-    helpme["tiepoint_type"] = "Tiepoint type"
-    helpme["age"] = "Age"
-    helpme["age_sigma"] = "Age -- uncertainty"
-    helpme["age_range_low"] = "Age -- low range"
-    helpme["age_range_high"] = "Age -- high range"
-    helpme["age_unit"] = "Age -- unit"
-    helpme["timescale_eon"] = "Timescale eon"
-    helpme["timescale_era"] = "Timescale era"
-    helpme["timescale_period"] = "Timescale period"
-    helpme["timescale_epoch"] = "Timescale epoch"
-    helpme["timescale_stage"] = "Timescale stage"
-    helpme["biostrat_zone"] = "Biostratigraphic zone"
-    helpme["conodont_zone"] = "Conodont zone"
-    helpme["magnetic_reversal_chron"] = "Magnetic reversal chron"
-    helpme["astronomical_stage"] = "Astronomical stage name"
-    helpme["oxygen_stage"] = "Oxygen stage name"
-    helpme["age_culture_name"] = "Age culture name"
-    return helpme[keyhelp]
-
-
 def dosundec(sundata):
     """
     Returns the declination for a given set of suncompass data.
@@ -4261,7 +3700,8 @@ def dosundec(sundata):
     ----------
     sundata : dictionary with these keys:
         date: time string with the format 'yyyy:mm:dd:hr:min'
-        delta_u: time to SUBTRACT from local time for Universal time
+        delta_u: hours to SUBTRACT from local time for Universal time
+            (fractional offsets such as 5.5 are allowed)
         lat: latitude of location (negative for south)
         lon: longitude of location (negative for west)
         shadow_angle: shadow angle of the desired direction with respect to the sun.
@@ -4270,13 +3710,24 @@ def dosundec(sundata):
     -------
     sunaz : the declination of the desired direction with respect to true north
     
+    Notes
+    -----
+    The azimuth of the sun is calculated from its local hour angle and
+    declination with atan2, which gives the correct quadrant at any time of
+    day. The azimuth of the shadow (the sun's azimuth + 180) plus the shadow
+    angle is returned.
+    
+    A UserWarning is issued if the sun is more than 1 degree below the
+    horizon at the given time, when it cannot cast a shadow. This usually
+    means that the time, the date or delta_u is wrong. The azimuth is still
+    returned.
+
     Examples
     --------
     >>> sundata={'date':'1994:05:23:16:9','delta_u':3,'lat':35,'lon':33,'shadow_angle':68}
     >>> pmag.dosundec(sundata)
-    154.24420046668928
+    154.13766831762484
     """
-    iday = 0
     timedate = sundata["date"]
     timedate = timedate.split(":")
     year = int(timedate[0])
@@ -4284,7 +3735,7 @@ def dosundec(sundata):
     day = int(timedate[2])
     hours = float(timedate[3])
     min = float(timedate[4])
-    du = int(sundata["delta_u"])
+    du = float(sundata["delta_u"])
     hrs = hours - du
     if hrs > 24:
         day += 1
@@ -4295,28 +3746,32 @@ def dosundec(sundata):
     julian_day = julian(mon, day, year)
     utd = (hrs + (min / 60)) / 24
     greenwich_hour_angle, delta = gha(julian_day, utd)
-    H = greenwich_hour_angle + float(sundata["lon"])
-    if H > 360:
-        H = H - 360
-    lat = float(sundata["lat"])
-    if H > 90 and H < 270:
-        lat = -lat
-# now do spherical trig to get azimuth to sun
-    lat = np.radians(lat)
+    # local hour angle of the sun: zero at local apparent noon, increasing
+    # westward through the afternoon
+    H = np.radians(greenwich_hour_angle + float(sundata["lon"]))
+    lat = np.radians(float(sundata["lat"]))
     delta = np.radians(delta)
-    H = np.radians(H)
-    ctheta = np.sin(lat) * np.sin(delta) + np.cos(lat) * \
-        np.cos(delta) * np.cos(H)
-    theta = np.arccos(ctheta)
-    beta = np.cos(delta) * np.sin(H) / np.sin(theta)
-#
-#       check which beta
-#
-    beta = np.degrees(np.arcsin(beta))
-    if delta < lat:
-        beta = 180 - beta
-    sunaz = 180 - beta
-    sunaz = (sunaz + float(sundata["shadow_angle"])) % 360.  # mod 360
+    # a shadow is impossible once the center of the sun is more than about
+    # 0.83 degrees (refraction + semidiameter) below the geometric horizon
+    sun_altitude = np.degrees(np.arcsin(np.sin(lat) * np.sin(delta) +
+                                        np.cos(lat) * np.cos(delta) * np.cos(H)))
+    if sun_altitude < -1:
+        warnings.warn('the sun is {:.1f} degrees below the horizon at {} (local time, '
+                      'delta_u = {}), so no sun compass reading is possible; check the '
+                      'time, date and delta_u'.format(-sun_altitude, sundata["date"],
+                                                      sundata["delta_u"]),
+                      UserWarning, stacklevel=2)
+# now do spherical trig to get azimuth to sun (clockwise from true north).
+# atan2 resolves the quadrant, including when the sun is on the poleward side of
+# the east-west line in the early morning and late afternoon. The previous
+# arcsin solution chose the quadrant by comparing delta with lat, which is only
+# correct near local noon.
+    sun_azimuth = np.degrees(np.arctan2(-np.sin(H) * np.cos(delta),
+                                        np.cos(lat) * np.sin(delta) -
+                                        np.sin(lat) * np.cos(delta) * np.cos(H)))
+    # the shadow points away from the sun
+    shadow_azimuth = sun_azimuth + 180.
+    sunaz = (shadow_azimuth + float(sundata["shadow_angle"])) % 360.  # mod 360
     return sunaz
 
 
@@ -4326,25 +3781,27 @@ def gha(julian_day, f):
     
     Parameters
     ----------
-    julian_day : int, julian day
-    f : int 
+    julian_day : int, julian day number of the date (as returned by julian,
+        which is the julian day at noon)
+    f : float
         fraction of the day in Universal Time, (hrs + (min/60))/24
     
     Returns
     -------
-    H: int, hour
-    delta: int, angle
+    H: float, Greenwich hour angle of the sun in degrees
+    delta: float, declination of the sun in degrees
     
     Examples
     --------
     >>> julianday = pmag.julian(10,20,2000)
-    >>> pmag.gha(julianday, 33)
-    (183.440612472039, -20.255315389871825)
-    >>> pmag.gha(2451838, 33)
-    (183.440612472039, -20.255315389871825)
+    >>> pmag.gha(julianday, 0.5)
+    (3.8138097463153713, -10.54983694801999)
     """
     rad = np.pi/180.
-    d = julian_day - 2451545.0 + f
+    # days since J2000.0 (2000-01-01 12:00 UT). julian_day is the julian day at
+    # noon, so the julian date at 0 h UT, from which f is counted, is
+    # julian_day - 0.5
+    d = julian_day - 0.5 + f - 2451545.0
     L = 280.460 + 0.9856474 * d
     g = 357.528 + 0.9856003 * d
     L = L % 360.
@@ -6105,8 +5562,7 @@ def dobingham(di_block):
 
 def scoreit(pars, PmagSpecRec, accept, text, verbose):
     """
-    This function produces a grade for a given set of data. Used in thellier_magic2.py and
-    microwave_magic.py.
+    This function produces a grade for a given set of data. Used in microwave_magic.py.
     """
     s = PmagSpecRec["er_specimen_name"]
     PmagSpecRec["measurement_step_min"] = '%8.3e' % (
@@ -7274,124 +6730,6 @@ def get_age(Rec, sitekey, keybase, Ages, DefaultAge):
         Rec[keybase + "age_unit"] = DefaultAge[2]
     return Rec
 #
-
-
-def adjust_ages(AgesIn):
-    """
-    Function to adjust ages to a common age_unit.
-    """
-# get a list of age_units first
-    age_units, AgesOut, factors, factor, maxunit, age_unit = [], [], [], 1, 1, "Ma"
-    for agerec in AgesIn:
-        if agerec[1] not in age_units:
-            age_units.append(agerec[1])
-            if agerec[1] == "Ga":
-                factors.append(1e9)
-                maxunit, age_unit, factor = 1e9, "Ga", 1e9
-            if agerec[1] == "Ma":
-                if maxunit == 1:
-                    maxunit, age_unt, factor = 1e6, "Ma", 1e6
-                factors.append(1e6)
-            if agerec[1] == "Ka":
-                factors.append(1e3)
-                if maxunit == 1:
-                    maxunit, age_unit, factor = 1e3, "Ka", 1e3
-            if "Years" in agerec[1].split():
-                factors.append(1)
-    if len(age_units) == 1:  # all ages are of same type
-        for agerec in AgesIn:
-            AgesOut.append(agerec[0])
-    elif len(age_units) > 1:
-        for agerec in AgesIn:  # normalize all to largest age unit
-            if agerec[1] == "Ga":
-                AgesOut.append(agerec[0] * 1e9 / factor)
-            if agerec[1] == "Ma":
-                AgesOut.append(agerec[0] * 1e6 / factor)
-            if agerec[1] == "Ka":
-                AgesOut.append(agerec[0] * 1e3 / factor)
-            if "Years" in agerec[1].split():
-                if agerec[1] == "Years BP":
-                    AgesOut.append(agerec[0] / factor)
-                if agerec[1] == "Years Cal BP":
-                    AgesOut.append(agerec[0] / factor)
-                if agerec[1] == "Years AD (+/-)":
-                    # convert to years BP first
-                    AgesOut.append((1950 - agerec[0]) / factor)
-                if agerec[1] == "Years Cal AD (+/-)":
-                    AgesOut.append((1950 - agerec[0]) / factor)
-    return AgesOut, age_unit
-
-
-def Dir_anis_corr(InDir, AniSpec):
-    """
-    This function takes the 6 element 's' vector and the Dec,Inc 'InDir' data and performs a
-    simple anisotropy correction, returning corrected Dec, Inc. Used in thellier_magic2.py. 
-    """
-    Dir = np.zeros((3), 'f')
-    Dir[0] = InDir[0]
-    Dir[1] = InDir[1]
-    Dir[2] = 1.
-    chi, chi_inv = check_F(AniSpec)
-    if chi[0][0] == 1.:
-        return Dir  # isotropic
-    X = dir2cart(Dir)
-    M = np.array(X)
-    H = np.dot(M, chi_inv)
-    return cart2dir(H)
-
-
-def doaniscorr(PmagSpecRec, AniSpec):
-    """
-    This function takes the 6 element 's' vector and the Dec,Inc, Int 'Dir' data,
-    performs simple anisotropy correction, and returns corrected Dec, Inc, Int. This
-    is used in thellier_magic2.py. 
-    """
-    AniSpecRec = {}
-    for key in list(PmagSpecRec.keys()):
-        AniSpecRec[key] = PmagSpecRec[key]
-    Dir = np.zeros((3), 'f')
-    Dir[0] = float(PmagSpecRec["specimen_dec"])
-    Dir[1] = float(PmagSpecRec["specimen_inc"])
-    Dir[2] = float(PmagSpecRec["specimen_int"])
-# check if F test passes!  if anisotropy_sigma available
-    chi, chi_inv = check_F(AniSpec)
-    if chi[0][0] == 1.:  # isotropic
-        cDir = [Dir[0], Dir[1]]  # no change
-        newint = Dir[2]
-    else:
-        X = dir2cart(Dir)
-        M = np.array(X)
-        H = np.dot(M, chi_inv)
-        cDir = cart2dir(H)
-        Hunit = [(H[0] / cDir[2]), (H[1] / cDir[2]), (H[2] / cDir[2])]  # unit vector parallel to Banc
-        Zunit = [0, 0, -1.]  # unit vector parallel to lab field
-        Hpar = np.dot(chi, Hunit)  # unit vector applied along ancient field
-        Zpar = np.dot(chi, Zunit)  # unit vector applied along lab field
-        # intensity of resultant vector from ancient field
-        HparInt = cart2dir(Hpar)[2]
-        # intensity of resultant vector from lab field
-        ZparInt = cart2dir(Zpar)[2]
-        newint = Dir[2] * ZparInt / HparInt
-        if cDir[0] - Dir[0] > 90:
-            cDir[1] = -cDir[1]
-            cDir[0] = (cDir[0] - 180.) % 360.
-    AniSpecRec["specimen_dec"] = '%7.1f' % (cDir[0])
-    AniSpecRec["specimen_inc"] = '%7.1f' % (cDir[1])
-    AniSpecRec["specimen_int"] = '%9.4e' % (newint)
-    AniSpecRec["specimen_correction"] = 'c'
-    if 'magic_method_codes' in list(AniSpecRec.keys()):
-        methcodes = AniSpecRec["magic_method_codes"]
-    else:
-        methcodes = ""
-    if methcodes == "":
-        methcodes = "DA-AC-" + AniSpec['anisotropy_type']
-    if methcodes != "":
-        methcodes = methcodes + ":DA-AC-" + AniSpec['anisotropy_type']
-    if chi[0][0] == 1.:  # isotropic
-        # indicates anisotropy was checked and no change necessary
-        methcodes = methcodes + ':DA-AC-ISO'
-    AniSpecRec["magic_method_codes"] = methcodes.strip(":")
-    return AniSpecRec
 
 
 def gaussdev(mean, sigma, N=1, random_seed=None):
@@ -9204,29 +8542,6 @@ def designATRM(npos):
 #
 
 
-def domagicmag(file, Recs):
-    """
-    Converts a magic record back into the SIO mag format.
-    """
-    for rec in Recs:
-        type = ".0"
-        meths = []
-        tmp = rec["magic_method_codes"].split(':')
-        for meth in tmp:
-            meths.append(meth.strip())
-        if 'LT-T-I' in meths:
-            type = ".1"
-        if 'LT-PTRM-I' in meths:
-            type = ".2"
-        if 'LT-PTRM-MD' in meths:
-            type = ".3"
-        treatment = float(rec["treatment_temp"]) - 273
-        tr = '%i' % (treatment) + type
-        inten = '%8.7e ' % (float(rec["measurement_magn_moment"]) * 1e3)
-        outstring = rec["er_specimen_name"] + " " + tr + " " + rec["measurement_csd"] + \
-            " " + inten + " " + rec["measurement_dec"] + \
-            " " + rec["measurement_inc"] + "\n"
-        file.write(outstring)
 #
 #
 
@@ -9299,7 +8614,9 @@ def sortarai(datablock, s, Zdiff, **kwargs):
     GammaChecks = []  # comparison of pTRM direction acquired and lab field
     rec = datablock[0]
     for key in Mkeys:
-        if key in list(rec.keys()) and rec[key] != "":
+        # the first magnitude column that holds a value: a table of several
+        # experiments can have a magnitude column that is empty for this specimen
+        if key in list(rec.keys()) and not pd.isnull(rec[key]) and str(rec[key]).strip() != "":
             momkey = key
             break
 # first find all the steps
@@ -9692,19 +9009,20 @@ def doigrf(lon, lat, alt, date, **kwargs):
     Optional Parameters
     -------------------
     coeffs : if True, then return the gh coefficients
-    mod  : model to use ('arch3k','cals3k','pfm9k','hfm10k','cals10k.2','cals10k.1b','cals10k','shadif14k','shawq2k','shawqIA','ggf100k')
+    mod  : model to use ('arch3k','cals3k','pfm9k','pfm9k.2','hfm10k','cals10k.2','cals10k.1b','cals10k','shadif14k','shawq2k','shawqIA','ggf100k')
         arch3k (Korte et al., 2009)
         cals3k (Korte and Constable, 2011)
         cals10k.1b (Korte et al., 2011)
         cals10k (legacy alias for cals10k.1b)
         pfm9k  (Nilsson et al., 2014)
+        pfm9k.2 (Nilsson et al., 2022) [posterior mean, from -7500 to 2000 only]
         hfm.OL1.A1 (Constable et al., 2016)
         cals10k.2 (Constable et al., 2016)
         shadif14k (Pavon-Carrasco et al., 2014)
         shawq2k (Campuzano et al., 2019)
         shawqIA (Osete et al., 2020)
         ggf100k (Panovska et al., 2018) [from -98050 to 1990 only]
-          NB : the first four of these models, are constrained to agree
+          NB : arch3k, cals3k, cals10k.1b and pfm9k are constrained to agree
                with gufm1 (Jackson et al., 2000) for the past four centuries
     Raises
     ------
@@ -9752,6 +9070,7 @@ def doigrf(lon, lat, alt, date, **kwargs):
         'arch3k': cf.get_arch3k,
         'cals3k': cf.get_cals3k,
         'pfm9k': cf.get_pfm9k,
+        'pfm9k.2': cf.get_pfm9k_2,
         'hfm10k': cf.get_hfm10k,
         'cals10k.2': cf.get_cals10k_2,
         'cals10k.1b': cf.get_cals10k,
@@ -9793,6 +9112,21 @@ def doigrf(lon, lat, alt, date, **kwargs):
         x, y, z, f = magsyn(gh, sv, date, date, itype, alt, colat, lon)
         if 'coeffs' in list(kwargs.keys()):
             return gh
+        return x, y, z, f
+    if model_name == 'pfm9k.2':
+        # pfm9k.2 is tabulated every 50 years over its whole range, so it is
+        # used up to 2000 rather than handing over to IGRF at 1900.
+        start, end = psvmodels[0], psvmodels[-1]
+        if date < start or date > end:
+            raise ValueError("pfm9k.2 is only valid from %s to %s"
+                             % (start, end))
+        i = min(bisect.bisect_right(psvmodels, date) - 1, len(psvmodels) - 2)
+        model = psvmodels[i]
+        gh = psvcoeffs[i]
+        sv = (psvcoeffs[i + 1] - gh) / float(psvmodels[i + 1] - model)
+        x, y, z, f = magsyn(gh, sv, model, date, itype, alt, colat, lon)
+        if 'coeffs' in list(kwargs.keys()):
+            return gh + sv * (date - model)
         return x, y, z, f
     if date < -100000:
         print('too old')
@@ -10543,6 +9877,31 @@ def measurements_methods(meas_data, noave):
     return SpecOuts
 
 
+def _keep_tail_check_marks_of_whole_runs(records):
+    """
+    For measurements_methods3: leave the "_tail_check" mark only on runs of
+    consecutive records with the same treatment (the replicates vspec_magic3
+    averages) in which every record is marked.
+    """
+    if not records:
+        return
+    keys = [key for key in ["treat_temp", "treat_temp_decay_rate", "treat_temp_dc_on", "treat_temp_dc_off",
+                            "treat_ac_field", "treat_ac_field_decay_rate", "treat_ac_field_dc_on",
+                            "treat_ac_field_dc_off", "treat_dc_field", "treat_dc_field_decay_rate",
+                            "treat_dc_field_ac_on", "treat_dc_field_ac_off", "treat_dc_field_phi",
+                            "treat_dc_field_theta", 'description'] if key in records[0]]
+    state = lambda rec: tuple(str(rec.get(key, "")).strip() for key in keys)
+    run = [records[0]]
+    for rec in records[1:] + [None]:
+        if rec is not None and state(rec) == state(run[-1]):
+            run.append(rec)
+            continue
+        if not all(r.get("_tail_check") for r in run):
+            for r in run:
+                r.pop("_tail_check", None)
+        run = [rec]
+
+
 def measurements_methods3(meas_data, noave,savelast=False):
     """
     Add necessary method codes, experiment names, sequence, etc.
@@ -10572,6 +9931,12 @@ def measurements_methods3(meas_data, noave,savelast=False):
             if 'quality' not in list(rec.keys()):
                 rec['quality'] = 'g'
             tmpmeths = rec['method_codes'].split(":")
+            # a pTRM tail check coded by the converter: the passes below tell tail checks from
+            # the order of the steps, and miss one that does not follow the in-field step at
+            # its temperature (e.g. after an additivity check, as in the MT4 protocol of
+            # ThellierTool); it is marked here and given its code after them
+            if "LT-PTRM-MD" in tmpmeths:
+                rec["_tail_check"] = True
             meths = []
             if 'LP-HYS' in tmpmeths:
                 HYS = 1  # catch these!
@@ -10695,6 +10060,10 @@ def measurements_methods3(meas_data, noave,savelast=False):
         if savelast:
             NewSpecs=NewSpecs[-1] # just keep thelast one
         elif not noave:
+            # vspec_magic3 averages each run of consecutive records with the same treatment and
+            # keeps the last record of the run; it is a tail check only if every record of the
+            # run is one (a zero-field step and the tail check after it are averaged together)
+            _keep_tail_check_marks_of_whole_runs(NewSpecs)
             # averages replicate measurements, returns treatment keys that are
             # being used
             vdata, treatkeys = vspec_magic3(NewSpecs)
@@ -10936,8 +10305,10 @@ def measurements_methods3(meas_data, noave,savelast=False):
     #
     # check if this start a new temperature step of a infield/zerofield pair
     #
-                    # new pair?
-                    if float(rec["treat_temp"]) > float(rec_bak["treat_temp"]) and "LT-PTRM-I" not in methbak:
+                    # new pair? (a tail check coded by the converter is not one)
+                    if rec.get("_tail_check"):
+                        pass
+                    elif float(rec["treat_temp"]) > float(rec_bak["treat_temp"]) and "LT-PTRM-I" not in methbak:
                         if "LT-T-I" in meths:  # infield of this pair
                             IZorZI = "LP-PI-TRM-IZ"
                             IZ = 1  # at least one IZ pair
@@ -10964,6 +10335,10 @@ def measurements_methods3(meas_data, noave,savelast=False):
                             methcodes = methcodes + "LT-PTRM-MD"
                             meths = methcodes.split(":")
                             MD = 1
+                    if rec.pop("_tail_check", False) and "LT-PTRM-MD" not in meths:
+                        # a tail check that the order of the steps did not show, coded as one is above
+                        meths = ["LT-PTRM-MD"]
+                        MD = 1
     # fix method codes
                     if "LT-PTRM-I" not in meths and "LT-PTRM-MD" not in meths and IZorZI not in meths:
                         meths.append(IZorZI)
@@ -11083,148 +10458,9 @@ def measurements_methods3(meas_data, noave,savelast=False):
         rec['measurement']=newex+'-'+str(num)
         num+=1
         SpecOutsNoColons.append(rec)
+    for rec in SpecOutsNoColons:
+        rec.pop("_tail_check", None)  # a mark not used (e.g. outside a Thellier experiment)
     return SpecOutsNoColons
-
-
-def mw_measurements_methods(MagRecs):
-    # first collect all data for this specimen and do lab treatments
-    MD, pMRM, IZ, ZI = 0, 0, 0, 0  # these are flags for the lab protocol codes
-    expcodes = ""
-    NewSpecs, SpecMeths = [], []
-    experiment_name = ""
-    phi, theta = "", ""
-    Dec, Inc = "", ""  # NRM direction
-    ZI, IZ, MD, pMRM = "", "", "", ""
-    k = -1
-    POWT_I, POWT_Z = [], []
-    ISteps, ZSteps = [], []
-    k = -1
-    for rec in MagRecs:
-        k += 1
-# ready for pass through, step through specimens, check whether ptrm, ptrm tail checks, or AARM, etc.
-#
-#
-# collect all the experimental data for this specimen
-# and look through this specimen's records - try to figure out what experiment it is
-#
-        meths = rec["magic_method_codes"].split(":")
-        powt = int(float(rec["treatment_mw_energy"]))
-        for meth in meths:
-            if meth not in SpecMeths:
-                # collect all the methods for this experiment
-                SpecMeths.append(meth)
-        if "LT-M-I" in meths:  # infield step
-            POWT_I.append(powt)
-            ISteps.append(k)
-            if phi == "":  # first one
-                phi = float(rec["treatment_dc_field_phi"])
-                theta = float(rec["treatment_dc_field_theta"])
-        if "LT-M-Z" in meths:  # zero field  step
-            POWT_Z.append(powt)
-            ZSteps.append(k)
-            if phi == "":  # first one
-                Dec = float(rec["measurement_dec"])
-                Inc = float(rec["measurement_inc"])
-    if "LT-M-I" not in SpecMeths:  # just microwave demag
-        experiment_name = "LP-DIR-M"
-    else:  # Microwave infield steps , some sort of LP-PI-M experiment
-        experiment_name = "LP-PI-M"
-        if "LT-PMRM-Z" in SpecMeths or "LT-PMRM-I" in SpecMeths:  # has pTRM checks
-            experiment_name = experiment_name + ":LP-PI-ALT-PMRM"
-        if Dec != "" and phi != "":
-            # angle between applied field and NRM
-            ang = angle([Dec, Inc], [phi, theta])
-            if ang >= 0 and ang < 2:
-                experiment_name = experiment_name + ":LP-NRM-PAR"
-            if ang > 88 and ang < 92:
-                experiment_name = experiment_name + ":LP-NRM-PERP"
-            if ang > 178 and ang < 182:
-                experiment_name = experiment_name + ":LP-NRM-APAR"
-#
-# now check whether there are z pairs for all I steps or is this a single heating experiment
-#
-        noZ = 0
-        for powt in POWT_I:
-            if powt not in POWT_Z:
-                noZ = 1  # some I's missing their Z's
-        if noZ == 1:
-            meths = experiment_name.split(":")
-            if "LP-NRM-PERP" in meths:  # this is a single  heating experiment
-                experiment_name = experiment_name + ":LP-PI-M-S"
-            else:
-                print("Trouble interpreting file - missing zerofield steps? ")
-                return
-        else:  # this is a double heating experiment
-            experiment_name = experiment_name + ":LP-PI-M-D"
-  # check for IZ or ZI pairs
-            for istep in ISteps:  # look for first zerofield step with this power
-                rec = MagRecs[istep]
-                powt_i = int(float(rec["treatment_mw_energy"]))
-                IZorZI, step = "", -1
-                while IZorZI == "" and step < len(ZSteps) - 1:
-                    step += 1
-                    zstep = ZSteps[step]
-                    zrec = MagRecs[zstep]
-                    powt_z = int(float(zrec["treatment_mw_energy"]))
-                    if powt_i == powt_z:  # found a match
-                        if zstep < istep:  # zero field first
-                            IZorZI = "LP-PI-M-ZI"
-                            ZI = 1  # there is at least one ZI step
-                            break
-                        else:  # in field first
-                            IZorZI = "LP-PI-M-IZ"
-                            IZ = 1  # there is at least one ZI step
-                            break
-                if IZorZI != "":
-                    MagRecs[istep]['magic_method_codes'] = MagRecs[istep]['magic_method_codes'] + ':' + IZorZI
-                    MagRecs[zstep]['magic_method_codes'] = MagRecs[zstep]['magic_method_codes'] + ':' + IZorZI
-            print(POWT_Z)
-            print(POWT_I)
-            for istep in ISteps:  # now look for MD checks (zero field)
-                # only if there is another step to consider
-                if istep + 2 < len(MagRecs):
-                    irec = MagRecs[istep]
-                    powt_i = int(float(irec["treatment_mw_energy"]))
-                    print(istep, powt_i, ZSteps[POWT_Z.index(powt_i)])
-                    # if there is a previous zero field step at same  power
-                    if powt_i in POWT_Z and ZSteps[POWT_Z.index(powt_i)] < istep:
-                        nrec = MagRecs[istep + 1]  # next step
-                        nmeths = nrec['magic_method_codes'].split(":")
-                        powt_n = int(float(nrec["treatment_mw_energy"]))
-                        if 'LT-M-Z' in nmeths and powt_n == powt_i:  # the step after this infield was a zero field at same energy
-                            MD = 1  # found a second zero field  match
-                            mdmeths = MagRecs[istep +
-                                              1]['magic_method_codes'].split(":")
-                            # replace method code with tail check code
-                            mdmeths[0] = "LT-PMRM-MD"
-                            methods = ""
-                            for meth in mdmeths:
-                                methods = methods + ":" + meth
-                            MagRecs[istep + 1]['magic_method_codes'] = methods[1:]
-            if MD == 1:
-                experiment_name = experiment_name + ":LP-PI-BT-MD"
-            if IZ == 1:
-                if ZI == 1:
-                    experiment_name = experiment_name + ":LP-PI-BT-IZZI"
-                else:
-                    experiment_name = experiment_name + ":LP-PI-M-IZ"
-            else:
-                if ZI == 1:
-                    experiment_name = experiment_name + ":LP-PI-M-ZI"
-                else:
-                    print(
-                        "problem in measurements_methods - no ZI or IZ in double heating experiment")
-                    return
-    for rec in MagRecs:
-        if 'er_synthetic_name' in list(rec.keys()) and rec['er_synthetic_name'] != "":
-            rec['magic_experiment_name'] = rec['er_synthetic_name'] + \
-                ":" + experiment_name
-        else:
-            rec['magic_experiment_name'] = rec['er_specimen_name'] + \
-                ":" + experiment_name
-        rec['magic_method_codes'] = rec['magic_method_codes'] + \
-            ":" + experiment_name
-    return MagRecs
 
 
 def parse_site(sample, convention, Z):
@@ -11516,67 +10752,6 @@ def get_EOL(file):
         EOL = '\n'
     f.close()
     return EOL
-
-
-def sortshaw(s, datablock):
-    """
-    Sorts data block in to ARM1,ARM2 NRM,TRM,ARM1,ARM2=[],[],[],[]
-    stick first zero field stuff into first_Z
-    """
-    for rec in datablock:
-        methcodes = rec["magic_method_codes"].split(":")
-        step = float(rec["treatment_ac_field"])
-        str = float(rec["measurement_magn_moment"])
-        if "LT-NO" in methcodes:
-            NRM.append([0, str])
-        if "LT-T-I" in methcodes:
-            TRM.append([0, str])
-            field = float(rec["treatment_dc_field"])
-        if "LT-AF-I" in methcodes:
-            ARM1.append([0, str])
-        if "LT-AF-I-2" in methcodes:
-            ARM2.append([0, str])
-        if "LT-AF-Z" in methcodes:
-            if "LP-ARM-AFD" in methcodes:
-                ARM1.append([step, str])
-            elif "LP-TRM-AFD" in methcodes:
-                TRM.append([step, str])
-            elif "LP-ARM2-AFD" in methcodes:
-                ARM2.append([step, str])
-            else:
-                NRM.append([step, str])
-    cont = 1
-    while cont == 1:
-        if len(NRM) != len(TRM):
-            print("Uneven NRM/TRM steps: ")
-            NRM, TRM, cont = cleanup(TRM, NRM)
-        else:
-            cont = 0
-    cont = 1
-    while cont == 1:
-        if len(ARM1) != len(ARM2):
-            print("Uneven ARM1/ARM2 steps: ")
-            ARM1, ARM2, cont = cleanup(ARM2, ARM1)
-        else:
-            cont = 0
-#
-# final check
-#
-    if len(NRM) != len(TRM) or len(ARM1) != len(ARM2):
-        print(len(NRM), len(TRM), len(ARM1), len(ARM2))
-        print(" Something wrong with this specimen! Better fix it or delete it ")
-        input(" press return to acknowledge message")
-# now do the ratio to "fix" NRM/TRM data
-# a
-    TRM_ADJ = []
-    for kk in range(len(TRM)):
-        step = TRM[kk][0]
-        for k in range(len(ARM1)):
-            if ARM1[k][0] == step:
-                TRM_ADJ.append([step, TRM[kk][1] * ARM1[k][1] / ARM2[k][1]])
-                break
-    shawblock = (NRM, TRM, ARM1, ARM2, TRM_ADJ)
-    return shawblock, field
 
 
 def makelist(List):
@@ -13157,7 +12332,7 @@ def do_mag_map(date, lon_0=0, alt=0, file="", mod="cals10k",resolution='low'):
 
     Optional Parameters
     -------------------
-    mod  = model to use ('arch3k','cals3k','pfm9k','hfm10k','cals10k.2','shadif14k','cals10k.1b','cals10k','shawq2k','shawqIA','ggf100k','custom')
+    mod  = model to use ('arch3k','cals3k','pfm9k','pfm9k.2','hfm10k','cals10k.2','shadif14k','cals10k.1b','cals10k','shawq2k','shawqIA','ggf100k','custom')
            cals10k is a legacy alias for cals10k.1b
     file = l m g h formatted filefor custom model
     lon_0 : central longitude for Hammer projection
@@ -13947,8 +13122,11 @@ def form_Ghat(X,Mhat):
 
 def form_Q(a,b):
     """
-    Creates the rotation matrix Q so that Qb = a 
+    Creates the rotation matrix Q so that Qb = a
     (according to equations (9) and (10)Heslop et al., 2023)
+
+    If a and b are parallel, Q is the identity. If they are antiparallel, the
+    rotation is not unique and Q is a half turn about one axis perpendicular to a.
 
     Parameters:
         a (ndarray): Destination direction (unit vector).
@@ -13956,6 +13134,9 @@ def form_Q(a,b):
 
     Returns:
         ndarray: Rotation matrix Q.
+
+    Raises:
+        ValueError: If a or b is a zero vector.
 
     """
 
@@ -13967,11 +13148,26 @@ def form_Q(a,b):
     a = np.asarray(a, dtype=float).reshape(3,1)
     b = np.asarray(b, dtype=float).reshape(3,1)
 
-    c = b - a @ (a.T @ b)
+    n = np.cross(a[:, 0], b[:, 0])
+    cos_ab = (a.T @ b).item()
+    if not np.any(n):
+        if cos_ab > 0:
+            return np.eye(3)
+        if cos_ab == 0:
+            # a x b and a.b both vanish only when a or b is a zero vector
+            raise ValueError("form_Q requires nonzero direction vectors")
+        # A half turn may use any axis perpendicular to the antipodal pair.
+        axis = np.cross(a[:, 0], np.eye(3)[np.argmin(np.abs(a))])
+        axis /= np.linalg.norm(axis)
+        return 2 * np.outer(axis, axis) - np.eye(3)
+
+    # (a x b) x a is the part of b perpendicular to a. Unlike b - a(a.b), it stays
+    # perpendicular to a to working precision when b is nearly parallel or antiparallel to a.
+    c = np.cross(n, a[:, 0]).reshape(3,1)
     c /= np.linalg.norm(c)
 
-    # unit-vector dot products can exceed 1 by rounding; clip before arccos
-    alpha = np.arccos(np.clip(a.T @ b, -1., 1.))
+    # arctan2 is accurate near 0 and 180 degrees, where arccos of a rounded dot product is not
+    alpha = np.arctan2(np.linalg.norm(n), cos_ab)
     A = a @ c.T - c @ a.T
 
     Q = np.eye(3)+np.multiply(np.sin(alpha),A)+np.multiply(np.cos(alpha)-1, a @ a.T + c @ c.T)

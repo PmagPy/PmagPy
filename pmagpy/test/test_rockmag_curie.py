@@ -15,6 +15,7 @@ Synthetic curves with known analytical answers are used throughout:
   maximum-curvature estimate is checked against the legacy ipmag.curie
   result (552 C with a 10-degree smoothing window).
 """
+import ast
 import os
 
 import numpy as np
@@ -835,6 +836,76 @@ class TestAddCurieEstimatesToSpecimensTable:
         assert row["critical_temp_type"] == "Curie"
         assert "ms_squared_extrapolation" in row["description"]
 
+    def test_archives_fit_range_in_kelvin(self, curie_weiss_chi):
+        """The Curie-Weiss fitting window is written to the description in
+        Kelvin, matching critical_temp."""
+        T, chi = curie_weiss_chi
+        df = pd.DataFrame({
+            "meas_temp": T + 273.15,
+            "susc_chi_mass": chi,
+            "specimen": "chi-syn", "experiment": "SYN-LP-X-T-1",
+        })
+        estimates = rmag.curie_temperature_estimates(
+            df, remove_holder=False, branches=("heating",),
+            methods=("inverse_susceptibility",),
+            method_kwargs={"inverse_susceptibility": {"fit_range": (620, 700)}})
+        specimens = pd.DataFrame({
+            "specimen": ["chi-syn"],
+            "experiments": ["SYN-LP-X-T-1"],
+            "description": [np.nan],
+        })
+        rmag.add_curie_estimates_to_specimens_table(
+            specimens, "SYN-LP-X-T-1", estimates,
+            method="inverse_susceptibility")
+        description = ast.literal_eval(specimens.iloc[0]["description"])
+        assert description["curie_fit_range_K"] == pytest.approx(
+            [620 + 273.15, 700 + 273.15])
+
+    def test_archives_two_tangent_ranges(self, heat_cool_experiment):
+        estimates = rmag.curie_temperature_estimates(
+            heat_cool_experiment, magnetic_column="magn_mass",
+            methods=("two_tangent",),
+            method_kwargs={"two_tangent": {"lower_range": (540, 570),
+                                           "upper_range": (620, 680)}})
+        specimens = pd.DataFrame({
+            "specimen": ["synthetic-01"],
+            "experiments": ["SYN-LP-MST-1"],
+            "description": [np.nan],
+        })
+        rmag.add_curie_estimates_to_specimens_table(
+            specimens, "SYN-LP-MST-1", estimates, method="two_tangent")
+        description = ast.literal_eval(specimens.iloc[0]["description"])
+        assert description["curie_lower_tangent_range_K"] == pytest.approx(
+            [540 + 273.15, 570 + 273.15])
+        assert description["curie_upper_tangent_range_K"] == pytest.approx(
+            [620 + 273.15, 680 + 273.15])
+        assert "curie_fit_range_K" not in description
+
+    def test_archives_derivative_t_range_only_when_given(
+            self, heat_cool_experiment):
+        specimens = pd.DataFrame({
+            "specimen": ["synthetic-01"],
+            "experiments": ["SYN-LP-MST-1"],
+            "description": [np.nan],
+        })
+        estimates = rmag.curie_temperature_estimates(
+            heat_cool_experiment, magnetic_column="magn_mass",
+            methods=("inflection",))
+        rmag.add_curie_estimates_to_specimens_table(
+            specimens, "SYN-LP-MST-1", estimates, method="inflection")
+        description = ast.literal_eval(specimens.iloc[0]["description"])
+        assert "curie_t_range_K" not in description
+
+        estimates = rmag.curie_temperature_estimates(
+            heat_cool_experiment, magnetic_column="magn_mass",
+            methods=("inflection",),
+            method_kwargs={"inflection": {"t_range": (450, 650)}})
+        rmag.add_curie_estimates_to_specimens_table(
+            specimens, "SYN-LP-MST-1", estimates, method="inflection")
+        description = ast.literal_eval(specimens.iloc[0]["description"])
+        assert description["curie_t_range_K"] == pytest.approx(
+            [450 + 273.15, 650 + 273.15])
+
     def test_nan_experiments_rows_are_skipped(self, heat_cool_experiment):
         """Real specimens tables include rows with no experiments recorded
         (NaN in a string-dtype column); the colon-token match must skip them
@@ -880,6 +951,24 @@ class TestPlotCurieEstimates:
                            {"fit_range": (620, 700)}},
         )
         assert len(axes) == 3  # main + derivative + 1/chi panels
+        assert axes[0].get_ylabel() == "χ (m³ kg⁻¹)"
+        import matplotlib.pyplot as plt
+        plt.close(fig)
+
+    def test_volume_susceptibility_y_label(self, curie_weiss_chi):
+        """Issue #990: susc_chi_volume is dimensionless SI."""
+        T, chi = curie_weiss_chi
+        df = pd.DataFrame({
+            "meas_temp": T + 273.15,
+            "susc_chi_volume": chi,
+            "specimen": "chi-syn",
+            "experiment": "SYN-LP-X-T-1",
+        })
+        fig, axes = rmag.plot_curie_estimates(
+            df, magnetic_column="susc_chi_volume", remove_holder=False,
+            methods=("inflection",), return_figure=True,
+        )
+        assert axes[0].get_ylabel() == "χ (SI)"
         import matplotlib.pyplot as plt
         plt.close(fig)
 
@@ -1116,6 +1205,41 @@ class TestThermomagPlots:
         assert isinstance(figs, tuple) and len(figs) >= 1
         assert all(isinstance(f, plt.Figure) for f in figs)
         plt.close("all")
+
+    @pytest.mark.parametrize("column, label", [
+        ("susc_chi_mass", "χ (m³ kg⁻¹)"),
+        ("susc_chi_volume", "χ (SI)"),
+    ])
+    def test_plot_chi_t_y_label_follows_column(self, curie_weiss_chi,
+                                               column, label):
+        """Issue #990: volume susceptibility (the usual Kappabridge K-T
+        output) must not be labeled with the mass-normalized unit."""
+        import matplotlib.pyplot as plt
+        T, chi = curie_weiss_chi
+        df = pd.DataFrame({"meas_temp": T + 273.15, column: chi,
+                           "specimen": "chi-syn"})
+        figs = rmag.plot_chi_T(
+            df, magnetic_column=column, remove_holder=False,
+            interactive=False, return_figure=True, plot_derivative=False,
+        )
+        assert figs[0].axes[0].get_ylabel() == label
+        plt.close("all")
+
+    @pytest.mark.parametrize("column, data_type, label", [
+        ("susc_chi_mass", None, "χ (m³ kg⁻¹)"),
+        ("susc_chi_volume", None, "χ (SI)"),
+        ("susc_chi_qdr_volume", None, "χ (SI)"),
+        ("magn_mass", None, "M (Am² kg⁻¹)"),
+        ("magn_volume", None, "M (A m⁻¹)"),
+        ("magn_moment", None, "M (Am²)"),
+        # no recognized suffix: bare symbol rather than a guessed unit
+        ("magn_uncal", None, "M"),
+        ("kappa", "susceptibility", "χ"),
+    ])
+    def test_thermomag_y_label(self, column, data_type, label):
+        is_susceptibility = (rmag._resolve_thermomag_data_type(
+            data_type, column) == "susceptibility")
+        assert rmag._thermomag_y_label(column, is_susceptibility) == label
 
     def test_interactive_inverse_susceptibility_missing_branch_raises(self):
         pytest.importorskip("bokeh")
