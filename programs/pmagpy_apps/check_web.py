@@ -28,7 +28,7 @@ import zipfile
 import numpy as np
 import openpyxl
 import pandas as pd
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path[:0] = [ROOT, os.path.join(ROOT, "programs")]
@@ -156,6 +156,15 @@ def choose(page, label: str, text: str) -> None:
     box.press("Escape")
 
 
+def holds(field, value: str) -> bool:
+    """Whether a field shows a value, given the time a slow machine needs."""
+    try:
+        expect(field).to_have_value(value, timeout=30_000)
+        return True
+    except AssertionError:
+        return False
+
+
 def plotted(page, name: str) -> int:
     """How many points the first scatter of a named figure holds in the browser (0 when it is not drawn)."""
     return page.evaluate("""(name) => {
@@ -226,8 +235,7 @@ def visit(page, url: str, shots: str, work: str) -> None:
     button("Next: metadata").click()
     check(seen("MagIC requires the items below"), "step 4 asks for what the lab files do not say")
     check(seen("(3 to do)"), "and the step says how much there is")
-    page.wait_for_timeout(800)
-    check(page.get_by_label("Location name").last.input_value() == "Slate Islands", "known values are in the form")
+    check(holds(page.get_by_label("Location name").last, "Slate Islands"), "known values are in the form")
     button("Import a site table").click()
     page.locator("input[type=file]").last.set_input_files(
         files=[{"name": "field.csv", "mimeType": "text/csv", "buffer": SITE_SHEET.encode()}])
@@ -238,7 +246,7 @@ def visit(page, url: str, shots: str, work: str) -> None:
     check(page.get_by_label("Worksheet").input_value() == "3 Site means", "whose worksheet is named")
     button("Import 2 rows").click()
     check(seen("not in the study, ignored: PI99"), "its rows are brought in by name")
-    check(page.get_by_label("Age", exact=True).input_value() == "1100", "and shown in the form")
+    check(holds(page.get_by_label("Age", exact=True), "1100"), "and shown in the form")
     choose(page, "Geologic class", "Extrusive")
     page.get_by_label("Location type").select_option("Outcrop")
     shot("4_describe")
