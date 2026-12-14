@@ -6647,7 +6647,7 @@ def iodp_sample_names(df):
 def iodp_samples_csv(lims_sample_file, spec_file='specimens.txt',samp_file="samples.txt",
                      site_file="sites.txt",loc_file="locations.txt",dir_path='.',
                      input_dir_path='',comp_depth_key="",lat="",lon="",
-                     exp_name="",exp_desc="",age_low=0,age_high=200e6):
+                     exp_name="",exp_desc="",age_low="",age_high=""):
     """
     Convert IODP samples data file downloaded from LIMS as .csv file into datamodel 3.0 MagIC samples file.
     Default is to overwrite samples.txt in your working directory.
@@ -6680,9 +6680,9 @@ def iodp_samples_csv(lims_sample_file, spec_file='specimens.txt',samp_file="samp
     exp_description :str
         expedition nick name (e.g., Iceberg Alley)
     age_high : float
-        maximum age of hole in Ma
+        maximum age of hole in Ma, default "" (no ages are written)
     age_low : float
-        minimum age of hole in Ma
+        minimum age of hole in Ma, default ""
 
     NOTE:  all output files will overwrite existing files.
 
@@ -6774,7 +6774,7 @@ def iodp_samples_csv(lims_sample_file, spec_file='specimens.txt',samp_file="samp
         loc_dict['citations']='This study'
         loc_dict['age_high']=age_high
         loc_dict['age_low']=age_low
-        loc_dict['age_unit']='Ma'
+        loc_dict['age_unit']='Ma' if str(age_low)+str(age_high) else ""
 
         loc_dicts.append(loc_dict)
     # add in the rest to the sites table

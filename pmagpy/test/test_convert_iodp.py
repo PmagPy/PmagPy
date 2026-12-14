@@ -718,6 +718,15 @@ class TestIodpSamplesCsv:
         assert list(locations.location) == ['U999A']
         assert locations.lat_s[0] == pytest.approx(HOLE_LAT)
 
+    @pytest.mark.parametrize('ages, unit', [({}, ''), ({'age_low': 0, 'age_high': 1.2}, 'Ma')])
+    def test_ages(self, tmp_path, ages, unit):
+        """the hole has an age, in Ma, only if it is given"""
+        convert.iodp_samples_csv('samples_17_5_2019.csv', input_dir_path=U999A_DIR,
+                                 dir_path=str(tmp_path), **ages)
+        hole = read_table(tmp_path / 'locations.txt').fillna('').iloc[0]
+        assert (hole.age_low, hole.age_high, hole.age_unit) == (
+            ages.get('age_low', ''), ages.get('age_high', ''), unit)
+
     def test_keeps_existing_specimens(self, tmp_path):
         """specimens already in dir_path are kept when new ones are added"""
         out = tmp_path / 'out'
