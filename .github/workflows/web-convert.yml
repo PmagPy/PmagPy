@@ -1,17 +1,20 @@
 name: web-convert
 
 # Builds PmagPy Convert (programs/pmagpy_apps/WEB.md) and checks it in browsers.
-# It does not publish the site: the build is kept as an artifact.
+# It does not publish the site: the build is kept as an artifact. PmagPy/convert
+# publishes the newest commit that passed here.
 
 on:
   push:
     branches:
       - demag_gui_playground
+      - master
     paths: &paths
       - 'pmagpy/**'
       - 'programs/pmagpy_apps/**'
       - 'programs/pmagpy_panel/**'
       - 'setup_scripts/build_web_convert.py'
+      - 'setup_scripts/web_convert_requirements.txt'
       - 'setup.py'
       - '.github/workflows/web-convert.yml'
   pull_request:
@@ -32,8 +35,7 @@ jobs:
           python-version: "3.12"
       - name: Install
         run: |
-          pip install numpy scipy pandas matplotlib requests pytz packaging openpyxl wheel setuptools
-          pip install "panel==1.11.2" playwright pytest
+          pip install -r setup_scripts/web_convert_requirements.txt
           playwright install --with-deps chromium firefox webkit
       - name: Test the page served from Python
         run: pytest programs/pmagpy_apps/test_web.py pmagpy/test/test_magic_metadata.py -q

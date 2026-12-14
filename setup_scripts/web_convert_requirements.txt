@@ -1,0 +1,18 @@
+# The environment that builds and checks PmagPy Convert, the browser edition
+# (setup_scripts/build_web_convert.py, programs/pmagpy_apps/check_web.py). The
+# web-convert workflow here and the PmagPy/convert repository both install it.
+# Panel decides which Pyodide and Bokeh go with it: after changing it, run the check.
+panel==1.11.2
+bokeh==3.10.2
+numpy==2.5.5
+scipy==1.18.1
+pandas==3.1.2
+matplotlib==3.11.2
+openpyxl==3.1.5
+requests==2.34.2
+pytz==2026.6
+packaging==26.4
+setuptools==84.2.1
+wheel==0.48.0
+playwright==1.66.0
+pytest==9.2.0

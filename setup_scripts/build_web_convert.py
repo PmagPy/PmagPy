@@ -10,8 +10,7 @@ PmagPy there; any web server can hold it, GitHub Pages included. It contains a
 wheel of this tree as it is on disk, so build from a clean checkout. The page
 says which commit it was made from.
 
-Needs the Panel named in PANEL_VERSION (``pip install panel==...``) besides
-PmagPy's own dependencies: Panel chooses the Pyodide and Bokeh that go with it,
+Needs the environment of web_convert_requirements.txt, beside this file: Panel chooses the Pyodide and Bokeh that go with it,
 and the packages that come from PyPI are held at the versions in PINNED, so
 that a site built twice is the same site. After changing any of them, run the
 browser test (programs/pmagpy_apps/check_web.py) on the result.
@@ -26,7 +25,7 @@ import tempfile
 import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PANEL_VERSION = "1.11.2"
+REQUIREMENTS = os.path.join(ROOT, "setup_scripts", "web_convert_requirements.txt")
 #: the packages the page takes from PyPI: Panel's dependencies, and openpyxl (with et-xmlfile) for Excel files
 PINNED = ("openpyxl==3.1.5", "et-xmlfile==2.0.0", "param==2.5.0", "pyviz-comms==3.0.6", "panel-material-ui==0.17.0",
           "markdown==3.11.4", "markdown-it-py==4.3.0", "mdit-py-plugins==0.7.0", "mdurl==0.1.2", "linkify-it-py==2.2.1")
@@ -35,6 +34,12 @@ LOADING = ("Installing environment", "Loading PmagPy: the first visit takes the 
 TITLE = "PmagPy Convert"
 EXAMPLE = os.path.join(ROOT, "data_files", "convert_2_magic", "cit_magic", "PI47")
 PAGE = "from pmagpy_apps.web import create_app\n\ncreate_app().servable()\n"
+
+
+def panel_version() -> str:
+    """The Panel that REQUIREMENTS names, the one place it is written."""
+    with open(REQUIREMENTS, encoding="utf-8") as fh:
+        return next(line.split("==")[1].strip() for line in fh if line.startswith("panel=="))
 
 
 def commit() -> str:
@@ -53,8 +58,8 @@ def commit() -> str:
 def build(out: str) -> str:
     """Make the site in ``out`` (replaced when it exists); returns its path."""
     import panel
-    if panel.__version__ != PANEL_VERSION:
-        sys.exit(f"the site is built with Panel {PANEL_VERSION}; this environment has {panel.__version__}")
+    if panel.__version__ != panel_version():
+        sys.exit(f"the site is built with Panel {panel_version()}; this environment has {panel.__version__}")
     out = os.path.abspath(out)
     with tempfile.TemporaryDirectory() as work:
         # outside the tree: setup.py would otherwise leave build/ and egg-info in it, and reuse a stale build/
