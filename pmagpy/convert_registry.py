@@ -734,20 +734,21 @@ def naming_warning(fmt: Format, levels: Dict[str, pd.DataFrame]) -> str:
         return ""
     row = samples.iloc[0]
     example = specimens.loc[specimens["sample"] == row["sample"], "specimen"]
-    which = f" ({example.iloc[0]} is in site {row['site']})" if len(example) else ""
+    which = f" (specimen {example.iloc[0]}: site {row['site']})" if len(example) else ""
     settings = ", ".join(f"“{f.label}”" for f in fmt.fields if f.name in NAMING_FIELDS and f.label[0] != "…")
-    return (f"Each of the {n.pop()} specimens became its own sample and its own site{which}. If several specimens come "
-            f"from one site, their names are not read as they are built: change {settings}.")
+    return (f"Each of the {n.pop()} specimens was assigned its own sample and its own site{which}. If sites include "
+            f"several specimens, adjust {settings}.")
 
 
 def printed_warnings(log: str) -> List[Tuple[str, int]]:
-    """The converters' own warnings (``-W-``) in a conversion's log, the most frequent first, with how many
+    """The converters' own warnings (``-W-`` or ``Warning:``) in a conversion's log, the most frequent first, with how many
     there are of each: those that differ only in their numbers, or in the file they name, are one."""
     alike: Dict[str, List[str]] = {}
     for line in log.splitlines():
-        if line.strip().startswith("-W-"):
-            text = line.strip()[3:].strip()
-            alike.setdefault(re.sub(r"\d+(\.\d+)?", "#", re.sub(r"^\S+: ", "", text)), []).append(text)
+        found = re.match(r"\s*(-W-|warning:)\s*(.+)", line, re.IGNORECASE)
+        if found:
+            text = found.group(2).strip()
+            alike.setdefault(re.sub(r"\d+(\.\d+)?[a-z]?", "#", re.sub(r"^\S+: ", "", text)), []).append(text)
     return sorted(((texts[0], len(texts)) for texts in alike.values()), key=lambda pair: -pair[1])
 
 

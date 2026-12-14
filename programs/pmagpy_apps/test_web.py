@@ -40,13 +40,9 @@ def describe_everything(page):
     """What a visitor does in step 3."""
     page.turn_to("describe")
     view = page.enrich
-    w = view.widgets["sites"]
+    w = view.widgets
     w["geologic_classes"].value, w["geologic_types"].value = ["Extrusive", "Igneous"], ["Lava Flow"]
-    w["lithologies"].value, w["age"].value, w["age_unit"].value = ["Basalt"], "1105", "Ma"
-    assert view._apply(), view.form_msg.object
-    asyncio.run(view._complete())
-    view.level.value = "locations"
-    view.widgets["locations"]["location_type"].value = "Outcrop"
+    w["lithologies"].value, w["age"].value, w["location_type"].value = ["Basalt"], "1105", "Outcrop"
     assert view._apply(), view.form_msg.object
 
 
@@ -90,7 +86,7 @@ class TestSteps:
 class TestPlot:
     def test_the_data_are_shown_between_converting_and_describing(self, converted):
         page = converted
-        assert "look at the data" in page.convert.validation_btn.name
+        assert "plot data" in page.convert.validation_btn.name
         page.convert.validation_btn.clicks += 1
         assert page.step == "plot" and page.inspector.specimen.value == "PI47-1a"
         assert page.inspector.coord.options == ["specimen", "geographic", "tilt-corrected"]
@@ -106,11 +102,11 @@ class TestPlot:
         view = page.convert
         assert page.step == "convert" and view.form.value_of("samp_con") == "2" and not view.append.value
         view.form.widgets["samp_con"].value = "5"
-        assert asyncio.run(view._convert()) is False and "Click again to replace" in view.message.object
+        assert asyncio.run(view._convert()) is False and "Click again to confirm" in view.message.object
         assert asyncio.run(view._convert()) is True
         assert page.session.directory == page.study
         assert len(mm.read_table(page.study, "sites")) == 9                    # each sample its own site now
-        assert "Check the names" in view.advice.object and "Normalization: <b>cm³</b>" in view.advice.object
+        assert "Check sample and site names" in view.advice.object and "Normalization: <b>cm³</b>" in view.advice.object
         assert "Specimen characters:" not in view.advice.object                # set, if only by the example
 
 
@@ -124,7 +120,7 @@ class TestFeedback:
         page.add_files({"a.JR6": b"x"})
         assert "the files look like JR6 (.jr6)" in report() and "a.JR6" not in report()
         page.convert.format.value = "sio"
-        assert "look like JR6 (.jr6) instead" in page.convert.notes.object
+        assert "Detected format of these files: JR6 (.jr6)" in page.convert.notes.object
         page.turn_to("convert")
         assert "File format: SIO\nStep: 2 · Convert" in report()
 
@@ -182,33 +178,68 @@ class TestIntake:
 
 
 class TestEnrich:
-    def test_the_list_says_what_is_missing_in_words(self, converted):
+    def test_the_page_asks_for_topics_not_columns(self, converted):
         converted.turn_to("describe")
-        text = converted.enrich.needs_pane.object
-        assert "Lithologies" in text and "blank in every row" in text and "not accepted" in text
+        view = converted.enrich
+        assert set(view.left) == {"Location", "Rock", "Age"}                  # the .sam header gives the position
+        assert converted.nav["describe"].name.endswith("(3 to do)")
+        assert "blank in every row" in view.needs_pane.object and view.details.collapsed
+        assert any("method_codes" in line for line in view.filled)            # without being asked to
+        assert view.widgets["location"].value == "Slate Islands" and view.widgets["lat"].value == "48.7"
 
     def test_bad_values_are_not_written(self, converted):
         converted.turn_to("describe")
         view = converted.enrich
         for values, why in (({"lat": "95"}, "from -90 to 90"), ({"lat": "north"}, "must be a number"),
-                            ({"age": "5"}, "needs its unit"), ({"age_low": "5", "age_unit": "Ma"}, "both its ends")):
-            for w in view.widgets["sites"].values():
-                w.value = [] if isinstance(w.value, list) else ""
+                            ({"age": "5", "age_unit": ""}, "requires a unit"), ({"age_low": "5"}, "must both be given")):
+            view.show()
             for name, value in values.items():
-                view.widgets["sites"][name].value = value
+                view.widgets[name].value = value
             assert not view._apply() and why in view.form_msg.object
+
+    def test_what_is_there_is_shown_and_a_change_replaces_it(self, converted):
+        describe_everything(converted)
+        view = converted.enrich
+        assert view.widgets["lithologies"].value == ["Basalt"] and view.widgets["age"].value == "1105"
+        assert not view._apply() and "No changes" in view.form_msg.object
+        view.widgets["age"].value, view.widgets["age_low"].value, view.widgets["age_high"].value = "", "1100", "1110"
+        assert view._apply(), view.form_msg.object
+        row = mm.read_table(converted.study, "sites").iloc[0]
+        assert (row.get("age", ""), row["age_low"], row["age_high"], row["lithologies"]) == ("", "1100", "1110", "Basalt")
+        assert view.left == {} and view.next_btn.visible
+
+    def test_sites_that_differ_keep_what_they_have(self, page):
+        page.open_example()
+        page.convert.form.widgets["samp_con"].value = "5"                     # nine sites
+        asyncio.run(page.convert._convert())
+        page.turn_to("describe")
+        view = page.enrich
+        assert view.only.visible and view.body[0] is view.sheet_card
+        view.only.value = view.only.options[:2]
+        view.widgets["lithologies"].value = ["Rhyolite"]
+        assert view._apply() and "Saved for 2 sites" in view.form_msg.object
+        view.only.value = []
+        assert view.widgets["lithologies"].placeholder == "multiple values"
+        view.widgets["lithologies"].value = ["Basalt"]
+        assert view._apply() and "existing values were kept" in view.form_msg.object
+        assert mm.read_table(page.study, "sites")["lithologies"].tolist() == ["Rhyolite"] * 2 + ["Basalt"] * 7
+        view.only.value = view.only.options[:2]                               # two of them are somewhere else
+        view.widgets["location"].value = "Osler Volcanic Group"
+        assert view._apply()
+        assert sorted(mm.read_table(page.study, "locations")["location"]) == ["Osler Volcanic Group", "Slate Islands"]
 
     def test_a_location_is_renamed_everywhere(self, page):
         page.open_example()
         page.convert.form.widgets["location"].value = "unknown"
         asyncio.run(page.convert._convert())
         page.turn_to("describe")
-        assert "still called “unknown”" in page.enrich.needs_pane.object
-        page.enrich.level.value = "locations"
-        page.enrich.rename.value = "Osler Volcanic Group"
-        assert page.enrich._rename()
-        assert mm.read_table(page.study, "sites")["location"].tolist() == ["Osler Volcanic Group"]
-        assert "still called" not in page.enrich.needs_pane.object
+        view = page.enrich
+        assert "location name" in view.left["Location"] and view.widgets["location"].value == ""
+        view.widgets["location"].value = "Osler Volcanic Group"
+        assert view._apply()
+        for table in ("sites", "locations"):
+            assert mm.read_table(page.study, table)["location"].tolist() == ["Osler Volcanic Group"]
+        assert "location name" not in view.left["Location"]
 
     def test_a_spreadsheet_is_matched_shown_and_brought_in(self, converted):
         converted.turn_to("describe")
@@ -225,7 +256,7 @@ class TestEnrich:
         template = mm.read_sheet(view._template().getvalue(), "sites.csv")
         assert template["site"].tolist() == [site] and "geologic_types" in template
 
-    def test_every_field_of_the_form_is_in_the_data_model(self):
-        for table, names in enrich.FIELDS.items():
-            assert all(mm.column(table, n) for n in names)
-            assert set(mm.required_columns(table)) <= set(names) | {"site", "location"}
+    def test_every_required_column_has_a_topic_or_is_filled_in(self):
+        asked = {n for names in enrich.TOPICS.values() for n in names}
+        assert set(mm.required_columns("sites")) <= asked | {"site", "method_codes", "citations"}
+        assert set(mm.required_columns("locations")) <= asked | set(enrich.DERIVED)

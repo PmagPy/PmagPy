@@ -121,7 +121,7 @@ def notes(study: Study, measurements: Optional[pd.DataFrame]) -> List[str]:
     """What looks unlikely in a study's measurements: the signs of a unit, an angle or a column read wrongly."""
     out: List[str] = []
     low, high = MOMENT_RANGE
-    units = "Is the moment in emu or µemu in the lab file, or its volume wrong?"
+    units = "Check the moment units and the specimen volume."
     big = [c.specimen for c in study.curves if c.measured == "magn_moment" and np.abs(c.y).max() > high]
     if big:
         out.append(f"moments above {high:g} Am²: {_some(list(dict.fromkeys(big)))}. {units}")
@@ -134,9 +134,9 @@ def notes(study: Study, measurements: Optional[pd.DataFrame]) -> List[str]:
     hot = having(lambda s: ((s["treat_unit"] == "K") & (s["treat_display"] > MAX_TEMP_C)).any())
     strong = having(lambda s: ((s["treat_unit"] == "T") & (s["treat_display"] > MAX_AF_MT)).any())
     if hot:
-        out.append(f"heated above {MAX_TEMP_C:g} °C: {_some(hot)}. Are the temperatures in °C in the lab file?")
+        out.append(f"heated above {MAX_TEMP_C:g} °C: {_some(hot)}. Check the temperature units.")
     if strong:
-        out.append(f"alternating field above {MAX_AF_MT:g} mT: {_some(strong)}. Are the fields in mT, or in Oe?")
+        out.append(f"alternating field above {MAX_AF_MT:g} mT: {_some(strong)}. Check the field units (mT or Oe).")
     if study.demag.intensity_column == "magn_moment":
         for names, word in ((having(lambda s: 0 < s["moment"].iloc[0] < low), f"below {low:g}"),
                             (having(lambda s: s["moment"].iloc[0] > high), f"above {high:g}")):
@@ -324,7 +324,7 @@ class InspectorView:
             return ""
         more = f"<li>… and {len(found) - MAX_NOTES} more</li>" if len(found) > MAX_NOTES else ""
         items = "".join(f"<li>{html.escape(n[:1].upper() + n[1:])}</li>" for n in found[:MAX_NOTES])
-        return (f'<div style="font-size:.88rem;max-width:960px"><b style="color:{WARN_COLOR}">Worth a look</b>'
+        return (f'<div style="font-size:.88rem;max-width:960px"><b style="color:{WARN_COLOR}">Possible problems</b>'
                 f'<ul style="margin:2px 0 4px;padding-left:18px">{items}{more}</ul></div>')
 
     def refresh(self) -> None:

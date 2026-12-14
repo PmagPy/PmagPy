@@ -533,7 +533,7 @@ class TestConvert:
         d = cit_only(tmp_path)
         session = home.HubSession(d)
         view = convert.ConvertView(session)
-        choose(view, "cit", hint="look like CIT")
+        choose(view, "cit", hint="Detected format: CIT")
         assert view.fmt.label == "CIT"
         assert view.files.value == ["PI47-.sam"]                     # the .sam index is the file the converter takes
         assert "sitename" in view.form.widgets and "lat" not in view.form.widgets    # CIT reads lat/lon from the .sam
@@ -637,7 +637,7 @@ class TestConvert:
         session = home.HubSession(str(tmp_path))
         view = convert.ConvertView(session)
         view.format.value = "tdt"
-        assert view.files.disabled is True and "reads every file in the directory" in view.notes.object
+        assert view.files.disabled is True and "every .tdt file in the directory" in view.notes.object
         view.format.value = "sio"
         assert view.files.disabled is False
 
@@ -660,7 +660,7 @@ class TestConvert:
         (tmp_path / "magic_contribution_20549.txt").write_text(AS_SERVED)
         session = home.HubSession(str(tmp_path))
         view = convert.ConvertView(session)
-        choose(view, convert.MAGIC_FILE, hint="MagIC contribution file?")
+        choose(view, convert.MAGIC_FILE, hint="Detected format: MagIC contribution file")
         assert view.files.value == ["magic_contribution_20549.txt"]
         assert len(view.form.widgets) == 0
         assert asyncio.run(view._convert()) is True
@@ -854,7 +854,7 @@ class TestConvertAgain:
         # the same files again: refused, nothing written
         view.files.value = ["AF.jr6", "TRM.jr6"]
         assert asyncio.run(view._convert()) is False
-        assert "Nothing new to convert" in view.message.object and "Convert them again anyway" in view.message.object
+        assert "Nothing new to convert" in view.message.object and "Convert again" in view.message.object
         assert rows(os.path.join(d, "measurements.txt")) == both and len(reg.read_conversions(d)) == 2
         # unless the analyst asks for them
         view.files.value = ["TRM.jr6"]
@@ -962,7 +962,7 @@ class TestConvertAgain:
         shutil.copy(os.path.join(tdt_dir, "Krasa_MGH1_noAC.tdt"), lab)             # the next batch is measured
         session.load(str(lab))
         assert view.append.value is True
-        assert view.done_note.visible and "left out: <b>Krasa_MGH1.tdt</b>" in view.done_note.object
+        assert view.done_note.visible and "skipped: <b>Krasa_MGH1.tdt</b>" in view.done_note.object
         assert "new, to convert: <b>Krasa_MGH1_noAC.tdt</b>" in view.done_note.object
         assert asyncio.run(view._convert()) is True, view.message.object
         assert "left out, in these tables already: Krasa_MGH1.tdt" in view.message.object

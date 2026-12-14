@@ -27,6 +27,7 @@ from typing import Dict, List, Sequence
 import panel as pn
 
 from pmagpy.convert_registry import Field, NAMING_CONVENTIONS
+from .widgets import fold
 
 WIDGET_WIDTH = 300
 Z_WIDTH = 100             # the character count beside a naming-convention select
@@ -45,22 +46,29 @@ class Form:
     def __init__(self, fields: Sequence[Field] = (), values: Dict[str, object] = None, width: int = WIDGET_WIDTH):
         self.width = width
         self.box = pn.FlexBox(sizing_mode="stretch_width", gap="4px 18px")
+        self.rest = pn.FlexBox(sizing_mode="stretch_width", gap="4px 18px")
+        self.rest_card = fold(self.rest, title="More options", visible=False)
         self.widgets: Dict[str, pn.widgets.Widget] = {}
         self.extras: Dict[str, pn.widgets.Widget] = {}     # the Z count beside a naming select
         self.fields: List[Field] = []
         self.touched: set = set()                            # field names the analyst has set by hand
         self.set_fields(fields, values or {})
 
-    def set_fields(self, fields: Sequence[Field], values: Dict[str, object] = None) -> None:
-        """Rebuild the form for another set of fields, keeping values for names that carry over."""
+    def set_fields(self, fields: Sequence[Field], values: Dict[str, object] = None, first: Sequence[str] = None) -> None:
+        """Rebuild the form for another set of fields, keeping values for names that carry over.
+
+        ``first`` names the fields to show at once; the others, unless required or set by hand already, go
+        under "More options", folded away. Without it all are shown.
+        """
         values = dict(values or {})
         for f in self.fields:                     # what the analyst set carries over; an untouched default does
             if f.name in self.touched:            # not, since the next format may default the other way
                 values.setdefault(f.name, self.value_of(f.name))
         self.fields = list(fields)
         self.widgets, self.extras = {}, {}
-        items = []
+        items, rest = [], []
         for f in self.fields:
+            shown = items if first is None or f.name in first or f.required or f.name in self.touched else rest
             start = values.get(f.name, f.default)
             w = self._widget(f, start)
             w.param.watch(lambda e, name=f.name: self.touched.add(name), "value")
@@ -70,10 +78,15 @@ class Form:
                                         visible=_needs_z(w.value), description="For conventions 4 and 7.")
                 self.extras[f.name] = z
                 w.param.watch(lambda e, z=z: setattr(z, "visible", _needs_z(e.new)), "value")
-                items.append(pn.Row(w, z, width=self.width + 20, margin=0))     # one slot, like every other widget
+                shown.append(pn.Row(w, z, width=self.width + 20, margin=0))     # one slot, like every other widget
             else:
-                items.append(w)
-        self.box.objects = items
+                shown.append(w)
+        if len(rest) < 3:                         # not worth a fold
+            items, rest = items + rest, []
+        self.box.objects, self.rest.objects = items, rest
+        self.rest_card.visible = bool(rest)
+        self.rest_card.title = "More options: " + ", ".join(f.label[:1].lower() + f.label[1:] for f in self.fields
+                                                            if any(self.widgets[f.name] is w for w in rest))[:110] + " …" if rest else ""
 
     def _widget(self, f: Field, start) -> pn.widgets.Widget:
         kw = dict(name=f.label + (" *" if f.required else ""), width=self.width, description=f.help or None)
@@ -129,8 +142,8 @@ class Form:
         """Labels of required fields left empty."""
         return [f.label for f in self.fields if f.required and self.value_of(f.name) in (None, "", [], ())]
 
-    def panel(self) -> pn.FlexBox:
-        return self.box
+    def panel(self) -> pn.Column:
+        return pn.Column(self.box, self.rest_card, sizing_mode="stretch_width", margin=0)
 
 
 def _choices(f: Field) -> tuple:

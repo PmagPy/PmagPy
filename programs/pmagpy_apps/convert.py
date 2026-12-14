@@ -40,14 +40,14 @@ from typing import Callable, Dict, List, Optional
 import panel as pn
 
 from pmagpy import magic_project as mp
-from pmagpy.convert_registry import (FORMATS, MAGIC_TABLES, NEW_FOLDER, REPLACE, Format, already_converted,  # noqa: F401
+from pmagpy.convert_registry import (FORMATS, MAGIC_TABLES, NEW_FOLDER, REPLACE, SHAPING_FIELDS, Format, already_converted,  # noqa: F401
                                      convert_files, dated_folder, defaults_used, directory_inputs, lab_folder, log_name,
                                      record_conversion, where_choices, printed_warnings)
 from pmagpy.magic_metadata import BACKUP_DIR
 from pmagpy_panel import datasets
 from pmagpy_panel.forms import Form
 from pmagpy_panel.theme import MUTED_STYLE
-from pmagpy_panel.widgets import LayoutHold
+from pmagpy_panel.widgets import LayoutHold, fold
 from .home import CSS, shorten_home
 from .inventory import Inventory, take_inventory
 from .validation import TABLES as VALIDATED_TABLES, VALIDATION_CSS, summary, summary_html, verdict
@@ -119,11 +119,11 @@ class ConvertView:
                                             description="Every file chosen goes through the converter; the tables are combined.")
         self.notes = pn.pane.HTML("", sizing_mode="stretch_width")
         self.form = Form()
-        self.append = pn.widgets.Checkbox(name="Add to the tables already here", value=False, margin=(12, 10, 5, 10))
+        self.append = pn.widgets.Checkbox(name="Add to existing tables", value=False, margin=(12, 10, 5, 10))
         self.run_btn = pn.widgets.Button(name="Convert", button_type="success", width=130, margin=(5, 10, 5, 10))
         # files the log says are in the tables already: left out of an "add", unless asked for again
         self.done_note = pn.pane.HTML("", sizing_mode="stretch_width", visible=False, margin=(0, 10, 0, 10))
-        self.again = pn.widgets.Checkbox(name="Convert them again anyway", value=False, visible=False,
+        self.again = pn.widgets.Checkbox(name="Convert again", value=False, visible=False,
                                          margin=(0, 10, 5, 10))
         # a fresh conversion into a folder that has tables: where the new ones go, asked before anything is written
         self.where = pn.widgets.RadioBoxGroup(options={}, inline=False, visible=False, margin=(0, 10, 5, 10))
@@ -131,10 +131,13 @@ class ConvertView:
         # what to look at in the result: a naming convention that does not seem to fit, the options nobody set
         self.advice = pn.pane.HTML("", sizing_mode="stretch_width", visible=False)
         self.log = pn.pane.HTML("", sizing_mode="stretch_width", visible=False)
+        self.log_fold = fold(self.log, title="Conversion log", visible=False)
+        self.log.param.watch(lambda e: setattr(self.log_fold, "visible", e.new), "visible")
         # the tables just written, as MagIC's validator sees them (the Validation page has the whole story)
         self.validation = pn.pane.HTML("", stylesheets=[VALIDATION_CSS], sizing_mode="stretch_width", visible=False)
         self.validation_btn = pn.widgets.Button(name="Validation…", button_type="default", width=130, visible=False)
         self.offer_validation = False          # the hub has a Validation page to turn to
+        self.validate_at_once = True           # the web edition first asks for what the lab files do not say
         # what a conversion would make, converted into a scratch folder and shown on the Inspect page
         self.on_preview: Optional[Callable[[str, str], None]] = None
         self.preview_btn = pn.widgets.Button(name="Preview", button_type="default", width=110, margin=(5, 10, 5, 0),
@@ -219,9 +222,9 @@ class ConvertView:
             self.files.disabled = True
             self.form.set_fields(())
             guess = FORMATS.get(inv.format_key)
-            hint = (f"The files look like {guess.label}; " if guess else
-                    "MagIC contribution file? " if inv.format_key == MAGIC_FILE else "")
-            self._note(hint + "choose the format the instrument wrote, then the files to convert.")
+            hint = (f"Detected format: {guess.label}. " if guess else
+                    "Detected format: MagIC contribution file. " if inv.format_key == MAGIC_FILE else "")
+            self._note(hint + "Select the format and the files to convert.")
             return
         if fmt is None:                                   # the contribution file: its tables are not added to others
             self.append.visible = False
@@ -234,12 +237,11 @@ class ConvertView:
                        "the tables here; where there are tables already, the page asks first.")
             return
         self.append.visible = self._held
-        self.form.set_fields(fmt.fields + fmt.finish_fields)
+        self.form.set_fields(fmt.fields + fmt.finish_fields, first=SHAPING_FIELDS)
         if fmt.takes_directory:
             self._offer(names, [])
             self.files.disabled = True
-            self._note(f"{fmt.label} reads every file in the directory; there is nothing to choose. "
-                       + (fmt.notes or ""))
+            self._note(fmt.notes or f"{fmt.label} converts all of its files in the folder.")
             return
         self.files.disabled = False
         roles = {f.name: f.role for f in inv.files if f.role} if inv.format_key == fmt.key else {}
@@ -251,8 +253,8 @@ class ConvertView:
         self._note(fmt.notes or "")
         guess = FORMATS.get(inv.format_key)
         if guess and guess is not fmt and set(self.files.value) <= {f.name for f in inv.files if f.role == guess.label}:
-            self.notes.object += (f'<div style="color:{WARN_COLOR};margin:2px 0 6px">These files look like '
-                                  f'{html.escape(guess.label)} instead.</div>')
+            self.notes.object += (f'<div style="color:{WARN_COLOR};margin:2px 0 6px">Detected format of these files: '
+                                  f'{html.escape(guess.label)}.</div>')
 
     def _offer(self, options, chosen) -> None:
         """The file list: the files this format takes, sized to them, the likely ones chosen."""
@@ -276,19 +278,19 @@ class ConvertView:
 
     def _advise(self, fmt: Format, result, values: dict, given) -> None:
         """Under the result: the registry's warnings and the converter's, and the options that shape it and were left at their defaults."""
-        lines = [f'<div style="color:{WARN_COLOR}"><b>Check the names.</b> {html.escape(text)} '
-                 "Then convert again, to replace these tables.</div>"
+        lines = [f'<div style="color:{WARN_COLOR}"><b>Check sample and site names.</b> {html.escape(text)} '
+                 "Converting again replaces the tables.</div>"
                  for text in result.warnings]
         said = printed_warnings(result.log)
         if said:
-            items = [html.escape(text) + (f" <b>({count - 1:,} more like it)</b>" if count > 1 else "") for text, count in said[:MAX_WARNINGS]]
+            items = [html.escape(text) + (f" <b>(+{count - 1:,} similar)</b>" if count > 1 else "") for text, count in said[:MAX_WARNINGS]]
             if len(said) > MAX_WARNINGS:
-                items.append(f"… and {len(said) - MAX_WARNINGS} other warnings, in the log below")
-            lines.append(f'<div style="color:{WARN_COLOR};margin-top:4px"><b>The converter warns:</b>'
+                items.append(f"{len(said) - MAX_WARNINGS} other warnings in the log below")
+            lines.append(f'<div style="color:{WARN_COLOR};margin-top:4px"><b>Converter warnings</b>'
                          f'<ul style="margin:2px 0;padding-left:18px">{"".join(f"<li>{item}</li>" for item in items)}</ul></div>')
         defaults = defaults_used(fmt, values, given)
         if defaults:
-            lines.append(f'<div style="{MUTED_STYLE};margin-top:4px">Left at their defaults, so worth a look: '
+            lines.append(f'<div style="{MUTED_STYLE};margin-top:4px">Default values used: '
                          + " · ".join(f"{html.escape(label)}: <b>{html.escape(value)}</b>" for label, value in defaults)
                          + "</div>")
         self.advice.object = "".join(lines)
@@ -315,7 +317,7 @@ class ConvertView:
         done = self._already_in() if self.fmt is not None and self.append.visible and self.append.value else []
         self.done_note.visible = self.again.visible = bool(done)
         if done:
-            text = (f'Already in these tables (pmagpy_conversions.json lists them), so left out: '
+            text = (f'Already converted, skipped: '
                     f'<b>{html.escape(", ".join(done))}</b>')
             if self.fmt.takes_directory:
                 new = [os.path.basename(p) for p in self._chosen_paths() if log_name(p, self.tables_dir) not in done]
@@ -337,8 +339,7 @@ class ConvertView:
             self.where.value = REPLACE
             self._confirming = True
             self._label_confirm()
-            self._say("The study has MagIC tables already. Click again to replace them all, with anything filled in since "
-                      "they were made" + (", or tick “Add to the tables already here”." if can_add else "."), WARN_COLOR)
+            self._say("The existing tables, with any metadata entered since, will be replaced. Click again to confirm" + (", or select “Add to existing tables”." if can_add else "."), WARN_COLOR)
             return
         self.where.options = where_choices(self.folder, tables, BACKUP_DIR)
         self.where.value = NEW_FOLDER
@@ -349,7 +350,7 @@ class ConvertView:
         which = ("This folder" if os.path.realpath(tables) == os.path.realpath(self.folder)
                  else f"{html.escape(os.path.basename(tables.rstrip(os.sep)))}/")
         self._say(f"{which} has MagIC tables already ({html.escape(', '.join(present))}). Choose where the new "
-                  "tables go and click again" + (", or tick “Add to the tables already here”." if can_add else "."),
+                  "tables go and click again" + (", or select “Add to existing tables”." if can_add else "."),
                   WARN_COLOR)
 
     def _label_confirm(self) -> None:
@@ -384,7 +385,7 @@ class ConvertView:
         target, extra, left_out = tables, {}, []
         if append and not self.again.value:
             left_out = self._already_in()
-            again = "Tick “Convert them again anyway” to add them a second time."
+            again = "Select “Convert again” to add them a second time."
             if fmt.takes_directory:
                 new = [os.path.basename(p) for p in self._chosen_paths() if log_name(p, tables) not in left_out]
                 if left_out and new:
@@ -465,6 +466,9 @@ class ConvertView:
 
     async def _validate(self, directory: str) -> None:
         """What MagIC's validator says of the tables in ``directory``, under the conversion's message."""
+        if not self.validate_at_once:
+            self.validation_btn.visible = self.offer_validation
+            return
         try:
             problems = await asyncio.get_running_loop().run_in_executor(
                 None, lambda: mp.validation_problems(directory, VALIDATED_TABLES))
@@ -588,7 +592,7 @@ class ConvertView:
             self.form.panel(),
             pn.Row(self.run_btn, self.preview_btn, self.append, sizing_mode="stretch_width", margin=(8, 0, 0, 0)),
             self.done_note, self.again, self.where,
-            self.message, self.advice, self.validation, self.validation_btn, self.log,
+            self.message, self.advice, self.validation, self.validation_btn, self.log_fold,
             # room under the form for an open pick-list (protocols, orientation codes): the page
             # would otherwise end just below it and cut the list off
             sizing_mode="stretch_width", max_width=1100, min_height=720, margin=(18, 40, 40, 40),

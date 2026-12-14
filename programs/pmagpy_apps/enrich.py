@@ -1,24 +1,25 @@
 """
-The guided metadata page: what MagIC still asks of a converted study, and quick ways to give it.
+The guided metadata page: the few things an instrument file cannot say, asked for in one short form.
 
 An instrument file knows nothing of the rocks, so every converted study lacks
 the same things: where the sites are, what they are made of, how old they are.
-This page lists them (the validator's own findings, gathered by column in
-:func:`pmagpy.magic_metadata.needs`) and offers three ways to fill them in:
+What the study's own tables can give is filled in without asking
+(:func:`~pmagpy.magic_metadata.complete_from_tables`), each time something is
+saved. The rest is four topics (:data:`TOPICS`), with a list that says which
+are complete, and two ways to give them:
 
-* *Fill in from the tables*: what the study already says somewhere else
-  (:func:`~pmagpy.magic_metadata.complete_from_tables`);
-* *a form*: one value for every site, or for the sites picked, with the MagIC
-  vocabularies to choose from (:func:`~pmagpy.magic_metadata.fill_values`);
+* *the form*, for what the sites share: it shows what they have already, and a
+  change is written into every site, or those picked. Sites and locations are
+  not told apart: the location is one of the things a site has;
 * *a spreadsheet* with a row per site, matched by name
-  (:func:`~pmagpy.magic_metadata.merge_sheet`).
+  (:func:`~pmagpy.magic_metadata.merge_sheet`), which comes first when there
+  are several sites.
 
-Each writes the table at once and checks the study again. Cell-by-cell editing
-is the Metadata page's (:mod:`.metadata`).
+The validator's own findings (:func:`pmagpy.magic_metadata.needs`) are folded
+away below. Cell-by-cell editing is the Metadata page's (:mod:`.metadata`).
 """
 from __future__ import annotations
 
-import asyncio
 import html
 import io
 from typing import Callable, Dict, List, Optional
@@ -29,23 +30,40 @@ import panel as pn
 from pmagpy import magic_metadata as mm
 from pmagpy import magic_project as mp
 from pmagpy_panel.theme import MUTED_STYLE
-from pmagpy_panel.widgets import LayoutHold
+from pmagpy_panel.widgets import LayoutHold, fold
 from .home import CSS
 
 FAIL_COLOR = "#c0392b"
 OK_COLOR = "#1a7f5a"
 WARN_COLOR = "#b45309"
-WIDTH = 330
+WIDTH = 310
+TABLE = "sites"               # what the page describes; a location is one of the things a site has
 MAX_NAMES = 6
 LEAVE_OUT = ""
 
-#: the form's fields for each level: what an instrument file never says, required or worth giving
-FIELDS = {
-    "sites": ("geologic_classes", "geologic_types", "lithologies", "lat", "lon", "age", "age_sigma", "age_low", "age_high",
-              "age_unit", "method_codes", "citations"),
-    "locations": ("location_type", "geologic_classes", "lithologies", "lat_s", "lat_n", "lon_w", "lon_e", "age", "age_sigma",
-                  "age_low", "age_high", "age_unit"),
+#: what MagIC asks of a site and its location, by topic: the fields of the form, in order
+TOPICS = {
+    "Location": ("location", "location_type"),
+    "Rock": ("geologic_classes", "geologic_types", "lithologies"),
+    "Position": ("lat", "lon"),
+    "Age": ("age", "age_sigma", "age_low", "age_high", "age_unit"),
 }
+AGE = TOPICS["Age"]
+#: columns asked of the locations that are worked out from their sites
+DERIVED = {"lat_s": "Position", "lat_n": "Position", "lon_w": "Position", "lon_e": "Position"}
+#: the fields in plain words, with an example
+WORDS = {
+    "location": ("Location name", "e.g. Osler Volcanic Group"), "location_type": ("Location type", ""),
+    "geologic_classes": ("Geologic class", "e.g. Igneous"), "geologic_types": ("Geologic type", "e.g. Lava Flow"),
+    "lithologies": ("Lithology", "e.g. Basalt"), "lat": ("Latitude (°N)", "-90 to 90"),
+    "lon": ("Longitude (°E)", "-180 to 360"), "age": ("Age", "e.g. 1105"), "age_sigma": ("Age 1σ", ""),
+    "age_low": ("Age min", ""), "age_high": ("Age max", ""), "age_unit": ("Unit", ""),
+}
+NOTES = {"Location": "Region, section or formation that contains the sites.", "Rock": "",
+         "Position": "", "Age": "A single age, or a minimum and a maximum."}
+NARROW = 150
+SHEET_NOTE = ("CSV or Excel file with one row per site and a column of site names. The FAIR data template is accepted. "
+              "The blank table lists the sites of this study.")
 #: names a converter gives a location nobody named
 UNNAMED = ("unknown", "Unknown", "")
 
@@ -53,9 +71,51 @@ NEEDS_CSS = """
 .needs { border-collapse:collapse; font-size:.88rem; margin:4px 0 6px }
 .needs td { padding:3px 14px 3px 0; vertical-align:top } .needs td.t { font-weight:650; white-space:nowrap }
 .needs .col { font-family:ui-monospace,Menlo,monospace; font-size:.82rem } .needs .n { color:#6b7280 }
-.step { font-size:1.02rem; font-weight:650; margin:20px 0 0 } .step-note { font-size:.88rem; color:#4b5563; margin:2px 0 4px }
+.step { font-size:1.02rem; font-weight:650; margin:20px 0 0 } .step-note { font-size:.88rem; font-weight:400; color:#4b5563; margin:2px 0 4px }
 .done { font-size:.87rem; margin:4px 0; padding-left:18px } .done li { padding:1px 0 }
 """
+
+
+def topic_of(need: mm.Need) -> str:
+    """The topic a need belongs to, "" for one that the form does not ask about."""
+    if need.table not in ("sites", "locations"):
+        return ""
+    return next((t for t, names in TOPICS.items() if need.column in names), DERIVED.get(need.column, ""))
+
+
+def to_do(found: List[mm.Need], unnamed: str = "") -> Dict[str, str]:
+    """Topic -> what it still lacks, in words, for the topics that lack something; "Other" for the rest."""
+    out: Dict[str, str] = {}
+    for topic in TOPICS:
+        mine = [n for n in found if topic_of(n) == topic]
+        names = list(dict.fromkeys(WORDS[n.column][0].split(" (")[0].lower() for n in mine if n.column in WORDS))
+        if topic == "Location" and unnamed:
+            names.insert(0, "location name")
+        if not mine and not names:
+            continue
+        text = "missing" if topic in ("Age", "Position") or not names else f"missing: {', '.join(names)}"
+        some = next((n for n in mine if n.table == "sites" and n.names and n.rows < n.total), None)
+        if some:
+            more = f" and {len(some.names) - MAX_NAMES} more" if len(some.names) > MAX_NAMES else ""
+            text += f" ({', '.join(some.names[:MAX_NAMES])}{more})"
+        if any(n.kind == "invalid" for n in mine):
+            text = "invalid value" if all(n.kind == "invalid" for n in mine) else text + "; invalid value"
+        out[topic] = text
+    other = [n for n in found if not topic_of(n)]
+    if other:
+        out["Other"] = f"{len(other)} item{'s' if len(other) != 1 else ''}, listed under validation details"
+    return out
+
+
+def checklist_html(left: Dict[str, str]) -> str:
+    """The topics with a tick, or with what they lack."""
+    lines = []
+    for topic in [*TOPICS, *(["Other"] if "Other" in left else [])]:
+        done = topic not in left
+        mark, color = ("✓", OK_COLOR) if done else ("○", WARN_COLOR)
+        lines.append(f'<tr><td style="color:{color};font-weight:700">{mark}</td><td class="t">{topic}</td>'
+                     f'<td class="n">{"complete" if done else html.escape(left[topic])}</td></tr>')
+    return f'<table class="needs">{"".join(lines)}</table>'
 
 
 def need_text(need: mm.Need) -> str:
@@ -87,18 +147,17 @@ def needs_html(found: List[mm.Need]) -> str:
 def field_widget(table: str, name: str, width: int = WIDTH) -> pn.widgets.Widget:
     """The widget for one data-model column: a searchable list for a vocabulary, a text box otherwise."""
     col = mm.column(table, name)
-    title = col.title + (" *" if col.required else "")
+    title, hint = WORDS.get(name, (col.title, ""))
     kw = dict(name=title, width=width, description=col.description or None)
     if name == "method_codes":
         options = {f"{code} — {what}" if what else code: code for code, what in mm.method_code_names().items()}
         return pn.widgets.MultiChoice(options=options, value=[], placeholder="type a code or a method", **kw)
     if col.vocabulary and col.is_list:
-        return pn.widgets.MultiChoice(options=list(col.vocabulary), value=[], placeholder="type to search", **kw)
+        return pn.widgets.MultiChoice(options=list(col.vocabulary), value=[], placeholder=f"type to search{', ' + hint if hint else ''}", **kw)
     if col.vocabulary:
         return pn.widgets.Select(options={"—": "", **{v: v for v in col.vocabulary}}, value="", **kw)
-    hint = f"{col.minimum:g} to {col.maximum:g}" if col.minimum is not None and col.maximum is not None else ""
-    if name == "lon" or name.startswith("lon_"):
-        hint = "0 to 360, or west as negative"
+    if not hint and not name.startswith("age") and col.minimum is not None and col.maximum is not None:
+        hint = f"{col.minimum:g} to {col.maximum:g}"
     return pn.widgets.TextInput(value="", placeholder=hint, **kw)
 
 
@@ -110,7 +169,7 @@ def value_problem(table: str, name: str, value: str) -> str:
     try:
         number = float(value)
     except ValueError:
-        return f"{col.label} must be a number"
+        return f"{WORDS.get(name, (col.label,))[0]} must be a number"
     low = -180 if name in mm.LONGITUDE_COLUMNS else col.minimum
     if (low is not None and number < low) or (col.maximum is not None and number > col.maximum):
         return f"{col.label} must be from {low:g} to {col.maximum:g}" if None not in (low, col.maximum) else \
@@ -123,229 +182,286 @@ class EnrichView:
 
     Args:
         session: the hub's session (``directory``, ``inventory``, ``load``).
-        on_checked: called with the list of needs after every check.
+        on_checked: called after every check with what is left to do (:func:`to_do`).
     """
 
-    def __init__(self, session, on_checked: Optional[Callable[[List[mm.Need]], None]] = None):
+    def __init__(self, session, on_checked: Optional[Callable[[Dict[str, str]], None]] = None):
         self.s = session
         self.on_checked = on_checked
         self.needs: List[mm.Need] = []
         self.sheet: Optional[pd.DataFrame] = None
         self.sheet_name = ""
-        self.widgets: Dict[str, Dict[str, pn.widgets.Widget]] = {}
-        self.heading = pn.pane.HTML('<div class="home"><div class="section">Metadata</div><h1>Describe the study</h1></div>',
+        self.widgets: Dict[str, pn.widgets.Widget] = {}
+        self.left: Dict[str, str] = {}
+        self.heading = pn.pane.HTML('<div class="home"><div class="section">Metadata</div><h1>Site and location metadata</h1></div>',
                                     stylesheets=[CSS], sizing_mode="stretch_width")
         self.verdict = pn.pane.HTML("", sizing_mode="stretch_width", min_height=22)
+        self.checklist = pn.pane.HTML("", stylesheets=[NEEDS_CSS], sizing_mode="stretch_width")
+        self.next_btn = pn.widgets.Button(name="Next: download →", button_type="primary", width=220, visible=False)
+
+        self.only = pn.widgets.MultiChoice(name="Apply to sites", options=[], width=2 * WIDTH + 20, placeholder="all sites; select to restrict")
+        self.fields = pn.Column(sizing_mode="stretch_width")
+        self.more = pn.widgets.MultiChoice(name="Add column", options=[], width=2 * WIDTH + 20,
+                                           placeholder="search the MagIC data model, e.g. formation", max_items=12)
+        self.more_fields = pn.FlexBox(sizing_mode="stretch_width", gap="4px 18px")
+        self.more_card = fold(self.more, self.more_fields, title="Additional columns (optional)")
+        self.apply_btn = pn.widgets.Button(name="Save", button_type="success", width=220)
+        self.form_msg = pn.pane.HTML("", stylesheets=[NEEDS_CSS], sizing_mode="stretch_width", min_height=22)
         self.needs_pane = pn.pane.HTML("", stylesheets=[NEEDS_CSS], sizing_mode="stretch_width")
+        self.filled_pane = pn.pane.HTML("", stylesheets=[NEEDS_CSS], sizing_mode="stretch_width")
+        self.details = fold(self.needs_pane, self.filled_pane, title="Validation details by MagIC column")
+        self.filled: List[str] = []                  # what the study's own tables gave, since the page was opened
+        self.start: Dict[str, str] = {}              # what the form showed when it was filled from the tables
+        self.mixed: Dict[str, int] = {}              # fields in which the sites differ: column -> sites that have a value
+        self._filling = False
 
-        self.complete_btn = pn.widgets.Button(name="Fill in from the tables", button_type="primary", width=200)
-        self.complete_msg = pn.pane.HTML("", stylesheets=[NEEDS_CSS], sizing_mode="stretch_width")
-
-        self.level = pn.widgets.RadioButtonGroup(options={"Sites": "sites", "Locations": "locations"}, value="sites",
-                                                 button_type="default", button_style="outline", width=220)
-        self.only = pn.widgets.MultiChoice(name="Which sites", options=[], width=2 * WIDTH + 20, placeholder="every one, unless you pick some")
-        self.fields = pn.FlexBox(sizing_mode="stretch_width", gap="4px 18px")
-        self.more = pn.widgets.MultiChoice(name="More columns", options=[], width=2 * WIDTH + 20,
-                                           placeholder="search the MagIC data model: formation, description …", max_items=12)
-        self.replace = pn.widgets.Checkbox(name="Replace values already there", value=False, margin=(12, 10, 5, 10))
-        self.apply_btn = pn.widgets.Button(name="Write into the sites", button_type="success", width=220)
-        self.form_msg = pn.pane.HTML("", sizing_mode="stretch_width", min_height=22)
-        self.rename = pn.widgets.TextInput(name="Location name", width=WIDTH)
-        self.rename_btn = pn.widgets.Button(name="Rename", button_type="default", width=100, margin=(23, 5, 5, 5))
-        self.rename_row = pn.Row(self.rename, self.rename_btn, visible=False)
-
-        self.sheet_note = pn.pane.HTML(self._sheet_note("site"), stylesheets=[NEEDS_CSS], sizing_mode="stretch_width")
         self.template_btn = pn.widgets.FileDownload(callback=self._template, filename="sites_to_fill_in.csv",
-                                                    label="Get a spreadsheet to fill in", button_type="default", width=240)
+                                                    label="Download blank table", button_type="default", width=240)
         self.upload = pn.widgets.FileInput(accept=".csv,.tsv,.txt,.xlsx", width=300, margin=(10, 10))
         self.worksheet = pn.widgets.Select(name="Worksheet", options=[], width=WIDTH, visible=False)
         self.mapping_box = pn.FlexBox(sizing_mode="stretch_width", gap="2px 18px")
-        self.sheet_replace = pn.widgets.Checkbox(name="Replace values already there", value=True, margin=(12, 10, 5, 10))
-        self.import_btn = pn.widgets.Button(name="Bring in", button_type="success", width=160)
+        self.sheet_replace = pn.widgets.Checkbox(name="Replace existing values", value=True, margin=(12, 10, 5, 10))
+        self.import_btn = pn.widgets.Button(name="Import", button_type="success", width=160)
         self.import_row = pn.Row(self.import_btn, self.sheet_replace, visible=False)
         self.sheet_msg = pn.pane.HTML("", stylesheets=[NEEDS_CSS], sizing_mode="stretch_width", min_height=22)
         self.mapping: Dict[str, pn.widgets.Select] = {}
         self.guesses: Dict[str, str] = {}
 
-        self.complete_btn.on_click(self._complete)
-        self.level.param.watch(lambda e: self.show(e.new), "value")
-        self.only.param.watch(lambda e: self._label(), "value")
-        self.more.param.watch(lambda e: self._lay_fields(), "value")
+        self.only.param.watch(lambda e: None if self._filling else self.show(), "value")
+        self.more.param.watch(lambda e: None if self._filling else self._lay_more(), "value")
         self.apply_btn.on_click(self._apply)
-        self.rename_btn.on_click(self._rename)
         self.upload.param.watch(lambda e: self._read_sheet(), "value")
         self.upload.param.watch(lambda e: self._name_sheet(e.new), "filename")
         self.worksheet.param.watch(lambda e: self._read_sheet(e.new) if self.worksheet.visible else None, "value")
         self.import_btn.on_click(self._import)
 
-    @property
-    def table(self) -> str:
-        return self.level.value
+        self.sheet_card = fold(pn.pane.HTML(f'<div class="step-note">{SHEET_NOTE}</div>', stylesheets=[NEEDS_CSS], sizing_mode="stretch_width"),
+                               pn.Row(self.upload, self.template_btn), self.worksheet, self.mapping_box, self.import_row,
+                               self.sheet_msg, title="")
+        self.form_card = fold(self.only, self.fields, self.more_card, pn.Row(self.apply_btn, margin=(10, 0, 0, 0)), self.form_msg,
+                              title="", collapsed=False, collapsible=False)
+        self.several: Optional[bool] = None          # whether the page is laid out for several sites
+        self.body = pn.Column(self.form_card, self.sheet_card, sizing_mode="stretch_width")
+        for name in [n for names in TOPICS.values() for n in names]:
+            table = "locations" if name == "location_type" else "sites"
+            self.widgets[name] = field_widget(table, name, NARROW if name in AGE else WIDTH)
+        for topic, names in TOPICS.items():
+            note = f' <span class="step-note">{NOTES[topic]}</span>' if NOTES[topic] else ""
+            self.fields.append(pn.pane.HTML(f'<div class="step" style="margin-top:8px">{topic}{note}</div>', stylesheets=[NEEDS_CSS],
+                                            sizing_mode="stretch_width"))
+            self.fields.append(pn.FlexBox(*(self.widgets[n] for n in names), sizing_mode="stretch_width", gap="0 18px"))
 
     # ----- following the study ------------------------------------------------------------------
     def reset(self) -> None:
-        """A fresh page: the study as it is now, checked at once, no messages from last time."""
-        for pane in (self.complete_msg, self.form_msg, self.sheet_msg):
+        """A fresh page: the study as it is now, what its own tables can give filled in, no messages from last time."""
+        for pane in (self.form_msg, self.sheet_msg):
             pane.object = ""
+        self.filled = []
         self._drop_sheet()
-        self.check()
-        self.show(self.table)
+        self.only.value, self.several = [], None
+        if self.check():
+            self._changed()
+        else:
+            self.show()                              # nothing is missing: nothing is filled in either
 
     def check(self) -> List[mm.Need]:
-        """Ask the validator again and redraw the list of what is missing."""
+        """Ask the validator again and say which topics are complete."""
         directory = self.s.directory
-        self.needs = mm.needs(directory) if directory else []
-        here = [n for n in self.needs if n.table in ("locations", "sites", "samples", "specimens")]
-        if not directory or not self.s.inventory.tables:
-            say(self.verdict, "No MagIC tables yet: convert the lab files first.")
-        elif not self.needs:
-            say(self.verdict, "Nothing is missing: the study passes MagIC's validator.", OK_COLOR)
+        ready = bool(directory and self.s.inventory.tables)
+        self.needs = mm.needs(directory) if ready else []
+        self.left = to_do(self.needs, self._unnamed()) if ready else {}
+        n = len(self.left)
+        if not ready:
+            say(self.verdict, "No MagIC tables. Convert laboratory files first.")
+        elif not n:
+            say(self.verdict, "Metadata complete. The tables pass MagIC's validator.", OK_COLOR)
         else:
-            n = len(self.needs)
-            say(self.verdict, f"MagIC asks for {n} more thing{'s' if n != 1 else ''} before it takes this study:"
-                if here else "The measurements have problems; the Validate step names the rows:", FAIL_COLOR)
-        unnamed = self._unnamed()
-        note = (f'<div style="color:{WARN_COLOR};font-size:.88rem">The location is still called “{html.escape(unnamed)}”. '
-                "Give it its name under Locations below.</div>" if unnamed else "")
-        self.needs_pane.object = needs_html(self.needs) + note
+            say(self.verdict, "MagIC requires the items below before a contribution is published. They can be completed in "
+                "several sessions: the study archive from the Download step can be reopened.")
+        self.checklist.object = checklist_html(self.left) if ready else ""
+        self.next_btn.visible = ready and not n
+        self.needs_pane.object = needs_html(self.needs)
+        self.filled_pane.object = ('<div class="step">Filled in from existing tables</div><ul class="done">'
+                                   + "".join(f"<li>{html.escape(x)}</li>" for x in self.filled) + "</ul>") if self.filled else ""
+        self.details.visible = bool(self.needs or self.filled)
         if self.on_checked:
-            self.on_checked(self.needs)
+            self.on_checked(self.left)
         return self.needs
 
     def _unnamed(self) -> str:
         names = mm.read_names(self.s.directory, "locations") if self.s.directory else pd.DataFrame()
         hit = [n for n in names.get("location", []) if n in UNNAMED]
-        return hit[0] if hit else ""
+        return hit[0] or "unknown" if hit else ""
 
-    def show(self, table: str) -> None:
-        """The form for the sites or for the locations."""
-        with LayoutHold.batch():
-            if self.level.value != table:
-                self.level.value = table
-            word = table[:-1]
-            names = self._names()
-            self.only.name = f"Which {table}"
-            self.only.options = names
-            self.only.value = []
-            shown = set(FIELDS[table]) | {mm.NAME_COLUMN[table]}
-            self.more.options = {f"{c.name} — {c.label}": c.name for c in mm.columns(table).values() if c.name not in shown}
-            self.more.value = []
-            self._lay_fields()
-            self.rename_row.visible = table == "locations" and bool(names)
-            if table == "locations":
-                self.rename.value = ""
-                self.rename.placeholder = names[0] if len(names) == 1 else "pick the location above, then type its new name"
-            self.template_btn.filename = f"{table}_to_fill_in.csv"
-            self.only.visible = len(names) > 1
-            self._drop_sheet()
-            self._label()
-            self.form_msg.object = ""
-            self.sheet_note.object = self._sheet_note(word)
+    def _sites(self) -> pd.DataFrame:
+        """The sites the form is about: those picked, or all of them."""
+        df = mm.editor_frame(self.s.directory, "sites").df if self.s.directory else pd.DataFrame(columns=["site"])
+        return df[df["site"].isin(self.only.value)] if self.only.value else df
 
-    def _names(self) -> List[str]:
-        if not self.s.directory:
-            return []
-        key = mm.NAME_COLUMN[self.table]
-        return [n for n in dict.fromkeys(mm.editor_frame(self.s.directory, self.table).df[key]) if n]
+    def show(self) -> None:
+        """Fill the form with what the sites share, and say where they differ."""
+        everything = mm.editor_frame(self.s.directory, "sites").df if self.s.directory else pd.DataFrame(columns=["site"])
+        names = [n for n in dict.fromkeys(everything["site"]) if n]
+        self._filling = True
+        try:
+            with LayoutHold.batch():
+                self.only.options = names
+                self.only.value = [n for n in self.only.value if n in names]
+                self.only.visible = len(names) > 1
+                self.more.options = {f"{c.name} — {c.label}": c.name for c in mm.columns("sites").values()
+                                     if c.name not in self.widgets and c.name != "site" or c.name in self.more.value}
+                sites = self._sites()
+                self.start, self.mixed = {}, {}
+                for name, widget in self.widgets.items():
+                    self._fill(name, widget, self._shared(name, sites))
+                self._label()
+                self._order(len(names))
+        finally:
+            self._filling = False
 
-    def _lay_fields(self) -> None:
-        mine = self.widgets.setdefault(self.table, {})
-        names = list(FIELDS[self.table]) + list(self.more.value)
-        if self.table == "sites" and any(n.table == "sites" and n.column == "location" and n.kind == "missing" for n in self.needs):
-            names.insert(0, "location")
-        for name in names:
-            if name not in mine:
-                mine[name] = field_widget(self.table, name)
-        self.shown = names
-        self.fields.objects = [mine[n] for n in names]
+    def _shared(self, name: str, sites: pd.DataFrame) -> List[str]:
+        """The values the sites have for a field, blanks included, each once."""
+        if name == "location_type":
+            locations = mm.editor_frame(self.s.directory, "locations").df if self.s.directory else pd.DataFrame()
+            if "location" not in locations or "location" not in sites:
+                return [""]
+            mine = locations[locations["location"].isin(set(sites["location"]))]
+            return list(dict.fromkeys(mine.get(name, pd.Series([""])).astype(str))) or [""]
+        return list(dict.fromkeys(sites[name].astype(str))) if name in sites and len(sites) else [""]
+
+    def _fill(self, name: str, widget: pn.widgets.Widget, values: List[str]) -> None:
+        value = values[0] if len(values) == 1 else ""
+        if name == "location" and value in UNNAMED:
+            value = ""
+        if name == "age_unit" and not any(values):
+            value = "Ma"
+        if len(values) > 1:
+            self.mixed[name] = len(values)
+        if isinstance(widget, pn.widgets.MultiChoice):
+            items = [v for v in value.split(":") if v]
+            extra = [v for v in items if v not in (widget.options if isinstance(widget.options, list) else widget.options.values())]
+            if extra:
+                widget.options = [*widget.options, *extra] if isinstance(widget.options, list) else {**widget.options, **{v: v for v in extra}}
+            widget.value = items
+        elif isinstance(widget, pn.widgets.Select):
+            if value not in widget.options.values():
+                widget.options = {**widget.options, value: value}
+            widget.value = value
+        else:
+            widget.value = value
+        if hasattr(widget, "placeholder"):
+            hint = WORDS.get(name, ("", ""))[1]
+            searched = f"type to search{', ' + hint if hint else ''}" if isinstance(widget, pn.widgets.MultiChoice) else hint
+            widget.placeholder = "multiple values" if name in self.mixed else searched
+        self.start[name] = self._text(name)
+
+    def _lay_more(self) -> None:
+        """The optional columns picked, as fields of the form like the others."""
+        fixed = {n for names in TOPICS.values() for n in names}
+        for name in [n for n in self.widgets if n not in fixed and n not in self.more.value]:
+            del self.widgets[name], self.start[name]
+            self.mixed.pop(name, None)
+        for name in self.more.value:
+            if name not in self.widgets:
+                self.widgets[name] = field_widget("sites", name)
+                self._fill(name, self.widgets[name], self._shared(name, self._sites()))
+        self.more_fields.objects = [self.widgets[n] for n in self.more.value]
 
     def _label(self) -> None:
-        n = len(self.only.value)
-        word = self.table[:-1]
-        self.apply_btn.name = (f"Write into {n} {word}{'s' if n != 1 else ''}" if n else f"Write into every {word}")
+        n, total = len(self.only.value), len(self.only.options)
+        self.apply_btn.name = f"Save for {n} site{'s' if n != 1 else ''}" if n else f"Save for all {total} sites" if total > 1 else "Save"
 
-    # ----- from the tables -------------------------------------------------------------------------
-    async def _complete(self, event=None) -> List[str]:
-        directory = self.s.directory
-        if not directory:
-            return []
-        self.complete_btn.disabled = True
-        say(self.complete_msg, "Filling in …")
-        try:
-            self.s.check_folder()
-            done = await asyncio.get_running_loop().run_in_executor(None, lambda: mm.complete_from_tables(directory))
-        except (OSError, ValueError) as err:
-            say(self.complete_msg, f"Not filled in: {html.escape(str(err))}", FAIL_COLOR)
-            return []
-        finally:
-            self.complete_btn.disabled = False
-        self._changed()
-        if done:
-            self.complete_msg.object = '<ul class="done">' + "".join(f"<li>{html.escape(d)}</li>" for d in done) + "</ul>"
+    def _order(self, n: int) -> None:
+        """With several sites, whose positions differ, their spreadsheet comes before the form; with one, it is folded away."""
+        if self.several == (n > 1):                  # laid out already: a panel someone opened stays open
+            return
+        self.several = n > 1
+        if n > 1:
+            self.sheet_card.title, self.sheet_card.collapsed = "Import a site table", False
+            self.body.objects = [self.sheet_card, self.form_card]
         else:
-            say(self.complete_msg, "The tables have nothing more to give: describe the sites below, then try again.")
-        return done
+            self.sheet_card.title, self.sheet_card.collapsed = "Import a site table", True
+            self.body.objects = [self.form_card, self.sheet_card]
+        self.form_card.title = "Values shared by sites" if n > 1 else "Site metadata"
 
     # ----- the form --------------------------------------------------------------------------------
-    def values(self) -> Dict[str, str]:
-        """Column -> what the form holds, lists colon-delimited, blanks left out."""
-        out = {}
-        for name in self.shown:
-            value = self.widgets[self.table][name].value
-            text = ":".join(value) if isinstance(value, (list, tuple)) else str(value or "").strip()
-            if text:
-                out[name] = text
+    def _text(self, name: str) -> str:
+        value = self.widgets[name].value
+        return ":".join(value) if isinstance(value, (list, tuple)) else str(value or "").strip()
+
+    def changes(self) -> Dict[str, str]:
+        """Column -> what was typed or picked since the form was filled; the cells of an age travel together."""
+        out = {n: self._text(n) for n in self.widgets if self._text(n) != self.start[n] and self._text(n)}
+        ages = {n: self._text(n) for n in AGE if self._text(n)}
+        if any(self._text(n) != self.start[n] for n in AGE) and set(ages) - {"age_unit"}:
+            out.update(ages)
         return out
 
     def _apply(self, event=None) -> bool:
-        table, values = self.table, self.values()
+        """Write what was changed into the sites: over a value they all shared, or into the blanks where they differ."""
+        values = self.changes()
         if not values:
-            say(self.form_msg, "Fill in at least one field first.", WARN_COLOR)
+            say(self.form_msg, "No changes to save.", WARN_COLOR)
             return False
-        wrong = [p for p in (value_problem(table, c, v) for c, v in values.items()) if p]
-        if any(c in values for c in ("age", "age_low", "age_high")) and "age_unit" not in values:
-            wrong.append("An age needs its unit")
-        if ("age_low" in values) != ("age_high" in values):
-            wrong.append("An age range needs both its ends")
+        wrong = [p for p in (value_problem("sites", c, v) for c, v in values.items()) if p]
+        if set(values) & {"age", "age_low", "age_high", "age_sigma"}:
+            if "age_unit" not in values:
+                wrong.append("An age requires a unit")
+            if ("age_low" in values) != ("age_high" in values):
+                wrong.append("Age min and age max must both be given")
         if wrong:
             say(self.form_msg, html.escape("; ".join(wrong)) + ".", FAIL_COLOR)
             return False
-        df, n = mm.fill_values(table, mm.editor_frame(self.s.directory, table).df, values,
-                               names=list(self.only.value) or None, replace=self.replace.value)
-        if not n:
-            say(self.form_msg, "Nothing written: those cells have values already. Tick “Replace values already there” "
-                "to write over them.", WARN_COLOR)
-            return False
-        if not self._save(table, df, self.form_msg):
-            return False
-        say(self.form_msg, f"{n} cell{'s' if n != 1 else ''} written into the {table} table.", OK_COLOR)
-        for name in values:
-            widget = self.widgets[table][name]
-            widget.value = [] if isinstance(widget.value, list) else ""
-        return True
-
-    def _rename(self, event=None) -> bool:
-        names = self._names()
-        chosen = list(self.only.value) or (names if len(names) == 1 else [])
-        if len(chosen) != 1:
-            say(self.form_msg, "Pick the one location to rename first.", WARN_COLOR)
-            return False
-        new = self.rename.value.strip()
+        names = list(self.only.value) or None
+        name, kind = values.pop("location", ""), values.pop("location_type", "")
+        kept = []
         try:
             self.s.check_folder()
-            mm.rename_location(self.s.directory, chosen[0], new)
+            if name:
+                self._move(name)
+            if values:
+                df = mm.editor_frame(self.s.directory, "sites").df
+                blanks = {c: v for c, v in values.items() if c in self.mixed or c in AGE and set(AGE) & set(self.mixed)}
+                df, _ = mm.fill_values("sites", df, {c: v for c, v in values.items() if c not in blanks}, names=names, replace=True)
+                df, _ = mm.fill_values("sites", df, blanks, names=names)
+                kept = [WORDS.get(c, (c,))[0] for c in blanks]
+                df, _ = mm.fold_longitudes(df)
+                mm.save_table(self.s.directory, "sites", df[mm.order_columns("sites", df.columns)])
+            if kind:
+                df = mm.editor_frame(self.s.directory, "locations").df
+                df, _ = mm.fill_values("locations", df, {"location_type": kind}, names=list(self._sites()["location"].unique()),
+                                       replace="location_type" not in self.mixed)
+                mm.save_table(self.s.directory, "locations", df[mm.order_columns("locations", df.columns)])
         except (OSError, ValueError) as err:
-            say(self.form_msg, f"Not renamed: {html.escape(str(err))}", FAIL_COLOR)
+            say(self.form_msg, f"Not saved: {html.escape(str(err))}", FAIL_COLOR)
             return False
         self._changed()
-        self.show("locations")
-        say(self.form_msg, f"{html.escape(chosen[0])} is now {html.escape(new)}, in every table.", OK_COLOR)
+        n = len(self.only.value) or len(self.only.options)
+        text = f"Saved for {n} site{'s' if n != 1 else ''}."
+        if kept:
+            text += (f" {html.escape(', '.join(kept))}: existing values were kept and blank cells filled. "
+                     "Use the table editor to change individual sites.")
+        say(self.form_msg, text, OK_COLOR)
         return True
+
+    def _move(self, name: str) -> None:
+        """Give the sites of the form this location: by renaming theirs when it is all of it, else by moving them."""
+        directory = self.s.directory
+        everything, mine = mm.editor_frame(directory, "sites").df, self._sites()
+        theirs = set(mine.get("location", pd.Series(dtype=str)))
+        rest = everything[~everything["site"].isin(set(mine["site"]))]
+        known = set(mm.editor_frame(directory, "locations").df.get("location", []))
+        if len(theirs) == 1 and not theirs & set(rest.get("location", [])) and name not in known and theirs <= known:
+            mm.rename_location(directory, theirs.pop(), name)
+            return
+        everything.loc[everything["site"].isin(set(mine["site"])), "location"] = name
+        mm.save_table(directory, "sites", everything[mm.order_columns("sites", everything.columns)])
+        mm.follow_site_locations(directory)
 
     # ----- the spreadsheet -------------------------------------------------------------------------
     def _template(self) -> io.BytesIO:
         # the byte-order mark is what makes Excel read the names as UTF-8
-        return io.BytesIO(mm.sheet_template(self.s.directory, self.table).encode("utf-8-sig"))
+        return io.BytesIO(mm.sheet_template(self.s.directory, TABLE).encode("utf-8-sig"))
 
     def _drop_sheet(self) -> None:
         self.sheet, self.sheet_name, self.mapping = None, "", {}
@@ -361,12 +477,12 @@ class EnrichView:
         name = self.upload.filename or ""
         try:
             if not worksheet:
-                names = mm.worksheets(self.upload.value, self.table)
+                names = mm.worksheets(self.upload.value, TABLE)
                 self.worksheet.visible = False           # filling it in is not a choice of the analyst's
                 self.worksheet.options = names
                 self.worksheet.value = worksheet = names[0] if names else ""
                 self.worksheet.visible = len(names) > 1
-            sheet = mm.read_sheet(self.upload.value, name, self.table, worksheet)
+            sheet = mm.read_sheet(self.upload.value, name, TABLE, worksheet)
         except ImportError:
             say(self.sheet_msg, "Excel files cannot be read here: save it as .csv.", FAIL_COLOR)
             return False
@@ -379,13 +495,13 @@ class EnrichView:
     def take_sheet(self, sheet: pd.DataFrame, name: str = "") -> None:
         """Offer a spreadsheet: each header with the column it seems to be, to correct before anything is written."""
         self.sheet, self.sheet_name = sheet, name
-        options = {"(leave out)": LEAVE_OUT, **{f"{c.name} — {c.label}": c.name for c in mm.columns(self.table).values()}}
-        guesses = self.guesses = mm.match_sheet(self.table, sheet)
+        options = {"(leave out)": LEAVE_OUT, **{f"{c.name} — {c.label}": c.name for c in mm.columns(TABLE).values()}}
+        guesses = self.guesses = mm.match_sheet(TABLE, sheet)
         self.mapping = {h: pn.widgets.Select(name=h, options=options, value=guesses[h], width=WIDTH) for h in sheet.columns}
         with LayoutHold.batch():
             self.mapping_box.objects = list(self.mapping.values())
             self.import_row.visible = True
-            self.import_btn.name = f"Bring in {len(sheet)} row{'s' if len(sheet) != 1 else ''}"
+            self.import_btn.name = f"Import {len(sheet)} row{'s' if len(sheet) != 1 else ''}"
         self._say_sheet()
 
     def _name_sheet(self, name: Optional[str]) -> None:
@@ -395,24 +511,24 @@ class EnrichView:
             self._say_sheet()
 
     def _say_sheet(self) -> None:
-        guesses, key = self.guesses, mm.NAME_COLUMN[self.table]
+        guesses, key = self.guesses, mm.NAME_COLUMN[TABLE]
         left = [h for h, c in guesses.items() if not c]
-        text = f"{html.escape(self.sheet_name or 'The file')}: {len(self.sheet)} rows. Check which MagIC column each of its columns goes to."
+        text = f"{html.escape(self.sheet_name or 'The file')}: {len(self.sheet)} rows. Check the column assignments."
         if left:
-            text += f" Not recognised, so left out: {html.escape(', '.join(left))}."
+            text += f" Not assigned: {html.escape(', '.join(left))}."
         if key not in guesses.values():
-            text += f" <b>Choose the one that holds the {key} names.</b>"
+            text += f" <b>Assign the column with the {key} names.</b>"
         say(self.sheet_msg, text, WARN_COLOR if key not in guesses.values() else "")
 
     def _import(self, event=None) -> Optional[mm.SheetReport]:
         if self.sheet is None:
             return None
-        table = self.table
+        table = TABLE
         mapping = {h: w.value for h, w in self.mapping.items()}
         chosen = [c for c in mapping.values() if c]
         twice = sorted({c for c in chosen if chosen.count(c) > 1})
         if twice:
-            say(self.sheet_msg, f"Two spreadsheet columns go to {html.escape(', '.join(twice))}: leave one out.", FAIL_COLOR)
+            say(self.sheet_msg, f"More than one column is assigned to {html.escape(', '.join(twice))}.", FAIL_COLOR)
             return None
         try:
             df, report = mm.merge_sheet(table, mm.editor_frame(self.s.directory, table).df, self.sheet, mapping,
@@ -421,21 +537,21 @@ class EnrichView:
             say(self.sheet_msg, html.escape(str(err)[:1].upper() + str(err)[1:]) + ".", FAIL_COLOR)
             return None
         if not report.matched:
-            say(self.sheet_msg, f"None of the names in {html.escape(self.sheet_name)} is a {table[:-1]} here "
-                f"(it has {html.escape(', '.join(report.unmatched[:4]))}; the study has {html.escape(', '.join(report.absent[:4]))}).",
+            say(self.sheet_msg, f"No {table[:-1]} names in {html.escape(self.sheet_name)} match the study "
+                f"(file: {html.escape(', '.join(report.unmatched[:4]))}; study: {html.escape(', '.join(report.absent[:4]))}).",
                 FAIL_COLOR)
             return None
         if report.cells and not self._save(table, df, self.sheet_msg):
             return None
         lines = [f"{report.cells} cells written into {len(report.matched)} {table}"]
         if report.unmatched:
-            lines.append(f"not in the study, so not used: {', '.join(report.unmatched[:10])}"
+            lines.append(f"not in the study, ignored: {', '.join(report.unmatched[:10])}"
                          + (f" and {len(report.unmatched) - 10} more" if len(report.unmatched) > 10 else ""))
         if report.absent:
             lines.append(f"not in the spreadsheet: {', '.join(report.absent[:10])}"
                          + (f" and {len(report.absent) - 10} more" if len(report.absent) > 10 else ""))
         for column, items in report.unknown.items():
-            lines.append(f"not in MagIC's list for {column}, kept as typed: {', '.join(items[:10])}")
+            lines.append(f"not in the MagIC vocabulary for {column}, kept as entered: {', '.join(items[:10])}")
         self._drop_sheet()
         warn = bool(report.unmatched or report.unknown)
         self.sheet_msg.object = (f'<ul class="done" style="color:{WARN_COLOR if warn else OK_COLOR}">'
@@ -448,8 +564,7 @@ class EnrichView:
             self.s.check_folder()
             df, _ = mm.fold_longitudes(df)
             mm.save_table(self.s.directory, table, df[mm.order_columns(table, df.columns)])
-            if table == "sites":
-                mm.follow_site_locations(self.s.directory)
+            mm.follow_site_locations(self.s.directory)
         except (OSError, ValueError) as err:
             say(pane, f"Not saved: {html.escape(str(err))}", FAIL_COLOR)
             return False
@@ -457,33 +572,22 @@ class EnrichView:
         return True
 
     def _changed(self) -> None:
-        """The tables were written: the session reads them again and the validator is asked again."""
-        self.s.load(self.s.directory)
+        """The tables were written: what they can now give each other is filled in, and the page follows."""
+        if self.s.directory and self.s.inventory.tables:
+            try:
+                self.filled = list(dict.fromkeys(self.filled + mm.complete_from_tables(self.s.directory)))
+            except (OSError, ValueError) as err:
+                say(self.form_msg, f"Could not fill in from the tables: {html.escape(str(err))}", FAIL_COLOR)
+            self.s.load(self.s.directory)
         self.check()
+        self.show()
 
     # ----- layout ------------------------------------------------------------------------------------
-    def _sheet_note(self, word: str) -> str:
-        return step_html("From a spreadsheet", f"One row per {word}, with a column of {word} names. CSV, tab-delimited or Excel "
-                         f"(.xlsx). Start from the one below, which lists your {word}s and the columns MagIC requires, or bring "
-                         "your own, a filled-in FAIR template too: its headers are matched to MagIC's columns for you to check.")
-
     def panel(self) -> pn.Column:
-        def step(title, note):
-            return pn.pane.HTML(step_html(title, note), stylesheets=[NEEDS_CSS], sizing_mode="stretch_width")
         return pn.Column(
-            self.heading, self.verdict, self.needs_pane,
-            step("From the study’s own tables", "Site methods from the samples, specimens and measurements, a location’s bounds, ages and "
-                 "rock types from its sites, longitudes from 0 to 360. Only blank cells are filled. Press it again after "
-                 "describing the sites."),
-            pn.Row(self.complete_btn), self.complete_msg,
-            step("One description for many", "Choose sites or locations, fill in what they share, and write it into all of them "
-                 "or only those you pick. * is required by MagIC; an age is either one value or a low and a high."),
-            self.level, self.only, self.rename_row, self.fields, self.more,
-            pn.Row(self.apply_btn, self.replace), self.form_msg,
-            self.sheet_note,
-            pn.Row(self.template_btn, self.upload), self.worksheet, self.mapping_box, self.import_row, self.sheet_msg,
+            self.heading, self.verdict, self.checklist, self.next_btn, self.body, self.details,
             # room for an open pick-list at the foot of the page
-            sizing_mode="stretch_width", max_width=1100, min_height=900, margin=(18, 40, 120, 40),
+            sizing_mode="stretch_width", max_width=1080, min_height=900, margin=(18, 40, 120, 40),
         )
 
 

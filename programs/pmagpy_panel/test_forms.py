@@ -66,7 +66,16 @@ class TestWidgets:
         form.set_fields(FORMATS["cit"].fields)
         assert form.widgets["location"].value == "Hawaii" and form.widgets["specnum"].value == 2
         assert "sitename" in form.widgets and "codelist" not in form.widgets
-        assert len(form.panel()) == len(FORMATS["cit"].fields)
+        assert len(form.box) == len(FORMATS["cit"].fields)
+
+    def test_the_fields_not_named_first_are_folded_away(self):
+        form = Form()
+        form.set_fields(FORMATS["sio"].fields, first=("location", "samp_con"))
+        assert len(form.box) == 2 and form.rest_card.visible and form.rest_card.collapsed
+        assert set(form.values()) == {f.name for f in FORMATS["sio"].fields}                # folded, not left out
+        form.widgets["labfield"].value = 40
+        form.set_fields(FORMATS["sio"].fields, first=("location", "samp_con"))
+        assert form.widgets["labfield"] in list(form.box)                     # what was set by hand stays in sight
 
     def test_an_untouched_default_does_not_follow_into_a_format_that_defaults_the_other_way(self):
         form = Form(FORMATS["utrecht"].fields)                   # Utrecht specimens end in one character

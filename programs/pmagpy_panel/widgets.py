@@ -411,6 +411,22 @@ class LeaveGuard(JSComponent):
     """
 
 
+FOLD_CSS = """
+:host(.card) { border:1px solid #dfe3e8; border-radius:8px; box-shadow:none; background:#fff; padding-bottom:6px }
+.card-header { background:transparent !important; border:0; padding:8px 10px; justify-content:flex-start }
+.card-header-row, .card-header .bk-Column, .card-header h3 { text-align:left; justify-content:flex-start }
+.card-button { color:#4b5563 !important; opacity:1; width:auto; padding-right:6px }
+.card-button svg { stroke:currentColor !important }
+.card-header h3, .card-title { font-size:1rem; font-weight:600; margin:0 }
+"""
+
+
+def fold(*objects, title: str, collapsed: bool = True, **params) -> pn.Card:
+    """A part of a page under its own title, to open when it is wanted; quieter than Panel's card."""
+    return pn.Card(*objects, title=title, collapsed=collapsed, stylesheets=[FOLD_CSS],
+                   **{"sizing_mode": "stretch_width", "margin": (10, 10, 0, 10), **params})
+
+
 class FileDrop(JSComponent):
     """A box to drop files and folders into, or choose them from; hands them over all at once.
 
@@ -455,8 +471,8 @@ class FileDrop(JSComponent):
     export function render({ model }) {
       const box = document.createElement('div');
       box.className = 'drop';
-      box.innerHTML = '<div>Drop files or a folder here</div><div>or <button type="button">choose files</button> · ' +
-        '<button type="button">choose a folder</button></div><div class="status" role="status"></div>' +
+      box.innerHTML = '<div>Drop files or a folder here</div><div>or <button type="button">select files</button> · ' +
+        '<button type="button">select a folder</button></div><div class="status" role="status"></div>' +
         '<input type="file" multiple hidden><input type="file" webkitdirectory hidden>';
       const status = box.querySelector('.status');
       const inputs = box.querySelectorAll('input');
@@ -472,7 +488,7 @@ class FileDrop(JSComponent):
         }
         model.send_msg({ files: batch, last: true });
       }
-      const attempt = (work) => work.catch((error) => { status.textContent = `Could not read that: ${error.message || error}`; });
+      const attempt = (work) => work.catch((error) => { status.textContent = `Could not read the files: ${error.message || error}`; });
       box.querySelectorAll('button').forEach((button, i) => button.addEventListener('click', () => inputs[i].click()));
       inputs.forEach((input) => input.addEventListener('change', () => {
         const files = [...input.files].map((f) => [f.webkitRelativePath || f.name, f]);

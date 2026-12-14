@@ -10,7 +10,7 @@ folder in the browser's memory:
 2. *Convert*: :class:`~pmagpy_apps.convert.ConvertView`;
 3. *Plot*: :class:`~pmagpy_apps.inspector.InspectorView`, the data as measured, to
    see that the conversion read them right, before work goes into describing them;
-4. *Describe*: :class:`~pmagpy_apps.enrich.EnrichView`, or the tables cell by cell
+4. *Metadata*: :class:`~pmagpy_apps.enrich.EnrichView`, or the tables cell by cell
    in :class:`~pmagpy_apps.metadata.MetadataView`;
 5. *Validate*: :class:`~pmagpy_apps.validation.ValidationView`, MagIC's rules
    applied offline;
@@ -47,7 +47,7 @@ from pmagpy_panel import AppInfo, shell, text_on
 from pmagpy_panel.theme import MUTED_STYLE
 from pmagpy_panel.widgets import FileDrop, LayoutHold, LeaveGuard
 from .convert import CHOOSE, ConvertView
-from .enrich import NEEDS_CSS, EnrichView, FAIL_COLOR, OK_COLOR, WARN_COLOR, say, step_html
+from .enrich import NEEDS_CSS, EnrichView, FAIL_COLOR, OK_COLOR, WARN_COLOR, say, step_html, to_do
 from .home import CSS, HubSession
 from .inspector import InspectorView
 from .metadata import MetadataView
@@ -62,7 +62,7 @@ BUILD_FILE = "pmagpy_build.json"               # written by the site build: the 
 EXAMPLE_FOLDER = "example_lab_files"           # packed by the site build
 EXAMPLE_FORMAT = "cit"
 STEPS = ("files", "convert", "plot", "describe", "validate", "download")
-LABELS = {"files": "1 · Files", "convert": "2 · Convert", "plot": "3 · Plot", "describe": "4 · Describe",
+LABELS = {"files": "1 · Files", "convert": "2 · Convert", "plot": "3 · Plot", "describe": "4 · Metadata",
           "validate": "5 · Validate", "download": "6 · Download"}
 TABLE_FILES = {f"{t}.txt" for t in mu.UPLOAD_TABLES + ("contribution",)}
 SOURCE_URL = "https://github.com/PmagPy/PmagPy"
@@ -111,9 +111,9 @@ def feedback_url(format_label: str, step: str) -> str:
     Nothing else of the study is put in it: issues are public, and the file names and the settings are not ours to send.
     """
     commit = build_commit()
-    body = ("**What happened, and what did you expect?**\n\n\n\n"
-            "**What wrote the files?** (instrument, software, laboratory)\n\n\n\n"
-            "Issues are public: attach a file only if it may be.\n\n---\n"
+    body = ("**Problem** (what happened, and what was expected)\n\n\n\n"
+            "**Source of the files** (instrument, software, laboratory)\n\n\n\n"
+            "This report is public. Attach data files only if they can be shared.\n\n---\n"
             f"PmagPy Convert (beta), {PMAGPY}{f' ({commit[:8]})' if commit else ''}\n"
             f"File format: {format_label}\nStep: {step}\nBrowser: \n")
     return f"{SOURCE_URL}/issues/new?" + urlencode({"title": "PmagPy Convert: ", "body": body})
@@ -135,7 +135,7 @@ class Intake:
     def take(self, files: Dict[str, bytes]) -> None:
         twice = self._twice(files)
         if twice:
-            self.problems.append(f"There is more than one file called {twice} in these folders: drop one folder at a time")
+            self.problems.append(f"Duplicate file names in these folders: {twice}. Add one folder at a time.")
             return
         for name, data in sorted(files.items(), key=lambda item: item[0] not in TABLE_FILES):
             if isinstance(data, str):
@@ -209,9 +209,9 @@ class WebConvert:
 
         self.convert = ConvertView(self.session)
         self.convert.preview_btn.visible = False
-        self.convert.offer_validation = True
+        self.convert.offer_validation, self.convert.validate_at_once = True, False
         self.convert.new_folders = False         # the study is one folder: a dated one inside it would be another study
-        self.convert.validation_btn.name, self.convert.validation_btn.width = "Next: look at the data →", 230
+        self.convert.validation_btn.name, self.convert.validation_btn.width = "Next: plot data →", 230
         self.convert.validation_btn.button_type = "primary"
         self.inspector = InspectorView(self.session)
         self.enrich = EnrichView(self.session, on_checked=self._checked)
@@ -225,7 +225,7 @@ class WebConvert:
                                          margin=(6, 4)) for s in STEPS}
         for s, button in self.nav.items():
             button.on_click(lambda e, s=s: self.turn_to(s))
-        self.mode = pn.widgets.RadioButtonGroup(options={"Guided": "guided", "Edit the tables": "grid"}, value="guided",
+        self.mode = pn.widgets.RadioButtonGroup(options={"Form": "guided", "Table editor": "grid"}, value="guided",
                                                 button_type="default", button_style="outline", width=280, margin=(14, 40, 0, 40))
         self.mode.param.watch(lambda e: self._mode_changed(e.new), "value")
         self.enrich_page, self.grid_page = self.enrich.panel(), self.metadata.panel()
@@ -238,6 +238,7 @@ class WebConvert:
             page.visible = s == "files"
         self.inspector.root.visible = False
         self.convert.validation_btn.on_click(lambda e: self.turn_to("plot"))
+        self.enrich.next_btn.on_click(lambda e: self.turn_to("download"))
         self.feedback = pn.pane.HTML("", stylesheets=[HEADER_CSS], align="center", styles={"margin-left": "auto"})
         self.convert.format.param.watch(lambda e: self._refresh_feedback(), "value")
         self.session.param.watch(lambda e: self._study_changed(), "directory")
@@ -297,8 +298,8 @@ class WebConvert:
             button.disabled = s in ("plot", "describe", "validate", "download") and not self.has_tables or \
                 s == "convert" and not (self.has_tables or self.session.inventory.files)
 
-    def _checked(self, needs: List[mm.Need]) -> None:
-        n = len(needs)
+    def _checked(self, left: Dict[str, str]) -> None:
+        n = len(left)
         self.nav["describe"].name = LABELS["describe"] + (f" ({n} to do)" if n else " ✓" if self.has_tables else "")
 
     def _tables_stamp(self) -> tuple:
@@ -337,7 +338,7 @@ class WebConvert:
     # ----- 1 · files ---------------------------------------------------------------------------------
     def _files_page(self) -> pn.Column:
         self.drop = FileDrop(self.add_files, sizing_mode="stretch_width", max_width=640, margin=(8, 10))
-        self.example_btn = pn.widgets.Button(name="Try it with example files", button_type="default", width=200)
+        self.example_btn = pn.widgets.Button(name="Load example files", button_type="default", width=200)
         self.example_btn.on_click(lambda e: self.open_example())
         self.example_btn.visible = bool(example_files())
         self.clear_btn = pn.widgets.Button(name="Start over", button_type="default", width=130)
@@ -346,12 +347,11 @@ class WebConvert:
         self.next_btn.on_click(lambda e: self.turn_to("plot" if self.has_tables else "convert"))
         self.files_msg = pn.pane.HTML("", sizing_mode="stretch_width", min_height=22)
         self.files_pane = pn.pane.HTML("", stylesheets=[NEEDS_CSS], sizing_mode="stretch_width")
-        intro = ('<div class="home"><div class="section">PmagPy</div><h1>Lab files to MagIC, in your browser</h1></div>')
-        lead = ("Drop in the files your magnetometer or rock-magnetic instrument wrote. The page converts them to MagIC "
-                "tables, helps you describe the sites, checks the result with MagIC’s rules and gives you the file to upload. "
-                "<b>Your files stay on this computer</b>: everything runs in this tab, and nothing is kept when you close it.")
-        more = ("A .zip works too, and so does a MagIC contribution file or a .zip saved from the Download step, "
-                "to check it or carry on with it.")
+        intro = ('<div class="home"><div class="section">PmagPy</div><h1>Convert laboratory files to MagIC format</h1></div>')
+        lead = ("Converts magnetometer and rock-magnetic data files to MagIC tables, adds site and location metadata, "
+                "validates the tables and writes a file for upload to MagIC. <b>Files are processed on your computer</b>, in this "
+                "browser tab, and are not sent to a server. Closing the tab discards the study.")
+        more = ("Also accepted: .zip archives, MagIC contribution files, and the study archive from the Download step.")
         return pn.Column(
             pn.pane.HTML(intro, stylesheets=[CSS], sizing_mode="stretch_width"),
             pn.pane.HTML(f'<div style="max-width:760px;line-height:1.5">{lead}</div>', sizing_mode="stretch_width"),
@@ -359,9 +359,9 @@ class WebConvert:
             pn.pane.HTML(f'<div style="{MUTED_STYLE};max-width:760px">{more}</div>', sizing_mode="stretch_width"),
             pn.Row(self.next_btn, self.example_btn, self.clear_btn, margin=(8, 0, 0, 0)),
             self.files_msg, self.files_pane,
-            pn.pane.HTML(f'<div style="{MUTED_STYLE};max-width:760px;margin-top:30px">This is a <b>beta</b>: compare what it '
-                         "makes with what you know of your data before you upload it. If something is wrong, missing or "
-                         f"unclear, “Send feedback” at the top of the page opens a report on GitHub. {build_note()}</div>",
+            pn.pane.HTML(f'<div style="{MUTED_STYLE};max-width:760px;margin-top:30px"><b>Beta version.</b> '
+                         "Check the converted data against the original files before uploading to MagIC. Report problems with "
+                         f"“Send feedback” at the top of the page. {build_note()}</div>",
                          sizing_mode="stretch_width"),
             sizing_mode="stretch_width", max_width=1100, margin=(18, 40, 40, 40),
         )
@@ -386,13 +386,13 @@ class WebConvert:
         self.convert.format.value = EXAMPLE_FORMAT
         for name, value in FORMATS[EXAMPLE_FORMAT].examples[0][1].items():
             self.convert.form.widgets[name].value = value
-        say(self.files_msg, "Example files for one site, in the CIT format: the .sam file names the others and is the one to "
-            "convert. The next step is filled in for them.", OK_COLOR)
+        say(self.files_msg, "Example files loaded: one site, CIT format. The .sam file is the index of the specimen files and "
+            "is the file to convert. The conversion settings are filled in.", OK_COLOR)
 
     def start_over(self) -> None:
         """Empty the study; asks for a second click when there are tables to lose."""
-        if self.guard.active and not self.clear_btn.name.startswith("Yes"):
-            self.clear_btn.name, self.clear_btn.button_type, self.clear_btn.width = "Yes, discard everything", "danger", 200
+        if self.guard.active and not self.clear_btn.name.startswith("Confirm"):
+            self.clear_btn.name, self.clear_btn.button_type, self.clear_btn.width = "Confirm: discard all files", "danger", 200
             return
         shutil.rmtree(self.study)
         os.makedirs(self.study)
@@ -400,10 +400,10 @@ class WebConvert:
         self.session.load(self.study)
         self.convert.reset()
         self.convert.format.value = CHOOSE
-        self._checked([])
+        self._checked({})
         self.guard.active = False
         self._cancel_clear()
-        say(self.files_msg, "Everything was discarded.")
+        say(self.files_msg, "All files and tables discarded.")
 
     def _cancel_clear(self) -> None:
         self.clear_btn.name, self.clear_btn.button_type, self.clear_btn.width = "Start over", "default", 130
@@ -428,9 +428,9 @@ class WebConvert:
 
     # ----- 3 · plot ------------------------------------------------------------------------------------
     def _plot_page(self) -> pn.Column:
-        self.good_btn = pn.widgets.Button(name="Looks right: describe the study →", button_type="primary", width=280)
+        self.good_btn = pn.widgets.Button(name="Next: metadata →", button_type="primary", width=280)
         self.good_btn.on_click(lambda e: self.turn_to("describe"))
-        self.redo_btn = pn.widgets.Button(name="Not right? Convert again", button_type="default", width=220)
+        self.redo_btn = pn.widgets.Button(name="Change conversion settings", button_type="default", width=220)
         self.redo_btn.on_click(lambda e: self.convert_again())
         return pn.Column(self.inspector.panel(), pn.Row(self.good_btn, self.redo_btn, margin=(0, 40, 60, 40)),
                          sizing_mode="stretch_width")
@@ -439,31 +439,29 @@ class WebConvert:
         """Back to the Convert step, as it was filled in, for a conversion that replaces this one."""
         self.turn_to("convert")
         self.convert.append.value = False
-        self.convert._say("Change what was wrong (the naming convention, the units, the volume …) and convert again: "
-                          "the new tables replace these.")
+        self.convert._say("Change the settings and convert again. The new tables replace the existing ones.")
 
     # ----- 6 · download --------------------------------------------------------------------------------
     def _download_page(self) -> pn.Column:
         self.ready_pane = pn.pane.HTML("", stylesheets=[NEEDS_CSS], sizing_mode="stretch_width")
         self.magic_btn = pn.widgets.FileDownload(callback=self.magic_file, filename="MagIC_upload.txt",
-                                                 label="Download the MagIC upload file", button_type="primary", width=280)
+                                                 label="Download MagIC upload file", button_type="primary", width=280)
         self.zip_btn = pn.widgets.FileDownload(callback=self.study_zip, filename="MagIC_study.zip",
-                                               label="Download everything (.zip)", button_type="default", width=280)
+                                               label="Download study archive (.zip)", button_type="default", width=280)
         self.download_msg = pn.pane.HTML("", sizing_mode="stretch_width", min_height=22)
 
         def step(title, note):
             return pn.pane.HTML(step_html(title, note), stylesheets=[NEEDS_CSS], sizing_mode="stretch_width")
         return pn.Column(
-            pn.pane.HTML('<div class="home"><div class="section">Download</div><h1>Take it to MagIC</h1></div>',
+            pn.pane.HTML('<div class="home"><div class="section">Download</div><h1>Upload file and study archive</h1></div>',
                          stylesheets=[CSS], sizing_mode="stretch_width"),
             self.ready_pane,
-            step("For MagIC", "One text file with every table. Sign in at "
-                 f'<a href="{MAGIC_UPLOAD_URL}" target="_blank" rel="noopener">MagIC’s upload page</a> and choose it there: '
-                 "it goes into a private contribution of yours, to look over before you publish."),
+            step("MagIC upload file", "A single text file with all tables. Sign in at "
+                 f'<a href="{MAGIC_UPLOAD_URL}" target="_blank" rel="noopener">MagIC’s upload page</a> and select this file. '
+                 "It is stored as a private contribution, which can be reviewed before it is published."),
             self.magic_btn,
-            step("To keep, or to carry on later", "The tables, the files they came from and the record of how they were "
-                 "converted. Drop this .zip into step 1 another day and go on from here; PmagPy on your computer opens the "
-                 "unzipped folder too."),
+            step("Study archive", "A .zip with the tables, the original files and the conversion log. Load it in step 1 to continue "
+                 "editing, or open the unzipped folder with PmagPy."),
             self.zip_btn, self.download_msg,
             sizing_mode="stretch_width", max_width=1100, margin=(18, 40, 40, 40),
         )
@@ -479,10 +477,10 @@ class WebConvert:
         self.magic_btn.filename, self.zip_btn.filename = f"{stem}_MagIC.txt", f"{stem}.zip"
         self.download_msg.object = ""
         problems = mp.validation_problems(self.study, mm.STUDY_TABLES)
-        self._checked(mm.needs(self.study, problems))
+        self._checked(to_do(mm.needs(self.study, problems), self.enrich._unnamed()))
         rows = summary(problems, self.study)
         failing = any(r["error_rows"] or r["table_errors"] for r in rows)
-        more = " You can download it now, but MagIC will ask for these before it can be published." if failing else ""
+        more = " The file can be downloaded now; these items are required before publication." if failing else ""
         self.ready_pane.object = (f'<div style="color:{WARN_COLOR if failing else OK_COLOR};margin-top:6px">'
                                   f"{html.escape(verdict(rows))}{more}</div>")
 
