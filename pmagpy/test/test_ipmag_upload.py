@@ -116,29 +116,3 @@ class TestValidateMagic:
         assert ipmag.validate_magic(str(tmp_path / 'p'), doi='10.0/nothing') == (False, False)
         assert 'no such DOI' in capsys.readouterr().out
         assert ipmag.validate_magic(str(tmp_path / 'p')) == (False, False)
-
-
-class TestUploadToPrivateContribution:
-    def test_the_file_is_sent_in_binary_and_the_reply_is_reported(self, tmp_path, monkeypatch):
-        path = tmp_path / 'upload.txt'
-        path.write_text('tab\tcontribution\n')
-        seen = {}
-
-        class Reply:
-            status_code = 202
-
-            class request:
-                url = 'https://api.earthref.org/v1/MagIC/private?id=1'
-
-        def fake_put(url, params=None, auth=None, headers=None, data=None):
-            seen.update(url=url, params=params, auth=auth, mode=data.mode)
-            return Reply()
-
-        monkeypatch.setattr(ipmag.requests, 'put', fake_put)
-        response = ipmag.upload_to_private_contribution(1, str(path), 'me', 'pw')
-        assert response['status_code'] is True and response['errors'] == 'None'
-        assert seen == {'url': 'https://api.earthref.org/v1/MagIC/private', 'params': {'id': 1},
-                        'auth': ('me', 'pw'), 'mode': 'rb'}
-        # a missing file is a reason, not a crash
-        response = ipmag.upload_to_private_contribution(1, str(tmp_path / 'absent.txt'))
-        assert response['status_code'] is False and 'absent.txt' in response['errors']

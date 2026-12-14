@@ -6,9 +6,17 @@
 #  Author: Lori Jonestrask (mintblue87@gmail.com) .
 
 import json
+import numpy as np
 import pandas as pd
 from pmagpy.data_model3 import DataModel
 from . import maps
+
+
+def _as_int(values):
+    """
+    Truncate numbers to integers, keeping blanks as missing (<NA>) rather than failing.
+    """
+    return np.trunc(pd.to_numeric(values, errors='coerce')).astype('Int64')
 
 
 def mapping(dictionary, mapping):
@@ -493,23 +501,19 @@ def convert_site_dm3_table_intensity(sites_df):
     """
     # now for the intensities
     has_vadms, has_vdms = False, False
-    if 'int_abs' not in sites_df:
-        sites_df['int_abs'] = None
-    if 'int_n_samples' not in sites_df:
-        sites_df['int_n_samples'] = None
-    int_df = sites_df.copy().dropna(subset=['int_abs'])
-    if not len(int_df):
-        return pd.DataFrame()
-    int_df['int_n_samples'] = int_df['int_n_samples'].fillna(0).values.astype('int')
+    sites_df = sites_df.copy()
+    for col in ['int_abs', 'int_abs_sigma', 'int_abs_sigma_perc', 'int_n_samples']:
+        if col not in sites_df:
+            sites_df[col] = np.nan
+    int_df = sites_df.dropna(subset=['int_abs'])
+    int_df['int_n_samples'] = _as_int(int_df['int_n_samples'])
     if len(int_df) > 0:
         int_df['int_abs_uT'] = 1e6*int_df.int_abs.values  # convert to uT
         int_df['int_abs_sigma_uT'] = 1e6 * \
             int_df.int_abs_sigma.values  # convert to uT
-        int_df['int_abs_uT'] = int_df['int_abs_uT'].values.astype('int')
-        int_df['int_abs_sigma_uT'] = int_df['int_abs_sigma_uT'].values.astype(
-            'int')
-        int_df['int_abs_sigma_perc'] = int_df['int_abs_sigma_perc'].values.astype(
-            'int')
+        int_df['int_abs_uT'] = _as_int(int_df['int_abs_uT'])
+        int_df['int_abs_sigma_uT'] = _as_int(int_df['int_abs_sigma_uT'])
+        int_df['int_abs_sigma_perc'] = _as_int(int_df['int_abs_sigma_perc'])
 
         IntCols = ["Site", "N", "B", "B sigma", "sigma (%)"]
         if 'vadm' in int_df.columns:
@@ -521,6 +525,10 @@ def convert_site_dm3_table_intensity(sites_df):
             test_vdm = int_df.dropna(subset=['vdm'])
             if len(test_vdm) > 0:
                 has_vdms = True
+
+        for col in ['vadm_sigma', 'vdm_sigma']:
+            if col not in int_df:
+                int_df[col] = np.nan
 
         if has_vadms:
             IntCols.append("VADM")
@@ -539,16 +547,16 @@ def convert_site_dm3_table_intensity(sites_df):
             int_df['vadm_ZAm2'] = 1e-21*int_df.vadm.values
             int_df['vadm_sigma_ZAm2'] = 1e-21*int_df.vadm_sigma.values
             int_df = int_df[['site', 'int_n_samples', 'int_abs_uT', 'int_abs_sigma_uT',
-                             'int_abs_sigma_perc', 'vadm_ZAm2', 'vadm_ZAm2_sigma']]
+                             'int_abs_sigma_perc', 'vadm_ZAm2', 'vadm_sigma_ZAm2']]
         if not has_vadms and has_vdms:
             int_df.sort_values(by=['site', 'vdm'],
                                ascending=False, inplace=True)
             int_df.drop_duplicates(subset=['int_abs_uT', 'site'], inplace=True)
-            int_df['vdm_ZAm2'] = 1e-21*int_df.vdm.values()
-            int_df['vdm_sigma_ZAm2'] = 1e-21*int_df.vdm_sigma.values()
+            int_df['vdm_ZAm2'] = 1e-21*int_df.vdm.values
+            int_df['vdm_sigma_ZAm2'] = 1e-21*int_df.vdm_sigma.values
 
             int_df = int_df[['site', 'int_n_samples', 'int_abs_uT', 'int_abs_sigma_uT',
-                             'int_abs_sigma_perc', 'vdm_ZAm2', 'vdm_ZAm2_sigma']]
+                             'int_abs_sigma_perc', 'vdm_ZAm2', 'vdm_sigma_ZAm2']]
         if has_vadms and has_vdms:
             int_df.sort_values(by=['site', 'vadm'],
                                ascending=False, inplace=True)
@@ -584,8 +592,8 @@ def convert_site_dm3_table_directions(sites_df):
     # directional
     # do directional stuff first
     # a few things need cleaning up
-    if 'dir_dec' not in sites_df or 'dir_inc' not in sites_df:   # no directions at all
-        return pd.DataFrame()
+    if not {'dir_dec', 'dir_inc'}.issubset(sites_df.columns):
+        return sites_df.iloc[0:0]
     dir_df = sites_df.copy().dropna(
         subset=['dir_dec', 'dir_inc'])  # delete blank directions
     # sort by absolute value of vgp_lat in order to eliminate duplicate rows for
@@ -599,11 +607,11 @@ def convert_site_dm3_table_directions(sites_df):
 
         for col in ['dir_n_samples', 'dir_tilt_correction']:
             if col in dir_df.columns:
-                dir_df[col] = dir_df[col].values.astype('int')
+                dir_df[col] = _as_int(dir_df[col])
 
         columns = [c for c in columns if c in dir_df.columns]   # in publication order, not the file's
         has_vgps = False
-        if 'vgp_lat' in dir_df.columns:
+        if {'vgp_lat', 'vgp_lon'}.issubset(dir_df.columns):
             test_vgp = dir_df.dropna(subset=['vgp_lat', 'vgp_lon'])
             if len(test_vgp) > 0:
                 has_vgps = True
@@ -618,8 +626,8 @@ def convert_site_dm3_table_directions(sites_df):
         else:
             dir_df.drop_duplicates(
                 subset=['dir_dec', 'dir_inc', 'site'], inplace=True)
-            dir_df = dir_df[['site', 'dir_tilt_correction', 'dir_dec', 'dir_inc',
-                             'dir_n_samples', 'dir_k', 'dir_r', 'dir_alpha95']]
+            dir_df = dir_df[[col for col in dm3_to_readable if col in dir_df.columns
+                             and col not in ('vgp_lat', 'vgp_lon')]]
         dir_df.rename(dm3_to_readable, axis='columns', inplace=True)
         dir_df.sort_values(by=['Site'], inplace=True, ascending=True)
         new_cols = list(dir_df.columns.drop('Site'))
@@ -644,18 +652,18 @@ def convert_specimen_dm3_table(spec_df):
     dm3_columns = list(meas_group)+list(pint_group)+list(arai_group)
     dm3_columns = filter(lambda x: '_rel' not in x, dm3_columns)
     # apply to specimen dataframe
-    meas_group_columns = list(spec_df.columns.intersection(meas_group))
+    meas_group_columns = [col for col in meas_group if col in spec_df.columns]
     pint_group_columns = list(spec_df.columns.intersection(pint_group))
     arai_group_columns = list(spec_df.columns.intersection(arai_group))
-    columns = [c for c in ('specimen', 'sample') if c in spec_df.columns]+meas_group_columns + \
-        pint_group_columns+arai_group_columns
+    columns = [col for col in ['specimen', 'sample'] if col in spec_df.columns] + \
+        meas_group_columns + pint_group_columns+arai_group_columns
     spec_df = spec_df.copy()[columns]
     muT_list = ['int_abs', 'int_abs_sigma', 'int_treat_dc_field']
     meas_list = ['meas_step_min', 'meas_step_max']
     for el in muT_list:
         if el in columns:
             spec_df[el] = 1e6*spec_df[el]
-    if 'meas_step_unit' in columns:
+    if set(meas_group).issubset(columns):
         for el in meas_list:
             spec_df.loc[spec_df['meas_step_unit'] == 'K', el] = spec_df[el]-273
             spec_df.loc[spec_df['meas_step_unit'] == 'T', el] = 1e3*spec_df[el]

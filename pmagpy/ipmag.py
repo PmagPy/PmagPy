@@ -5872,6 +5872,63 @@ def contribution_to_magic(contribution, dir_path='.'):
     upload_magic(dir_path=dir_path, input_dir_path=dir_path)
     
 
+EARTHREF_MAGIC_API = 'https://api.earthref.org/v1/MagIC/{}'
+# (connect, read) timeouts in seconds for EarthRef API requests, so that a
+# stalled connection returns an error instead of blocking indefinitely
+EARTHREF_TIMEOUT = (10, 300)
+
+
+def _earthref_request(request_function, endpoint, response, **kwargs):
+    """
+    Send a request to the EarthRef MagIC API.
+
+    Args:
+        request_function (function): requests.post, requests.put or
+            requests.delete
+        endpoint (str): path after .../v1/MagIC/, e.g. 'private/validate'
+        response (dict): the calling function's response dict; 'url' is set
+            to the URL requested, and 'errors' to the reason if the request
+            could not be completed
+        **kwargs: passed on to request_function (e.g. params, auth, files)
+
+    Returns:
+        requests.models.Response, or None if no response was received
+        (connection error or timeout)
+    """
+    try:
+        api_response = request_function(EARTHREF_MAGIC_API.format(endpoint),
+                                         timeout=EARTHREF_TIMEOUT, **kwargs)
+    except requests.exceptions.RequestException as e:
+        response['errors'] = str(e)
+        return None
+    response['url'] = api_response.request.url
+    return api_response
+
+
+def _earthref_error(api_response, contribution_id=None):
+    """
+    Get the error message from a failed EarthRef API response.
+
+    Args:
+        api_response (requests.models.Response): response from the EarthRef API
+        contribution_id (int): ID of the contribution requested, used in the
+            message for HTTP 204 (no matching private contribution)
+
+    Returns:
+        str: the first message in the response's JSON "errors" list, or
+        "HTTP <status code>" if the body has no such message (e.g. it is
+        empty or not JSON)
+    """
+    if api_response.status_code == 204:
+        if contribution_id is None:
+            return 'No matching private contribution (HTTP 204)'
+        return 'No private contribution with ID {} in your private workspace (HTTP 204)'.format(contribution_id)
+    try:
+        return api_response.json()['errors'][0]['message']
+    except (ValueError, KeyError, IndexError, TypeError):
+        return 'HTTP {}'.format(api_response.status_code)
+
+
 def create_private_contribution(username="",password=""):
     """
     Create a private contribution on earthref.org/MagIC.
@@ -5883,41 +5940,37 @@ def create_private_contribution(username="",password=""):
             password for username
 
     Returns:
-        **response** API requests.models.Response
-            response.status_code: bool
+        **response** dict
+            response['status_code'] : bool
                 True : successful creation of private workspace
             response['url'] : str
                 URL of request
             response['method'] : str
                 'POST'
-            response['id'] : str
-                if successful, MagIC ID number created
+            response['id'] : int
+                if successful, MagIC ID number created; otherwise None
             response['errors'] : str
-                if unsuccessful, error message
+                if unsuccessful, error message; otherwise None
     """
-    api = 'https://api.earthref.org/v1/MagIC/{}'
     response={}
     response['status_code']=False
     response['errors']='Failed to contact database'
-    response['status_code']=False
     response['method']='POST'
-    try:
-        create_response = requests.post(api.format('private'), auth=(username, password))
-        if create_response.status_code==201:
-            response['status_code']=True
-            response['errors']=None
-            response['method']='POST'
-            response['url']=create_response.request.url
+    response['id']=None
+    create_response = _earthref_request(requests.post, 'private', response,
+                                        auth=(username, password))
+    if create_response is None:
+        return response
+    if create_response.status_code==201:
+        try:
             response['id']=create_response.json()['id']
-        else:
-            response['status_code']=False
-            response['method']='POST'
-            response['url']=create_response.request.url
-            response['id']='None'
-            response['errors']=create_response.json()['errors'][0]['message']
-    except Exception as e:
-        print("Error creating private contribution:", e)
-        pass
+        except (ValueError, KeyError, TypeError):
+            response['errors']='Contribution created, but its ID could not be read from the response'
+            return response
+        response['status_code']=True
+        response['errors']=None
+    else:
+        response['errors']=_earthref_error(create_response)
     return response
 
 
@@ -5933,156 +5986,185 @@ def delete_private_contribution(contribution_id,username="",password=""):
         password : str
             password for username
 
-    Returns:   
-        **response** (API requests.models.Response)
-            response.status_code: bool
-                True : successful creation of private workspace
+    Returns:
+        **response** dict
+            response['status_code'] : bool
+                True : successful deletion of the private contribution
             response['url'] : str
                 URL of request
-            response['method'] : 
+            response['method'] :
                 'DELETE'
-            response['id'] : str
-                if successful, MagIC ID contribution deleted
+            response['id'] : int
+                if successful, MagIC ID contribution deleted; otherwise None
             response['errors'] : str
-                if unsuccessful, error message
+                if unsuccessful, error message; otherwise None
     """
-    api = 'https://api.earthref.org/v1/MagIC/{}'
     response={}
     response['status_code']=False
     response['errors']='Failed to contact database'
     response['method']='DELETE'
-    try:
-        delete_response = requests.delete(api.format('private'),
-                                          params={'id':contribution_id},
-                                          auth=(username, password))
-        if delete_response.status_code==200:
-            response['status_code']=True
-            response['url']=delete_response.request.url
-            response['id']=contribution_id
-            response['errors']='None'
-        else:
-            response['status_code']=False
-            response['url']=delete_response.request.url
-            response['id']='None'
-            response['errors']=delete_response.json()['errors'][0]['message']
-    except Exception as e:
-        print("Error deleting private contribution:", e)
-        pass
+    response['id']=None
+    delete_response = _earthref_request(requests.delete, 'private', response,
+                                        params={'id': contribution_id},
+                                        auth=(username, password))
+    if delete_response is None:
+        return response
+    if delete_response.status_code==200:
+        response['status_code']=True
+        response['id']=contribution_id
+        response['errors']=None
+    else:
+        response['errors']=_earthref_error(delete_response, contribution_id)
     return response
 
 
-def upload_to_private_contribution(contribution_id, upload_file,username="",password=""):
+def upload_to_private_contribution(contribution_id, upload_file,username="",password="",wait=5):
     """
-    Upload to a private contribution on earthref.org/MagIC.
+    Upload a file to a private contribution on earthref.org/MagIC, replacing
+    the contribution's tables with those of the file.
+
+    The EarthRef API (https://api.earthref.org/v1/openapi.yaml) takes the file
+    as multipart/form-data in a field named "file"; a text/plain body is
+    rejected with HTTP 500. The API accepts the upload (HTTP 202) and then
+    processes it asynchronously, with no way to ask when processing has
+    finished. After a successful upload this function therefore waits `wait`
+    seconds before returning, so that validating or downloading the
+    contribution next sees the new tables.
 
     Parameters
     ----------
     contribution_id: int
-        ID of MagIC contribution to delete
+        ID of the private MagIC contribution to upload to
     upload_file: str
-        file to upload (complete path)
+        file to upload (complete path), e.g. one written by ipmag.upload_magic
     username : str
         personal username for MagIC
     password : str
         password for username
+    wait : float
+        seconds to wait after a successful upload for the API to process it
+        (default 5); increase this for large files, or set 0 to return at once
 
     Returns
-    ---------
-    response: API requests.models.Response
-        response.status_code: bool
-            True : successful creation of private workspace
+    -------
+    response: dict
+        response['status_code']: bool
+            True : successful upload
         response['url'] : str
             URL of request
         response['method']='PUT'
         response['errors'] : str
-            if unsuccessful, error message
+            if unsuccessful, error message; otherwise None
+        response['id'] : int
+            if successful, ID of the private contribution uploaded to (a new
+            one when contribution_id is that of a public contribution);
+            otherwise None
     """
-    api = 'https://api.earthref.org/v1/MagIC/{}'
     response={}
     response['status_code']=False
     response['errors']='Failed to contact database'
     response['method']='PUT'
     response['upload_file']=upload_file
-    upload_response = None
+    response['id']=None
     try:
-        # binary mode takes no encoding: open(..., 'rb', encoding=...) raised before any request was made
-        with open(upload_file, 'rb') as f:
-            upload_response = requests.put(api.format('private'),
-                                          params={'id':contribution_id},
-                                          auth=(username, password),
-                                          headers={'Content-Type': 'text/plain'},
-                                          data=f)
-        response['url']=upload_response.request.url
-        if upload_response.status_code==202:
-            response['status_code']=True
-            response['errors']='None'
-        else:
-            response['status_code']=False
-            try:
-                response['errors']=upload_response.json()['errors'][0]['message']
-            except Exception:
-                response['errors']='HTTP {}'.format(upload_response.status_code)
-    except Exception as e:
-        print ('trouble uploading:', e)
-        response['errors']=str(e)
+        f = open(upload_file, 'rb')
+    except OSError as e:
+        response['errors'] = str(e)
+        return response
+    with f:
+        upload_response = _earthref_request(requests.put, 'private', response,
+                                            params={'id': contribution_id},
+                                            auth=(username, password),
+                                            files={'file': (os.path.basename(upload_file), f, 'text/plain')})
+    if upload_response is None:
+        return response
+    if upload_response.status_code==202:
+        response['status_code']=True
+        response['errors']=None
+        # the API creates a new private contribution when the ID given is a
+        # public one, and returns the new ID
+        try:
+            body=upload_response.json()
+        except ValueError:
+            body=None
+        response['id']=body.get('id', contribution_id) if isinstance(body, dict) else contribution_id
+        if wait:
+            time.sleep(wait)
+    else:
+        response['errors']=_earthref_error(upload_response, contribution_id)
     return response
 
 
 def validate_private_contribution(contribution_id,username="",password="",verbose=True):
     """
-    validate private contribution in MagIC
+    Validate a private contribution on earthref.org/MagIC.
+
+    Uploads are processed asynchronously and the EarthRef API does not report
+    when processing has finished, so validating too soon after an upload can
+    check the contribution's previous tables. upload_to_private_contribution
+    waits for processing (see its `wait` argument) before returning.
 
     Parameters
     ----------
     contribution_id: int
-        ID of MagIC contribution to delete
+        ID of the private MagIC contribution to validate
     username : str
         personal username for MagIC
     password : str
         password for username
     verbose : bool
-        if True, print error messages
+        if True, print the validation errors and warnings, or the reason
+        validation failed
 
     Returns
-    ---------
-    response: API requests.models.Response
-        response.status_code: bool
+    -------
+    response: dict
+        response['status_code']: bool
             True : successful validation of private workspace
         response['url'] : str
             URL of request
-        response['results'] : dictionary of validation results
-        response['method']='POST'
+        response['validation_results'] : list of validation errors
+            (empty if there are none; None if validation did not run)
+        response['validation_warnings'] : list of validation warnings
+            (empty if there are none; None if validation did not run)
+        response['method']='PUT'
         response['errors'] : str
-            if unsuccessful, error message
+            if unsuccessful, error message; otherwise None
     """
-    api = 'https://api.earthref.org/v1/MagIC/{}'
-    import json
     response={}
     response['status_code']=False
     response['errors']='Failed to contact database'
-    response['method']='POST'
+    response['method']='PUT'
     response['contribution_id']=contribution_id
-    try:
-        create_response = requests.put(api.format('private/validate'),
-                                          params={'id':contribution_id},
+    response['validation_results']=None
+    response['validation_warnings']=None
+    validate_response = _earthref_request(requests.put, 'private/validate', response,
+                                          params={'id': contribution_id},
                                           auth=(username, password))
-        if create_response.status_code==200:
+    # if validate_response is None the request failed and response['errors']
+    # already holds the reason
+    if validate_response is not None and validate_response.status_code==200:
+        try:
+            validation=validate_response.json()['validation']
+        except (ValueError, KeyError, TypeError):
+            validation=None
+        if isinstance(validation, dict):
+            # the API may send null rather than an empty list
+            response['validation_results']=validation.get('errors') or []
+            response['validation_warnings']=validation.get('warnings') or []
             response['status_code']=True
-            response['url']=create_response.request.url
-            response['errors']='None'
-            errors_dict=json.loads(create_response.text)
-            response['validation_results']=errors_dict['validation']['errors']
-            if verbose:
-                print('Validated contribution with ID', contribution_id, ':\n', response['validation_results'])
+            response['errors']=None
         else:
-            response['status_code']=False
-            response['url']=create_response.request.url
-            response['errors']=create_response.json()['errors'][0]['message']
-            response['validation_results']='None'
-            print('A private contribution with ID', contribution_id,
-                  ' could not be found in your private workspace for validation\n')
-    except Exception as e:
-        print ('trouble validating:', e)
+            response['errors']='Validation result could not be read from the response (HTTP 200)'
+    elif validate_response is not None:
+        response['errors']=_earthref_error(validate_response, contribution_id)
+    if verbose:
+        if response['status_code']:
+            print('Validated contribution with ID', contribution_id)
+            print('Errors:', response['validation_results'])
+            print('Warnings:', response['validation_warnings'])
+        else:
+            print('Trouble validating contribution with ID', contribution_id, ':', response['errors'])
     return response
 
 
@@ -8239,6 +8321,41 @@ def curie(path_to_file='.', file_name='', magic=False,
     plt.show()
 
 
+def _criterion_value(value):
+    """
+    Convert a selection criterion read from a table to a number if it is one.
+
+    Parameters:
+        value : str
+            the criterion value as read from the criteria table
+
+    Returns:
+        float, or the value unchanged if it is not a number (e.g. 'l' for a
+        direction type)
+    """
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return value
+
+
+def _latex_escape(text):
+    """
+    Escape the characters of a table cell that LaTeX treats as special.
+
+    Parameters:
+        text : str
+            the text of the cell
+
+    Returns:
+        str, safe to write into a LaTeX table
+    """
+    replacements = {'\\': r'\textbackslash{}', '&': r'\&', '%': r'\%', '$': r'\$',
+                    '#': r'\#', '_': r'\_', '{': r'\{', '}': r'\}',
+                    '~': r'\textasciitilde{}', '^': r'\textasciicircum{}'}
+    return ''.join(replacements.get(char, char) for char in str(text))
+
+
 def pmag_results_extract(res_file="pmag_results.txt", crit_file="", spec_file="",
                          age_file="", latex=False, grade=False, WD="."):
     """
@@ -8290,8 +8407,8 @@ def pmag_results_extract(res_file="pmag_results.txt", crit_file="", spec_file=""
         Crits = []
     SiteCols = ["Site", "Location",
                 "Lat. (N)", "Long. (E)", "Age ", "Age sigma", "Units"]
-    SiteKeys = ["er_site_names", "average_lat", "average_lon", "average_age",
-                "average_age_sigma", "average_age_unit"]
+    SiteKeys = ["er_site_names", "er_location_names", "average_lat", "average_lon",
+                "average_age", "average_age_sigma", "average_age_unit"]
     DirCols = ["Site", 'Comp.', "perc TC", "Dec.", "Inc.", "Nl", "Np", "k    ", "R", "a95",
                "PLat", "PLong"]
     DirKeys = ["er_site_names", "pole_comp_name", "tilt_correction", "average_dec", "average_inc",
@@ -8329,15 +8446,21 @@ def pmag_results_extract(res_file="pmag_results.txt", crit_file="", spec_file=""
                    'average_int_n', 'average_int_nn', 'vgp_dp', 'vgp_dm', 'vgp_sigma',
                    'vgp_alpha95', 'vgp_n', 'vdm_sigma', 'vdm_n', 'vadm_sigma', 'vadm_n']
     if crit_file:
-        crit = Crits[0]  # get a list of useful keys
-        for key in list(crit.keys()):
-            if key not in AllowedKeys:
-                del(crit[key])
-        for key in list(crit.keys()):
-            if (not crit[key]) or (eval(crit[key]) > 1000) or (eval(crit[key]) == 0):
-                # get rid of all blank or too big ones or too little ones
-                del(crit[key])
-        CritKeys = list(crit.keys())
+        # keep the useful criteria of every row, not blank, too big or too little ones
+        CritKeys = []
+        UsedCrits = []
+        for crit in Crits:
+            used = {}
+            for key, val in crit.items():
+                value = _criterion_value(val)
+                if key in AllowedKeys and val and not (
+                        isinstance(value, float) and (value > 1000 or value == 0)):
+                    used[key] = val
+                    if key not in CritKeys:
+                        CritKeys.append(key)
+            if used:
+                UsedCrits.append(used)
+        Crits = UsedCrits
     if spec_file:
         Specs, file_type = pmag.magic_read(spec_file)
         fsp = open(Specout, 'w')  # including specimen intensities if desired
@@ -8351,7 +8474,7 @@ def pmag_results_extract(res_file="pmag_results.txt", crit_file="", spec_file=""
             SpecCols.append('Grade')
             SpecKeys.append('specimen_grade')
         for x in Xtra:  # put in the new intensity keys if present
-            if x in list(Specs[0].keys()):
+            if Specs and x in list(Specs[0].keys()):
                 SpecKeys.append(x)
                 newkey = ""
                 for k in x.split('_')[1:]:
@@ -8393,76 +8516,79 @@ def pmag_results_extract(res_file="pmag_results.txt", crit_file="", spec_file=""
         for k in range(len(SiteCols)):
             fstring = fstring + 'r'
         sf.write(fstring + '}\n')
-        sf.write(r'\hline\n')
+        sf.write('\\hline\n')
         fstring = tabstring
         for k in range(len(DirCols)):
             fstring = fstring + 'r'
         f.write(fstring + '}\n')
-        f.write(r'\hline\n')
+        f.write('\\hline\n')
         fstring = tabstring
         for k in range(len(IntCols)):
             fstring = fstring + 'r'
         fI.write(fstring + '}\n')
-        fI.write(r'\hline\n')
+        fI.write('\\hline\n')
         fstring = tabstring
         if crit_file:
             for k in range(len(CritKeys)):
                 fstring = fstring + 'r'
             cr.write(fstring + '}\n')
-            cr.write(r'\hline\n')
+            cr.write('\\hline\n')
         if spec_file:
             fstring = tabstring
             for k in range(len(SpecCols)):
                 fstring = fstring + 'r'
             fsp.write(fstring + '}\n')
-            fsp.write(r'\hline\n')
+            fsp.write('\\hline\n')
     else:   # just set the tab and line endings for tab delimited
         sep = ' \t '
         end = ''
+
+    def cell(value):
+        return _latex_escape(value) if latex else value
 # now write out the actual column headers
     Soutstring, Doutstring, Ioutstring, Spoutstring, Croutstring = "", "", "", "", ""
     for k in range(len(SiteCols)):
         Soutstring = Soutstring + SiteCols[k] + sep
-    Soutstring = Soutstring.strip(sep)
+    Soutstring = Soutstring[:-len(sep)]
     Soutstring = Soutstring + end + '\n'
     sf.write(Soutstring)
     for k in range(len(DirCols)):
         Doutstring = Doutstring + DirCols[k] + sep
-    Doutstring = Doutstring.strip(sep)
+    Doutstring = Doutstring[:-len(sep)]
     Doutstring = Doutstring + end + '\n'
     f.write(Doutstring)
     for k in range(len(IntCols)):
         Ioutstring = Ioutstring + IntCols[k] + sep
-    Ioutstring = Ioutstring.strip(sep)
+    Ioutstring = Ioutstring[:-len(sep)]
     Ioutstring = Ioutstring + end + '\n'
     fI.write(Ioutstring)
     if crit_file:
         for k in range(len(CritKeys)):
-            Croutstring = Croutstring + CritKeys[k] + sep
-        Croutstring = Croutstring.strip(sep)
+            Croutstring = Croutstring + cell(CritKeys[k]) + sep
+        Croutstring = Croutstring[:-len(sep)]
         Croutstring = Croutstring + end + '\n'
         cr.write(Croutstring)
     if spec_file:
         for k in range(len(SpecCols)):
             Spoutstring = Spoutstring + SpecCols[k] + sep
-        Spoutstring = Spoutstring.strip(sep)
+        Spoutstring = Spoutstring[:-len(sep)]
         Spoutstring = Spoutstring + end + "\n"
         fsp.write(Spoutstring)
     if latex:  # put in a horizontal line in latex file
-        f.write(r'\hline\n')
-        sf.write(r'\hline\n')
-        fI.write(r'\hline\n')
+        f.write('\\hline\n')
+        sf.write('\\hline\n')
+        fI.write('\\hline\n')
         if crit_file:
-            cr.write(r'\hline\n')
+            cr.write('\\hline\n')
         if spec_file:
-            fsp.write(r'\hline\n')
+            fsp.write('\\hline\n')
  # do criteria
     if crit_file:
         for crit in Crits:
             Croutstring = ""
             for key in CritKeys:
-                Croutstring = Croutstring + crit[key] + sep
-            Croutstring = Croutstring.strip(sep) + end
+                Croutstring = Croutstring + cell(crit.get(key, ' ')) + sep
+            Croutstring = Croutstring[:-len(sep)] + end
             cr.write(Croutstring + '\n')
  # do directions
     # get all results with VGPs
@@ -8484,13 +8610,17 @@ def pmag_results_extract(res_file="pmag_results.txt", crit_file="", spec_file=""
             Soutstring, Doutstring = "", ""
             for key in SiteKeys:
                 if key in list(site.keys()):
-                    Soutstring = Soutstring + site[key] + sep
-            Soutstring = Soutstring.strip(sep) + end
+                    Soutstring = Soutstring + cell(site[key]) + sep
+                else:
+                    Soutstring = Soutstring + " " + sep
+            Soutstring = Soutstring[:-len(sep)] + end
             sf.write(Soutstring + '\n')
             for key in DirKeys:
                 if key in list(site.keys()):
-                    Doutstring = Doutstring + site[key] + sep
-            Doutstring = Doutstring.strip(sep) + end
+                    Doutstring = Doutstring + cell(site[key]) + sep
+                else:
+                    Doutstring = Doutstring + " " + sep
+            Doutstring = Doutstring[:-len(sep)] + end
             f.write(Doutstring + '\n')
 # now do intensities
     VADMs = pmag.get_dictitem(Sites, 'vadm', '', 'F')
@@ -8500,10 +8630,10 @@ def pmag_results_extract(res_file="pmag_results.txt", crit_file="", spec_file=""
             Soutstring = ""
             for key in SiteKeys:
                 if key in list(site.keys()):
-                    Soutstring = Soutstring + site[key] + sep
+                    Soutstring = Soutstring + cell(site[key]) + sep
                 else:
                     Soutstring = Soutstring + " " + sep
-            Soutstring = Soutstring.strip(sep) + end
+            Soutstring = Soutstring[:-len(sep)] + end
             sf.write(Soutstring + '\n')
         if len(site['er_site_names'].split(":")) == 1 and site['data_type'] == 'i':
             if 'average_int_sigma_perc' not in list(site.keys()):
@@ -8525,8 +8655,8 @@ def pmag_results_extract(res_file="pmag_results.txt", crit_file="", spec_file=""
         for key in IntKeys:
             if key not in list(site.keys()):
                 site[key] = ""
-            outstring = outstring + site[key] + sep
-        outstring = outstring.strip(sep) + end + '\n'
+            outstring = outstring + cell(site[key]) + sep
+        outstring = outstring[:-len(sep)] + end + '\n'
         fI.write(outstring)
 #    VDMs=pmag.get_dictitem(Sites,'vdm','','F') # get non-blank VDMs
 #    for site in VDMs: # do results level stuff
@@ -8546,9 +8676,12 @@ def pmag_results_extract(res_file="pmag_results.txt", crit_file="", spec_file=""
     if spec_file:
         SpecsInts = pmag.get_dictitem(Specs, 'specimen_int', '', 'F')
         for spec in SpecsInts:
-            spec['trange'] = '%i' % (int(float(spec['measurement_step_min']) - 273)) + \
-                '-' + '%i' % (int(float(spec['measurement_step_max']) - 273))
-            meths = spec['magic_method_codes'].split(':')
+            try:
+                spec['trange'] = '%i' % (int(float(spec['measurement_step_min']) - 273)) + \
+                    '-' + '%i' % (int(float(spec['measurement_step_max']) - 273))
+            except (KeyError, ValueError):
+                spec['trange'] = ''
+            meths = spec.get('magic_method_codes', '').split(':')
             corrections = ''
             for meth in meths:
                 if 'DA' in meth:
@@ -8563,26 +8696,26 @@ def pmag_results_extract(res_file="pmag_results.txt", crit_file="", spec_file=""
                     spec[key] = '%7.1f' % (float(spec[key]) * 1e6)
                 if key in Zeta:
                     spec[key] = '%7.1f' % (float(spec[key]) * 1e-21)
-                outstring = outstring + spec[key] + sep
-            fsp.write(outstring.strip(sep) + end + '\n')
+                outstring = outstring + cell(spec.get(key, ' ')) + sep
+            fsp.write(outstring[:-len(sep)] + end + '\n')
     #
     if latex:  # write out the tail stuff
-        f.write(r'\hline\n')
-        sf.write(r'\hline\n')
-        fI.write(r'\hline\n')
-        f.write(r'\end{longtable}\n')
-        sf.write(r'\end{longtable}\n')
-        fI.write(r'\end{longtable}\n')
+        f.write('\\hline\n')
+        sf.write('\\hline\n')
+        fI.write('\\hline\n')
+        f.write('\\end{longtable}\n')
+        sf.write('\\end{longtable}\n')
+        fI.write('\\end{longtable}\n')
         f.write('\\end{document}\n')
         sf.write('\\end{document}\n')
         fI.write('\\end{document}\n')
         if spec_file:
-            fsp.write(r'\hline\n')
-            fsp.write(r'\end{longtable}\n')
+            fsp.write('\\hline\n')
+            fsp.write('\\end{longtable}\n')
             fsp.write('\\end{document}\n')
         if crit_file:
-            cr.write(r'\hline\n')
-            cr.write(r'\end{longtable}\n')
+            cr.write('\\hline\n')
+            cr.write('\\end{longtable}\n')
             cr.write('\\end{document}\n')
     f.close()
     sf.close()
@@ -11718,20 +11851,10 @@ def zeq_magic(meas_file='measurements.txt', spec_file='',crd='s', dir_path = "."
             'LT-NO')]  # get the NRM data
         spec_df_th = spec_df[spec_df.method_codes.str.contains(
             'LT-T-Z')]  # zero field thermal demag steps
-        try:
-            cond = spec_df.method_codes.str.contains(r'(^|[\s\:])LT-PTRM')
-            spec_df_th = spec_df_th[-cond]  # get rid of some pTRM steps
-        except ValueError:
-            keep_inds = []
-            n = 0
-            for ind, row in spec_df_th.copy().iterrows():
-                if 'LT-PTRM' in row['method_codes'] and 'ALT-PTRM' not in row['method_codes']:
-                    keep_inds.append(n)
-                else:
-                    pass
-                n += 1
-            if len(keep_inds) < n:
-                spec_df_th = spec_df_th.iloc[keep_inds]
+        # get rid of pTRM checks among the zero field steps; the mask is built on
+        # spec_df_th itself because measurement names (the index) can repeat
+        cond = spec_df_th.method_codes.str.contains(r'(?:^|[\s\:])LT-PTRM')
+        spec_df_th = spec_df_th[~cond]
         spec_df_af = spec_df[spec_df.method_codes.str.contains('LT-AF-Z')]
         this_spec_meas_df = None
         datablock = None
@@ -12630,12 +12753,12 @@ def sites_extract(site_file='sites.txt', directions_file='directions.xlsx',
     """
     # initialize outfile names
     input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, output_dir_path)
+    fname = pmag.resolve_file_name(site_file, input_dir_path)
     try:
-        fname = pmag.resolve_file_name(site_file, input_dir_path)
-    except IOError:
+        sites_df = pd.read_csv(fname, sep='\t', header=1)
+    except (IOError, pd.errors.EmptyDataError, pd.errors.ParserError):
         print("bad site file name")
         return False, "bad site file name"
-    sites_df = pd.read_csv(fname, sep='\t', header=1)
     dir_df = map_magic.convert_site_dm3_table_directions(sites_df)
     dir_file = pmag.resolve_file_name(directions_file, output_dir_path)
     if len(dir_df):
@@ -12647,7 +12770,7 @@ def sites_extract(site_file='sites.txt', directions_file='directions.xlsx',
             directions_out.write('\\usepackage{longtable}\n')
             directions_out.write('\\begin{document}\n')
             directions_out.write(dir_df.to_latex(
-                index=False, longtable=True, multicolumn=False, float_format='%g'))
+                index=False, longtable=True, escape=True, multicolumn=False, float_format='%g'))
             directions_out.write('\\end{document}\n')
             directions_out.close()
         else:
@@ -12668,7 +12791,7 @@ def sites_extract(site_file='sites.txt', directions_file='directions.xlsx',
             intensities_out.write('\\usepackage{longtable}\n')
             intensities_out.write('\\begin{document}\n')
             intensities_out.write(int_df.to_latex(
-                index=False, longtable=True, multicolumn=False, float_format='%g'))
+                index=False, longtable=True, escape=True, multicolumn=False, float_format='%g'))
             intensities_out.write('\\end{document}\n')
             intensities_out.close()
         else:
@@ -12678,12 +12801,13 @@ def sites_extract(site_file='sites.txt', directions_file='directions.xlsx',
         print("No intensity data for output.")
         intensity_file = None
 # site info
-    nfo_df = sites_df.dropna(subset=['lat', 'lon'])  # delete blank locations
+    nfo_df = sites_df.dropna(subset=['lat', 'lon']) if {'lat', 'lon'}.issubset(
+        sites_df.columns) else sites_df.iloc[0:0]  # delete blank locations
     if len(nfo_df) > 0:
         SiteCols = ["Site", "Location", "Lat. (N)", "Long. (E)"]
         info_file = pmag.resolve_file_name(info_file, output_dir_path)
         age_cols = ['age', 'age_sigma', 'age_unit']
-        for col in age_cols:
+        for col in age_cols + ['location']:
             if col not in nfo_df:
                 nfo_df[col] = None
         test_age = nfo_df.dropna(subset=['age', 'age_sigma', 'age_unit'])
@@ -12706,7 +12830,7 @@ def sites_extract(site_file='sites.txt', directions_file='directions.xlsx',
             info_out.write('\\usepackage{longtable}\n')
             info_out.write('\\begin{document}\n')
             info_out.write(nfo_df.to_latex(
-                index=False, longtable=True, multicolumn=False, float_format='%g'))
+                index=False, longtable=True, escape=True, multicolumn=False, float_format='%g'))
             info_out.write('\\end{document}\n')
             info_out.close()
         else:
@@ -12749,18 +12873,16 @@ def specimens_extract(spec_file='specimens.txt', output_file='specimens.xlsx', l
         writes Excel (.xlsx) or latex formatted tables for use in publications
     """
     input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, output_dir_path)
+    fname = pmag.resolve_file_name(spec_file, input_dir_path)
     try:
-        fname = pmag.resolve_file_name(spec_file, input_dir_path)
-    except IOError:
+        spec_df = pd.read_csv(fname, sep='\t', header=1)
+    except (IOError, pd.errors.EmptyDataError, pd.errors.ParserError):
         print("bad specimen file name")
         return False, "bad specimen file name"
-    spec_df = pd.read_csv(fname, sep='\t', header=1)
     spec_df.dropna(axis='columns', how='all', inplace=True)
-    if 'int_abs' not in spec_df.columns:            # this is a paleointensity table; nothing to make without int_abs
-        print("No specimen intensity data for output.")
-        return True, []
-    spec_df.dropna(subset=['int_abs'], inplace=True)
-    if len(spec_df) > 0:
+    if 'int_abs' in spec_df.columns:
+        spec_df.dropna(subset=['int_abs'], inplace=True)
+    if len(spec_df) > 0 and 'int_abs' in spec_df.columns:
         table_df = map_magic.convert_specimen_dm3_table(spec_df)
         out_file = pmag.resolve_file_name(output_file, output_dir_path)
         if latex:
@@ -12817,12 +12939,12 @@ def criteria_extract(crit_file='criteria.txt', output_file='criteria.xlsx',
         writes Excel (.xlsx) or latex formatted tables for use in publications
     """
     input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, output_dir_path)
+    fname = pmag.resolve_file_name(crit_file, input_dir_path)
     try:
-        fname = pmag.resolve_file_name(crit_file, input_dir_path)
-    except IOError:
+        crit_df = pd.read_csv(fname, sep='\t', header=1)
+    except (IOError, pd.errors.EmptyDataError, pd.errors.ParserError):
         print("bad criteria file name")
         return False, "bad criteria file name"
-    crit_df = pd.read_csv(fname, sep='\t', header=1)
     if len(crit_df) > 0:
         out_file = pmag.resolve_file_name(output_file, output_dir_path)
 
@@ -12858,6 +12980,7 @@ def criteria_extract(crit_file='criteria.txt', output_file='criteria.xlsx',
 
     else:
         print("No criteria for output.")
+        return True, []
     return True, [out_file]
 
 
@@ -14065,6 +14188,8 @@ def polemap_magic(loc_file="locations.txt", dir_path=".", interactive=False, crd
 
 
     # truncate location names so that ultra long filenames are not created
+    # (the image record keeps all of them)
+    all_locations = locations
     if len(locations) > 50:
         locations = locations[:50]
     if pmagplotlib.isServer:
@@ -14081,13 +14206,6 @@ def polemap_magic(loc_file="locations.txt", dir_path=".", interactive=False, crd
     else:
         # use readable naming convention for non-database use
         files['map'] = '{}_POLE_map_{}.{}'.format(locations, crd, fmt)
-
-    if image_records:
-        image_rec = {'location': locations, 'file': files['map'], 'type': 'Pole Map',
-                     'title': 'Pole map ' + locations,
-                     'timestamp': date.today().isoformat(),
-                     'software_packages': version.version}
-        image_recs.append(image_rec)
 
 
     #
@@ -14149,9 +14267,21 @@ def polemap_magic(loc_file="locations.txt", dir_path=".", interactive=False, crd
             save_plots = True
         else:
             print("Good bye")
-            return
+            if image_records:
+                return True, [], image_recs
+            return True, []
     if save_plots:
-        saved = pmagplotlib.save_plots(FIG, files)
+        # the map is saved on its own so that its image record names the file
+        # save_plots wrote for it, and is left out if that save failed
+        map_saved = pmagplotlib.save_plots({'map': FIG['map']}, files)
+        others = {key: fig for key, fig in FIG.items() if key != 'map'}
+        saved = map_saved + pmagplotlib.save_plots(others, files)
+        if image_records and map_saved:
+            image_rec = {'location': all_locations, 'file': map_saved[0], 'type': 'Pole Map',
+                         'title': 'Pole map ' + all_locations,
+                         'timestamp': date.today().isoformat(),
+                         'software_packages': version.version}
+            image_recs.append(image_rec)
     if image_records:
         return True, saved, image_recs
     return True, saved
@@ -14755,7 +14885,8 @@ def vgpmap_magic(dir_path=".", results_file="sites.txt", crd="",
             else:
                 files[key] = 'LO:_' + location + '_TY:_VGP_map.' + fmt
         else:  # use more readable naming convention
-            files[key] = '{}_VGP_map.{}'.format(location, fmt)
+            # truncate location names so that ultra long filenames are not created
+            files[key] = '{}_VGP_map.{}'.format(location[:50], fmt)
 
 
     if pmagplotlib.isServer:
@@ -14772,20 +14903,22 @@ def vgpmap_magic(dir_path=".", results_file="sites.txt", crd="",
             save_plots = True
         else:
             print("Good bye")
-            if image_recs:
+            if image_records:
                 return True, [], image_recs
             return True, []
+    saved = []
     if save_plots:
         version_num = pmag.get_version()
-        pmagplotlib.save_plots(FIG, files)
+        saved = pmagplotlib.save_plots(FIG, files)
         if image_records:
-            for file_type, filename in files.items():
+            for filename in saved:
                 image_rec = {'file': filename, 'title': "map of VGPs", 'type': 'VGP Map',
                              'keywords': "", 'software_packages': version_num,
                              'timestamp': date.today().isoformat()}
                 image_recs.append(image_rec)
-            return True, files.values, image_recs
-        return True, files.values()
+    if image_records:
+        return True, saved, image_recs
+    return True, saved
 
 
 def histplot(infile="", data=(), outfile="",
