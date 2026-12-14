@@ -158,12 +158,14 @@ class EnrichView:
         self.template_btn = pn.widgets.FileDownload(callback=self._template, filename="sites_to_fill_in.csv",
                                                     label="Get a spreadsheet to fill in", button_type="default", width=240)
         self.upload = pn.widgets.FileInput(accept=".csv,.tsv,.txt,.xlsx", width=300, margin=(10, 10))
+        self.worksheet = pn.widgets.Select(name="Worksheet", options=[], width=WIDTH, visible=False)
         self.mapping_box = pn.FlexBox(sizing_mode="stretch_width", gap="2px 18px")
         self.sheet_replace = pn.widgets.Checkbox(name="Replace values already there", value=True, margin=(12, 10, 5, 10))
         self.import_btn = pn.widgets.Button(name="Bring in", button_type="success", width=160)
         self.import_row = pn.Row(self.import_btn, self.sheet_replace, visible=False)
         self.sheet_msg = pn.pane.HTML("", stylesheets=[NEEDS_CSS], sizing_mode="stretch_width", min_height=22)
         self.mapping: Dict[str, pn.widgets.Select] = {}
+        self.guesses: Dict[str, str] = {}
 
         self.complete_btn.on_click(self._complete)
         self.level.param.watch(lambda e: self.show(e.new), "value")
@@ -172,6 +174,8 @@ class EnrichView:
         self.apply_btn.on_click(self._apply)
         self.rename_btn.on_click(self._rename)
         self.upload.param.watch(lambda e: self._read_sheet(), "value")
+        self.upload.param.watch(lambda e: self._name_sheet(e.new), "filename")
+        self.worksheet.param.watch(lambda e: self._read_sheet(e.new) if self.worksheet.visible else None, "value")
         self.import_btn.on_click(self._import)
 
     @property
@@ -346,16 +350,23 @@ class EnrichView:
     def _drop_sheet(self) -> None:
         self.sheet, self.sheet_name, self.mapping = None, "", {}
         self.mapping_box.objects = []
-        self.import_row.visible = False
+        self.import_row.visible = self.worksheet.visible = False
         if self.upload.value is not None:
             self.upload.clear()
 
-    def _read_sheet(self) -> bool:
+    def _read_sheet(self, worksheet: str = "") -> bool:
+        """Read the file chosen: of an Excel file, the worksheet asked for or the one that looks most like the table."""
         if self.upload.value is None:
             return False
         name = self.upload.filename or ""
         try:
-            sheet = mm.read_sheet(self.upload.value, name)
+            if not worksheet:
+                names = mm.worksheets(self.upload.value, self.table)
+                self.worksheet.visible = False           # filling it in is not a choice of the analyst's
+                self.worksheet.options = names
+                self.worksheet.value = worksheet = names[0] if names else ""
+                self.worksheet.visible = len(names) > 1
+            sheet = mm.read_sheet(self.upload.value, name, self.table, worksheet)
         except ImportError:
             say(self.sheet_msg, "Excel files cannot be read here: save it as .csv.", FAIL_COLOR)
             return False
@@ -368,16 +379,25 @@ class EnrichView:
     def take_sheet(self, sheet: pd.DataFrame, name: str = "") -> None:
         """Offer a spreadsheet: each header with the column it seems to be, to correct before anything is written."""
         self.sheet, self.sheet_name = sheet, name
-        key = mm.NAME_COLUMN[self.table]
         options = {"(leave out)": LEAVE_OUT, **{f"{c.name} — {c.label}": c.name for c in mm.columns(self.table).values()}}
-        guesses = mm.match_headers(self.table, sheet.columns)
+        guesses = self.guesses = mm.match_sheet(self.table, sheet)
         self.mapping = {h: pn.widgets.Select(name=h, options=options, value=guesses[h], width=WIDTH) for h in sheet.columns}
-        left = [h for h, c in guesses.items() if not c]
         with LayoutHold.batch():
             self.mapping_box.objects = list(self.mapping.values())
             self.import_row.visible = True
             self.import_btn.name = f"Bring in {len(sheet)} row{'s' if len(sheet) != 1 else ''}"
-        text = f"{html.escape(name)}: {len(sheet)} rows. Check which MagIC column each of its columns goes to."
+        self._say_sheet()
+
+    def _name_sheet(self, name: Optional[str]) -> None:
+        """In a browser the file's name arrives after its content."""
+        if self.sheet is not None and name:
+            self.sheet_name = name
+            self._say_sheet()
+
+    def _say_sheet(self) -> None:
+        guesses, key = self.guesses, mm.NAME_COLUMN[self.table]
+        left = [h for h, c in guesses.items() if not c]
+        text = f"{html.escape(self.sheet_name or 'The file')}: {len(self.sheet)} rows. Check which MagIC column each of its columns goes to."
         if left:
             text += f" Not recognised, so left out: {html.escape(', '.join(left))}."
         if key not in guesses.values():
@@ -428,6 +448,8 @@ class EnrichView:
             self.s.check_folder()
             df, _ = mm.fold_longitudes(df)
             mm.save_table(self.s.directory, table, df[mm.order_columns(table, df.columns)])
+            if table == "sites":
+                mm.follow_site_locations(self.s.directory)
         except (OSError, ValueError) as err:
             say(pane, f"Not saved: {html.escape(str(err))}", FAIL_COLOR)
             return False
@@ -443,7 +465,7 @@ class EnrichView:
     def _sheet_note(self, word: str) -> str:
         return step_html("From a spreadsheet", f"One row per {word}, with a column of {word} names. CSV, tab-delimited or Excel "
                          f"(.xlsx). Start from the one below, which lists your {word}s and the columns MagIC requires, or bring "
-                         "your own: its headers are matched to MagIC's columns for you to check.")
+                         "your own, a filled-in FAIR template too: its headers are matched to MagIC's columns for you to check.")
 
     def panel(self) -> pn.Column:
         def step(title, note):
@@ -459,7 +481,7 @@ class EnrichView:
             self.level, self.only, self.rename_row, self.fields, self.more,
             pn.Row(self.apply_btn, self.replace), self.form_msg,
             self.sheet_note,
-            pn.Row(self.template_btn, self.upload), self.mapping_box, self.import_row, self.sheet_msg,
+            pn.Row(self.template_btn, self.upload), self.worksheet, self.mapping_box, self.import_row, self.sheet_msg,
             # room for an open pick-list at the foot of the page
             sizing_mode="stretch_width", max_width=1100, min_height=900, margin=(18, 40, 120, 40),
         )

@@ -682,6 +682,32 @@ class TestSpreadsheet:
         with open(os.path.join(study, "sites.txt"), "rb") as fh:
             assert mm.read_sheet(fh.read(), "sites.txt")["site"].tolist() == ["Z11", "Z12"]
 
+    def test_a_workbook_as_the_fair_template_is_laid_out(self, study):
+        openpyxl = pytest.importorskip("openpyxl")
+        import io
+        book = openpyxl.Workbook()
+        book.active.append(["About these tables"])
+        means = book.create_sheet("3 Site means")
+        for row in (["Level 3: the site means"], ["Names", None, "Position", "Geographic", None, "Tilt-corrected", None, "VGP", "Source"],
+                    ["Location", "Site", "Lat", "Dec", "Inc", "Dec", "Inc", "VGP lat", "Methods"],
+                    ["Required by MagIC", "Required by MagIC", "Required by MagIC"],
+                    ["Zavkhan", "Z11", 47.2, 10, 20, 30, 40, 60, "Thermal demag.; Fisher mean"],
+                    ["Dzabkhan", "Z12", 47.3, 11, 21, 31, 41, 61, "Thermal demag.; Fisher mean"]):
+            means.append(row)
+        book.create_sheet("Empty")
+        data = io.BytesIO()
+        book.save(data)
+        assert mm.worksheets(data.getvalue(), "sites") == ["3 Site means", "Sheet"]
+        sheet = mm.read_sheet(data.getvalue(), "fair.xlsx", "sites")
+        assert sheet["Site"].tolist() == ["Z11", "Z12"] and "Dec (Tilt-corrected)" in sheet
+        # no direction without knowing its coordinates, no VGP without its direction, no methods in words
+        mapping = mm.match_sheet("sites", sheet)
+        assert {h: c for h, c in mapping.items() if c} == {"Location": "location", "Site": "site", "Lat": "lat"}
+        df, _ = mm.merge_sheet("sites", mm.editor_frame(study, "sites").df, sheet, mapping)
+        mm.save_table(study, "sites", df)
+        assert mm.follow_site_locations(study) == ["Dzabkhan"]
+        assert mm.read_table(study, "locations")["location"].tolist() == ["Zavkhan", "Dzabkhan"]
+
     def test_the_template_comes_back_filled_in(self, study):
         text = mm.sheet_template(study, "sites")
         sheet = mm.read_sheet(text.encode(), "sites.csv")

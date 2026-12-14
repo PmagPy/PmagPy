@@ -1280,6 +1280,31 @@ def rename_location(directory: str, old: str, new: str) -> List[str]:
     return written
 
 
+def follow_site_locations(directory: str) -> List[str]:
+    """Give the locations table a row for every location the sites are in; returns the names it was given.
+
+    For sites that were moved to another location (a spreadsheet with a Location column). When one new name
+    takes the place of one that no site is in any more, that row is renamed and keeps what it says; otherwise
+    rows are added, and an unused "unknown" is dropped.
+    """
+    sites, locations = read_table(directory, "sites"), read_table(directory, "locations")
+    if sites is None or locations is None or "location" not in sites or "location" not in locations:
+        return []
+    named = [n for n in dict.fromkeys(sites["location"]) if n]
+    new = [n for n in named if n not in set(locations["location"])]
+    unused = [n for n in dict.fromkeys(locations["location"]) if n not in named]
+    if not new:
+        return []
+    if len(new) == len(unused) == 1:
+        locations["location"] = locations["location"].replace(unused[0], new[0])
+    else:
+        if "unknown" in unused:
+            locations = locations[locations["location"] != "unknown"]
+        locations = pd.concat([locations, pd.DataFrame({"location": new})], ignore_index=True).fillna("")
+    save_table(directory, "locations", locations)
+    return new
+
+
 def method_code_names() -> Dict[str, str]:
     """Every MagIC method code -> its definition, in the order MagIC lists them (from the cached copy)."""
     from pmagpy import magic_validation
@@ -1301,40 +1326,130 @@ HEADER_ALIASES = {
     "minage": "age_low", "agemin": "age_low", "maxage": "age_high", "agemax": "age_high",
     "methodcode": "method_codes", "methods": "method_codes", "citation": "citations", "strat": "height",
     "stratigraphicheight": "height", "stratheight": "height", "altitude": "elevation", "comments": "description",
-    "notes": "description",
+    "notes": "description", "unit": "age_unit", "dipdirection": "bed_dip_direction", "dip": "bed_dip",
 }
 
 
 def _squash(text: str) -> str:
-    """A header for comparison: no unit in brackets, letters and digits only."""
-    return re.sub(r"[^a-z0-9]", "", re.sub(r"[(\[].*?[)\]]", "", str(text).lower()))
+    """A header for comparison: no unit in brackets, letters and digits only ("Age ±" is the age's sigma)."""
+    return re.sub(r"[^a-z0-9]", "", re.sub(r"[(\[].*?[)\]]", "", str(text).lower().replace("±", "sigma")))
 
 
-def read_sheet(data: bytes, filename: str = "") -> pd.DataFrame:
+#: how far down a worksheet its column headings are looked for: titles, groups and notes may stand above them
+_HEADER_DEPTH = 12
+#: what the rows between the headings and the data begin with in the FAIR paleomagnetic data template
+_TEMPLATE_NOTE = re.compile(r"(required by|recommended|controlled vocabulary)", re.IGNORECASE)
+
+
+def _is_excel(data: bytes) -> bool:
+    """Whether a file is an Excel workbook, from its content: a browser hands over the bytes before the name."""
+    import io
+    import zipfile
+    if data.startswith(b"\xd0\xcf\x11\xe0"):
+        raise ValueError("save the .xls file as .xlsx or .csv first")
+    if not data.startswith(b"PK"):
+        return False
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        if "xl/workbook.xml" not in archive.namelist():
+            raise ValueError("it is not an Excel file: save it as .xlsx or .csv first")
+    return True
+
+
+def _workbook(data: bytes) -> Dict[str, List[List[str]]]:
+    """Every worksheet of an Excel file as rows of text; the empty ones are left out."""
+    import io
+    frames = pd.read_excel(io.BytesIO(data), sheet_name=None, header=None, dtype=str, keep_default_na=False)
+    return {str(name): [[str(v).strip() for v in row] for row in df.fillna("").values.tolist()]
+            for name, df in frames.items() if df.size}
+
+
+def _text_rows(data: bytes, filename: str, table: str) -> List[List[str]]:
+    """The rows of a text file with commas, tabs or semicolons."""
+    import csv
+    text, _ = mp.decode_table_text(data)
+    lines = [line for line in text.lstrip("\ufeff").splitlines() if line.strip()]
+    if not lines:
+        raise ValueError(f"{filename or 'the file'} is empty")
+    if re.match(r"tab( delimited)?\t", lines[0]):
+        lines = lines[1:]
+    ways = [[[v.strip() for v in row] for row in csv.reader(lines, delimiter=d)] for d in "\t,;"]
+    return max(ways, key=lambda rows: (_find_headings(rows, table)[0] if table else 0, len(rows[0]) if rows else 0))
+
+
+def _find_headings(rows: List[List[str]], table: str) -> Tuple[int, int]:
+    """(columns of ``table`` recognised, row number) of the row that holds the headings; (0, 0) when none
+    of the first rows has the table's name column."""
+    best = (0, 0)
+    for at, row in enumerate(rows[:_HEADER_DEPTH]):
+        found = [c for c in match_headers(table, _headings(rows, at)).values() if c]
+        if NAME_COLUMN[table] in found and len(found) > best[0]:
+            best = (len(found), at)
+    return best
+
+
+def _headings(rows: List[List[str]], at: int) -> List[str]:
+    """Row ``at`` as column headings, none of them twice: "Dec" under "Geographic coordinates" and "Dec" under
+    "Tilt-corrected coordinates" become "Dec (Geographic coordinates)" and "Dec (Tilt-corrected coordinates)"."""
+    row = rows[at]
+    group, groups = "", []
+    for k in range(len(row)):
+        group = (rows[at - 1][k] if at and k < len(rows[at - 1]) else "") or group
+        groups.append(group)
+    named = [f"{h} ({g})" if h and row.count(h) > 1 and g else h for h, g in zip(row, groups)]
+    return [f"{h} ({named[:k].count(h) + 1})" if h and named.count(h) > 1 else h for k, h in enumerate(named)]
+
+
+def worksheets(data: bytes, table: str) -> List[str]:
+    """The worksheets of an Excel file, the one that most likely describes ``table`` first; [] for a text file.
+
+    The likeliest has the table's name column, each name once, and the most columns that are recognised.
+    """
+    if not _is_excel(data):
+        return []
+    scores = {}
+    for name, rows in _workbook(data).items():
+        score, at = _find_headings(rows, table)
+        once = False
+        if score:
+            key = list(match_headers(table, _headings(rows, at)).values()).index(NAME_COLUMN[table])
+            names = [row[key] for row in rows[at + 1:] if row[key] and not _TEMPLATE_NOTE.match(row[key])]
+            once = len(set(names)) == len(names)
+        scores[name] = (score > 0, once, score)
+    return sorted(scores, key=scores.get, reverse=True)
+
+
+def read_sheet(data: bytes, filename: str = "", table: str = "", worksheet: str = "") -> pd.DataFrame:
     """A spreadsheet as strings: Excel (.xlsx), or text with commas, tabs or semicolons; MagIC tables too.
+
+    Args:
+        data: the file's bytes.
+        filename: its name, for messages.
+        table: the MagIC table it describes. With it, the headings are looked for below titles and notes, and
+            the rows without a name in the table's name column are left out; without it, the first row holds
+            the headings.
+        worksheet: which worksheet of an Excel file; the likeliest (:func:`worksheets`) when not given.
 
     Raises:
         ValueError: there is no table in it.
     """
-    import io
-    if filename.lower().endswith((".xlsx", ".xlsm")):
-        df = pd.read_excel(io.BytesIO(data), dtype=str)
-    elif filename.lower().endswith(".xls"):
-        raise ValueError("save the .xls file as .xlsx or .csv first")
-    else:
-        text, _ = mp.decode_table_text(data)
-        text = text.lstrip("\ufeff")
-        lines = [line for line in text.splitlines() if line.strip()]
-        if not lines:
+    if _is_excel(data):
+        book = _workbook(data)
+        if not book:
             raise ValueError(f"{filename or 'the file'} is empty")
-        skip = 1 if re.match(r"tab( delimited)?\t", lines[0]) else 0
-        header = lines[min(skip, len(lines) - 1)]
-        separator = max("\t,;", key=header.count)
-        df = pd.read_csv(io.StringIO("\n".join(text.splitlines()[skip:])), sep=separator, dtype=str, keep_default_na=False)
-    df.columns = [str(c).strip() for c in df.columns]
-    df = df[[c for c in df.columns if c and not c.startswith("Unnamed:")]].fillna("").astype(str)
-    df = df.apply(lambda s: s.str.strip())
-    df = df[(df != "").any(axis=1)].reset_index(drop=True)
+        rows = book[worksheet or (worksheets(data, table)[0] if table else next(iter(book)))]
+    else:
+        rows = _text_rows(data, filename, table)
+    score, at = _find_headings(rows, table) if table else (0, 0)
+    headings = _headings(rows, at)
+    width = len(headings)
+    df = pd.DataFrame([(row + [""] * width)[:width] for row in rows[at + 1:]], columns=range(width), dtype=str)
+    kept = [k for k, h in enumerate(headings) if h]
+    df = df[kept].set_axis([headings[k] for k in kept], axis=1)
+    df = df[(df != "").any(axis=1)]
+    if score:
+        key = next(h for h, c in match_headers(table, df.columns).items() if c == NAME_COLUMN[table])
+        df = df[[bool(n) and not _TEMPLATE_NOTE.match(n) and n != f"{table}.{NAME_COLUMN[table]}" for n in df[key]]]
+    df = df.reset_index(drop=True)
     if not len(df):
         raise ValueError(f"{filename or 'the file'} has no rows under its header")
     return df
@@ -1344,17 +1459,46 @@ def match_headers(table: str, headers: Iterable[str]) -> Dict[str, str]:
     """Each spreadsheet header -> the column of ``table`` it most likely is, "" when there is none.
 
     A column's own name or label first, then :data:`HEADER_ALIASES`; units in
-    brackets are ignored. No column is given to two headers.
+    brackets are ignored. No column is given to two headers, and headers that
+    differ only in their brackets are left to the analyst (the declination in
+    geographic and in tilt-corrected coordinates, say).
     """
+    headers = list(headers)
+    squashed_all = [_squash(h) for h in headers]
     model = columns(table)
     by_name = {_squash(c): c for c in model}
     by_label = {_squash(col.label): c for c, col in model.items()}
     out: Dict[str, str] = {}
     for header in headers:
         squashed = _squash(header)
+        if squashed_all.count(squashed) > 1:
+            out[header] = ""
+            continue
         alias = HEADER_ALIASES.get(squashed, "")
         found = by_name.get(squashed) or (alias if alias in model else "") or by_label.get(squashed, "")
         out[header] = found if found not in out.values() else ""
+    return out
+
+
+#: results that say nothing without another: a VGP without its direction, a paleolatitude without its pole
+_RESULT_OF = {"vgp_lat": "dir_dec", "vgp_lon": "dir_dec", "paleolat": "pole_lat"}
+
+
+def match_sheet(table: str, sheet: pd.DataFrame) -> Dict[str, str]:
+    """:func:`match_headers` of a spreadsheet, less what should not be brought in unasked.
+
+    A column of methods in words ("Thermal demag.; Fisher mean", as the FAIR template has them) would replace
+    the method codes, and a VGP or a paleolatitude is left out when the direction or the pole it was
+    calculated from is.
+    """
+    out = match_headers(table, sheet.columns)
+    for header, name in out.items():
+        if name == "method_codes":
+            codes = [c.strip() for v in sheet[header] for c in re.split(r"[:,;]", v) if c.strip()]
+            if not all(re.fullmatch(r"[A-Z0-9]{1,3}-[A-Z0-9-]+", c) for c in codes):
+                out[header] = ""
+        elif name in _RESULT_OF and _RESULT_OF[name] not in out.values():
+            out[header] = ""
     return out
 
 
@@ -1420,7 +1564,7 @@ def merge_sheet(table: str, df: pd.DataFrame, sheet: pd.DataFrame, mapping: Dict
     if name_header is None:
         raise ValueError(f"choose the spreadsheet column that holds the {key} names")
     incoming = sheet[list(used)].rename(columns=used)
-    incoming = incoming[incoming[key] != ""]
+    incoming = incoming[incoming[key] != ""].drop_duplicates()
     here = {str(n).strip().lower(): str(n) for n in df[key]}
     exact = {str(n) for n in df[key]}
     names = [n if n in exact else here.get(n.lower(), "") for n in incoming[key]]
