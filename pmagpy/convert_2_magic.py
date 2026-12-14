@@ -1786,7 +1786,8 @@ def agm(agm_file, dir_path=".", input_dir_path="",
     syntype : str
        synthetic type, default ""
     units : str
-       units, ['cgs','SI']  default "cgs"
+       units, ['cgs','SI']  default "cgs". The moments of a 2900 ASCII file in
+       cgs are emu or microemu, as the moment range in its header shows
     phi : str
        phi, orientation of applied field to sample ,default='0'
     theta : str
@@ -1888,6 +1889,7 @@ def agm(agm_file, dir_path=".", input_dir_path="",
     # remanence (measured after the field is switched off), not the moment in the field
     moment_col = 1
     measnum, start, end = 1, 0, 0
+    microemu = False
     if fmt == 'new':  # new Micromag formatted file
         end = 2
         for skip in range(len(Data)):
@@ -1915,6 +1917,18 @@ def agm(agm_file, dir_path=".", input_dir_path="",
         # in the field and remanence; a hysteresis (.agm) line is field and moment
         if meth == "LP-IRM-DCD":
             moment_col = 2
+        # some of these files are in microemu and the rest in emu. The header
+        # gives the moment range the instrument was set to, in the unit of the
+        # file (0.05 emu is 5.0E-02 or 5.0E+04), and the instrument measures no
+        # more than 5 emu
+        header = Data[0].split(',')
+        try:
+            microemu = units == 'cgs' and float(header[14]) > 5
+        except (IndexError, ValueError):
+            microemu = False
+        if microemu:
+            print('-I- {}: moments are in microemu (range {:g} in the header)'.format(
+                agm_file, float(header[14])))
 
     MeasRecs, SpecRecs, SampRecs, SiteRecs, LocRecs = [], [], [], [], []
     version_num = pmag.get_version()
@@ -2015,8 +2029,9 @@ def agm(agm_file, dir_path=".", input_dir_path="",
                 return False, message
             moment = rec[moment_col]
             if units == 'cgs':
+                # convert from emu (or microemu) to Am^2
                 MeasRec['magn_moment'] = '%10.3e' % (
-                    float(moment) * 1e-3)  # convert from emu to Am^2
+                    float(moment) * (1e-9 if microemu else 1e-3))
             else:
                 MeasRec['magn_moment'] = '%10.3e' % (float(moment))  # Am^2
             MeasRec['treat_temp'] = '273'  # temp in kelvin
