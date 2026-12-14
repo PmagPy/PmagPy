@@ -15497,7 +15497,7 @@ def _utrecht_timestamp(date, time, dmy_flag=False):
     elif date.count("/") > 0:
         date = date.split("/")
     else:
-        print("date format separator cannot be identified")
+        raise ValueError("no separator in the date " + date)
     time = time.strip().strip('"').upper()
     am_pm = time[-2:] if time.endswith(("AM", "PM")) else ""
     time = time[:len(time) - len(am_pm)].strip().split(":")
@@ -15518,6 +15518,45 @@ def _utrecht_timestamp(date, time, dmy_flag=False):
     local_dt = local.localize(naive, is_dst=None)
     utc_dt = local_dt.astimezone(pytz.utc)
     return utc_dt.strftime("%Y-%m-%dT%H:%M:%S")+"Z"
+
+
+def _utrecht_timestamps(rows, dmy_flag=False):
+    """
+    The timestamps of the measurements of one specimen of a Utrecht file, all
+    read with the day and month in the same order: that of dmy_flag if it reads
+    the dates, or else the other order if that one does.
+
+    Args:
+        rows (list): the items of each measurement line; the date and the time
+            are the sixth and the seventh
+        dmy_flag (bool): the day comes before the month
+
+    Returns:
+        timestamps (list): one per row; "" where there is no date, None where
+            it cannot be read: in neither order (e.g. 99/99/9999), or because
+            no single order reads the dates of the specimen
+        orders (list): the values of dmy_flag that read the dates, none if no
+            date can be read
+    """
+    def read(day_first):
+        timestamps = []
+        for items in rows:
+            if len(items) < 7 or not items[5].strip('" '):
+                timestamps.append("")
+                continue
+            try:
+                timestamps.append(_utrecht_timestamp(items[5], items[6], day_first))
+            except (ValueError, IndexError, pytz.exceptions.InvalidTimeError):
+                timestamps.append(None)
+        return timestamps
+
+    read_as = {day_first: read(day_first) for day_first in (dmy_flag, not dmy_flag)}
+    readable = [k for k in range(len(rows)) if any(stamps[k] for stamps in read_as.values())]
+    orders = [day_first for day_first, stamps in read_as.items()
+              if readable and all(stamps[k] for k in readable)]
+    if orders:
+        return read_as[orders[0]], orders
+    return ["" if stamp == "" else None for stamp in read_as[dmy_flag]], orders
 
 
 def utrecht(mag_file, dir_path=".",  input_dir_path="", meas_file="measurements.txt",
@@ -15559,7 +15598,10 @@ def utrecht(mag_file, dir_path=".",  input_dir_path="", meas_file="measurements.
     lon : float
         longitude, default ""
     dmy_flag : bool
-        default False
+        the dates are day/month/year, default False (month/day/year). A
+        specimen whose dates can only be read in the other order is read in
+        that order, with a warning. The timestamp of a measurement whose date
+        cannot be read (e.g. 99/99/9999) is left blank, with a warning.
     noave : bool
        do not average duplicate measurements, default False (so by default, DO average)
     meas_n_orient : int
@@ -15652,6 +15694,7 @@ def utrecht(mag_file, dir_path=".",  input_dir_path="", meas_file="measurements.
     # read in measurement data
     # every line is stripped of white space and its line ending, so that
     # none ends up in a header value (e.g. the bedding dip of the first specimen)
+    unreadable_dates, date_orders = 0, []
     line = _utrecht_line(data)
     while line and line.strip('"') != "END":
         SpecRec, SampRec, SiteRec, LocRec = {}, {}, {}, {}
@@ -15715,9 +15758,15 @@ def utrecht(mag_file, dir_path=".",  input_dir_path="", meas_file="measurements.
             LocRecs.append(LocRec)
 
         # measurement data
+        rows = []
         line = _utrecht_line(data)
-        items = line.split(",")
         while line and line != '9999':
+            rows.append(line.split(","))
+            line = _utrecht_line(data)
+        timestamps, orders = _utrecht_timestamps(rows, dmy_flag)
+        unreadable_dates += timestamps.count(None)
+        date_orders.append(orders)
+        for items, timestamp in zip(rows, timestamps):
             step = items[0].strip()
             step = step.split('.')
             step_value = step[0]
@@ -15745,18 +15794,9 @@ def utrecht(mag_file, dir_path=".",  input_dir_path="", meas_file="measurements.
 #            print("magn_moment=", magn_moment)
 #            print("magn_volume=", magn_volume)
             error = items[4] if len(items) > 4 else ""
-            # a line may end before the date and time
-            timestamp = ""
-            if len(items) > 6 and items[5].strip('" '):
-                try:
-                    timestamp = _utrecht_timestamp(items[5], items[6], dmy_flag)
-                except (ValueError, IndexError):
-                    print('-W- Could not parse date format')
-                    return False, 'Could not parse date format'
-#            print(timestamp)
 
             MeasRec = {}
-            MeasRec["timestamp"] = timestamp
+            MeasRec["timestamp"] = timestamp or ""
             MeasRec["analysts"] = operator
             MeasRec["instrument_codes"] = "Utrecht_" + machine
             MeasRec["description"] = "free string = " + free_string
@@ -15807,12 +15847,19 @@ def utrecht(mag_file, dir_path=".",  input_dir_path="", meas_file="measurements.
 #            print(MeasRec)
             MeasRecs.append(MeasRec)
 
-            line = _utrecht_line(data)
-            items = line.split(",")
         line = _utrecht_line(data)
-        items = line.split(",")
 
     data.close()
+    if unreadable_dates:
+        print('-W- {}: the dates of {} of {} measurements cannot be read; their timestamps are left blank'.format(
+            mag_file, unreadable_dates, len(MeasRecs)))
+    other_order = sum(orders == [not dmy_flag] for orders in date_orders)
+    if other_order:
+        names = {True: 'day/month/year', False: 'month/day/year'}
+        print('-W- {}: the dates of {} of {} specimens can only be read as {} and are read so; {} more can be '
+              'read in either order and are read as {}'.format(
+                  mag_file, other_order, len(date_orders), names[not dmy_flag],
+                  sum(len(orders) == 2 for orders in date_orders), names[bool(dmy_flag)]))
 
     con = cb.Contribution(output_dir_path, read_tables=[])
 

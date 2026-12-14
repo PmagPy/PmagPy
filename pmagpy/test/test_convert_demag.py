@@ -1161,6 +1161,33 @@ class TestUtrecht:
         # KO_86.3: 0.0, 2.0363E+3, 6.0421E+2, 2.8818E+3,0.99,6/9/2007,8:22:55 AM
         assert first['KO_86.3'] == '2007-06-09T06:22:55Z'
 
+    def test_dates_in_either_order(self, tmp_path, capsys):
+        """
+        The order of day and month is that of all the dates of a specimen, and a
+        date that cannot be read leaves only its own timestamp blank (#1090)
+        """
+        dates = {'MD.1': ['5/31/2007', '6/7/2007'], 'DM.1': ['05/06/2025', '19/06/2025', '99/99/9999'],
+                 'EITHER.1': ['6/7/2007'], 'BOTH.1': ['5/31/2007', '31/5/2007', '6/7/2007']}
+        lines = ['"operator","2G"']
+        for specimen, specimen_dates in dates.items():
+            lines.append('"{}","",288,39,10.5,0,0'.format(specimen))
+            lines += ['{},-1.48E+03,4.58E+02,2.82E+03,0.99,"{}","12:00:00"'.format(5 * step, date)
+                      for step, date in enumerate(specimen_dates)]
+            lines.append('9999')
+        (tmp_path / 'dates.af').write_text('\n'.join(lines + ['"END"', '']))
+        for dmy_flag, either in ((False, '2007-06-07'), (True, '2007-07-06')):
+            result = convert.utrecht('dates.af', input_dir_path=str(tmp_path), dir_path=str(tmp_path), dmy_flag=dmy_flag)
+            assert result[0] is True
+            meas = read_table(os.path.join(str(tmp_path), 'measurements.txt'))
+            days = meas['timestamp'].fillna('').astype(str).str[:10].groupby(meas['specimen']).apply(list)
+            assert days['MD.1'] == ['2007-05-31', '2007-06-07']
+            assert days['DM.1'] == ['2025-06-05', '2025-06-19', '']
+            assert days['EITHER.1'] == [either]
+            assert days['BOTH.1'] == ['', '', '']
+            warnings = capsys.readouterr().out
+            assert 'the dates of 4 of 9 measurements cannot be read' in warnings
+            assert 'the dates of 1 of 4 specimens can only be read as' in warnings
+
     @pytest.mark.parametrize('end', ['"END"\r\n', ''])
     def test_line_endings_and_white_space(self, tmp_path, end):
         """Windows line endings, white space and blank lines, and no END line"""
