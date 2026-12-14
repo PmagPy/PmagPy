@@ -45,7 +45,7 @@ import os
 import re
 import shutil
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -1231,7 +1231,7 @@ _add(Format(
 _add(Format(
     "2g_bin", "2G binary", convert._2g_bin,
     fields=(LOCATION, Field("samp_con", "naming", "Sample naming convention", "", default="2"), SPECNUM, LAT, LON, NOAVE, USER,
-            OR_CON, GMETHS, EXPERIMENT, LABFIELD, PHI, THETA, INSTRUMENT, SAVELAST,
+            replace(OR_CON, default="5"), GMETHS, EXPERIMENT, LABFIELD, PHI, THETA, INSTRUMENT, SAVELAST,
             Field("dec_corr", "bool", "Declination corrected", "The file's azimuths are already true north.", default=True),
             Field("specname", "bool", "Specimen name from file name", "Rather than from inside the file.", default=False)),
     kwargs={"phi": "labfield_phi", "theta": "labfield_theta", "instrument": "inst"},
@@ -1239,7 +1239,7 @@ _add(Format(
     extensions=(".dat",),
     examples=(("2g_bin_magic/mn1/mn001-1a.dat", {}),),
     notes="One binary file per specimen; choose them all. The geographic directions stored in the files check the "
-          "orientation convention: if the converter warns that they do not follow from it, try “azimuth; dip = dip − 90”."))
+          "orientation convention: if the converter warns that they do not follow from it, try another."))
 
 _add(Format(
     "2g_asc", "2G ASCII", convert._2g_asc,
