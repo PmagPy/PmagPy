@@ -14742,8 +14742,8 @@ def tdt(input_dir_path, experiment_name="Thellier", meas_file_name="measurements
     ----------
     input_dir_path : str
         directory with one or more .tdt files
-    experiment: str
-        one of: ["Thellier", "ATRM 6 pos", "NLT"], default "Thellier"
+    experiment_name : str
+        one of: ["Thellier", "ATRM 6 positions"] ("ATRM 6 pos" for short), default "Thellier"
     meas_file_name : str
         default "measurements.txt"
     spec_file_name : str
@@ -14856,7 +14856,7 @@ def tdt(input_dir_path, experiment_name="Thellier", meas_file_name="measurements
         elif sample_naming_convention[0] == "no. of terminate characters":
             n = int(sample_naming_convention[1])*-1
             sample = specimen[:n]
-        elif sample_naming_convention[0] == "charceter delimited":
+        elif sample_naming_convention[0] == "character delimited":
             d = sample_naming_convention[1]
             sample_splitted = specimen.split(d)
             if len(sample_splitted) == 1:
@@ -14871,7 +14871,7 @@ def tdt(input_dir_path, experiment_name="Thellier", meas_file_name="measurements
         elif site_naming_convention[0] == "no. of terminate characters":
             n = int(site_naming_convention[1])*-1
             site = sample[:n]
-        elif site_naming_convention[0] == "charceter delimited":
+        elif site_naming_convention[0] == "character delimited":
             d = site_naming_convention[1]
             site_splitted = sample.split(d)
             if len(site_splitted) == 1:
@@ -14882,6 +14882,12 @@ def tdt(input_dir_path, experiment_name="Thellier", meas_file_name="measurements
 
     ## format some variables
 
+    if experiment_name == "ATRM 6 pos":
+        experiment_name = "ATRM 6 positions"
+    if experiment_name not in ("Thellier", "ATRM 6 positions"):
+        message = "experiment_name must be Thellier or ATRM 6 positions, not {!r}".format(experiment_name)
+        print(message)
+        return False, message
     if moment_units not in ("mA/m", "A/m", "emu", "Am^2"):
         message = "moment_units must be one of mA/m, A/m, emu, Am^2, not {!r}".format(moment_units)
         print(message)
@@ -14901,6 +14907,9 @@ def tdt(input_dir_path, experiment_name="Thellier", meas_file_name="measurements
     if samp_name_con == 'no. of terminate characters' and not samp_name_chars:
         print("-W- You have selected the sample naming convention: 'no. of terminate characters',\n    but have provided the number of characters as 0.\n    Defaulting to use 'sample=specimen' instead.")
         samp_name_con = 'sample=specimen'
+    elif samp_name_con == 'character delimited' and not samp_name_chars:
+        print("-W- The sample naming convention 'character delimited' needs a delimiter; 'sample=specimen' is used instead.")
+        samp_name_con = 'sample=specimen'
 
     site_name_cons =  {1: 'site=sample', 2: 'no. of terminate characters', 3: 'character delimited'}
     if not site_name_con:
@@ -14912,6 +14921,9 @@ def tdt(input_dir_path, experiment_name="Thellier", meas_file_name="measurements
             site_name_con = "site=sample"
     if site_name_con == 'no. of terminate characters' and not site_name_chars:
         print("-W- You have selected the site naming convention: 'no. of terminate characters',\n    but have provided the number of characters as 0.\n    Defaulting to use 'site=sample' instead.")
+        site_name_con = 'site=sample'
+    elif site_name_con == 'character delimited' and not site_name_chars:
+        print("-W- The site naming convention 'character delimited' needs a delimiter; 'site=sample' is used instead.")
         site_name_con = 'site=sample'
 
     Data = {}
@@ -15111,8 +15123,8 @@ def tdt(input_dir_path, experiment_name="Thellier", meas_file_name="measurements
                             if Data[specimen][Experiment_Type]['meas_data'][i][key] != Data[specimen][Experiment_Type]['meas_data'][i+1][key]:
                                 Repeating_measurements = False
                         if Repeating_measurements == True:
-                            "Found a repeating measurement at line %i, sample %s. taking the last one" % (
-                                i, specimen)
+                            print("-W- specimen {}: step {} is measured twice; the first measurement is left out".format(
+                                specimen, Data[specimen][Experiment_Type]['meas_data'][i]['treatment']))
                             continue
                     # ------------------
                     # Special treatment for first line (NRM data).
@@ -15133,8 +15145,9 @@ def tdt(input_dir_path, experiment_name="Thellier", meas_file_name="measurements
                     # ------------------
                     if "." not in meas_line['treatment']:
                         meas_line['treatment'] = meas_line['treatment']+".0"
-                    if meas_line['treatment'].split(".")[1] == "":
-                        meas_line['treatment'] = meas_line['treatment']+"0"
+                    # the step code without the zeros after it: 1, 10 and 100 are in field, 12 and 120 a pTRM check
+                    temperature, code = meas_line['treatment'].split(".")
+                    meas_line['treatment'] = temperature + "." + (code.rstrip("0") or "0")
 
                     # ------------------
                     # init names and dictionaries
@@ -15305,10 +15318,12 @@ def tdt(input_dir_path, experiment_name="Thellier", meas_file_name="measurements
                             methcodes.append("LP-PI-II")
 
                     else:
-                        print("-E- ERROR in file %s" % Experiment_Type)
-                        print("-E- ERROR in treatment ",
-                              meas_line['treatment'])
-                        print("... exiting until you fix the problem")
+                        message = ("specimen {}: the step {} has an unknown code after the decimal point (0 zero field, "
+                                   "1 or 11 in field, 2 or 12 pTRM check, 3 or 13 tail check, 4 or 14 additivity "
+                                   "check, 5 in the opposite field). For an anisotropy experiment in six positions "
+                                   "use experiment_name='ATRM 6 positions'").format(specimen, meas_line['treatment'])
+                        print("-E- " + message)
+                        return False, message
 
                     # -----------------------------------
 
@@ -15368,8 +15383,8 @@ def tdt(input_dir_path, experiment_name="Thellier", meas_file_name="measurements
                             if Data[specimen][Experiment_Type]['meas_data'][i][key] != Data[specimen][Experiment_Type]['meas_data'][i+1][key]:
                                 Repeating_measurements = False
                         if Repeating_measurements == True:
-                            "Found a repeating measurement at line %i, sample %s. taking the last one" % (
-                                i, specimen)
+                            print("-W- specimen {}: step {} is measured twice; the first measurement is left out".format(
+                                specimen, Data[specimen][Experiment_Type]['meas_data'][i]['treatment']))
                             continue
 
                     # ------------------
@@ -15497,10 +15512,6 @@ def tdt(input_dir_path, experiment_name="Thellier", meas_file_name="measurements
 
                     MeasRecs.append(MeasRec)
                     measurement_running_number += 1
-
-            else:
-                print(
-                    "-E- ERROR. sorry, file format %s is not supported yet. Please contact rshaar@ucsd.edu" % Experiment_Type)
 
     # -------------------------------------------
     #  measurements.txt

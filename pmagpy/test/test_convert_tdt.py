@@ -358,6 +358,35 @@ class TestTdtRows(unittest.TestCase):
         self.assertIn('specimen AB1 is also in an earlier file', printed)
         self.assertEqual(len(df), len(STEPS))
 
+    def test_step_codes(self):
+        """zeros after a step code (250.110 in published files) are not part of it; other codes stop with a message"""
+        rows = ['AB1\t' + '\t'.join([code + '0' if code.endswith('.11') else code] + list(rest))
+                for code, *rest in STEPS]
+        res, df, _ = _convert_text({'AB1.tdt': HEADER + '\n'.join(rows) + '\n'})
+        self.assertTrue(res, df)
+        self.assertEqual([code.split(':')[0] for code in df['method_codes']], ['LT-NO'] + ['LT-T-Z', 'LT-T-I'] * 3)
+        res, message, _ = _convert_text({'AB1.tdt': HEADER + '\n'.join(rows + ['AB1\t400.15\t1\t10\t40']) + '\n'})
+        self.assertFalse(res)
+        self.assertIn('specimen AB1: the step 400.15 has an unknown code', message)
+
+    def test_options(self):
+        """names up to a delimiter, the short name of the ATRM experiment, and an unknown experiment"""
+        text = HEADER + '\n'.join('AB1-2\t' + '\t'.join(s) for s in STEPS) + '\n'
+        for convention in (3, 'character delimited'):
+            res, df, _ = _convert_text({'AB1.tdt': text}, samp_name_con=convention, samp_name_chars='-',
+                                       site_name_con=2, site_name_chars=1)
+            self.assertTrue(res, df)
+        res, df, printed = _convert_text({'AB1.tdt': text}, samp_name_con=3, site_name_con=3)
+        self.assertTrue(res, df)
+        self.assertEqual(printed.count('needs a delimiter'), 2)
+        steps = ['0.00\t1.0\t10\t40'] + ['600.{}\t0.5\t0\t0'.format(k) for k in range(7)]
+        text = HEADER + '\n'.join('AB1\t' + s for s in steps) + '\n'
+        res, df, _ = _convert_text({'AB1.tdt': text}, experiment_name='ATRM 6 pos')
+        self.assertEqual(len(df), 8)
+        res, message, _ = _convert_text({'AB1.tdt': text}, experiment_name='NLT')
+        self.assertFalse(res)
+        self.assertIn('experiment_name must be', message)
+
     def test_atrm_in_a_per_m(self):
         """the ATRM path writes the magnetization in A/m to magn_volume, as the Thellier path does"""
         steps = ['0.00\t1.0\t10\t40'] + ['600.{}\t{}\t0\t0'.format(k, 0.5 + 0.1 * k) for k in range(7)]
