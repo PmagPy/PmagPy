@@ -15526,7 +15526,10 @@ def _utrecht_timestamps(blocks, dmy_flag=False):
     either order, or no order reads them all, only the timestamps that do not
     depend on the order are given. A date that is none in either order, such as
     99/99/9999, says nothing about the order, but an order that puts a date in
-    the future is wrong.
+    the future, or before 1970, is wrong, and such a date is never given. Dates
+    with a year of two digits are read with the year first, unless another one in
+    the file can only be read with the year last: next to 30-11-15, 05-12-15 is
+    not a date in 2005, and they are all left blank.
 
     Args:
         blocks (list): for each specimen, the items of each measurement line;
@@ -15540,36 +15543,54 @@ def _utrecht_timestamps(blocks, dmy_flag=False):
             read with, or None if their order is not known
         either (bool): the dates of the file can be read in both orders, with
             different results
+        example (str): the first date that can only be read in the order that
+            is not that of dmy_flag, or ""
     """
-    def read(items, day_first):
-        if len(items) < 7 or not items[5].strip('" '):
-            return ""
-        try:
-            return _utrecht_timestamp(items[5], items[6], day_first)
-        except ValueError:
-            return None
-
     now = datetime.datetime.now(pytz.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     orders = [dmy_flag, not dmy_flag]
-    read_as = [[[read(items, day_first) for day_first in orders] for items in rows] for rows in blocks]
 
-    def orders_that_hold(pairs):
-        dates = [pair for pair in pairs if any(pair)]
-        return [k for k in (0, 1) if all(pair[k] and pair[k] <= now for pair in dates)]
+    def read(date, time):
+        timestamps = []
+        for day_first in orders:
+            try:
+                timestamps.append(_utrecht_timestamp(date, time, day_first))
+            except ValueError:
+                timestamps.append(None)
+        return timestamps
 
-    all_pairs = [pair for pairs in read_as for pair in pairs]
-    file_orders = orders_that_hold(all_pairs)
+    def possible(timestamp):
+        return bool(timestamp) and "1970" < timestamp <= now
+
+    # the order is shown by the dates alone, whether or not the time can be read
+    dates = [[items[5].strip('" ') if len(items) > 6 else "" for items in rows] for rows in blocks]
+    days = {date: read(date, "0:00") for specimen_dates in dates for date in specimen_dates if date}
+    two_digits = [date for date in days if re.match(r'\d\d-\d\d?-\d\d?$', date)]
+    year_last = [date for date in two_digits if not possible(days[date][0])
+                 and any(map(possible, read(re.sub(r'(\d\d)$', r'20\1', date), "0:00")))]
+    if two_digits and not year_last:
+        print('-I- dates such as {} are read with the year first'.format(two_digits[0]))
+
+    def orders_that_hold(specimen_dates):
+        # a date that is the same in both orders, or in neither, says nothing
+        pairs = [days[date] for date in specimen_dates if date and days[date][0] != days[date][1]]
+        return [k for k in (0, 1) if all(possible(pair[k]) for pair in pairs)]
+
+    file_orders = orders_that_hold([date for specimen_dates in dates for date in specimen_dates])
     timestamps, specimen_orders = [], []
-    for pairs in read_as:
-        hold = file_orders[:1] or orders_that_hold(pairs)
+    for rows, specimen_dates in zip(blocks, dates):
+        pairs = [["", ""] if not date else [None, None] if year_last and date in two_digits else
+                 [stamp if possible(stamp) else None for stamp in read(date, items[6])]
+                 for items, date in zip(rows, specimen_dates)]
+        hold = file_orders[:1] or orders_that_hold(specimen_dates)
         if len(hold) == 1:
             timestamps.append([pair[hold[0]] for pair in pairs])
             specimen_orders.append(orders[hold[0]])
         else:
             timestamps.append([first if first == second else None for first, second in pairs])
             specimen_orders.append(None if None in timestamps[-1] else dmy_flag)
-    either = len(file_orders) == 2 and any(first != second for first, second in all_pairs)
-    return timestamps, specimen_orders, either
+    either = len(file_orders) == 2 and any(first != second for first, second in days.values())
+    example = next((date for date, (first, second) in days.items() if possible(second) and not possible(first)), "")
+    return timestamps, specimen_orders, either, example
 
 
 def utrecht(mag_file, dir_path=".",  input_dir_path="", meas_file="measurements.txt",
@@ -15708,28 +15729,50 @@ def utrecht(mag_file, dir_path=".",  input_dir_path="", meas_file="measurements.
     # read in measurement data
     # every line is stripped of white space and its line ending, so that
     # none ends up in a header value (e.g. the bedding dip of the first specimen)
+    def is_number(item):
+        try:
+            return np.isfinite(float(item))
+        except ValueError:
+            return False
+
     headers, blocks, left_out = [], [], []
+    in_block = False
     line = _utrecht_line(data)
-    while line and line.strip('"') != "END":
-        headers.append([item.strip() for item in line.split(',')])
-        blocks.append([])
-        line = _utrecht_line(data)
-        while line and line != '9999':
-            items = [item.strip() for item in line.split(",")]
-            try:
-                step, a, b, c = [float(item) for item in items[:4]]
+    while line and line.strip('", ') != "END":
+        items = [item.strip() for item in line.split(',')]
+        # a header ends with numbers: the bedding, where a measurement has its date and time
+        is_header = (len(items) > 6 and all(is_number(item) for item in items[2:7])
+                     and not (is_number(items[0]) and is_number(items[1])))
+        if line.strip('", ') == '9999':  # a spreadsheet may have added quotes or commas
+            in_block = False
+        elif not in_block or is_header:
+            if in_block:
+                print('-W- {}: no 9999 before the specimen {}'.format(mag_file, items[0]))
+            headers.append(items)
+            blocks.append([])
+            in_block = True
+        elif len(items) > 3 and all(is_number(item) for item in items[:4]):
+            if any(float(item) for item in items[1:4]):
                 blocks[-1].append(items)
-            except ValueError:
-                left_out.append(line)
-            line = _utrecht_line(data)
+            else:
+                left_out.append('its moment is zero: ' + line)
+        else:
+            left_out.append('its line cannot be read: ' + line)
         line = _utrecht_line(data)
     data.close()
-    for line in left_out:
-        print('-W- {}: measurement left out, its line cannot be read: {}'.format(mag_file, line))
+    for line in left_out[:10]:
+        print('-W- {}: measurement left out, {}'.format(mag_file, line))
+    if len(left_out) > 10:
+        print('-W- {}: {} measurements left out in all'.format(mag_file, len(left_out)))
     if not any(blocks):
         print('-W- no measurements in ' + mag_file)
         return False, 'no measurements in ' + mag_file
-    timestamps, orders, either = _utrecht_timestamps(blocks, dmy_flag)
+    timestamps, orders, either, example = _utrecht_timestamps(blocks, dmy_flag)
+    if AF_or_T.lower() == 'th':
+        numbered = sum(len(rows) > 2 and max(float(items[0]) for items in rows) <= 50 for rows in blocks)
+        if numbered:
+            print('-W- {}: {} of {} specimens have no step above 50 degrees C; if their steps are numbers or AF steps, '
+                  'they are written as wrong temperatures'.format(mag_file, numbered, len(blocks)))
 
     for line_items, rows, row_timestamps in zip(headers, blocks, timestamps):
         SpecRec, SampRec, SiteRec, LocRec = {}, {}, {}, {}
@@ -15799,7 +15842,7 @@ def utrecht(mag_file, dir_path=".",  input_dir_path="", meas_file="measurements.
             step_type = ""
             if len(step) == 2:
                 step_type = step[1]
-            if step_type == '5':
+            if step_type.rstrip('0') in ('5', '25', '75'):  # part of the step (2.5, 7.50), not a code
                 step_value = items[0]
             A = float(items[1])
             B = float(items[2])
@@ -15877,14 +15920,14 @@ def utrecht(mag_file, dir_path=".",  input_dir_path="", meas_file="measurements.
     names = {True: 'day/month/year', False: 'month/day/year'}
     other_order = orders.count(not dmy_flag)
     if other_order:
-        print('-W- {}: the dates of {} of {} specimens are read as {}, because not all of them can be read as {}'.format(
-            mag_file, other_order, len(orders), names[not dmy_flag], names[bool(dmy_flag)]))
+        print('-W- {}: the dates of {} of {} specimens are read as {}, because not all of them can be read as {} (e.g. {})'.format(
+            mag_file, other_order, len(orders), names[not dmy_flag], names[bool(dmy_flag)], example))
     elif either:
-        print('-I- {}: the dates can be read as month/day/year and as day/month/year, and are read as {}; '
+        print('-W- {}: the dates can be read as month/day/year and as day/month/year, and are read as {}; '
               'set dmy_flag to {} if that is wrong'.format(mag_file, names[bool(dmy_flag)], not dmy_flag))
     blank = sum(stamps.count(None) for stamps in timestamps)
     if blank:
-        print('-W- {}: the timestamps of {} of {} measurements are left blank, because the date cannot be read '
+        print('-W- {}: the timestamps of {} of {} measurements are left blank, because the date or time cannot be read '
               'or the order of its day and month is not known'.format(mag_file, blank, len(MeasRecs)))
 
     con = cb.Contribution(output_dir_path, read_tables=[])
