@@ -5603,7 +5603,8 @@ def iodp_jr6_lore(jr6_file, dir_path=".", input_dir_path="",volume=7,noave=False
     if missing:
         print('-W- missing columns:', missing)
         return False, 'Could not find the LORE columns {} in {}'.format(missing, jr6_file)
-    in_df.sort_values(by=value_key,inplace=True)
+    in_df.sort_values(by='Timestamp (UTC)',key=pd.to_datetime,kind='stable',inplace=True)
+    in_df.sort_values(by=value_key,kind='stable',inplace=True)
     hole,jr6_specimens=iodp_sample_names(in_df)
     for spec in list(jr6_specimens.unique()):
         if spec not in LORE_specimens:
@@ -5647,7 +5648,9 @@ def iodp_jr6_lore(jr6_file, dir_path=".", input_dir_path="",volume=7,noave=False
     not_entered=(azs==0)&(dips==0)
     if not_entered.any() and azimuth_key and dip_key:
         print('-W- azimuth and dip are 0 (not entered) in {} rows of {}; the usual placement '
-              '(azimuth 0, dip 90) is assumed for them'.format(not_entered.sum(), os.path.basename(jr6_file)))
+              '(azimuth 0, dip 90) is assumed for them. Hard-rock cubes measured in the IODP frame '
+              '(orientation left blank on purpose) are then rotated wrongly'.format(
+                  not_entered.sum(), os.path.basename(jr6_file)))
     dips[not_entered]=90.
     pls=-dips
     geo=np.vstack((decs,incs,azs,pls)).transpose()
@@ -5676,6 +5679,7 @@ def iodp_jr6_lore(jr6_file, dir_path=".", input_dir_path="",volume=7,noave=False
                         'instrument_codes']='IODP-SRM:IODP-TDS'
     measurements_df.loc[measurements_df['description']=='TD',"treat_temp"] =\
                         in_df[value_key]+273
+    measurements_df.loc[measurements_df['description']=='TD','treat_ac_field']=0
     # IRM steps: the value is the IRM field, not an AF field (an IRM "step" of
     # 0 mT is left as LT-NO with no field)
     irm=(measurements_df['description']=='IRM') & (in_df[value_key]!=0)
@@ -5935,6 +5939,8 @@ def iodp_jr6(mag_file, dir_path=".", input_dir_path="",
         data = old_file.readlines()
         for line in data:
             ldata = line.split()
+            if not ldata:
+                continue
             if len(ldata[0]) > 10:
                 ldata.insert(1, ldata[0][10:])
                 ldata[0] = ldata[0][:10]
@@ -5980,8 +5986,6 @@ def iodp_jr6(mag_file, dir_path=".", input_dir_path="",
     for line in lines:
         MeasRec, SpecRec, SampRec, SiteRec, LocRec = {}, {}, {}, {}, {}
         line = line.split()
-        if not line:
-            continue
         spec_text_id = line[0]
         specimen = spec_text_id
         # columns: name, treatment, x, y, z, exponent, azimuth, dip, foliation
