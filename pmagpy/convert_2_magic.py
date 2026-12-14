@@ -16291,6 +16291,12 @@ def vftb(vftb_file, dir_path=".", input_dir_path="",
 
     Info
     --------
+    Sets:
+        A file can hold several sets ("Set 1:", "Set 2:"). Those of a
+        thermomagnetic curve are its warming and cooling runs, and stay in one
+        experiment. Each set of another curve is an experiment of its own
+        (<specimen>_LP-HYS_1, <specimen>_LP-HYS_2).
+
     Sample naming convention:
         [1] XXXXY: where XXXX is an arbitrary length site designation and Y
             is the single character sample designation.  e.g., TG001a is the
@@ -16371,19 +16377,39 @@ def vftb(vftb_file, dir_path=".", input_dir_path="",
     field_factor = 1e-4 if units != 'SI' else 1.  # Oe or tesla to tesla
     temperature_offset = 273.  # degrees C to kelvin
     column_names = [line for line in lines if 'field' in line and '/' in line]
+    positions = {'B': 0, 'M': 1, 'T': 2}
     if column_names:
+        names = [name.split('/', 1)[0].strip(' "') for name in column_names[0].split('\t')]
+        if not all(name in names for name in ('field', 'mag', 'temp')):
+            message = '{}: the columns field, mag and temp, separated by tabs, are needed, and the file has {}'.format(
+                vftb_file, ', '.join(name for name in names if name))
+            print('-E- ' + message)
+            return False, message
+        positions = {'B': names.index('field'), 'M': names.index('mag'), 'T': names.index('temp')}
         columns = [name.split('/', 1)[-1].strip() for name in column_names[0].split('\t')]
-        field_unit = columns[0] if columns else ''
-        temperature_unit = columns[2].lower() if len(columns) > 2 else ''
+        field_unit, temperature_unit = columns[positions['B']], columns[positions['T']].lower()
         if field_unit in ('Oe', 'mT', 'T'):
             field_factor = {'Oe': 1e-4, 'mT': 1e-3, 'T': 1.}[field_unit]
         if temperature_unit in ('k', 'kelvin'):
             temperature_offset = 0.
-    # drop the header lines (name and weight, set number, column names) and empty lines
-    lines = [line for line in lines if line.strip() and 'name' not in line
-             and 'Set' not in line and 'field' not in line]
-    df=pd.read_csv(io.StringIO('\n'.join(lines)),sep='\t',header=None)
-    df.columns=['B','M','T','t','std','slope']
+    # the data lines, with the number of the set (a "Set n:" line begins one), without the header
+    # lines (name and weight, column names) and empty lines
+    rows, sets, set_number = [], [], 0
+    for line in lines:
+        if 'Set' in line:
+            set_number += 1
+        elif line.strip() and 'name' not in line and 'field' not in line:
+            rows.append(line.split('\t'))
+            sets.append(set_number)
+    try:
+        df = pd.DataFrame({column: [float(row[k]) for row in rows] for column, k in positions.items()})
+        if df.empty or not column_names and {len(row) for row in rows} != {6}:
+            raise ValueError
+    except (ValueError, IndexError):
+        message = '{} is not a VFTB file: no table of the columns field, mag and temp'.format(vftb_file)
+        print('-E- ' + message)
+        return False, message
+    sets = np.unique(sets, return_inverse=True)[1] + 1
     meas_df=pd.DataFrame(columns=['specimen','quality','method_codes','citations'])
     meas_df['magn_mass']=df['M'].values # emu/g, numerically equal to Am^2/kg
     # field in tesla, rounded to remove the binary residue of the conversion
@@ -16413,11 +16439,17 @@ def vftb(vftb_file, dir_path=".", input_dir_path="",
         meas_df['meas_field_dc']=field
         meas_df['meas_temp']=temperature
         meas_df['treat_dc_field']=0
-        Ts=meas_df['meas_temp'].values
-        maxT=Ts.max()
-        Tmax_indices=np.where(Ts==maxT)
-        meas_df.loc[0:Tmax_indices[0][0],'method_codes']='LP-IMT:LP-MW'
-        meas_df.loc[Tmax_indices[0][-1]:len(meas_df),'method_codes']='LP-IMT:LP-MC'
+        # a set warms up to its highest temperature and cools after it; one that rises (or falls) by
+        # less than 5 % of its range before (after) its highest temperature only cools (or warms)
+        for number in np.unique(sets):
+            in_set = np.flatnonzero(sets == number)
+            Ts = temperature[in_set]
+            peak, margin = Ts.argmax(), 0.05*(Ts.max() - Ts.min())
+            if Ts[peak] - Ts[0] < margin:
+                peak = -1
+            elif Ts[peak] - Ts[-1] < margin:
+                peak = len(Ts)
+            meas_df.loc[in_set, 'method_codes'] = np.where(np.arange(len(Ts)) <= peak, 'LP-IMT:LP-MW', 'LP-IMT:LP-MC')
         meas_df['description'] = "Variable field temperature measurements"
     elif experiment_type == 'hysteresis':
         # magnetization measured in the field
@@ -16432,6 +16464,12 @@ def vftb(vftb_file, dir_path=".", input_dir_path="",
         meas_df['meas_field_dc']=0
         meas_df['meas_temp']=temperature
         meas_df['description'] = "IRM acquisition" if experiment_type == 'irm' else "Back-field demagnetization of an IRM"
+    if experiment_type != 'thermomagnetic' and sets[-1] > 1:
+        # each set is a curve of its own (e.g. measured before and after a heating)
+        meas_df['experiment'] = [specimen + '_' + meth + '_' + str(k) for k in sets]
+        meas_df['description'] = [text + ', set {} of {}'.format(k, sets[-1])
+                                  for text, k in zip(meas_df['description'], sets)]
+        print('-W- {} has {} sets, written as separate experiments'.format(vftb_file, sets[-1]))
     meas_df['standard'] = 'u'
     meas_df['treat_step_num'] = np.round(range(1,len(meas_df)+1),0)
     meas_df['measurement'] = [specimen + '_' + meth + '-' + str(k) for k in range(1, len(meas_df) + 1)]
@@ -16447,13 +16485,10 @@ def vftb(vftb_file, dir_path=".", input_dir_path="",
                 sample = specimen[:specnum]
             else:
                 sample = specimen
-            if samp_infile and Samps:  # if samp_infile was provided AND yielded sample data
-                samp = pmag.get_dictitem(Samps, 'sample', sample, 'T')
-                if len(samp) > 0:
-                    site = samp[0]["site"]
-                else:
-                    site = ''
-            if site_infile and Sites:  # if samp_infile was provided AND yielded sample data
+            samp = pmag.get_dictitem(Samps, 'sample', sample, 'T')
+            if len(samp) > 0:  # the site given by samp_infile
+                site = samp[0]["site"]
+            elif site_infile and Sites:  # if samp_infile was provided AND yielded sample data
                 sites = pmag.get_dictitem(Sites, 'sample', sample, 'T')
                 if len(sites) > 0:
                     site = sites[0]["site"]
