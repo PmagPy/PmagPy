@@ -674,11 +674,13 @@ class ImportSufarAscii(wx.Frame):
             static_15_position_mode = True
         spec_infile = None
         COMMAND = "SUFAR4-asc_magic.py -WD {} -f {} -F {} {} -spc {} -ncn {} {} {} {} -ID {}".format(WD, infile, meas_outfile, usr, specnum, ncn, loc, ins, k15, ID)
-        program_ran, error_message = convert.sufar4(infile, meas_outfile, aniso_outfile,
-                                                    spec_infile, spec_outfile, samp_outfile,
-                                                    site_outfile, specnum, ncn, user,
-                                                    location, instrument,static_15_position_mode,
-                                                    WD, ID)
+        program_ran, error_message = convert.sufar4(infile, meas_output=meas_outfile,
+                                                    spec_infile=spec_infile, spec_outfile=spec_outfile,
+                                                    samp_outfile=samp_outfile, site_outfile=site_outfile,
+                                                    specnum=specnum, sample_naming_con=ncn, user=user,
+                                                    locname=location, instrument=instrument,
+                                                    static_15_position_mode=static_15_position_mode,
+                                                    dir_path=WD, input_dir_path=ID)
         if program_ran:
             pw.close_window(self, COMMAND, meas_outfile)
             outfiles = [meas_outfile, spec_outfile, samp_outfile, site_outfile]

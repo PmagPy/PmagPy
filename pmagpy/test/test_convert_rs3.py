@@ -28,7 +28,7 @@ class TestRs3Magic(unittest.TestCase):
         self.filelist = ['specimens.txt', 'samples.txt', 'sites.txt', 'locations.txt',
                          'measurements.txt', 'custom_meas.txt', 'changed_P2.rs3',
                          'agico_6_0_6_0.rs3', 'fiducial_3.rs3', 'OL01-2B.rs3',
-                         'no_units.rs3', 'coordinates.rs3', 'PRG2-1C (2).rs3']
+                         'no_units.rs3', 'coordinates.rs3', 'PRG2-1C (2).rs3', 'no_pole.rs3']
         # files of Vernet et al. (2026) in a folder of their own, so that the
         # conversions of the whole rs3_magic folder above leave them out
         self.garrotxa_dir = os.path.join(self.input_dir, 'garrotxa')
@@ -235,6 +235,54 @@ class TestRs3Magic(unittest.TestCase):
         spec_df = self.raw('specimens')
         self.assertEqual(set(spec_df['experiments']), {'PRG6-2A_LP-DIR-T_LP-DIR-AF'})
         self.assertEqual(self.fit('PRG6-2A', 'CA', 0)['method_codes'], 'DE-BFL-A:LP-DIR-AF:DA-DIR-GEO')
+
+    def test_rs3_great_circle_without_pole(self):
+        """
+        A great circle saved with every direction 0.0 (as in E010201.rs3 and
+        one other file of Calvo-Rathert et al., Zenodo 10.5281/zenodo.23573281)
+        has no pole: it is left out, not written as a pole at 0/0
+        """
+        import contextlib
+        import io
+        self.changed_copy(os.path.join(self.input_dir, 'BO6-6-3.rs3'), 'no_pole.rs3',
+                          [('0.9999999  37.0   7.1 339.7 -28.2', '        0   0.0   0.0   0.0   0.0')])
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            program_ran, outfile = convert.rs3(input_dir_path=WD, mag_file='no_pole.rs3')
+        self.assertTrue(program_ran, outfile)
+        self.assertIn('great circle GW is stored without a pole', output.getvalue())
+        df = self.read('specimens')
+        self.assertNotIn('GW', set(df['dir_comp'].dropna()))
+        self.assertIn('CA2', set(df['dir_comp'].dropna()))
+
+    def test_rs3_only_great_circle_without_pole_and_fiducial_at_3_oclock(self):
+        """
+        The pole-less great circle is recognized before the declinations are
+        rotated for P1 = 3 (which would turn its 0.0 into 90.0), and a specimen
+        whose only fit it was still has its record in the specimens table
+        """
+        import contextlib
+        import io
+        with open(os.path.join(self.input_dir, 'PRG2-1C.rs3'), encoding='latin-1') as f:
+            lines = f.read().splitlines()
+        changed = lines[:1] + [lines[1].replace('12 90 12 90', '3  90 12 90'), lines[2]]
+        for line in lines[3:]:
+            if line.startswith('C '):
+                continue
+            dsp = float(line[27:33])
+            changed.append(line[:27] + '%6.1f' % ((dsp - 90) % 360) + line[33:])
+        great_circle = [line for line in lines if line.startswith('C  CA')][0]
+        changed.append('G' + great_circle[1:27] + '   0.0' * 4 + great_circle[51:])
+        with open(os.path.join(WD, 'no_pole.rs3'), 'w', encoding='latin-1') as f:
+            f.write('\n'.join(changed) + '\n')
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            program_ran, outfile = convert.rs3(mag_file='no_pole.rs3', input_dir_path=WD)
+        self.assertTrue(program_ran, outfile)
+        self.assertIn('great circle CA is stored without a pole', output.getvalue())
+        df = self.raw('specimens')
+        self.assertEqual(list(df['specimen']), ['PRG2-1C'])
+        self.assertNotIn('dir_dec', df.dropna(axis=1, how='all').columns)
 
     def test_rs3_specimens_without_fits(self):
         # the record of a specimen without stored fits names its experiment and protocol
