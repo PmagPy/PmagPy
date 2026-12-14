@@ -2706,7 +2706,7 @@ class convert_Utrecht_files_to_MagIC(convert_files_to_MagIC):
         dc_flag,dc_params = '',''
         if self.bSizer6.return_value() != '':
             dc_params = list(map(float,self.bSizer6.return_value().split()))
-            options_dict['lab_field'] = dc_params[0]
+            options_dict['labfield'] = dc_params[0]
             options_dict['phi'] = dc_params[1]
             options_dict['theta'] = dc_params[2]
             dc_flag = '-dc ' + self.bSizer6.return_value()

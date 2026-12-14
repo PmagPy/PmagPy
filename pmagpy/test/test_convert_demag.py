@@ -1161,6 +1161,67 @@ class TestUtrecht:
         # KO_86.3: 0.0, 2.0363E+3, 6.0421E+2, 2.8818E+3,0.99,6/9/2007,8:22:55 AM
         assert first['KO_86.3'] == '2007-06-09T06:22:55Z'
 
+    @pytest.mark.parametrize('dmy_flag', [False, True])
+    @pytest.mark.parametrize('dates, expected', [
+        # one order reads the whole file
+        ([['30/11/2015'], ['05/12/2015', '99/99/9999']], [['2015-11-30'], ['2015-12-05', '']]),
+        # both orders: that of each specimen, where its dates show it
+        ([['5/31/2007', '6/7/2007'], ['05/06/2025', '19/06/2025'], ['6/7/2007', '8/8/2007'], ['5/31/2007', '31/5/2007']],
+         [['2007-05-31', '2007-06-07'], ['2025-06-05', '2025-06-19'], ['', '2007-08-08'], ['', '']]),
+        # year first, and a spreadsheet's version of 15-10-27 (2015) in the future
+        ([['16-01-04', '2016-01-05', 'Oct 23 2019'], ['15/10/2099', '15/10/2001'], ['15/10/1930', '15/10/2001']],
+         [['2016-01-04', '2016-01-05', '2019-10-23'], ['', ''], ['', '']]),
+        # a year of two digits that is last, and dates that are not possible in any order
+        ([['05-12-15', '30-11-15'], ['10/10/2099', '1/1/1900', '2016-01-05']], [['', ''], ['', '', '2016-01-05']]),
+    ])
+    def test_order_of_day_and_month(self, tmp_path, dates, expected, dmy_flag):
+        lines = ['"operator","2G"']
+        for k, specimen_dates in enumerate(dates):
+            lines.append('"AB{}.1","",288,39,10.5,0,0'.format(k))
+            lines += ['{},-1.48E+03,4.58E+02,2.82E+03,0.99,"{}","12:00:00"'.format(5 * step, date)
+                      for step, date in enumerate(specimen_dates)]
+            lines.append('9999')
+        (tmp_path / 'dates.af').write_text('\n'.join(lines + ['"END"', '']))
+        result = convert.utrecht('dates.af', input_dir_path=str(tmp_path), dir_path=str(tmp_path), dmy_flag=dmy_flag)
+        assert result[0] is True
+        meas = read_table(os.path.join(str(tmp_path), 'measurements.txt'))
+        days = meas['timestamp'].fillna('').astype(str).str[:10].groupby(meas['specimen']).apply(list)
+        assert list(days) == expected
+
+    def test_files_of_the_utrecht_laboratory(self, tmp_path, capsys):
+        """
+        Lines of PAET27_total_EPOS.th and PAET27_total_EPOS.AF (one of them
+        damaged) of Kelder et al. (2018), https://doi.org/10.5880/fidgeo.2018.007,
+        measured at Fort Hoofddijk, Utrecht (CC BY 4.0)
+        """
+        (tmp_path / 'lab.th').write_text(
+            '"Nick","PAN1"\n"PAN01.B_44.4","",0,0,10.5,0,0\n'
+            '20,-484,1579,-3325,1.8,"16-01-04","17:13"\n80,-780,1063,-3004,1.6,"16-01-05","15:26"\n9999\n"END"\n')
+        (tmp_path / 'lab.af').write_text(
+            'ROBOT,2G DC\nPAN01_44.4,,0,0,10.5,0,0\n'
+            '   0.0,  -1.4199E+3,   5.8342E+2,  -6.9268E+2,0.99,22/12/2015,16:32:24\n'
+            '  40.0,   2.8212E+2,   1.1007E+1,   2.0002E+0.99,24/12/2015,12:37:24\n9999\nEND\n')
+        expected = {'lab.th': (['LT-NO', 'LT-T-Z'], [293, 353], ['2016-01-04T16:13:00Z', '2016-01-05T14:26:00Z']),
+                    'lab.af': (['LT-NO'], [273], ['2015-12-22T15:32:24Z'])}
+        for name, (codes, temperatures, timestamps) in expected.items():
+            result = convert.utrecht(name, input_dir_path=str(tmp_path), dir_path=str(tmp_path))
+            assert result[0] is True, result
+            meas = read_table(os.path.join(str(tmp_path), 'measurements.txt'))
+            assert [x.split(':')[0] for x in meas['method_codes']] == codes
+            assert list(meas['treat_temp']) == temperatures
+            assert list(meas['timestamp']) == timestamps
+        assert 'line cannot be read: 40.0,   2.8212E+2' in capsys.readouterr().out
+
+    @pytest.mark.parametrize('separator', ['9999,,,,,,\n', '"9999"\n', ''])
+    def test_specimens_stay_apart(self, tmp_path, separator):
+        (tmp_path / 'two.af').write_text(
+            '"operator","2G"\n"AB1","",288,39,10.5,0,0\n0,-1,2,3,1,,\n2.50,-1,2,3,1,,\n' + separator +
+            '"1002","",100,45,10.5,0,0\n0,-7,8,9,1,,\n5,0,0,0,1,,\n9999\n"END"\n')
+        assert convert.utrecht('two.af', input_dir_path=str(tmp_path), dir_path=str(tmp_path))[0]
+        meas = read_table(os.path.join(str(tmp_path), 'measurements.txt'))
+        assert list(meas['specimen']) == ['1002', 'AB1', 'AB1']
+        assert list(meas['treat_ac_field']) == [0, 0, 0.0025]
+
     @pytest.mark.parametrize('end', ['"END"\r\n', ''])
     def test_line_endings_and_white_space(self, tmp_path, end):
         """Windows line endings, white space and blank lines, and no END line"""
