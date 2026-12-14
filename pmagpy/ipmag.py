@@ -8421,6 +8421,23 @@ def _criterion_value(value):
         return value
 
 
+def _latex_escape(text):
+    """
+    Escape the characters of a table cell that LaTeX treats as special.
+
+    Parameters:
+        text : str
+            the text of the cell
+
+    Returns:
+        str, safe to write into a LaTeX table
+    """
+    replacements = {'\\': r'\textbackslash{}', '&': r'\&', '%': r'\%', '$': r'\$',
+                    '#': r'\#', '_': r'\_', '{': r'\{', '}': r'\}',
+                    '~': r'\textasciitilde{}', '^': r'\textasciicircum{}'}
+    return ''.join(replacements.get(char, char) for char in str(text))
+
+
 def pmag_results_extract(res_file="pmag_results.txt", crit_file="", spec_file="",
                          age_file="", latex=False, grade=False, WD="."):
     """
@@ -8511,16 +8528,21 @@ def pmag_results_extract(res_file="pmag_results.txt", crit_file="", spec_file=""
                    'average_int_n', 'average_int_nn', 'vgp_dp', 'vgp_dm', 'vgp_sigma',
                    'vgp_alpha95', 'vgp_n', 'vdm_sigma', 'vdm_n', 'vadm_sigma', 'vadm_n']
     if crit_file:
-        crit = Crits[0]  # get a list of useful keys
-        for key in list(crit.keys()):
-            if key not in AllowedKeys:
-                del(crit[key])
-        for key in list(crit.keys()):
-            value = _criterion_value(crit[key])
-            if (not crit[key]) or (isinstance(value, float) and (value > 1000 or value == 0)):
-                # get rid of all blank or too big ones or too little ones
-                del(crit[key])
-        CritKeys = list(crit.keys())
+        # keep the useful criteria of every row, not blank, too big or too little ones
+        CritKeys = []
+        UsedCrits = []
+        for crit in Crits:
+            used = {}
+            for key, val in crit.items():
+                value = _criterion_value(val)
+                if key in AllowedKeys and val and not (
+                        isinstance(value, float) and (value > 1000 or value == 0)):
+                    used[key] = val
+                    if key not in CritKeys:
+                        CritKeys.append(key)
+            if used:
+                UsedCrits.append(used)
+        Crits = UsedCrits
     if spec_file:
         Specs, file_type = pmag.magic_read(spec_file)
         fsp = open(Specout, 'w')  # including specimen intensities if desired
@@ -8534,7 +8556,7 @@ def pmag_results_extract(res_file="pmag_results.txt", crit_file="", spec_file=""
             SpecCols.append('Grade')
             SpecKeys.append('specimen_grade')
         for x in Xtra:  # put in the new intensity keys if present
-            if x in list(Specs[0].keys()):
+            if Specs and x in list(Specs[0].keys()):
                 SpecKeys.append(x)
                 newkey = ""
                 for k in x.split('_')[1:]:
@@ -8602,6 +8624,9 @@ def pmag_results_extract(res_file="pmag_results.txt", crit_file="", spec_file=""
     else:   # just set the tab and line endings for tab delimited
         sep = ' \t '
         end = ''
+
+    def cell(value):
+        return _latex_escape(value) if latex else value
 # now write out the actual column headers
     Soutstring, Doutstring, Ioutstring, Spoutstring, Croutstring = "", "", "", "", ""
     for k in range(len(SiteCols)):
@@ -8621,7 +8646,7 @@ def pmag_results_extract(res_file="pmag_results.txt", crit_file="", spec_file=""
     fI.write(Ioutstring)
     if crit_file:
         for k in range(len(CritKeys)):
-            Croutstring = Croutstring + CritKeys[k] + sep
+            Croutstring = Croutstring + cell(CritKeys[k]) + sep
         Croutstring = Croutstring[:-len(sep)]
         Croutstring = Croutstring + end + '\n'
         cr.write(Croutstring)
@@ -8644,7 +8669,7 @@ def pmag_results_extract(res_file="pmag_results.txt", crit_file="", spec_file=""
         for crit in Crits:
             Croutstring = ""
             for key in CritKeys:
-                Croutstring = Croutstring + crit[key] + sep
+                Croutstring = Croutstring + cell(crit.get(key, ' ')) + sep
             Croutstring = Croutstring[:-len(sep)] + end
             cr.write(Croutstring + '\n')
  # do directions
@@ -8667,14 +8692,16 @@ def pmag_results_extract(res_file="pmag_results.txt", crit_file="", spec_file=""
             Soutstring, Doutstring = "", ""
             for key in SiteKeys:
                 if key in list(site.keys()):
-                    Soutstring = Soutstring + site[key] + sep
+                    Soutstring = Soutstring + cell(site[key]) + sep
                 else:
                     Soutstring = Soutstring + " " + sep
             Soutstring = Soutstring[:-len(sep)] + end
             sf.write(Soutstring + '\n')
             for key in DirKeys:
                 if key in list(site.keys()):
-                    Doutstring = Doutstring + site[key] + sep
+                    Doutstring = Doutstring + cell(site[key]) + sep
+                else:
+                    Doutstring = Doutstring + " " + sep
             Doutstring = Doutstring[:-len(sep)] + end
             f.write(Doutstring + '\n')
 # now do intensities
@@ -8685,7 +8712,7 @@ def pmag_results_extract(res_file="pmag_results.txt", crit_file="", spec_file=""
             Soutstring = ""
             for key in SiteKeys:
                 if key in list(site.keys()):
-                    Soutstring = Soutstring + site[key] + sep
+                    Soutstring = Soutstring + cell(site[key]) + sep
                 else:
                     Soutstring = Soutstring + " " + sep
             Soutstring = Soutstring[:-len(sep)] + end
@@ -8710,7 +8737,7 @@ def pmag_results_extract(res_file="pmag_results.txt", crit_file="", spec_file=""
         for key in IntKeys:
             if key not in list(site.keys()):
                 site[key] = ""
-            outstring = outstring + site[key] + sep
+            outstring = outstring + cell(site[key]) + sep
         outstring = outstring[:-len(sep)] + end + '\n'
         fI.write(outstring)
 #    VDMs=pmag.get_dictitem(Sites,'vdm','','F') # get non-blank VDMs
@@ -8731,9 +8758,12 @@ def pmag_results_extract(res_file="pmag_results.txt", crit_file="", spec_file=""
     if spec_file:
         SpecsInts = pmag.get_dictitem(Specs, 'specimen_int', '', 'F')
         for spec in SpecsInts:
-            spec['trange'] = '%i' % (int(float(spec['measurement_step_min']) - 273)) + \
-                '-' + '%i' % (int(float(spec['measurement_step_max']) - 273))
-            meths = spec['magic_method_codes'].split(':')
+            try:
+                spec['trange'] = '%i' % (int(float(spec['measurement_step_min']) - 273)) + \
+                    '-' + '%i' % (int(float(spec['measurement_step_max']) - 273))
+            except (KeyError, ValueError):
+                spec['trange'] = ''
+            meths = spec.get('magic_method_codes', '').split(':')
             corrections = ''
             for meth in meths:
                 if 'DA' in meth:
@@ -8748,7 +8778,7 @@ def pmag_results_extract(res_file="pmag_results.txt", crit_file="", spec_file=""
                     spec[key] = '%7.1f' % (float(spec[key]) * 1e6)
                 if key in Zeta:
                     spec[key] = '%7.1f' % (float(spec[key]) * 1e-21)
-                outstring = outstring + spec[key] + sep
+                outstring = outstring + cell(spec.get(key, ' ')) + sep
             fsp.write(outstring[:-len(sep)] + end + '\n')
     #
     if latex:  # write out the tail stuff
@@ -12935,7 +12965,7 @@ def sites_extract(site_file='sites.txt', directions_file='directions.xlsx',
     fname = pmag.resolve_file_name(site_file, input_dir_path)
     try:
         sites_df = pd.read_csv(fname, sep='\t', header=1)
-    except IOError:
+    except (IOError, pd.errors.EmptyDataError, pd.errors.ParserError):
         print("bad site file name")
         return False, "bad site file name"
     dir_df = map_magic.convert_site_dm3_table_directions(sites_df)
@@ -12980,12 +13010,13 @@ def sites_extract(site_file='sites.txt', directions_file='directions.xlsx',
         print("No intensity data for output.")
         intensity_file = None
 # site info
-    nfo_df = sites_df.dropna(subset=['lat', 'lon'])  # delete blank locations
+    nfo_df = sites_df.dropna(subset=['lat', 'lon']) if {'lat', 'lon'}.issubset(
+        sites_df.columns) else sites_df.iloc[0:0]  # delete blank locations
     if len(nfo_df) > 0:
         SiteCols = ["Site", "Location", "Lat. (N)", "Long. (E)"]
         info_file = pmag.resolve_file_name(info_file, output_dir_path)
         age_cols = ['age', 'age_sigma', 'age_unit']
-        for col in age_cols:
+        for col in age_cols + ['location']:
             if col not in nfo_df:
                 nfo_df[col] = None
         test_age = nfo_df.dropna(subset=['age', 'age_sigma', 'age_unit'])
@@ -13054,7 +13085,7 @@ def specimens_extract(spec_file='specimens.txt', output_file='specimens.xlsx', l
     fname = pmag.resolve_file_name(spec_file, input_dir_path)
     try:
         spec_df = pd.read_csv(fname, sep='\t', header=1)
-    except IOError:
+    except (IOError, pd.errors.EmptyDataError, pd.errors.ParserError):
         print("bad specimen file name")
         return False, "bad specimen file name"
     spec_df.dropna(axis='columns', how='all', inplace=True)
@@ -13120,7 +13151,7 @@ def criteria_extract(crit_file='criteria.txt', output_file='criteria.xlsx',
     fname = pmag.resolve_file_name(crit_file, input_dir_path)
     try:
         crit_df = pd.read_csv(fname, sep='\t', header=1)
-    except IOError:
+    except (IOError, pd.errors.EmptyDataError, pd.errors.ParserError):
         print("bad criteria file name")
         return False, "bad criteria file name"
     if len(crit_df) > 0:
@@ -13681,25 +13712,6 @@ def eqarea_magic(in_file='sites.txt', dir_path=".", input_dir_path="",
     return True, saved
 
 
-def _plot_file_name_part(name):
-    """
-    Make a name (e.g. location names joined with ':') safe for a plot file name.
-
-    pmagplotlib.save_plots replaces ':' with '_' and '/' with '-' when it
-    writes a file outside the MagIC server, so a file name built with this
-    function is the name of the file actually written, and image records
-    that use it name that file.
-
-    Parameters:
-        name : str
-            the text to go into the file name
-
-    Returns:
-        str, with ':' replaced by '_' and '/' by '-'
-    """
-    return name.replace(':', '_').replace('/', '-')
-
-
 def polemap_magic(loc_file="locations.txt", dir_path=".", interactive=False, crd="",
                   sym='ro', symsize=40, rsym='g^', rsymsize=40,
                   fmt="pdf", res="c", proj="ortho",
@@ -13990,7 +14002,7 @@ def polemap_magic(loc_file="locations.txt", dir_path=".", interactive=False, crd
             files['map'] = 'LO:_' + locations + '_TY:_POLE_map_{}.{}'.format(crd, fmt)
     else:
         # use readable naming convention for non-database use
-        files['map'] = '{}_POLE_map_{}.{}'.format(_plot_file_name_part(locations), crd, fmt)
+        files['map'] = '{}_POLE_map_{}.{}'.format(locations, crd, fmt)
 
 
     #
@@ -14056,9 +14068,13 @@ def polemap_magic(loc_file="locations.txt", dir_path=".", interactive=False, crd
                 return True, [], image_recs
             return True, []
     if save_plots:
-        saved = pmagplotlib.save_plots(FIG, files)
-        if image_records:
-            image_rec = {'location': all_locations, 'file': files['map'], 'type': 'Pole Map',
+        # the map is saved on its own so that its image record names the file
+        # save_plots wrote for it, and is left out if that save failed
+        map_saved = pmagplotlib.save_plots({'map': FIG['map']}, files)
+        others = {key: fig for key, fig in FIG.items() if key != 'map'}
+        saved = map_saved + pmagplotlib.save_plots(others, files)
+        if image_records and map_saved:
+            image_rec = {'location': all_locations, 'file': map_saved[0], 'type': 'Pole Map',
                          'title': 'Pole map ' + all_locations,
                          'timestamp': date.today().isoformat(),
                          'software_packages': version.version}
@@ -14666,7 +14682,8 @@ def vgpmap_magic(dir_path=".", results_file="sites.txt", crd="",
             else:
                 files[key] = 'LO:_' + location + '_TY:_VGP_map.' + fmt
         else:  # use more readable naming convention
-            files[key] = '{}_VGP_map.{}'.format(_plot_file_name_part(location), fmt)
+            # truncate location names so that ultra long filenames are not created
+            files[key] = '{}_VGP_map.{}'.format(location[:50], fmt)
 
 
     if pmagplotlib.isServer:
@@ -14686,17 +14703,19 @@ def vgpmap_magic(dir_path=".", results_file="sites.txt", crd="",
             if image_records:
                 return True, [], image_recs
             return True, []
+    saved = []
     if save_plots:
         version_num = pmag.get_version()
-        pmagplotlib.save_plots(FIG, files)
+        saved = pmagplotlib.save_plots(FIG, files)
         if image_records:
-            for file_type, filename in files.items():
+            for filename in saved:
                 image_rec = {'file': filename, 'title': "map of VGPs", 'type': 'VGP Map',
                              'keywords': "", 'software_packages': version_num,
                              'timestamp': date.today().isoformat()}
                 image_recs.append(image_rec)
-            return True, files.values(), image_recs
-        return True, files.values()
+    if image_records:
+        return True, saved, image_recs
+    return True, saved
 
 
 def histplot(infile="", data=(), outfile="",
