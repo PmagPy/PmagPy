@@ -470,17 +470,24 @@ class TestHujiSample:
     each sample, the bedding and the latitude and longitude.
     """
 
-    @pytest.mark.parametrize('ignore_dip, azimuth', [(True, 0), (False, 22)])
-    def test_samples_and_sites(self, run, ignore_dip, azimuth):
+    @pytest.mark.parametrize('options, azimuth, dip, codes', [
+        ({'ignore_dip': False}, 22, 69, 'FS-FD:SO-POM:SO-SUN'),
+        ({}, 0, 0, 'FS-FD:SO-NO')])
+    def test_samples_and_sites(self, run, options, azimuth, dip, codes):
+        """
+        the azimuth and 90 - dip of the file are used with ignore_dip=False; by
+        default the samples have azimuth and dip 0 and no orientation method
+        """
         out = run('huji_sample', lambda out: convert.huji_sample(
             'magdelkrum_datafile.txt', input_dir_path=in_dir('huji_magic'), dir_path=out,
-            ignore_dip=ignore_dip, location_name='Magdelkrum'))
+            location_name='Magdelkrum', **options))
         samples = read_table(os.path.join(out, 'samples.txt'))
         assert len(samples) == 57
         # mk118  22  21  0  0  35.23788  32.92075
         mk118 = samples.set_index('sample').loc['mk118']
         assert mk118['site'] == 'mk11'
-        assert mk118['azimuth'] == azimuth
+        assert (mk118['azimuth'], mk118['dip']) == (azimuth, dip)
+        assert mk118['method_codes'] == codes
         assert (mk118['lat'], mk118['lon']) == (35.23788, 32.92075)
         sites = read_table(os.path.join(out, 'sites.txt'))
         assert 'mk11' in set(sites['site'])
