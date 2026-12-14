@@ -246,6 +246,14 @@ class TestMeasurementsMethods3Records:
             assert float(out[0][column]) == pytest.approx(2.5 * scale)
         assert set(out[0]) & {'magn_moment', 'magn_volume', 'magn_mass'} == set(columns)
 
+    @pytest.mark.parametrize('step', [
+        {'treat_ac_field': '0.1', 'treat_dc_field': '5e-05', 'method_codes': 'LT-AF-I'},
+        {'treat_temp': '873', 'treat_dc_field': '5e-05', 'method_codes': 'LT-T-I'}])
+    def test_single_step(self, step):
+        """an ARM or a TRM measured with an NRM is not written as an NRM"""
+        out = pmag.measurements_methods3(self.records({'magn_moment': '1e-8'}, dict(step, magn_moment='1e-6')), True)
+        assert [rec['method_codes'] for rec in out] == ['LT-NO', step['method_codes']]
+
 
 # ---------------------------------------------------------------------------
 # get_specs: extract unique specimen names

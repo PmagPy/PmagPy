@@ -10463,7 +10463,10 @@ def measurements_methods3(meas_data, noave,savelast=False):
             else:  # not a Thellier-Thellier  or a Shaw experiemnt
                 for rec in NewSpecs:
                     if experiment_name == "":
-                        rec["method_codes"] = "LT-NO"
+                        # a single treatment step (ARM, IRM, TRM...) measured with NRMs keeps its code
+                        if not any(code.startswith("LT-") and code != "LT-NO"
+                                   for code in rec["method_codes"].split(":")):
+                            rec["method_codes"] = "LT-NO"
                         rec["experiment"] = spec + ":LT-NO"
                         rec['treat_step_num'] = '%i' % (
                             measnum)  # assign measurement numbers
