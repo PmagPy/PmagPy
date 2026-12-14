@@ -29,9 +29,9 @@ from matplotlib.patches import FancyArrowPatch
 
 import pmagpy.demag as dc
 import pmagpy.demag_geo as geo
-
-from pmagpy_panel.theme import (COMPONENT_PALETTE, LAND_COLOR, LAND_EDGE, MEAN_COLOR, NET_COLOR, OCEAN_COLOR, POINT_EDGE,
-                    POINT_FILL, SITE_COLOR)
+from pmagpy import pmag
+from pmagpy.pmagplotlib_interactive import NET_COLOR, POINT_EDGE
+from pmagpy_panel.theme import COMPONENT_PALETTE, LAND_COLOR, LAND_EDGE, MEAN_COLOR, OCEAN_COLOR, POINT_FILL, SITE_COLOR
 
 matplotlib.rcParams.update({
     "font.family": "sans-serif",
@@ -84,7 +84,7 @@ def _equal_area_points(ax, dec, inc, colors, size=18, zorder=3):
     dec, inc = np.asarray(dec, float), np.asarray(inc, float)
     if len(dec) == 0:
         return
-    x, y = dc.equal_area_xy(dec, inc)
+    x, y = pmag.dimap_V(dec, inc).T
     lower = inc >= 0
     colors = np.asarray(colors, dtype=object)
     ax.scatter(x[lower], y[lower], s=size, c=list(colors[lower]), edgecolors=POINT_EDGE, linewidths=0.5, zorder=zorder)
@@ -338,7 +338,7 @@ def specimen_figure(spec: dc.SpecimenData, fits: Iterable[FitTriple], coord: int
     # equal-area panel: steps in grey, fitted directions in the component colour
     ax_eq = fig.add_axes(eq_pos)
     _draw_net(ax_eq)
-    x, y = dc.equal_area_xy(steps[dec_col], steps[inc_col])
+    x, y = pmag.dimap_V(steps[dec_col], steps[inc_col]).T
     ax_eq.plot(x, y, "-", color="#b0b0b0", lw=0.6, zorder=1)
     _equal_area_points(ax_eq, steps[dec_col], steps[inc_col], [POINT_FILL] * len(steps), size=9)
     fit_handles, fit_texts = [], []
@@ -461,12 +461,12 @@ def directions_figure(directions, mean: Optional[dict] = None, title: str = "", 
         inc = [d[1] for d in dirs]
         cols = [d[3] for d in dirs]
         _equal_area_points(ax, dec, inc, cols, size=22)
-        px, py = dc.equal_area_xy(dec, inc)
+        px, py = pmag.dimap_V(dec, inc).T
     for pdec, pinc, color in planes:
         gx, gy = dc.great_circle_xy(pdec, pinc)
         ax.plot(gx, gy, color=color, lw=0.9, alpha=0.8)
     for vdec, vinc, _label, _comp, color in plane_vectors:
-        vx, vy = dc.equal_area_xy([vdec], [vinc])
+        vx, vy = pmag.dimap_V([vdec], [vinc]).T
         ax.scatter(vx, vy, marker="^", s=48, zorder=6, linewidths=0.6, edgecolors=POINT_EDGE,
                    facecolors=color if vinc >= 0 else "white")
     corners = _empty_corners(px, py)
@@ -476,7 +476,7 @@ def directions_figure(directions, mean: Optional[dict] = None, title: str = "", 
     for m, color in means:
         if not m or np.isnan(m.get("dir_dec", np.nan)):
             continue
-        mx, my = dc.equal_area_xy([m["dir_dec"]], [m["dir_inc"]])
+        mx, my = pmag.dimap_V([m["dir_dec"]], [m["dir_inc"]]).T
         if m["dir_inc"] >= 0:            # lower hemisphere: filled; upper: open, edged in its colour
             ax.scatter(mx, my, marker="s", s=95, c=color, edgecolors=POINT_EDGE, linewidths=0.6, zorder=6)
         else:
@@ -484,7 +484,7 @@ def directions_figure(directions, mean: Optional[dict] = None, title: str = "", 
         a95 = m.get("dir_alpha95", np.nan)
         if a95 and not np.isnan(a95) and a95 > 0:
             cd, ci = dc.pmag.circ(m["dir_dec"], m["dir_inc"], a95)
-            cx, cy = dc.equal_area_xy(cd, np.abs(ci))
+            cx, cy = pmag.dimap_V(cd, np.abs(ci)).T
             ax.plot(cx, cy, color=color, lw=1.3, zorder=5)
         n = m.get("dir_n_specimens", m.get("dir_n_sites", m.get("dir_n_samples", "")))
         k = m.get("dir_k", np.nan)
@@ -615,7 +615,7 @@ def vgp_figure(vgps, pole: Optional[dict] = None, title: str = "", figsize=(4.5,
     ax = fig.add_axes([0.05, 0.05, 0.9, 0.86])
     _draw_net(ax, labels=("0°", "90°E", "180°", "90°W"))
     for lat_ring in (30, 60):
-        rx, ry = dc.equal_area_xy(np.arange(0, 361, 2.0), np.full(181, float(lat_ring)))
+        rx, ry = pmag.dimap_V(np.arange(0, 361, 2.0), np.full(181, float(lat_ring))).T
         ax.plot(rx, ry, ":", color="#b5bac2", lw=0.6)
     vg = list(vgps)
     if vg:
@@ -623,10 +623,10 @@ def vgp_figure(vgps, pole: Optional[dict] = None, title: str = "", figsize=(4.5,
         lat = np.array([v[1] for v in vg], float)
         _equal_area_points(ax, lon, lat, [POINT_FILL] * len(vg), size=20)
     if pole:
-        px, py = dc.equal_area_xy([pole["plon"]], [pole["plat"]])
+        px, py = pmag.dimap_V([pole["plon"]], [pole["plat"]]).T
         ax.scatter(px, py, marker="s", s=100, c=MEAN_COLOR, edgecolors=POINT_EDGE, linewidths=0.6, zorder=6)
         cd, ci = dc.pmag.circ(pole["plon"], pole["plat"], pole["A95"])
-        cx, cy = dc.equal_area_xy(cd, np.abs(ci))
+        cx, cy = pmag.dimap_V(cd, np.abs(ci)).T
         ax.plot(cx, cy, color=MEAN_COLOR, lw=1.2)
         ax.text(1.1, -1.1, "pole %.1f°E, %.1f°N\nA95 %.1f, K %.0f, N %d" % (
             pole["plon"], pole["plat"], pole["A95"], pole["K"], pole["N"]), ha="right", va="bottom", fontsize=8,

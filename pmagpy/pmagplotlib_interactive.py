@@ -1,0 +1,1039 @@
+"""
+Interactive plots of paleomagnetic data: the Bokeh counterpart of pmagplotlib.
+
+``pmagplotlib`` draws with matplotlib, for papers and files; this module draws
+with Bokeh, for a browser or a notebook, where a plot is hovered over, zoomed
+and clicked. Neither calculates: the coordinates come from ``pmag``
+(``dir2cart`` for a Zijderveld diagram, ``dimap_V`` for an equal-area net,
+``circ`` for a great circle, ``fit_line_position`` for a fitted line), so that
+a plot drawn either way shows the same points.
+
+Two kinds of plot are here. A function returns a figure. A class
+(:class:`ZijderveldPlot`, :class:`StepEqualAreaPlot`, :class:`DecayPlot`,
+:class:`AraiPlot`) is a figure that is drawn once and then given one specimen
+after another with ``update``, as the PmagPy applications do.
+
+From a notebook, for one specimen of a MagIC measurements table::
+
+    from bokeh.io import output_notebook, show
+    from pmagpy import demag, pmagplotlib_interactive as pmagplotlib_i
+    output_notebook()
+    data = demag.DemagData.from_directory("data_files/3_0/McMurdo")
+    show(pmagplotlib_i.plot_zed(data.specimens["mc01f"]))
+
+Bokeh is optional for PmagPy, and needed for this module alone
+(``pip install bokeh``). matplotlib's pyplot is not imported.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Callable, Dict, List, Optional
+
+import numpy as np
+import pandas as pd
+
+try:
+    from bokeh import layouts
+    from bokeh.events import Reset, Tap
+    from bokeh.models import (BasicTickFormatter, BoxAnnotation, BoxZoomTool, ColumnDataSource, CustomJS, HoverTool, Label,
+                              LabelSet, Legend, LegendItem, LogTicker, LogTickFormatter, PanTool, ResetTool, SaveTool, Span,
+                              TapTool, WheelZoomTool)
+    from bokeh.plotting import figure
+except ImportError as err:
+    raise ImportError("bokeh is required for interactive plotting. Install it with: pip install bokeh") from err
+
+from pmagpy import demag as dc
+from pmagpy import magic_metadata as mm
+from pmagpy import magic_project as mp
+from pmagpy import paleointensity as pint
+from pmagpy import pint_stats as ps
+from pmagpy import pmag
+
+
+# ---------------------------------------------------------------------------
+# Colours and styling
+# ---------------------------------------------------------------------------
+HORIZONTAL_COLOR = "#c8102e"     # Zijderveld: the horizontal projection (circles)
+VERTICAL_COLOR = "#1f4e9c"       # the vertical projection (squares)
+NET_COLOR = "#2b2b2b"            # an equal-area net and the axes of a Zijderveld diagram
+POINT_EDGE = "#2b2b2b"
+
+
+def style_figure(fig, hide_axes: bool = False):
+    """Quiet Bokeh styling: no logo, subtle outline, thin toolbar."""
+    fig.toolbar.logo = None
+    fig.toolbar.autohide = True
+    fig.outline_line_color = "#d0d4da"
+    fig.background_fill_color = "#ffffff"
+    fig.border_fill_color = "#ffffff"
+    if fig.title is not None:
+        fig.title.text_font_size = "11pt"
+        fig.title.text_font_style = "normal"
+        fig.title.text_color = "#374151"
+    if hide_axes:
+        fig.axis.visible = False
+        fig.grid.visible = False
+    else:
+        fig.grid.grid_line_color = "#eef0f3"
+        fig.axis.axis_line_color = "#9aa1ab"
+        fig.axis.major_tick_line_color = "#9aa1ab"
+        fig.axis.minor_tick_line_color = None
+        fig.axis.major_label_text_color = "#374151"
+        fig.axis.axis_label_text_color = "#374151"
+        fig.axis.axis_label_text_font_style = "normal"
+    return fig
+
+
+# ---------------------------------------------------------------------------
+# Equal-area nets
+# ---------------------------------------------------------------------------
+NET_TICKS = [(d, i) for d in range(0, 360, 90) for i in range(10, 90, 10)]
+
+
+def _net(fig, labels=("N", "E", "S", "W"), label_size="9pt"):
+    theta = np.linspace(0, 2 * np.pi, 361)
+    fig.line(np.cos(theta), np.sin(theta), color=NET_COLOR, line_width=1)
+    ticks = np.array([pmag.dimap(d, i) for d, i in NET_TICKS])
+    fig.scatter(ticks[:, 0], ticks[:, 1], marker="cross", size=5, color=NET_COLOR, line_width=0.7)
+    fig.scatter([0], [0], marker="cross", size=5, color=NET_COLOR)
+    for txt, (x, y), align, base in zip(labels, [(0, 1.0), (1.0, 0), (0, -1.0), (-1.0, 0)],
+                                        ["center", "left", "center", "right"],
+                                        ["bottom", "middle", "top", "middle"]):
+        fig.add_layout(Label(x=x, y=y, text=txt, text_font_size=label_size, text_color=NET_COLOR,
+                             text_align=align, text_baseline=base, x_offset={"left": 3, "right": -3}.get(align, 0),
+                             y_offset={"bottom": 2, "top": -2}.get(base, 0)))
+
+
+def declutter_labels(x, y, labels, min_sep: float = 0.035):
+    """Keep step labels that are at least ``min_sep`` of the plot extent apart (first and last always)."""
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    if len(x) == 0:
+        return labels
+    extent = max(np.ptp(x), np.ptp(y), 1e-9)
+    out, placed = [], []
+    for i, (xi, yi, lab) in enumerate(zip(x, y, labels)):
+        keep = i in (0, len(x) - 1) or not placed or \
+            min(np.hypot(xi - px, yi - py) for px, py in placed) >= min_sep * extent
+        if keep:
+            placed.append((xi, yi))
+        out.append(lab if keep else "")
+    return np.array(out, dtype=object)
+
+
+def net_figure(title, size: int, tools="tap,pan,wheel_zoom,reset,save", labels=("N", "E", "S", "W"),
+               label_size="9pt"):
+    # A square canvas with no axes, no title row, no toolbar strip and equal borders
+    # is a square frame by construction, so equal explicit ranges keep the net
+    # circular without over-constraining the layout (frame + outer sizes) — which
+    # browsers resolve differently. Captions belong outside the figure; the tap
+    # tool stays active without a toolbar, so points on the net can still be picked.
+    # frame_align=False: Bokeh otherwise aligns the frames of plots that share a
+    # layout, so a net stacked above the M/M₀ plot would inherit that plot's wide
+    # axis border and be squeezed into an ellipse.
+    fig = figure(width=size, height=size, x_range=(-1.13, 1.13), y_range=(-1.13, 1.13), tools=tools,
+                 sizing_mode="fixed", min_border=4, toolbar_location=None, frame_align=False,
+                 name="equal_area_net")
+    style_figure(fig, hide_axes=True)
+    _net(fig, labels, label_size)
+    keep_circular(fig)
+    return fig
+
+
+def keep_circular(fig):
+    """Guarantee a net is drawn as a circle whatever the frame's pixel shape.
+
+    Whenever the frame's pixel size changes (or the ranges are reset) the x range
+    is rescaled so that data units per pixel are identical in x and y, with the
+    y range as the reference. On a square frame this is a no-op; on a frame
+    that a browser or layout has made non-square the net gains margin rather
+    than becoming an ellipse.
+    """
+    guard = CustomJS(args=dict(fig=fig), code="""
+        const w = fig.inner_width, h = fig.inner_height
+        if (!(w > 0 && h > 0)) return
+        const xr = fig.x_range, yr = fig.y_range
+        const per_px = (yr.end - yr.start) / h
+        const cx = (xr.start + xr.end) / 2, half = per_px * w / 2
+        if (Math.abs((xr.end - xr.start) - 2 * half) > 1e-9) {
+            xr.start = cx - half
+            xr.end = cx + half
+        }
+    """)
+    fig.js_on_change("inner_width", guard)
+    fig.js_on_change("inner_height", guard)
+    fig.js_on_event(Reset, guard)
+
+
+# ---------------------------------------------------------------------------
+# One specimen's demagnetization steps
+# ---------------------------------------------------------------------------
+BAD_ALPHA = 0.55        # a step flagged bad stays visible on every plot, greyed out
+BAD_FILL = "#e5e7eb"    # ... as a pale grey symbol with a grey edge, joined to nothing
+BAD_LINE = "#9ca3af"
+MARK_COLOR = "#1f2937"  # the ring around the selected step / fit: the same dark as the logger's side bar
+AXIS_LABEL_SIZE = "8pt"  # the Specimen tab's axis text: the diagram's axis ends, the net's N E S W, the M/M₀ axes
+
+
+def zoom_tools(fig, match_aspect=True):
+    """Box zoom, wheel zoom, pan and reset in a toolbar that shows on hover.
+
+    The toolbar sits inside the frame (``toolbar_inner``) so it takes no room
+    from the plot, and hides while the pointer is elsewhere. ``match_aspect``
+    keeps a zoom box square, which a net needs to stay circular.
+    """
+    zoom = BoxZoomTool(match_aspect=match_aspect)
+    tools = [zoom, WheelZoomTool(), PanTool(), ResetTool(), SaveTool()]
+    fig.add_tools(*tools)
+    fig.toolbar.active_drag = zoom
+    fig.toolbar.autohide = True
+    fig.toolbar.logo = None
+    return fig
+
+
+def add_mark(fig, size=17, name="step_mark"):
+    """A ring that singles out the selected item on `fig`: a white halo under a dark ring.
+
+    Returns the ring's ColumnDataSource (x, y); an empty source hides the ring.
+    The halo keeps the ring legible over a coloured symbol or a dense cluster,
+    and the ring is open so the symbol underneath stays visible. The renderers
+    are named ``step_mark`` unless told otherwise (the UI tests look them up).
+    """
+    src = ColumnDataSource(dict(x=[], y=[]))
+    fig.scatter("x", "y", source=src, size=size, fill_alpha=0.0, line_color="white", line_width=5,
+                name=f"{name}_halo")
+    fig.scatter("x", "y", source=src, size=size, fill_alpha=0.0, line_color=MARK_COLOR, line_width=2,
+                name=name)
+    return src
+
+
+class ZijderveldPlot:
+    """Orthogonal projection with box/tap selection of steps."""
+
+    # outer height = frame + legend strip + toolbar row + borders (measured in the browser).
+    # 430 keeps the whole Specimen pane — plots, fit controls and the first rows of the
+    # fit table — above the fold of a standard laptop window (~800 px viewport).
+    FRAME = 430
+    TOP = 2              # min_border_top: the frame starts at the top of the canvas
+    CHROME = 70
+    SIDE = 320           # width of the net / M/M₀ column plots
+
+    def __init__(self, frame=FRAME):
+        # a fixed square frame at the very top of the canvas; the outer width/height
+        # are given explicitly so the layout reserves the right space. No title (the
+        # information line under the plots has it) and the toolbar *below* the
+        # frame next to the legend, so nothing sits above the diagram and no strip
+        # separates it from the side plots. drag = zoom box (as in the legacy GUI);
+        # tap picks a step; box-select stays in the toolbar.
+        self.fig = figure(frame_width=frame, frame_height=frame, width=frame + 16, height=frame + self.CHROME,
+                          match_aspect=True, tools="box_zoom,box_select,tap,pan,wheel_zoom,reset,save",
+                          active_drag="box_zoom", active_tap="tap", sizing_mode="fixed",
+                          min_border_left=8, min_border_right=8, min_border_top=self.TOP, toolbar_location="below",
+                          frame_align=False, name="zijderveld")
+        self.frame = frame
+        self._view_key = None
+        # a change of the figure's tags makes the client run the plot's own reset
+        # (ranges and selection), exactly as the toolbar button would; tags travel
+        # with the figure, unlike a detached model
+        self._resets = 0
+        self.fig.js_on_change("tags", CustomJS(args=dict(fig=self.fig), code="fig.reset.emit()"))
+        style_figure(self.fig, hide_axes=True)
+        self.fig.add_layout(Span(location=0, dimension="width", line_color=NET_COLOR, line_width=1))
+        self.fig.add_layout(Span(location=0, dimension="height", line_color=NET_COLOR, line_width=1))
+        # an invisible point at the origin: the auto-ranges fit the renderers' data, not the
+        # axis spans, so without it a specimen whose steps all lie to one side of an axis
+        # opens zoomed onto the data, its origin out of view. Every first view (and the
+        # reset button) shows the origin; a zoom box can still leave it out
+        transparent = dict(fill_alpha=0, line_alpha=0, selection_fill_alpha=0, selection_line_alpha=0,
+                           nonselection_fill_alpha=0, nonselection_line_alpha=0)
+        self.fig.scatter([0.0], [0.0], size=1, name="origin", **transparent)
+        self.src = ColumnDataSource(dict(x=[], y_h=[], y_v=[], label=[], text=[], seq=[]))
+        self.bad = ColumnDataSource(dict(x=[], y_h=[], y_v=[], label=[]))
+        # faint connecting traces beneath solid symbols; a tap must never fade the points
+        self.fig.line("x", "y_h", source=self.src, color=HORIZONTAL_COLOR, line_width=1, line_alpha=0.3)
+        self.fig.line("x", "y_v", source=self.src, color=VERTICAL_COLOR, line_width=1, line_alpha=0.3)
+        solid = dict(nonselection_fill_alpha=1.0, nonselection_line_alpha=1.0, selection_fill_alpha=1.0,
+                     selection_line_alpha=1.0)
+        rh = self.fig.scatter("x", "y_h", source=self.src, marker="circle", size=9, color=HORIZONTAL_COLOR, **solid)
+        rv = self.fig.scatter("x", "y_v", source=self.src, marker="square", size=9, color=VERTICAL_COLOR, **solid)
+        # a step flagged bad is excluded from every fit: greyed out, and the traces
+        # above join the good steps on either side of it, never the bad step itself
+        grey = dict(fill_color=BAD_FILL, line_color=BAD_LINE, fill_alpha=BAD_ALPHA, line_alpha=1.0,
+                    nonselection_fill_alpha=BAD_ALPHA, nonselection_line_alpha=1.0)
+        bh = self.fig.scatter("x", "y_h", source=self.bad, marker="circle", size=8, name="bad_steps", **grey)
+        bv = self.fig.scatter("x", "y_v", source=self.bad, marker="square", size=8, name="bad_steps", **grey)
+        self.fig.add_layout(LabelSet(x="x", y="y_v", text="text", source=self.src, x_offset=6, y_offset=-4,
+                                     text_font_size="8pt", text_color="#6b7280"))
+        self.fig.add_tools(HoverTool(renderers=[rh, rv], tooltips=[("step", "@label")]))
+        self.fig.add_tools(HoverTool(renderers=[bh, bv], tooltips=[("step", "@label"), ("", "flagged bad: excluded")]))
+        # legend in a strip below the frame: it can never cover axes, labels or data
+        legend = Legend(items=[LegendItem(label="horizontal (circles)", renderers=[rh, bh]),
+                               LegendItem(label="vertical (squares)", renderers=[rv, bv])],
+                        orientation="horizontal", location="center", click_policy="hide",
+                        border_line_color=None, background_fill_alpha=0, padding=0, spacing=24,
+                        label_text_font_size="9pt", label_text_color="#374151", glyph_height=14, glyph_width=14)
+        self.fig.add_layout(legend, "below")
+        self.legend = legend
+        self.fig.min_border_bottom = 4
+        self.fits = ColumnDataSource(dict(xs=[], ys=[], color=[], name=[], width=[]))
+        self.fig.multi_line("xs", "ys", source=self.fits, color="color", line_width="width")
+        # an arrowhead on each fit line, pointing the way the fitted direction does:
+        # the vector removed between the bounds (first step minus last step, as
+        # pmag.domean orients it). It usually points away from the origin, but not
+        # when a component's projection passes over or towards the origin
+        self.heads = ColumnDataSource(dict(x=[], y=[], angle=[], color=[]))
+        self.fig.scatter("x", "y", source=self.heads, marker="triangle", size=12, angle="angle",
+                         fill_color="color", line_color="color", name="fit_heads")
+        # the first and last step of the selected fit, ringed in its colour (both projections)
+        self.bounds = ColumnDataSource(dict(x=[], y=[], color=[]))
+        self.fig.scatter("x", "y", source=self.bounds, size=17, fill_alpha=0.0, line_color="color", line_width=2.5,
+                         name="fit_bounds")
+        # the selected step is ringed in both projections
+        self.mark_src = add_mark(self.fig)
+        self._xy = None                      # (x, y_h, y_v) of every step, for mark()
+        self._marked = None
+        # axis-end labels at the frame edges: the along-axis coordinate is in screen
+        # pixels (the frame is a fixed square), the other one is the axis itself
+        # (data 0), so the labels stay at the edges through zoom and pan and never
+        # sit on the data. The step labels' size: larger, they cover the points near
+        # the frame's edges
+        backing = dict(background_fill_color="white", background_fill_alpha=0.75, text_font_size=AXIS_LABEL_SIZE)
+        edge = frame - 6
+        self.lbl_right = Label(x=edge, y=0, x_units="screen", text="", y_offset=5, text_align="right",
+                               text_baseline="bottom", **backing)
+        self.lbl_left = Label(x=6, y=0, x_units="screen", text="", y_offset=5, text_align="left",
+                              text_baseline="bottom", **backing)
+        self.lbl_top = Label(x=0, y=edge, y_units="screen", text="", x_offset=6, text_align="left",
+                             text_baseline="top", text_color="#374151", **backing)
+        self.lbl_bottom_h = Label(x=0, y=6, y_units="screen", text="", x_offset=-6, text_align="right",
+                                  text_baseline="bottom", text_color=HORIZONTAL_COLOR, **backing)
+        self.lbl_bottom_v = Label(x=0, y=6, y_units="screen", text="", x_offset=6, text_align="left",
+                                  text_baseline="bottom", text_color=VERTICAL_COLOR, **backing)
+        for lbl in (self.lbl_right, self.lbl_left, self.lbl_top, self.lbl_bottom_h, self.lbl_bottom_v):
+            self.fig.add_layout(lbl)
+
+    def on_select(self, callback):
+        def handler(attr, old, new):
+            if new:
+                callback(list(self.src.data["seq"][i] for i in new))
+                self.src.selected.indices = []          # the tap has been consumed
+        self.src.selected.on_change("indices", handler)
+
+    def reset_view(self):
+        """Undo any zoom/pan on the client (what the toolbar's reset button does)."""
+        self._resets += 1
+        self.fig.tags = ["reset", self._resets]
+
+    def mark(self, i):
+        """Ring step `i` (both projections); None clears the ring. Survives update()."""
+        self._marked = i
+        if i is None or self._xy is None or not 0 <= i < len(self._xy[0]):
+            self.mark_src.data = dict(x=[], y=[])
+            return
+        x, y_h, y_v = self._xy
+        self.mark_src.data = dict(x=[x[i], x[i]], y=[y_h[i], y_v[i]])
+
+    NARROW = 300         # below this frame width the legend's two entries are stacked
+    STACKED = 18         # ... which takes this much more height
+
+    def set_frame(self, frame: int, frame_height: int = None):
+        """Resize the diagram frame (square unless ``frame_height`` is given), keeping the
+        axis-end labels on its edges.
+
+        The labels are placed in screen pixels, so the two that sit at the far
+        edges move with the frame. The axes keep one scale whatever the frame's
+        shape (``match_aspect``): a wider frame shows more of the diagram's width.
+        """
+        width = int(frame)
+        height = int(frame if frame_height is None else frame_height)
+        narrow = width < self.NARROW
+        self.frame = width
+        self.legend.orientation = "vertical" if narrow else "horizontal"
+        self.fig.frame_width, self.fig.frame_height = width, height
+        self.fig.width = width + 16
+        self.fig.height = height + self.CHROME + (self.STACKED if narrow else 0)
+        self.lbl_right.x = width - 6
+        self.lbl_top.y = height - 6
+
+    def fit(self, width: int, height: int):
+        """Take as much of a ``width`` x ``height`` box as it offers, frame not necessarily square."""
+        frame_w = max(120, int(width) - 18)
+        chrome = self.CHROME + 4 + (self.STACKED if frame_w < self.NARROW else 0)
+        frame_h = max(120, int(height) - chrome)
+        if (frame_w, frame_h) != (self.fig.frame_width, self.fig.frame_height):
+            self.set_frame(frame_w, frame_h)
+
+    def update(self, spec, fits, coord, rotation, label_every, projection, current=None):
+        """Draw ``spec``; ``current`` (a Component) is the selected fit, whose bounds are ringed."""
+        # a zoom box belongs to one view of one specimen: switching specimen,
+        # coordinates, projection (or the rotation of the "best-fit dec" projection)
+        # resets it, editing a fit's bounds keeps it
+        key = (spec.name, coord, projection, round(float(rotation), 3))
+        if key != self._view_key:
+            self._view_key = key
+            self.reset_view()
+        z = dc.zijderveld_xy(spec.steps, coord, rotation_dec=rotation)
+        good = (z["quality"] == "g").values
+        text = z["label"].astype(str).copy()
+        if label_every == 0:
+            text[:] = ""
+        elif label_every < 0:
+            text[:] = declutter_labels(z["x"].values, z["y_v"].values, text.values)
+        elif label_every > 1:
+            text[z["sequence"] % label_every != 0] = ""
+        self.src.data = dict(x=z["x"][good], y_h=z["y_h"][good], y_v=z["y_v"][good], label=z["label"][good],
+                             text=text[good], seq=z["sequence"][good])
+        self.bad.data = dict(x=z["x"][~good], y_h=z["y_h"][~good], y_v=z["y_v"][~good], label=z["label"][~good])
+        self._xy = (z["x"].values, z["y_h"].values, z["y_v"].values)
+        self.mark(self._marked)
+        xs, ys, cols, names, widths = [], [], [], [], []
+        hx, hy, hang, hcol = [], [], [], []
+        bx, by, bcol = [], [], []
+        key = current.key() if current is not None else None
+        for comp, res, color in fits:
+            selected = key is not None and comp.key() == key
+            if selected and res is not None:
+                x, y_h, y_v = self._xy
+                for i in (res.imin, res.imax):
+                    bx += [x[i], x[i]]; by += [y_h[i], y_v[i]]; bcol += [color, color]
+            seg = dc.fit_line_segment(res, spec, coord, rotation_dec=rotation) if res is not None else None
+            if seg is None:
+                continue
+            for ycol in ("y_h", "y_v"):
+                px, py = list(seg["x"]), list(seg[ycol])
+                xs.append(px); ys.append(py); cols.append(color); names.append(comp.name)
+                widths.append(3.5 if selected else 2.5)
+                # row 0 -> row 1 of the segment runs along the fitted direction
+                theta = np.arctan2(py[1] - py[0], px[1] - px[0])
+                hx.append(px[1]); hy.append(py[1]); hang.append(theta - np.pi / 2); hcol.append(color)
+        self.fits.data = dict(xs=xs, ys=ys, color=cols, name=names, width=widths)
+        self.heads.data = dict(x=hx, y=hy, angle=hang, color=hcol)
+        self.bounds.data = dict(x=bx, y=by, color=bcol)
+        labels = dc.axis_labels(coord, projection, rotation)
+        self.lbl_right.text = labels["right"]
+        self.lbl_left.text = labels["left"]
+        self.lbl_bottom_h.text = labels["bottom_h"]
+        self.lbl_bottom_v.text = labels["bottom_v"]
+        self.lbl_top.text = ", ".join(t for t in (labels["top_h"], labels["top_v"]) if t)
+        # the labels sit on their axis line; when the data push that line towards
+        # an edge of the square frame, the text goes on the roomy side of the line
+        xs = np.concatenate([z["x"].values, [0.0]])
+        ys = np.concatenate([z["y_h"].values, z["y_v"].values, [0.0]])
+        axis_on_right = abs(xs.min()) > xs.max()          # vertical axis (x = 0) in the right half
+        axis_on_top = abs(ys.min()) > ys.max()            # horizontal axis (y = 0) in the upper half
+        side = dict(text_align="right", x_offset=-6) if axis_on_right else dict(text_align="left", x_offset=6)
+        self.lbl_top.update(**side)
+        self.lbl_bottom_v.update(y=6, **side)              # stacked, both on the same side
+        self.lbl_bottom_h.update(y=20, **side)
+        vert = dict(text_baseline="top", y_offset=-5) if axis_on_top else dict(text_baseline="bottom", y_offset=5)
+        self.lbl_right.update(**vert)
+        self.lbl_left.update(**vert)
+
+
+class StepEqualAreaPlot:
+    """Equal-area plot of a specimen's steps with fitted directions and great circles."""
+
+    def __init__(self, size=340):
+        self.fig = zoom_tools(net_figure(None, size, tools="tap", label_size=AXIS_LABEL_SIZE))   # no title: the net speaks for itself
+        self.fig.toolbar_location, self.fig.toolbar_inner = "right", True
+        # every step is a symbol (a bad one greyed out); the path joins the good ones only
+        self.src = ColumnDataSource(dict(x=[], y=[], fill=[], line=[], label=[], seq=[], alpha=[]))
+        self.path = ColumnDataSource(dict(x=[], y=[]))
+        self.fig.line("x", "y", source=self.path, color="#9aa1ab", line_width=0.8)
+        pts = self.fig.scatter("x", "y", source=self.src, size=8, fill_color="fill", line_color="line",
+                               fill_alpha="alpha", nonselection_fill_alpha="alpha")
+        self.fig.add_tools(HoverTool(renderers=[pts], tooltips=[("step", "@label")]))
+        # the fitted directions: a star in the component's colour, filled on the lower
+        # hemisphere and hollow (white, edged in the colour) when the vector points up
+        self.dirs = ColumnDataSource(dict(x=[], y=[], fill=[], line=[], width=[], name=[], inc=[]))
+        stars = self.fig.scatter("x", "y", source=self.dirs, marker="star", size=17, fill_color="fill",
+                                 line_color="line", line_width="width", name="fit_directions")
+        self.fig.add_tools(HoverTool(renderers=[stars], tooltips=[("component", "@name"), ("inc", "@inc{0.0}")]))
+        self.circles = ColumnDataSource(dict(xs=[], ys=[], color=[]))
+        self.fig.multi_line("xs", "ys", source=self.circles, color="color", line_width=2)
+        self.mark_src = add_mark(self.fig, size=16)
+        self._xy = None
+        self._marked = None
+
+    def set_size(self, size: int):
+        """Resize the square net (the ranges are fixed, so it stays circular)."""
+        self.fig.width = self.fig.height = int(size)
+
+    def mark(self, i):
+        """Ring step `i`; None clears the ring. Survives update()."""
+        self._marked = i
+        if i is None or self._xy is None or not 0 <= i < len(self._xy[0]):
+            self.mark_src.data = dict(x=[], y=[])
+            return
+        self.mark_src.data = dict(x=[self._xy[0][i]], y=[self._xy[1][i]])
+
+    def on_select(self, callback):
+        def handler(attr, old, new):
+            if new:
+                callback(list(self.src.data["seq"][i] for i in new))
+                self.src.selected.indices = []
+        self.src.selected.on_change("indices", handler)
+
+    def update(self, spec, fits, coord):
+        dec_col, inc_col = dc.COORD_COLUMNS[coord]
+        steps = spec.steps
+        x, y = pmag.dimap_V(steps[dec_col], steps[inc_col]).T
+        fill = np.array(["#2b2b2b"] * len(steps), dtype=object)
+        for comp, res, color in fits:
+            if res is not None:
+                fill[res.imin:res.imax + 1] = color
+        fill[(steps[inc_col] < 0).values] = "white"
+        good = (steps["quality"] == "g").values
+        fill[~good] = BAD_FILL
+        self.src.data = dict(x=x, y=y, fill=fill, line=np.where(good, "#2b2b2b", BAD_LINE), label=steps["label"],
+                             seq=steps["sequence"], alpha=np.where(good, 1.0, BAD_ALPHA))
+        self.path.data = dict(x=x[good], y=y[good])
+        self._xy = (np.asarray(x), np.asarray(y))
+        self.mark(self._marked)
+        dx, dy, dfill, dline, dwidth, names, dinc, gxs, gys, gcol = [], [], [], [], [], [], [], [], [], []
+        for comp, res, color in fits:
+            if res is None:
+                continue
+            fx, fy = pmag.dimap_V([res.dir_dec], [res.dir_inc]).T
+            up = res.dir_inc < 0
+            dx.append(fx[0]); dy.append(fy[0]); names.append(comp.name); dinc.append(res.dir_inc)
+            dfill.append("white" if up else color)
+            dline.append(color if up else "#2b2b2b")
+            dwidth.append(2.0 if up else 0.6)
+            if res.direction_type == "p":
+                gx, gy = dc.great_circle_xy(res.dir_dec, res.dir_inc)
+                gxs.append(list(gx)); gys.append(list(gy)); gcol.append(color)
+        self.dirs.data = dict(x=dx, y=dy, fill=dfill, line=dline, width=dwidth, name=names, inc=dinc)
+        self.circles.data = dict(xs=gxs, ys=gys, color=gcol)
+
+
+class DecayPlot:
+    """M/M0 against treatment; open circles mark the bounds of every fit.
+
+    A short, wide rectangle under the net: ``frame_height`` fixes the plot frame
+    so that its bottom can be aligned with the Zijderveld frame (``TOP``
+    pixels of border above it), and the axis text matches the information line.
+    """
+
+    TOP = 8
+    AXIS_ROWS = 46          # x-axis ticks + label + bottom border, measured in the browser
+
+    def __init__(self, size=340, height=None, frame_height=None):
+        if frame_height is None:
+            frame_height = (height or size) - self.TOP - self.AXIS_ROWS
+        # the toolbar sits inside the frame and shows on hover: a toolbar strip
+        # would push the frame's edge out of line with the net box above
+        self.fig = figure(height=height or (frame_height + self.TOP + self.AXIS_ROWS), width=size,
+                          frame_height=frame_height, min_border_top=self.TOP, min_border_bottom=4,
+                          tools="", toolbar_location="right", toolbar_inner=True, frame_align=False,
+                          sizing_mode="fixed", x_axis_label="treatment", y_axis_label="M / M₀", name="decay")
+        zoom_tools(self.fig, match_aspect=False)
+        style_figure(self.fig)
+        # compact axis text: this plot is an overview strip, its labels need not
+        # compete with the Zijderveld axis-end labels for attention (or height)
+        self.fig.axis.axis_label_text_font_size = AXIS_LABEL_SIZE
+        self.fig.axis.major_label_text_font_size = "8pt"
+        self.fig.min_border_right = 4          # same right border as the net box above: frames end flush
+        self.src = ColumnDataSource(dict(x=[], y=[], label=[], color=[], line=[], alpha=[]))
+        self.path = ColumnDataSource(dict(x=[], y=[]))               # good steps only, as on the net
+        self.fig.line("x", "y", source=self.path, color="#6b7280", line_width=1)
+        pts = self.fig.scatter("x", "y", source=self.src, size=7, fill_color="color", line_color="line",
+                               line_width=0.5, fill_alpha="alpha")
+        self.fig.add_tools(HoverTool(renderers=[pts], tooltips=[("step", "@label"), ("M/M₀", "@y{0.000}")]))
+        self.bounds = ColumnDataSource(dict(x=[], y=[], color=[]))
+        self.fig.scatter("x", "y", source=self.bounds, size=17, fill_alpha=0.0, line_color="color", line_width=2)
+        # the selected step's ring is smaller than a bound ring, so both can show on one step
+        self.mark_src = add_mark(self.fig, size=13)
+        self._xy = None
+        self._marked = None
+
+    def mark(self, i):
+        """Ring step `i`; None clears the ring. Survives update()."""
+        self._marked = i
+        if i is None or self._xy is None or not 0 <= i < len(self._xy[0]):
+            self.mark_src.data = dict(x=[], y=[])
+            return
+        self.mark_src.data = dict(x=[self._xy[0][i]], y=[self._xy[1][i]])
+
+    def set_size(self, size: int, frame_height: int):
+        """Resize the strip: `size` is its width, `frame_height` the plot frame."""
+        self.fig.width = int(size)
+        self.fig.frame_height = int(frame_height)
+        self.fig.height = int(frame_height) + self.TOP + self.AXIS_ROWS
+
+    def update(self, spec, fits):
+        steps = spec.steps
+        color = np.array(["#2b2b2b"] * len(steps), dtype=object)
+        bx, by, bcol = [], [], []
+        for comp, res, col in fits:
+            if res is None:
+                continue
+            color[res.imin:res.imax + 1] = col
+            for i in (res.imin, res.imax):
+                bx.append(steps["treat_display"][i]); by.append(steps["moment_norm"][i]); bcol.append(col)
+        good = (steps["quality"] == "g").values
+        color[~good] = BAD_FILL
+        self.src.data = dict(x=steps["treat_display"], y=steps["moment_norm"], label=steps["label"], color=color,
+                             line=np.where(good, "#2b2b2b", BAD_LINE), alpha=np.where(good, 1.0, BAD_ALPHA))
+        self.path.data = dict(x=steps["treat_display"][good], y=steps["moment_norm"][good])
+        self._xy = (steps["treat_display"].values, steps["moment_norm"].values)
+        self.mark(self._marked)
+        self.bounds.data = dict(x=bx, y=by, color=bcol)
+        self.fig.xaxis.axis_label = {"T": "AF field (mT)", "K": "temperature (°C)"}.get(spec.unit,
+                                                                                         f"treatment ({spec.unit})")
+
+
+def plot_zed(spec, coord: Optional[int] = None, fits=(), projection: str = "nrm"):
+    """One specimen's Zijderveld diagram, equal-area net and decay curve side by side, as ``pmagplotlib.plot_zed`` draws them.
+
+    Args:
+        spec: a :class:`pmagpy.demag.SpecimenData`, or a table of steps as ``pmagpy.demag.build_step_table`` makes
+            one from a specimen's rows of a measurements table.
+        coord: -1 (specimen), 0 (geographic) or 100 (tilt-corrected coordinates); the specimen's best by default.
+        fits: fits to draw, each ``(component, result, colour)`` with ``result`` from ``DemagData.fit``.
+        projection: what the horizontal axis is: ``"nrm"`` (the NRM declination), ``"ns"`` or ``"ew"``.
+    Returns:
+        a Bokeh layout, for ``bokeh.io.show``.
+    """
+    if isinstance(spec, pd.DataFrame):
+        spec = dc.SpecimenData(name="", sample="", site="", location="", steps=spec)
+    coord = max(spec.available_coords()) if coord is None else coord
+    if not spec.has_coord(coord):
+        raise ValueError(f"{spec.name or 'the specimen'} has no {dc.COORD_NAMES[coord]} coordinates")
+    zijderveld, net, decay = ZijderveldPlot(), StepEqualAreaPlot(size=270), DecayPlot(size=270, frame_height=130)
+    zijderveld.update(spec, fits, coord, dc.projection_rotation(spec, coord, projection), -1, projection)
+    net.update(spec, fits, coord)
+    decay.update(spec, fits)
+    return layouts.row(zijderveld.fig, layouts.column(net.fig, decay.fig))
+
+
+# ---------------------------------------------------------------------------
+# Every specimen of a study at once
+# ---------------------------------------------------------------------------
+CURVE_COLOR = "#1f4e9c"
+DIRECTION_COLOR = "#2b2b2b"
+AXIS = {"T": "AF field (mT)", "K": "temperature (°C)", "J": "microwave energy (J)"}
+
+
+def _on_tap(source: ColumnDataSource, pick: Callable[[str], None]) -> None:
+    def chosen(attr, old, new):
+        if new:
+            name = source.data["name"][new[0]]
+            source.selected.indices = []
+            pick(name)
+    source.selected.on_change("indices", chosen)
+
+
+def first_directions(specimens: Dict[str, dc.SpecimenData], coord: int, pick: Callable[[str], None], size: int = 340):
+    """The direction of every specimen's first good step, usually the NRM: filled down, open up."""
+    names, decs, incs = [], [], []
+    for name, spec in specimens.items():
+        good = spec.steps[spec.steps["quality"] == "g"]
+        if len(good) and spec.has_coord(coord):
+            dec_col, inc_col = dc.COORD_COLUMNS[coord]
+            names.append(name)
+            decs.append(float(good[dec_col].iloc[0]))
+            incs.append(float(good[inc_col].iloc[0]))
+    fig = net_figure(None, size, tools="tap")
+    x, y = pmag.dimap_V(decs, incs).T
+    source = ColumnDataSource(dict(x=x, y=y, name=names, dec=decs, inc=incs,
+                                   fill=["white" if i < 0 else DIRECTION_COLOR for i in incs]))
+    points = fig.scatter("x", "y", source=source, size=8, fill_color="fill", line_color=DIRECTION_COLOR, fill_alpha=0.75,
+                         nonselection_fill_alpha=0.75, nonselection_line_alpha=1.0)
+    fig.add_tools(HoverTool(renderers=[points], tooltips=[("", "@name"), ("dec, inc", "@dec{0.0}, @inc{0.0}")]))
+    _on_tap(source, pick)
+    return fig
+
+
+def decay_curves(specimens: Dict[str, dc.SpecimenData], pick: Callable[[str], None], width: int = 350, height: int = 300) -> List:
+    """M/M₀ against treatment for every specimen's good steps, a figure for each kind of treatment."""
+    figures = []
+    units = list(dict.fromkeys(u for spec in specimens.values() for u in spec.steps["treat_unit"] if u))
+    for unit in units:
+        names, xs, ys = [], [], []
+        for name, spec in specimens.items():
+            steps = spec.steps[(spec.steps["quality"] == "g") & (spec.steps["treat_unit"] == unit)]
+            if len(steps) > 1:
+                names.append(name)
+                xs.append(steps["treat_display"].tolist())
+                ys.append(steps["moment_norm"].tolist())
+        if not names:
+            continue
+        fig = figure(width=width, height=height, tools="box_zoom,wheel_zoom,pan,reset,save", active_drag="box_zoom",
+                     x_axis_label=AXIS.get(unit, f"treatment ({unit})"), y_axis_label="M / M₀", sizing_mode="fixed",
+                     name="decay_curves")
+        style_figure(fig)
+        fig.toolbar.autohide, fig.toolbar.logo = True, None
+        source = ColumnDataSource(dict(xs=xs, ys=ys, name=names))
+        lines = fig.multi_line("xs", "ys", source=source, color=CURVE_COLOR, line_width=1.2,
+                               line_alpha=max(0.2, min(0.8, 12 / len(names))), nonselection_line_alpha=0.3,
+                               hover_line_color="#c8102e", hover_line_alpha=1.0)
+        fig.add_tools(HoverTool(renderers=[lines], tooltips=[("", "@name")]), TapTool(renderers=[lines]))
+        _on_tap(source, pick)
+        figures.append(fig)
+    return figures
+
+
+def first_moments(specimens: Dict[str, dc.SpecimenData], pick: Callable[[str], None], unit: str = "Am²", width: int = 350,
+            height: int = 300):
+    """The first step's moment of every specimen, in the order of the measurements, on a logarithmic axis.
+
+    The axis spans two decades at least, so that a study's ordinary spread looks ordinary.
+    """
+    found = [(name, spec.nrm) for name, spec in specimens.items() if np.isfinite(spec.nrm) and spec.nrm > 0]
+    logs = np.log10([m for _, m in found]) if found else np.array([0.0])
+    pad = max(0.1, (2 - np.ptp(logs)) / 2)
+    fig = figure(width=width, height=height, y_axis_type="log", y_range=(10 ** (logs.min() - pad), 10 ** (logs.max() + pad)),
+                 tools="tap,box_zoom,wheel_zoom,pan,reset,save",
+                 active_drag="box_zoom", x_axis_label="specimen, in the order measured", y_axis_label=f"first step ({unit})",
+                 sizing_mode="fixed", name="first_moments")
+    style_figure(fig)
+    fig.toolbar.autohide, fig.toolbar.logo = True, None
+    fig.xaxis.formatter = BasicTickFormatter()
+    ticker = LogTicker(mantissas=[1], num_minor_ticks=10)           # a label per decade
+    fig.yaxis.ticker, fig.yaxis.formatter = ticker, LogTickFormatter(ticker=ticker)
+    source = ColumnDataSource(dict(x=list(range(1, len(found) + 1)), y=[m for _, m in found], name=[n for n, _ in found]))
+    points = fig.scatter("x", "y", source=source, size=7, color=CURVE_COLOR, alpha=0.8, nonselection_alpha=0.8)
+    fig.add_tools(HoverTool(renderers=[points], tooltips=[("", "@name"), (unit, "@y{0.00e+0}")]))
+    _on_tap(source, pick)
+    return fig
+
+
+# ---------------------------------------------------------------------------
+# Paleointensity
+# ---------------------------------------------------------------------------
+#: the selected segment, the excluded points, and the three kinds of check
+SEGMENT_COLOR = "#1f4e9c"
+EXCLUDED_COLOR = "#9aa3ad"
+PTRM_COLOR = "#2a9d8f"
+TAIL_COLOR = "#e76f51"
+ADD_COLOR = "#7b5ea7"
+ZI_COLOR = "#1f4e9c"
+IZ_COLOR = "#c8102e"
+BAD_COLOR = "#c0392b"
+
+
+class AraiPlot:
+    """The Arai plot: pTRM gained against NRM remaining, with the checks.
+
+    Tap picks a step (the caller moves the nearer bound); box-select sets both
+    bounds at once. The selected segment is drawn with its best-fit line, and
+    the SCAT box is shown when the statistics have one.
+    """
+
+    FRAME = 340
+    CHROME = 74
+
+    def __init__(self, frame: int = FRAME):
+        self.frame = frame
+        self.fig = figure(frame_width=frame, frame_height=frame, width=self.outer_width(frame),
+                          height=frame + self.CHROME, match_aspect=False,
+                          tools="box_zoom,box_select,tap,pan,wheel_zoom,reset,save",
+                          active_drag="box_zoom", active_tap="tap", sizing_mode="fixed",
+                          min_border_left=54, min_border_right=8, min_border_top=6,
+                          toolbar_location="below", frame_align=False, name="arai")
+        style_figure(self.fig)
+        self.fig.xaxis.axis_label = "pTRM gained"
+        self.fig.yaxis.axis_label = "NRM remaining"
+        self._resets = 0
+        self.fig.js_on_change("tags", CustomJS(args=dict(fig=self.fig), code="fig.reset.emit()"))
+
+        self.scat = BoxAnnotation(fill_color=SEGMENT_COLOR, fill_alpha=0.06,
+                                  line_color=SEGMENT_COLOR, line_alpha=0.25, visible=False)
+        self.fig.add_layout(self.scat)
+        self.line = ColumnDataSource(dict(x=[], y=[]))
+        self.fig.line("x", "y", source=self.line, color=SEGMENT_COLOR, line_width=2)
+
+        self.src = ColumnDataSource(dict(x=[], y=[], label=[], text=[], seq=[], step=[], color=[]))
+        self.sel = ColumnDataSource(dict(x=[], y=[], label=[]))
+        self.bad = ColumnDataSource(dict(x=[], y=[], label=[]))
+        solid = dict(nonselection_fill_alpha=1.0, nonselection_line_alpha=1.0,
+                     selection_fill_alpha=1.0, selection_line_alpha=1.0)
+        self.fig.line("x", "y", source=self.src, color=EXCLUDED_COLOR, line_width=1, line_alpha=0.5)
+        points = self.fig.scatter("x", "y", source=self.src, marker="circle", size=9,
+                                  fill_color="color", line_color=POINT_EDGE, **solid)
+        chosen = self.fig.scatter("x", "y", source=self.sel, marker="circle", size=13,
+                                  fill_color=None, line_color=SEGMENT_COLOR, line_width=2, **solid)
+        flagged = self.fig.scatter("x", "y", source=self.bad, marker="x", size=12,
+                                   line_color=BAD_COLOR, line_width=2, **solid)
+        self.fig.add_layout(LabelSet(x="x", y="y", text="text", source=self.src, x_offset=6,
+                                     y_offset=4, text_font_size="8pt", text_color="#6b7280"))
+
+        self.ptrm = ColumnDataSource(dict(x=[], y=[], xs=[], ys=[], label=[]))
+        self.tail = ColumnDataSource(dict(x=[], y=[], xs=[], ys=[], label=[]))
+        self.add = ColumnDataSource(dict(x=[], y=[], xs=[], ys=[], label=[]))
+        self.fig.multi_line("xs", "ys", source=self.ptrm, color=PTRM_COLOR, line_width=1)
+        self.fig.multi_line("xs", "ys", source=self.tail, color=TAIL_COLOR, line_width=1)
+        self.fig.multi_line("xs", "ys", source=self.add, color=ADD_COLOR, line_width=1)
+        p = self.fig.scatter("x", "y", source=self.ptrm, marker="triangle", size=10,
+                             fill_color=PTRM_COLOR, line_color=PTRM_COLOR, **solid)
+        t = self.fig.scatter("x", "y", source=self.tail, marker="square", size=9,
+                             fill_color="white", line_color=TAIL_COLOR, line_width=2, **solid)
+        a = self.fig.scatter("x", "y", source=self.add, marker="diamond", size=11,
+                             fill_color=ADD_COLOR, line_color=ADD_COLOR, **solid)
+        self.check_renderers = [p, t, a]
+        self.fig.add_tools(HoverTool(renderers=[points, chosen, flagged, p, t, a],
+                                     tooltips=[("step", "@label")]))
+        # short labels and tight spacing: a legend that runs off the end of the
+        # frame is worse than no legend, and these four have to fit the frame at
+        # its smallest
+        legend = Legend(items=[LegendItem(label="ZI / IZ", renderers=[points]),
+                               LegendItem(label="pTRM", renderers=[p]),
+                               LegendItem(label="tail", renderers=[t]),
+                               LegendItem(label="additivity", renderers=[a])],
+                        orientation="horizontal", location="center", click_policy="hide",
+                        border_line_color=None, background_fill_alpha=0, padding=0, spacing=10,
+                        label_text_font_size="8pt", label_text_color="#374151",
+                        glyph_height=12, glyph_width=12, label_standoff=3)
+        self.fig.add_layout(legend, "below")
+        self.fig.min_border_bottom = 4
+
+    # ----- interaction ------------------------------------------------------
+    def on_select(self, callback):
+        """``callback(indices)`` on a tap or a box selection of Arai points."""
+        def _tap(event):
+            indices = self.src.selected.indices
+            if indices:
+                callback(list(indices))
+        self.src.selected.on_change("indices", lambda attr, old, new: new and callback(list(new)))
+        self.fig.on_event(Tap, lambda event: None)
+
+    def reset_view(self) -> None:
+        self._resets += 1
+        self.fig.tags = [self._resets]
+
+    @staticmethod
+    def outer_width(frame: int) -> int:
+        """The figure's outer width for a square frame of ``frame`` pixels."""
+        return frame + 70
+
+    def set_frame(self, frame: int) -> None:
+        self.frame = frame
+        self.fig.frame_width = frame
+        self.fig.frame_height = frame
+        self.fig.width = self.outer_width(frame)
+        self.fig.height = frame + self.CHROME
+
+    # ----- drawing ----------------------------------------------------------
+    def update(self, spec, bounds, stats=None, normalize=True, show_checks=True,
+               label_every: int = -1) -> None:
+        arai = spec.arai if spec is not None else None
+        if arai is None or arai.n == 0:
+            for src in (self.src, self.sel, self.bad, self.ptrm, self.tail, self.add, self.line):
+                src.data = {k: [] for k in src.data}
+            self.scat.visible = False
+            return
+        scale = arai.y[0] if (normalize and arai.y[0]) else 1.0
+        x, y = arai.x / scale, arai.y / scale
+        labels = [f"{t - pint.KELVIN_OFFSET:.0f}" for t in arai.temps]
+        labels[0] = "NRM"
+        inside = set(range(bounds[0], bounds[1] + 1)) if bounds else set()
+        colors = [SEGMENT_COLOR if i in inside else EXCLUDED_COLOR for i in range(arai.n)]
+        text = self._thin_labels(x, y, labels, label_every)
+        self.src.data = dict(x=list(x), y=list(y), label=[f"{l}°C" for l in labels], text=text,
+                             seq=list(range(arai.n)), step=list(arai.steps), color=colors)
+        if bounds:
+            self.sel.data = dict(x=[x[bounds[0]], x[bounds[1]]], y=[y[bounds[0]], y[bounds[1]]],
+                                 label=[f"{labels[bounds[0]]}°C", f"{labels[bounds[1]]}°C"])
+        else:
+            self.sel.data = dict(x=[], y=[], label=[])
+
+        flagged = spec.steps[spec.steps["quality"] == "b"]
+        self.bad.data = dict(x=[], y=[], label=[])
+        if len(flagged):
+            bx, by, bl = [], [], []
+            for _, row in flagged.iterrows():
+                temp = float(row["treat_temp"])
+                where = np.flatnonzero(np.isclose(arai.temps, temp))
+                if len(where):
+                    bx.append(float(x[where[0]]))
+                    by.append(float(y[where[0]]))
+                    bl.append(f"{temp - pint.KELVIN_OFFSET:.0f}°C flagged bad")
+            self.bad.data = dict(x=bx, y=by, label=bl)
+
+        if show_checks:
+            self._draw_checks(arai, x, y, scale)
+        else:
+            for src in (self.ptrm, self.tail, self.add):
+                src.data = {k: [] for k in src.data}
+
+        self.line.data = dict(x=[], y=[])
+        self.scat.visible = False
+        if bounds and stats and stats.get("b") and stats["b"].is_value:
+            b = float(stats["b"])
+            xs = x[bounds[0]:bounds[1] + 1]
+            ys = y[bounds[0]:bounds[1] + 1]
+            fit = ps.york_regression(xs, ys)
+            lo, hi = float(np.min(xs)), float(np.max(xs))
+            self.line.data = dict(x=[lo, hi],
+                                  y=[fit["y_int"] + fit["b"] * lo, fit["y_int"] + fit["b"] * hi])
+            self._draw_scat(fit, stats)
+
+    def _draw_scat(self, fit, stats) -> None:
+        threshold = stats.get("SCAT_beta_threshold")
+        if not (threshold and threshold.is_value) or not np.isfinite(fit["b"]) or fit["b"] == 0:
+            return
+        sigma = float(threshold) * abs(fit["b"])
+        b1, b2 = fit["b"] - 2 * sigma, fit["b"] + 2 * sigma
+        a1 = fit["ybar"] - b1 * fit["xbar"]
+        a2 = fit["ybar"] - b2 * fit["xbar"]
+        if b1 == 0 or b2 == 0:
+            return
+        self.scat.left, self.scat.right = 0.0, max(-a1 / b1, -a2 / b2)
+        self.scat.bottom, self.scat.top = 0.0, max(a1, a2)
+        self.scat.visible = True
+
+    def _draw_checks(self, arai, x, y, scale) -> None:
+        def rows(checks, kind):
+            px, py, xs, ys, labels = [], [], [], [], []
+            for chk in checks:
+                if kind == "tail":
+                    cx, cy = float(x[chk.i]), float(chk.y / scale)
+                    ox, oy = float(x[chk.i]), float(y[chk.i])
+                else:
+                    cx, cy = float(chk.x / scale), float(y[chk.i])
+                    ox, oy = float(x[chk.i]), float(y[chk.i])
+                px.append(cx)
+                py.append(cy)
+                xs.append([ox, cx])
+                ys.append([oy, cy])
+                temp = arai.temps[chk.i] - pint.KELVIN_OFFSET
+                if kind == "tail":
+                    labels.append(f"tail check to {temp:.0f}°C")
+                else:
+                    peak = arai.temps[chk.j] - pint.KELVIN_OFFSET
+                    labels.append(f"{'pTRM' if kind == 'ptrm' else 'additivity'} check to "
+                                  f"{temp:.0f}°C after {peak:.0f}°C")
+            return dict(x=px, y=py, xs=xs, ys=ys, label=labels)
+        self.ptrm.data = rows(arai.ptrm_checks, "ptrm")
+        self.tail.data = rows(arai.tail_checks, "tail")
+        self.add.data = rows(arai.additivity_checks, "add")
+
+    @staticmethod
+    def _thin_labels(x, y, labels, label_every: int) -> list:
+        if label_every == 0:
+            return [""] * len(labels)
+        if label_every == 1:
+            return list(labels)
+        keep = declutter_labels(np.asarray(x, dtype=float), np.asarray(y, dtype=float), labels)
+        return list(keep)
+
+
+# ---------------------------------------------------------------------------
+# Anisotropy
+# ---------------------------------------------------------------------------
+TENSOR_AXES = (("v1", "square", "#c8102e", "V1"), ("v2", "triangle", "#1f4e9c", "V2"), ("v3", "circle", "#2b2b2b", "V3"))
+TENSOR_NET_SIZE = 360
+
+
+def axes_xy(dec, inc):
+    """Equal-area coordinates of axes: every direction flipped into the lower hemisphere first."""
+    dec, inc = np.asarray(dec, float), np.asarray(inc, float)
+    dec = np.where(inc < 0, (dec + 180) % 360, dec)
+    return pmag.dimap_V(dec, np.abs(inc)).T
+
+
+def eigenvector_net(tensors: pd.DataFrame, size: int = TENSOR_NET_SIZE, title: str = "eigenvectors of the specimens"):
+    """Every specimen's three eigenvectors on an equal-area net, with hover."""
+    fig = net_figure(title, size, tools="pan,wheel_zoom,reset,save")
+    for key, marker, color, label in TENSOR_AXES:
+        if not len(tensors):
+            continue
+        x, y = axes_xy(tensors[f"{key}_dec"], tensors[f"{key}_inc"])
+        src = ColumnDataSource(dict(x=x, y=y, specimen=tensors["specimen"].astype(str),
+                                    dec=tensors[f"{key}_dec"], inc=np.abs(tensors[f"{key}_inc"]),
+                                    tau=tensors[f"tau{key[1]}"]))
+        r = fig.scatter("x", "y", source=src, marker=marker, size=8, color=color, alpha=0.75,
+                        line_color=color, legend_label=label)
+        fig.add_tools(HoverTool(renderers=[r], tooltips=[("specimen", "@specimen"), (label, "@dec{0.0} / @inc{0.0}"),
+                                                         ("τ", "@tau{0.0000}")]))
+    if len(tensors):
+        fig.legend.location = "bottom_left"
+        fig.legend.label_text_font_size = "8pt"
+        fig.legend.glyph_height = 12
+        fig.legend.glyph_width = 12
+        fig.legend.spacing = 0
+        fig.legend.padding = 4
+        fig.legend.background_fill_alpha = 0.7
+    return fig
+
+
+# ---------------------------------------------------------------------------
+# Measured curves: hysteresis, backfield, IRM, thermomagnetic runs
+# ---------------------------------------------------------------------------
+#: what an experiment can vary, the likelier first where two vary as much
+VARIED = ("meas_field_dc", "meas_temp", "treat_dc_field", "treat_ac_field", "treat_temp", "meas_freq", "meas_field_ac")
+MEASURED = mp.INTENSITY_COLUMNS + ("susc_chi_mass", "susc_chi_volume", "susc_chi_mole")
+MIN_POINTS = 3
+HOT = 320.0            # kelvin: a run that goes above this is read in degrees C, one that stays below in K
+
+
+@dataclass
+class Curve:
+    """One experiment's measurements: what was varied, what was measured (and in which column), and their labels."""
+    specimen: str
+    experiment: str
+    x: np.ndarray
+    y: np.ndarray
+    x_label: str
+    y_label: str
+    measured: str = ""
+
+
+def _numbers(rows: pd.DataFrame, column: str) -> np.ndarray:
+    if column not in rows.columns:
+        return np.full(len(rows), np.nan)
+    return pd.to_numeric(rows[column], errors="coerce").to_numpy(dtype=float)
+
+
+def _label(column: str) -> str:
+    col = mm.column("measurements", column)
+    return col.title if col else column
+
+
+def curve_of(rows: pd.DataFrame, specimen: str = "", experiment: str = "") -> Optional[Curve]:
+    """The curve in one experiment's measurement rows: its measured column against the one that varies most.
+
+    None when fewer than three measurements have a value, or the experiment varied no field, temperature or
+    frequency (the positions of an anisotropy run, say).
+    """
+    measured = next((c for c in MEASURED if np.isfinite(_numbers(rows, c)).sum() >= MIN_POINTS), None)
+    if measured is None:
+        return None
+    y = _numbers(rows, measured)
+    distinct = {c: len(np.unique(v[np.isfinite(v)])) for c, v in ((c, _numbers(rows, c)) for c in VARIED)}
+    varied = max(VARIED, key=lambda c: distinct[c])
+    if distinct[varied] < MIN_POINTS:
+        return None
+    x, label = _numbers(rows, varied), _label(varied)
+    if varied.endswith("temp") and np.nanmax(x) > HOT:
+        x, label = x - mp.KELVIN_OFFSET, label.replace("(K)", "(°C)")
+    good = np.isfinite(x) & np.isfinite(y)
+    return Curve(specimen, experiment, x[good], y[good], label, _label(measured), measured) if good.sum() >= MIN_POINTS else None
+
+
+def curves(measurements: Optional[pd.DataFrame], leave_out=()) -> List[Curve]:
+    """A curve for every experiment in a measurements table, except those of the specimens in ``leave_out``."""
+    if measurements is None or "specimen" not in measurements.columns:
+        return []
+    rows = measurements[~measurements["specimen"].astype(str).isin(set(leave_out))]
+    keys = ["specimen"] + (["experiment"] if "experiment" in rows.columns else [])
+    out = []
+    for names, group in rows.groupby(keys, sort=False, dropna=False):
+        specimen, experiment = (tuple(str(n) for n in names) + ("",))[:2]
+        curve = curve_of(group, specimen, experiment)
+        if curve is not None:
+            out.append(curve)
+    return out
+
+
+def curve_figure(curve: Curve, width: int = 620, height: int = 430):
+    """One curve, its points joined in the order they were measured."""
+    fig = figure(width=width, height=height, tools="box_zoom,wheel_zoom,pan,reset,save", active_drag="box_zoom",
+                 x_axis_label=curve.x_label, y_axis_label=curve.y_label, sizing_mode="fixed", name="measured_curve")
+    style_figure(fig)
+    fig.toolbar.logo = None
+    fig.yaxis.formatter = BasicTickFormatter(precision=2)
+    fig.line(curve.x, curve.y, color="#1f4e9c", line_width=1, line_alpha=0.6)
+    points = fig.scatter(curve.x, curve.y, color="#1f4e9c", size=4 if len(curve.x) < 400 else 2)
+    fig.add_tools(HoverTool(renderers=[points], tooltips=[(curve.x_label, "@x{0.000}"), (curve.y_label, "@y{0.000e+0}")]))
+    return fig

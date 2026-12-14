@@ -19,7 +19,8 @@ what was measured and interprets nothing:
 The page has no calculation or plot of its own. The numbers are those of
 :class:`pmagpy.demag.DemagData`, :class:`pmagpy.paleointensity.PintData` and
 :func:`pmagpy.anisotropy.tensor_table`, which do their sums in ``pmagpy.pmag``,
-and the figures are ``pmagpy_plots``, which the applications draw from too.
+and the figures are those of :mod:`pmagpy.pmagplotlib_interactive`, which the
+applications draw from too.
 
 The Convert page's "Preview" converts the chosen files into a scratch folder and
 opens this page on it, so that what a conversion makes can be looked at before
@@ -39,16 +40,12 @@ import panel as pn
 from pmagpy import anisotropy
 from pmagpy import demag as dc
 from pmagpy import magic_metadata as mm
-from pmagpy import magic_project as mp
 from pmagpy.paleointensity import PintData
+from pmagpy.pmagplotlib_interactive import (AraiPlot, Curve, DecayPlot, StepEqualAreaPlot, ZijderveldPlot, curve_figure,
+                                            curves, decay_curves, eigenvector_net, first_directions, first_moments)
+from pmagpy_panel.logger import StepLogger, step_rows
 from pmagpy_panel.theme import MUTED_STYLE, ComponentColors
 from pmagpy_panel.widgets import Hotkeys, LayoutHold
-from pmagpy_plots.arai import AraiPlot
-from pmagpy_plots.curves import Curve, curve_figure, curves
-from pmagpy_plots.logger import StepLogger, step_rows
-from pmagpy_plots.steps import DecayPlot, StepEqualAreaPlot, ZijderveldPlot
-from pmagpy_plots.study import decay_curves, first_steps, moments
-from pmagpy_plots.tensors import specimen_net
 from .home import CSS, shorten_home
 
 COORDS = {"specimen": dc.COORD_SPECIMEN, "geographic": dc.COORD_GEOGRAPHIC, "tilt-corrected": dc.COORD_TILT}
@@ -375,8 +372,8 @@ class InspectorView:
             elif mode == ALL:
                 specimens, coord = self.study.demag.specimens, COORDS[self.coord.value]
                 unit = mm.column("measurements", self.study.demag.intensity_column).unit.replace("^2", "²").replace("^3", "³")
-                figures = [first_steps(specimens, coord, self.open_specimen), *decay_curves(specimens, self.open_specimen),
-                           moments(specimens, self.open_specimen, unit)]
+                figures = [first_directions(specimens, coord, self.open_specimen), *decay_curves(specimens, self.open_specimen),
+                           first_moments(specimens, self.open_specimen, unit)]
                 self.overview.objects = [pn.pane.Bokeh(f) for f in figures]
             elif mode == CURVES:
                 self._draw_curve()
@@ -384,7 +381,7 @@ class InspectorView:
                 tensors = self._tensors(COORDS[self.coord.value])
                 self.tensor_box.objects = [
                     _note(f"The eigenvectors of {len(tensors)} specimens, {self.coord.value} coordinates."),
-                    pn.pane.Bokeh(specimen_net(tensors, size=440, title=None))]
+                    pn.pane.Bokeh(eigenvector_net(tensors, size=440, title=None))]
 
     def _draw_one(self) -> None:
         study, name = self.study, self.specimen.value

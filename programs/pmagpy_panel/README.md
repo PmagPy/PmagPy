@@ -60,9 +60,10 @@ demagnetization step or a Thellier step *is*, it does not belong here.
   suites: `drag_plot_handle()` drags the plot handle and reports, frame by
   frame, whether the plots stood still during the drag, took their new size
   in one step under the guide, and were drawn to size.
-* **`nets.py`** — equal-area primitives. `net_figure()` builds a square,
-  toolbar-less figure and `keep_circular()` guards it; `declutter_labels()`
-  thins labels where symbols pile up.
+* **`logger.py`** — `StepLogger`, the table of measurement steps that takes
+  clicks, and `step_rows()`, which fills it from a specimen. The plots are not
+  here: nets, Zijderveld diagrams and Arai plots are
+  `pmagpy/pmagplotlib_interactive.py`.
 * **`shell.py`** — the page every application is built on. An application
   returns a `Body` (its side column, main pane, header line and modal); a host
   wraps it — `shell.template()` for a standalone page, the hub when it mounts

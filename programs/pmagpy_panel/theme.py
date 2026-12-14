@@ -1,4 +1,4 @@
-"""Colours, CSS and figure styling shared by the interactive views and exports."""
+"""Colours and CSS shared by the applications. The plots' own are in ``pmagpy.pmagplotlib_interactive``."""
 from __future__ import annotations
 
 import colorsys
@@ -19,16 +19,12 @@ COMPONENT_PALETTE = [
     "#16a085",  # sea green
     "#8e44ad",  # purple
 ]
-HORIZONTAL_COLOR = "#c8102e"     # N-E projection (circles)
-VERTICAL_COLOR = "#1f4e9c"       # N-Down projection (squares)
 POINT_FILL = "#8c8c8c"           # publication style grey fill
-POINT_EDGE = "#2b2b2b"
 MEAN_COLOR = "#e76f51"
 LAND_COLOR = "#e9e0cc"        # Natural Earth land on the pole globe
 LAND_EDGE = "#c9bda4"
 OCEAN_COLOR = "#f3f7fb"
 SITE_COLOR = "#2e8b57"        # sampling sites on the globe
-NET_COLOR = "#2b2b2b"
 ACCENT = FAMILY_COLOR
 
 # a fixed mapping for the most common legacy names, then the palette in order
@@ -174,31 +170,6 @@ RAW_CSS = """
 .demag-kpi b { color: #111; }
 .demag-muted { color: #6b7280; font-size: 0.85rem; }
 """ % {"accent": ACCENT}
-
-
-def style_figure(fig, hide_axes: bool = False):
-    """Quiet Bokeh styling: no logo, subtle outline, thin toolbar."""
-    fig.toolbar.logo = None
-    fig.toolbar.autohide = True
-    fig.outline_line_color = "#d0d4da"
-    fig.background_fill_color = "#ffffff"
-    fig.border_fill_color = "#ffffff"
-    if fig.title is not None:
-        fig.title.text_font_size = "11pt"
-        fig.title.text_font_style = "normal"
-        fig.title.text_color = "#374151"
-    if hide_axes:
-        fig.axis.visible = False
-        fig.grid.visible = False
-    else:
-        fig.grid.grid_line_color = "#eef0f3"
-        fig.axis.axis_line_color = "#9aa1ab"
-        fig.axis.major_tick_line_color = "#9aa1ab"
-        fig.axis.minor_tick_line_color = None
-        fig.axis.major_label_text_color = "#374151"
-        fig.axis.axis_label_text_color = "#374151"
-        fig.axis.axis_label_text_font_style = "normal"
-    return fig
 
 
 def asset_data_uri(path: str) -> str:

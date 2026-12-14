@@ -489,7 +489,7 @@ class TestSpecimenView:
 
     def test_the_plot_handle_scales_the_companions_with_the_arai_plot(self, workdir):
         """The companions keep their share of the Arai frame and stay one aligned block."""
-        from pmagpy_plots.arai import AraiPlot
+        from pmagpy.pmagplotlib_interactive import AraiPlot
         from pmagpy_intensity.views import TILE, companion_tile, figure_block_height, figure_block_width
         src, out = workdir
         view = SpecimenView(Session(src, out))

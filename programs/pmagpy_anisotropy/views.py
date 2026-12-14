@@ -24,6 +24,7 @@ from pmagpy import anisotropy
 from pmagpy_panel import code
 from pmagpy_panel.chooser import DirectoryChooser
 from pmagpy_panel.results import TableSave
+from pmagpy.pmagplotlib_interactive import eigenvector_net
 from pmagpy_panel.theme import MUTED_STYLE, SECTION_STYLE, kpi
 from pmagpy_panel.widgets import LayoutHold
 from . import plots
@@ -299,7 +300,7 @@ class EigenvectorsView:
             self.tensors = t = self.s.selection()
             self.stats = stats = self.statistics(t)
             comparison = (self.compare_dec.value, self.compare_inc.value) if self.compare.value else None
-            self.specimen_net.object = plots.specimen_net(t)
+            self.specimen_net.object = eigenvector_net(t)
             self.mean_net.object = plots.mean_net(stats, show_hext=self.hext.value, show_bootstrap=self.bootstrap.value,
                                                   cloud=self.cloud.value, comparison=comparison)
             boot = stats.get("bootstrap") if stats else None

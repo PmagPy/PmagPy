@@ -15,11 +15,12 @@ from bokeh.plotting import figure
 
 import pmagpy.paleointensity as pint
 from pmagpy import pint_stats as ps
+from pmagpy import pmag
 
-from pmagpy_panel.nets import keep_circular, net_figure
-from pmagpy_panel.theme import (HORIZONTAL_COLOR, MEAN_COLOR, NET_COLOR, POINT_EDGE, POINT_FILL,
-                                VERTICAL_COLOR, style_figure)
-from pmagpy_plots.arai import ADD_COLOR, EXCLUDED_COLOR, PTRM_COLOR, SEGMENT_COLOR, TAIL_COLOR
+from pmagpy.pmagplotlib_interactive import (ADD_COLOR, EXCLUDED_COLOR, HORIZONTAL_COLOR, NET_COLOR, POINT_EDGE, PTRM_COLOR,
+                                            SEGMENT_COLOR, TAIL_COLOR, VERTICAL_COLOR, keep_circular, net_figure,
+                                            style_figure)
+from pmagpy_panel.theme import MEAN_COLOR, POINT_FILL
 
 
 class SpecimenZijderveldPlot:
@@ -153,13 +154,9 @@ class StepNetPlot:
         self.coordinates = pint.drawing_coordinates(spec)
         for lbl, text in zip(self.end_labels, pint.NET_LABELS_BY_COORD[self.coordinates]):
             lbl.text = text
-        decs, incs = [], []
-        for vec in spec.arai.nrm_vectors:
-            dec, inc, _ = ps.cart_to_dir(vec)
-            decs.append(dec)
-            incs.append(inc)
+        decs, incs, _ = pmag.cart2dir(spec.arai.nrm_vectors).T
         decs, incs = pint.drawn_directions(spec, decs, incs, self.coordinates)
-        x, y = _equal_area(decs, incs)
+        x, y = pmag.dimap_V(decs, incs).T
         labels = [f"{t - pint.KELVIN_OFFSET:.0f}°C  {d:.1f}/{i:.1f}"
                   for t, d, i in zip(spec.arai.temps, decs, incs)]
         self.src.data = dict(x=list(x), y=list(y), label=labels,
@@ -174,7 +171,7 @@ class StepNetPlot:
             # the fit is computed in specimen coordinates; only its symbol is rotated with the steps
             fit_dec, fit_inc = pint.drawn_directions(spec, [float(stats["Dec_Free"])],
                                                      [float(stats["Inc_Free"])], self.coordinates)
-            mx, my = _equal_area(fit_dec, fit_inc)
+            mx, my = pmag.dimap_V(fit_dec, fit_inc).T
             self.mean.data = dict(x=list(mx), y=list(my),
                                   label=[f"fit {fit_dec[0]:.1f}/{fit_inc[0]:.1f}"])
         else:
@@ -357,11 +354,3 @@ class GroupPlot:
                 self.band.visible = False
         else:
             self.band.visible = False
-
-
-def _equal_area(decs, incs):
-    """Lower-hemisphere equal-area coordinates for a list of directions."""
-    decs = np.radians(np.asarray(decs, dtype=float))
-    incs = np.radians(np.abs(np.asarray(incs, dtype=float)))
-    r = np.sqrt(1.0 - np.sin(incs)) / np.sqrt(2.0) * np.sqrt(2.0)
-    return r * np.sin(decs), r * np.cos(decs)

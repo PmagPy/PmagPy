@@ -18,7 +18,6 @@ packages.append('pmag_env')
 # Install with: pip install -e '.[apps]'  ->  the `pmagpy-apps` command
 app_packages = {
     'pmagpy_panel': 'programs/pmagpy_panel',
-    'pmagpy_plots': 'programs/pmagpy_plots',
     'pmagpy_apps': 'programs/pmagpy_apps',
     'pmagpy_directions': 'programs/pmagpy_directions',
     'pmagpy_intensity': 'programs/pmagpy_intensity',

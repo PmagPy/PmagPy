@@ -14,7 +14,7 @@ or a form improved for `pmagpy-apps` is improved here too.
 |---|---|---|
 | 1 Files | Takes lab files, a .zip, MagIC tables, a contribution file, or a .zip saved from the last step | `web.py` |
 | 2 Convert | Every format of `pmagpy.convert_registry` | `convert.py` |
-| 3 Plot | The data as measured, to see that they were read right before describing them: Zijderveld diagram, net, decay curve and steps of each specimen, the Arai plot of a paleointensity experiment, the whole study at once, hysteresis and thermomagnetic curves, anisotropy tensors. Values that look like a unit read wrongly are named. No fits are made | `inspector.py`, figures in `pmagpy_plots` |
+| 3 Plot | The data as measured, to see that they were read right before describing them: Zijderveld diagram, net, decay curve and steps of each specimen, the Arai plot of a paleointensity experiment, the whole study at once, hysteresis and thermomagnetic curves, anisotropy tensors. Values that look like a unit read wrongly are named. No fits are made | `inspector.py`, figures in `pmagpy/pmagplotlib_interactive.py` |
 | 4 Describe | Lists what MagIC still asks for, and fills it in: from the study's own tables, one description for many sites, or a spreadsheet matched by name. "Edit the tables" is the Metadata grid | `enrich.py`, `metadata.py` |
 | 5 Validate | `pmagpy.magic_validation`, the port of MagIC's validator, offline | `validation.py` |
 | 6 Download | The MagIC upload file, or everything in a .zip to carry on with later | `web.py` |

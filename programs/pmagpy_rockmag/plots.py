@@ -12,7 +12,7 @@ import numpy as np
 from bokeh.models import BasicTickFormatter, BoxAnnotation, HoverTool
 from bokeh.plotting import figure
 
-from pmagpy_panel.theme import style_figure
+from pmagpy.pmagplotlib_interactive import style_figure
 
 MEASUREMENT_COLOR = "#b22222"      # FireBrick, as in rockmag.verwey_estimate
 BACKGROUND_COLOR = "#008080"       # Teal

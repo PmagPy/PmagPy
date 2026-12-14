@@ -23,7 +23,8 @@ from bokeh.layouts import gridplot
 from pmagpy import forc, rockmag
 from pmagpy_panel import code
 from pmagpy_panel.chooser import DirectoryChooser
-from pmagpy_panel.theme import MUTED_STYLE, SECTION_STYLE, kpi, style_figure
+from pmagpy.pmagplotlib_interactive import style_figure
+from pmagpy_panel.theme import MUTED_STYLE, SECTION_STYLE, kpi
 from pmagpy_panel.widgets import LayoutHold
 from . import plots
 from .results import SpecimenSave

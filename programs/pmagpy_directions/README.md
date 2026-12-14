@@ -19,13 +19,11 @@ pmagpy/test/test_demag_geo.py
 programs/pmagpy_panel/         shared by this application and the paleointensity one
 ├── theme.py               colours, CSS, Bokeh figure styling, ComponentColors
 ├── widgets.py             the splitters and the hotkey listener (JS components)
-├── nets.py                equal-area primitives: a net that stays circular
+├── logger.py              the step logger (its columns are demagnetization steps)
 ├── datasets.py            choosing, remembering and validating a MagIC directory
 └── launch.py              the one-command launcher, given an app and a prefix
 
-programs/pmagpy_plots/      figures more than one application draws
-├── steps.py               one specimen's steps: Zijderveld, net, M/M₀
-└── logger.py              the step logger (its columns are demagnetization steps)
+pmagpy/pmagplotlib_interactive.py   figures more than one application draws: Zijderveld, net, M/M₀, Arai
 
 programs/pmagpy_directions/
 ├── app.py                 assembles the template (title "PmagPy Directions", PmagPy logo, favicon)
@@ -498,7 +496,7 @@ re-interpretation).
 * Steps without an intensity are skipped with a warning rather than given
   a made-up moment.
 * Projection semantics (`projection_rotation`, `axis_labels`) and plot
-  geometry (`zijderveld_xy`, `equal_area_xy`, `great_circle_xy`,
+  geometry (`zijderveld_xy`, `great_circle_xy`,
   `fit_line_segment`) are here so that every front end draws the same thing.
 
 The core lives in `pmagpy/demag.py` with its tests in `pmagpy/test/`, so

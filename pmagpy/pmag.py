@@ -3202,6 +3202,46 @@ def anchored_line_stored_as_vector_mean(data, start, end, dec, inc, tolerance=0.
     return None
 
 
+def fit_line_position(steps, dec, inc, calculation_type='DE-BFL'):
+    """
+    Finds where the line of a domean fit passes and how far along it each
+    step of the fit projects, for drawing the fit on a Zijderveld diagram.
+
+    Parameters
+    ----------
+    steps : array of the X, Y, Z coordinates of the steps of the fit, one
+        row for each step (dir2cart)
+    dec, inc : direction of the fit, in the coordinates of steps
+    calculation_type : calculation_type of domean (default 'DE-BFL')
+
+    Returns
+    -------
+    center : X, Y, Z of a point on the line. This is the origin for anchored
+        lines ('DE-BFL-A') and means ('DE-FM', 'DE-VM'), the center of mass
+        of the steps and the origin for a line with the origin ('DE-BFL-O'),
+        and the center of mass of the steps otherwise.
+    direction : X, Y, Z of the unit vector along dec, inc
+    along : distance from center, in the sense of direction, of the projection
+        of each step onto the line
+
+    Examples
+    --------
+    >>> steps = [[3., 1., 0.], [2., 1., 0.], [1., 1., 0.]]
+    >>> center, direction, along = pmag.fit_line_position(steps, 0, 0)
+    >>> center, along
+    (array([2., 1., 0.]), array([ 1.,  0., -1.]))
+    """
+    steps = np.asarray(steps, dtype=float).reshape(-1, 3)
+    if calculation_type in ('DE-BFL-A', 'DE-FM', 'DE-VM'):
+        center = np.zeros(3)
+    elif calculation_type == 'DE-BFL-O':
+        center = np.vstack([steps, np.zeros(3)]).mean(axis=0)
+    else:
+        center = steps.mean(axis=0)
+    direction = dir2cart([dec, inc, 1.])
+    return center, direction, (steps - center) @ direction
+
+
 def circ(dec, dip, alpha,npts=201):
     """
     Calculates points on an circle about dec and dip with angle alpha.

@@ -16,7 +16,7 @@ import pytest
 import pmagpy.pmag as pmag
 
 from pmagpy.demag import (DemagData, COORD_SPECIMEN, COORD_GEOGRAPHIC, COORD_TILT,
-                        zijderveld_xy, equal_area_xy, fit_line_segment,
+                        zijderveld_xy, fit_line_segment,
                         great_circle_xy, step_label, build_orientation, plane_best_fit_vectors,
                         fisher_means_by_polarity, bingham_mean,
                         add_transformed_coordinates, unify_polarity, merge_results, carry_metadata,
@@ -323,11 +323,6 @@ class TestGeometry:
         # rotating to the NRM declination puts the NRM on the +x axis
         zr = zijderveld_xy(spec.steps, COORD_SPECIMEN, rotation_dec=spec.steps["dec_s"].iloc[0])
         assert abs(zr["y_h"][0]) < 1e-9 and zr["x"][0] > 0
-
-    def test_equal_area(self):
-        x, y = equal_area_xy([0.0, 90.0], [90.0, 0.0])
-        np.testing.assert_allclose([x[0], y[0]], [0.0, 0.0], atol=1e-9)
-        np.testing.assert_allclose(np.hypot(x[1], y[1]), 1.0)
 
     def test_line_segment_and_great_circle(self, dmag):
         comp = dmag.add_component("jm002a1", "A", 1, 12, "DE-BFL")

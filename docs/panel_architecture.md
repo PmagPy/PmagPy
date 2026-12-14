@@ -33,12 +33,12 @@ own, and how a change in one reaches the others.
                 (4092 lines)            (3946 lines)
                             └───────────┬───────────┘
                                         ▼
-   shared figures           programs/pmagpy_plots/
-                            steps · logger · arai · tensors          (the hub draws from it too)
+   shared figures           pmagpy/pmagplotlib_interactive.py
+                            nets · steps · study · Arai · tensors · curves   (the hub draws from it too)
                                         │
                                         ▼
    presentation             programs/pmagpy_panel/   (2056 lines)
-                            theme · APP_COLORS · shell · widgets · nets
+                            theme · APP_COLORS · shell · widgets · logger
                             chooser · datasets · runtime · launch
                                         │
                                         ▼
@@ -62,10 +62,14 @@ The arrows point one way and there is no arrow between two applications.
 application may import another. Both rules are enforced by tests, and the
 second is the one that matters day to day: when one application needs something
 another has, the answer is never to import it, it is to move it down a layer.
-A figure that knows the science (a Zijderveld diagram, an Arai plot) moves to
-`programs/pmagpy_plots/`, not into the toolkit: Directions, Intensity,
-Anisotropy and the hub's Inspect page draw from it, so each plot has one
-implementation. It computes nothing; the numbers come from `pmagpy`.
+A figure that knows the science (a Zijderveld diagram, an Arai plot) goes into
+`pmagpy/pmagplotlib_interactive.py`, the Bokeh counterpart of
+`pmagpy/pmagplotlib.py`, not into the toolkit. Neither module calculates: the
+coordinates come from `pmag` (`dir2cart`, `dimap_V`, `circ`,
+`fit_line_position`), and `pmagpy/test/test_pmagplotlib_interactive.py` holds
+the two to the same points. Still drawn twice: Intensity has a Zijderveld
+diagram, net and decay curve of its own, and both applications' publication
+figures are theirs rather than `pmagplotlib`'s.
 
 The hub is the one exception in shape rather than in direction: it does not
 import an application's *code*, it mounts the `shell.Body` the application
@@ -117,7 +121,7 @@ docstrings and comments and asserts that the code never says *specimen*,
 | `shell.py` | the page: an application builds a `Body` (info, main, side, header, modal) and a host wraps it — `template()` for a page of its own, the hub for a mounted one. `Workspace` is the side column, drag handle and main pane, with the heights that let the two scroll independently |
 | `runtime.py` | how the family is running: the session's URL, the system folder dialog, where the hub is — the only platform-specific code |
 | `widgets.py` | the `JSComponent`s: `Splitter` (the side-column boundary, which moves both panes), `HeightSplitter` (resizes the plots), `Hotkeys` (forwards key presses) |
-| `nets.py` | `net_figure()` — a square, toolbar-less equal-area figure with `frame_align=False` — `keep_circular()`, and `declutter_labels()` |
+| `logger.py` | `StepLogger`, the table of measurement steps that takes clicks |
 | `chooser.py` | the dataset block in the side column and the "open a different one" dialog: system folder chooser, recent list, path field, in-page browser |
 | `datasets.py` | `env()`, `looks_like_magic_dir()`, `default_output_dir()`, the recent list, the native folder dialog on three platforms |
 | `launch.py` | the one-command launcher: stop the previous server, serve in dev mode, wait for the app to answer, open a browser. It also serves the whole family on one port, one served file per importable application on the hub's Analyze list |

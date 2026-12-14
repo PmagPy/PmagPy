@@ -19,9 +19,7 @@ from bokeh.models import ColumnDataSource, HoverTool, Span
 from bokeh.plotting import figure
 
 from pmagpy.anisotropy import bootstrap_ellipses, hext_ellipses
-from pmagpy_panel.nets import net_figure
-from pmagpy_panel.theme import MUTED_STYLE, style_figure  # noqa: F401  (MUTED_STYLE re-exported for views)
-from pmagpy_plots.tensors import AXES, NET_SIZE, axes_xy, specimen_net  # noqa: F401  (specimen_net re-exported)
+from pmagpy.pmagplotlib_interactive import TENSOR_AXES, TENSOR_NET_SIZE, axes_xy, net_figure, style_figure
 
 COMPARISON_COLOR = "#1a7f5a"
 
@@ -40,7 +38,7 @@ def _ellipse_segments(points: np.ndarray):
     return xs, ys
 
 
-def mean_net(stats: Optional[dict], size: int = NET_SIZE, show_hext: bool = True, show_bootstrap: bool = True,
+def mean_net(stats: Optional[dict], size: int = TENSOR_NET_SIZE, show_hext: bool = True, show_bootstrap: bool = True,
              cloud: bool = False, comparison: Optional[tuple] = None, title: str = "mean eigenvectors"):
     """The mean tensor's eigenvectors with their Hext (solid) and bootstrap (dashed) ellipses.
 
@@ -58,20 +56,20 @@ def mean_net(stats: Optional[dict], size: int = NET_SIZE, show_hext: bool = True
     boot = stats.get("bootstrap")
     if cloud and boot is not None:
         vectors = boot["vectors"]
-        for i, (key, marker, color, label) in enumerate(AXES):
+        for i, (key, marker, color, label) in enumerate(TENSOR_AXES):
             x, y = axes_xy(vectors[:, i, 0], vectors[:, i, 1])
             fig.scatter(x, y, marker=marker, size=3, color=color, alpha=0.15, line_color=None)
     if show_hext and hpars is not None:
         for key, ell in hext_ellipses(hpars).items():
             xs, ys = _ellipse_segments(ell)
-            color = dict((a[0], a[2]) for a in AXES)[key]
+            color = dict((a[0], a[2]) for a in TENSOR_AXES)[key]
             fig.multi_line(xs, ys, color=color, line_width=1.5)
     if show_bootstrap and boot is not None and hpars is not None:
         for key, ell in bootstrap_ellipses(hpars, boot["params"]).items():
             xs, ys = _ellipse_segments(ell)
-            color = dict((a[0], a[2]) for a in AXES)[key]
+            color = dict((a[0], a[2]) for a in TENSOR_AXES)[key]
             fig.multi_line(xs, ys, color=color, line_width=1.5, line_dash="dashed")
-    for key, marker, color, label in AXES:
+    for key, marker, color, label in TENSOR_AXES:
         x, y = axes_xy([stats[f"{key}_dec"]], [stats[f"{key}_inc"]])
         src = ColumnDataSource(dict(x=x, y=y, dec=[stats[f"{key}_dec"]], inc=[abs(stats[f"{key}_inc"])],
                                     tau=[stats[f"tau{key[1]}"]]))
@@ -103,7 +101,7 @@ def eigenvalue_cdf(taus: np.ndarray, bounds: Optional[dict] = None, width: int =
         return fig
     n = len(taus)
     frac = np.arange(1, n + 1) / n
-    for i, (key, marker, color, label) in enumerate(AXES):
+    for i, (key, marker, color, label) in enumerate(TENSOR_AXES):
         fig.line(np.sort(taus[:, i]), frac, color=color, line_width=1.8, legend_label=f"τ{i + 1}")
         if bounds is not None:
             for edge in bounds[f"tau{i + 1}"]:

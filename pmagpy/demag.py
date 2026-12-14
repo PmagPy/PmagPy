@@ -272,7 +272,8 @@ class DirectionResult:
 # ---------------------------------------------------------------------------
 # Geometry helpers (UI independent)
 # ---------------------------------------------------------------------------
-def cartesian(steps: pd.DataFrame, coord: int = COORD_SPECIMEN, normalize: bool = True) -> np.ndarray:
+def cartesian(steps: pd.DataFrame, coord: int = COORD_SPECIMEN, normalize: bool = True,
+              rotation_dec: float = 0.0) -> np.ndarray:
     """Return an (n, 3) array of x, y, z for the steps in the given coordinates.
 
     Args:
@@ -281,6 +282,7 @@ def cartesian(steps: pd.DataFrame, coord: int = COORD_SPECIMEN, normalize: bool 
         normalize: divide moments by the NRM (first step of the full table),
             so that vectors are dimensionless. When ``steps`` is a slice the
             ``moment_norm`` column is used, which was normalised on load.
+        rotation_dec: declination to put on the x axis.
 
     Returns:
         ndarray of shape (n, 3); rows are NaN where the coordinate system is
@@ -290,20 +292,10 @@ def cartesian(steps: pd.DataFrame, coord: int = COORD_SPECIMEN, normalize: bool 
     if dec_col not in steps.columns:
         return np.full((len(steps), 3), np.nan)
     mags = steps["moment_norm"].values if normalize else steps["moment"].values
-    di = np.column_stack([steps[dec_col].values, steps[inc_col].values, mags])
+    di = np.column_stack([steps[dec_col].values - rotation_dec, steps[inc_col].values, mags])
     if len(di) == 0:
         return np.zeros((0, 3))
     return np.asarray(pmag.dir2cart(di), dtype=float).reshape(-1, 3)
-
-
-def rotate_about_vertical(cart: np.ndarray, rotation_dec: float) -> np.ndarray:
-    """Rotate cartesian vectors so that declination ``rotation_dec`` maps to x."""
-    if rotation_dec == 0 or len(cart) == 0:
-        return cart
-    theta = np.radians(rotation_dec)
-    c, s = np.cos(theta), np.sin(theta)
-    rot = np.array([[c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0]])
-    return cart @ rot.T
 
 
 def zijderveld_xy(steps: pd.DataFrame, coord: int = COORD_SPECIMEN,
@@ -318,7 +310,7 @@ def zijderveld_xy(steps: pd.DataFrame, coord: int = COORD_SPECIMEN,
     Returns:
         DataFrame with columns sequence, label, quality, x, y_h, y_v.
     """
-    cart = rotate_about_vertical(cartesian(steps, coord), rotation_dec)
+    cart = cartesian(steps, coord, rotation_dec=rotation_dec)
     out = pd.DataFrame({
         "sequence": steps["sequence"].values,
         "label": steps["label"].values,
@@ -328,16 +320,6 @@ def zijderveld_xy(steps: pd.DataFrame, coord: int = COORD_SPECIMEN,
         "y_v": -cart[:, 2],
     })
     return out
-
-
-def equal_area_xy(dec, inc) -> tuple[np.ndarray, np.ndarray]:
-    """Equal-area (Schmidt) projection coordinates for arrays of dec/inc."""
-    dec = np.atleast_1d(np.asarray(dec, dtype=float))
-    inc = np.atleast_1d(np.asarray(inc, dtype=float))
-    if len(dec) == 0:
-        return np.array([]), np.array([])
-    xy = np.asarray(pmag.dimap_V(dec, inc), dtype=float).reshape(-1, 2)
-    return xy[:, 0], xy[:, 1]
 
 
 def great_circle_xy(pole_dec: float, pole_inc: float, npts: int = 181) -> tuple[np.ndarray, np.ndarray]:
@@ -353,16 +335,16 @@ def great_circle_xy(pole_dec: float, pole_inc: float, npts: int = 181) -> tuple[
         keep = ~keep
         incs = -incs
         decs = (decs + 180.0) % 360.0
-    return equal_area_xy(decs[keep], incs[keep])
+    x, y = pmag.dimap_V(decs[keep], incs[keep]).T
+    return x, y
 
 
 def fit_line_segment(result: DirectionResult, spec: SpecimenData, coord: int,
                      rotation_dec: float = 0.0) -> Optional[pd.DataFrame]:
     """End points of a best-fit line for drawing on a Zijderveld diagram.
 
-    The line passes through the centre of mass of the fitted steps (or the
-    origin for anchored fits and vector means) along the fitted direction; its extent is the
-    projection of the bounding steps onto that line.
+    The line lies where ``pmag.fit_line_position`` puts it and spans the
+    fitted steps projected onto it (with the origin, for a line with the origin).
 
     Returns:
         DataFrame with two rows (x, y_h, y_v) or None for plane fits. The
@@ -372,21 +354,15 @@ def fit_line_segment(result: DirectionResult, spec: SpecimenData, coord: int,
     """
     if result.direction_type != "l":
         return None
-    cart = cartesian(spec.steps, coord)
-    sub = cart[result.imin:result.imax + 1]
-    good = spec.steps["quality"].values[result.imin:result.imax + 1] == "g"
-    sub = sub[good]
-    if len(sub) == 0:
+    fitted = spec.steps.iloc[result.imin:result.imax + 1]
+    fitted = fitted[fitted["quality"] == "g"]
+    if len(fitted) == 0:
         return None
-    direction = np.asarray(pmag.dir2cart([result.dir_dec, result.dir_inc, 1.0]), dtype=float).ravel()
-    centre = np.asarray(result.center_of_mass, dtype=float)
-    if result.fit_type in ("DE-BFL-A", "DE-BFL-O", "DE-VM"):
-        centre = np.zeros(3)
-    t = (sub - centre) @ direction
-    ends = np.vstack([centre + t.min() * direction, centre + t.max() * direction])
+    centre, direction, along = pmag.fit_line_position(cartesian(fitted, coord, rotation_dec=rotation_dec),
+                                                      result.dir_dec - rotation_dec, result.dir_inc, result.fit_type)
     if result.fit_type == "DE-BFL-O":
-        ends = np.vstack([np.zeros(3), centre + t.max() * direction])
-    ends = rotate_about_vertical(ends, rotation_dec)
+        along = np.append(along, -centre @ direction)
+    ends = centre + np.outer([along.min(), along.max()], direction)
     return pd.DataFrame({"x": ends[:, 0], "y_h": -ends[:, 1], "y_v": -ends[:, 2]})
 
 

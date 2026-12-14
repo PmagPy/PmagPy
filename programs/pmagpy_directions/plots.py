@@ -8,10 +8,10 @@ from bokeh.plotting import figure
 
 import pmagpy.demag as dc
 import pmagpy.demag_geo as geo
+from pmagpy import pmag
+from pmagpy.pmagplotlib_interactive import MARK_COLOR, add_mark, keep_circular, net_figure, style_figure, zoom_tools
 
-from pmagpy_panel.nets import keep_circular, net_figure
-from pmagpy_panel.theme import LAND_COLOR, LAND_EDGE, MEAN_COLOR, OCEAN_COLOR, SITE_COLOR, darken, style_figure
-from pmagpy_plots.steps import MARK_COLOR, add_mark, zoom_tools
+from pmagpy_panel.theme import LAND_COLOR, LAND_EDGE, MEAN_COLOR, OCEAN_COLOR, SITE_COLOR, darken
 
 
 class DirectionsPlot:
@@ -100,7 +100,7 @@ class DirectionsPlot:
                 gx, gy = dc.great_circle_xy(dec, inc)
                 self.shade_circle_src.data = dict(xs=[list(gx)], ys=[list(gy)], color=[shade])
             else:
-                x, y = dc.equal_area_xy([dec], [inc])
+                x, y = pmag.dimap_V([dec], [inc]).T
                 self.shade_src.data = dict(x=[float(x[0])], y=[float(y[0])], color=[shade],
                                            fill=[shade if inc >= 0 else "white"])      # open: upper hemisphere
             return
@@ -109,7 +109,7 @@ class DirectionsPlot:
             self.mark_circle_src.data = dict(xs=[list(gx)], ys=[list(gy)])
             self.mark_src.data = dict(x=[], y=[])
         else:
-            x, y = dc.equal_area_xy([dec], [inc])
+            x, y = pmag.dimap_V([dec], [inc]).T
             self.mark_src.data = dict(x=[float(x[0])], y=[float(y[0])])
             self.mark_circle_src.data = dict(xs=[], ys=[])
 
@@ -123,7 +123,7 @@ class DirectionsPlot:
         if dirs:
             dec = np.array([d[0] for d in dirs], float)
             inc = np.array([d[1] for d in dirs], float)
-            x, y = dc.equal_area_xy(dec, inc)
+            x, y = pmag.dimap_V(dec, inc).T
             fill = [d[4] if i >= 0 else "white" for d, i in zip(dirs, inc)]
             self.src.data = dict(x=x, y=y, fill=fill, line=[d[4] for d in dirs], label=[d[2] for d in dirs],
                                  comp=[d[3] for d in dirs])
@@ -138,7 +138,7 @@ class DirectionsPlot:
         if vecs:
             vdec = np.array([v[0] for v in vecs], float)
             vinc = np.array([v[1] for v in vecs], float)
-            vx, vy = dc.equal_area_xy(vdec, vinc)
+            vx, vy = pmag.dimap_V(vdec, vinc).T
             self.vectors.data = dict(x=vx, y=vy, label=[v[2] for v in vecs], comp=[v[3] for v in vecs],
                                      line=[v[4] for v in vecs],
                                      fill=[v[4] if i >= 0 else "white" for v, i in zip(vecs, vinc)])
@@ -153,7 +153,7 @@ class DirectionsPlot:
         for mean, color in means:
             if mean is None or np.isnan(mean.get("dir_dec", np.nan)):
                 continue
-            x, y = dc.equal_area_xy([mean["dir_dec"]], [mean["dir_inc"]])
+            x, y = pmag.dimap_V([mean["dir_dec"]], [mean["dir_inc"]]).T
             mx.append(float(x[0])); my.append(float(y[0])); mcol.append(color)
             down = mean["dir_inc"] >= 0
             mfill.append(color if down else "white")
@@ -163,7 +163,7 @@ class DirectionsPlot:
             a95 = mean.get("dir_alpha95", np.nan)
             if a95 is not None and not np.isnan(a95) and a95 > 0:
                 cd, ci = dc.pmag.circ(mean["dir_dec"], mean["dir_inc"], a95)
-                cx, cy = dc.equal_area_xy(cd, np.abs(ci))
+                cx, cy = pmag.dimap_V(cd, np.abs(ci)).T
                 axs.append(list(cx)); ays.append(list(cy)); acol.append(color)
         self.mean.data = dict(x=mx, y=my, color=mcol, fill=mfill, line=mline, width=mwidth, name=mname)
         self.a95.data = dict(xs=axs, ys=ays, color=acol)

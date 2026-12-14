@@ -19,7 +19,7 @@ Modules
 theme     colours, CSS and Bokeh figure styling; ``ComponentColors`` keeps a
           name's colour the same across a whole study
 widgets   the custom components: the panel splitters and the hotkey listener
-nets      equal-area primitives — a square, circular net that stays circular
+logger    the table of measurement steps that takes clicks
 shell     the page: an application builds a ``Body``, a host (``template()``
           or the hub) wraps it and fills its modal and side-column hooks
 runtime   how the family is running — the session's URL, the system folder
@@ -30,7 +30,8 @@ launch    the one-command launcher (dev mode, restarts, opens the browser)
 
 What is *not* here: anything that knows about demagnetization or about
 paleointensity. The science belongs in ``pmagpy`` (``pmagpy/demag.py`` for the
-directions core), the figures more than one application draws in ``pmagpy_plots``,
+directions core), the figures more than one application draws in
+``pmagpy.pmagplotlib_interactive``,
 and the panes that present them belong to each application.
 
 An application supplies its own identity — its name, the id it stamps on files

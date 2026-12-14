@@ -1556,7 +1556,7 @@ class TestLauncher:
         node = next(n.value for n in ast.walk(tree)
                     if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "app_packages")
         shipped = ast.literal_eval(node)
-        assert set(shipped) == {"pmagpy_panel", "pmagpy_plots", "pmagpy_apps", *launch.APPLICATIONS}
+        assert set(shipped) == {"pmagpy_panel", "pmagpy_apps", *launch.APPLICATIONS}
         assert all(v == f"programs/{k}" and os.path.isdir(os.path.join(root, v)) for k, v in shipped.items())
         extras = next(kw.value for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "setup"
                       for kw in n.keywords if kw.arg == "extras_require")

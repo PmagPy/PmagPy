@@ -764,17 +764,8 @@ def _zij_fit_ends(treatments, XYZ, fit, angle):
                          "{} at or after measurement_step_min = {}".format(
                              fit['measurement_step_max'], fit['measurement_step_min']))
     steps = XYZ[start:start + ends[0] + 1]
-    # a point on the line: the origin for anchored lines and for means,
-    # otherwise the center of mass of the steps of the fit
-    if calculation_type in ('DE-BFL-A', 'DE-FM', 'DE-VM'):
-        center = np.zeros(3)
-    elif calculation_type == 'DE-BFL-O':
-        center = np.vstack([steps, np.zeros(3)]).mean(axis=0)
-    else:
-        center = steps.mean(axis=0)
-    direction = pmag.dir2cart(
-        [fit['specimen_dec'] - angle, fit['specimen_inc'], 1.])
-    along = (steps - center) @ direction
+    center, direction, along = pmag.fit_line_position(
+        steps, fit['specimen_dec'] - angle, fit['specimen_inc'], calculation_type)
     sense = np.sign(along[0] - along[-1]) or 1.
     extension = 0.08 * np.ptp(along)
     tail = center + (along[-1] - sense * extension) * direction

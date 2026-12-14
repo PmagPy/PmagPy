@@ -15,11 +15,11 @@ import pandas as pd
 import panel as pn
 
 import pmagpy.demag as dc
+from pmagpy.pmagplotlib_interactive import DecayPlot, StepEqualAreaPlot, ZijderveldPlot
 
-from pmagpy_plots.logger import StepLogger, step_rows, valid_widths
+from pmagpy_panel.logger import StepLogger, step_rows, valid_widths
 from pmagpy_panel import tiling
 from pmagpy_panel.widgets import HeightSplitter, Hotkeys, LayoutHold, TileCanvas
-from pmagpy_plots.steps import DecayPlot, StepEqualAreaPlot, ZijderveldPlot
 from .plots import DirectionsPlot, PoleMapPlot
 from .session import REDO_NAME, AUTOSAVE_NAME, LAYOUT_FILE, RECENT_FILE, Session, env
 from pmagpy_panel import runtime

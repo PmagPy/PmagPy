@@ -2963,13 +2963,12 @@ def drawn_vectors(spec: PintSpecimen, vectors, coordinates: Optional[int] = None
     coordinates = drawing_coordinates(spec) if coordinates is None else coordinates
     if coordinates == COORD_SPECIMEN or len(v) == 0:
         return v
-    length = np.linalg.norm(v, axis=1)
-    dec = np.degrees(np.arctan2(v[:, 1], v[:, 0])) % 360.0
-    inc = np.degrees(np.arcsin(np.clip(np.divide(v[:, 2], length, out=np.zeros_like(length),
-                                                 where=length > 0), -1.0, 1.0)))
-    dec_g, inc_g = drawn_directions(spec, dec, inc, coordinates)
-    d, i = np.radians(dec_g), np.radians(inc_g)
-    return np.column_stack([length * np.cos(i) * np.cos(d), length * np.cos(i) * np.sin(d), length * np.sin(i)])
+    out = np.zeros_like(v)
+    some = np.linalg.norm(v, axis=1) > 0              # a vector of no length has no direction to rotate
+    directions = pmag.cart2dir(v[some]).reshape(-1, 3)
+    directions[:, 0], directions[:, 1] = drawn_directions(spec, directions[:, 0], directions[:, 1], coordinates)
+    out[some] = pmag.dir2cart(directions)
+    return out
 
 
 #: the ends of the axes of :func:`zijderveld_xy`'s diagram, by coordinate system: east (y) across,
@@ -2991,7 +2990,7 @@ def coordinates_name(coordinates: int) -> str:
     return f"{mp.COORD_NAMES[coordinates]} coordinates"
 
 
-def zijderveld_xy(spec: PintSpecimen, rotation: float = 0.0, coordinates: Optional[int] = None) -> dict:
+def zijderveld_xy(spec: PintSpecimen, coordinates: Optional[int] = None) -> dict:
     """Horizontal and vertical projections of the zero-field steps.
 
     Drawn in the specimen's :func:`drawing_coordinates` (geographic when its sample is oriented)
@@ -3003,12 +3002,6 @@ def zijderveld_xy(spec: PintSpecimen, rotation: float = 0.0, coordinates: Option
         return {}
     coordinates = drawing_coordinates(spec) if coordinates is None else coordinates
     v = drawn_vectors(spec, a.nrm_vectors, coordinates)
-    if rotation:
-        theta = math.radians(rotation)
-        rot = np.array([[math.cos(theta), math.sin(theta), 0.0],
-                        [-math.sin(theta), math.cos(theta), 0.0],
-                        [0.0, 0.0, 1.0]])
-        v = v @ rot.T
     scale = a.y[0] if a.y[0] else 1.0
     return {"h_x": v[:, 1] / scale, "h_y": v[:, 0] / scale,
             "v_x": v[:, 1] / scale, "v_y": -v[:, 2] / scale,
