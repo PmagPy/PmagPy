@@ -7195,6 +7195,8 @@ def iodp_srm(csv_file="", dir_path=".", input_dir_path="",
 
     # parsing the data
     MeasRecs, SpecRecs, SampRecs, SiteRecs, LocRecs = [], [], [], [], []
+    # names already in the specimens, samples, sites and locations records
+    specimens, samples, sites, locations = set(), set(), set(), set()
     file_found = False
     for f in filelist:  # parse each file
         year_warning = True
@@ -7376,14 +7378,16 @@ def iodp_srm(csv_file="", dir_path=".", input_dir_path="",
                     print("No dec or inc found for specimen %s, skipping" % specimen)
                     continue
 
-                if specimen != "" and specimen not in [x['specimen'] if 'specimen' in list(x.keys()) else "" for x in SpecRecs]:
+                if specimen != "" and specimen not in specimens:
+                    specimens.add(specimen)
                     SpecRec['specimen'] = specimen
                     SpecRec['sample'] = sample
                     SpecRec['citations'] = citations
                     SpecRec['volume'] = float(volume) * 1e-6  # convert from cc to m^3
                     SpecRec['specimen_alternatives'] = InRec[text_id]
                     SpecRecs.append(SpecRec)
-                if sample != "" and sample not in [x['sample'] if 'sample' in list(x.keys()) else "" for x in SampRecs]:
+                if sample != "" and sample not in samples:
+                    samples.add(sample)
                     SampRec['sample'] = sample
                     SampRec['site'] = site
                     SampRec['citations'] = citations
@@ -7394,7 +7398,8 @@ def iodp_srm(csv_file="", dir_path=".", input_dir_path="",
                     else:
                         SampRec['method_codes'] = 'FS-C-DRILL-IODP:SO-V'
                     SampRecs.append(SampRec)
-                if site != "" and site not in [x['site'] if 'site' in list(x.keys()) else "" for x in SiteRecs]:
+                if site != "" and site not in sites:
+                    sites.add(site)
                     SiteRec['site'] = site
                     SiteRec['location'] = location
                     SiteRec['citations'] = citations
@@ -7404,7 +7409,8 @@ def iodp_srm(csv_file="", dir_path=".", input_dir_path="",
                     if comp_depth_key != '':
                         SiteRec['composite_depth'] = InRec[comp_depth_key]
                     SiteRecs.append(SiteRec)
-                if location != "" and location not in [x['location'] if 'location' in list(x.keys()) else "" for x in LocRecs]:
+                if location != "" and location not in locations:
+                    locations.add(location)
                     LocRec['location'] = location
                     LocRec['citations'] = citations
                     LocRec['expedition_name'] = expedition
