@@ -470,17 +470,24 @@ class TestHujiSample:
     each sample, the bedding and the latitude and longitude.
     """
 
-    @pytest.mark.parametrize('ignore_dip, azimuth', [(True, 0), (False, 22)])
-    def test_samples_and_sites(self, run, ignore_dip, azimuth):
+    @pytest.mark.parametrize('options, azimuth, dip, codes', [
+        ({'ignore_dip': False}, 22, 69, 'FS-FD:SO-POM:SO-SUN'),
+        ({}, 0, 0, 'FS-FD:SO-NO')])
+    def test_samples_and_sites(self, run, options, azimuth, dip, codes):
+        """
+        the azimuth and 90 - dip of the file are used with ignore_dip=False; by
+        default the samples have azimuth and dip 0 and no orientation method
+        """
         out = run('huji_sample', lambda out: convert.huji_sample(
             'magdelkrum_datafile.txt', input_dir_path=in_dir('huji_magic'), dir_path=out,
-            ignore_dip=ignore_dip, location_name='Magdelkrum'))
+            location_name='Magdelkrum', **options))
         samples = read_table(os.path.join(out, 'samples.txt'))
         assert len(samples) == 57
         # mk118  22  21  0  0  35.23788  32.92075
         mk118 = samples.set_index('sample').loc['mk118']
         assert mk118['site'] == 'mk11'
-        assert mk118['azimuth'] == azimuth
+        assert (mk118['azimuth'], mk118['dip']) == (azimuth, dip)
+        assert mk118['method_codes'] == codes
         assert (mk118['lat'], mk118['lon']) == (35.23788, 32.92075)
         sites = read_table(os.path.join(out, 'sites.txt'))
         assert 'mk11' in set(sites['site'])
@@ -559,20 +566,21 @@ class TestJr6Txt:
         assert result[0] is True, result
         assert len(read_table(os.path.join(out, 'measurements.txt'))) == 69
 
-    def test_block_that_cannot_be_read(self, tmp_path):
-        # REMA6 printouts with a tilt-corrected direction (TILT Corr.) are not
-        # read yet; the conversion stops with a message instead of returning None
+    @pytest.mark.parametrize('old, new, message', [
+        ('O.P: 12  0 12 90', 'O.P: 12  0  ?', 'AP12-01A / NRM 05-08-2014 has a line that cannot be read: O.P'),
+        ('SPEC. S.              344         -15', '', 'AP12-01A / NRM 05-08-2014 has no line SPEC. S.'),
+        ('AP12-02A / NRM', 'AP12-02A   NRM', 'AP12-01A / NRM 05-08-2014 has two lines SPEC.ANGLES')],
+        ids=['damaged', 'missing', 'no_first_line'])
+    def test_block_that_cannot_be_read(self, old, new, message, tmp_path):
         with open(os.path.join(in_dir('jr6_magic'), 'AP12.txt'), newline='', encoding='latin-1') as f:
             text = f.read()
-        # after the geographic direction of the first block
-        end_of_line = text.index('\n', text.index('GEOGR.S.')) + 1
-        text = text[:end_of_line] + 'TILT Corr.              2         -21\r\r\n' + text[end_of_line:]
+        assert old in text
         with open(str(tmp_path / 'ap12.txt'), 'w', newline='', encoding='latin-1') as f:
-            f.write(text)
+            f.write(text.replace(old, new, 1))
         result, out, cwd = convert_into(tmp_path, lambda out: convert.jr6_txt(
             'ap12.txt', input_dir_path=str(tmp_path), dir_path=out))
         assert result[0] is False
-        assert 'SPEC.ANGLES' in result[1]
+        assert message in result[1]
 
     def test_sample_with_blocks_of_different_orientations(self, tmp_path, capsys):
         # the block AP12-06B / A160 gives the specimen angles of AP12-03 (117
@@ -601,6 +609,116 @@ class TestJr6Txt:
         samples = read_table(os.path.join(str(tmp_path), 'samples.txt')).set_index('sample')
         assert (samples.loc['ST15', 'azimuth'], samples.loc['ST15', 'dip']) == (57, -22)
         assert (samples.loc['ST11', 'azimuth'], samples.loc['ST11', 'dip']) == (34, -37)
+
+
+class TestJr6TxtOrientation:
+    """
+    Blocks of REMA6 printouts with a fiducial mark that is not at 12 o'clock
+    (P1 = 6 and 3), and the lines of the same measurements in the .jr6 files.
+    REMA6 printed the directions in geographic (GEOGR.S.) and tilt-corrected
+    coordinates to the nearest degree.
+    """
+
+    # Staneczek, Szaniawski and Marynowski, Zenodo 10.5281/zenodo.12594184
+    # (CC BY 4.0), BM3.txt and BM3.jr6
+    BM351 = """\x01
+BM351 / A7                       12-18-2023
+-------------------------------------------
+SPEC.ANGLES                        25    45
+TECT.ANGLES            70    30     0     0
+-------------------------------------------
+E-1 H       M(x)       M(y)       M(z)
+-------------------------------------------
+1          2.30                 -0.01
+2                     1.48      -0.12
+3          2.25       1.47           
+-------------------------------------------
+MEAN       2.27       1.48      -0.06 
+Modulus    271.2E-03 A/m  Prec  2.4\xb0   1.3%
+-------------------------------------------
+O.P:  6  0  6  0      DECL        INCL
+-------------------------------------------
+SPEC. S.               33          -1
+GEOGR.S.               67          35
+TILT Corr.             67           5
+-------------------------------------------
+
+
+"""
+    BM351_JR6 = 'BM351     A7        2.27  1.48 -0.06  -1  25  45  70  30   0   0  6  0  6  0   1\n'
+
+    # Quintela et al., Zenodo 10.5281/zenodo.15130073 (CC BY 4.0),
+    # 21B3_AF_DEMAG.txt and 21B3_AF_DEMAG.jr6
+    B3 = """\x01
+B3 / NRM                         05-04-2023
+-------------------------------------------
+SPEC.ANGLES                        68    73
+TECT.ANGLES             0     0     0     0
+-------------------------------------------
+E-2 L       M(x)       M(y)       M(z)
+-------------------------------------------
+1         -3.45                  0.46
+2                     2.24       0.39
+3         -3.47       2.27           
+-------------------------------------------
+MEAN      -3.46       2.26       0.43 
+Modulus    41.51E-03 A/m  Prec  1.0\xb0   0.5%
+-------------------------------------------
+O.P:  3  0 12  0      DECL        INCL
+-------------------------------------------
+SPEC. S.              147           6
+GEOGR.S.              334          33
+-------------------------------------------
+
+
+"""
+    B3_JR6 = 'B3        NRM      -3.46  2.26  0.43  -2  68  73   0   0   0   0  3  0 12  0   1\n'
+
+    def convert(self, function, text, tmp_path, **kwargs):
+        folder = tmp_path / function.__name__
+        folder.mkdir()
+        (folder / 'rema6').write_text(text, encoding='latin-1')
+        result, out, cwd = convert_into(folder, lambda out: function(
+            'rema6', input_dir_path=str(folder), dir_path=out, **kwargs))
+        return result, out
+
+    @pytest.mark.parametrize('block, jr6_line, geographic, tilt_corrected', [
+        (BM351, BM351_JR6, (67, 35), (67, 5)),
+        (B3, B3_JR6, (334, 33), None)], ids=['P1=6', 'P1=3'])
+    def test_directions_printed_by_rema6(self, block, jr6_line, geographic, tilt_corrected, tmp_path):
+        directions, orientations = [], []
+        for function, text in ((convert.jr6_txt, block), (convert.jr6_jr6, jr6_line)):
+            result, out = self.convert(function, text, tmp_path, specnum=0)
+            assert result[0] is True, result
+            meas = read_table(os.path.join(out, 'measurements.txt')).iloc[0]
+            sample = read_table(os.path.join(out, 'samples.txt')).iloc[0]
+            geo = pmag.dogeo(meas['dir_dec'], meas['dir_inc'], sample['azimuth'], sample['dip'])
+            # both directions are rounded to whole degrees
+            assert pmag.angle(list(geo), list(geographic))[0] < 1.4
+            if tilt_corrected:
+                tilt = pmag.dotilt(geo[0], geo[1], sample['bed_dip_direction'], sample['bed_dip'])
+                assert pmag.angle(list(tilt), list(tilt_corrected))[0] < 1.4
+            else:
+                assert pd.isnull(sample['bed_dip']) and pd.isnull(sample['bed_dip_direction'])
+            directions.append([meas['dir_dec'], meas['dir_inc']])
+            orientations.append(sample[['azimuth', 'dip', 'bed_dip_direction', 'bed_dip']].astype(float).tolist())
+        assert pmag.angle(directions[0], directions[1])[0] < 0.75
+        assert orientations[0] == pytest.approx(orientations[1], nan_ok=True)
+
+    def test_specimens_of_one_sample_with_different_bedding(self, tmp_path):
+        other = self.BM351.replace('BM351', 'BM352').replace('  70    30', '  80    30')
+        result, out = self.convert(convert.jr6_txt, self.BM351 + other, tmp_path, specnum=1)
+        assert result[0] is False
+        assert 'BM352 and BM351 (sample BM35)' in result[1]
+
+    def test_thermal_label_and_no_precision(self, tmp_path):
+        # printouts of other laboratories label steps TD80 and leave out Prec
+        block = self.B3.replace('/ NRM ', '/ TD80').replace('  Prec  1.0\xb0   0.5%', '  ')
+        result, out = self.convert(convert.jr6_txt, block, tmp_path, specnum=0)
+        assert result[0] is True, result
+        meas = read_table(os.path.join(out, 'measurements.txt')).iloc[0]
+        assert meas['treat_temp'] == pytest.approx(353)
+        assert meas['magn_volume'] == pytest.approx(41.51e-3)
 
 
 class TestJr6Jr6:
@@ -675,13 +793,53 @@ class TestJr6Jr6:
         tilt = pmag.dotilt(geo[0], geo[1], sample['bed_dip_direction'], sample['bed_dip'])
         assert pmag.angle(list(tilt), [67, 5])[0] < 1
 
-    def test_unknown_bedding_convention(self, tmp_path):
+    @pytest.mark.parametrize('params, message', [
+        ('  6  0  6 45', 'P4 = 45'), ('  6 45  6  0', 'P1-P3 = 6 45 6')])
+    def test_unknown_orientation_parameters(self, params, message, tmp_path):
         with open(str(tmp_path / 'bm3.jr6'), 'w') as f:
-            f.write(self.BM351.replace('  6  0  6  0', '  6  0  6 45'))
+            f.write(self.BM351.replace('  6  0  6  0', params))
         result, out, cwd = convert_into(tmp_path, lambda out: convert.jr6_jr6(
             'bm3.jr6', input_dir_path=str(tmp_path), dir_path=out, specnum=0))
         assert result[0] is False
-        assert 'P4 = 45' in result[1]
+        assert message in result[1]
+
+    @pytest.mark.parametrize('line, specimen, step, components, exponent', [
+        # Calvo-Rathert et al., Zenodo 10.5281/zenodo.3997235 (CC BY 4.0), Bolnisi 20.txt
+        ('BO8-4-2\tNRM\t12.67\t-0.16\t11.55\t-4\t0\t0\t0\t0\t0\t0\t12\t0\t12\t0\t0\n',
+         'BO8-4-2', 'LT-NO', (12.67, -0.16, 11.55), -4),
+        # UTESTA.jr6 of PmagPy: narrower columns, and components that run together
+        ('7_6607161 AD15  -8.45-12.31 -2.79  -3  0 90  0  0  0  0 12 0 12 0  2\n',
+         '7_6607161', 'LT-AF-Z', (-8.45, -12.31, -2.79), -3),
+        # made up: one column to the left, so that the first digit of 10.64
+        # falls in the field of the step (25) and the fixed widths give 0.64
+        ('VA28IB    A25    10.64  3.98  0.42   1   0   0   0   0   0   0 12  0 12 90   0\n',
+         'VA28IB', 'LT-AF-Z', (10.64, 3.98, 0.42), 1),
+        # made up: null characters in place of the end of a line, as in files of
+        # Zenodo 10.5281/zenodo.10914408, and a step in liquid nitrogen
+        ('A1        T540      2.27  1.48 -0.06  -1  25  45   0   0   0   0 12  0 12  0   1\0\0'
+         'A1        T-196     1.27 -2.48  3.06  -1  25  45   0   0   0   0 12  0 12  0   1\n',
+         'A1', 'LT-LT-Z', (1.27, -2.48, 3.06), -1)],
+        ids=['tabs', 'run_together', 'shifted_left', 'null_characters'])
+    def test_lines_without_fixed_widths(self, line, specimen, step, components, exponent, tmp_path):
+        with open(str(tmp_path / 'free.jr6'), 'w') as f:
+            f.write(line)
+        result, out, cwd = convert_into(tmp_path, lambda out: convert.jr6_jr6(
+            'free.jr6', input_dir_path=str(tmp_path), dir_path=out, specnum=0))
+        assert result[0] is True, result
+        meas = read_table(os.path.join(out, 'measurements.txt')).iloc[-1]
+        dec, inc, intensity = direction(*components)
+        assert meas['specimen'] == specimen
+        assert meas['method_codes'].startswith(step)
+        assert (meas['dir_dec'], meas['dir_inc']) == pytest.approx((dec, inc), abs=1e-3)
+        assert meas['magn_volume'] == pytest.approx(intensity * 10. ** exponent, rel=1e-5)
+
+    def test_line_that_cannot_be_read(self, tmp_path):
+        with open(str(tmp_path / 'cut.jr6'), 'w') as f:
+            f.write(self.BM351 + self.BM351.replace('1.48', '    '))
+        result, out, cwd = convert_into(tmp_path, lambda out: convert.jr6_jr6(
+            'cut.jr6', input_dir_path=str(tmp_path), dir_path=out, specnum=0))
+        assert result[0] is False
+        assert 'line 2 cannot be read' in result[1]
 
     def test_sample_with_specimens_of_different_orientations(self, tmp_path):
         # with the default specnum=1, ST15 and ST11 are both sample ST1, but
@@ -1160,6 +1318,67 @@ class TestUtrecht:
         assert first['KO_86.1'] == '2007-05-31T14:09:48Z'
         # KO_86.3: 0.0, 2.0363E+3, 6.0421E+2, 2.8818E+3,0.99,6/9/2007,8:22:55 AM
         assert first['KO_86.3'] == '2007-06-09T06:22:55Z'
+
+    @pytest.mark.parametrize('dmy_flag', [False, True])
+    @pytest.mark.parametrize('dates, expected', [
+        # one order reads the whole file
+        ([['30/11/2015'], ['05/12/2015', '99/99/9999']], [['2015-11-30'], ['2015-12-05', '']]),
+        # both orders: that of each specimen, where its dates show it
+        ([['5/31/2007', '6/7/2007'], ['05/06/2025', '19/06/2025'], ['6/7/2007', '8/8/2007'], ['5/31/2007', '31/5/2007']],
+         [['2007-05-31', '2007-06-07'], ['2025-06-05', '2025-06-19'], ['', '2007-08-08'], ['', '']]),
+        # year first, and a spreadsheet's version of 15-10-27 (2015) in the future
+        ([['16-01-04', '2016-01-05', 'Oct 23 2019'], ['15/10/2099', '15/10/2001'], ['15/10/1930', '15/10/2001']],
+         [['2016-01-04', '2016-01-05', '2019-10-23'], ['', ''], ['', '']]),
+        # a year of two digits that is last, and dates that are not possible in any order
+        ([['05-12-15', '30-11-15'], ['10/10/2099', '1/1/1900', '2016-01-05']], [['', ''], ['', '', '2016-01-05']]),
+    ])
+    def test_order_of_day_and_month(self, tmp_path, dates, expected, dmy_flag):
+        lines = ['"operator","2G"']
+        for k, specimen_dates in enumerate(dates):
+            lines.append('"AB{}.1","",288,39,10.5,0,0'.format(k))
+            lines += ['{},-1.48E+03,4.58E+02,2.82E+03,0.99,"{}","12:00:00"'.format(5 * step, date)
+                      for step, date in enumerate(specimen_dates)]
+            lines.append('9999')
+        (tmp_path / 'dates.af').write_text('\n'.join(lines + ['"END"', '']))
+        result = convert.utrecht('dates.af', input_dir_path=str(tmp_path), dir_path=str(tmp_path), dmy_flag=dmy_flag)
+        assert result[0] is True
+        meas = read_table(os.path.join(str(tmp_path), 'measurements.txt'))
+        days = meas['timestamp'].fillna('').astype(str).str[:10].groupby(meas['specimen']).apply(list)
+        assert list(days) == expected
+
+    def test_files_of_the_utrecht_laboratory(self, tmp_path, capsys):
+        """
+        Lines of PAET27_total_EPOS.th and PAET27_total_EPOS.AF (one of them
+        damaged) of Kelder et al. (2018), https://doi.org/10.5880/fidgeo.2018.007,
+        measured at Fort Hoofddijk, Utrecht (CC BY 4.0)
+        """
+        (tmp_path / 'lab.th').write_text(
+            '"Nick","PAN1"\n"PAN01.B_44.4","",0,0,10.5,0,0\n'
+            '20,-484,1579,-3325,1.8,"16-01-04","17:13"\n80,-780,1063,-3004,1.6,"16-01-05","15:26"\n9999\n"END"\n')
+        (tmp_path / 'lab.af').write_text(
+            'ROBOT,2G DC\nPAN01_44.4,,0,0,10.5,0,0\n'
+            '   0.0,  -1.4199E+3,   5.8342E+2,  -6.9268E+2,0.99,22/12/2015,16:32:24\n'
+            '  40.0,   2.8212E+2,   1.1007E+1,   2.0002E+0.99,24/12/2015,12:37:24\n9999\nEND\n')
+        expected = {'lab.th': (['LT-NO', 'LT-T-Z'], [293, 353], ['2016-01-04T16:13:00Z', '2016-01-05T14:26:00Z']),
+                    'lab.af': (['LT-NO'], [273], ['2015-12-22T15:32:24Z'])}
+        for name, (codes, temperatures, timestamps) in expected.items():
+            result = convert.utrecht(name, input_dir_path=str(tmp_path), dir_path=str(tmp_path))
+            assert result[0] is True, result
+            meas = read_table(os.path.join(str(tmp_path), 'measurements.txt'))
+            assert [x.split(':')[0] for x in meas['method_codes']] == codes
+            assert list(meas['treat_temp']) == temperatures
+            assert list(meas['timestamp']) == timestamps
+        assert 'line cannot be read: 40.0,   2.8212E+2' in capsys.readouterr().out
+
+    @pytest.mark.parametrize('separator', ['9999,,,,,,\n', '"9999"\n', ''])
+    def test_specimens_stay_apart(self, tmp_path, separator):
+        (tmp_path / 'two.af').write_text(
+            '"operator","2G"\n"AB1","",288,39,10.5,0,0\n0,-1,2,3,1,,\n2.50,-1,2,3,1,,\n' + separator +
+            '"1002","",100,45,10.5,0,0\n0,-7,8,9,1,,\n5,0,0,0,1,,\n9999\n"END"\n')
+        assert convert.utrecht('two.af', input_dir_path=str(tmp_path), dir_path=str(tmp_path))[0]
+        meas = read_table(os.path.join(str(tmp_path), 'measurements.txt'))
+        assert list(meas['specimen']) == ['1002', 'AB1', 'AB1']
+        assert list(meas['treat_ac_field']) == [0, 0, 0.0025]
 
     @pytest.mark.parametrize('end', ['"END"\r\n', ''])
     def test_line_endings_and_white_space(self, tmp_path, end):

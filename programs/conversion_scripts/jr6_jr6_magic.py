@@ -27,7 +27,8 @@ OPTIONS
     -A: don't average replicate measurements
     -ncn NCON: specify sample naming convention (6 and 7 not yet implemented)
     -mcd [SO-MAG,SO-SUN,SO-SIGHT...] supply how these samples were oriented
-    -JR  IODP samples measured on the JOIDES RESOLUTION
+    -JR  IODP samples measured on the JOIDES RESOLUTION, in files with the components written as -z, y, x
+        (not needed for files with x, y, z, such as those of Expedition 402)
     -v NUM : specify the volume in cc of the sample, default 12cc (rounded one inch diameter core, one inch length)
    Sample naming convention:
         [1] XXXXY: where XXXX is an arbitrary length site designation and Y
@@ -43,7 +44,8 @@ OPTIONS
              or e-mail ltauxe@ucsd.edu for help.
 
 INPUT
-    JR6 .jr6 format file
+    JR6 .jr6 format file, with fields of fixed width or separated by tabs or spaces. The sample orientation and
+    bedding are converted with the orientation parameters P1-P4 of each line
 """
 import sys
 from pmagpy import convert_2_magic as convert
