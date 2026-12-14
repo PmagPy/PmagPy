@@ -12824,6 +12824,24 @@ def rs3(mag_file="", dir_path=".", input_dir_path="",
                     message += '; a limit without a unit takes the unit of the steps, which is not clear in this file'
                 print(message)
                 return False, message
+            # Remasoft can write the limit of a fit at an AF step with the degree sign: a limit that is
+            # not among the steps of its type, but is among those of the other type, has that type
+            step_values = {unit: {float(step['Step']) for step in steps if step['ID'] == ID}
+                           for unit, ID in (('T', 'A'), ('K', 'T'))}
+
+            def type_of_steps(number, value, unit):
+                other = {'T': 'K', 'K': 'T', '': ''}[unit]
+                if not unit or number in step_values[unit] or number not in step_values[other]:
+                    return value, unit, ''
+                if other == 'T':
+                    return number * 1e-3, 'T', 'the step at {:g} is an alternating field'.format(number)
+                return number + 273., 'K', 'the step at {:g} is a temperature'.format(number)
+
+            value1, unit1, note1 = type_of_steps(number1, value1, unit1)
+            value2, unit2, note2 = type_of_steps(number2, value2, unit2)
+            if note1 or note2:
+                descriptions.append('limits written as {} and {} in the file, but {}'.format(
+                    fit['Limit1'], fit['Limit2'], ' and '.join(note for note in (note1, note2) if note)))
             unit = unit2 or unit1
             lab_code = {'T': 'LP-DIR-AF', 'K': 'LP-DIR-T', '': ''}[unit]
             if unit1 and unit2 and unit1 != unit2:

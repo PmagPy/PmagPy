@@ -531,6 +531,23 @@ class TestRs3Magic(unittest.TestCase):
         meas_df = cb.MagicDataFrame(os.path.join(WD, 'custom_meas.txt')).df
         self.assertEqual(set(meas_df['instrument_codes']), {'instrument'})
 
+    def test_rs3_af_fit_with_limits_in_degrees(self):
+        """
+        Remasoft can write the limits of a fit of AF steps with the degree sign (e.g. GA10-04A of Calvin et
+        al., 2026): a copy of PRG2-1C, an AF demagnetization, with such limits gives the same fits
+        """
+        program_ran, outfile = convert.rs3(input_dir_path=self.input_dir, mag_file='PRG2-1C.rs3')
+        self.assertTrue(program_ran)
+        expected = self.fit('PRG2-1C', 'CA', 0)
+        self.changed_copy(os.path.join(self.input_dir, 'PRG2-1C.rs3'), 'no_units.rs3',
+                          [('8mT       90mT OA', '8\xb0C       90\xb0C OA'), ('NRM       8mT ', 'NRM       8\xb0C ')])
+        program_ran, outfile = convert.rs3(mag_file='no_units.rs3', input_dir_path=WD)
+        self.assertTrue(program_ran)
+        fit = self.fit('PRG2-1C', 'CA', 0)
+        for column in ('meas_step_min', 'meas_step_max', 'meas_step_unit', 'dir_n_measurements', 'method_codes'):
+            self.assertEqual(fit[column], expected[column])
+        self.assertIn('the step at 8 is an alternating field', fit['description'])
+
     def test_rs3_m_rows(self):
         """
         OL01-2B (Vernet et al., 2026): steps with ID M and a blank heading of the
