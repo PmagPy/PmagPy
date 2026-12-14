@@ -5763,7 +5763,8 @@ def iodp_jr6_lore(jr6_file, dir_path=".", input_dir_path="",volume=7,noave=False
     if missing:
         print('-W- missing columns:', missing)
         return False, 'Could not find the LORE columns {} in {}'.format(missing, jr6_file)
-    in_df.sort_values(by=value_key,inplace=True)
+    in_df.sort_values(by='Timestamp (UTC)',key=pd.to_datetime,kind='stable',inplace=True)
+    in_df.sort_values(by=value_key,kind='stable',inplace=True)
     hole,jr6_specimens=iodp_sample_names(in_df)
     for spec in list(jr6_specimens.unique()):
         if spec not in LORE_specimens:
