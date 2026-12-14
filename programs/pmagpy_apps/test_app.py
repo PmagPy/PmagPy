@@ -1593,8 +1593,8 @@ class TestValidation:
         assert "validator finds" in view.message.object                             # checked on arrival
         assert "sites" in view.summary_pane.object and "Z12" in view.problems_pane.object
         names = [b.name for b in view.open_btns.objects]
-        assert "Show sites in Metadata" in names
-        view.open_btns.objects[names.index("Show sites in Metadata")].clicks += 1
+        assert "Edit sites" in names
+        view.open_btns.objects[names.index("Edit sites")].clicks += 1
         assert body.pages["metadata"].visible is True and page.visible is False
 
     def test_the_convert_page_says_what_the_validator_finds(self, tmp_path):

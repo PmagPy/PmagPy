@@ -647,6 +647,38 @@ def test_renaming_a_location_reaches_every_table(study):
         mm.rename_location(study, "X", "Y")
 
 
+class TestMethodGroups:
+    def test_codes_of_one_group_are_set_and_the_others_stay(self, tmp_path):
+        study = str(tmp_path)
+        write(tmp_path, "samples", [{"sample": "a1", "site": "a", "method_codes": "SO-CMD-NORTH"},
+                                    {"sample": "a2", "site": "a", "method_codes": "FS-H:SO-SUN"},
+                                    {"sample": "b1", "site": "b", "method_codes": "SO-NO"}])
+        write(tmp_path, "sites", [{"site": "a", "location": "L", "method_codes": "SO-CMD-NORTH:SO-SUN:FS-H:LP-DIR-T"},
+                                  {"site": "b", "location": "L", "method_codes": ""}])
+        assert mm.group_codes(study, "orientation", ["a"]) == {"a1": ["SO-CMD-NORTH"], "a2": ["SO-SUN"]}
+        # where a method is named already it stays; a declination correction or SO-NO names none
+        assert mm.set_group_codes(study, "orientation", ["SO-MAG"], replace=False) == 2
+        assert mm.read_table(study, "samples")["method_codes"].tolist() == ["SO-CMD-NORTH:SO-MAG", "FS-H:SO-SUN", "SO-MAG"]
+        assert mm.read_table(study, "sites")["method_codes"].tolist() == ["FS-H:LP-DIR-T:SO-CMD-NORTH:SO-MAG:SO-SUN", ""]
+        assert mm.set_group_codes(study, "sampling", ["FS-FD"], sites=["a"]) == 2
+        assert mm.read_table(study, "samples")["method_codes"].tolist() == ["SO-CMD-NORTH:SO-MAG:FS-FD", "SO-SUN:FS-FD", "SO-MAG"]
+
+
+class TestVocabulary:
+    def test_values_outside_it_are_listed_once_and_replaced_everywhere(self, tmp_path):
+        study = str(tmp_path)
+        write(tmp_path, "sites", [{"site": "a", "lithologies": "Basaltt:Gabbro"}, {"site": "b", "lithologies": "basalt"}])
+        write(tmp_path, "samples", [{"sample": "a1", "site": "a", "lithologies": "Basaltt", "method_codes": "SO-MAG:SO-XYZ"}])
+        found = {(t.column, t.value): t for t in mm.unknown_terms(study)}
+        assert set(found) == {("lithologies", "Basaltt"), ("method_codes", "SO-XYZ")}      # "basalt" differs only in its case
+        term = found["lithologies", "Basaltt"]
+        assert term.rows == {"sites": 1, "samples": 1} and term.suggestions[0] == "Basalt" and term.sure
+        with pytest.raises(ValueError, match="not in the MagIC vocabulary"):
+            mm.replace_term(study, "lithologies", "Basaltt", "Basaltic")
+        assert mm.replace_term(study, "lithologies", "Basaltt", "basalt:andesite") == 2
+        assert mm.read_table(study, "sites")["lithologies"].tolist() == ["Basalt:Andesite:Gabbro", "basalt"]
+
+
 class TestSpreadsheet:
     CSV = "Site ID,Latitude (deg),Longitude,Rock type,Age (ka),Colour\nz11,47.2,-96.5,\"basalt, gabbro\",780,red\n" \
           "Z12,,96.4,Basaltt,,\nZ99,1,1,,,\n"

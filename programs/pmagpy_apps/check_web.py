@@ -47,7 +47,7 @@ K15_TOLERANCE = (1e-3, 1e-6)
 KNOWN_ERROR = "isn't known"
 #: WebKit's notice that a layout took more than one frame; nothing is lost
 LAYOUT_NOTICE = "ResizeObserver loop"
-SITE_SHEET = "Site name,Rock type,Geologic type,Age (Ma),Colour\nPI47,\"basalt\",Lava Flow,1100,grey\nPI99,basalt,Dike,1,red\n"
+SITE_SHEET = "Site name,Rock type,Geologic type,Age (Ma),Colour\nPI47,\"basaltt\",Lava Flow,1100,grey\nPI99,basalt,Dike,1,red\n"
 
 
 
@@ -214,6 +214,7 @@ def visit(page, url: str, shots: str, work: str) -> None:
     button("Convert", exact=True).click()
     button("Confirm: replace the tables").click()
     check(seen("266 measurements"), "they are converted")
+    check(seen("9 specimens, 9 samples, 1 site. Example: specimen PI47-1a, sample PI47-1, site PI47"), "and how the names were read is said")
     page.get_by_text("Check sample and site names").wait_for(state="hidden")
     link = page.get_by_role("link", name="Send feedback").get_attribute("href")
     check("File+format%3A+CIT" in link and "PmagPy+Convert+%28beta%29" in link, "the feedback link names the format and the version")
@@ -247,7 +248,11 @@ def visit(page, url: str, shots: str, work: str) -> None:
     button("Import 2 rows").click()
     check(seen("not in the study, ignored: PI99"), "its rows are brought in by name")
     check(holds(page.get_by_label("Age", exact=True), "1100"), "and shown in the form")
+    check(holds(page.get_by_label("Lithology: basaltt"), "Basalt"), "a misspelled lithology is listed with the MagIC term")
+    button("Replace", exact=True).click()
+    page.get_by_text("Values not in the MagIC vocabulary").wait_for(state="hidden")
     choose(page, "Geologic class", "Extrusive")
+    choose(page, "Sampling method", "Field drilling")
     page.get_by_label("Location type").select_option("Outcrop")
     shot("4_describe")
     button("Save", exact=True).click()
@@ -258,7 +263,7 @@ def visit(page, url: str, shots: str, work: str) -> None:
     cells = page.locator(".tabulator-cell")
     cells.filter(has_text="Lava Flow").first.wait_for()
     shown = cells.all_inner_texts()
-    check({"PI47", "Extrusive", "Lava Flow", "SO-CMD-NORTH:LP-DIR-T"} <= set(shown), "the grid shows what was filled in")
+    check({"PI47", "Extrusive", "Lava Flow", "SO-CMD-NORTH:LP-DIR-T:FS-FD"} <= set(shown), "the grid shows what was filled in")
     shot("4_grid")
     button("5 · Validate").click()
     check(seen("The tables pass MagIC's validator"), "the validator passes the study")

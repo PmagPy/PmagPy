@@ -5,8 +5,8 @@ An instrument file knows nothing of the rocks, so every converted study lacks
 the same things: where the sites are, what they are made of, how old they are.
 What the study's own tables can give is filled in without asking
 (:func:`~pmagpy.magic_metadata.complete_from_tables`), each time something is
-saved. The rest is four topics (:data:`TOPICS`), with a list that says which
-are complete, and two ways to give them:
+saved. The rest is four topics (:data:`TOPICS`) and the methods of the field
+work, with a list that says which are complete, and two ways to give them:
 
 * *the form*, for what the sites share: it shows what they have already, and a
   change is written into every site, or those picked. Sites and locations are
@@ -14,6 +14,10 @@ are complete, and two ways to give them:
 * *a spreadsheet* with a row per site, matched by name
   (:func:`~pmagpy.magic_metadata.merge_sheet`), which comes first when there
   are several sites.
+
+Values that are not in MagIC's controlled vocabularies, from a site table or
+the files themselves, are listed with the terms most like them, to be replaced
+wherever they stand (:func:`pmagpy.magic_metadata.unknown_terms`).
 
 The validator's own findings (:func:`pmagpy.magic_metadata.needs`) are folded
 away below. Cell-by-cell editing is the Metadata page's (:mod:`.metadata`).
@@ -28,7 +32,7 @@ import pandas as pd
 import panel as pn
 
 from pmagpy import magic_metadata as mm
-from pmagpy import magic_project as mp
+from pmagpy.convert_registry import ORIENTATION_CODES, SAMPLING_CODES
 from pmagpy_panel.theme import MUTED_STYLE
 from pmagpy_panel.widgets import LayoutHold, fold
 from .home import CSS
@@ -49,6 +53,13 @@ TOPICS = {
     "Age": ("age", "age_sigma", "age_low", "age_high", "age_unit"),
 }
 AGE = TOPICS["Age"]
+#: the groups of method codes the form asks for (``magic_metadata.METHOD_GROUPS``): title, codes offered
+METHODS = {
+    "sampling": ("Sampling method", [(c, w) for c, w in SAMPLING_CODES if c.startswith("FS-") and not c.startswith("FS-LOC-")]),
+    "orientation": ("Orientation method", list(ORIENTATION_CODES)),
+    "positioning": ("Site position from", [(c, w) for c, w in SAMPLING_CODES if c.startswith("FS-LOC-")]),
+}
+MAX_TERMS = 20               # values outside the vocabulary listed at a time
 #: columns asked of the locations that are worked out from their sites
 DERIVED = {"lat_s": "Position", "lat_n": "Position", "lon_w": "Position", "lon_e": "Position"}
 #: the fields in plain words, with an example
@@ -88,18 +99,20 @@ def to_do(found: List[mm.Need], unnamed: str = "") -> Dict[str, str]:
     out: Dict[str, str] = {}
     for topic in TOPICS:
         mine = [n for n in found if topic_of(n) == topic]
-        names = list(dict.fromkeys(WORDS[n.column][0].split(" (")[0].lower() for n in mine if n.column in WORDS))
+        blank = [n for n in mine if n.kind != "invalid"]
+        names = list(dict.fromkeys(WORDS[n.column][0].split(" (")[0].lower() for n in blank if n.column in WORDS))
         if topic == "Location" and unnamed:
             names.insert(0, "location name")
         if not mine and not names:
             continue
         text = "missing" if topic in ("Age", "Position") or not names else f"missing: {', '.join(names)}"
-        some = next((n for n in mine if n.table == "sites" and n.names and n.rows < n.total), None)
+        some = next((n for n in blank if n.table == "sites" and n.names and n.rows < n.total), None)
         if some:
             more = f" and {len(some.names) - MAX_NAMES} more" if len(some.names) > MAX_NAMES else ""
             text += f" ({', '.join(some.names[:MAX_NAMES])}{more})"
         if any(n.kind == "invalid" for n in mine):
-            text = "invalid value" if all(n.kind == "invalid" for n in mine) else text + "; invalid value"
+            invalid = ", ".join(dict.fromkeys(WORDS.get(n.column, (n.column,))[0].split(" (")[0].lower() for n in mine if n.kind == "invalid"))
+            text = f"{text}; not accepted: {invalid}" if blank or names else f"not accepted: {invalid}"
         out[topic] = text
     other = [n for n in found if not topic_of(n)]
     if other:
@@ -107,14 +120,24 @@ def to_do(found: List[mm.Need], unnamed: str = "") -> Dict[str, str]:
     return out
 
 
-def checklist_html(left: Dict[str, str]) -> str:
-    """The topics with a tick, or with what they lack."""
+def method_label(code: str, words: str = "") -> str:
+    """"Sun compass (SO-SUN)": a method code as the form offers it, from the registry's "SO-SUN · sun compass"."""
+    what = words.split(" · ", 1)[-1] if words else mm.method_code_names().get(code, "")
+    return f"{what[:1].upper()}{what[1:]} ({code})" if what else code
+
+
+def checklist_html(left: Dict[str, str], advised: Optional[str] = None) -> str:
+    """The topics with a tick, or with what they lack; ``advised`` is what the methods lack, None without samples."""
     lines = []
     for topic in [*TOPICS, *(["Other"] if "Other" in left else [])]:
         done = topic not in left
         mark, color = ("✓", OK_COLOR) if done else ("○", WARN_COLOR)
         lines.append(f'<tr><td style="color:{color};font-weight:700">{mark}</td><td class="t">{topic}</td>'
                      f'<td class="n">{"complete" if done else html.escape(left[topic])}</td></tr>')
+    if advised is not None:
+        mark, color = ("○", "#6b7280") if advised else ("✓", OK_COLOR)
+        lines.insert(len(TOPICS), f'<tr><td style="color:{color};font-weight:700">{mark}</td><td class="t">Methods</td>'
+                                  f'<td class="n">{html.escape(advised) or "complete"}</td></tr>')
     return f'<table class="needs">{"".join(lines)}</table>'
 
 
@@ -214,6 +237,17 @@ class EnrichView:
         self.start: Dict[str, str] = {}              # what the form showed when it was filled from the tables
         self.mixed: Dict[str, int] = {}              # fields in which the sites differ: column -> sites that have a value
         self._filling = False
+        self.methods = {group: pn.widgets.MultiChoice(name=title, options={method_label(c, w): c for c, w in codes}, value=[],
+                                                      width=WIDTH, placeholder="type to search")
+                        for group, (title, codes) in METHODS.items()}
+        self.terms: List[mm.UnknownTerm] = []
+        self.term_inputs: List[pn.widgets.AutocompleteInput] = []
+        self.terms_box = pn.Column(sizing_mode="stretch_width")
+        self.terms_btn = pn.widgets.Button(name="Replace", button_type="success", width=160)
+        self.terms_msg = pn.pane.HTML("", sizing_mode="stretch_width", min_height=22)
+        self.terms_card = fold(self.terms_box, self.terms_btn, self.terms_msg, title="Values not in the MagIC vocabulary",
+                               collapsed=False, visible=False)
+        self.terms_btn.on_click(self._replace_terms)
 
         self.template_btn = pn.widgets.FileDownload(callback=self._template, filename="sites_to_fill_in.csv",
                                                     label="Download blank table", button_type="default", width=240)
@@ -250,19 +284,20 @@ class EnrichView:
             self.fields.append(pn.pane.HTML(f'<div class="step" style="margin-top:8px">{topic}{note}</div>', stylesheets=[NEEDS_CSS],
                                             sizing_mode="stretch_width"))
             self.fields.append(pn.FlexBox(*(self.widgets[n] for n in names), sizing_mode="stretch_width", gap="0 18px"))
+        self.fields.append(pn.pane.HTML('<div class="step" style="margin-top:8px">Methods <span class="step-note">Recommended. '
+                                        "Applied to all samples of the sites.</span></div>", stylesheets=[NEEDS_CSS],
+                                        sizing_mode="stretch_width"))
+        self.fields.append(pn.FlexBox(*self.methods.values(), sizing_mode="stretch_width", gap="0 18px"))
 
     # ----- following the study ------------------------------------------------------------------
     def reset(self) -> None:
         """A fresh page: the study as it is now, what its own tables can give filled in, no messages from last time."""
-        for pane in (self.form_msg, self.sheet_msg):
+        for pane in (self.form_msg, self.sheet_msg, self.terms_msg):
             pane.object = ""
         self.filled = []
         self._drop_sheet()
         self.only.value, self.several = [], None
-        if self.check():
-            self._changed()
-        else:
-            self.show()                              # nothing is missing: nothing is filled in either
+        self._changed()
 
     def check(self) -> List[mm.Need]:
         """Ask the validator again and say which topics are complete."""
@@ -278,7 +313,8 @@ class EnrichView:
         else:
             say(self.verdict, "MagIC requires the items below before a contribution is published. They can be completed in "
                 "several sessions: the study archive from the Download step can be reopened.")
-        self.checklist.object = checklist_html(self.left) if ready else ""
+        self.checklist.object = checklist_html(self.left, self._advised()) if ready else ""
+        self._list_terms(mm.unknown_terms(directory) if ready else [])
         self.next_btn.visible = ready and not n
         self.needs_pane.object = needs_html(self.needs)
         self.filled_pane.object = ('<div class="step">Filled in from existing tables</div><ul class="done">'
@@ -287,6 +323,70 @@ class EnrichView:
         if self.on_checked:
             self.on_checked(self.left)
         return self.needs
+
+    def _advised(self) -> Optional[str]:
+        """Which methods the samples lack, in words; "" when none, None when there are no samples."""
+        lack = []
+        for group in ("sampling", "orientation"):
+            codes = mm.group_codes(self.s.directory, group)
+            if not codes:
+                return None
+            without = [n for n, mine in codes.items() if not any(c not in mm.NOT_A_METHOD for c in mine)]
+            if without:
+                lack.append(group + (f" ({len(without)} of {len(codes)} samples)" if len(without) < len(codes) else ""))
+        return f"recommended: {', '.join(lack)} method{'s' if len(lack) > 1 else ''}" if lack else ""
+
+    # ----- values outside the vocabularies ---------------------------------------------------------
+    def _list_terms(self, terms: List[mm.UnknownTerm]) -> None:
+        """A line per value that MagIC's vocabularies do not have, with the terms most like it."""
+        self.terms, self.term_inputs, lines = terms[:MAX_TERMS], [], []
+        for term in self.terms:
+            table = next(iter(term.rows))
+            label = WORDS.get(term.column, ("Method code" if term.column == "method_codes" else
+                                            mm.column(table, term.column).label,))[0]
+            where = ", ".join(f"{n:,} {t if n != 1 else t[:-1]}" for t, n in term.rows.items())
+            box = pn.widgets.AutocompleteInput(name=f"{label}: {term.value}", value=term.suggestions[0] if term.sure else "",
+                                               options=list(mm.vocabulary_of(table, term.column)), width=WIDTH, restrict=False,
+                                               case_sensitive=False, search_strategy="includes", min_characters=2,
+                                               placeholder="MagIC term", description=f"In {where}.")
+            picks = []
+            for suggestion in term.suggestions[:5]:
+                b = pn.widgets.Button(name=suggestion, button_type="default", button_style="outline", margin=(24, 0, 0, 0),
+                                      width=24 + 8 * len(suggestion), height=30)
+                b.on_click(lambda e, box=box, suggestion=suggestion: setattr(box, "value", suggestion))
+                picks.append(b)
+            self.term_inputs.append(box)
+            lines.append(pn.FlexBox(box, *picks, sizing_mode="stretch_width", gap="0 6px"))
+        more = len(terms) - len(self.terms)
+        note = ("Select the MagIC term for each value. It is replaced in every table. Values left empty are not changed."
+                + (f" {more} more are listed after these." if more > 0 else ""))
+        self.terms_box.objects = [pn.pane.HTML(f'<div class="step-note">{note}</div>', stylesheets=[NEEDS_CSS],
+                                               sizing_mode="stretch_width"), *lines] if terms else []
+        self.terms_card.visible = bool(terms)
+
+    def _replace_terms(self, event=None) -> bool:
+        chosen = [(t, box.value.strip()) for t, box in zip(self.terms, self.term_inputs) if (box.value or "").strip()]
+        if not chosen:
+            say(self.terms_msg, "No terms selected.", WARN_COLOR)
+            return False
+        done, wrong = 0, []
+        try:
+            self.s.check_folder()
+            for term, new in chosen:
+                try:
+                    done += mm.replace_term(self.s.directory, term.column, term.value, new)
+                except ValueError as err:
+                    wrong.append(str(err))
+        except OSError as err:
+            say(self.terms_msg, f"Not saved: {html.escape(str(err))}", FAIL_COLOR)
+            return False
+        if done:
+            self._changed()
+        text = (f"{done:,} cell{'s' if done != 1 else ''} changed. " if done else "") + "; ".join(wrong)
+        say(self.terms_msg, html.escape(text), FAIL_COLOR if wrong else OK_COLOR)
+        if done:                                     # the panel goes when nothing is left in it: say so beside the form too
+            say(self.form_msg, html.escape(text), FAIL_COLOR if wrong else OK_COLOR)
+        return bool(done)
 
     def _unnamed(self) -> str:
         names = mm.read_names(self.s.directory, "locations") if self.s.directory else pd.DataFrame()
@@ -314,6 +414,10 @@ class EnrichView:
                 self.start, self.mixed = {}, {}
                 for name, widget in self.widgets.items():
                     self._fill(name, widget, self._shared(name, sites))
+                for group, widget in self.methods.items():
+                    codes = mm.group_codes(self.s.directory, group, self.only.value or None) if self.s.directory else {}
+                    values = list(dict.fromkeys(":".join(c for c in mine if c != "SO-NO") for mine in codes.values()))
+                    self._fill(group, widget, values or [""])
                 self._label()
                 self._order(len(names))
         finally:
@@ -341,7 +445,8 @@ class EnrichView:
             items = [v for v in value.split(":") if v]
             extra = [v for v in items if v not in (widget.options if isinstance(widget.options, list) else widget.options.values())]
             if extra:
-                widget.options = [*widget.options, *extra] if isinstance(widget.options, list) else {**widget.options, **{v: v for v in extra}}
+                widget.options = [*widget.options, *extra] if isinstance(widget.options, list) else \
+                    {**widget.options, **{method_label(v): v for v in extra}}
             widget.value = items
         elif isinstance(widget, pn.widgets.Select):
             if value not in widget.options.values():
@@ -386,7 +491,7 @@ class EnrichView:
 
     # ----- the form --------------------------------------------------------------------------------
     def _text(self, name: str) -> str:
-        value = self.widgets[name].value
+        value = (self.methods.get(name) or self.widgets.get(name)).value
         return ":".join(value) if isinstance(value, (list, tuple)) else str(value or "").strip()
 
     def changes(self) -> Dict[str, str]:
@@ -397,10 +502,15 @@ class EnrichView:
             out.update(ages)
         return out
 
+    def method_changes(self) -> Dict[str, List[str]]:
+        """Group of methods -> the codes chosen, where they are not those the form was filled with."""
+        return {group: list(w.value) for group, w in self.methods.items()
+                if self._text(group) != self.start[group] and (w.value or group not in self.mixed)}
+
     def _apply(self, event=None) -> bool:
         """Write what was changed into the sites: over a value they all shared, or into the blanks where they differ."""
-        values = self.changes()
-        if not values:
+        values, methods = self.changes(), self.method_changes()
+        if not values and not methods:
             say(self.form_msg, "No changes to save.", WARN_COLOR)
             return False
         wrong = [p for p in (value_problem("sites", c, v) for c, v in values.items()) if p]
@@ -432,6 +542,12 @@ class EnrichView:
                 df, _ = mm.fill_values("locations", df, {"location_type": kind}, names=list(self._sites()["location"].unique()),
                                        replace="location_type" not in self.mixed)
                 mm.save_table(self.s.directory, "locations", df[mm.order_columns("locations", df.columns)])
+            for group, codes in methods.items():
+                mixed = group in self.mixed
+                mm.set_group_codes(self.s.directory, group, codes or (["SO-NO"] if group == "orientation" else []), names,
+                                   replace=not mixed)
+                if mixed:
+                    kept.append(METHODS[group][0])
         except (OSError, ValueError) as err:
             say(self.form_msg, f"Not saved: {html.escape(str(err))}", FAIL_COLOR)
             return False
@@ -551,7 +667,8 @@ class EnrichView:
             lines.append(f"not in the spreadsheet: {', '.join(report.absent[:10])}"
                          + (f" and {len(report.absent) - 10} more" if len(report.absent) > 10 else ""))
         for column, items in report.unknown.items():
-            lines.append(f"not in the MagIC vocabulary for {column}, kept as entered: {', '.join(items[:10])}")
+            label = WORDS.get(column, (column,))[0].lower()
+            lines.append(f"not in the MagIC vocabulary for {label}, see above: {', '.join(items[:10])}")
         self._drop_sheet()
         warn = bool(report.unmatched or report.unknown)
         self.sheet_msg.object = (f'<ul class="done" style="color:{WARN_COLOR if warn else OK_COLOR}">'
@@ -573,19 +690,28 @@ class EnrichView:
 
     def _changed(self) -> None:
         """The tables were written: what they can now give each other is filled in, and the page follows."""
+        self.fill_in()
         if self.s.directory and self.s.inventory.tables:
-            try:
-                self.filled = list(dict.fromkeys(self.filled + mm.complete_from_tables(self.s.directory)))
-            except (OSError, ValueError) as err:
-                say(self.form_msg, f"Could not fill in from the tables: {html.escape(str(err))}", FAIL_COLOR)
             self.s.load(self.s.directory)
         self.check()
         self.show()
 
+    def fill_in(self) -> bool:
+        """Fill in what the study's own tables can give (``complete_from_tables``); whether that was anything."""
+        if not self.s.directory or not self.s.inventory.tables:
+            return False
+        try:
+            done = mm.complete_from_tables(self.s.directory)
+        except (OSError, ValueError) as err:
+            say(self.form_msg, f"Could not fill in from the tables: {html.escape(str(err))}", FAIL_COLOR)
+            return False
+        self.filled = list(dict.fromkeys(self.filled + done))
+        return bool(done)
+
     # ----- layout ------------------------------------------------------------------------------------
     def panel(self) -> pn.Column:
         return pn.Column(
-            self.heading, self.verdict, self.checklist, self.next_btn, self.body, self.details,
+            self.heading, self.verdict, self.checklist, self.next_btn, self.terms_card, self.body, self.details,
             # room for an open pick-list at the foot of the page
             sizing_mode="stretch_width", max_width=1080, min_height=900, margin=(18, 40, 120, 40),
         )

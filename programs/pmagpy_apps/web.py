@@ -33,7 +33,7 @@ import shutil
 import tempfile
 import zipfile
 from datetime import date
-from typing import Dict, List, Optional
+from typing import Dict, List
 from urllib.parse import urlencode
 
 import panel as pn
@@ -52,7 +52,7 @@ from .home import CSS, HubSession
 from .inspector import InspectorView
 from .metadata import MetadataView
 from .upload import MAGIC_UPLOAD_URL, size_text
-from .validation import ValidationView, summary, summary_html, verdict
+from .validation import ValidationView, distinct, summary, verdict
 
 APP = AppInfo(name="PmagPy Convert", app_id="pmagpy_apps")
 LOGO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "pmagpy_logo_white.png")
@@ -216,7 +216,7 @@ class WebConvert:
         self.inspector = InspectorView(self.session)
         self.enrich = EnrichView(self.session, on_checked=self._checked)
         self.metadata = MetadataView(self.session)
-        self.validation = ValidationView(self.session, open_table=self.open_in_grid)
+        self.validation = ValidationView(self.session, open_table=self.open_in_grid, open_form=self.open_form)
         for view in (self.convert, self.inspector, self.metadata, self.validation):
             view.home_btn.visible = False
             view.heading.stylesheets = list(view.heading.stylesheets) + [".path { display:none }"]
@@ -266,6 +266,9 @@ class WebConvert:
         if fill:
             self.pages[step].loading = True          # a large study takes seconds to read: not an empty page meanwhile
             try:
+                # nobody is told of an error that the tables themselves can mend
+                if step in ("validate", "download") and self.enrich.fill_in():
+                    self.session.load(self.study)
                 fill()
             finally:
                 self.pages[step].loading = False
@@ -282,6 +285,11 @@ class WebConvert:
         with LayoutHold.batch():
             self.enrich_page.visible, self.grid_page.visible = mode == "guided", mode == "grid"
         (self.enrich if mode == "guided" else self.metadata).reset()
+
+    def open_form(self) -> None:
+        """The metadata form, from the validator's list of what is missing."""
+        self.mode.value = "guided"
+        self.turn_to("describe")
 
     def open_in_grid(self, table: str) -> None:
         """The table editor on one table, its cells painted where the validator objects."""
@@ -478,7 +486,7 @@ class WebConvert:
         self.download_msg.object = ""
         problems = mp.validation_problems(self.study, mm.STUDY_TABLES)
         self._checked(to_do(mm.needs(self.study, problems), self.enrich._unnamed()))
-        rows = summary(problems, self.study)
+        rows = summary(distinct(problems), self.study)
         failing = any(r["error_rows"] or r["table_errors"] for r in rows)
         more = " The file can be downloaded now; these items are required before publication." if failing else ""
         self.ready_pane.object = (f'<div style="color:{WARN_COLOR if failing else OK_COLOR};margin-top:6px">'

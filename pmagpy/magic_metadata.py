@@ -1312,6 +1312,185 @@ def method_code_names() -> Dict[str, str]:
     return {str(c["code"]): str(c.get("definition", "")) for group in groups_.values() for c in group["codes"]}
 
 
+#: the methods an analyst knows and an instrument file seldom gives: name -> what its codes begin with
+METHOD_GROUPS = {"sampling": "FS-", "orientation": "SO-", "positioning": "FS-LOC-"}
+#: codes that say nothing of how a sample was oriented: unknown, or only how north was corrected
+NOT_A_METHOD = ("SO-NO", "SO-CMD-NORTH", "SO-CMD-ZERO")
+
+
+def in_method_group(code: str, group: str) -> bool:
+    """Whether a method code is one of a group of :data:`METHOD_GROUPS`."""
+    return code.startswith(METHOD_GROUPS[group]) and (group != "sampling" or not code.startswith("FS-LOC-"))
+
+
+def _cell_codes(cell) -> List[str]:
+    return [c.strip() for c in str(cell).split(":") if c.strip()]
+
+
+def group_codes(directory: str, group: str, sites: Optional[Iterable[str]] = None) -> Dict[str, List[str]]:
+    """The codes of one group that the samples (the sites, for positioning) have: name -> codes.
+
+    Args:
+        sites: only the samples of these sites; every one when None.
+    """
+    table = "sites" if group == "positioning" else "samples"
+    df = read_table(directory, table)
+    if df is None or not len(df) or "site" not in df:
+        return {}
+    if sites is not None:
+        df = df[df["site"].isin(set(sites))]
+    out: Dict[str, List[str]] = {}
+    cells = df["method_codes"] if "method_codes" in df else pd.Series("", index=df.index)
+    for name, cell in zip(df[NAME_COLUMN[table]].astype(str), cells):
+        mine = out.setdefault(name, [])
+        mine.extend(c for c in _cell_codes(cell) if in_method_group(c, group) and c not in mine)
+    return out
+
+
+def set_group_codes(directory: str, group: str, codes: Iterable[str], sites: Optional[Iterable[str]] = None,
+                    replace: bool = True) -> int:
+    """Give the samples of sites their sampling or orientation codes, or the sites their positioning codes.
+
+    The codes of the other groups stay. The sites' own ``method_codes`` follow: theirs of this group become those
+    of their samples.
+
+    Args:
+        replace: in place of the codes of the group that are there; otherwise only where there is none that
+            names a method (``SO-NO`` and the codes of the declination correction do not).
+    Returns:
+        how many rows were changed (samples, or sites for positioning)
+    """
+    codes = list(codes)
+    wanted = None if sites is None else set(sites)
+    changed = 0
+    for table in (("sites",) if group == "positioning" else ("samples", "sites")):
+        df = read_table(directory, table)
+        if df is None or "site" not in df:
+            continue
+        if "method_codes" not in df:
+            df["method_codes"] = ""
+        by_site: Dict[str, List[str]] = {}
+        if table == "sites" and group != "positioning":
+            samples = read_table(directory, "samples")
+            for site, cell in zip(samples["site"], samples["method_codes"]) if samples is not None else ():
+                by_site.setdefault(site, []).extend(c for c in _cell_codes(cell) if in_method_group(c, group))
+        new = []
+        for site, cell in zip(df["site"], df["method_codes"]):
+            has = _cell_codes(cell)
+            mine = [c for c in has if in_method_group(c, group)]
+            if wanted is not None and site not in wanted or not has and table == "sites" and group != "positioning":
+                new.append(cell)                     # a site without codes gets all of them from complete_from_tables
+                continue
+            if table == "sites" and group != "positioning":
+                given = [c for c in by_site.get(site, []) if c != "SO-NO"] or by_site.get(site, [])
+            elif replace or not [c for c in mine if c not in NOT_A_METHOD]:
+                given = codes if replace else [c for c in mine if c != "SO-NO"] + codes
+            else:
+                given = mine
+            new.append(":".join(dict.fromkeys([c for c in has if c not in mine] + list(given))))
+        if new != df["method_codes"].tolist():
+            if table != "sites" or group == "positioning":
+                changed = sum(a != b for a, b in zip(new, df["method_codes"]))
+            df["method_codes"] = new
+            save_table(directory, table, df)
+    return changed
+
+
+@dataclass
+class UnknownTerm:
+    """A value in a column with a controlled vocabulary that is not in it.
+
+    Attributes:
+        column, value: the column, in whichever tables, and the term as written.
+        rows: table -> how many of its rows have it.
+        suggestions: the terms of the vocabulary most like it, the likeliest first.
+        sure: the first suggestion differs from it by a letter or so (a misspelling).
+    """
+    column: str
+    value: str
+    rows: Dict[str, int]
+    suggestions: Tuple[str, ...] = ()
+    sure: bool = False
+
+
+def vocabulary_of(table: str, name: str) -> Tuple[str, ...]:
+    """The terms a column takes: its controlled vocabulary, or the method codes; () when it takes any value."""
+    if name == "method_codes":
+        return tuple(method_code_names())
+    col = column(table, name)
+    return col.vocabulary if col else ()
+
+
+def unknown_terms(directory: str) -> List[UnknownTerm]:
+    """The values in the study's tables that MagIC's vocabularies and method codes do not have."""
+    found: Dict[Tuple[str, str], UnknownTerm] = {}
+    for table in ("locations", "sites", "samples", "specimens", "ages"):
+        df = read_table(directory, table)
+        for name in df.columns if df is not None else ():
+            terms = vocabulary_of(table, name)
+            if not terms:
+                continue
+            known = {t.lower() for t in terms}
+            for cell, n in df[name].value_counts().items():
+                for item in dict.fromkeys(to_vocabulary(table, name, cell)[1]) if str(cell).strip() else ():
+                    if item.lower() not in known:
+                        term = found.setdefault((name, item), UnknownTerm(name, item, {}))
+                        term.rows[table] = term.rows.get(table, 0) + int(n)
+    for term in found.values():
+        term.suggestions, term.sure = similar_terms(term.value, vocabulary_of(next(iter(term.rows)), term.column))
+    return list(found.values())
+
+
+def similar_terms(value: str, terms: Iterable[str], limit: int = 6) -> Tuple[Tuple[str, ...], bool]:
+    """The terms most like a value: those spelled nearly alike, then those that share a word with it.
+
+    Returns:
+        (terms, whether the first differs from the value by little more than a letter)
+    """
+    import difflib
+    by_lower = {t.lower(): t for t in terms}
+    low = value.strip().lower()
+    close = difflib.get_close_matches(low, by_lower, n=limit, cutoff=0.75)
+    words = {w for w in re.findall(r"[a-z]{4,}", low)}
+    shared = sorted((t for t in by_lower if words & set(re.findall(r"[a-z]{4,}", t))),
+                    key=lambda t: (-len(words & set(re.findall(r"[a-z]{4,}", t))), len(t)))
+    ordered = list(dict.fromkeys(close + shared))[:limit]
+    sure = bool(close) and difflib.SequenceMatcher(None, low, close[0]).ratio() >= 0.9
+    return tuple(by_lower[t] for t in ordered), sure
+
+
+def replace_term(directory: str, name: str, old: str, new: str) -> int:
+    """Write ``new`` for a term in a column of every table that has it; returns the number of cells changed.
+
+    ``new`` may be several terms with colons between them, for a column that holds a list, or "" to remove the term.
+
+    Raises:
+        ValueError: ``new`` is not in the vocabulary either.
+    """
+    changed = 0
+    for table in ("locations", "sites", "samples", "specimens", "ages"):
+        df = read_table(directory, table)
+        if df is None or name not in df:
+            continue
+        good, unknown = to_vocabulary(table, name, new)
+        if unknown:
+            raise ValueError(f"{', '.join(unknown)} is not in the MagIC vocabulary for {name}")
+        cells = []
+        for cell in df[name]:
+            if old not in cell:
+                cells.append(cell)
+                continue
+            items = [cell.strip()] if cell.strip() == old else re.split(r"\s*:\s*" if ":" in cell else r"\s*[;,]\s*", cell.strip())
+            swapped = [part for item in items for part in (good.split(":") if item == old else [item]) if part]
+            cells.append(":".join(dict.fromkeys(swapped)) if old in items else cell)
+        n = sum(a != b for a, b in zip(cells, df[name]))
+        if n:
+            df[name] = cells
+            save_table(directory, table, df)
+            changed += n
+    return changed
+
+
 # ---------------------------------------------------------------------------
 # Completing a study from a spreadsheet
 # ---------------------------------------------------------------------------

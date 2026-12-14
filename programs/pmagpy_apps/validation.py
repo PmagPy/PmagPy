@@ -3,11 +3,11 @@ The Validation page: the study's tables as MagIC's validator sees them, at a gla
 
 Every MagIC table in the directory is checked with the rules of the MagIC
 website, offline (:func:`pmagpy.magic_project.validation_problems`, which runs
-:mod:`pmagpy.magic_validation`), and the page draws what comes back: a line per
-table (its rows, the rows with errors, the warnings), a grid of tables by
-columns whose cells count the rows with an error there, and the problems in
-MagIC's words, grouped, with the rows they name. "Show in Metadata" opens a
-table in the Metadata grid with those cells painted, where they are fixed.
+:mod:`pmagpy.magic_validation`), and the page draws what comes back: the
+problems in MagIC's words, grouped, with the rows they name, and, folded away,
+a line per table (its rows, the rows with errors, the warnings) and a grid of
+tables by columns whose cells count the rows with an error there. "Edit" opens
+a table in the Metadata grid with those cells painted, where they are fixed.
 
 The drawing functions (:func:`summary`, :func:`summary_html`, :func:`grid_html`,
 :func:`problems_html`) take the problems and return HTML, so that the Convert
@@ -18,14 +18,14 @@ from __future__ import annotations
 import asyncio
 import html
 import os
-from typing import Callable, Dict, List, Optional
+from typing import Callable, List, Optional
 
 import pandas as pd
 import panel as pn
 
 from pmagpy import magic_project as mp
 from pmagpy_panel.theme import MUTED_STYLE
-from pmagpy_panel.widgets import LayoutHold
+from pmagpy_panel.widgets import LayoutHold, fold
 from .home import CSS, shorten_home
 
 TABLES = ("locations", "sites", "samples", "specimens", "measurements", "ages", "criteria")
@@ -52,6 +52,17 @@ VALIDATION_CSS = """
 """
 
 
+def distinct(problems: pd.DataFrame) -> pd.DataFrame:
+    """The problems, with an undated row once: MagIC objects to ``age``, ``age_low`` and ``age_high`` alike, each of
+    which stands in for the others."""
+    if not len(problems):
+        return problems
+    undated = set(map(tuple, problems.loc[problems["column"] == "age", ["table", "row"]].to_numpy()))
+    again = [c in ("age_low", "age_high") and 'since column "age" is empty' in m and (t, r) in undated
+             for c, m, t, r in zip(problems["column"], problems["message"], problems["table"], problems["row"])]
+    return problems[[not a for a in again]]
+
+
 def table_rows(directory: str, table: str) -> int:
     """The number of rows of a table file (0 when it is not there or cannot be read)."""
     try:
@@ -75,6 +86,7 @@ def summary(problems: pd.DataFrame, directory: str, tables=TABLES) -> List[dict]
         warnings = mine[mine["level"] == "warning"] if len(mine) else mine
         out.append({"table": table, "rows": table_rows(directory, table),
                     "error_rows": int(errors.loc[errors["row"] > 0, "row"].nunique()) if len(errors) else 0,
+                    "problems": int(len(errors.drop_duplicates(["column", "message"]))) if len(errors) else 0,
                     "errors": int(len(errors)), "table_errors": int((errors["row"] == 0).sum()) if len(errors) else 0,
                     "warnings": int(len(warnings))})
     return out
@@ -159,9 +171,8 @@ def verdict(rows: List[dict]) -> str:
     if not failing:
         warnings = sum(r["warnings"] for r in rows)
         return "The tables pass MagIC's validator" + (f" ({warnings} warnings)." if warnings else ".")
-    parts = ([f"{error_rows} row{'s' if error_rows != 1 else ''} with errors"] if error_rows else []) + \
-            ([f"{table_errors} problem{'s' if table_errors != 1 else ''} of whole tables or columns"] if table_errors else [])
-    return f"MagIC's validator finds {' and '.join(parts)}, in {', '.join(failing)}."
+    n = sum(r.get("problems", 0) for r in rows) or error_rows + table_errors
+    return f"MagIC's validator finds {n} problem{'s' if n != 1 else ''} in {', '.join(failing)}."
 
 
 class ValidationView:
@@ -169,24 +180,29 @@ class ValidationView:
 
     Args:
         session: the hub's session (``directory``, ``inventory``).
-        open_table: called with a table name for "Show in Metadata" (the hub turns to the Metadata page).
+        open_table: called with a table name for "Edit" (the hub turns to the Metadata page).
+        open_form: called for "Metadata form", where there is one (the web edition), when the locations or
+            sites have errors.
     """
 
-    def __init__(self, session, open_table: Optional[Callable[[str], None]] = None):
+    def __init__(self, session, open_table: Optional[Callable[[str], None]] = None,
+                 open_form: Optional[Callable[[], None]] = None):
         self.s = session
-        self.open_table = open_table
+        self.open_table, self.open_form = open_table, open_form
         self.problems = pd.DataFrame(columns=["level", "table", "column", "message", "row", "name"])
         self.heading = pn.pane.HTML("", stylesheets=[CSS], sizing_mode="stretch_width")
         self.home_btn = pn.widgets.Button(name="← Home", button_type="default", width=110, margin=(30, 0, 0, 0))
-        self.check_btn = pn.widgets.Button(name="Check the tables", button_type="primary", width=160)
+        self.check_btn = pn.widgets.Button(name="Validate again", button_type="default", width=140)
         self.level = pn.widgets.RadioButtonGroup(options={"Errors": "error", "Warnings": "warning"}, value="error",
-                                                 button_type="light", margin=(5, 10))
+                                                 button_type="default", button_style="outline", width=200, margin=(5, 10))
         self.table = pn.widgets.Select(name="", options={"every table": ""}, value="", width=180, margin=(5, 10))
         self.message = pn.pane.HTML("", sizing_mode="stretch_width", min_height=22)
         self.summary_pane = pn.pane.HTML("", stylesheets=[VALIDATION_CSS], sizing_mode="stretch_width")
         self.grid_pane = pn.pane.HTML("", stylesheets=[VALIDATION_CSS], sizing_mode="stretch_width")
         self.problems_pane = pn.pane.HTML("", stylesheets=[VALIDATION_CSS], sizing_mode="stretch_width")
-        self.open_btns = pn.Row(sizing_mode="stretch_width")
+        self.open_btns = pn.FlexBox(sizing_mode="stretch_width", gap="0 4px")
+        self.choice = pn.Row(self.level, self.table, sizing_mode="stretch_width")
+        self.counts = fold(self.summary_pane, self.grid_pane, title="Counts by table and column")
         self.check_btn.on_click(self._check)
         self.level.param.watch(lambda e: self._draw(), "value")
         self.table.param.watch(lambda e: self._draw(), "value")
@@ -209,7 +225,7 @@ class ValidationView:
         directory = self.s.directory
         if not directory:
             return
-        self.problems = mp.validation_problems(directory, TABLES)
+        self.problems = distinct(mp.validation_problems(directory, TABLES))
         self._draw()
 
     async def _check(self, event=None) -> None:
@@ -219,8 +235,8 @@ class ValidationView:
         self.check_btn.disabled = True
         self._say("Checking with MagIC's rules …")
         try:
-            self.problems = await asyncio.get_running_loop().run_in_executor(
-                None, lambda: mp.validation_problems(directory, TABLES))
+            self.problems = distinct(await asyncio.get_running_loop().run_in_executor(
+                None, lambda: mp.validation_problems(directory, TABLES)))
         finally:
             self.check_btn.disabled = False
         self._draw()
@@ -238,25 +254,29 @@ class ValidationView:
             self.summary_pane.object = summary_html(rows)
             self.grid_pane.object = grid_html(self.problems)
             self.table.options = {"every table": "", **{r["table"]: r["table"] for r in rows}}
+            warnings = sum(r["warnings"] for r in rows)
+            if not failing and warnings:
+                self.level.value = "warning"
+            self.level.visible, self.table.visible = bool(warnings), len(failing) > 1
             text = problems_html(self.problems, self.level.value, self.table.value or None)
-            self.problems_pane.object = text or f'<div style="{MUTED_STYLE}">None.</div>'
+            self.problems_pane.object = text or (f'<div style="{MUTED_STYLE}">None.</div>' if failing or warnings else "")
+            self.counts.visible = bool(failing or warnings)
             buttons = []
+            if self.open_form and {"locations", "sites"} & set(failing):
+                b = pn.widgets.Button(name="Metadata form", button_type="primary", width=160)
+                b.on_click(lambda e: self.open_form())
+                buttons.append(b)
             for table in failing:
-                b = pn.widgets.Button(name=f"Show {table} in Metadata", button_type="default", width=210)
+                b = pn.widgets.Button(name=f"Edit {table}", button_type="default", width=160)
                 b.on_click(lambda e, t=table: self.open_table and self.open_table(t))
                 buttons.append(b)
             self.open_btns.objects = buttons if self.open_table else []
+            self.open_btns.visible = bool(self.open_btns.objects)
 
     def panel(self) -> pn.Column:
         return pn.Column(
             pn.Row(self.heading, self.home_btn, sizing_mode="stretch_width"),
-            pn.Row(self.check_btn, self.message, sizing_mode="stretch_width", margin=(10, 0, 0, 0)),
-            self.summary_pane,
-            pn.pane.HTML(f'<div style="{MUTED_STYLE}">Columns with errors, by table: the rows with an error in '
-                         'each cell (hover for the count).</div>', sizing_mode="stretch_width"),
-            self.grid_pane,
-            pn.Row(self.level, self.table, sizing_mode="stretch_width"),
-            self.problems_pane,
-            self.open_btns,
+            self.message, self.open_btns, self.choice, self.problems_pane, self.counts,
+            pn.Row(self.check_btn, margin=(10, 0, 0, 0)),
             sizing_mode="stretch_width", max_width=1100, margin=(18, 40, 40, 40),
         )

@@ -20,10 +20,11 @@ names are used from input through export.
 from __future__ import annotations
 
 import csv
+import hashlib
 import os
 import re
 import shutil
-from collections import Counter
+from collections import Counter, OrderedDict
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, Optional
 
@@ -584,6 +585,11 @@ _ROW_NAME = {"measurements": "measurement", "specimens": "specimen", "samples": 
              "locations": "location", "criteria": "criterion", "ages": "site"}
 
 
+_UNREADABLE = "could not be read"
+#: the last directories validated: the contents of their tables -> the problems found in all of them
+_VALIDATED: "OrderedDict[str, pd.DataFrame]" = OrderedDict()
+
+
 def validation_problems(dir_path: str, tables=("specimens", "samples", "sites", "locations", "measurements")
                         ) -> pd.DataFrame:
     """The problems MagIC's validator finds in the tables of a directory, with the names of the rows.
@@ -601,10 +607,32 @@ def validation_problems(dir_path: str, tables=("specimens", "samples", "sites", 
         ``name`` (the row's specimen, sample ... or measurement name; "" for the table).
         Only problems of the tables asked for; a table MagIC requires (locations,
         sites) that the directory does not have is one of them.
+
+    The problems of the last few sets of tables are kept, by the contents of the
+    files, so that asking again about tables that have not changed takes no time.
     """
+    digest = hashlib.sha1()
+    for table in MAGIC_TABLE_NAMES:
+        path = os.path.join(dir_path, table + ".txt")
+        if os.path.exists(path):
+            digest.update(table.encode())
+            with open(path, "rb") as fh:
+                digest.update(hashlib.sha1(fh.read()).digest())
+    key = digest.hexdigest()
+    if key not in _VALIDATED:
+        _VALIDATED[key] = _validation_problems(dir_path)
+        while len(_VALIDATED) > 4:
+            _VALIDATED.popitem(last=False)
+    _VALIDATED.move_to_end(key)
+    found = _VALIDATED[key]
+    # a table that cannot be read stops the validation, whether it was asked for or not
+    return found[found["table"].isin(list(tables)) | found["message"].str.contains(_UNREADABLE, regex=False)].reset_index(drop=True)
+
+
+def _validation_problems(dir_path: str) -> pd.DataFrame:
+    """:func:`validation_problems` of every table of the directory, worked out."""
     from pmagpy import magic_validation
-    asked = [t for t in tables if os.path.exists(os.path.join(dir_path, t + ".txt"))]
-    wanted = asked + [t for t in MAGIC_TABLE_NAMES if t not in asked and os.path.exists(os.path.join(dir_path, t + ".txt"))]
+    wanted = [t for t in MAGIC_TABLE_NAMES if os.path.exists(os.path.join(dir_path, t + ".txt"))]
     columns = ["level", "table", "column", "message", "row", "name"]
     frames = {}
     for table in wanted:
@@ -612,15 +640,13 @@ def validation_problems(dir_path: str, tables=("specimens", "samples", "sites", 
             frames[table] = pd.read_csv(os.path.join(dir_path, table + ".txt"), sep="\t", header=1, dtype=str,
                                         keep_default_na=False, quoting=3)
         except (OSError, ValueError, pd.errors.ParserError) as exc:
-            return pd.DataFrame([("error", table, "", f"{table}.txt could not be read: {exc}", 0, "")],
+            return pd.DataFrame([("error", table, "", f"{table}.txt {_UNREADABLE}: {exc}", 0, "")],
                                 columns=columns)
     if not frames:
         return pd.DataFrame(columns=columns)
     found = magic_validation.validate(frames, online=False)
     out = []
     for p in found.itertuples():
-        if p.table not in tables:
-            continue
         if p.table not in frames:
             out.append((p.level, p.table, "", p.message, 0, ""))
             continue

@@ -209,6 +209,7 @@ class ConversionResult:
     failed: List[Tuple[str, str]] = field(default_factory=list)   # (file, reason)
     removed: List[str] = field(default_factory=list)          # tables a replace removed (kept in the backup)
     warnings: List[str] = field(default_factory=list)         # what to look at in the result (see naming_warning)
+    naming: str = ""                                          # how the names were read (see naming_note)
 
 
 # ----- the shared fields ------------------------------------------------------------------
@@ -443,7 +444,7 @@ def convert_files(fmt: Format, inputs: Sequence[str], values: dict, dir_path: st
                 per_table[os.path.basename(written)[:-4]].append(written)
         tables, removed = {}, []
         levels = {t: pd.concat([_read(p) for p in per_table[t]]) for t in ("specimens", "samples") if per_table[t]}
-        doubt = naming_warning(fmt, levels)
+        doubt, naming = naming_warning(fmt, levels), naming_note(levels)
         if append:
             # only the tables this conversion adds to: the others (ages, criteria, a contribution's own
             # tables) are not rewritten
@@ -477,7 +478,7 @@ def convert_files(fmt: Format, inputs: Sequence[str], values: dict, dir_path: st
     read = only or directory_inputs(fmt, inputs[0]) if fmt.takes_directory else inputs
     what = f"{n_ok} of {len(inputs)} files" if failed else (f"{len(read)} files" if len(read) > 1 else os.path.basename(read[0]))
     message = f"{what} converted · {describe_tables(tables)}" + (f" · {len(failed)} failed" if failed else "")
-    result = ConversionResult(True, message, "\n".join(logs), tables, failed, removed, [doubt] if doubt else [])
+    result = ConversionResult(True, message, "\n".join(logs), tables, failed, removed, [doubt] if doubt else [], naming)
     if record and tables:
         if source:
             names = [os.path.join(source, n) for n in only]
@@ -712,6 +713,29 @@ SHAPING_FIELDS = NAMING_FIELDS + ("location", "or_con", "codelist", "experiment"
                                   "norm", "mass_or_vol", "units", "moment_units")
 
 
+def _hierarchy(levels: Dict[str, pd.DataFrame]) -> Optional[pd.DataFrame]:
+    """specimen, sample and site of each specimen a conversion wrote; None where it wrote no such tables."""
+    specimens, samples = levels.get("specimens"), levels.get("samples")
+    if specimens is None or samples is None or not {"specimen", "sample"} <= set(specimens) or \
+            not {"sample", "site"} <= set(samples):
+        return None
+    sites = samples.drop_duplicates("sample").set_index("sample")["site"]
+    out = specimens[["specimen", "sample"]].drop_duplicates()
+    return out.assign(site=out["sample"].map(sites).fillna(""))
+
+
+def naming_note(levels: Dict[str, pd.DataFrame]) -> str:
+    """How the names were read, to compare with how they are built: the number of specimens, samples and sites,
+    and one specimen with its sample and site. '' for a conversion that made no such tables."""
+    names = _hierarchy(levels)
+    if names is None or not len(names):
+        return ""
+    counts = ", ".join(f"{n:,} {level}{'s' if n != 1 else ''}" for level in ("specimen", "sample", "site")
+                       for n in [names[level].nunique()])
+    first = names.iloc[0]
+    return f"{counts}. Example: specimen {first['specimen']}, sample {first['sample']}, site {first['site'] or '(none)'}."
+
+
 def naming_warning(fmt: Format, levels: Dict[str, pd.DataFrame]) -> str:
     """What to say when every specimen became its own sample and its own site, the usual sign of a naming
     convention that does not fit the names; '' otherwise.
@@ -725,18 +749,14 @@ def naming_warning(fmt: Format, levels: Dict[str, pd.DataFrame]) -> str:
     """
     if not any(f.name in NAMING_FIELDS for f in fmt.fields):
         return ""
-    specimens, samples = levels.get("specimens"), levels.get("samples")
-    if specimens is None or samples is None or not {"specimen", "sample"} <= set(specimens) or \
-            not {"sample", "site"} <= set(samples):
+    names = _hierarchy(levels)
+    if names is None:
         return ""
-    n = {specimens["specimen"].nunique(), specimens["sample"].nunique(), samples["site"].nunique()}
+    n = {names[level].nunique() for level in names}
     if len(n) > 1 or n == {1} or n == {0}:
         return ""
-    row = samples.iloc[0]
-    example = specimens.loc[specimens["sample"] == row["sample"], "specimen"]
-    which = f" (specimen {example.iloc[0]}: site {row['site']})" if len(example) else ""
     settings = ", ".join(f"“{f.label}”" for f in fmt.fields if f.name in NAMING_FIELDS and f.label[0] != "…")
-    return (f"Each of the {n.pop()} specimens was assigned its own sample and its own site{which}. If sites include "
+    return (f"Each of the {n.pop()} specimens was assigned its own sample and its own site. If sites include "
             f"several specimens, adjust {settings}.")
 
 

@@ -205,6 +205,8 @@ def main(argv: Optional[Sequence[str]] = None, out=None) -> int:
         print(f"  {name}: {why}", file=out)
     if result.ok:
         print(f"Tables written to {dir_path}", file=out)
+        if result.naming:
+            print(f"Names: {result.naming}", file=out)
         for text in result.warnings:
             print(f"Check: {text}", file=out)
         for text, count in reg.printed_warnings(result.log):

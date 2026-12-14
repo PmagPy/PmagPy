@@ -36,7 +36,7 @@ in; issues are public, so no file name or setting is put there.
 ## Building and checking it
 
 ```
-pip install -e '.[apps]' "panel==1.11.2"        # the Panel named in build_web_convert.py
+pip install -r setup_scripts/web_convert_requirements.txt      # in an environment of its own
 python setup_scripts/build_web_convert.py       # dist/web_convert/
 python -m http.server -d dist/web_convert       # http://localhost:8000
 ```
@@ -50,7 +50,9 @@ steps, reading the downloads back with the PmagPy it runs under, and then
 through every example of the registry, whose tables must be the ones native
 Python makes. The *web-convert* workflow does both on every change to the
 converters or the pages, and keeps the site it built as an artifact. It does
-not publish it.
+not publish it: the [PmagPy/convert](https://github.com/PmagPy/convert)
+repository does, from the newest commit that passed here, when its *publish*
+workflow is started.
 
 ## What to know
 
@@ -66,6 +68,7 @@ not publish it.
   pages on other sites (no CORS headers, December 2026), so the visitor takes
   the file to MagIC's upload page. For the same reason validation uses the data
   model and vocabularies bundled with PmagPy: they are as recent as the build.
-* **Versions are pinned** in `build_web_convert.py`. Panel decides which Pyodide
+* **Versions are pinned** in `web_convert_requirements.txt` and, for what the page itself
+  takes from PyPI, in `build_web_convert.py`. Panel decides which Pyodide
   and Bokeh go with it, and what comes from PyPI is held there; change them
   together and run the check.

@@ -208,6 +208,42 @@ class TestEnrich:
         assert (row.get("age", ""), row["age_low"], row["age_high"], row["lithologies"]) == ("", "1100", "1110", "Basalt")
         assert view.left == {} and view.next_btn.visible
 
+    def test_methods_are_chosen_by_name_and_go_to_the_samples(self, converted):
+        converted.turn_to("describe")
+        view = converted.enrich
+        assert "recommended: sampling, orientation methods" in view.checklist.object
+        assert view.methods["orientation"].value == ["SO-CMD-NORTH"]          # as the converter wrote it
+        assert view.methods["sampling"].options["Field drilling (hand-held drill) (FS-FD)"] == "FS-FD"
+        view.methods["sampling"].value, view.methods["orientation"].value = ["FS-FD"], ["SO-CMD-NORTH", "SO-SUN"]
+        assert view._apply(), view.form_msg.object
+        assert set(mm.read_table(converted.study, "samples")["method_codes"]) == {"FS-FD:SO-CMD-NORTH:SO-SUN"}
+        assert "SO-SUN" in mm.read_table(converted.study, "sites")["method_codes"].iloc[0]
+        assert "recommended" not in view.checklist.object
+
+    def test_values_outside_the_vocabulary_are_replaced_on_the_page(self, converted):
+        converted.turn_to("describe")
+        view = converted.enrich
+        assert not view.terms_card.visible
+        site = mm.read_table(converted.study, "sites")["site"].iloc[0]
+        view.take_sheet(pd.DataFrame({"Site": [site], "Rock type": ["basaltt"], "Geologic type": ["pillow"]}), "field.csv")
+        view._import()
+        assert view.terms_card.visible
+        boxes = dict(zip([t.value for t in view.terms], view.term_inputs))
+        assert boxes["basaltt"].value == "Basalt" and boxes["pillow"].value == ""          # filled in only when it is sure
+        boxes["pillow"].value = "Lava Flow"
+        assert view._replace_terms() and not view.terms_card.visible
+        row = mm.read_table(converted.study, "sites").iloc[0]
+        assert (row["lithologies"], row["geologic_types"]) == ("Basalt", "Lava Flow")
+
+    def test_tables_that_did_not_change_are_validated_once(self, converted, monkeypatch):
+        calls = []
+        work = mp._validation_problems
+        monkeypatch.setattr(mp, "_VALIDATED", type(mp._VALIDATED)())
+        monkeypatch.setattr(mp, "_validation_problems", lambda d: calls.append(d) or work(d))
+        for step in ("describe", "validate", "download", "describe"):
+            converted.turn_to(step)
+        assert len(calls) == 1
+
     def test_sites_that_differ_keep_what_they_have(self, page):
         page.open_example()
         page.convert.form.widgets["samp_con"].value = "5"                     # nine sites

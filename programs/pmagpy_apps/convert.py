@@ -50,7 +50,7 @@ from pmagpy_panel.theme import MUTED_STYLE
 from pmagpy_panel.widgets import LayoutHold, fold
 from .home import CSS, shorten_home
 from .inventory import Inventory, take_inventory
-from .validation import TABLES as VALIDATED_TABLES, VALIDATION_CSS, summary, summary_html, verdict
+from .validation import TABLES as VALIDATED_TABLES, VALIDATION_CSS, distinct, summary, summary_html, verdict
 
 FAIL_COLOR = "#c0392b"
 OK_COLOR = "#1a7f5a"
@@ -283,7 +283,8 @@ class ConvertView:
 
     def _advise(self, fmt: Format, result, values: dict, given) -> None:
         """Under the result: the registry's warnings and the converter's, and the options that shape it and were left at their defaults."""
-        lines = [f'<div style="color:{WARN_COLOR}"><b>Check sample and site names.</b> {html.escape(text)} '
+        lines = [f'<div style="margin-bottom:4px"><b>Names:</b> {html.escape(result.naming)}</div>'] if result.naming else []
+        lines += [f'<div style="color:{WARN_COLOR}"><b>Check sample and site names.</b> {html.escape(text)} '
                  "Converting again replaces the tables.</div>"
                  for text in result.warnings]
         said = printed_warnings(in_folder(result.log, self.folder))
@@ -481,7 +482,7 @@ class ConvertView:
             self.validation.object = f'<div style="{MUTED_STYLE}">Not validated: {html.escape(str(err))}</div>'
             self.validation.visible = True
             return
-        rows = summary(problems, directory)
+        rows = summary(distinct(problems), directory)
         failing = any(r["error_rows"] or r["table_errors"] for r in rows)
         self.validation.object = (f'<div style="margin-top:10px;color:{FAIL_COLOR if failing else OK_COLOR}">'
                                   f'{html.escape(verdict(rows))}</div>' + summary_html(rows))
