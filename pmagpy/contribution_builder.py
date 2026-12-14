@@ -1791,12 +1791,19 @@ class MagicDataFrame(object):
         # or with actual data
         ignore_cols = [col for col in ignore_cols if col in self.df.columns]
         relevant_df = self.df.drop(ignore_cols, axis=1)
+        if self.dtype == 'samples' and 'method_codes' in relevant_df.columns:
+            # SO-NO alone (unknown orientation method) is what the converters give a
+            # sample they know nothing about; it is not data
+            relevant_df['method_codes'] = relevant_df['method_codes'].where(
+                relevant_df['method_codes'] != 'SO-NO')
         cond2 = relevant_df.notnull().any(axis=1)
         orig_len = len(self.df)
         new_df = self.df[cond1 | cond2]
         # make sure we haven't lost anything important
-        if any(unique_index.difference(new_df.index.unique())):
-                cond1 = ~self.df.index.duplicated(keep="first")
+        lost = unique_index.difference(new_df.index.unique())
+        if len(lost):
+            # keep the first row of those items only, not the empty rows of the others
+            cond1 = cond1 | (self.df.index.isin(lost) & ~self.df.index.duplicated(keep="first"))
         self.df = self.df[cond1 | cond2]
         end_len = len(self.df)
         removed = orig_len - end_len

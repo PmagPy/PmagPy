@@ -104,9 +104,9 @@ class TestAgm:
         assert len(meas) == len(raw)
         assert set(meas['method_codes']) == {'LP-HYS'}
         assert set(meas['specimen']) == {'IS01a-1'}
-        # +1.201200E+04,+4.575500E+04: Oe to T, emu to Am^2
+        # +1.201200E+04,+4.575500E+04: Oe to T, microemu (a range of 5E+04 in the header) to Am^2
         assert list(meas['meas_field_dc']) == pytest.approx([field * 1e-4 for field, _ in raw], rel=1e-3)
-        assert list(meas['magn_moment']) == pytest.approx([moment * 1e-3 for _, moment in raw], rel=1e-3)
+        assert list(meas['magn_moment']) == pytest.approx([moment * 1e-9 for _, moment in raw], rel=1e-3)
 
     def test_backfield(self, run):
         meas_file, out = run('agm_irm', lambda out: convert.agm(
@@ -121,7 +121,7 @@ class TestAgm:
         # A line is the field, the moment in the field and the remanence
         assert list(meas['treat_dc_field']) == pytest.approx([row[0] * 1e-4 for row in raw], rel=1e-3)
         assert set(meas['meas_field_dc']) == {0}
-        assert list(meas['magn_moment']) == pytest.approx([row[2] * 1e-3 for row in raw], rel=1e-3)
+        assert list(meas['magn_moment']) == pytest.approx([row[2] * 1e-9 for row in raw], rel=1e-3)
 
     def test_old_format_found_from_the_header(self, run):
         """a "Model 2900 ASCII Data File" is read without fmt='old' (the default fmt is 'new')"""
@@ -130,7 +130,16 @@ class TestAgm:
             specimen='IS01a-1'))
         meas = read_table(os.path.join(out, 'IS01a-1.magic'))
         raw = data_lines(os.path.join(AGM_DIR, 'agm_magic_example.irm'))
-        assert list(meas['magn_moment']) == pytest.approx([row[2] * 1e-3 for row in raw], rel=1e-3)
+        assert list(meas['magn_moment']) == pytest.approx([row[2] * 1e-9 for row in raw], rel=1e-3)
+
+    def test_one_specimen_measured_in_emu_and_in_microemu(self, run):
+        """IS02a was measured with ranges of 0.1 (emu) and 1E+05 (microemu): its loops agree to a factor of 2"""
+        largest = []
+        for name in ('IS02a-1.agm', 'IS02a-2.agm'):
+            meas_file, out = run(name, lambda out, name=name: convert.agm(
+                name, input_dir_path=os.path.join(AGM_DIR, 'agm_directory'), dir_path=out, specimen='IS02a'))
+            largest.append(read_table(os.path.join(out, 'IS02a.magic'))['magn_moment'].abs().max())
+        assert 0.5 < largest[0] / largest[1] < 2
 
     def test_backfield_without_remanence_column_stops(self, run, tmp_path):
         """a 2900 ASCII back-field file with only field and moment is refused, not read as remanence"""
