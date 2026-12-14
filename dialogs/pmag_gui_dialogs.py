@@ -1250,6 +1250,7 @@ class convert_HUJI_files_to_MagIC(convert_files_to_MagIC):
             return False
         cooling_rate = self.cooling_rate.GetValue() or 0
         if cooling_rate:
+            options['CR_cooling_times'] = cooling_rate
             experiment_type = experiment_type + " " + cooling_rate
         lab_field = self.bSizer3.return_value()
         if not lab_field:
