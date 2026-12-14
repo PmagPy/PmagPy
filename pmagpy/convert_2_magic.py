@@ -2161,8 +2161,11 @@ def bgc(mag_file, dir_path=".", input_dir_path="",
         meth_code = meth_code + ":SO-CMD-NORTH" if meth_code else "SO-CMD-NORTH"
     bed_dip = line_items[3]
     sample_bed_azimuth = line_items[4]
-    lon = '%.6f' % (float(line_items[5]) % 360)
-    lat = '%.6f' % float(line_items[6])
+    lon, lat = line_items[5].strip(), line_items[6].strip()
+    if lon:
+        lon = '%.6f' % (float(lon) % 360)
+    if lat:
+        lat = '%.6f' % float(lat)
     tmp_volume = float(line_items[7])
     if tmp_volume != 0.0:
         volume = tmp_volume * 1e-6
@@ -5114,6 +5117,11 @@ def huji(magfile="", dir_path=".", input_dir_path="", datafile="", codelist="",
                         MeasRec["treat_dc_field_theta"] = '0'
                     else:
                         index = int(treatment[1][0])
+                        if index != 7 and index > len(CR_cooling_times):
+                            message = "specimen {} has step {} but only {} CR_cooling_times were given".format(
+                                specimen, ".".join(treatment), len(CR_cooling_times))
+                            print("-E- " + message)
+                            return False, message
                         if index == 7:  # alteration check as final measurement
                             meas_type = "LT-PTRM-I:LP-CR-TRM"
                             CR_cooling_time = CR_cooling_times[-1]
@@ -9813,6 +9821,11 @@ def ldeo(magfile, dir_path=".", input_dir_path="",
 
     if demag == "T" and "ANI" in codes:
         methcode = "LP-AN-TRM"
+    if demag not in ("AF", "T") and (codes != ["N"] or coil):
+        # only AF and T (or TRM) steps are read: any other file would be averaged into one NRM
+        message = "codelist {} has no step type the LDEO converter reads (AF, T, TRM or N)".format(codelist)
+        print("-E- " + message)
+        return False, message
     if demag == "AF" and "ANI" in codes:
         # the AARM branch below reads a position code from the treatment that is never
         # parsed (it raised a NameError), and the LDEO coding of AARM positions is not
@@ -10758,7 +10771,10 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
                             if Experiment_Type in ['TH-D']:
                                 # the NRM step (found above, or a treatment of 0) is LT-NO
                                 lab_protocols_string = "LP-DIR-T"
-                                if lab_treatment == "LT-NO" or float(treatment) == 0:
+                                # (an AF cleaning step before the heatings stays LT-AF-Z)
+                                if lab_treatment == "LT-AF-Z" and float(treatment) == 0:
+                                    pass
+                                elif lab_treatment == "LT-NO" or float(treatment) == 0:
                                     lab_treatment = "LT-NO"
                                 else:
                                     lab_treatment = "LT-T-Z"
