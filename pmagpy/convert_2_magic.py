@@ -8165,16 +8165,157 @@ def irm(mag_file, output_dir_path="./", input_dir_path="./", citation="This stud
 
 ### JR6_jr6_magic conversion
 
-def _jr6_sample_conflicts(conflicts, what):
+def _agico_orientation(azimuth, dip, P2, P3):
+    """
+    Azimuth and dip of the 12 o'clock line of the frontal side of a core from
+    the angles entered in AGICO software and the orientation parameters
+    (Remasoft manual, "Orientation parameters").
+
+    Parameters
+    ----------
+    azimuth : float
+        azimuth of the direction at P3 o'clock
+    dip : float
+        dip of the frontal side (P2 = 0) or plunge of the core axis (P2 = 90)
+    P2 : int
+        0 or 90
+    P3 : int
+        12, 3, 6 or 9
+
+    Returns
+    -------
+    tuple : (azimuth, dip) in the MagIC convention
+    """
+    azimuth = (azimuth + 30. * (12 - P3)) % 360.
+    if P2 == 90:
+        dip = dip - 90.
+    else:
+        dip = -dip
+    return azimuth, dip
+
+
+def _jr6_orientation(specimen, angles, bedding, params):
+    """
+    Orientation of a measurement in a .jr6 file or a REMA6 printout, for
+    jr6_jr6 and jr6_txt (see the docstring of jr6_jr6).
+
+    Parameters
+    ----------
+    specimen : str
+        specimen name, for the messages
+    angles : (float, float)
+        the sample azimuth and dip as entered
+    bedding : (float, float)
+        azimuth and dip of the first foliation as entered
+    params : (int, int, int, int)
+        orientation parameters P1-P4
+
+    Returns
+    -------
+    tuple : ((azimuth, dip, bed_dip_direction, bed_dip), dec_rotation, message)
+        dec_rotation takes declinations from the fiducial mark to the 12
+        o'clock line; the bedding is blank if its dip is 0; message is empty
+        unless the parameters are not supported
+    """
+    P1, P2, P3, P4 = params
+    if P1 not in (12, 3, 6, 9) or P3 not in (12, 3, 6, 9) or P2 not in (0, 90):
+        return None, None, '{}: orientation parameters P1-P3 = {} {} {} are not supported'.format(
+            specimen, P1, P2, P3)
+    azimuth, dip = _agico_orientation(angles[0], angles[1], P2, P3)
+    # bedding: P4 = 0 if the first foliation field is the dip direction, 90 if it
+    # is the strike (right-hand rule); a dip of 0 is no bedding, as in REMA6 and Remasoft
+    bed_dip_direction, bed_dip = "", ""
+    if bedding[1] != 0:
+        if P4 not in (0, 90):
+            return None, None, '{}: orientation parameter P4 = {} is not supported'.format(specimen, P4)
+        bed_dip_direction, bed_dip = (bedding[0] + P4) % 360., bedding[1]
+    return (azimuth, dip, bed_dip_direction, bed_dip), 30. * (P1 % 12), ''
+
+
+def _jr6_treatment(label, meth_code):
+    """
+    Treatment of a JR6 step label: NRM or 0; A10, AD10 or 10 mT; T100, TD100
+    or 100 C; a number alone if meth_code is LP-DIR-AF or LP-DIR-T.
+
+    Returns
+    -------
+    tuple : ((lab treatment code, treat_temp in kelvin, treat_ac_field in tesla),
+        message); message is empty unless the label is not one of these
+    """
+    if label in ('NRM', '0'):
+        return ("LT-NO", '%8.3e' % (273), '0'), ''
+    number = r'(\d+\.?\d*|\.\d+)'
+    af = re.match(r'AD?\s*' + number + '$', label) or re.match(number + r'\s*mT$', label)
+    thermal = re.match(r'TD?\s*(-?\d+\.?\d*)$', label) or re.match(r'(-?\d+\.?\d*)\s*\xb0?\s*C$', label)
+    unlabelled = re.match(number + '$', label)
+    if unlabelled and meth_code == 'LP-DIR-AF':
+        af = unlabelled
+    elif unlabelled and meth_code == 'LP-DIR-T':
+        thermal = unlabelled
+    if af:
+        return ("LT-AF-Z", '%8.3e' % (273), '%8.3e' % (float(af.group(1))*1e-3)), ''  # mT to tesla
+    if thermal:
+        return ("LT-T-Z", '%8.3e' % (float(thermal.group(1))+273.), '0'), ''  # C to kelvin
+    # need to add IRM, and ARM options
+    return None, ('measurement type unknown: {}; the steps read are NRM, AF (A10, AD10, 10 mT) and thermal '
+                  '(T100, TD100, 100 C), or numbers alone with meth_code LP-DIR-AF or LP-DIR-T').format(label)
+
+
+def _jr6_read_line(line):
+    """
+    Values of a line of a .jr6 file.
+
+    REMA6 writes fields of fixed width, with the numbers right-aligned: names
+    and step labels can contain spaces, and full fields run together
+    (-9.29-10.65). Lines in which a number does not end at the end of its field
+    (edited files, other software) are read as separated by white space, where
+    only a minus sign can start a number without a space before it, and the
+    step label can end in a unit (20 C). Lines with tabs are split at the tabs.
+
+    Parameters
+    ----------
+    line : str
+
+    Returns
+    -------
+    list : specimen, step, the three components, exponent, azimuth, dip,
+        foliation (2), lineation (2), P1-P4 and precision; None if the line
+        cannot be read
+    """
+    widths = [10, 8, 6, 6, 6, 4, 4, 4, 4, 4, 4, 4, 3, 3, 3, 3, 4]
+    data_types = [str] * 2 + [float] * 3 + [int] + [float] * 6 + [int] * 4 + [float]
+    line = line.rstrip()
+    readings = []
+    if '\t' in line:
+        readings.append(line.split('\t'))
+    else:
+        ends = np.cumsum(widths)
+        fields = [line[end-width:end] for width, end in zip(widths, ends)]
+        if all(field[-1:].strip() for field in fields[2:]):
+            readings.append(fields)
+        separated = re.match(r'\s*(\S+)\s+(\S+(?:\s+(?:\xb0?C|mT))?)\s+(-?[\d.]+)'
+                             + r'(?:\s+|(?=-))(-?[\d.]+)' * 14 + r'\s*$', line)
+        if separated:
+            readings.append(separated.groups())
+    for fields in readings:
+        if len(fields) != len(widths):
+            continue
+        try:
+            return [data_type(field.strip()) for data_type, field in zip(data_types, fields)]
+        except ValueError:
+            continue
+    return None
+
+
+def _jr6_sample_conflicts(conflicts):
     """
     The message for jr6_jr6 and jr6_txt when specimens of one sample have
-    different orientations, so that no one sample orientation fits them.
+    different orientations or bedding, so that no one sample orientation fits
+    them.
 
     Parameters
     ----------
     conflicts : list of (specimen, first specimen of the sample, sample)
-    what : str
-        what differs, e.g. 'orientations or bedding'
 
     Returns
     -------
@@ -8183,10 +8324,10 @@ def _jr6_sample_conflicts(conflicts, what):
     pairs = ', '.join('{} and {} (sample {})'.format(*conflict) for conflict in conflicts[:5])
     if len(conflicts) > 5:
         pairs += ' and {} more'.format(len(conflicts) - 5)
-    return ('specimens of one sample have different {}: {}; the sample orientation would be '
+    return ('specimens of one sample have different orientations or bedding: {}; the sample orientation would be '
             'that of the first specimen only. Set specnum so that each sample is named '
             'correctly (specnum=0: every specimen is its own sample; check that the naming '
-            'convention samp_con still gives the right sites)').format(what, pairs)
+            'convention samp_con still gives the right sites)').format(pairs)
 
 
 def jr6_jr6(mag_file, dir_path=".", input_dir_path="",
@@ -8236,7 +8377,12 @@ def jr6_jr6(mag_file, dir_path=".", input_dir_path="",
     volume : float
         volume in ccs, default 12
     JR : bool
-        IODP samples were measured on the JOIDES RESOLUTION, default False
+        IODP samples measured on the JOIDES Resolution, in files with the
+        three components written as -z, y, x instead of x, y, z, default
+        False. The other fields are assumed to be the same, each sample is a
+        site (samp_con='5') and FS-C-DRILL-IODP:SP-SS-C:SO-V is added to
+        meth_code. This layout has not been checked against a file: the .jr6
+        files of IODP Expedition 402 have x, y, z and are read without JR
     user : str
         user name, default ""
 
@@ -8257,6 +8403,14 @@ def jr6_jr6(mag_file, dir_path=".", input_dir_path="",
         [6] site is entered under a separate column -- NOT CURRENTLY SUPPORTED
         [7-Z] [XXXX]YYY:  XXXX is site designation with Z characters with sample name XXXXYYYY
 
+    File:
+        REMA6 writes fields of fixed width. Lines separated by tabs, and lines
+        whose numbers do not end at the end of their fields, are read as
+        separated by tabs or spaces. If a line cannot be read, the conversion
+        stops and names it.
+        The steps read are NRM, AF (A10, AD10, 10 mT) and thermal (T100, TD100,
+        100 C), and numbers alone if meth_code is LP-DIR-AF or LP-DIR-T.
+
     Orientation:
         Each line gives the sample azimuth and dip, the bedding (foliation)
         and the AGICO orientation parameters P1-P4, which are read as in rs3:
@@ -8266,9 +8420,10 @@ def jr6_jr6(mag_file, dir_path=".", input_dir_path="",
         that they refer to that line (rs3 instead turns the azimuth and dip
         to the fiducial mark; the geographic directions are the same); P4 is 0 if
         the first bedding field is the dip direction, 90 if it is the strike
-        (right-hand rule, dip direction = strike + 90). A bedding dip of 0 is
-        read as no bedding (REMA6 writes 0 0 when none was entered) and
-        bed_dip_direction and bed_dip are left blank. The sample takes the
+        (right-hand rule, dip direction = strike + 90). P1 and P3 must be 12,
+        3, 6 or 9, P2 0 or 90, and so must P4 if there is bedding. A bedding
+        dip of 0 is read as no bedding (REMA6 writes 0 0 when none was
+        entered) and bed_dip_direction and bed_dip are left blank. The sample takes the
         orientation and bedding of its first line. If another specimen of the
         same sample (as named with specnum) starts with a different
         orientation or bedding, the conversion stops and names the specimens:
@@ -8313,54 +8468,30 @@ def jr6_jr6(mag_file, dir_path=".", input_dir_path="",
         print(message)
         return False, message
 
-    with open(mag_file,"r") as fin:
-        # the same fixed-width fields in both layouts; on the JOIDES Resolution
-        # the three moment components are written as -z, y, x
-        char_count= [10,8,6,6,6,4,4,4,4,4,4,4,3,3,3,3,4]
-        data_type = [str,str,np.float32,np.float32,np.float32,np.int8,np.float32,np.float32,np.float32,np.float32,np.float32,np.float32,np.int8,np.int8,np.int8,np.int8,np.float32]
-        if not JR:
-            data_dict = {'specimen':[], #10 character
-                         'step':[], #8 character
-                         'x':[], #6 character
-                         'y':[], #6 character
-                         'z':[], #6 character
-                         'expon':[], #4 character
-                         'azimuth':[], #4 character
-                         'dip':[], #4 character
-                         'foliation_azimuth_of_dip':[], #4 character
-                         'foliation_dip':[], #4 character
-                         'lineation_trend':[], #4 character
-                         'lineation_plunge':[], #4 character
-                         'param1':[], #3 character | orientation parameter
-                         'param2':[], #3 character | orientation parameter
-                         'param3':[], #3 character | orientation parameter
-                         'param4':[], #3 character | orientation parameter
-                         'dir_csd':[]} #4 character
-        else:
-            data_dict = {'specimen':[],
-                         'step':[],
-                         'negz':[],
-                         'y':[],
-                         'x':[],
-                         'expon':[],
-                         'azimuth':[],
-                         'dip':[],
-                         'foliation_azimuth_of_dip':[],
-                         'foliation_dip':[],
-                         'lineation_trend':[],
-                         'lineation_plunge':[],
-                         'param1':[],
-                         'param2':[],
-                         'param3':[],
-                         'param4':[],
-                         'dir_csd':[]}
-        for lc,line in enumerate(fin.readlines()):
-            pc = 0
-            for cc,dt,name in zip(char_count,data_type,data_dict.keys()):
-                try: data_dict[name].append(dt(line[pc:pc+cc].strip())) #try float conversion
-                except ValueError: raise ValueError("Problem in JR6 data file on line %d. Error converting data to correct datatype for processing, recieved %s for field %s, was expecting type %s"%(lc+1, line[pc:pc+cc].strip(), str(name),str(dt)))
-                pc += cc
-        data = pd.DataFrame(data_dict)
+    # the three moment components are written as -z, y, x on the JOIDES Resolution
+    components = ['negz', 'y', 'x'] if JR else ['x', 'y', 'z']
+    columns = ['specimen', 'step'] + components + [
+        'expon', 'azimuth', 'dip', 'foliation_azimuth_of_dip', 'foliation_dip',
+        'lineation_trend', 'lineation_plunge', 'param1', 'param2', 'param3', 'param4', 'dir_csd']
+    rows = []
+    for line_number, line in enumerate(pmag.open_file(mag_file), start=1):
+        # REMA6 files can have null characters in place of the end of a line
+        for record in line.split('\x00'):
+            if not record.strip():
+                continue
+            values = _jr6_read_line(record)
+            if values is None:
+                message = ('{}: line {} cannot be read; a .jr6 line has the specimen, the step, 3 components, '
+                           'the exponent, azimuth, dip, 4 bedding and lineation angles, P1-P4 and the '
+                           'precision: {}').format(os.path.basename(mag_file), line_number, record.rstrip())
+                print('-E- ' + message)
+                return False, message
+            rows.append(values)
+    if not rows:
+        print('No data')
+        return False, "no data in {}".format(mag_file)
+    data = pd.DataFrame(rows, columns=columns)
+    data[components] = data[components].astype(np.float32)
 
     if JR:
         data['z'] = -data['negz']
@@ -8386,33 +8517,12 @@ def jr6_jr6(mag_file, dir_path=".", input_dir_path="",
         else:
             sample = specimen
         site = pmag.parse_site(sample, samp_con, Z)
-        if row['param3']==3:
-            row['azimuth']=(row['azimuth']-90)%360
-        if row['param3']==6:
-            row['azimuth']=(row['azimuth']+180)%360
-        if row['param3']==9:
-            row['azimuth']=(row['azimuth']+90)%360
-        if row['param3']==12:
-            row['azimuth']=row['azimuth']
-        if row['param2']==90:
-            row['dip']=row['dip']-90
-        if row['param2']==0:
-            row['dip']=-row['dip']
-        # bedding: P4 = 0 if the first foliation field is the dip direction, 90 if it
-        # is the strike (right-hand rule); a dip of 0 is no bedding, as in REMA6 and Remasoft
-        bed_dip_direction, bed_dip = "", ""
-        if row['foliation_dip'] != 0:
-            if row['param4'] == 0:
-                bed_dip_direction = float(row['foliation_azimuth_of_dip']) % 360.
-            elif row['param4'] == 90:
-                bed_dip_direction = (float(row['foliation_azimuth_of_dip']) + 90.) % 360.
-            else:
-                message = '{}: orientation parameter P4 = {} is not supported'.format(
-                    specimen, row['param4'])
-                print(message)
-                return False, message
-            bed_dip = float(row['foliation_dip'])
-        orientation = (float(row['azimuth']) % 360., float(row['dip']), bed_dip_direction, bed_dip)
+        orientation, dec_rotation, message = _jr6_orientation(
+            specimen, (row['azimuth'], row['dip']), (row['foliation_azimuth_of_dip'], row['foliation_dip']),
+            (row['param1'], row['param2'], row['param3'], row['param4']))
+        if message:
+            print('-E- ' + message)
+            return False, message
         if specimen != "" and specimen not in [x['specimen'] if 'specimen' in list(x.keys()) else "" for x in SpecRecs]:
             SpecRec['specimen'] = specimen
             SpecRec['sample'] = sample
@@ -8425,10 +8535,8 @@ def jr6_jr6(mag_file, dir_path=".", input_dir_path="",
             SampRec['site'] = site
             SampRec["citations"] = "This study"
             SampRec["analysts"] = user
-            SampRec['azimuth'] = row['azimuth']
-            SampRec['dip'] = row['dip']
-            SampRec['bed_dip_direction'] = bed_dip_direction
-            SampRec['bed_dip'] = bed_dip
+            (SampRec['azimuth'], SampRec['dip'],
+             SampRec['bed_dip_direction'], SampRec['bed_dip']) = orientation
             SampRec['method_codes'] = meth_code
             SampRecs.append(SampRec)
             orientations[sample] = orientation
@@ -8464,68 +8572,26 @@ def jr6_jr6(mag_file, dir_path=".", input_dir_path="",
         MeasRec["analysts"] = user
         MeasRec["specimen"] = specimen
         MeasRec['software_packages'] = version_num
-        MeasRec["treat_temp"] = '%8.3e' % (273)  # room temp in kelvin
         MeasRec["meas_temp"] = '%8.3e' % (273)  # room temp in kelvin
         MeasRec["quality"] = 'g'
         MeasRec["standard"] = 'u'
         MeasRec["treat_step_num"] = 0
-        MeasRec["treat_ac_field"] = '0'
-        # step labels with a unit after the value (20 C, 100 mT), which REMA6
-        # writes when set to do so, are read as T20, A100
-        step = str(row['step'])
-        if step.endswith('mT') and step[:-2].strip().replace('.', '', 1).isdigit():
-            row['step'] = 'A' + step[:-2].strip()
-        elif step.endswith('C') and step[:-1].rstrip(' \xb0').replace('.', '', 1).isdigit():
-            row['step'] = 'T' + step[:-1].rstrip(' \xb0')
-        if row['step'] == 'NRM' or row['step']=='0':
-            meas_type = "LT-NO"
-        elif meth_code=='LP-DIR-T' and str(row['step']).replace('.', '', 1).isdigit():
-            meas_type = "LT-T-Z"
-            treat = float(row['step'])
-            MeasRec["treat_temp"] = '%8.3e' % (treat+273.)  # temp in kelvin
-        elif 'AD' in str(row['step']):
-            meas_type = "LT-AF-Z"
-            treat = float(row['step'][2:])
-            MeasRec["treat_ac_field"] = '%8.3e' % (
-                treat*1e-3)  # convert from mT to tesla
-        elif str(row['step'])[0] == 'A':
-            meas_type = "LT-AF-Z"
-            treat = float(row['step'][1:])
-            MeasRec["treat_ac_field"] = '%8.3e' % (
-                treat*1e-3)  # convert from mT to tesla
-        elif str(row['step'])[:2] == 'TD':
-            meas_type = "LT-T-Z"
-            treat = float(row['step'][2:])
-            MeasRec["treat_temp"] = '%8.3e' % (treat+273.)  # temp in kelvin
-        elif str(row['step'])[0] == 'T':
-            meas_type = "LT-T-Z"
-            treat = float(row['step'][1:])
-            MeasRec["treat_temp"] = '%8.3e' % (treat+273.)  # temp in kelvin
-        elif meth_code=='LP-DIR-AF':
-            meas_type = "LT-AF-Z"
-            treat = float(row['step'])
-            MeasRec["treat_ac_field"] = '%8.3e' % (
-                treat*1e-3)  # convert from mT to tesla
-        else:  # need to add IRM, and ARM options
-            print("measurement type unknown", row['step'])
-            return False, "measurement type unknown: {}".format(row['step'])
+        treatment, message = _jr6_treatment(row['step'], meth_code)
+        if message:
+            print('-E- {}: {}'.format(specimen, message))
+            return False, '{}: {}'.format(specimen, message)
+        meas_type, MeasRec["treat_temp"], MeasRec["treat_ac_field"] = treatment
         MeasRec["magn_moment"] = str(row['magn_moment'])
         MeasRec["magn_volume"] = str(row['magn_volume'])
-        if row['param1']==3: 
-            row['dir_dec']=(row['dir_dec']+90)%360
-        if row['param1']==6: 
-            row['dir_dec']=(row['dir_dec']+180)%360
-        if row['param1']==9: 
-            row['dir_dec']=(row['dir_dec']+270)%360
-        if row['param1']==12: 
-            row['dir_dec']=row['dir_dec']
+        if dec_rotation:
+            row['dir_dec'] = (row['dir_dec'] + dec_rotation) % 360
         MeasRec["dir_dec"] = str(row['dir_dec'])
         MeasRec["dir_inc"] = str(row['dir_inc'])
         MeasRec['method_codes'] = meas_type
         MagRecs.append(MeasRec)
 
     if conflicts:
-        message = _jr6_sample_conflicts(conflicts, 'orientations or bedding')
+        message = _jr6_sample_conflicts(conflicts)
         print('-E- ' + message)
         return False, message
 
@@ -8551,6 +8617,68 @@ def jr6_jr6(mag_file, dir_path=".", input_dir_path="",
 
 ### JR6_txt_magic conversion
 
+def _jr6_txt_blocks(lines):
+    """
+    Measurements of a REMA6 printout. Each is a block of lines that starts with
+    the specimen, the step and the date,
+        BM351 / A7                       12-18-2023
+    followed by lines that start with their names and can be in any order.
+
+    Parameters
+    ----------
+    lines : list of str
+
+    Returns
+    -------
+    tuple : (blocks, message)
+        blocks is a list of dictionaries with the specimen, step and date, the
+        numbers of the lines SPEC.ANGLES, TECT.ANGLES (bedding; 0 0 if there is
+        no such line), O.P: (P1-P4) and SPEC. S. (direction in specimen
+        coordinates), and the Modulus in A/m as text. message is empty unless
+        a block cannot be read.
+    """
+    n_numbers = {'SPEC.ANGLES': 2, 'TECT.ANGLES': 2, 'O.P:': 4, 'SPEC. S.': 2}
+    blocks = []
+    for line in lines:
+        line = line.strip('\x01\x0c \r\n')
+        first_line = re.match(r'(\S.*?)\s+/\s+(\S.*?)\s+(\d+-\d+-\d+)$', line)
+        if first_line:
+            specimen, step, date = first_line.groups()
+            blocks.append({'specimen': specimen, 'step': step, 'date': date})
+            continue
+        if line.startswith('TILT Corr') and blocks and 'TECT.ANGLES' not in blocks[-1]:
+            return [], 'the block {specimen} / {step} {date} has TILT Corr. but no line TECT.ANGLES'.format(**blocks[-1])
+        name = next((name for name in list(n_numbers) + ['Modulus'] if line.startswith(name)), None)
+        if name is None:
+            continue
+        if not blocks:
+            return [], 'no line with specimen, step and date before: {}'.format(line)
+        block = blocks[-1]
+        where = '{} / {} {}'.format(block['specimen'], block['step'], block['date'])
+        if name in block:
+            return [], 'the block {} has two lines {}'.format(where, name)
+        if name == 'Modulus':
+            # 271.2E-03 A/m or 56.28 E-03A/m
+            modulus = re.match(r'Modulus\s+(\d*\.?\d+)\s*(E[+-]\d+)\s*A/m', line)
+            if modulus:
+                block[name] = modulus.group(1) + modulus.group(2)
+        else:
+            number = int if name == 'O.P:' else float
+            try:
+                block[name] = [number(word) for word in line[len(name):].split()[:n_numbers[name]]]
+            except ValueError:
+                pass
+        if len(block.get(name, '')) < n_numbers.get(name, 1):
+            return [], 'the block {} has a line that cannot be read: {}'.format(where, line)
+    for block in blocks:
+        block.setdefault('TECT.ANGLES', [0., 0.])
+        missing = [name for name in list(n_numbers) + ['Modulus'] if name not in block]
+        if missing:
+            return [], 'the block {} / {} {} has no line {}'.format(
+                block['specimen'], block['step'], block['date'], ' or '.join(missing))
+    return blocks, ''
+
+
 def jr6_txt(mag_file, dir_path=".", input_dir_path="",
             meas_file="measurements.txt", spec_file="specimens.txt",
             samp_file="samples.txt", site_file="sites.txt", loc_file="locations.txt",
@@ -8559,6 +8687,11 @@ def jr6_txt(mag_file, dir_path=".", input_dir_path="",
 
     """
     Converts JR6 .txt format files to MagIC measurements format files.
+
+    The files are printouts of AGICO's REMA6, with a block of lines for each
+    measurement. The directions in specimen coordinates (SPEC. S.) are given
+    to the nearest degree; the .jr6 file of the same measurements, read with
+    jr6_jr6, is more precise.
 
     Parameters
     ----------
@@ -8582,7 +8715,7 @@ def jr6_txt(mag_file, dir_path=".", input_dir_path="",
         user name, default ""
     specnum : int
         number of characters to designate a specimen, default 1. If
-        specimens of one sample have different orientations, the
+        specimens of one sample have different orientations or bedding, the
         conversion stops and names them; set specnum=0 to make each
         specimen its own sample
     samp_con : str
@@ -8599,11 +8732,21 @@ def jr6_txt(mag_file, dir_path=".", input_dir_path="",
         volume in ccs, default 12
     timezone : timezone of date/time string in comment string, default UTC
     meth_code : str
-        default "LP-NO"
+        default "LP-NO". Steps that are numbers alone are read with
+        LP-DIR-AF (mT) or LP-DIR-T (degrees C)
 
     Returns
     ---------
     Tuple : (True or False indicating if conversion was successful, meas_file name written)
+
+    Info
+    --------
+    Orientation:
+        The sample azimuth and dip (SPEC.ANGLES), the bedding (the first two
+        numbers of TECT.ANGLES) and the orientation parameters P1-P4 (O.P) are
+        converted as in jr6_jr6, so that the directions written, rotated with
+        the sample azimuth and dip and with the bedding, are those printed as
+        GEOGR.S. and TILT Corr.
 
     """
 
@@ -8628,80 +8771,22 @@ def jr6_txt(mag_file, dir_path=".", input_dir_path="",
     if not os.path.exists(mag_file):
         print("-E- could not find the input file {}".format(mag_file))
         return False, "could not find the input file {}".format(mag_file)
-    data = pmag.open_file(mag_file)
-    # remove garbage/blank lines
-    data = [i for i in data if len(i) >= 5]
-    if not len(data):
+    blocks, message = _jr6_txt_blocks(pmag.open_file(mag_file))
+    if message:
+        message = '{}: {}'.format(os.path.basename(mag_file), message)
+        print('-E- ' + message)
+        return False, message
+    if not blocks:
         print('No data')
         return False, "no data in {}".format(mag_file)
 
-    n = 0
-    end = False
     orientations, warned = {}, []
     first_specimen, conflicts, seen_specimens = {}, [], set()
     # loop through records
-    while not end:
-        first_line = data[n].split()
-        sampleName = first_line[0]
-        demagLevel = first_line[2]
-        date = first_line[3] + ":0:0:0"
-        n += 2
-        third_line = data[n].split()
-        if not third_line[0].startswith('SPEC.ANGLES'):
-            print('third line of a block should start with SPEC.ANGLES')
-            print(third_line)
-            return False, "third line of a block should start with SPEC.ANGLES: {}".format(data[n].strip())
-        specimenAngleDec = third_line[1]
-        specimenAngleInc = third_line[2]
-        n += 4
-        while not data[n].startswith('MEAN'):
-            n += 1
-        mean_line = data[n]
-        Mx = mean_line[1]
-        My = mean_line[2]
-        Mz = mean_line[3]
-        n += 1
-        precision_line = data[n].split()
-        if not precision_line[0].startswith('Modulus'):
-            print('precision line should start with "Modulus"')
-            return False, 'precision line should start with "Modulus": {}'.format(data[n].strip())
-        splitExp = precision_line[2].split('A')
-        intensityVolStr = precision_line[1] + splitExp[0]
-        intensityVol = float(intensityVolStr)
-        # check and see if Prec is too big and messes with the parcing.
-        precisionStr = ''
-        if len(precision_line) == 6:  # normal line
-            precisionStr = precision_line[5][0:-1]
-        else:
-            precisionStr = precision_line[4][0:-1]
-
-        precisionPer = float(precisionStr)
-        precision = intensityVol * precisionPer/100
-        
-        while not data[n].startswith('O.P:'):
-            n += 1
-        orient_params = data[n].split()
-        orient_param1 = orient_params[1]
-        orient_param2 = orient_params[2]
-        orient_param3 = orient_params[3]
-        orient_param4 = orient_params[4]
-
-        while not data[n].startswith('SPEC.'):
-            n += 1
-        specimen_line = data[n].split()
-        specimenDec = specimen_line[2]
-        specimenInc = specimen_line[3]
-        n += 1
-        geographic_line = data[n]
-        if not geographic_line.startswith('GEOGR'):
-            geographic_dec = ''
-            geographic_inc = ''
-        else:
-            geographic_line = geographic_line.split()
-            geographicDec = geographic_line[1]
-            geographicInc = geographic_line[2]
+    for block in blocks:
+        specimen, demagLevel = block['specimen'], block['step']
+        date = block['date'] + ":0:0:0"
         # Add data to various MagIC data tables.
-        specimen = sampleName
         if specnum != 0:
             sample = specimen[:specnum]
         else:
@@ -8717,13 +8802,17 @@ def jr6_txt(mag_file, dir_path=".", input_dir_path="",
             SpecRec["analysts"] = user
             SpecRec['volume'] = volume
             SpecRecs.append(SpecRec)
-        orientation = (float(specimenAngleDec), float(specimenAngleInc), orient_param2, orient_param3)
+        orientation, dec_rotation, message = _jr6_orientation(
+            specimen, block['SPEC.ANGLES'], block['TECT.ANGLES'], block['O.P:'])
+        if message:
+            print('-E- ' + message)
+            return False, message
         if sample in orientations and orientations[sample] != orientation and specimen not in warned:
             warned.append(specimen)
             if specimen not in seen_specimens:
                 conflicts.append((specimen, first_specimen[sample], sample))
             else:
-                print('-W- {} has a different orientation from an earlier block of sample {}; '
+                print('-W- {} has a different orientation or bedding from an earlier block of sample {}; '
                       'the sample keeps the first'.format(specimen, sample))
         seen_specimens.add(specimen)
         if sample != "" and sample not in [x['sample'] if 'sample' in list(x.keys()) else "" for x in SampRecs]:
@@ -8733,21 +8822,8 @@ def jr6_txt(mag_file, dir_path=".", input_dir_path="",
             SampRec['site'] = site
             SampRec["citations"] = "This study"
             SampRec["analysts"] = user
-            # convert to magic orientation
-            if orient_param3 == '12':
-                specimenAngleDec = str(float(specimenAngleDec))
-            if orient_param3 == '3':
-                specimenAngleDec = str((float(specimenAngleDec)-90.0)%360)
-            if orient_param3 == '6':
-                specimenAngleDec = str((float(specimenAngleDec)+180.0)%360)
-            if orient_param3 == '9':
-                specimenAngleDec = str((float(specimenAngleDec)+90.0)%360)                
-            SampRec['azimuth'] = specimenAngleDec
-            if orient_param2 == '90':
-                specimenAngleInc = str(float(specimenAngleInc)-90.0)
-            if orient_param2 == '0':
-                specimenAngleInc = str(float(specimenAngleInc)*-1)
-            SampRec['dip'] = specimenAngleInc
+            (SampRec['azimuth'], SampRec['dip'],
+             SampRec['bed_dip_direction'], SampRec['bed_dip']) = orientation
             SampRec['method_codes'] = meth_code
             SampRecs.append(SampRec)
         if site != "" and site not in [x['site'] if 'site' in list(x.keys()) else "" for x in SiteRecs]:
@@ -8769,7 +8845,12 @@ def jr6_txt(mag_file, dir_path=".", input_dir_path="",
             LocRecs.append(LocRec)
 
         local = pytz.timezone(timezone)
-        naive = datetime.datetime.strptime(date, "%m-%d-%Y:%H:%M:%S")
+        try:
+            naive = datetime.datetime.strptime(date, "%m-%d-%Y:%H:%M:%S")
+        except ValueError:
+            message = '{} / {}: the date {} is not month-day-year'.format(specimen, demagLevel, block['date'])
+            print('-E- ' + message)
+            return False, message
         local_dt = local.localize(naive, is_dst=None)
         utc_dt = local_dt.astimezone(pytz.utc)
         timestamp = utc_dt.strftime("%Y-%m-%dT%H:%M:%S")+"Z"
@@ -8778,51 +8859,27 @@ def jr6_txt(mag_file, dir_path=".", input_dir_path="",
         MeasRec['description'] = ''
         MeasRec["citations"] = "This study"
         MeasRec['software_packages'] = version_num
-        MeasRec["treat_temp"] = '%8.3e' % (273)  # room temp in kelvin
         MeasRec["meas_temp"] = '%8.3e' % (273)  # room temp in kelvin
         MeasRec["quality"] = 'g'
         MeasRec["standard"] = 'u'
         MeasRec["treat_step_num"] = 0
-        MeasRec["treat_ac_field"] = '0'
-        if demagLevel == 'NRM':
-            meas_type = "LT-NO"
-        elif demagLevel[0] == 'A':
-            if demagLevel[:2] == 'AD':
-                treat = float(demagLevel[2:])
-            else:
-                treat = float(demagLevel[1:])
-            meas_type = "LT-AF-Z"
-            MeasRec["treat_ac_field"] = '%8.3e' % (
-                treat*1e-3)  # convert from mT to tesla
-        elif demagLevel[0] == 'T':
-            meas_type = "LT-T-Z"
-            treat = float(demagLevel[1:])
-            MeasRec["treat_temp"] = '%8.3e' % (treat+273.)  # temp in kelvin
-        else:
-            print("measurement type unknown", demagLevel)
-            return False, "measurement type unknown"
-
-        MeasRec["magn_moment"] = str(intensityVol*volume)  # Am^2
-        MeasRec["magn_volume"] = intensityVolStr  # A/m
-        MeasRec["dir_dec"] = specimenDec
-        MeasRec["dir_inc"] = specimenInc
+        treatment, message = _jr6_treatment(demagLevel, meth_code)
+        if message:
+            print('-E- {}: {}'.format(specimen, message))
+            return False, '{}: {}'.format(specimen, message)
+        meas_type, MeasRec["treat_temp"], MeasRec["treat_ac_field"] = treatment
+        specimenDec, specimenInc = block['SPEC. S.']
+        if dec_rotation:
+            specimenDec = (specimenDec + dec_rotation) % 360.
+        MeasRec["magn_moment"] = str(float(block['Modulus'])*volume)  # Am^2
+        MeasRec["magn_volume"] = block['Modulus']  # A/m
+        MeasRec["dir_dec"] = '%g' % specimenDec
+        MeasRec["dir_inc"] = '%g' % specimenInc
         MeasRec['method_codes'] = meas_type
         MeasRecs.append(MeasRec)
 
-        # ignore all the rest of the special characters. Some data files not consistently formatted.
-        n += 1
-        while n < len(data) and ((len(data[n]) <= 5 and data[n] != '') or data[n].startswith('----')):
-            n += 1
-            if n >= len(data):
-                break
-        if n >= len(data):
-            # we're done!
-            end = True
-
-        # end of data while loop
-
     if conflicts:
-        message = _jr6_sample_conflicts(conflicts, 'orientations')
+        message = _jr6_sample_conflicts(conflicts)
         print('-E- ' + message)
         return False, message
 
@@ -12541,11 +12598,7 @@ def rs3(mag_file="", dir_path=".", input_dir_path="",
                 print(message)
                 return False, message
             # the 12 o'clock line of the frontal side of the core
-            azimuth = (float(head['SDec']) - 30. * P3) % 360.
-            if P2 == 90:
-                dip = float(head['SInc']) - 90.
-            else:
-                dip = -float(head['SInc'])
+            azimuth, dip = _agico_orientation(float(head['SDec']), float(head['SInc']), P2, P3)
             # the specimen X axis (fiducial mark) is at P1 o'clock
             if P1 == 6:
                 azimuth, dip = (azimuth + 180.) % 360., -dip
@@ -14035,11 +14088,7 @@ def sufar4(ascfile, meas_output='measurements.txt', spec_infile=None,
                 labaz, labdip = lab_orientation[0] % 360., lab_orientation[1]
             else:
                 # azimuth and dip of the 12 o'clock line of the frontal side
-                labaz = (field_az - 30. * P3) % 360.
-                if P2 == 90:
-                    labdip = field_dip - 90.
-                else:
-                    labdip = -field_dip
+                labaz, labdip = _agico_orientation(field_az, field_dip, P2, P3)
                 if P1 == 6:
                     # the X axis is the opposite line
                     labaz, labdip = (labaz + 180.) % 360., -labdip
