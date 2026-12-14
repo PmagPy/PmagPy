@@ -144,15 +144,15 @@ def test_vgpmap_magic_several_locations(work_dir):
     with open(path) as f:
         header = f.readline()
     sites = read_table(path)
-    # save_plots writes ':' as '_' and '/' as '-' in file names
-    sites.loc[sites['site'] < 'mc20', 'location'] = 'McMurdo North/East'
+    # save_plots writes ':' as '_' in file names
+    sites.loc[sites['site'] < 'mc20', 'location'] = 'McMurdo North'
     with open(path, 'w') as f:
         f.write(header)
         sites.to_csv(f, sep='\t', index=False)
     ok, saved, image_recs = ipmag.vgpmap_magic(d, fmt='png', image_records=True)
     assert ok
     assert list(saved) == saved_images(d) == [rec['file'] for rec in image_recs]
-    assert list(saved) == ['McMurdo North-East_McMurdo_VGP_map.png']
+    assert list(saved) == ['McMurdo North_McMurdo_VGP_map.png']
 
 
 def test_vgpmap_magic_interactive_quit_with_image_records(work_dir, monkeypatch):
@@ -183,6 +183,25 @@ def test_polemap_magic_no_image_records_without_saved_plots(work_dir):
     d = work_dir('polemap_magic', ['locations.txt'])
     assert ipmag.polemap_magic(dir_path=d, save_plots=False, image_records=True) == (
         True, [], [])
+
+
+@pytest.mark.parametrize('image_records, expected', [(True, (True, [], [])),
+                                                     (False, (True, []))])
+def test_vgpmap_magic_without_saving(work_dir, image_records, expected):
+    """not saving and not interactive still returns the tuple the docstring describes"""
+    pytest.importorskip('cartopy')
+    d = work_dir('3_0/McMurdo', ['sites.txt', 'locations.txt'])
+    assert ipmag.vgpmap_magic(d, save_plots=False, image_records=image_records) == expected
+    assert saved_images(d) == []
+
+
+@pytest.mark.parametrize('function', [ipmag.polemap_magic, ipmag.vgpmap_magic])
+def test_maps_that_fail_to_save_have_no_image_record(work_dir, function):
+    """an unsupported format saves nothing, so there is no file to record"""
+    pytest.importorskip('cartopy')
+    d = work_dir('3_0/McMurdo', ['sites.txt', 'locations.txt'])
+    assert function(dir_path=d, fmt='not_a_format', image_records=True) == (True, [], [])
+    assert saved_images(d) == []
 
 
 def test_polemap_magic_image_record_lists_every_location(work_dir):

@@ -185,6 +185,53 @@ def test_table_without_rows(tmp_path, function, fname, text):
     assert os.listdir(tmp_path) == [fname]
 
 
+class TestPartialTables:
+    """sites_extract writes the tables it can from a sites table with only some columns"""
+
+    @staticmethod
+    def extract(tmp_path, columns, row):
+        (tmp_path / 'sites.txt').write_text(
+            'tab\tsites\n' + '\t'.join(columns) + '\n' + '\t'.join(row) + '\n')
+        ok, outfiles = ipmag.sites_extract(input_dir_path=str(tmp_path),
+                                           output_dir_path=str(tmp_path))
+        assert ok
+        return sorted(os.path.splitext(os.path.basename(f))[0] for f in outfiles)
+
+    def test_intensities_only(self, tmp_path, openpyxl):
+        written = self.extract(
+            tmp_path, ['site', 'location', 'lat', 'lon', 'int_abs', 'int_abs_sigma',
+                       'int_n_samples'], ['sr01', 'Snake River', '42.6', '245.6', '3.65e-05',
+                                          '1.3e-05', '5'])
+        assert written == ['intensity', 'site_info']
+        table = pd.read_excel(tmp_path / 'intensity.xlsx')
+        assert table.loc[0, ['N', 'B']].tolist() == [5, 36]
+
+    def test_directions_only(self, tmp_path, openpyxl):
+        written = self.extract(
+            tmp_path, ['site', 'location', 'lat', 'lon', 'dir_dec', 'dir_inc'],
+            ['sr01', 'Snake River', '42.6', '245.6', '330.1', '64.9'])
+        assert written == ['directions', 'site_info']
+        table = pd.read_excel(tmp_path / 'directions.xlsx')
+        assert list(table.columns) == ['Site', 'Dec.', 'Inc.']
+
+    def test_without_locations(self, tmp_path, openpyxl):
+        written = self.extract(tmp_path, ['site', 'dir_dec', 'dir_inc'], ['sr01', '330.1', '64.9'])
+        assert written == ['directions']
+
+
+@pytest.mark.parametrize('function, message', [
+    (ipmag.sites_extract, 'bad site file name'),
+    (ipmag.specimens_extract, 'bad specimen file name'),
+    (ipmag.criteria_extract, 'bad criteria file name'),
+], ids=['sites', 'specimens', 'criteria'])
+def test_empty_input_file(tmp_path, function, message):
+    """a file with no content at all is reported like a missing one"""
+    for fname in ['sites.txt', 'specimens.txt', 'criteria.txt']:
+        (tmp_path / fname).write_text('')
+    assert function(input_dir_path=str(tmp_path), output_dir_path=str(tmp_path)) == (
+        False, message)
+
+
 def test_specimens_without_intensities(tmp_path):
     """a specimens table of directions only writes no paleointensity table"""
     (tmp_path / 'specimens.txt').write_text(
@@ -273,3 +320,57 @@ class TestPmagResultsExtract:
                  (results_dir / 'Criteria.txt').read_text().splitlines()]
         assert lines == [['specimen_mad', 'specimen_direction_type', 'specimen_n'],
                          ['5', 'l', '3']]
+
+    def test_criteria_of_every_row_are_columns(self, results_dir):
+        """a criterion set on any row has its column; rows left blank are not written"""
+        (results_dir / 'pmag_criteria.txt').write_text(
+            'tab\tpmag_criteria\n'
+            'pmag_criteria_code\tspecimen_mad\tsite_k\tsite_alpha95\n'
+            'DE-SPEC\t5\t\t\n'
+            'DE-SITE\t\t10\t5\n'
+            'IE-SPEC\t0\t\t\n')
+        ipmag.pmag_results_extract(WD=str(results_dir), crit_file='pmag_criteria.txt')
+        lines = [[cell.strip() for cell in line.split(' \t ')] for line in
+                 (results_dir / 'Criteria.txt').read_text().splitlines()]
+        assert lines == [['specimen_mad', 'site_k', 'site_alpha95'],
+                         ['5', '', ''], ['', '10', '5']]
+
+    @staticmethod
+    def drop_columns(path, names):
+        """Remove columns from a 2.5 MagIC table."""
+        rows = [line.split('\t') for line in path.read_text().splitlines()]
+        keep = [i for i, name in enumerate(rows[1]) if name not in names]
+        path.write_text('\n'.join('\t'.join(row[i] for i in keep) if n else '\t'.join(row)
+                                  for n, row in enumerate(rows)) + '\n')
+
+    def test_missing_direction_columns_leave_blank_fields(self, results_dir):
+        """a table without tilt_correction and average_r keeps the other values in their columns"""
+        self.drop_columns(results_dir / 'pmag_results.txt', ['tilt_correction', 'average_r'])
+        ipmag.pmag_results_extract(WD=str(results_dir))
+        rows = {line.split(' \t ')[0]: line.split(' \t ')
+                for line in (results_dir / 'Directions.txt').read_text().splitlines()}
+        assert len(rows['Site']) == len(rows['sr01']) == 12
+        assert [cell.strip() for cell in rows['sr01'][2:4]] == ['', '330.1']
+        assert rows['sr01'][8].strip() == ''
+
+    def test_specimens_without_optional_columns(self, results_dir):
+        """missing specimen_drats, specimen_fvds and specimen_grade give blank fields"""
+        self.drop_columns(results_dir / 'pmag_specimens.txt', ['specimen_drats', 'specimen_fvds'])
+        ok, outfiles = ipmag.pmag_results_extract(
+            WD=str(results_dir), spec_file='pmag_specimens.txt', grade=True)
+        assert ok
+        lines = (results_dir / 'Specimens.txt').read_text().splitlines()
+        assert len(lines) > 1
+        assert {len(line.split(' \t ')) for line in lines} == {len(lines[0].split(' \t '))}
+
+    def test_latex_escapes_special_characters(self, results_dir):
+        """underscores and ampersands in names and criteria do not reach LaTeX unescaped"""
+        path = results_dir / 'pmag_results.txt'
+        path.write_text(path.read_text().replace('Snake River', 'Snake_River & Co'))
+        (results_dir / 'pmag_criteria.txt').write_text(
+            'tab\tpmag_criteria\npmag_criteria_code\tspecimen_mad\nDE-SPEC\t5\n')
+        ipmag.pmag_results_extract(WD=str(results_dir), crit_file='pmag_criteria.txt', latex=True)
+        assert 'specimen\\_mad' in (results_dir / 'Criteria.tex').read_text()
+        site_info = (results_dir / 'SiteNfo.tex').read_text()
+        assert 'Snake\\_River \\& Co' in site_info
+        assert 'Snake_River' not in site_info
