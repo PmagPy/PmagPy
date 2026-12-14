@@ -7873,7 +7873,8 @@ def _jr6_sample_conflicts(conflicts, what):
         pairs += ' and {} more'.format(len(conflicts) - 5)
     return ('specimens of one sample have different {}: {}; the sample orientation would be '
             'that of the first specimen only. Set specnum so that each sample is named '
-            'correctly (specnum=0: every specimen is its own sample)').format(what, pairs)
+            'correctly (specnum=0: every specimen is its own sample; check that the naming '
+            'convention samp_con still gives the right sites)').format(what, pairs)
 
 
 def jr6_jr6(mag_file, dir_path=".", input_dir_path="",
@@ -8111,7 +8112,7 @@ def jr6_jr6(mag_file, dir_path=".", input_dir_path="",
                 print(message)
                 return False, message
             bed_dip = float(row['foliation_dip'])
-        orientation = (float(row['azimuth']), float(row['dip']), bed_dip_direction, bed_dip)
+        orientation = (float(row['azimuth']) % 360., float(row['dip']), bed_dip_direction, bed_dip)
         if specimen != "" and specimen not in [x['specimen'] if 'specimen' in list(x.keys()) else "" for x in SpecRecs]:
             SpecRec['specimen'] = specimen
             SpecRec['sample'] = sample
@@ -13601,7 +13602,7 @@ def sufar4(ascfile, meas_output='measurements.txt', spec_infile=None,
                     message = 'orientation convention {} is not supported'.format(or_con)
                     print('-E- ' + message)
                     return False, message
-                labaz, labdip = lab_orientation
+                labaz, labdip = lab_orientation[0] % 360., lab_orientation[1]
             else:
                 # azimuth and dip of the 12 o'clock line of the frontal side
                 labaz = (field_az - 30. * P3) % 360.
@@ -13644,27 +13645,27 @@ def sufar4(ascfile, meas_output='measurements.txt', spec_infile=None,
                 mean, err = rec[1], rec[2]
             MeasRec[chi_vol_col] = mean
             sigma = .01 * float(err) / 3.
-            AniRec[aniso_sigma_col] = '%7.4f' % (sigma)
+            AniRec[aniso_sigma_col] = '%.3e' % (sigma)
         if "factors" in words:
             k += 4  # read in second line down
             line = Data[k]
             rec = line.split()
         if "Specimen" in words:  # first part of specimen data
             # eigenvalues sum to unity - not 3
-            s1_val = '%7.4f' % (float(words[5]) / 3.)
-            s2_val = '%7.4f' % (float(words[6]) / 3.)
-            s3_val = '%7.4f' % (float(words[7]) / 3.)
+            s1_val = '%9.6f' % (float(words[5]) / 3.)
+            s2_val = '%9.6f' % (float(words[6]) / 3.)
+            s3_val = '%9.6f' % (float(words[7]) / 3.)
             k += 1
             line = Data[k]
             rec = line.split()
             # eigenvalues sum to unity - not 3
-            s4_val= '%7.4f' % (float(rec[5]) / 3.)
-            s5_val = '%7.4f' % (float(rec[6]) / 3.)
-            s6_val = '%7.4f' % (float(rec[7]) / 3.)
+            s4_val= '%9.6f' % (float(rec[5]) / 3.)
+            s5_val = '%9.6f' % (float(rec[6]) / 3.)
+            s6_val = '%9.6f' % (float(rec[7]) / 3.)
             vals = (s1_val, s2_val, s3_val, s4_val, s5_val, s6_val)
             if rotation:
                 rotated = _rotate_s([float(v) for v in vals], rotation)
-                vals = tuple('%7.4f' % v for v in rotated)
+                vals = tuple('%9.6f' % v for v in rotated)
                 AniRec[aniso_description_col] = ("tensor rotated by {:.0f} degrees about the specimen z axis, "
                                                  "from the fiducial mark to the 12 o'clock line (AGICO P1 = {})").format(rotation, P1)
             AniRec['aniso_s'] = ":".join([v.strip() for v in vals])
