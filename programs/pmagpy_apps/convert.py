@@ -41,7 +41,7 @@ import panel as pn
 
 from pmagpy import magic_project as mp
 from pmagpy.convert_registry import (FORMATS, MAGIC_TABLES, NEW_FOLDER, REPLACE, Format, already_converted,  # noqa: F401
-                                     convert_files, dated_folder, directory_inputs, lab_folder, log_name,
+                                     convert_files, dated_folder, defaults_used, directory_inputs, lab_folder, log_name,
                                      record_conversion, where_choices)
 from pmagpy.magic_metadata import BACKUP_DIR
 from pmagpy_panel import datasets
@@ -106,6 +106,8 @@ class ConvertView:
         # a fresh conversion into a folder that has tables: where the new ones go, asked before anything is written
         self.where = pn.widgets.RadioBoxGroup(options={}, inline=False, visible=False, margin=(0, 10, 5, 10))
         self.message = pn.pane.HTML("", sizing_mode="stretch_width", min_height=24)
+        # what to look at in the result: a naming convention that does not seem to fit, the options nobody set
+        self.advice = pn.pane.HTML("", sizing_mode="stretch_width", visible=False)
         self.log = pn.pane.HTML("", sizing_mode="stretch_width", visible=False)
         # the tables just written, as MagIC's validator sees them (the Validation page has the whole story)
         self.validation = pn.pane.HTML("", stylesheets=[VALIDATION_CSS], sizing_mode="stretch_width", visible=False)
@@ -162,9 +164,9 @@ class ConvertView:
                           f'the applications work on the copy {html.escape(shorten_home(self.s.directory))}.</div>')
             self.heading.object = (f'<div class="home"><div class="section">Convert</div><h1>{html.escape(inv.name)}</h1>'
                                    f'{lines}</div>')
-            # the format is the analyst's to choose: file names alone mislead (every .dat looks like
-            # Utrecht), so the guess is only a hint under the selector; their choice stays while the
-            # page is on the same folder (a second batch), and a new folder starts unchosen
+            # the format is the analyst's to choose: what the files look like is only a hint under the
+            # selector; their choice stays while the page is on the same folder (a second batch), and a
+            # new folder starts unchosen
             if folder != self._chosen_for:
                 self.format.value = CHOOSE
                 self._chosen_for = folder
@@ -177,7 +179,7 @@ class ConvertView:
         """A fresh page: the directory as it is now, no message or log from last time."""
         self.refresh()
         self.message.object = ""
-        self.log.visible = False
+        self.log.visible = self.advice.visible = False
         self.validation.visible = self.validation_btn.visible = False
         self.home_btn.button_type = "default"
 
@@ -195,7 +197,7 @@ class ConvertView:
             self.files.disabled = True
             self.form.set_fields(())
             guess = FORMATS.get(inv.format_key)
-            hint = (f"The files' names suggest {guess.label}; " if guess else
+            hint = (f"The files look like {guess.label}; " if guess else
                     "MagIC contribution file? " if inv.format_key == MAGIC_FILE else "")
             self._note(hint + "choose the format the instrument wrote, then the files to convert.")
             return
@@ -244,6 +246,19 @@ class ConvertView:
         self.log.object = (f'<pre style="font-size:.78rem;line-height:1.4;color:#4b5563;background:#f6f7f9;'
                            f'border:1px solid #e3e6ea;border-radius:6px;padding:10px 12px;max-height:260px;'
                            f'overflow:auto;white-space:pre-wrap">{html.escape(text.strip())}</pre>')
+
+    def _advise(self, fmt: Format, result, values: dict, given) -> None:
+        """Under the result: the registry's warnings, and the options that shape it and were left at their defaults."""
+        lines = [f'<div style="color:{WARN_COLOR}"><b>Check the names.</b> {html.escape(text)} '
+                 "Then convert again, to replace these tables.</div>"
+                 for text in result.warnings]
+        defaults = defaults_used(fmt, values, given)
+        if defaults:
+            lines.append(f'<div style="{MUTED_STYLE};margin-top:4px">Left at their defaults, so worth a look: '
+                         + " · ".join(f"{html.escape(label)}: <b>{html.escape(value)}</b>" for label, value in defaults)
+                         + "</div>")
+        self.advice.object = "".join(lines)
+        self.advice.visible = bool(lines)
 
     # ----- what a click would do ---------------------------------------------------------------------
     def _chosen_paths(self) -> List[str]:
@@ -357,8 +372,9 @@ class ConvertView:
                 target = dated_folder(folder)
                 extra = {"magic_dir": tables}
         self._cancel_confirm()
-        values = self.form.values()
+        values, given = self.form.values(), set(self.form.touched)
         self.run_btn.disabled = True
+        self.advice.visible = False
         loop = asyncio.get_running_loop()
         self._say(f"Converting with {html.escape(fmt.label)} …")
         self._running += 1
@@ -404,6 +420,9 @@ class ConvertView:
                          f"use, {html.escape(shorten_home(copy))}, was made before and does not have them "
                          f"({datasets.copy_remedy(copy)})")
         self._say(" · ".join(lines), OK_COLOR if not (result.failed or copy) else WARN_COLOR)
+        self._advise(fmt, result, values, given)
+        if result.warnings and not append:
+            self.append.value = False               # the next conversion corrects this one: it is not added to it
         self.home_btn.button_type = "primary"
         await self._validate(target)
         return True
@@ -441,8 +460,9 @@ class ConvertView:
         import tempfile
         scratch = tempfile.mkdtemp(prefix="pmagpy_preview_")
         inputs = [self.folder] if fmt.takes_directory else [os.path.join(self.folder, n) for n in self.files.value]
-        values = self.form.values()
+        values, given = self.form.values(), set(self.form.touched)
         self.preview_btn.disabled = True
+        self.advice.visible = False
         self._say(f"Converting with {html.escape(fmt.label)} into a scratch folder …")
         try:
             result = await asyncio.get_running_loop().run_in_executor(
@@ -454,6 +474,7 @@ class ConvertView:
             self._say(html.escape(result.message), FAIL_COLOR)
             return False
         self._say(f"Preview: {html.escape(result.message)} · nothing written into the study yet", OK_COLOR)
+        self._advise(fmt, result, values, given)
         await self._validate(scratch)
         self.on_preview(scratch, result.message)
         return True
@@ -531,7 +552,7 @@ class ConvertView:
             self.form.panel(),
             pn.Row(self.run_btn, self.preview_btn, self.append, sizing_mode="stretch_width", margin=(8, 0, 0, 0)),
             self.done_note, self.again, self.where,
-            self.message, self.validation, self.validation_btn, self.log,
+            self.message, self.advice, self.validation, self.validation_btn, self.log,
             # room under the form for an open pick-list (protocols, orientation codes): the page
             # would otherwise end just below it and cut the list off
             sizing_mode="stretch_width", max_width=1100, min_height=720, margin=(18, 40, 40, 40),

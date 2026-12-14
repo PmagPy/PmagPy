@@ -13,15 +13,25 @@ or a form improved for `pmagpy-apps` is improved here too.
 | Step | What it does | Code |
 |---|---|---|
 | 1 Files | Takes lab files, a .zip, MagIC tables, a contribution file, or a .zip saved from the last step | `web.py` |
-| 2 Convert | Every format of `pmagpy.convert_registry` | `convert.py` |
+| 2 Convert | Every format of `pmagpy.convert_registry`. Says which format the files look like, from their content, and leaves the choice to the analyst. After a conversion it points out names that do not seem to be read as they are built (every specimen its own sample and site), and lists the options that shape the tables and were left at their defaults | `convert.py` |
 | 3 Plot | The data as measured, to see that they were read right before describing them: Zijderveld diagram, net, decay curve and steps of each specimen, the Arai plot of a paleointensity experiment, the whole study at once, hysteresis and thermomagnetic curves, anisotropy tensors. Values that look like a unit read wrongly are named. No fits are made | `inspector.py`, figures in `pmagpy/pmagplotlib_interactive.py` |
-| 4 Describe | Lists what MagIC still asks for, and fills it in: from the study's own tables, one description for many sites, or a spreadsheet matched by name. "Edit the tables" is the Metadata grid | `enrich.py`, `metadata.py` |
+| 4 Describe | Lists what MagIC still asks for, and fills it in: from the study's own tables, one description for many sites, or a spreadsheet (text or Excel, a filled-in FAIR template too) matched by name. "Edit the tables" is the Metadata grid | `enrich.py`, `metadata.py` |
 | 5 Validate | `pmagpy.magic_validation`, the port of MagIC's validator, offline | `validation.py` |
 | 6 Download | The MagIC upload file, or everything in a .zip to carry on with later | `web.py` |
 
 The work behind step 4 has no UI in it and is in `pmagpy.magic_metadata`
 (`needs`, `complete_from_tables`, `fill_values`, `read_sheet`, `merge_sheet`),
 for a script or notebook to use as well.
+
+What step 2 says about the files is in `convert_registry` as well
+(`recognise_file`, `naming_warning`, `defaults_used`), and `pmagpy-convert`
+prints it too. A file is recognised only when its content leaves no doubt:
+two columns of numbers (a Curie balance file, a hysteresis loop, a depth
+profile) are not.
+
+The page is a beta and says so. "Send feedback", at the top, opens a new issue
+of PmagPy's with the version, the commit, the file format and the step filled
+in; issues are public, so no file name or setting is put there.
 
 ## Building and checking it
 

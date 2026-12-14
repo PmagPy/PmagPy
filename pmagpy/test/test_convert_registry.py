@@ -652,17 +652,55 @@ class TestGuessFormat:
         key, roles = reg.guess_format(["orient_example.txt", "notes.txt"], str(tmp_path))
         assert key == "orient" and roles == {"orient_example.txt": "Orientation file"}
 
-    @pytest.mark.parametrize("key", ["ikayaki", "rennes", "ngu", "anglia", "munich", "rs3", "vftb"])
-    def test_files_recognised_by_their_content(self, key):
-        # .dat, .csv and the VFTB extensions are shared with other formats: the content decides
-        for rel, _ in reg.FORMATS[key].examples:
-            path = example_path(rel)
-            assert reg.guess_format([os.path.basename(path)], os.path.dirname(path))[0] == key, rel
+    def test_every_example_is_recognised_or_left_unsure_but_never_taken_for_another(self):
+        unsure = set()
+        for fmt in reg.FORMATS.values():
+            for rel, _ in fmt.examples:
+                path = example_path(rel)
+                names, folder = (sorted(os.listdir(path)), path) if os.path.isdir(path) else \
+                    ([os.path.basename(path)], os.path.dirname(path))
+                key = reg.guess_format(names, folder)[0]
+                assert key in (fmt.key, ""), f"{rel} is taken for {key}"
+                if not key:
+                    unsure.add(fmt.key)
+        assert unsure == {"mst"}                     # two columns of numbers could be many things
+
+    @pytest.mark.parametrize("name,text", [
+        ("means.dat", "S1 12.1 45.0 8 120.1 4.5\nS2 350.2 -40.1 7 88.0 6.1\nS3 8.8 51.3 9 210.4 3.2\n"),     # dec inc n k a95
+        ("means.txt", "S1 12.1 45.0 120.1 4.5\nS2 350.2 40.1 88.0 6.1\nS3 8.8 51.3 210.4 3.2\n"),            # as AzDip's columns
+        ("loop.dat", "1.0 4.2\n0.9 4.1\n0.8 4.0\n"), ("notes.txt", "a line\nand another\n"), ("empty.dat", "")])
+    def test_other_columns_of_numbers_are_not_taken_for_a_lab_format(self, name, text, tmp_path):
+        (tmp_path / name).write_text(text)
+        assert reg.guess_format([name], str(tmp_path)) == ("", {})
 
     def test_looks_like_orient(self):
         assert reg._looks_like_orient("tab\tMcMurdo\nsample_name\tmag_azimuth\tfield_dip\nmc01a\t10\t20\n")
         assert not reg._looks_like_orient("tab\tsamples\nsample\tazimuth\tdip\n")
         assert not reg._looks_like_orient("one line only")
+
+
+# ----- what to look at in the result ------------------------------------------------------------
+
+class TestAdvice:
+    def test_a_naming_convention_that_does_not_fit_is_pointed_out(self, tmp_path):
+        fmt = reg.FORMATS["cit"]
+        rel, values = fmt.examples[0]
+        fits = reg.convert_files(fmt, [example_path(rel)], values, str(tmp_path))
+        assert fits.ok and fits.warnings == []
+        default = reg.convert_files(fmt, [example_path(rel)], {}, str(tmp_path))
+        assert len(default.warnings) == 1 and default.warnings[0].startswith("Each of the 9 specimens")
+        assert "“Sample naming convention”, “Specimen characters”" in default.warnings[0]
+        # added to tables that are in order, the new specimens alone are judged
+        assert reg.convert_files(fmt, [example_path(rel)], values, str(tmp_path), append=True).warnings == []
+
+    def test_the_options_left_at_their_defaults(self):
+        fmt = reg.FORMATS["jr6_jr6"]
+        assert reg.defaults_used(fmt, {"location": "Osler", "specnum": 0}) == [
+            ("Sample naming convention", "1 · XXXXY"), ("Specimen volume (cm³)", "12"), ("Experiment", "not specified")]
+        # a form's values hold the defaults too: what was set by hand is told apart
+        values = {f.name: f.default for f in fmt.fields}
+        assert [label for label, _ in reg.defaults_used(fmt, values, given={"samp_con", "volume", "meth_code"})] == [
+            "Location name", "Specimen characters"]
 
 
 # ----- the field notebook formats --------------------------------------------------------------

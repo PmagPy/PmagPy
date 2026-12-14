@@ -13,6 +13,7 @@ non-zero on failure.
 """
 import argparse
 import contextlib
+import csv
 import functools
 import http.server
 import io
@@ -25,6 +26,7 @@ import threading
 import zipfile
 
 import numpy as np
+import openpyxl
 import pandas as pd
 from playwright.sync_api import sync_playwright
 
@@ -46,6 +48,20 @@ KNOWN_ERROR = "isn't known"
 #: WebKit's notice that a layout took more than one frame; nothing is lost
 LAYOUT_NOTICE = "ResizeObserver loop"
 SITE_SHEET = "Site name,Rock type,Geologic type,Age (Ma),Colour\nPI47,\"basalt\",Lava Flow,1100,grey\nPI99,basalt,Dike,1,red\n"
+
+
+
+def site_workbook() -> bytes:
+    """The same sheet as an Excel file, laid out as the FAIR template is: a README first, titles above the headings."""
+    book = openpyxl.Workbook()
+    book.active.append(["What these tables are"])
+    sheet = book.create_sheet("3 Site means")
+    for row in (["The site means"], ["Names", "Geology"], *csv.reader(io.StringIO(SITE_SHEET))):
+        sheet.append([float(v) if v.isdigit() else v for v in row])
+    data = io.BytesIO()
+    book.save(data)
+    return data.getvalue()
+
 
 #: runs in this process and in the page: every example through its converter, the tables as text
 CONVERT_ALL = '''
@@ -179,8 +195,19 @@ def visit(page, url: str, shots: str, work: str) -> None:
     button("Try it with example files").click()
     check(seen("PI47-9a"), "the example files are listed")
     button("2 · Convert").click()
+    naming = page.get_by_label("Sample naming convention").first
+    naming.select_option("3 · XXXX.YY")
     button("Convert", exact=True).click()
+    check(seen("Each of the 9 specimens became its own sample"), "a naming convention that does not fit is pointed out")
+    check(seen("Left at their defaults"), "and the options nobody set are listed")
+    shot("2_convert_names")
+    naming.select_option("2 · XXXX-YY")
+    button("Convert", exact=True).click()
+    button("Confirm: replace the tables").click()
     check(seen("266 measurements"), "they are converted")
+    page.get_by_text("Check the names").wait_for(state="hidden")
+    link = page.get_by_role("link", name="Send feedback").get_attribute("href")
+    check("File+format%3A+CIT" in link and "PmagPy+Convert+%28beta%29" in link, "the feedback link names the format and the version")
     shot("2_convert")
 
     button("Next: look at the data").click()
@@ -202,6 +229,10 @@ def visit(page, url: str, shots: str, work: str) -> None:
     page.locator("input[type=file]").last.set_input_files(
         files=[{"name": "field.csv", "mimeType": "text/csv", "buffer": SITE_SHEET.encode()}])
     check(seen("Not recognised, so left out: Colour"), "a spreadsheet's headers are matched")
+    page.locator("input[type=file]").last.set_input_files(
+        files=[{"name": "field.xlsx", "mimeType": "application/octet-stream", "buffer": site_workbook()}])
+    check(seen("field.xlsx: 2 rows"), "and an Excel file's, under its titles on its second worksheet")
+    check(page.get_by_label("Worksheet").input_value() == "3 Site means", "whose worksheet is named")
     button("Bring in 2 rows").click()
     check(seen("not in the study, so not used: PI99"), "its rows are brought in by name")
     choose(page, "Geologic Classes *", "Extrusive")

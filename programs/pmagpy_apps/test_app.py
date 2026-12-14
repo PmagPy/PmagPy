@@ -533,7 +533,7 @@ class TestConvert:
         d = cit_only(tmp_path)
         session = home.HubSession(d)
         view = convert.ConvertView(session)
-        choose(view, "cit", hint="suggest CIT")
+        choose(view, "cit", hint="look like CIT")
         assert view.fmt.label == "CIT"
         assert view.files.value == ["PI47-.sam"]                     # the .sam index is the file the converter takes
         assert "sitename" in view.form.widgets and "lat" not in view.form.widgets    # CIT reads lat/lon from the .sam

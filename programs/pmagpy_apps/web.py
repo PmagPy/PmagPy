@@ -34,6 +34,7 @@ import tempfile
 import zipfile
 from datetime import date
 from typing import Dict, List, Optional
+from urllib.parse import urlencode
 
 import panel as pn
 
@@ -42,7 +43,7 @@ from pmagpy import magic_project as mp
 from pmagpy import magic_upload as mu
 from pmagpy import version
 from pmagpy.convert_registry import CONVERSION_LOG, FORMATS, record_conversion
-from pmagpy_panel import AppInfo, shell
+from pmagpy_panel import AppInfo, shell, text_on
 from pmagpy_panel.theme import MUTED_STYLE
 from pmagpy_panel.widgets import LayoutHold, LeaveGuard
 from .convert import CHOOSE, ConvertView
@@ -78,17 +79,44 @@ def example_files() -> List[str]:
     return []
 
 
-def build_note() -> str:
-    """Which PmagPy this is: the version and, in a built site, the commit."""
-    text = version.version.replace("pmagpy-", "PmagPy ")
+PMAGPY = version.version.replace("pmagpy-", "PmagPy ")
+HEADER_CSS = f":host {{ color:{text_on(APP.color)} }}" + """
+.beta { display:inline-block; border:1px solid currentColor; border-radius:999px; padding:1px 10px; font-size:.8rem;
+        letter-spacing:.06em; text-transform:uppercase; margin-right:14px }
+a { color:inherit }
+"""
+
+
+def build_commit() -> str:
+    """The commit the site was built from; '' when it is served from Python, or was built from a changed tree."""
     try:
         with open(BUILD_FILE, encoding="utf-8") as fh:
             commit = str(json.load(fh).get("commit", ""))
     except (OSError, ValueError):
-        commit = ""
-    if re.fullmatch(r"[0-9a-f]{7,40}", commit):
-        text += f' (<a href="{SOURCE_URL}/tree/{commit}" target="_blank" rel="noopener">{commit[:8]}</a>)'
-    return text
+        return ""
+    return commit if re.fullmatch(r"[0-9a-f]{7,40}", commit) else ""
+
+
+def build_note() -> str:
+    """Which PmagPy this is: the version and, in a built site, the commit."""
+    commit = build_commit()
+    if not commit:
+        return PMAGPY
+    return f'{PMAGPY} (<a href="{SOURCE_URL}/tree/{commit}" target="_blank" rel="noopener">{commit[:8]}</a>)'
+
+
+def feedback_url(format_label: str, step: str) -> str:
+    """A new issue of PmagPy's on GitHub, with the version, the file format and the step filled in.
+
+    Nothing else of the study is put in it: issues are public, and the file names and the settings are not ours to send.
+    """
+    commit = build_commit()
+    body = ("**What happened, and what did you expect?**\n\n\n\n"
+            "**What wrote the files?** (instrument, software, laboratory)\n\n\n\n"
+            "Issues are public: attach a file only if it may be.\n\n---\n"
+            f"PmagPy Convert (beta), {PMAGPY}{f' ({commit[:8]})' if commit else ''}\n"
+            f"File format: {format_label}\nStep: {step}\nBrowser: \n")
+    return f"{SOURCE_URL}/issues/new?" + urlencode({"title": "PmagPy Convert: ", "body": body})
 
 
 class Intake:
@@ -200,6 +228,8 @@ class WebConvert:
             page.visible = s == "files"
         self.inspector.root.visible = False
         self.convert.validation_btn.on_click(lambda e: self.turn_to("plot"))
+        self.feedback = pn.pane.HTML("", stylesheets=[HEADER_CSS], align="center", styles={"margin-left": "auto"})
+        self.convert.format.param.watch(lambda e: self._refresh_feedback(), "value")
         self.session.param.watch(lambda e: self._study_changed(), "directory")
         self._study_changed()
         self._label_steps()
@@ -219,6 +249,7 @@ class WebConvert:
                 page.visible = s == step
             self.inspector.root.visible = step == "plot"      # it reads the study, and takes the arrow keys, only on show
             self._label_steps()
+            self._refresh_feedback()
         if step == "plot":
             self.inspector.reset()
         elif step == "describe":
@@ -271,10 +302,27 @@ class WebConvert:
     def _study_changed(self) -> None:
         self.files_pane.object = self._files_html()
         self._label_steps()
+        self._refresh_feedback()
         stamp = self._tables_stamp()
         if stamp != self._stamp:
             self._stamp = stamp
             self.guard.active = bool(stamp)
+
+    def format_label(self) -> str:
+        """The format of the study's files, for a report: the one chosen, those converted, or what they look like."""
+        chosen = {label: key for label, key in self.convert.format.options.items() if key != CHOOSE}
+        labels = [label for label, key in chosen.items() if key == self.convert.format.value]
+        labels += [e["label"] for e in self.session.inventory.conversions if e.get("label") not in labels]
+        if labels:
+            return ", ".join(dict.fromkeys(labels))
+        guess = self.session.inventory.format_guess
+        return f"not chosen (the files look like {guess})" if guess else "not chosen"
+
+    def _refresh_feedback(self) -> None:
+        url = html.escape(feedback_url(self.format_label(), LABELS[self.step]))
+        self.feedback.object = (f'<span class="beta">Beta</span><a href="{url}" target="_blank" rel="noopener" '
+                                'title="Opens an issue on PmagPy’s GitHub page, with the version and the file format filled in">'
+                                "Send feedback</a>")
 
     # ----- 1 · files ---------------------------------------------------------------------------------
     def _files_page(self) -> pn.Column:
@@ -305,8 +353,9 @@ class WebConvert:
             pn.pane.HTML(f'<div style="{MUTED_STYLE};max-width:760px">{more}</div>', sizing_mode="stretch_width"),
             pn.Row(self.next_btn, self.example_btn, self.clear_btn, margin=(8, 0, 0, 0)),
             self.files_msg, self.files_pane,
-            pn.pane.HTML(f'<div style="{MUTED_STYLE};margin-top:30px">{build_note()} · '
-                         f'<a href="{SOURCE_URL}/issues" target="_blank" rel="noopener">Report a problem</a></div>',
+            pn.pane.HTML(f'<div style="{MUTED_STYLE};max-width:760px;margin-top:30px">This is a <b>beta</b>: compare what it '
+                         "makes with what you know of your data before you upload it. If something is wrong, missing or "
+                         f"unclear, “Send feedback” at the top of the page opens a report on GitHub. {build_note()}</div>",
                          sizing_mode="stretch_width"),
             sizing_mode="stretch_width", max_width=1100, margin=(18, 40, 40, 40),
         )
@@ -482,7 +531,8 @@ class WebConvert:
     # ----- the page ------------------------------------------------------------------------------------
     def body(self) -> shell.Body:
         nav = pn.Row(*self.nav.values(), self.guard, sizing_mode="stretch_width", margin=(6, 36, 0, 36))
-        return shell.Body(info=APP, main=pn.Column(nav, *self.pages.values(), sizing_mode="stretch_width"))
+        return shell.Body(info=APP, main=pn.Column(nav, *self.pages.values(), sizing_mode="stretch_width"),
+                          header=pn.Row(self.feedback, sizing_mode="stretch_width"))
 
 
 def create_app(root: str = "") -> pn.template.FastListTemplate:

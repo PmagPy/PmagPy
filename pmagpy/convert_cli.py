@@ -205,6 +205,11 @@ def main(argv: Optional[Sequence[str]] = None, out=None) -> int:
         print(f"  {name}: {why}", file=out)
     if result.ok:
         print(f"Tables written to {dir_path}", file=out)
+        for text in result.warnings:
+            print(f"Check: {text}", file=out)
+        defaults = reg.defaults_used(fmt, values)
+        if defaults:
+            print("Left at their defaults: " + "; ".join(f"{label}: {value}" for label, value in defaults), file=out)
         if result.removed:
             print(removed_note(result.removed, BACKUP_DIR), file=out)
     return 0 if result.ok else 1

@@ -36,6 +36,7 @@ measurements will later hang from.
 from __future__ import annotations
 
 import contextlib
+import csv
 import importlib
 import inspect
 import io
@@ -207,6 +208,7 @@ class ConversionResult:
     tables: Dict[str, int] = field(default_factory=dict)      # table name → rows written
     failed: List[Tuple[str, str]] = field(default_factory=list)   # (file, reason)
     removed: List[str] = field(default_factory=list)          # tables a replace removed (kept in the backup)
+    warnings: List[str] = field(default_factory=list)         # what to look at in the result (see naming_warning)
 
 
 # ----- the shared fields ------------------------------------------------------------------
@@ -439,6 +441,9 @@ def convert_files(fmt: Format, inputs: Sequence[str], values: dict, dir_path: st
                 continue
             for written in produced:
                 per_table[os.path.basename(written)[:-4]].append(written)
+        tables, removed = {}, []
+        levels = {t: pd.concat([_read(p) for p in per_table[t]]) for t in ("specimens", "samples") if per_table[t]}
+        doubt = naming_warning(fmt, levels)
         if append:
             # only the tables this conversion adds to: the others (ages, criteria, a contribution's own
             # tables) are not rewritten
@@ -446,7 +451,6 @@ def convert_files(fmt: Format, inputs: Sequence[str], values: dict, dir_path: st
                 existing = os.path.join(dir_path, f"{table}.txt")
                 if per_table[table] and os.path.exists(existing):
                     per_table[table].insert(0, existing)
-        tables, removed = {}, []
         if any(per_table.values()):
             from pmagpy.magic_project import StagedExport
             say("Combining the tables …")
@@ -472,7 +476,7 @@ def convert_files(fmt: Format, inputs: Sequence[str], values: dict, dir_path: st
         return ConversionResult(False, message, "\n".join(logs), tables, failed, removed)
     what = f"{n_ok} of {len(inputs)} files" if failed else (f"{n_ok} files" if n_ok > 1 else os.path.basename(inputs[0]))
     message = f"{what} converted · {describe_tables(tables)}" + (f" · {len(failed)} failed" if failed else "")
-    result = ConversionResult(True, message, "\n".join(logs), tables, failed, removed)
+    result = ConversionResult(True, message, "\n".join(logs), tables, failed, removed, [doubt] if doubt else [])
     if record and tables:
         if source:
             names = [os.path.join(source, n) for n in only]
@@ -486,9 +490,14 @@ def convert_files(fmt: Format, inputs: Sequence[str], values: dict, dir_path: st
     return result
 
 
+def _read(path: str) -> pd.DataFrame:
+    """A MagIC table file, every value as text."""
+    return pd.read_csv(path, sep="\t", header=1, dtype=str, keep_default_na=False)
+
+
 def _rows(path: str) -> int:
     """The number of rows of a MagIC table file."""
-    return len(pd.read_csv(path, sep="\t", header=1, dtype=str, keep_default_na=False))
+    return len(_read(path))
 
 
 def directory_inputs(fmt: Format, directory: str) -> List[str]:
@@ -694,6 +703,72 @@ def conversion_sources(entries: Sequence[dict]) -> List[dict]:
     return kept
 
 
+#: the fields that say which specimens make a sample and which samples a site, under every format's name for them
+NAMING_FIELDS = ("samp_con", "specnum", "sample_nc_how", "sample_nc_n", "site_nc_how", "site_nc_n", "samp_name_con",
+                 "samp_name_chars", "samp_num_chars", "site_name_con", "site_name_chars", "site_num_chars")
+#: the fields whose defaults shape the tables: the grouping, the place, what the steps are, and the units
+SHAPING_FIELDS = NAMING_FIELDS + ("location", "codelist", "experiment", "meth_code", "demag", "volume", "actual_volume",
+                                  "norm", "mass_or_vol", "units", "moment_units")
+
+
+def naming_warning(fmt: Format, levels: Dict[str, pd.DataFrame]) -> str:
+    """What to say when every specimen became its own sample and its own site, the usual sign of a naming
+    convention that does not fit the names; '' otherwise.
+
+    One specimen per sample, or one sample per site, is common; both at once for a whole study seldom is.
+    Nothing is said of a single specimen, or of a format that is not asked how its names are read.
+
+    Args:
+        fmt: the format converted.
+        levels: the tables the conversion wrote; ``specimens`` and ``samples`` are looked at.
+    """
+    if not any(f.name in NAMING_FIELDS for f in fmt.fields):
+        return ""
+    specimens, samples = levels.get("specimens"), levels.get("samples")
+    if specimens is None or samples is None or not {"specimen", "sample"} <= set(specimens) or \
+            not {"sample", "site"} <= set(samples):
+        return ""
+    n = {specimens["specimen"].nunique(), specimens["sample"].nunique(), samples["site"].nunique()}
+    if len(n) > 1 or n == {1} or n == {0}:
+        return ""
+    row = samples.iloc[0]
+    example = specimens.loc[specimens["sample"] == row["sample"], "specimen"]
+    which = f" ({example.iloc[0]} is in site {row['site']})" if len(example) else ""
+    settings = ", ".join(f"“{f.label}”" for f in fmt.fields if f.name in NAMING_FIELDS and f.label[0] != "…")
+    return (f"Each of the {n.pop()} specimens became its own sample and its own site{which}. If several specimens come "
+            f"from one site, their names are not read as they are built: change {settings}.")
+
+
+def shown_value(f: Field, value) -> str:
+    """A field's value as the form words it: the label of a choice, the pattern of a naming convention."""
+    if value in (None, "", [], ()) and not any(v == value for v, _ in f.choices):
+        return "none given"
+    if f.kind in ("choice", "bool", "codes", "naming") and not isinstance(value, (list, tuple)):
+        patterns = {code: f"{code} · {label.split(' — ')[0]}" for code, label in NAMING_CONVENTIONS}
+        labels = {**(patterns if f.kind == "naming" else {}), **{str(v): label for v, label in f.choices}}
+        if f.kind == "codes":
+            return ", ".join(labels.get(v, v) for v in str(value).split(":"))
+        return labels.get(str(value), str(value))
+    return ", ".join(map(str, value)) if isinstance(value, (list, tuple)) else f"{value:g}" if isinstance(value, float) else str(value)
+
+
+def defaults_used(fmt: Format, values: dict, given: Optional[Sequence[str]] = None) -> List[Tuple[str, str]]:
+    """(label, value) of the fields that shape the result (:data:`SHAPING_FIELDS`) and were left at their default.
+
+    Args:
+        fmt: the format.
+        values: canonical field name → value, as :func:`convert_files` takes them.
+        given: the names of the fields someone set, for a form, whose ``values`` hold the defaults too
+            (``Form.touched``). Without it, the fields with a value in ``values`` count as set.
+    """
+    if given is None:
+        given = [name for name, value in values.items() if value not in (None, "", [], ())]
+    return [(f.label, shown_value(f, f.default)) for f in fmt.fields
+            if f.name in SHAPING_FIELDS and f.name not in given and not f.required
+            and not (f.name == "meth_code" and f.kind == "codes")                   # orientation codes, not a protocol
+            and f.label[0] != "…"]                                                  # the N of the choice before it
+
+
 def describe_tables(tables: Dict[str, int]) -> str:
     """'309 measurements' when there are any; otherwise the level tables written ('18 samples · 5 sites')."""
     if "measurements" in tables:
@@ -716,7 +791,7 @@ def combine_tables(per_table: Dict[str, List[str]], dir_path: str, replaces: Seq
     for table, paths in per_table.items():
         if not paths:
             continue
-        frames = [pd.read_csv(p, sep="\t", header=1, dtype=str, keep_default_na=False) for p in paths]
+        frames = [_read(p) for p in paths]
         df = pd.concat(frames, ignore_index=True, sort=False).replace("", pd.NA)
         if table in replaces:
             df["_file"] = [i for i, frame in enumerate(frames) for _ in range(len(frame))]
@@ -818,31 +893,172 @@ def _looks_like_orient(head: str) -> bool:
 
 
 _VFTB_EXTENSIONS = (".rmp", ".irm", ".coe", ".hys", ".curie", ".vftb")
+#: files that are no instrument's output: not opened
+_NOT_LAB_FILES = (".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".gif", ".svg", ".zip", ".gz", ".7z", ".rar", ".xls",
+                  ".xlsx", ".ods", ".doc", ".docx", ".rtf", ".ppt", ".pptx", ".html", ".md", ".json", ".py", ".ipynb")
+_HUJI_ROW = re.compile(r"\S+\t\S+\t\d{1,2}/\d{1,2}/\d{2,4}\t\d{1,2}:\d{2}\t[A-Z]+\t")
+_LIVDB_PROTOCOL = re.compile(r"((TH|MW)-PI-|IZZI)")
 
 
-def _recognise_content(name: str, head: str, file_name: str = "") -> str:
-    """A format key from the beginning of a file whose extension other formats share; '' if none.
+def _numbers(words: Sequence[str]) -> Optional[List[float]]:
+    """The words as numbers, or None when one is not."""
+    try:
+        return [float(w) for w in words]
+    except ValueError:
+        return None
 
-    Ikayaki CSV exports and GTK DAT files start with "SQUID"; VFTB exports with "name: ... weight:";
-    NGU, East Anglia and Munich files are told apart by the geographic directions they store
-    (:func:`pmagpy.convert_2_magic.legacy_lab_format`).
+
+def _named_numbers(lines: Sequence[str]) -> Tuple[List[str], List[List[float]]]:
+    """(names, numbers) of lines that each give a name and then numbers; empty when a line does not."""
+    rows = [line.split() for line in lines]
+    numbers = [_numbers(row[1:]) for row in rows]
+    if not rows or any(not n for n in numbers):
+        return [], []
+    return [row[0] for row in rows], numbers
+
+
+def _looks_like_tensor(values: Sequence[float]) -> bool:
+    """Six elements of a tensor normalized to a trace of 1, the diagonal ones first."""
+    return (len(values) == 6 and abs(sum(values[:3]) - 1) < 0.01 and min(values[:3]) > 0
+            and max(abs(v) for v in values[3:]) < 0.2)
+
+
+def _recognise_columns(lines: Sequence[str]) -> str:
+    """A format key for files that are only columns of names and numbers; '' where they could be something else.
+
+    Each is recognised by what its numbers must be, not by how many there are: a tensor has a trace of 1, a
+    MINI line's declination, inclination and intensity are those of its x, y and z. Two columns of numbers
+    (a Curie balance file, but as well a hysteresis loop or a depth profile) are left unrecognised.
     """
-    first = head.split("\n", 1)[0]
-    if name.endswith(".csv"):
-        return "ikayaki" if first.startswith("SQUID;") and "\n#;" in head else ""
-    if name.endswith(_VFTB_EXTENSIONS):
-        return "vftb" if first.lower().startswith("name:") and "weight:" in first.lower() else ""
-    if name.endswith(".dat"):
-        if first.startswith("SQUID") and "Bstr" in head and "Xkomp" in head:
-            return "ikayaki"
-        return convert.legacy_lab_format(head, file_name)
+    first = [line.split() for line in lines[:4]]
+    if (len(first) == 4 and len(first[0]) in (1, 5) and (len(first[0]) == 1 or _numbers(first[0][1:]))
+            and all(len(row) == 5 and _numbers(row) for row in first[1:])):
+        return "k15"
+    tensors = [_numbers(line.split()) for line in lines]
+    if all(t and len(t) in (6, 7) and _looks_like_tensor(t[:6]) for t in tensors):       # a 7th column is sigma
+        return "s_magic"
+    if all(len(line.split()) >= 14 and _looks_like_tensor(_numbers(line.split()[1:7]) or ()) for line in lines):
+        return "kly4s"
+    mini = [[w.strip() for w in line.rstrip(" ,").split(",")] for line in lines]
+    values = [_numbers(row[1:]) if len(row) == 7 else None for row in mini]
+    if all(values):
+        from pmagpy import pmag
+        if all(abs(pmag.dir2cart([v[0], v[1], v[2]]) - v[3:6]).max() <= 0.01 * abs(v[2]) + 0.002 for v in values):
+            return "mini"
+    names, numbers = _named_numbers(lines)
+    if not names:
+        return ""
+    repeated = len(set(names)) < len(names)
+    if all(len(n) in (6, 7) and _looks_like_tensor(n[:6]) for n in numbers):
+        return "s_magic"
+    if (repeated and all(len(n) >= 5 for n in numbers)
+            and all(n[0] >= 0 and 0 <= n[1] <= 180 and 0 < n[2] < 100 and 0 <= n[3] <= 360 and abs(n[4]) <= 90 for n in numbers)):
+        return "sio"                                                   # treatment, csd, moment (emu), dec, inc
+    if (not repeated and len(names) > 2 and all(len(n) == 4 for n in numbers)
+            and all(0 <= n[0] <= 360 and abs(n[1]) <= 90 and 0 <= n[2] <= 360 and 0 <= n[3] <= 180 for n in numbers)
+            and len({(n[2], n[3]) for n in numbers}) < len(numbers)):
+        return "azdip"                                                 # samples of a site share their bedding
     return ""
 
 
-def guess_format(names: Sequence[str], directory: str = "") -> Tuple[str, Dict[str, str]]:
-    """A format key from file names (and a peek inside ambiguous ones), and a role per file.
+def _recognise_iodp(lines: Sequence[str]) -> str:
+    """Which IODP report (LIMS or LORE, .csv) a file is, by its column headings; '' if none.
 
-    Offered to the analyst, never assumed. Returns ``("", {})`` when nothing is recognised.
+    The section and the discrete report of the cryogenic magnetometer have the same headings: what was
+    measured is in the Text ID, which begins with SHLF (a section half) or SECT in the first.
+    """
+    rows = list(csv.reader(lines))
+    header = [h.strip().lower() for h in rows[0]]
+    if not {"exp", "site", "hole", "text id"} <= set(header):
+        return ""
+    if "date sample logged" in header:
+        return "iodp_samples"
+    if "kmax susceptibility (si)" in header:
+        return "iodp_kly4s"
+    if "raw data .jr6 file" in header:
+        return "iodp_jr6"
+    if "inclination raw (deg)" in header:
+        at = header.index("text id")
+        ids = [row[at] for row in rows[1:] if len(row) > at and row[at]]
+        if ids:
+            return "iodp_srm" if ids[0].startswith(("SHLF", "SECT")) else "iodp_dscr"
+    return ""
+
+
+def recognise_file(path: str) -> str:
+    """The format of one file, from its content: a key of :data:`FORMATS`, ``"magic"`` for a MagIC
+    contribution file, or '' when it is none of them or could be more than one.
+
+    Reads the beginning of the file. Nothing is assumed from the extension ``.dat``, which many formats share.
+    """
+    name = os.path.basename(path).lower()
+    if name.endswith(_NOT_LAB_FILES):
+        return ""
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read(8192)
+            more = bool(fh.read(1))
+    except OSError:
+        return ""
+    if convert._2G_BIN_HEADER.search(data[:512].decode("latin-1")):
+        return "2g_bin"
+    if b"\x00" in data:
+        return ""
+    text = data.decode("utf-8-sig", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+    if more:                                                           # the last line may be cut short
+        text = text[:text.rfind("\n") + 1] or text
+    if text.startswith("tab"):
+        if _looks_like_orient(text):
+            return "orient"
+        from pmagpy.magic_upload import is_upload_file
+        return "magic" if is_upload_file(path) else ""
+    lines = [line for line in text.split("\n") if line.strip()]
+    if not lines:
+        return ""
+    first = lines[0]
+    if "Parameters sample & data" in text:
+        return "rennes"
+    if first.startswith("SQUID;") and "\n#;" in text or first.startswith("SQUID") and "Bstr" in text and "Xkomp" in text:
+        return "ikayaki"
+    if first.lower().startswith("name:") and "weight:" in first.lower():
+        return "vftb"
+    if first.upper().startswith("AUTOCORE") and "Lcl Dcl" in text:
+        return "bgc"
+    if "SPEC.ANGLES" in text and "TECT.ANGLES" in text:
+        return "jr6_txt"
+    if "ANISOTROPY OF SUSCEPTIBILITY" in text and re.search(r"Program\s+(SUFAR|SAFYR|SUSAR)", text, re.IGNORECASE):
+        return "sufar4"
+    if any(line.startswith("NAME\t") for line in lines[:6]) and "DEMAG" in text:
+        return "2g_asc"
+    header = [h.strip().strip('"').lower() for h in first.split("\t")]
+    if {"specimen", "treatment", "treatment_type", "moment"} <= set(header):
+        return "generic"
+    if "sample id" in header and "declination: unrotated" in header:
+        return "2g_tab"
+    if len(lines) > 2 and lines[1].lstrip().startswith("LAT:") and "TREAT" in lines[2]:
+        return "ldeo"
+    if all(_HUJI_ROW.match(line) for line in lines[:3]):
+        return "huji"
+    fields = [f.strip() for f in first.split(",")]
+    if len(fields) > 13 and _numbers(fields[1:10]) and _LIVDB_PROTOCOL.match(fields[10]):
+        return "livdb"
+    if name.endswith((".af", ".th", ".tt", ".dat")) and len(lines) > 2 and lines[1].count(",") == 6 and lines[2].count(",") == 6:
+        return "utrecht"
+    if name.endswith(".csv"):
+        return _recognise_iodp(lines)
+    if name.endswith(".dat"):
+        legacy = convert.legacy_lab_format(text, os.path.basename(path))
+        if legacy:
+            return legacy
+    return _recognise_columns(lines)
+
+
+def guess_format(names: Sequence[str], directory: str = "") -> Tuple[str, Dict[str, str]]:
+    """A format key for the files of a directory, and a role per file.
+
+    From the content of the files (:func:`recognise_file`), when ``directory`` says where they are, and from
+    the extensions that belong to one format. Offered to the analyst, never assumed. Returns ``("", {})``
+    when nothing is recognised.
     """
     roles: Dict[str, str] = {}
     lower = {n: n.lower() for n in names}
@@ -855,46 +1071,29 @@ def guess_format(names: Sequence[str], directory: str = "") -> Tuple[str, Dict[s
             elif any(n.startswith(s) for s in stems):
                 roles[n] = "CIT specimen"
         return "cit", roles
-    orient_files, rennes_files = [], []
-    recognised: Dict[str, List[str]] = {}    # format key -> files whose content says so
-    for n in names:                      # a downloaded contribution is a .txt like any other: look inside
-        if lower[n].endswith((".txt", ".tsv", ".dat", ".csv") + _VFTB_EXTENSIONS) and directory:
-            try:
-                with open(os.path.join(directory, n), encoding="utf-8-sig", errors="replace") as fh:
-                    head = fh.read(4096)
-                    more = bool(fh.read(1))
-            except OSError:
-                continue
-            if "Parameters sample & data" in head:
-                roles[n] = "Rennes file"
-                rennes_files.append(n)
-                continue
-            if head.startswith("tab") and ">>>>>>>>>>" in head:
-                roles[n] = "MagIC contribution file"
-                return "magic", roles
-            if head.startswith("tab") and _looks_like_orient(head):
-                roles[n] = "Orientation file"
-                orient_files.append(n)
-                continue
-            key = _recognise_content(lower[n], head[:head.rfind("\n")] if more else head, n)
-            if key:
-                roles[n] = FORMATS[key].label
-                recognised.setdefault(key, []).append(n)
-    if rennes_files:
-        return "rennes", {n: roles[n] for n in rennes_files}
-    if orient_files:
-        return "orient", roles
-    if recognised:                       # the format most of the files are in
-        key = max(recognised, key=lambda k: len(recognised[k]))
-        return key, {n: roles[n] for n in recognised[key]}
-    for key in ("col", "rs3", "jr6_jr6", "pmd", "tdt", "livdb", "agm", "utrecht", "2g_asc", "2g_bin"):
-        fmt = FORMATS[key]
-        hits = [n for n in names if fmt.accepts(n) and fmt.extensions]
-        if hits:
-            for n in hits:
-                roles[n] = fmt.label
-            return key, roles
-    return "", roles
+    recognised: Dict[str, List[str]] = {}    # format key -> its files
+    for n in names:
+        key = next((k for k in _OWN_EXTENSION if lower[n].endswith(FORMATS[k].extensions)), "")
+        if not key and directory:
+            key = recognise_file(os.path.join(directory, n))
+        if not key:
+            key = next((k for k, extensions in _USUAL_EXTENSION.items() if lower[n].endswith(extensions)), "")
+        if key == "magic":                   # a downloaded contribution is a .txt like any other
+            return "magic", {n: "MagIC contribution file"}
+        if key:
+            recognised.setdefault(key, []).append(n)
+    if not recognised:
+        return "", {}
+    # what has to be converted first goes before the format most of the files are in
+    key = next((k for k in ("rennes", "orient", "iodp_samples") if k in recognised),
+               max(recognised, key=lambda k: len(recognised[k])))
+    return key, {n: "Orientation file" if key == "orient" else FORMATS[key].label for n in recognised[key]}
+
+
+#: formats whose extensions no other format uses
+_OWN_EXTENSION = ("col", "rs3", "jr6_jr6", "pmd", "tdt")
+#: what an extension usually means, for a file whose content says nothing (or is not at hand)
+_USUAL_EXTENSION = {"livdb": (".livdb", ".livdb.csv"), "agm": (".agm", ".irm", ".hys", ".dcd"), "utrecht": (".af", ".th")}
 
 
 # ----- the formats -----------------------------------------------------------------------------
@@ -1037,6 +1236,21 @@ _add(Format(
     input_dir_kw="input_dir",
     extensions=(".asc",),
     examples=(("2g_asc_magic/_2g_asc/DR3B.asc", {}), ("2g_asc_magic/_2g_asc/OK3_15af.asc", {}))))
+
+_add(Format(
+    "2g_tab", "2G tab-delimited export (.dat)", convert._2g_tab,
+    fields=(LOCATION, Field("samp_con", "naming", "Sample naming convention", "", default="2"), SPECNUM, LAT, LON,
+            NOAVE, USER, INSTRUMENT,
+            Field("volume", "float", "Specimen volume (cm³)", "Used only for files without a Volume column."),
+            Field("meth_code", "codes", "Orientation method codes", "How the samples were oriented "
+                  "(written as SO-NO when none is given).", choices=ORIENTATION_CODES),
+            Field("untreated", "choice", "Rows without a step", "Rows that have a direction but no temperature or field.",
+                  default="skip", choices=(("skip", "leave them out"), ("next", "take the step of the next row")))),
+    together=True,
+    extensions=(".dat", ".txt"),
+    examples=(("2g_tab_magic/han2022/SYTJG5-205.DAT", {}),),
+    notes="Text files of the 2G software with a row of column names (Sample ID, Declination: Unrotated …). Choose "
+          "them all: they are converted together, so a specimen measured in two files is one specimen."))
 
 _add(Format(
     "generic", "Generic (PmagPy)", convert.generic,
@@ -1424,14 +1638,14 @@ _add(Format(
           "susceptibility, temperature, field, date, operator). Writes the bulk measurement and the tensor per specimen."))
 
 _add(Format(
-    "sufar4", "SUFAR 4 (AGICO .asc)", convert.sufar4,
+    "sufar4", "AGICO anisotropy report: SUFAR, SAFYR (.asc)", convert.sufar4,
     fields=(LOCATION, SAMP_CON, SPECNUM, SUFAR_OR_CON, STATIC_15, SPECNAME_FROM_FILE, PRESERVE_CASE, USER, INSTRUMENT),
     kwargs={"location": "locname", "samp_con": "sample_naming_con"},
     file_kw="ascfile",
     outputs={"measurements": "meas_output", "specimens": "spec_outfile", "samples": "samp_outfile", "sites": "site_outfile"},
     extensions=(".asc", ".txt"),
     examples=(("sufar_asc_magic/sufar4-asc_magic_example.txt", {"location": "IODP Expedition 318"}),),
-    notes="The ASCII report AGICO's SUFAR program writes for a Kappabridge (one or many specimens per file). Writes "
+    notes="The ASCII report AGICO's SUFAR and SAFYR programs write for a Kappabridge (one or many specimens per file). Writes "
           "the bulk susceptibility measurement, the tensor per specimen with the file's own orientation, and the "
           "sample orientation the operator entered."))
 

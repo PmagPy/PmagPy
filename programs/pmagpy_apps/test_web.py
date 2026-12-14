@@ -3,9 +3,11 @@
     pytest programs/pmagpy_apps/test_web.py -q
 """
 import asyncio
+import html
 import io
 import os
 import zipfile
+from urllib.parse import parse_qs, urlsplit
 
 import pandas as pd
 import pytest
@@ -107,6 +109,22 @@ class TestPlot:
         assert asyncio.run(view._convert()) is True
         assert page.session.directory == page.study
         assert len(mm.read_table(page.study, "sites")) == 9                    # each sample its own site now
+        assert "Check the names" in view.advice.object and "Normalization: <b>cm³</b>" in view.advice.object
+        assert "Specimen characters:" not in view.advice.object                # set, if only by the example
+
+
+class TestFeedback:
+    def test_the_link_says_the_version_the_format_and_the_step(self, page):
+        def report():
+            url = html.unescape(page.feedback.object.split('href="')[1].split('"')[0])
+            assert url.startswith("https://github.com/PmagPy/PmagPy/issues/new?")
+            return parse_qs(urlsplit(url).query)["body"][0]
+        assert web.PMAGPY in report() and "File format: not chosen" in report()
+        page.add_files({"a.JR6": b"x"})
+        assert "the files look like JR6 (.jr6)" in report() and "a.JR6" not in report()
+        page.convert.format.value = "sio"
+        page.turn_to("convert")
+        assert "File format: SIO\nStep: 2 · Convert" in report()
 
 
 class TestIntake:
