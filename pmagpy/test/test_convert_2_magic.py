@@ -20,6 +20,7 @@ import pytest
 
 from pmagpy import convert_2_magic as convert
 from pmagpy import ipmag
+from pmagpy import pmag
 from pmagpy.test.convert_helpers import (CONVERT_DIR, convert_into, model_columns,
                                          read_table, table_type)
 
@@ -263,7 +264,31 @@ def test_orientations_combined_with_converted_samples(tmp_path):
                         data_model=3, dir_path=out_dir)
     samples = read_table(os.path.join(out_dir, 'samples.txt'))
     assert len(samples) == 1
-    assert [samples.azimuth[0], samples.dip[0], samples.bed_dip[0]] == [120, 60, 25]
+    assert [samples.azimuth[0], samples.dip[0], samples.bed_dip[0]] == [120, -60, 25]
+
+
+def test_azdip_orientation_and_append(tmp_path):
+    """
+    the example AzDip file orients the specimens of the example LDEO file, which gives their
+    geographic directions; and samples appended to a file keep their orientations
+    """
+    orientations = {line.split()[0]: line for line in open(
+        os.path.join(CONVERT_DIR, os.pardir, 'azdip_magic', 'azdip_magic_example.dat')) if line.strip()}
+    checked = 0
+    for k, sample in enumerate(['is031c', 'is031d']):
+        (tmp_path / 'azdip.txt').write_text(orientations[sample])
+        ipmag.azdip_magic('azdip.txt', 'samples.txt', '1', 1, 'FS-FD:SO-POM', append=k > 0,
+                          output_dir=str(tmp_path), input_dir=str(tmp_path))
+    samples = read_table(str(tmp_path / 'samples.txt')).set_index('sample')
+    assert sorted(samples.index) == ['is031c', 'is031d']
+    for line in open(os.path.join(CONVERT_DIR, 'ldeo_magic', 'ldeo_magic_example.dat')):
+        fields = line.split()
+        if len(fields) > 10 and fields[0][:-1] in samples.index and fields[1] == '.0':
+            dec, inc, geo_dec, geo_inc = [float(field) for field in fields[5:9]]
+            geo = pmag.dogeo(dec, inc, *samples.loc[fields[0][:-1], ['azimuth', 'dip']])
+            assert pmag.angle(list(geo), [geo_dec, geo_inc])[0] < 0.2
+            checked += 1
+    assert checked == 2
 
 
 @pytest.mark.parametrize('call', [
