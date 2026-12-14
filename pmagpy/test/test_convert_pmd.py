@@ -255,7 +255,8 @@ class TestEncodingAndLabels:
         ('H000', ('NRM', 0)), ('H020', ('af', 20)), ('M020', ('af', 20)), ('A002', ('af', 2)),
         ('20mT', ('af', 20)), ('20MT', ('af', 20)), ('20M', ('af', 20)), ('2.5mT', ('af', 2.5)),
         ('T350', ('t', 350)), ('350C', ('t', 350)), ('350\xb0C', ('t', 350)), ('350\xf8C', ('t', 350)),
-        ('20', ('', 20)),
+        ('AD20', ('af', 20)), ('AD2.', ('af', 2)), ('AF5', ('af', 5)), ('TD350', ('t', 350)),
+        ('350\xa1\xe6', ('t', 350)), ('20', ('', 20)),
     ])
     def test_step_labels(self, label, expected):
         step_type, value = convert._pmd_step(label)
@@ -265,6 +266,23 @@ class TestEncodingAndLabels:
     def test_unknown_step_label(self, label):
         with pytest.raises(ValueError):
             convert._pmd_step(label)
+
+    def test_component_of_zero(self, tmp_path):
+        """Remasoft writes a component of exactly zero as 0 alone; the step is kept."""
+        with open(os.path.join(PMD_DIR, 'IvreaVerbano', 'ossola_AF', 'IVB0101.pmd'), 'rb') as f:
+            raw = f.read()
+        assert raw.count(b'100mT-4.46E-10  1.29E-09  2.80E-10') == 1
+        path = tmp_path / 'zero.pmd'
+        path.write_bytes(raw.replace(b'100mT-4.46E-10  1.29E-09  2.80E-10', b'100mT        0  1.29E-09         0'))
+        result, meas, _ = run_pmd(tmp_path / 'out', str(path))
+        assert result[0], result[1]
+        assert len(meas) == 15
+        assert (meas.iloc[-1]['dir_dec'], meas.iloc[-1]['dir_inc']) == (90, 0)
+        assert meas.iloc[-1]['magn_moment'] == pytest.approx(1.29e-9)
+
+    def test_blank_header_value(self):
+        with pytest.raises(ValueError):
+            convert._pmd_header('X1        a=        b= 68.5   s=  0.0   d=  5.0   v=11.0E-6m3')
 
     def test_long_name_against_the_first_key(self):
         specimen, values, date, time = convert._pmd_header(

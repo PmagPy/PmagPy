@@ -10526,7 +10526,8 @@ def _pmd_header(line):
     beta for a and b; and, in files written as "Output from PaleoMac", an
     upper-case V without the unit, followed by a strati= field instead of the
     date and time. The first four values are therefore read by position, as
-    a, b, s and d, whatever their keys.
+    a, b, s and d; the keys s and d are checked, so that a blank a or b does not
+    shift the values.
 
     Parameters
     ----------
@@ -10541,11 +10542,11 @@ def _pmd_header(line):
     Raises
     ---------
     ValueError
-        if the line does not hold the name and four values
+        if the line does not hold the name and the four values in this order
     """
     number = r'[-+]?(?:\d+\.?\d*|\.\d+)(?:E[-+]?\d+)?'
     fields = list(re.finditer(r'(\S)\s*=\s*(' + number + ')', line, re.I))
-    if len(fields) < 4:
+    if len(fields) < 4 or [field.group(1).lower() for field in fields[2:4]] != ['s', 'd']:
         raise ValueError('could not read the PMD header line: ' + line.strip())
     # the name ends where the key of the first field begins
     specimen = line[:fields[0].start()].strip()
@@ -10564,8 +10565,9 @@ def _pmd_step(label):
 
     Programs label the steps differently. Recognized forms are:
     NRM, or N followed by a number (N000), for the NRM;
-    H, M or A followed by a number (H020, M020, A020) for alternating field, in mT;
-    T followed by a number (T350) for thermal, in degrees C;
+    H, M, A, AF or AD followed by a number (H020, M020, A020, AD20) for alternating
+    field, in mT;
+    T or TD followed by a number (T350, TD350) for thermal, in degrees C;
     a number followed by mT, MT or M (20mT) for alternating field;
     a number followed by C or a degree sign and C (350C) for thermal;
     and a number alone (20), whose type is not given by the label.
@@ -10592,13 +10594,14 @@ def _pmd_step(label):
     # (the ordinal sign, and o-slash for the degree sign of DOS code page 437)
     for degree in '\xb0\xba\xd8':
         text = text.replace(degree, '')
+    text = text.replace('\xa1\xc6', 'C')  # the degree Celsius sign of GB 2312, in upper case
     if text == 'NRM':
         return 'NRM', 0.
     value = r'(\d+\.?\d*|\.\d+)'
-    prefix = re.match(r'([NHMAT])\s*' + value + '$', text)
+    prefix = re.match(r'(N|H|M|AF|AD|A|TD|T)\s*' + value + '$', text)
     suffix = re.match(value + r'\s*(MT|M|C)?$', text)
     if prefix:
-        step_type = {'N': 'NRM', 'H': 'af', 'M': 'af', 'A': 'af', 'T': 't'}[prefix.group(1)]
+        step_type = {'N': 'NRM', 'T': 't', 'TD': 't'}.get(prefix.group(1), 'af')
         number = float(prefix.group(2))
     elif suffix:
         step_type = {'MT': 'af', 'M': 'af', 'C': 't', None: ''}[suffix.group(2)]
@@ -10674,11 +10677,12 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
     pmag.dogeo and pmag.dotilt reproduce the geographic (Dg, Ig) and tilt-corrected
     (Ds, Is) directions stored in the file.
 
-    The file is read as Latin-1, so that any single-byte text can be read (a
-    degree sign, alpha and beta for a and b), and lines may end with a carriage
-    return, a line feed or both. Measurement lines are found by their four
+    The file is read as UTF-8 or, failing that, as Latin-1, so that any single-byte
+    text can be read (a degree sign, alpha and beta for a and b), and lines may
+    end with a carriage return, a line feed or both. Measurement lines are found by their four
     numbers in exponential notation (X, Y, Z in Am^2 and the magnetization in A/m),
-    which may follow a long step label without a space.
+    which may follow a long step label without a space; a component of exactly zero
+    may be written as 0. Other lines are named in a warning.
 
     Sample naming convention:
         [1] XXXXY: where XXXX is an arbitrary length site designation and Y
@@ -10732,13 +10736,18 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
 
     # parse data
     try:
-        # Latin-1 reads every byte as one character; reading as text also ends
-        # lines at the carriage returns of files written on old Macs
-        with open(mag_file, 'r', encoding='latin-1') as f:
-            data = f.readlines()
+        with open(mag_file, 'rb') as f:
+            raw = f.read()
     except IOError:
         print('mag_file field is required option')
         return False, 'mag_file field is required option'
+    # text that is not UTF-8 is read as Latin-1, which accepts every byte; files
+    # written on old Macs end their lines with carriage returns alone
+    try:
+        text = raw.decode('utf-8-sig')
+    except UnicodeDecodeError:
+        text = raw.decode('latin-1')
+    data = text.replace('\r\n', '\n').replace('\r', '\n').split('\n')
     if len(data) < 3:
         print('-W- not a PMD file: ' + mag_file)
         return False, 'not a PMD file: ' + mag_file
@@ -10804,16 +10813,24 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
               "set dmg='af' if they are alternating field steps")
     # X, Y and Z (Am^2) and the magnetization (A/m) in exponential notation, with
     # one digit before the decimal point, or two where a value was rounded up
-    # (10.00E-10); the step label is the text before them
-    moment = r'([-+]?\d*\.\d+E[-+]?\d+)'
+    # (10.00E-10), or a 0 alone where a component is exactly zero; the step label
+    # is the text before them
+    moment = r'([-+]?\d*\.\d+E[-+]?\d+|(?<=\s)0(?=\s))'
     measurement = re.compile(r'\s*'.join([moment] * 4), re.I)
     overridden = []
     for line in data[first + 1:]:
+        line = line.strip('\x1a \t\n')
+        if not line:  # blank lines and the end-of-file mark of DOS
+            continue
         match = measurement.search(line)
-        if not match:  # lines without measurements, such as blank lines at the end
+        if not match:
+            print('-W- {}: line not read as a measurement: {}'.format(specimen, line))
             continue
         label = line[:match.start()].strip()
         X = [float(match.group(1)), float(match.group(2)), float(match.group(3))]
+        if not any(X):  # a moment of zero has no direction
+            print('-W- {}: step {} has no moment and is left out'.format(specimen, label))
+            continue
         try:
             step_type, treat = _pmd_step(label)
         except ValueError as ex:
