@@ -24,8 +24,9 @@ def _fill_required_codes(SpecRecs, SampRecs, MeasRecs, citations="This study"):
     and samples tables (data model 3 records):
 
     - a specimen without method codes gets the lab protocols (LP-) of its
-      measurements, or LP-NO (no demagnetization: NRM only) when it has none;
-      LP-NO is left out when the specimen has another protocol
+      measurements; LP-NO is left out when the specimen has another protocol.
+      When they have none (a single step), it is LP-DIR-AF or LP-DIR-T for a
+      demagnetization step and LP-NO (no demagnetization) for an NRM
     - a sample keeps its sampling, orientation and other codes, loses any lab
       protocol code (the converters' meth_code default is LP-NO, which says
       how the specimens were measured, not how the sample was taken), and gets
@@ -39,19 +40,21 @@ def _fill_required_codes(SpecRecs, SampRecs, MeasRecs, citations="This study"):
             where the converter uses it
         citations (str): citation for records without one, default "This study"
     """
-    protocols = {}
+    protocols, single_steps = {}, {}
     for rec in MeasRecs:
         codes = protocols.setdefault(rec.get('specimen'), [])
         for code in _text(rec.get('method_codes')).split(':'):
             code = code.strip()
             if code.startswith('LP-') and code not in codes:
                 codes.append(code)
+            if code in ('LT-AF-Z', 'LT-T-Z'):
+                single_steps[rec.get('specimen')] = {'LT-AF-Z': 'LP-DIR-AF', 'LT-T-Z': 'LP-DIR-T'}[code]
     for rec in SpecRecs:
         if not _text(rec.get('method_codes')):
             codes = protocols.get(rec.get('specimen'), [])
             if len(codes) > 1:
                 codes = [code for code in codes if code != 'LP-NO']
-            rec['method_codes'] = ':'.join(codes) or 'LP-NO'
+            rec['method_codes'] = ':'.join(codes) or single_steps.get(rec.get('specimen'), 'LP-NO')
     for rec in SampRecs:
         codes = [c.strip() for c in _text(rec.get('method_codes')).split(':')
                  if c.strip() and not c.strip().startswith('LP-')]
@@ -72,7 +75,9 @@ def _fill_required_codes_in_contribution(con, citations="This study"):
     """
     _fill_required_codes for the specimens and samples tables of a
     Contribution, for the converters that make those tables with
-    propagate_measurement_info or propagate_all_tables_info.
+    propagate_measurement_info or propagate_all_tables_info. The Contribution
+    also holds the records that were already in the output folder, so only
+    the specimens measured and the samples without method codes are changed.
 
     Args:
         con (contribution_builder.Contribution): changed in place
@@ -81,11 +86,14 @@ def _fill_required_codes_in_contribution(con, citations="This study"):
     meas = con.tables['measurements'].df.to_dict('records') if 'measurements' in con.tables else []
     recs = {dtype: con.tables[dtype].df.to_dict('records') for dtype in ('specimens', 'samples')
             if dtype in con.tables}
-    _fill_required_codes(recs.get('specimens', []), recs.get('samples', []), meas, citations)
+    measured = set(rec.get('specimen') for rec in meas)
+    _fill_required_codes([rec for rec in recs.get('specimens', []) if rec.get('specimen') in measured],
+                         [rec for rec in recs.get('samples', []) if not _text(rec.get('method_codes'))],
+                         meas, citations)
     for dtype, records in recs.items():
         df = con.tables[dtype].df
         for column in ('method_codes', 'citations'):
-            df[column] = [rec[column] for rec in records]
+            df[column] = [rec.get(column, '') for rec in records]
 
 
 ### _2g_bin_magic conversion
@@ -1838,7 +1846,8 @@ def agm(agm_file, dir_path=".", input_dir_path="",
     syntype : str
        synthetic type, default ""
     units : str
-       units, ['cgs','SI']  default "cgs"
+       units, ['cgs','SI']  default "cgs". The moments of a 2900 ASCII file in
+       cgs are emu or microemu, as the moment range in its header shows
     phi : str
        phi, orientation of applied field to sample ,default='0'
     theta : str
@@ -1926,6 +1935,7 @@ def agm(agm_file, dir_path=".", input_dir_path="",
     # remanence (measured after the field is switched off), not the moment in the field
     moment_col = 1
     measnum, start, end = 1, 0, 0
+    microemu = False
     if fmt == 'new':  # new Micromag formatted file
         end = 2
         for skip in range(len(Data)):
@@ -1953,6 +1963,21 @@ def agm(agm_file, dir_path=".", input_dir_path="",
         # in the field and remanence; a hysteresis (.agm) line is field and moment
         if meth == "LP-IRM-DCD":
             moment_col = 2
+        elif len(Data) > start and len(Data[start].split(',')) == 3:
+            print('-W- {}: the data have a third (remanence) column, as in back-field files; '
+                  'use bak=True to convert a back-field curve'.format(agm_file))
+        # some of these files are in microemu and the rest in emu. The header
+        # gives the moment range the instrument was set to, in the unit of the
+        # file (0.05 emu is 5.0E-02 or 5.0E+04), and the instrument measures no
+        # more than 5 emu
+        header = Data[0].split(',')
+        try:
+            microemu = units == 'cgs' and float(header[14]) > 5
+        except (IndexError, ValueError):
+            microemu = False
+        if microemu:
+            print('-I- {}: moments are in microemu (range {:g} in the header)'.format(
+                agm_file, float(header[14])))
 
     MeasRecs, SpecRecs, SampRecs, SiteRecs, LocRecs = [], [], [], [], []
     version_num = pmag.get_version()
@@ -2053,8 +2078,9 @@ def agm(agm_file, dir_path=".", input_dir_path="",
                 return False, message
             moment = rec[moment_col]
             if units == 'cgs':
+                # convert from emu (or microemu) to Am^2
                 MeasRec['magn_moment'] = '%10.3e' % (
-                    float(moment) * 1e-3)  # convert from emu to Am^2
+                    float(moment) * (1e-9 if microemu else 1e-3))
             else:
                 MeasRec['magn_moment'] = '%10.3e' % (float(moment))  # Am^2
             MeasRec['treat_temp'] = '273'  # temp in kelvin
@@ -2212,8 +2238,11 @@ def bgc(mag_file, dir_path=".", input_dir_path="",
         meth_code = meth_code + ":SO-CMD-NORTH" if meth_code else "SO-CMD-NORTH"
     bed_dip = line_items[3]
     sample_bed_azimuth = line_items[4]
-    lon = '%.6f' % (float(line_items[5]) % 360)
-    lat = '%.6f' % float(line_items[6])
+    lon, lat = line_items[5].strip(), line_items[6].strip()
+    if lon:
+        lon = '%.6f' % (float(lon) % 360)
+    if lat:
+        lat = '%.6f' % float(lat)
     tmp_volume = float(line_items[7])
     if tmp_volume != 0.0:
         volume = tmp_volume * 1e-6
@@ -5220,6 +5249,11 @@ def huji(magfile="", dir_path=".", input_dir_path="", datafile="", codelist="",
                         MeasRec["treat_dc_field_theta"] = '0'
                     else:
                         index = int(treatment[1][0])
+                        if index != 7 and index > len(CR_cooling_times):
+                            message = "specimen {} has step {} but only {} CR_cooling_times were given".format(
+                                specimen, ".".join(treatment), len(CR_cooling_times))
+                            print("-E- " + message)
+                            return False, message
                         if index == 7:  # alteration check as final measurement
                             meas_type = "LT-PTRM-I:LP-CR-TRM"
                             CR_cooling_time = CR_cooling_times[-1]
@@ -5808,7 +5842,9 @@ def iodp_jr6_lore(jr6_file, dir_path=".", input_dir_path="",volume=7,noave=False
     not_entered=(azs==0)&(dips==0)
     if not_entered.any() and azimuth_key and dip_key:
         print('-W- azimuth and dip are 0 (not entered) in {} rows of {}; the usual placement '
-              '(azimuth 0, dip 90) is assumed for them'.format(not_entered.sum(), os.path.basename(jr6_file)))
+              '(azimuth 0, dip 90) is assumed for them. Hard-rock cubes measured in the IODP frame '
+              '(orientation left blank on purpose) are then rotated wrongly'.format(
+                  not_entered.sum(), os.path.basename(jr6_file)))
     dips[not_entered]=90.
     pls=-dips
     geo=np.vstack((decs,incs,azs,pls)).transpose()
@@ -5838,6 +5874,7 @@ def iodp_jr6_lore(jr6_file, dir_path=".", input_dir_path="",volume=7,noave=False
                         'instrument_codes']='IODP-SRM:IODP-TDS'
     measurements_df.loc[measurements_df['description']=='TD',"treat_temp"] =\
                         (in_df[value_key]+273).astype(float).map('%8.3e'.__mod__)
+    measurements_df.loc[measurements_df['description']=='TD','treat_ac_field']=0
     # IRM steps: the value is the IRM field, not an AF field (an IRM "step" of
     # 0 mT is left as LT-NO with no field)
     irm=(measurements_df['description']=='IRM') & (in_df[value_key]!=0)
@@ -6097,6 +6134,8 @@ def iodp_jr6(mag_file, dir_path=".", input_dir_path="",
         data = old_file.readlines()
         for line in data:
             ldata = line.split()
+            if not ldata:
+                continue
             if len(ldata[0]) > 10:
                 ldata.insert(1, ldata[0][10:])
                 ldata[0] = ldata[0][:10]
@@ -6142,8 +6181,6 @@ def iodp_jr6(mag_file, dir_path=".", input_dir_path="",
     for line in lines:
         MeasRec, SpecRec, SampRec, SiteRec, LocRec = {}, {}, {}, {}, {}
         line = line.split()
-        if not line:
-            continue
         spec_text_id = line[0]
         specimen = spec_text_id
         # columns: name, treatment, x, y, z, exponent, azimuth, dip, foliation
@@ -8716,7 +8753,8 @@ def _jr6_sample_conflicts(conflicts, what):
         pairs += ' and {} more'.format(len(conflicts) - 5)
     return ('specimens of one sample have different {}: {}; the sample orientation would be '
             'that of the first specimen only. Set specnum so that each sample is named '
-            'correctly (specnum=0: every specimen is its own sample)').format(what, pairs)
+            'correctly (specnum=0: every specimen is its own sample; check that the naming '
+            'convention samp_con still gives the right sites)').format(what, pairs)
 
 
 def jr6_jr6(mag_file, dir_path=".", input_dir_path="",
@@ -8942,7 +8980,7 @@ def jr6_jr6(mag_file, dir_path=".", input_dir_path="",
                 print(message)
                 return False, message
             bed_dip = float(row['foliation_dip'])
-        orientation = (float(row['azimuth']), float(row['dip']), bed_dip_direction, bed_dip)
+        orientation = (float(row['azimuth']) % 360., float(row['dip']), bed_dip_direction, bed_dip)
         if specimen != "" and specimen not in [x['specimen'] if 'specimen' in list(x.keys()) else "" for x in SpecRecs]:
             SpecRec['specimen'] = specimen
             SpecRec['sample'] = sample
@@ -10617,6 +10655,11 @@ def ldeo(magfile, dir_path=".", input_dir_path="",
 
     if demag == "T" and "ANI" in codes:
         methcode = "LP-AN-TRM"
+    if demag not in ("AF", "T") and (codes != ["N"] or coil):
+        # only AF and T (or TRM) steps are read: any other file would be averaged into one NRM
+        message = "codelist {} has no step type the LDEO converter reads (AF, T, TRM or N)".format(codelist)
+        print("-E- " + message)
+        return False, message
     if demag == "AF" and "ANI" in codes:
         # the AARM branch below reads a position code from the treatment that is never
         # parsed (it raised a NameError), and the LDEO coding of AARM positions is not
@@ -11563,7 +11606,10 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
                             if Experiment_Type in ['TH-D']:
                                 # the NRM step (found above, or a treatment of 0) is LT-NO
                                 lab_protocols_string = "LP-DIR-T"
-                                if lab_treatment == "LT-NO" or float(treatment) == 0:
+                                # (an AF cleaning step before the heatings stays LT-AF-Z)
+                                if lab_treatment == "LT-AF-Z" and float(treatment) == 0:
+                                    pass
+                                elif lab_treatment == "LT-NO" or float(treatment) == 0:
                                     lab_treatment = "LT-NO"
                                 else:
                                     lab_treatment = "LT-T-Z"
@@ -12551,21 +12597,10 @@ def mst(infile, spec_name='unknown', dir_path=".", input_dir_path="",
         Samps = []
 
     # parse out samp_con
-    Z = 1
-    if "4" in samp_con:
-        if "-" not in samp_con:
-            print("option [4] must be in form 4-Z where Z is an integer")
-            return False, "option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "4"
-    if "7" in samp_con:
-        if "-" not in samp_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "7"
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
     # initialize some stuff
     specnum = - int(specnum)
@@ -12715,6 +12750,109 @@ def mst(infile, spec_name='unknown', dir_path=".", input_dir_path="",
 
 ### PMD_magic conversion
 
+def _pmd_header(line):
+    """
+    Read the specimen name, orientation and bedding from the second line of a PMD file.
+
+    The line holds the specimen name followed by fields written as key=value:
+    a (core azimuth), b (core hade), s (bedding strike), d (bedding dip) and
+    v (volume), then the date and time, e.g.
+
+        ss0207a   a=282.6   b= 68.5   s=  0.0   d=  0.0   v=11.0E-6m3  06/18/2003 12:00
+
+    Programs write this line differently: names of any length, with no space
+    before the first key when the name is long; the Greek letters alpha and
+    beta for a and b; and, in files written as "Output from PaleoMac", an
+    upper-case V without the unit, followed by a strati= field instead of the
+    date and time. The first four values are therefore read by position, as
+    a, b, s and d; the keys s and d are checked, so that a blank a or b does not
+    shift the values.
+
+    Parameters
+    ----------
+    line : str
+        the second line of the file
+
+    Returns
+    ---------
+    Tuple : (specimen name, [a, b, s, d] as floats, date, time); date and time
+        are empty strings when the line does not end with them
+
+    Raises
+    ---------
+    ValueError
+        if the line does not hold the name and the four values in this order
+    """
+    number = r'[-+]?(?:\d+\.?\d*|\.\d+)(?:E[-+]?\d+)?'
+    fields = list(re.finditer(r'(\S)\s*=\s*(' + number + ')', line, re.I))
+    if len(fields) < 4 or [field.group(1).lower() for field in fields[2:4]] != ['s', 'd']:
+        raise ValueError('could not read the PMD header line: ' + line.strip())
+    # the name ends where the key of the first field begins
+    specimen = line[:fields[0].start()].strip()
+    if not specimen:
+        raise ValueError('no specimen name in the PMD header line: ' + line.strip())
+    values = [float(field.group(2)) for field in fields[:4]]
+    # date and time follow the volume and its unit, m3
+    date_time = re.search(r'm3\s+(\S+)\s+(\S+)\s*$', line)
+    date, time = date_time.groups() if date_time else ('', '')
+    return specimen, values, date, time
+
+
+def _pmd_step(label):
+    """
+    Read the type and value of a demagnetization step from its label in a PMD file.
+
+    Programs label the steps differently. Recognized forms are:
+    NRM, or N followed by a number (N000), for the NRM;
+    H, M, A, AF or AD followed by a number (H020, M020, A020, AD20) for alternating
+    field, in mT;
+    T or TD followed by a number (T350, TD350) for thermal, in degrees C;
+    a number followed by mT, MT or M (20mT) for alternating field;
+    a number followed by C or a degree sign and C (350C) for thermal;
+    and a number alone (20), whose type is not given by the label.
+    A step of 0 (0, 0mT, H000) is the NRM.
+
+    Parameters
+    ----------
+    label : str
+        the step label as written in the file
+
+    Returns
+    ---------
+    Tuple : (type, value) where type is 'NRM', 'af', 't' or '' (not given by the
+        label) and value is the field in mT or the temperature in degrees C
+        (0 for the NRM)
+
+    Raises
+    ---------
+    ValueError
+        if the label is not one of these forms
+    """
+    text = label.strip().upper()
+    # the degree sign, also as written in other code pages and read as Latin-1
+    # (the ordinal sign, and o-slash for the degree sign of DOS code page 437)
+    for degree in '\xb0\xba\xd8':
+        text = text.replace(degree, '')
+    # the degree Celsius sign, as one character and in GB 2312 (in upper case)
+    text = text.replace('℃', 'C').replace('\xa1\xc6', 'C')
+    if text == 'NRM':
+        return 'NRM', 0.
+    value = r'(\d+\.?\d*|\.\d+)'
+    prefix = re.match(r'(N|H|M|AF|AD|A|TD|T)\s*' + value + '$', text)
+    suffix = re.match(value + r'\s*(MT|M|C)?$', text)
+    if prefix:
+        step_type = {'N': 'NRM', 'T': 't', 'TD': 't'}.get(prefix.group(1), 'af')
+        number = float(prefix.group(2))
+    elif suffix:
+        step_type = {'MT': 'af', 'M': 'af', 'C': 't', None: ''}[suffix.group(2)]
+        number = float(suffix.group(1))
+    else:
+        raise ValueError('unknown PMD step label: ' + label.strip())
+    if step_type == 'NRM' or number == 0:
+        return 'NRM', 0.
+    return step_type, number
+
+
 def pmd(mag_file, dir_path=".", input_dir_path="",
         meas_file="measurements.txt", spec_file='specimens.txt',
         samp_file='samples.txt', site_file="sites.txt", loc_file="locations.txt",
@@ -12756,7 +12894,14 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
         default "LP-NO"
         e.g. [SO-MAG, SO-SUN, SO-SIGHT, ...]
     dmg : str
-       specify the type of demagnetization if not specified in the pmd file ('t' or 'af'), defaut ""
+       type of demagnetization ('t' or 'af') of every step after the NRM, default "".
+       By default the type is read from each step label (H020, A020, 20mT: alternating
+       field in mT; T350, 350C: thermal in degrees C). Steps labelled with a number
+       alone need dmg, except in files whose column header begins with PAL, where
+       they are read as thermal unless dmg is given. When dmg is given it applies to
+       every step after the NRM, also to steps whose labels give another type, and a
+       warning names those labels; the values are kept as written (mT read as degrees C,
+       or the reverse).
 
     Returns
     ---------
@@ -12765,6 +12910,20 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
 
     Info
     --------
+    The second line of the file gives the core azimuth (a) and hade (b), and the
+    bedding strike (s) and dip (d), with the dip to the right of the strike. They
+    are written to the samples table as azimuth = a, dip = -b,
+    bed_dip_direction = s + 90 and bed_dip = d, the convention under which
+    pmag.dogeo and pmag.dotilt reproduce the geographic (Dg, Ig) and tilt-corrected
+    (Ds, Is) directions stored in the file.
+
+    The file is read as UTF-8 or, failing that, as Latin-1, so that any single-byte
+    text can be read (a degree sign, alpha and beta for a and b), and lines may
+    end with a carriage return, a line feed or both. Measurement lines are found by their four
+    numbers in exponential notation (X, Y, Z in Am^2 and the magnetization in A/m),
+    which may follow a long step label without a space; a component of exactly zero
+    may be written as 0. Other lines are named in a warning.
+
     Sample naming convention:
         [1] XXXXY: where XXXX is an arbitrary length site designation and Y
             is the single character sample designation.  e.g., TG001a is the
@@ -12784,9 +12943,15 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
     version_num = pmag.get_version()
 
     samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if samp_con == "6":
+        message = "naming convention option [6] is not supported"
     if message:
         print(message)
         return False, message
+    dmg = str(dmg).strip().lower()
+    if dmg not in ("", "af", "t"):
+        print("dmg must be 't' or 'af', not " + dmg)
+        return False, "dmg must be 't' or 'af', not " + dmg
 
     # format variables
     mag_file = pmag.resolve_file_name(mag_file, input_dir_path)
@@ -12797,44 +12962,40 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
 
     # parse data
     try:
-        with open(mag_file, 'r') as f:
-            data = f.readlines()
+        with open(mag_file, 'rb') as f:
+            raw = f.read()
     except IOError:
         print('mag_file field is required option')
         return False, 'mag_file field is required option'
+    # text that is not UTF-8 is read as Latin-1, which accepts every byte; files
+    # written on old Macs end their lines with carriage returns alone
+    try:
+        text = raw.decode('utf-8-sig')
+    except UnicodeDecodeError:
+        text = raw.decode('latin-1')
+    data = text.replace('\r\n', '\n').replace('\r', '\n').split('\n')
+    if len(data) < 3:
+        print('-W- not a PMD file: ' + mag_file)
+        return False, 'not a PMD file: ' + mag_file
     comment = data[0]
-    line = data[1].strip()
-    line = line.replace("=", "= ")  # make finding orientations easier
-    rec = line.split()  # read in sample orientation, etc.
-    specimen = rec[0]
+    try:
+        specimen, (azimuth, hade, strike, bed_dip), date, time = _pmd_header(data[1])
+    except ValueError as ex:
+        print('-W- ' + str(ex))
+        return False, str(ex)
     SpecRecs, SampRecs, SiteRecs, LocRecs, MeasRecs = [], [], [], [], []
     SpecRec, SampRec, SiteRec, LocRec = {}, {}, {}, {}  # make a  sample record
     if specnum != 0:
-        sample = rec[0][:specnum]
+        sample = specimen[:specnum]
     else:
-        sample = rec[0]
-    if samp_con != "6":
-        site = pmag.parse_site(sample, samp_con, Z)
-    else:
-        if 'site' in list(SampRec.keys()):
-            site = ErSampREc['site']
-        if 'location' in list(SampRec.keys()):
-            location = ErSampREc['location']
-    az_ind = rec.index('a=')+1
+        sample = specimen
+    site = pmag.parse_site(sample, samp_con, Z)
     SampRec['sample'] = sample
-    SampRec['description'] = comment.replace('\n', '').replace('\t', '')
-    SampRec['azimuth'] = rec[az_ind]
-    dip_ind = rec.index('b=')+1
-    dip = -float(rec[dip_ind])
-    SampRec['dip'] = '%7.1f' % (dip)
-    strike_ind = rec.index('s=')+1
-    SampRec['bed_dip_direction'] = '%7.1f' % (float(rec[strike_ind])+90.)
-    bd_ind = rec.index('d=')+1
-    SampRec['bed_dip'] = rec[bd_ind]
-    v_ind = rec.index('v=')+1
-    vol = rec[v_ind][:-3]
-    date = rec[-2]
-    time = rec[-1]
+    SampRec['description'] = comment.replace('\t', '').strip()
+    SampRec['azimuth'] = '{:g}'.format(azimuth % 360.)  # e.g. 363 is written as 3
+    SampRec['dip'] = '%7.1f' % (-hade)
+    SampRec['bed_dip_direction'] = '%7.1f' % ((strike + 90.) % 360.)
+    SampRec['bed_dip'] = '{:g}'.format(bed_dip)
     SampRec['site'] = site
     SampRec['citations'] = 'This study'
     if meth_code: SampRec['method_codes'] = meth_code
@@ -12862,67 +13023,115 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
     SiteRecs.append(SiteRec)
     LocRecs.append(LocRec)
 
-    head=data[2]
-    file_type=head[0:5]  
-    if file_type==" PAL ":
-        file_type="PAL"
-        dmg="t"
-    print("file_type=",file_type)
-    print("dmg=",dmg)
-
-    for k in range(3, len(data)):  # read in data
-        line = data[k]
-        rec = line.split()
-        print("rec=",rec)
-        if len(rec) > 1:  # skip blank lines at bottom
-            MeasRec = {}
+    # The column header (STEP or PAL) is the third line, or comes after further
+    # header lines (Slat=, Slon=, ... in files written as "Output from PaleoMac").
+    # PAL files label steps with numbers alone, read as thermal unless dmg is given.
+    first = 2
+    while first < len(data) and data[first].upper().split()[:1] not in (['STEP'], ['PAL']):
+        first += 1
+    if first == len(data):
+        print('-W- no column header (STEP or PAL) in ' + mag_file)
+        return False, 'no column header (STEP or PAL) in ' + mag_file
+    number_only_type = dmg
+    if data[first].upper().split()[0] == 'PAL' and not dmg:
+        number_only_type = 't'
+        print('-I- steps labelled with a number alone are read as thermal; '
+              "set dmg='af' if they are alternating field steps")
+    # X, Y and Z (Am^2) and the magnetization (A/m) in exponential notation, with
+    # one digit before the decimal point, or two where a value was rounded up
+    # (10.00E-10), or a zero without exponent (0, 0.0) where a component is exactly
+    # zero; the step label is the text before them. A fifth number in exponential
+    # notation means that the zero belongs to the label (NRM 0, T 0)
+    exponential = r'[-+]?\d*\.\d+E[-+]?\d+(?!\d)'
+    moment = r'(' + exponential + r'|(?<=\s)[-+]?0(?:\.0*)?(?=\s|$))'
+    measurement = re.compile(r'\s*'.join([moment] * 4) + r'(?!\s*' + exponential + ')', re.I)
+    overridden, cut_labels, previous = [], [], ('', 0.)
+    for line in data[first + 1:]:
+        line = line.strip('\x1a \t\n')
+        if not line:  # blank lines and the end-of-file mark of DOS
+            continue
+        match = measurement.search(line)
+        if not match:
+            print('-W- {}: line not read as a measurement: {}'.format(specimen, line))
+            continue
+        label = line[:match.start()].strip()
+        X = [float(match.group(1)), float(match.group(2)), float(match.group(3))]
+        # Remasoft drops the minus sign of a component rounded up to 10.00; the
+        # geographic direction stored after the magnetization (Dg, Ig) shows it
+        stored = re.match(r'\s+([-+]?\d*\.\d+)\s+([-+]?\d*\.\d+)\s', line[match.end():])
+        for k in range(3):
+            if stored and match.group(k + 1).startswith('10.'):
+                misfits = []
+                for sign in (1, -1):
+                    vector = [sign * x if i == k else x for i, x in enumerate(X)]
+                    dec, inc, _ = pmag.cart2dir(vector)
+                    misfits.append(pmag.angle(pmag.dogeo(dec, inc, azimuth, -hade),
+                                              [float(stored.group(1)), float(stored.group(2))])[0])
+                if misfits[1] < 1 < misfits[0]:
+                    X[k] = -X[k]
+                    print('-W- {}: step {}: {} read as negative, as its stored direction '
+                          'requires'.format(specimen, label, match.group(k + 1)))
+        if not any(X):  # a moment of zero has no direction
+            print('-W- {}: step {} has no moment and is left out'.format(specimen, label))
+            continue
+        try:
+            step_type, treat = _pmd_step(label)
+        except ValueError as ex:
+            print('-W- ' + str(ex))
+            return False, str(ex)
+        if step_type != 'NRM':
+            if dmg:
+                if step_type and step_type != dmg:
+                    overridden.append(label)
+                step_type = dmg
+            elif not step_type:
+                step_type = number_only_type
+            if not step_type:
+                message = ("step label {} does not give the type of demagnetization; "
+                           "set dmg to 'af' or 't'").format(label)
+                print('-W- ' + message)
+                return False, message
+        if label.endswith('.'):
+            cut_labels.append(label)
+        if step_type == previous[0] and treat < previous[1]:
+            print('-W- {}: step {} follows a step of {:g}; check that its label was not cut '
+                  'short (100 written as 10)'.format(specimen, label, previous[1]))
+        previous = (step_type, treat)
+        meas_type = {'NRM': 'LT-NO', 'af': 'LT-AF-Z', 't': 'LT-T-Z'}[step_type]
+        MeasRec = {}
+        if date:
             MeasRec['description'] = 'Date: '+date+' '+time
-            MeasRec["citations"] = "This study"
-            MeasRec['software_packages'] = version_num
-            MeasRec["treat_temp"] = '%8.3e' % (273)  # room temp in kelvin
-            MeasRec["meas_temp"] = '%8.3e' % (273)  # room temp in kelvin
-            MeasRec["quality"] = 'g'
-            MeasRec["standard"] = 'u'
-            MeasRec["treat_step_num"] = 0
-            MeasRec["specimen"] = specimen
-            print("rec[0]=",rec[0])
-            if rec[0] == 'NRM':
-                meas_type = "LT-NO"
-            elif rec[0] == '0':
-                meas_type = "LT-NO"
-            elif rec[0][0] == 'M' or rec[0][0] == 'H':
-                meas_type = "LT-AF-Z"
-            elif rec[0][0] == 'T':
-                meas_type = "LT-T-Z"
-            elif dmg == "af":
-                meas_type = "LT-AF-Z"
-            elif dmg == "t":
-                meas_type = "LT-T-Z"
-            else:
-                print("measurement type unknown")
-                return False, "measurement type unknown"
-            X = [float(rec[1]), float(rec[2]), float(rec[3])]
-            Vec = pmag.cart2dir(X)
-            MeasRec["magn_moment"] = '%10.3e' % (Vec[2])  # Am^2
-            MeasRec["magn_volume"] = rec[4]  # A/m
-            MeasRec["dir_dec"] = '%7.1f' % (Vec[0])
-            MeasRec["dir_inc"] = '%7.1f' % (Vec[1])
-            MeasRec["treat_ac_field"] = '0'
-            if meas_type != 'LT-NO':
-                if file_type == "PAL":
-                    treat = float(rec[0][0:])
-                else:
-                    treat = float(rec[0][1:])
-            else:
-                treat = 0
-            if meas_type == "LT-AF-Z":
-                MeasRec["treat_ac_field"] = '%8.3e' % (
-                    treat*1e-3)  # convert from mT to tesla
-            elif meas_type == "LT-T-Z":
-                MeasRec["treat_temp"] = '%8.3e' % (
-                    treat+273.)  # temp in kelvin
-            MeasRec['method_codes'] = meas_type
-            MeasRecs.append(MeasRec)
+        MeasRec["citations"] = "This study"
+        MeasRec['software_packages'] = version_num
+        MeasRec["treat_temp"] = '%8.3e' % (273)  # room temp in kelvin
+        MeasRec["meas_temp"] = '%8.3e' % (273)  # room temp in kelvin
+        MeasRec["quality"] = 'g'
+        MeasRec["standard"] = 'u'
+        MeasRec["treat_step_num"] = 0
+        MeasRec["specimen"] = specimen
+        Vec = pmag.cart2dir(X)
+        MeasRec["magn_moment"] = '%10.3e' % (Vec[2])  # Am^2
+        MeasRec["magn_volume"] = match.group(4)  # A/m
+        MeasRec["dir_dec"] = '%7.1f' % (Vec[0])
+        MeasRec["dir_inc"] = '%7.1f' % (Vec[1])
+        MeasRec["treat_ac_field"] = '0'
+        if meas_type == "LT-AF-Z":
+            MeasRec["treat_ac_field"] = '%8.3e' % (
+                treat*1e-3)  # convert from mT to tesla
+        elif meas_type == "LT-T-Z":
+            MeasRec["treat_temp"] = '%8.3e' % (
+                treat+273.)  # temp in kelvin
+        MeasRec['method_codes'] = meas_type
+        MeasRecs.append(MeasRec)
+    if not MeasRecs:
+        print('-W- no measurements in ' + mag_file)
+        return False, 'no measurements in ' + mag_file
+    if cut_labels:
+        print('-W- {}: labels cut at the decimal point: {}; the decimals are lost (2.5 may be '
+              'written as 2.) and the steps are too low'.format(specimen, ', '.join(cut_labels)))
+    if overridden:
+        print("-W- {}: steps {} read as {} because dmg='{}'".format(
+            specimen, ', '.join(overridden), {'af': 'alternating field', 't': 'thermal'}[dmg], dmg))
 
     con = cb.Contribution(output_dir_path, read_tables=[])
 
@@ -13753,23 +13962,10 @@ def rs3(mag_file="", dir_path=".", input_dir_path="",
         print(message)
         return False, message
 
-    # the convention is the number before the hyphen ("7-4" is convention 7)
-    if samp_con.startswith("4"):
-        if "-" not in samp_con:
-            print("naming convention option [4] must be in form 4-Z where Z is an integer")
-            return False, "naming convention option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "4"
-    elif samp_con.startswith("7"):
-        if "-" not in samp_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "naming convention option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = samp_con.split("-")[1]
-            samp_con = "7"
-    else:
-        Z = 1
+    samp_con, Z, message = pmag.parse_samp_con(samp_con)
+    if message:
+        print(message)
+        return False, message
 
     # input files
     if isinstance(mag_file, (list, tuple)):
@@ -15396,7 +15592,7 @@ def sufar4(ascfile, meas_output='measurements.txt', spec_infile=None,
                     message = 'orientation convention {} is not supported'.format(or_con)
                     print('-E- ' + message)
                     return False, message
-                labaz, labdip = lab_orientation
+                labaz, labdip = lab_orientation[0] % 360., lab_orientation[1]
             else:
                 # azimuth and dip of the 12 o'clock line of the frontal side
                 labaz = (field_az - 30. * P3) % 360.
@@ -15439,27 +15635,27 @@ def sufar4(ascfile, meas_output='measurements.txt', spec_infile=None,
                 mean, err = rec[1], rec[2]
             MeasRec[chi_vol_col] = mean
             sigma = .01 * float(err) / 3.
-            AniRec[aniso_sigma_col] = '%7.4f' % (sigma)
+            AniRec[aniso_sigma_col] = '%.3e' % (sigma)
         if "factors" in words:
             k += 4  # read in second line down
             line = Data[k]
             rec = line.split()
         if "Specimen" in words:  # first part of specimen data
             # eigenvalues sum to unity - not 3
-            s1_val = '%7.4f' % (float(words[5]) / 3.)
-            s2_val = '%7.4f' % (float(words[6]) / 3.)
-            s3_val = '%7.4f' % (float(words[7]) / 3.)
+            s1_val = '%9.6f' % (float(words[5]) / 3.)
+            s2_val = '%9.6f' % (float(words[6]) / 3.)
+            s3_val = '%9.6f' % (float(words[7]) / 3.)
             k += 1
             line = Data[k]
             rec = line.split()
             # eigenvalues sum to unity - not 3
-            s4_val= '%7.4f' % (float(rec[5]) / 3.)
-            s5_val = '%7.4f' % (float(rec[6]) / 3.)
-            s6_val = '%7.4f' % (float(rec[7]) / 3.)
+            s4_val= '%9.6f' % (float(rec[5]) / 3.)
+            s5_val = '%9.6f' % (float(rec[6]) / 3.)
+            s6_val = '%9.6f' % (float(rec[7]) / 3.)
             vals = (s1_val, s2_val, s3_val, s4_val, s5_val, s6_val)
             if rotation:
                 rotated = _rotate_s([float(v) for v in vals], rotation)
-                vals = tuple('%7.4f' % v for v in rotated)
+                vals = tuple('%9.6f' % v for v in rotated)
                 AniRec[aniso_description_col] = ("tensor rotated by {:.0f} degrees about the specimen z axis, "
                                                  "from the fiducial mark to the 12 o'clock line (AGICO P1 = {})").format(rotation, P1)
             AniRec['aniso_s'] = ":".join([v.strip() for v in vals])
@@ -15727,20 +15923,10 @@ def sufar4_dm2(ascfile, meas_output='measurements.txt', aniso_output='rmag_aniso
     samp_outfile = os.path.join(output_dir_path, samp_outfile)
     site_outfile = os.path.join(output_dir_path, site_outfile)
 
-    if "4" in sample_naming_con:
-        if "-" not in sample_naming_con:
-            print("option [4] must be in form 4-Z where Z is an integer")
-            return False, "option [4] must be in form 4-Z where Z is an integer"
-        else:
-            Z = sample_naming_con.split("-")[1]
-            sample_naming_con = "4"
-    if "7" in sample_naming_con:
-        if "-" not in sample_naming_con:
-            print("option [7] must be in form 7-Z where Z is an integer")
-            return False, "option [7] must be in form 7-Z where Z is an integer"
-        else:
-            Z = sample_naming_con.split("-")[1]
-            sample_naming_con = "7"
+    sample_naming_con, Z, message = pmag.parse_samp_con(sample_naming_con)
+    if message:
+        print(message)
+        return False, message
 
     if static_15_position_mode:
         spin = 0
@@ -17282,7 +17468,7 @@ def xpeem(output_dir_path="", input_dir_path="", spec_name="", spec_id="", spec_
         the folder of the measurement files or an error message)
     """
 
-    input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, output_dir_path)
+    input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path or '.', output_dir_path)
     Header = dict()
     Header["name"] = spec_name
     Header["loc"] = spec_id
@@ -17359,6 +17545,7 @@ def xpeem(output_dir_path="", input_dir_path="", spec_name="", spec_id="", spec_
     if not os.path.exists(meas_dir):
         os.mkdir(meas_dir)
 
+    first_exp_num = exp_num
     for file in sorted(text_files_list):
         experiment_name, extension = os.path.splitext(file)
         if extension == '.txt' and os.path.isfile(os.path.join(input_dir_path, file)):
@@ -17408,6 +17595,10 @@ def xpeem(output_dir_path="", input_dir_path="", spec_name="", spec_id="", spec_
             xf.close()
             mf.close()
 
+    if exp_num == first_exp_num:
+        message = 'no .txt image files in {}'.format(input_dir_path)
+        print('-E- ' + message)
+        return False, message
     return True, meas_dir
 
 def vftb(vftb_file, dir_path=".", input_dir_path="",

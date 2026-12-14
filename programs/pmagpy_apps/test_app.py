@@ -1686,7 +1686,6 @@ class TestInspect:
         if key == "agm":
             curve = view.study.curves[0]
             assert "Field (T)" in curve.x_label and curve.x.min() < -1 < 1 < curve.x.max()
-            assert "Moments above 0.01 Am²: agm_magic_example" in view.notes_pane.object        # 46 Am², as converted
         if not modes:
             assert "No measurements to draw" in view.notes_pane.object
 

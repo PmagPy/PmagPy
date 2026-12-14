@@ -78,7 +78,6 @@ The `dialogs` directory contains GUI components that are used to build the graph
 Here is a visual representation of the directory structure:
 
 ```
-├── PmagPy_online
 ├── SPD
 │   ├── lib
 │   └── tests

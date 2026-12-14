@@ -8494,13 +8494,10 @@ def dostilt(s, bed_az, bed_dip):
     array([ 0.33473614  ,  0.32911453  ,  0.33614933  ,  0.0075679934,
         0.0020322995, -0.0014457355], dtype=float32)
     """
-    tau, Vdirs = doseigs(s)
-    Vrot = []
-    for evec in Vdirs:
-        d, i = dotilt(evec[0], evec[1], bed_az, bed_dip)
-        Vrot.append([d, i])
-    s_rot = doeigs_s(tau, Vrot)
-    return s_rot
+    # columns of R: the north, east and down axes after the tilt correction
+    R = np.transpose([dir2cart([*dotilt(dec, inc, bed_az, bed_dip), 1.])
+                      for dec, inc in ((0., 0.), (90., 0.), (0., 90.))])
+    return a2s(R.dot(s2a(s)).dot(R.T))
 
 
 def sbootpars(Taus, Vs):
@@ -11024,8 +11021,8 @@ def get_azpl_from_pairs(pairs, tolerance=0.2, separation=5.):
         specimen and geographic directions of the same vectors, e.g. the
         demagnetization steps of the specimens of one sample
     tolerance : float
-        misfit in degrees below which a second orientation fits as well as
-        the returned one (default 1)
+        root mean square misfit in degrees below which a second orientation
+        fits as well as the returned one (default 0.2)
     separation : float
         angle in degrees by which the X or Y axis of a second orientation must
         differ from the returned one to be reported as an alternative
@@ -11042,9 +11039,11 @@ def get_azpl_from_pairs(pairs, tolerance=0.2, separation=5.):
         specimen direction rotated with (az, pl)
     alternative : tuple or None
         (az, pl) of an orientation that differs by more than separation and
-        fits all pairs within max(tolerance, misfit), so that the pairs cannot
-        tell the two apart (as for one direction, or directions that are all
-        close to parallel); None if there is none
+        fits with a root mean square misfit within tolerance or twice that of
+        the returned one, so that the pairs cannot tell the two apart (as for
+        one direction, or directions that are all close to parallel); None if
+        there is none. The root mean square is used so that one poor step, such
+        as a weak one near the origin, does not make an orientation ambiguous
 
     Examples
     --------
@@ -11063,8 +11062,9 @@ def get_azpl_from_pairs(pairs, tolerance=0.2, separation=5.):
             candidates.append((np.sqrt(np.mean(misfits ** 2)), az, pl))
     candidates.sort(key=lambda c: c[0])
     az, pl, weakest, sensitivity = _refine_azpl(pairs, *candidates[0][1:])
-    misfit = _azpl_misfits(pairs, az, pl).max()
-    within = max(tolerance, 2. * misfit)
+    misfits = _azpl_misfits(pairs, az, pl)
+    misfit = misfits.max()
+    within = max(tolerance, 2. * np.sqrt(np.mean(misfits ** 2)))
     alternative = None
     # a continuum of solutions: e.g. directions along the specimen Y axis
     # leave the plunge undetermined
@@ -11080,7 +11080,7 @@ def get_azpl_from_pairs(pairs, tolerance=0.2, separation=5.):
         other_az, other_pl = _refine_azpl(pairs, other_az, other_pl)[:2]
         if _azpl_axes_angle(az, pl, other_az, other_pl) <= separation:
             continue
-        if _azpl_misfits(pairs, other_az, other_pl).max() <= within:
+        if np.sqrt(np.mean(_azpl_misfits(pairs, other_az, other_pl) ** 2)) <= within:
             alternative = (other_az, other_pl)
     return az, pl, float(misfit), alternative
 

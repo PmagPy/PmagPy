@@ -260,3 +260,6 @@ pmagpy/stan/
 *_autosave.redo
 pmagpy_intensity_session.json
 pmagpy_intensity.redo
+
+# output directory created by PmagPy_online.ipynb
+PmagPy_online/
