@@ -70,16 +70,21 @@ def same(a: str, b: str) -> bool:
     return os.path.realpath(a) == os.path.realpath(b)
 
 
+def in_folder(text: str, folder: str) -> str:
+    """A converter's message without the path of the folder the files are in, a temporary one in the web edition."""
+    for path in sorted({folder, os.path.realpath(folder)}, key=len, reverse=True):
+        text = text.replace(path + os.sep, "").replace(path, "the folder")
+    return text
+
+
 def reasons(failed: List[tuple], fmt: Format, folder: str) -> List[str]:
     """Why files did not convert, as lines of HTML: each reason once, with the files it holds for.
 
-    A setting a converter names by its keyword (``specname=True``) is named as the form does, and the folder
-    the files are in, a temporary one in the web edition, is not spelled out.
+    A setting a converter names by its keyword (``specname=True``) is named as the form does.
     """
     files: Dict[str, List[str]] = {}
     for name, why in failed:
-        for path in sorted({folder, os.path.realpath(folder)}, key=len, reverse=True):
-            why = why.replace(path + os.sep, "").replace(path, "the folder")
+        why = in_folder(why, folder)
         for f in fmt.fields:
             why = why.replace(f"{fmt.keyword(f.name)}=True", f"“{f.label}”")
         # "no measurements in a.dat" for a.dat and "no measurements in b.dat" for b.dat are one reason
@@ -281,7 +286,7 @@ class ConvertView:
         lines = [f'<div style="color:{WARN_COLOR}"><b>Check sample and site names.</b> {html.escape(text)} '
                  "Converting again replaces the tables.</div>"
                  for text in result.warnings]
-        said = printed_warnings(result.log)
+        said = printed_warnings(in_folder(result.log, self.folder))
         if said:
             items = [html.escape(text) + (f" <b>(+{count - 1:,} similar)</b>" if count > 1 else "") for text, count in said[:MAX_WARNINGS]]
             if len(said) > MAX_WARNINGS:

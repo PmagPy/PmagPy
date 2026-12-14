@@ -1030,6 +1030,20 @@ def _independent_lnp(directory, specimens, tilt):
     return pmag.dolnp(recs, "dir_type"), len(recs)
 
 
+def test_specimens_with_a_moment_and_specimens_in_A_per_m_are_read_from_their_own_columns(tmp_path):
+    rows = ["tab\tmeasurements", "\t".join(("specimen", "experiment", "measurement", "method_codes", "treat_temp", "treat_ac_field",
+                                           "dir_dec", "dir_inc", "magn_moment", "magn_volume", "quality"))]
+    for name, moments, volumes in (("a", ("2e-6", "1e-6"), ("0.2", "0.1")), ("b", ("", ""), ("3", "1.5")), ("c", ("5e-6", ""), ("0.5", "0.4"))):
+        for k, (moment, volume) in enumerate(zip(moments, volumes)):
+            rows.append("\t".join((name, name, f"{name}{k}", ("LT-NO", "LT-T-Z")[k] + ":LP-DIR-T", ("273", "573")[k], "0", "10", "20",
+                                   moment, volume, "g")))
+    (tmp_path / "measurements.txt").write_text("\n".join(rows) + "\n")
+    data = DemagData.from_directory(str(tmp_path))
+    assert {n: s.intensity_column for n, s in data.specimens.items()} == {"a": "magn_moment", "b": "magn_volume", "c": "magn_volume"}
+    assert data.specimens["b"].steps["moment"].tolist() == [3, 1.5] and data.specimens["c"].nrm == 0.5
+    assert data.intensity_column == "magn_volume"
+
+
 class TestStoredOnlyInterpretations:
     """dmag_magic's Spitsbergen specimens (sp100-sp113) are interpreted in specimens.txt, but their
     measurement rows cannot be read (method codes in the quality column): their interpretations

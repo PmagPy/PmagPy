@@ -131,6 +131,7 @@ class PintSpecimen:
     #: the sample's orientation, chosen as PmagPy Directions chooses it; it rotates what the
     #: diagrams draw (:func:`drawing_coordinates`), never what is computed
     orientation: Optional[mp.Orientation] = None
+    intensity_column: str = "magn_moment"      # the measurements column ``steps["moment"]`` was read from
 
     @property
     def nrm(self) -> float:
@@ -1369,7 +1370,9 @@ class PintData:
             if _is_microwave(spec_meas):
                 microwave_only.append(name)
                 continue
-            steps = build_step_table(spec_meas, intensity_col, self.warnings)
+            own_col = mp.specimen_intensity_column({c: spec_meas[c].tolist() for c in mp.INTENSITY_COLUMNS if c in spec_meas.columns},
+                                                   range(len(spec_meas))) or intensity_col
+            steps = build_step_table(spec_meas, own_col, self.warnings)
             if len(steps) < 3:
                 continue
             spec_warnings: List[str] = []
@@ -1396,7 +1399,8 @@ class PintData:
                 microwave=any(c.startswith("LT-M-") or c.startswith("LT-PMRM")
                               for v in spec_meas["method_codes"].fillna("") for c in split_codes(v)),
                 arai=arai, warnings=spec_warnings,
-                orientation=orientations.get(str(sample)) if sample else None)
+                orientation=orientations.get(str(sample)) if sample else None, intensity_column=own_col)
+        self.intensity_column = mp.commonest(s.intensity_column for s in self.specimens.values()) or intensity_col
         if bad_unit:
             self.warnings.append(
                 f"{len(bad_unit)} specimens record a laboratory field (treat_dc_field) that cannot be in "

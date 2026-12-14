@@ -29,6 +29,7 @@ from matplotlib.patches import FancyArrowPatch
 
 import pmagpy.demag as dc
 import pmagpy.demag_geo as geo
+from pmagpy import magic_project as mp
 from pmagpy import pmag
 from pmagpy.pmagplotlib_interactive import NET_COLOR, POINT_EDGE
 from pmagpy_panel.theme import COMPONENT_PALETTE, LAND_COLOR, LAND_EDGE, MEAN_COLOR, OCEAN_COLOR, POINT_FILL, SITE_COLOR
@@ -259,14 +260,15 @@ def specimen_figure(spec: dc.SpecimenData, fits: Iterable[FitTriple], coord: int
         ax.plot([-tick_len, tick_len], [t, t], color=NET_COLOR, lw=0.7)
     exp = int(math.floor(math.log10(division)))
     mant = division / 10 ** exp
-    div_txt = ("divisions are %s10%s Am²" % (("%g×" % mant) if mant != 1 else "", _superscript(exp)))
+    unit = mp.INTENSITY_UNITS[spec.intensity_column]
+    div_txt = ("divisions are %s10%s %s" % (("%g×" % mant) if mant != 1 else "", _superscript(exp), unit))
     ax.set_xlim(xmin - pad, xmax + pad)
     ax.set_ylim(ymin - 2 * pad, ymax + pad)
     # titles are anchored to the figure, not to the axes: with an equal aspect a
     # tall diagram shrinks its axes box and axes titles would collide
     top = rect[1] + rect[3] + 0.015
     fig.text(rect[0], top, title or f"specimen {spec.name}", ha="left", va="top", fontsize=11, fontweight="bold")
-    fig.text(rect[0] + rect[2], top, f"NRM = {_sci(spec.nrm)} Am²\n{dc.COORD_NAMES[coord]} coordinates\n{div_txt}",
+    fig.text(rect[0] + rect[2], top, f"NRM = {_sci(spec.nrm)} {unit}\n{dc.COORD_NAMES[coord]} coordinates\n{div_txt}",
              ha="right", va="top", fontsize=8.5, style="italic", color="#333")
 
     # quadrant occupancy (data points and fit arrows) decides where the

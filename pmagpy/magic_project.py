@@ -23,8 +23,9 @@ import csv
 import os
 import re
 import shutil
+from collections import Counter
 from dataclasses import dataclass, field
-from typing import Callable, Iterable, Optional
+from typing import Callable, Dict, Iterable, Optional
 
 import numpy as np
 import pandas as pd
@@ -53,6 +54,7 @@ COORD_NAMES = {COORD_SPECIMEN: "specimen",
 COORD_CODES = {name: code for code, name in COORD_NAMES.items()}
 
 INTENSITY_COLUMNS = ("magn_moment", "magn_volume", "magn_mass", "magn_uncal")
+INTENSITY_UNITS = {"magn_moment": "Am²", "magn_volume": "A/m", "magn_mass": "Am²/kg", "magn_uncal": "uncalibrated"}
 # orientation codes that are never the primary azimuth source
 NON_PRIMARY_SO_CODES = ("SO-ASC", "SO-POM")
 KELVIN_OFFSET = 273.0
@@ -792,6 +794,33 @@ def intensity_column(meas_df: pd.DataFrame) -> Optional[str]:
         if col in meas_df.columns and pd.to_numeric(meas_df[col], errors="coerce").notna().any():
             return col
     return None
+
+
+def specimen_intensity_column(columns: Dict[str, list], rows: Iterable[int]) -> Optional[str]:
+    """The magnetization column of one specimen: the first of :data:`INTENSITY_COLUMNS` with a value in every
+    one of ``rows``, or, when none is complete, the first with any; None when there is none.
+
+    One column for a whole specimen, since a vector in Am² and one in A/m cannot be combined, but not for a
+    whole table: a contribution can hold specimens with a moment beside others whose files give A/m only.
+    """
+    rows = list(rows)
+    partial = None
+    for name in INTENSITY_COLUMNS:
+        values = columns.get(name)
+        if values is None:
+            continue
+        given = [not np.isnan(to_float(values[i])) for i in rows]
+        if given and all(given):
+            return name
+        if any(given) and partial is None:
+            partial = name
+    return partial
+
+
+def commonest(names: Iterable[str]) -> Optional[str]:
+    """The magnetization column most specimens use, for what is said of a study as a whole."""
+    counts = Counter(names)
+    return max(INTENSITY_COLUMNS, key=lambda c: counts[c]) if counts else None
 
 
 # ---------------------------------------------------------------------------

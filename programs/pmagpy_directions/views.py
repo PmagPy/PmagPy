@@ -15,6 +15,7 @@ import pandas as pd
 import panel as pn
 
 import pmagpy.demag as dc
+from pmagpy import magic_project as mp
 from pmagpy.pmagplotlib_interactive import DecayPlot, StepEqualAreaPlot, ZijderveldPlot
 
 from pmagpy_panel.logger import StepLogger, step_rows, valid_widths
@@ -800,6 +801,7 @@ class SpecimenView:
         self.decay.update(spec, fits)
         self.levels.redraw()
 
+        self.logger.unit = mp.INTENSITY_UNITS[spec.intensity_column]
         self.logger.rows = step_rows(spec, coord)
         highlight = {}
         cur_res = next((res for c, res, col in fits if cur is not None and c.key() == cur.key()), None)

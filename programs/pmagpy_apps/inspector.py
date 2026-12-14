@@ -40,6 +40,7 @@ import panel as pn
 from pmagpy import anisotropy
 from pmagpy import demag as dc
 from pmagpy import magic_metadata as mm
+from pmagpy import magic_project as mp
 from pmagpy.paleointensity import PintData
 from pmagpy.pmagplotlib_interactive import (AraiPlot, Curve, DecayPlot, StepEqualAreaPlot, ZijderveldPlot, curve_figure,
                                             curves, decay_curves, eigenvector_net, first_directions, first_moments)
@@ -131,15 +132,18 @@ def notes(study: Study, measurements: Optional[pd.DataFrame]) -> List[str]:
 
     def having(test) -> List[str]:
         return [name for name, spec in specimens.items() if test(spec.steps)]
+
+    def in_moments(test) -> List[str]:
+        return [name for name in having(test) if specimens[name].intensity_column == "magn_moment"]
     hot = having(lambda s: ((s["treat_unit"] == "K") & (s["treat_display"] > MAX_TEMP_C)).any())
     strong = having(lambda s: ((s["treat_unit"] == "T") & (s["treat_display"] > MAX_AF_MT)).any())
     if hot:
         out.append(f"heated above {MAX_TEMP_C:g} °C: {_some(hot)}. Check the temperature units.")
     if strong:
         out.append(f"alternating field above {MAX_AF_MT:g} mT: {_some(strong)}. Check the field units (mT or Oe).")
-    if study.demag.intensity_column == "magn_moment":
-        for names, word in ((having(lambda s: 0 < s["moment"].iloc[0] < low), f"below {low:g}"),
-                            (having(lambda s: s["moment"].iloc[0] > high), f"above {high:g}")):
+    if any(s.intensity_column == "magn_moment" for s in specimens.values()):
+        for names, word in ((in_moments(lambda s: 0 < s["moment"].iloc[0] < low), f"below {low:g}"),
+                            (in_moments(lambda s: s["moment"].iloc[0] > high), f"above {high:g}")):
             if names:
                 out.append(f"first moment {word} Am²: {_some(names)}. {units}")
     still = having(lambda s: len(s) > 3 and s["dec_s"].nunique() == 1 and s["inc_s"].nunique() == 1)
@@ -236,9 +240,10 @@ class InspectorView:
                    self.logger, sizing_mode="fixed", width=1040),
             pn.Row(self.arai_box, self.fits_box))
         self.overview = pn.FlexBox(gap="10px 24px")
+        self.units_note = pn.pane.HTML("", sizing_mode="stretch_width")
         self.all = pn.Column(
             _note("Each specimen's first good step, usually its NRM (filled down, open up), its decay curve and its starting "
-                  "moment. Click one to open that specimen."), self.overview)
+                  "moment. Click one to open that specimen."), self.overview, self.units_note)
         self.curve = pn.widgets.Select(name="Experiment", width=380)
         self.curve_box = pn.Column()
         self.curve_page = pn.Column(self.curve, self.curve_box)
@@ -371,9 +376,15 @@ class InspectorView:
                 self._draw_one()
             elif mode == ALL:
                 specimens, coord = self.study.demag.specimens, COORDS[self.coord.value]
-                unit = mm.column("measurements", self.study.demag.intensity_column).unit.replace("^2", "²").replace("^3", "³")
+                column = self.study.demag.intensity_column
+                unit = mp.INTENSITY_UNITS[column]
+                alike = {name: spec for name, spec in specimens.items() if spec.intensity_column == column}
+                others = sorted({mp.INTENSITY_UNITS[s.intensity_column] for s in specimens.values()} - {unit})
+                self.units_note.object = (f'<div style="{MUTED_STYLE}">First steps of the {len(alike):,} specimens in {unit}; '
+                                          f'{len(specimens) - len(alike):,} in {", ".join(others)} are not included in that plot.</div>'
+                                          if others else "")
                 figures = [first_directions(specimens, coord, self.open_specimen), *decay_curves(specimens, self.open_specimen),
-                           first_moments(specimens, self.open_specimen, unit)]
+                           first_moments(alike, self.open_specimen, unit)]
                 self.overview.objects = [pn.pane.Bokeh(f) for f in figures]
             elif mode == CURVES:
                 self._draw_curve()
@@ -400,6 +411,7 @@ class InspectorView:
             self.zij.update(spec, fits, coord, dc.projection_rotation(spec, coord), -1, "nrm")
             self.net.update(spec, fits, coord)
             self.decay.update(spec, fits)
+            self.logger.unit = mp.INTENSITY_UNITS[spec.intensity_column]
             self.logger.rows = step_rows(spec, coord)
             self.select_step(-1)
             experiment = study.pint.specimens.get(name) if study.pint else None

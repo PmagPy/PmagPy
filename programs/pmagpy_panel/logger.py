@@ -52,6 +52,7 @@ class StepLogger(JSComponent):
     widths = param.Dict(default={}, doc="{column: px} as the analyst dragged the columns; {} for the default, "
                                         "which fills the width with i and step fitted to their content")
     coord_label = param.String(default="")
+    unit = param.String(default="Am²", doc="of the magnetization column M")
 
     _esm = """
     const COLUMNS = [['i', 'i'], ['step', 'step'], ['dec', 'dec'], ['inc', 'inc'], ['M', 'M (Am²)'], ['csd', 'csd']];
@@ -76,7 +77,7 @@ class StepLogger(JSComponent):
         const m = model.marks || {};
         let html = '<table><colgroup>' + COLUMNS.map(([c]) => `<col data-c="${c}">`).join('') +
                    '</colgroup><thead><tr>' +
-                   COLUMNS.map(([c, label]) => `<th data-c="${c}">${label}<span class="grip" ` +
+                   COLUMNS.map(([c, label]) => `<th data-c="${c}">${c === 'M' ? `M (${model.unit})` : label}<span class="grip" ` +
                                'title="drag to resize the column · double click: the default widths"></span></th>').join('') +
                    '</tr></thead><tbody>';
         for (const r of model.rows) {

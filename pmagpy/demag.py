@@ -119,6 +119,7 @@ class SpecimenData:
     steps: pd.DataFrame
     orientation: Optional[Orientation] = None
     protocol_codes: list[str] = field(default_factory=list)
+    intensity_column: str = "magn_moment"       # the measurements column ``steps["moment"]`` was read from
 
     @property
     def n_steps(self) -> int:
@@ -908,9 +909,7 @@ class DemagData:
             raise ValueError("Contribution has no measurements table")
         if "method_codes" not in meas.columns or "specimen" not in meas.columns:
             raise ValueError("measurements table needs 'specimen' and 'method_codes' columns")
-        # of the rows with a direction: a study's hysteresis loops may be in moments and its steps in A/m
-        directed = meas[pd.to_numeric(meas["dir_dec"], errors="coerce").notna()] if "dir_dec" in meas.columns else meas
-        intensity_col = _intensity_column(directed) or _intensity_column(meas)
+        intensity_col = _intensity_column(meas)
         if intensity_col is None:
             raise ValueError("measurements table needs one of %s" % (INTENSITY_COLUMNS,))
         self.intensity_column = intensity_col
@@ -936,7 +935,7 @@ class DemagData:
         # the measurement columns are pulled out of the table once and sliced per
         # specimen: reading them out of a thousand small frames took longer than
         # everything else put together
-        arrays = {name: meas[name].to_numpy(dtype=object) for name in STEP_SOURCE_COLUMNS + (intensity_col,)
+        arrays = {name: meas[name].to_numpy(dtype=object) for name in STEP_SOURCE_COLUMNS + INTENSITY_COLUMNS
                   if name in meas.columns}
         index = meas.index.to_numpy()
         for name, rows in meas.groupby("specimen", sort=False).indices.items():
@@ -957,15 +956,20 @@ class DemagData:
             else:
                 orientation = None
             columns = {key: values[rows].tolist() for key, values in arrays.items()}
-            steps = steps_from_columns(columns, index[rows].tolist(), intensity_col, self.warnings, orientation)
+            # its own column: a contribution can hold specimens with moments and others in A/m only
+            directed = [i for i, dec in enumerate(columns.get("dir_dec", [])) if not np.isnan(_to_float(dec))]
+            own_col = mp.specimen_intensity_column(columns, directed) or intensity_col
+            steps = steps_from_columns(columns, index[rows].tolist(), own_col, self.warnings, orientation)
             if len(steps) < 2:
                 continue
             self.specimens[name] = SpecimenData(name=name, sample=sample, site=site,
                                                 location=location, steps=steps,
                                                 orientation=orientation,
-                                                protocol_codes=_protocol_codes(steps))
+                                                protocol_codes=_protocol_codes(steps),
+                                                intensity_column=own_col)
         if not self.specimens:
             raise ValueError("No specimens with demagnetization steps found")
+        self.intensity_column = mp.commonest(s.intensity_column for s in self.specimens.values())
         # the flags as the file on disk has them: what this session's flag changes are measured from
         self._flag_base = mp.flag_baseline(self._table("measurements"))
         if from_site:
