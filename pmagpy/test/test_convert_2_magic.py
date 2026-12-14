@@ -32,6 +32,10 @@ def in_dir(*parts):
 CONVERTERS = {
     '_2g_bin': (lambda f, out: convert._2g_bin(mag_file=f, input_dir=in_dir('2g_bin_magic', 'mn1'),
                                                dir_path=out), 'mn001-1a.dat'),
+    '_2g_asc': (lambda f, out: convert._2g_asc(mag_file=f, input_dir=in_dir('2g_asc_magic', '_2g_asc'),
+                                               dir_path=out), 'DR3B.asc'),
+    '_2g_tab': (lambda f, out: convert._2g_tab(mag_file=f, input_dir_path=in_dir('2g_tab_magic', 'han2022'),
+                                               dir_path=out), 'SYJLC3-29.DAT'),
     'agm': (lambda f, out: convert.agm(f, input_dir_path=in_dir('agm_magic'), dir_path=out,
                                        fmt='old'), 'agm_magic_example.agm'),
     'bgc': (lambda f, out: convert.bgc(f, input_dir_path=in_dir('bgc_magic'), dir_path=out),
