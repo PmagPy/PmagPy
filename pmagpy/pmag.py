@@ -10022,7 +10022,10 @@ def measurements_methods3(meas_data, noave,savelast=False):
 #
 # find Thermal/infield/zerofield
 #
-                    elif float(rec["treat_temp"]) > 323:  # treatment done at  high T
+                    elif 298 <= float(rec["treat_temp"]) <= 323 and any(code.startswith("LT-") for code in tmpmeths):
+                        # 25 to 50C: an NRM or a heating, as the converter coded it
+                        meths.extend(code for code in tmpmeths if code.startswith("LT-"))
+                    elif float(rec["treat_temp"]) >= 298:  # treatment done at  high T
                         if TRM == 1:
                             if "LT-T-I" not in meths:
                                 # TRM - even if zero applied field!
