@@ -117,11 +117,12 @@ def _2g_bin_read(mag_file_path):
     The header and each measurement step are records whose fields are strings
     at fixed offsets, each ending at a NUL (bytes after it can be left over
     from an earlier value); some files have spaces in place of the NULs.
-    The header record is 137 bytes long, with the date at byte 27. A header
-    whose date is elsewhere is not read: its fields cannot be placed with
-    confidence, so a _TwoGBinHeaderError is raised. (One such file is known,
-    160-1, attached to Paleomagnetism.org issue 72 as an example of a file
-    with a broken step record; its header is 141 bytes long.) A step record
+    The header record is 137 bytes long, with the date at byte 27. Some
+    versions of the software write one of 141 bytes, in which the volume and
+    the declination correction have two more bytes each, so that the date is
+    at byte 29 (e.g. the files of https://doi.org/10.5281/zenodo.10914408).
+    A header whose date is elsewhere is not read: its fields cannot be placed
+    with confidence, so a _TwoGBinHeaderError is raised. A step record
     is found by its number followed by a 0xCD byte, outside the header
     records. A file can hold more than one header record: when measurements
     were added in another session, or when the first holds only the name and
@@ -154,16 +155,22 @@ def _2g_bin_read(mag_file_path):
     headers = []
     for match in _2G_BIN_HEADER.finditer(data):
         start = match.end()
-        head = data[start:start + 137]
+        head, end = data[start:start + 137], start + 137
+        volume, dec_corr = token(head, 14, 19), token(head, 132, 137)
         date = _2G_BIN_DATE.match(head, 27)
+        if date is None and _2G_BIN_DATE.match(head, 29):
+            record, end = data[start:start + 141], start + 141
+            volume, dec_corr = token(record, 14, 21), token(record, 134, 141)
+            head = record[:19] + record[21:139]
+            date = _2G_BIN_DATE.match(head, 27)
         if date is None and _2G_BIN_DATE.search(head[:60]):
             # a date, but not where other 2G files have it: the other fields are not
             # where they are expected either (a header without a date is read as usual)
             raise _TwoGBinHeaderError(
                 'the header of this file is not laid out as in other 2G binary files (its date is not '
-                'at byte 27), so its volume and orientation cannot be read with confidence; please '
+                'at byte 27 or 29), so its volume and orientation cannot be read with confidence; please '
                 'report the file to PmagPy')
-        headers.append({'name': text(head, 5, 14), 'volume': token(head, 14, 19),
+        headers.append({'name': text(head, 5, 14), 'volume': volume,
                         'azimuth': token(head, 101, 106),
                         'dip': token(head, 106, 110),
                         'bed_dip_direction': token(head, 110, 115),
@@ -171,9 +178,9 @@ def _2g_bin_read(mag_file_path):
                         'overturned': head[119:120] == '\x01',
                         'fold_azimuth': token(head, 120, 128),
                         'fold_plunge': token(head, 128, 132),
-                        'dec_corr': token(head, 132, 137),
+                        'dec_corr': dec_corr,
                         'date': date.group(0) if date else '',
-                        'start': start, 'end': start + len(head)})
+                        'start': start, 'end': end})
     if not headers:
         raise ValueError('not a 2G binary file: no header record')
     offsets = {'dec': (13, 19), 'inc': (19, 25),
@@ -857,7 +864,7 @@ def _2g_asc(dir_path=".", mag_file="", meas_file='measurements.txt',
         return False, 'file name must have .asc termination'
     else:
         specname=""
-        for part in mag_file.split('.')[0:-1]:
+        for part in os.path.basename(mag_file).split('.')[0:-1]:
             specname=specname+'.'+part
         specname=specname.strip('.')
         print ('importing ',specname)
@@ -897,23 +904,30 @@ def _2g_asc(dir_path=".", mag_file="", meas_file='measurements.txt',
                      'age_unit']
     meta_dict={}
     try:
-        lines=pmag.open_file(mag_file_path)
-        if not lines:
+        lines = []
+        if os.path.isfile(mag_file_path):
+            with open(mag_file_path, encoding='latin-1') as f:
+                lines = f.read().splitlines()
+        if len(lines) < 2:
             print("you must provide a valid mag_file")
             return False, "you must provide a valid mag_file"
         line1=lines[1].split()
         if 'NAME' in line1[0]: # this is a file with meta data
-            skiprows=1
-            line2=lines[2].split('\t')
-            skiprows=4      
-            for k in range(len(line1)):
-                meta_dict[line1[k]]=line2[k]
-            columns=['#','DEMAG','CD','CI','ISD','ISI','RD','RI','M','J']
-            meas_df = pd.read_csv(mag_file_path, sep='\t',\
-                              skiprows=skiprows,header=None,usecols=range(len(columns)))
+            # by name, as a spreadsheet can have added columns
+            meta_dict = {name.strip(): value for name, value in zip(lines[1].split('\t'), lines[2].split('\t'))
+                         if name.strip()}
+            names = [name.strip() for name in lines[3].split('\t')]
+            columns=['DEMAG','CD','CI','ISD','ISI','RD','RI','M','J']
+            missing = [column for column in columns if column not in names]
+            if missing:
+                message = '{}: the column(s) {} are missing'.format(mag_file, ', '.join(missing))
+                print('-W- ' + message)
+                return False, message
+            meas_df = pd.read_csv(mag_file_path, sep='\t', skiprows=4, header=None, encoding='latin-1')
+            meas_df = meas_df[[names.index(column) for column in columns]]
             meas_df.columns=columns
         else:
-            meas_df=pd.read_csv(mag_file_path,sep=r"\s+",header=0) # no meta data
+            meas_df=pd.read_csv(mag_file_path,sep=r"\s+",header=0,encoding='latin-1') # no meta data
 
     except Exception as ex:
         print('ex', ex)
@@ -988,6 +1002,11 @@ def _2g_asc(dir_path=".", mag_file="", meas_file='measurements.txt',
     if unreadable:
         print('-W- {}: step(s) {} have no treatment value and are left out'.format(
             specname, ', '.join(unreadable)))
+    labels = meas_magic_df['DEMAG'].astype(str).str.strip()
+    without_unit = labels[labels.str.match(r'[0-9.]+$')]
+    if len(without_unit) and labels.str.match(r'[0-9.]+\s*mT$', case=False).any():
+        print('-W- {}: {} step(s) have no unit ({} ...) and are read as temperatures, while others are in mT'.format(
+            specname, len(without_unit), without_unit.iloc[0]))
     meas_magic_df = meas_magic_df[keep]
     meths=list(meas_magic_df['method_codes'].unique())
     if 'LT-T-Z' in meths and experiment=='Demag':
@@ -1021,7 +1040,9 @@ def _2g_asc(dir_path=".", mag_file="", meas_file='measurements.txt',
     spec_dict['sample']=sample
     spec_dict['method_codes']=methods
     spec_dict['citations']='This study'
-    if meta_dict:
+    if meta_dict and header_number('GM'):  # the size is in g
+        spec_dict['weight']=float(meta_dict['SIZE'])*1e-3 # convert to kg
+    elif meta_dict:
         spec_dict['volume']=float(meta_dict['SIZE'])*1e-6 # convert to m^3
     pmag.magic_write(dir_path+'/'+spec_file,[spec_dict],'specimens')
     # sample table
@@ -1053,6 +1074,7 @@ def _2g_asc(dir_path=".", mag_file="", meas_file='measurements.txt',
         site_dict[col]="" # initialize specimen dictionary
     site_dict['site']=site
     site_dict['location']=location
+    site_dict['lat'], site_dict['lon'] = lat, lon
     site_dict['method_codes']=methods
     site_dict['citations']='This study'
     pmag.magic_write(dir_path+'/'+site_file,[site_dict],'sites')
@@ -1061,6 +1083,8 @@ def _2g_asc(dir_path=".", mag_file="", meas_file='measurements.txt',
     for col in loc_reqd_columns:
         loc_dict[col]="" # initialize specimen dictionary
     loc_dict['location']=location
+    loc_dict['lat_s'] = loc_dict['lat_n'] = lat
+    loc_dict['lon_w'] = loc_dict['lon_e'] = lon
     loc_dict['method_codes']=methods
     loc_dict['citations']='This study'
     pmag.magic_write(dir_path+'/'+loc_file,[loc_dict],'locations')
