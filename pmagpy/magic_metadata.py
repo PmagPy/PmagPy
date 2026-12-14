@@ -752,8 +752,9 @@ def save_table(directory: str, table: str, df: pd.DataFrame, backup: bool = True
 def location_bounds(directory: str) -> Dict[str, Dict[str, str]]:
     """lat_n/lat_s/lon_e/lon_w per location from the site coordinates (samples when sites have none).
 
-    Longitudes are taken as the file has them (0-360 or -180-180); a location
-    straddling the dateline is not resolved here.
+    Longitudes are taken as the file has them (0-360 or -180-180). Sites more
+    than 180 degrees apart are on the two sides of where that range starts: the
+    location is then the shorter way around, from its westernmost site east.
     """
     for table in ("sites", "samples"):
         df = read_table(directory, table)
@@ -766,9 +767,13 @@ def location_bounds(directory: str) -> Dict[str, Dict[str, str]]:
             continue
         bounds = {}
         for loc, group in df[ok].groupby("location"):
-            la, lo = lat[group.index], lon[group.index]
-            bounds[str(loc)] = {"lat_n": f"{la.max():g}", "lat_s": f"{la.min():g}",
-                                "lon_e": f"{lo.max():g}", "lon_w": f"{lo.min():g}"}
+            la, lo = lat[group.index], sorted(lon[group.index])
+            west, east = lo[0], lo[-1]
+            if east - west > 180:
+                gap = max(range(1, len(lo)), key=lambda i: lo[i] - lo[i - 1])
+                west, east = lo[gap], lo[gap - 1]
+            bounds[str(loc)] = {"lat_n": f"{la.max():.8g}", "lat_s": f"{la.min():.8g}",
+                                "lon_e": f"{east:.8g}", "lon_w": f"{west:.8g}"}
         return bounds
     return {}
 
@@ -994,6 +999,455 @@ def fill_ages(directory: str, table: str, df: pd.DataFrame) -> Tuple[pd.DataFram
             undated[i] = False
             counts[source] = counts.get(source, 0) + 1
     return df, counts, notes
+
+
+# ---------------------------------------------------------------------------
+# Completing a study: what MagIC still asks for, and ways to fill it in
+# ---------------------------------------------------------------------------
+#: the tables a study is checked in, from the top of the hierarchy down
+STUDY_TABLES = ("locations", "sites", "samples", "specimens", "measurements", "ages", "criteria")
+#: longitudes, which MagIC takes from 0 to 360
+LONGITUDE_COLUMNS = ("lon", "lon_w", "lon_e")
+_AGE_ALTERNATIVES = ("age", "age_low", "age_high")
+
+
+@dataclass(frozen=True)
+class Need:
+    """One thing MagIC's validator asks of a table before it takes the study.
+
+    Attributes:
+        table, column: where; the column is "" when the whole table is missing.
+        kind: ``"missing"`` (required and blank), ``"invalid"`` (a value MagIC refuses)
+            or ``"table"`` (a required table the study does not have).
+        rows: how many rows are concerned.
+        total: how many rows the table has.
+        names: the rows' names, in file order (empty when every row is concerned).
+        message: the validator's words for the first of them.
+    """
+    table: str
+    column: str
+    kind: str
+    rows: int
+    total: int
+    names: Tuple[str, ...] = ()
+    message: str = ""
+
+
+def needs(directory: str, problems: Optional[pd.DataFrame] = None) -> List[Need]:
+    """What stands between the study and MagIC, one :class:`Need` per table and column.
+
+    The validator's errors (:func:`pmagpy.magic_project.validation_problems`)
+    gathered by column. An undated row fails three rules at once (``age``,
+    ``age_low`` and ``age_high`` each stand in for the others): it is one need,
+    for ``age``.
+
+    Args:
+        problems: the validator's table of problems when the caller has it already.
+    """
+    if problems is None:
+        problems = mp.validation_problems(directory, STUDY_TABLES)
+    errors = problems[problems["level"] == "error"] if len(problems) else problems
+    out: List[Need] = []
+    if not len(errors):
+        return out
+    for table in STUDY_TABLES:
+        mine = errors[errors["table"] == table]
+        if not len(mine):
+            continue
+        if not os.path.isfile(table_path(directory, table)):
+            out.append(Need(table, "", "table", 0, 0, message=str(mine["message"].iloc[0])))
+            continue
+        total = mp.table_rows(table_path(directory, table))
+        blank = mine["message"].str.contains("missing data in required column", regex=False)
+        undated = mine[blank & mine["column"].isin(_AGE_ALTERNATIVES)]
+        skip = set(undated["column"]) - {"age"} if "age" in set(undated["column"]) else set()
+        for (column_name, is_blank), group in mine.assign(blank=blank).groupby(["column", "blank"], sort=False):
+            if is_blank and column_name in skip:
+                continue
+            whole = bool((group["row"] == 0).any())
+            names = () if whole else tuple(dict.fromkeys(n for n in group["name"].astype(str) if n))
+            out.append(Need(table, str(column_name), "missing" if is_blank else "invalid",
+                            total if whole else int(group["row"].nunique()), total, names, str(group["message"].iloc[0])))
+    return out
+
+
+def fill_values(table: str, df: pd.DataFrame, values: Dict[str, str], names: Optional[Iterable[str]] = None,
+                replace: bool = False) -> Tuple[pd.DataFrame, int]:
+    """Put one value per column into many rows: a lithology on every site, an age on five of them.
+
+    The age cells travel together: an ``age`` is not put beside another row's
+    ``age_low``. With an age among ``values``, a dated row is left as it is, or,
+    with ``replace``, has all of its age cells replaced.
+
+    Args:
+        values: column -> value; blank values are ignored.
+        names: the rows to fill, by name; every row when None.
+        replace: write over what is there instead of filling blank cells only.
+    Returns:
+        (frame, cells changed)
+    """
+    values = {c: str(v).strip() for c, v in values.items() if str(v).strip()}
+    chosen = pd.Series(True, index=df.index)
+    if names is not None:
+        chosen = df[NAME_COLUMN[table]].astype(str).isin({str(n) for n in names})
+    incoming = pd.DataFrame({c: chosen.map({True: v, False: ""}) for c, v in values.items()}, index=df.index)
+    return _lay_over(df, incoming, replace)
+
+
+def _lay_over(df: pd.DataFrame, incoming: pd.DataFrame, replace: bool) -> Tuple[pd.DataFrame, int]:
+    """Put the filled cells of ``incoming`` (same rows as ``df``) into ``df``, the age cells of a row as one.
+
+    Returns (frame, cells changed).
+    """
+    df = df.copy()
+    for c in incoming.columns:
+        if c not in df.columns:
+            df[c] = ""
+    before = df.copy()
+    dated = is_dated(df)
+    alternatives = [c for c in _AGE_ALTERNATIVES if c in incoming.columns]
+    dating = (incoming[alternatives] != "").any(axis=1) if alternatives else pd.Series(False, index=df.index)
+    if replace:
+        for c in AGE_COLUMNS:
+            if c in df.columns:
+                df.loc[dating, c] = ""
+    for c in incoming.columns:
+        rows = incoming[c] != ""
+        if not replace:
+            rows &= df[c].astype(str).str.strip() == ""
+            if c in AGE_COLUMNS:
+                rows &= ~(dating & dated)
+        df.loc[rows, c] = incoming.loc[rows, c]
+    return df, int((df != before).sum().sum())
+
+
+def fold_longitudes(df: pd.DataFrame) -> Tuple[pd.DataFrame, int]:
+    """Longitudes from -180 to 0 written as 180 to 360, the range MagIC takes. Returns (frame, cells changed)."""
+    df = df.copy()
+    changed = 0
+    for c in LONGITUDE_COLUMNS:
+        if c not in df.columns:
+            continue
+        lon = pd.to_numeric(df[c], errors="coerce")
+        west = (lon < 0) & (lon >= -180)
+        if west.any():
+            df.loc[west, c] = [_plain(v) for v in (lon[west] + 360)]
+            changed += int(west.sum())
+    return df, changed
+
+
+def _plain(value: float) -> str:
+    """A number as text without the noise of binary arithmetic (317.35787166667, not 317.35787166666665)."""
+    return f"{round(float(value), 8):.8f}".rstrip("0").rstrip(".")
+
+
+def _union(cells: Iterable[str]) -> str:
+    """The distinct items of colon-delimited cells, in the order they first appear."""
+    return ":".join(dict.fromkeys(item.strip() for cell in cells for item in str(cell).split(":") if item.strip()))
+
+
+def child_unions(directory: str, table: str, column_name: str) -> Dict[str, str]:
+    """name -> the distinct values of ``column_name`` among the rows beneath (a location's lithologies from its sites)."""
+    child, key = CHILD.get(table), NAME_COLUMN.get(table)
+    below = read_table(directory, child) if child else None
+    if below is None or not {key, column_name} <= set(below.columns):
+        return {}
+    found = {str(name): _union(group[column_name]) for name, group in below.groupby(key, sort=False) if str(name)}
+    return {name: value for name, value in found.items() if value}
+
+
+def site_methods(directory: str) -> Dict[str, str]:
+    """site -> the method codes of its samples and their specimens, the methods its results rest on."""
+    samples, specimens = read_table(directory, "samples"), read_table(directory, "specimens")
+    if samples is None or not {"sample", "site"} <= set(samples.columns):
+        return {}
+    codes: Dict[str, List[str]] = {}
+    site_of = dict(zip(samples["sample"].astype(str), samples["site"].astype(str)))
+    if "method_codes" in samples.columns:
+        for site, cell in zip(samples["site"].astype(str), samples["method_codes"]):
+            codes.setdefault(site, []).append(cell)
+    if specimens is not None and {"sample", "method_codes"} <= set(specimens.columns):
+        for sample, cell in zip(specimens["sample"].astype(str), specimens["method_codes"]):
+            codes.setdefault(site_of.get(sample, ""), []).append(cell)
+    found = {site: _union(cells) for site, cells in codes.items() if site}
+    return {site: value for site, value in found.items() if value}
+
+
+def _fill_lookup(df: pd.DataFrame, key: str, column_name: str, lookup: Dict[str, str]) -> Tuple[pd.DataFrame, int]:
+    """Blank cells of one column from name -> value."""
+    if column_name not in df.columns:
+        df = df.assign(**{column_name: ""})
+    blank = df[column_name].astype(str).str.strip() == ""
+    values = df.loc[blank, key].astype(str).map(lookup).dropna()
+    df.loc[values.index, column_name] = values
+    return df, len(values)
+
+
+def complete_from_tables(directory: str) -> List[str]:
+    """Fill in what MagIC asks for and the study's own tables already say, and save.
+
+    Only blank cells are filled, except that longitudes below zero are written
+    from 0 to 360. From the bottom up:
+
+    * a row for every sample, site and location that the table beneath names;
+    * ``citations`` "This study" where there is none (samples, sites, specimens);
+    * a site's ``method_codes`` from its samples and specimens;
+    * a site's age from ``ages.txt`` or its location, a location's from
+      ``ages.txt`` or the span of its sites (:func:`fill_ages`);
+    * a location's bounds from its sites' coordinates, and its
+      ``geologic_classes`` and ``lithologies`` from those of its sites.
+
+    Returns:
+        one line per thing done ("sites: 17 rows given method_codes from their samples and specimens").
+    """
+    done: List[str] = []
+
+    def say(table, n, what):
+        if n:
+            done.append(f"{table}: {n} {what}")
+    for table in ("specimens", "samples", "sites", "locations"):
+        frame = editor_frame(directory, table)
+        df = frame.df
+        if not len(df):
+            continue
+        key = NAME_COLUMN[table]
+        changes = len(frame.stubs)
+        say(table, len(frame.stubs), f"row{'s' if len(frame.stubs) != 1 else ''} added, named by the {CHILD[table]} table")
+        df, n = fold_longitudes(df)
+        say(table, n, "longitude cells written from 0 to 360")
+        changes += n
+        if "citations" in required_columns(table):
+            df, n = fill_values(table, df, {"citations": DEFAULTS["citations"]})
+            say(table, n, 'rows given the citation "This study"')
+            changes += n
+        if table == "sites":
+            df, n = _fill_lookup(df, key, "method_codes", site_methods(directory))
+            say(table, n, "rows given method_codes from their samples and specimens")
+            changes += n
+        if table in AGED_TABLES:
+            df, counts, notes = fill_ages(directory, table, df)
+            said = {"ages": "from ages.txt", "location": "from their location", "sites": "from the span of their sites"}
+            for source, n in counts.items():
+                say(table, n, f"rows dated {said[source]}")
+                changes += n
+            done.extend(f"{table}: not dated, {note}" for note in notes)
+        if table == "locations":
+            df, n = fill_location_bounds(directory, df)
+            say(table, n, "bounds taken from the site coordinates")
+            changes += n
+            for column_name in ("geologic_classes", "lithologies"):
+                df, n = _fill_lookup(df, key, column_name, child_unions(directory, table, column_name))
+                say(table, n, f"rows given {column_name} from their sites")
+                changes += n
+        if changes:
+            save_table(directory, table, df)
+    return done
+
+
+def rename_location(directory: str, old: str, new: str) -> List[str]:
+    """Give a location another name in every table that names it; returns the tables written.
+
+    Raises:
+        ValueError: the new name is blank, or another location has it already.
+    """
+    new = str(new).strip()
+    if not new:
+        raise ValueError("type the location's name")
+    if new == old:
+        return []
+    frames = {t: read_table(directory, t) for t in TABLES if t != "criteria"}
+    frames = {t: df for t, df in frames.items() if df is not None and "location" in df.columns}
+    if any((df["location"] == new).any() for df in frames.values()):
+        raise ValueError(f"there is a location {new} already")
+    written = []
+    for table, df in frames.items():
+        mine = df["location"] == old
+        if mine.any():
+            df.loc[mine, "location"] = new
+            save_table(directory, table, df)
+            written.append(table)
+    return written
+
+
+def method_code_names() -> Dict[str, str]:
+    """Every MagIC method code -> its definition, in the order MagIC lists them (from the cached copy)."""
+    from pmagpy import magic_validation
+    groups_, _ = magic_validation.get_resource("method_codes", online=False)
+    return {str(c["code"]): str(c.get("definition", "")) for group in groups_.values() for c in group["codes"]}
+
+
+# ---------------------------------------------------------------------------
+# Completing a study from a spreadsheet
+# ---------------------------------------------------------------------------
+#: what people call the columns in a field or site spreadsheet -> the data model's name
+HEADER_ALIASES = {
+    "latitude": "lat", "sitelat": "lat", "sitelatitude": "lat", "latdd": "lat",
+    "longitude": "lon", "long": "lon", "lng": "lon", "sitelon": "lon", "sitelong": "lon", "sitelongitude": "lon",
+    "siteid": "site", "sitename": "site", "sampleid": "sample", "samplename": "sample",
+    "specimenid": "specimen", "specimenname": "specimen", "locationname": "location", "locality": "location",
+    "lithology": "lithologies", "rocktype": "lithologies", "rock": "lithologies",
+    "geologicclass": "geologic_classes", "geologicaltype": "geologic_types", "geologictype": "geologic_types",
+    "minage": "age_low", "agemin": "age_low", "maxage": "age_high", "agemax": "age_high",
+    "methodcode": "method_codes", "methods": "method_codes", "citation": "citations", "strat": "height",
+    "stratigraphicheight": "height", "stratheight": "height", "altitude": "elevation", "comments": "description",
+    "notes": "description",
+}
+
+
+def _squash(text: str) -> str:
+    """A header for comparison: no unit in brackets, letters and digits only."""
+    return re.sub(r"[^a-z0-9]", "", re.sub(r"[(\[].*?[)\]]", "", str(text).lower()))
+
+
+def read_sheet(data: bytes, filename: str = "") -> pd.DataFrame:
+    """A spreadsheet as strings: Excel (.xlsx), or text with commas, tabs or semicolons; MagIC tables too.
+
+    Raises:
+        ValueError: there is no table in it.
+    """
+    import io
+    if filename.lower().endswith((".xlsx", ".xlsm")):
+        df = pd.read_excel(io.BytesIO(data), dtype=str)
+    elif filename.lower().endswith(".xls"):
+        raise ValueError("save the .xls file as .xlsx or .csv first")
+    else:
+        text, _ = mp.decode_table_text(data)
+        text = text.lstrip("\ufeff")
+        lines = [line for line in text.splitlines() if line.strip()]
+        if not lines:
+            raise ValueError(f"{filename or 'the file'} is empty")
+        skip = 1 if re.match(r"tab( delimited)?\t", lines[0]) else 0
+        header = lines[min(skip, len(lines) - 1)]
+        separator = max("\t,;", key=header.count)
+        df = pd.read_csv(io.StringIO("\n".join(text.splitlines()[skip:])), sep=separator, dtype=str, keep_default_na=False)
+    df.columns = [str(c).strip() for c in df.columns]
+    df = df[[c for c in df.columns if c and not c.startswith("Unnamed:")]].fillna("").astype(str)
+    df = df.apply(lambda s: s.str.strip())
+    df = df[(df != "").any(axis=1)].reset_index(drop=True)
+    if not len(df):
+        raise ValueError(f"{filename or 'the file'} has no rows under its header")
+    return df
+
+
+def match_headers(table: str, headers: Iterable[str]) -> Dict[str, str]:
+    """Each spreadsheet header -> the column of ``table`` it most likely is, "" when there is none.
+
+    A column's own name or label first, then :data:`HEADER_ALIASES`; units in
+    brackets are ignored. No column is given to two headers.
+    """
+    model = columns(table)
+    by_name = {_squash(c): c for c in model}
+    by_label = {_squash(col.label): c for c, col in model.items()}
+    out: Dict[str, str] = {}
+    for header in headers:
+        squashed = _squash(header)
+        alias = HEADER_ALIASES.get(squashed, "")
+        found = by_name.get(squashed) or (alias if alias in model else "") or by_label.get(squashed, "")
+        out[header] = found if found not in out.values() else ""
+    return out
+
+
+def unit_in_header(header: str) -> str:
+    """The age unit in a header's brackets ("Age (Ma)" -> "Ma"), "" when there is none MagIC knows."""
+    found = re.search(r"[(\[]\s*([A-Za-z]+)\s*[)\]]", str(header))
+    units = {v.lower(): v for v in (column("sites", "age_unit").vocabulary or ())}
+    return units.get(found.group(1).lower(), "") if found else ""
+
+
+def to_vocabulary(table: str, column_name: str, value: str) -> Tuple[str, List[str]]:
+    """A typed value in the vocabulary's spelling, and the items the vocabulary does not have.
+
+    "basalt, gabbro" in ``lithologies`` becomes "Basalt:Gabbro". An unknown item
+    is kept as typed and returned in the list, for the analyst to correct.
+    """
+    col = column(table, column_name)
+    value = str(value).strip()
+    if col is None or not value:
+        return value, []
+    words = {v.lower(): v for v in (method_code_names() if column_name == "method_codes" else col.vocabulary)}
+    if col.is_list:
+        # MagIC's own separator if it is there; some of the vocabulary's values hold a comma
+        known = [value] if value.lower() in words else value.split(":") if ":" in value else re.split(r"[;,]", value)
+    else:
+        known = [value]
+    items = [i.strip() for i in known if i.strip()]
+    if not words:
+        return (":".join(items) if column_name == "method_codes" else value), []
+    return ":".join(words.get(i.lower(), i) for i in items), [i for i in items if i.lower() not in words]
+
+
+@dataclass
+class SheetReport:
+    """What :func:`merge_sheet` did: cells written, rows matched, and what was left over."""
+    cells: int = 0
+    matched: List[str] = field(default_factory=list)         # names found in the table
+    unmatched: List[str] = field(default_factory=list)       # names in the spreadsheet only: not added
+    absent: List[str] = field(default_factory=list)          # names in the table only
+    unknown: Dict[str, List[str]] = field(default_factory=dict)   # column -> values its vocabulary lacks
+
+
+def merge_sheet(table: str, df: pd.DataFrame, sheet: pd.DataFrame, mapping: Dict[str, str],
+                replace: bool = True) -> Tuple[pd.DataFrame, SheetReport]:
+    """Copy a spreadsheet's cells onto the rows of ``table`` with the same name.
+
+    Values are put in the vocabulary's spelling (:func:`to_vocabulary`),
+    longitudes from 0 to 360, and an age without a unit takes the one in its
+    header ("Age (Ma)"). Blank spreadsheet cells change nothing, and a name the
+    table does not have is reported rather than added: it is usually a spelling
+    of one it has.
+
+    Args:
+        mapping: spreadsheet header -> column of the table, "" to leave it out;
+            one header must be the table's name column.
+        replace: write over values already in the table (else fill blank cells only).
+    Raises:
+        ValueError: no header is matched to the name column, or a name is in the spreadsheet twice.
+    """
+    key = NAME_COLUMN[table]
+    used = {h: c for h, c in mapping.items() if c and h in sheet.columns}
+    name_header = next((h for h, c in used.items() if c == key), None)
+    if name_header is None:
+        raise ValueError(f"choose the spreadsheet column that holds the {key} names")
+    incoming = sheet[list(used)].rename(columns=used)
+    incoming = incoming[incoming[key] != ""]
+    here = {str(n).strip().lower(): str(n) for n in df[key]}
+    exact = {str(n) for n in df[key]}
+    names = [n if n in exact else here.get(n.lower(), "") for n in incoming[key]]
+    resolved = pd.Series([found or n for found, n in zip(names, incoming[key])], dtype=str)
+    twice = list(dict.fromkeys(resolved[resolved.duplicated()]))
+    if twice:
+        raise ValueError(f"{key} {', '.join(twice[:5])} is in the spreadsheet more than once")
+    report = SheetReport()
+    for header, name in used.items():
+        if name in _AGE_ALTERNATIVES and "age_unit" not in used.values() and unit_in_header(header):
+            incoming["age_unit"] = [unit_in_header(header) if v else "" for v in incoming[name]]
+            break
+    for name in [c for c in incoming.columns if c != key]:
+        cleaned = [to_vocabulary(table, name, v) for v in incoming[name]]
+        incoming[name] = [value for value, _ in cleaned]
+        unknown = list(dict.fromkeys(item for _, items in cleaned for item in items))
+        if unknown:
+            report.unknown[name] = unknown
+    incoming, _ = fold_longitudes(incoming)
+    report.unmatched = [n for n, found in zip(incoming[key], names) if not found]
+    report.matched = [n for n in names if n]
+    aligned = incoming.assign(**{key: names})
+    aligned = aligned[aligned[key] != ""].set_index(key)
+    aligned = aligned.reindex(df[key].astype(str)).fillna("").set_axis(df.index)
+    df, report.cells = _lay_over(df, aligned, replace)
+    matched = set(report.matched)
+    report.absent = [n for n in dict.fromkeys(df[key].astype(str)) if n and n not in matched]
+    return df, report
+
+
+def sheet_template(directory: str, table: str) -> str:
+    """A spreadsheet (CSV text) of the table's rows and the columns MagIC requires, to fill in and bring back."""
+    df = editor_frame(directory, table).df
+    wanted = [c for c in order_columns(table, required_columns(table))]
+    if table in AGED_TABLES:
+        at = wanted.index("age_unit")
+        wanted = wanted[:at] + ["age", "age_low", "age_high"] + wanted[at:]
+    return df.reindex(columns=wanted, fill_value="").drop_duplicates().to_csv(index=False, lineterminator="\n")
 
 
 # ---------------------------------------------------------------------------

@@ -62,11 +62,13 @@ def table_rows(directory: str, table: str) -> int:
 
 
 def summary(problems: pd.DataFrame, directory: str, tables=TABLES) -> List[dict]:
-    """One dict per table present: ``table``, ``rows``, ``error_rows`` (rows with at least one error),
-    ``errors`` (problems, a problem of the whole table counted once), ``table_errors`` and ``warnings``."""
+    """One dict per table present, or missing though MagIC requires it: ``table``, ``rows``, ``error_rows``
+    (rows with at least one error), ``errors`` (problems, a problem of the whole table counted once),
+    ``table_errors`` and ``warnings``."""
     out = []
     for table in tables:
-        if not os.path.exists(os.path.join(directory, table + ".txt")):
+        missing = len(problems) > 0 and (problems["table"] == table).any()
+        if not missing and not os.path.exists(os.path.join(directory, table + ".txt")):
             continue
         mine = problems[problems["table"] == table] if len(problems) else problems
         errors = mine[mine["level"] == "error"] if len(mine) else mine

@@ -555,6 +555,136 @@ class TestAges:
 
 
 # ---------------------------------------------------------------------------
+# Completing a converted study
+# ---------------------------------------------------------------------------
+@pytest.fixture
+def converted(tmp_path):
+    """What a converter leaves: names, measurements and methods, nothing about the rocks; two sites west of Greenwich."""
+    codes = {"citations": "This study"}
+    write(tmp_path, "sites", [{"site": "A", "location": "Osler", "lat": "48.8", "lon": "-87.5", "citations": "This study"},
+                              {"site": "B", "location": "Osler", "lat": "48.6", "lon": "-88.25", "citations": "This study"}])
+    write(tmp_path, "samples", [{"sample": "A1", "site": "A", "method_codes": "SO-SUN:FS-FD", **codes},
+                                {"sample": "B1", "site": "B", "method_codes": "SO-MAG", **codes}])
+    write(tmp_path, "specimens", [{"specimen": "A1a", "sample": "A1", "method_codes": "LP-DIR-T", **codes},
+                                  {"specimen": "B1a", "sample": "B1", "method_codes": "LP-DIR-AF", **codes}])
+    return str(tmp_path)
+
+
+def asked(directory):
+    return {(n.table, n.column): n.kind for n in mm.needs(directory)}
+
+
+class TestNeeds:
+    def test_a_required_table_that_is_absent_is_reported(self, converted):
+        assert asked(converted)[("locations", "")] == "table"
+
+    def test_needs_are_by_column_with_one_for_the_age(self, converted):
+        found = {(n.table, n.column): n for n in mm.needs(converted)}
+        assert {c for t, c in found if t == "sites"} == {"method_codes", "geologic_classes", "geologic_types", "lithologies",
+                                                        "age", "age_unit", "lon", "location"}
+        assert found[("sites", "lithologies")].kind == "missing" and found[("sites", "lithologies")].rows == 2
+        assert found[("sites", "lon")].kind == "invalid" and found[("sites", "lon")].names == ("A", "B")
+
+    def test_the_whole_path_ends_with_nothing_asked(self, converted):
+        """Describe the sites, take the rest from the tables, describe the location: the validator is content."""
+        sites = mm.editor_frame(converted, "sites").df
+        sites, _ = mm.fill_values("sites", sites, {"geologic_classes": "Extrusive:Igneous", "geologic_types": "Lava Flow",
+                                                   "lithologies": "Basalt", "age": "1105", "age_sigma": "2", "age_unit": "Ma"})
+        mm.save_table(converted, "sites", sites)
+        mm.complete_from_tables(converted)
+        assert asked(converted) == {("locations", "location_type"): "missing"}
+        location = mm.read_table(converted, "locations").iloc[0]
+        assert (location["lon_w"], location["lon_e"], location["lat_s"], location["lat_n"]) == ("271.75", "272.5", "48.6", "48.8")
+        assert (location["age_low"], location["age_high"], location["age_unit"]) == ("1103", "1107", "Ma")
+        assert location["lithologies"] == "Basalt"
+        assert mm.read_table(converted, "sites")["method_codes"].tolist() == ["SO-SUN:FS-FD:LP-DIR-T", "SO-MAG:LP-DIR-AF"]
+        locations, _ = mm.fill_values("locations", mm.editor_frame(converted, "locations").df, {"location_type": "Outcrop"})
+        mm.save_table(converted, "locations", locations)
+        assert asked(converted) == {}
+        assert mm.complete_from_tables(converted) == []                 # nothing left to do, nothing rewritten
+
+
+class TestFillValues:
+    def test_blank_cells_only_unless_told_to_replace(self, study):
+        df = mm.editor_frame(study, "sites").df
+        filled, n = mm.fill_values("sites", df, {"lithologies": "Gabbro"})
+        assert filled["lithologies"].tolist() == ["Basalt", "Gabbro", "Gabbro"] and n == 2
+        filled, n = mm.fill_values("sites", df, {"lithologies": "Gabbro", "lat": ""}, names=["Z11"], replace=True)
+        assert filled["lithologies"].tolist() == ["Gabbro", "", ""] and n == 1
+        assert filled["lat"].tolist() == df["lat"].tolist()
+
+    def test_an_age_is_never_mixed_with_another(self):
+        df = pd.DataFrame({"site": ["A", "B"], "age": ["", ""], "age_low": ["10", ""], "age_high": ["12", ""],
+                           "age_unit": ["ka", ""]})
+        filled, _ = mm.fill_values("sites", df, {"age": "5", "age_unit": "Ma"})
+        assert filled.iloc[0].tolist() == ["A", "", "10", "12", "ka"]
+        assert filled.iloc[1].tolist() == ["B", "5", "", "", "Ma"]
+        filled, _ = mm.fill_values("sites", df, {"age": "5", "age_unit": "Ma"}, replace=True)
+        assert filled.iloc[0].tolist() == ["A", "5", "", "", "Ma"]
+
+
+def test_a_location_across_greenwich_is_the_short_way_around(tmp_path):
+    write(tmp_path, "sites", [{"site": s, "location": "L", "lat": "5", "lon": lon}
+                              for s, lon in zip("abc", ("359", "1.5", "358"))])
+    bounds = mm.location_bounds(str(tmp_path))["L"]
+    assert (bounds["lon_w"], bounds["lon_e"]) == ("358", "1.5")
+
+
+def test_renaming_a_location_reaches_every_table(study):
+    assert mm.rename_location(study, "Zavkhan", "Zavkhan Basin") == ["locations", "sites"]
+    assert set(mm.read_table(study, "sites")["location"]) == {"Zavkhan Basin"}
+    with pytest.raises(ValueError, match="already"):
+        write(study, "locations", [{"location": "X"}, {"location": "Y"}])
+        mm.rename_location(study, "X", "Y")
+
+
+class TestSpreadsheet:
+    CSV = "Site ID,Latitude (deg),Longitude,Rock type,Age (ka),Colour\nz11,47.2,-96.5,\"basalt, gabbro\",780,red\n" \
+          "Z12,,96.4,Basaltt,,\nZ99,1,1,,,\n"
+
+    def test_headers_are_matched_by_name_label_and_usage(self):
+        assert mm.match_headers("sites", ["Site ID", "Latitude (deg)", "lon", "Longitude", "Rock type", "Age (ka)", "Colour"]) == {
+            "Site ID": "site", "Latitude (deg)": "lat", "lon": "lon", "Longitude": "", "Rock type": "lithologies",
+            "Age (ka)": "age", "Colour": ""}
+
+    def test_cells_land_on_the_rows_of_the_same_name(self, study):
+        sheet = mm.read_sheet(self.CSV.encode(), "sites.csv")
+        df, report = mm.merge_sheet("sites", mm.editor_frame(study, "sites").df, sheet, mm.match_headers("sites", sheet.columns))
+        z11, z12 = df.iloc[0], df.iloc[1]
+        assert (z11["lat"], z11["lon"], z11["lithologies"], z11["age"], z11["age_unit"]) == ("47.2", "263.5", "Basalt:Gabbro", "780", "ka")
+        assert z12["lat"] == "47.10" and z12["lon"] == "96.4"                # a blank spreadsheet cell changes nothing
+        assert z12["age_unit"] == ""                                         # no age, so no unit on its own
+        assert report.matched == ["Z11", "Z12"] and report.unmatched == ["Z99"] and report.absent == ["Z13"]
+        assert report.unknown == {"lithologies": ["Basaltt"]}
+
+    def test_a_name_twice_or_no_name_column_is_refused(self, study):
+        df = mm.editor_frame(study, "sites").df
+        sheet = pd.DataFrame({"site": ["Z11", "z11"], "lat": ["1", "2"]})
+        with pytest.raises(ValueError, match="more than once"):
+            mm.merge_sheet("sites", df, sheet, {"site": "site", "lat": "lat"})
+        with pytest.raises(ValueError, match="holds the site names"):
+            mm.merge_sheet("sites", df, sheet, {"site": "", "lat": "lat"})
+
+    def test_excel_tabs_and_magic_tables_are_read(self, study, tmp_path):
+        pytest.importorskip("openpyxl")
+        pd.DataFrame({"site": ["Z11"], "lat": [47.5]}).to_excel(tmp_path / "s.xlsx", index=False)
+        assert mm.read_sheet((tmp_path / "s.xlsx").read_bytes(), "s.xlsx")["lat"].tolist() == ["47.5"]
+        assert mm.read_sheet("site\tlat\nZ11\t1\n".encode(), "s.txt").columns.tolist() == ["site", "lat"]
+        with open(os.path.join(study, "sites.txt"), "rb") as fh:
+            assert mm.read_sheet(fh.read(), "sites.txt")["site"].tolist() == ["Z11", "Z12"]
+
+    def test_the_template_comes_back_filled_in(self, study):
+        text = mm.sheet_template(study, "sites")
+        sheet = mm.read_sheet(text.encode(), "sites.csv")
+        assert sheet["site"].tolist() == ["Z11", "Z12", "Z13"]
+        assert {"lat", "lon", "age", "age_unit", "geologic_types", "method_codes"} <= set(sheet.columns)
+        sheet["geologic_types"] = "Lava Flow"
+        df, report = mm.merge_sheet("sites", mm.editor_frame(study, "sites").df, mm.read_sheet(sheet.to_csv(index=False).encode()),
+                                    mm.match_headers("sites", sheet.columns))
+        assert df["geologic_types"].tolist() == ["Lava Flow"] * 3 and not report.unknown and not report.absent
+
+
+# ---------------------------------------------------------------------------
 # Checking
 # ---------------------------------------------------------------------------
 class TestCheckTable:

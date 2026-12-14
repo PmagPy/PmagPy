@@ -587,7 +587,8 @@ def validation_problems(dir_path: str, tables=("specimens", "samples", "sites", 
         "warning"), ``table``, ``column``, ``message``, ``row`` (the row's number in the
         file, counted from 1, or 0 for a problem of the whole table or column) and
         ``name`` (the row's specimen, sample ... or measurement name; "" for the table).
-        Only problems of the tables asked for.
+        Only problems of the tables asked for; a table MagIC requires (locations,
+        sites) that the directory does not have is one of them.
     """
     from pmagpy import magic_validation
     asked = [t for t in tables if os.path.exists(os.path.join(dir_path, t + ".txt"))]
@@ -606,17 +607,20 @@ def validation_problems(dir_path: str, tables=("specimens", "samples", "sites", 
     found = magic_validation.validate(frames, online=False)
     out = []
     for p in found.itertuples():
-        if p.table not in asked:
+        if p.table not in tables:
             continue
-        frame = frames.get(p.table)
+        if p.table not in frames:
+            out.append((p.level, p.table, "", p.message, 0, ""))
+            continue
+        frame = frames[p.table]
         key = _ROW_NAME.get(p.table)
         rows = list(p.rows) if p.rows is not None and len(p.rows) else [0]
-        if p.column and frame is not None and p.column not in frame.columns:
+        if p.column and p.column not in frame.columns:
             # MagIC names every row of a required column the table lacks: it is one problem of the table
             rows = [0]
         for row in rows:
             name = ""
-            if row and frame is not None and key in frame and row <= len(frame):
+            if row and key in frame and row <= len(frame):
                 name = str(frame.iloc[row - 1][key])
             out.append((p.level, p.table, p.column, p.message, int(row), name))
     return pd.DataFrame(out, columns=columns)
