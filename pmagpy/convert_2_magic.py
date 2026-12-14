@@ -10594,7 +10594,8 @@ def _pmd_step(label):
     # (the ordinal sign, and o-slash for the degree sign of DOS code page 437)
     for degree in '\xb0\xba\xd8':
         text = text.replace(degree, '')
-    text = text.replace('\xa1\xc6', 'C')  # the degree Celsius sign of GB 2312, in upper case
+    # the degree Celsius sign, as one character and in GB 2312 (in upper case)
+    text = text.replace('℃', 'C').replace('\xa1\xc6', 'C')
     if text == 'NRM':
         return 'NRM', 0.
     value = r'(\d+\.?\d*|\.\d+)'
@@ -10813,11 +10814,13 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
               "set dmg='af' if they are alternating field steps")
     # X, Y and Z (Am^2) and the magnetization (A/m) in exponential notation, with
     # one digit before the decimal point, or two where a value was rounded up
-    # (10.00E-10), or a 0 alone where a component is exactly zero; the step label
-    # is the text before them
-    moment = r'([-+]?\d*\.\d+E[-+]?\d+|(?<=\s)0(?=\s))'
-    measurement = re.compile(r'\s*'.join([moment] * 4), re.I)
-    overridden = []
+    # (10.00E-10), or a zero without exponent (0, 0.0) where a component is exactly
+    # zero; the step label is the text before them. A fifth number in exponential
+    # notation means that the zero belongs to the label (NRM 0, T 0)
+    exponential = r'[-+]?\d*\.\d+E[-+]?\d+(?!\d)'
+    moment = r'(' + exponential + r'|(?<=\s)[-+]?0(?:\.0*)?(?=\s|$))'
+    measurement = re.compile(r'\s*'.join([moment] * 4) + r'(?!\s*' + exponential + ')', re.I)
+    overridden, cut_labels, previous = [], [], ('', 0.)
     for line in data[first + 1:]:
         line = line.strip('\x1a \t\n')
         if not line:  # blank lines and the end-of-file mark of DOS
@@ -10828,6 +10831,21 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
             continue
         label = line[:match.start()].strip()
         X = [float(match.group(1)), float(match.group(2)), float(match.group(3))]
+        # Remasoft drops the minus sign of a component rounded up to 10.00; the
+        # geographic direction stored after the magnetization (Dg, Ig) shows it
+        stored = re.match(r'\s+([-+]?\d*\.\d+)\s+([-+]?\d*\.\d+)\s', line[match.end():])
+        for k in range(3):
+            if stored and match.group(k + 1).startswith('10.'):
+                misfits = []
+                for sign in (1, -1):
+                    vector = [sign * x if i == k else x for i, x in enumerate(X)]
+                    dec, inc, _ = pmag.cart2dir(vector)
+                    misfits.append(pmag.angle(pmag.dogeo(dec, inc, azimuth, -hade),
+                                              [float(stored.group(1)), float(stored.group(2))])[0])
+                if misfits[1] < 1 < misfits[0]:
+                    X[k] = -X[k]
+                    print('-W- {}: step {}: {} read as negative, as its stored direction '
+                          'requires'.format(specimen, label, match.group(k + 1)))
         if not any(X):  # a moment of zero has no direction
             print('-W- {}: step {} has no moment and is left out'.format(specimen, label))
             continue
@@ -10848,6 +10866,12 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
                            "set dmg to 'af' or 't'").format(label)
                 print('-W- ' + message)
                 return False, message
+        if label.endswith('.'):
+            cut_labels.append(label)
+        if step_type == previous[0] and treat < previous[1]:
+            print('-W- {}: step {} follows a step of {:g}; check that its label was not cut '
+                  'short (100 written as 10)'.format(specimen, label, previous[1]))
+        previous = (step_type, treat)
         meas_type = {'NRM': 'LT-NO', 'af': 'LT-AF-Z', 't': 'LT-T-Z'}[step_type]
         MeasRec = {}
         if date:
@@ -10877,6 +10901,9 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
     if not MeasRecs:
         print('-W- no measurements in ' + mag_file)
         return False, 'no measurements in ' + mag_file
+    if cut_labels:
+        print('-W- {}: labels cut at the decimal point: {}; the decimals are lost (2.5 may be '
+              'written as 2.) and the steps are too low'.format(specimen, ', '.join(cut_labels)))
     if overridden:
         print("-W- {}: steps {} read as {} because dmg='{}'".format(
             specimen, ', '.join(overridden), {'af': 'alternating field', 't': 'thermal'}[dmg], dmg))

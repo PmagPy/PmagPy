@@ -280,6 +280,33 @@ class TestEncodingAndLabels:
         assert (meas.iloc[-1]['dir_dec'], meas.iloc[-1]['dir_inc']) == (90, 0)
         assert meas.iloc[-1]['magn_moment'] == pytest.approx(1.29e-9)
 
+    def test_zero_in_label_and_cut_labels(self, tmp_path, capsys):
+        """A 0 in the label is not X; labels cut to four characters (AD2.5, AD100) are named."""
+        numbers = '  1.00E-09  2.00E-09  {}  3.40E-04   0.0   0.0   0.0   0.0  1.0'
+        path = tmp_path / 'zero.pmd'
+        path.write_text('\n'.join([
+            'comment', 'X1a   a= 0.0   b= 0.0   s= 0.0   d= 0.0   v=11.0E-6m3',
+            'STEP  Xc (Am2)  Yc (Am2)  Zc (Am2)  MAG(A/m)   Dg    Ig    Ds    Is   a95']
+            + [label + numbers.format(z) for label, z in
+               [('T 0', '3.00E-09'), ('AD2.', '0.0'), ('AD80', '0'), ('AD10', '3.00E-09')]]))
+        assert convert.pmd(str(path), dir_path=str(tmp_path), noave=1)[0]
+        output = capsys.readouterr().out
+        assert 'decimal point: AD2.;' in output and 'step AD10 follows a step of 80' in output
+        meas = read_table(os.path.join(str(tmp_path), 'measurements.txt'))
+        assert list(meas['dir_dec']) == [63.4] * 4
+        assert list(meas['dir_inc']) == [53.3, 0, 0, 53.3]
+
+    def test_lost_minus_sign(self, tmp_path):
+        """SE23-9 (Zenodo 22132154): Yc is -10.00E-05; its stored direction has Dg, Ig = 66.6, -13.6."""
+        path = tmp_path / 'sign.pmd'
+        path.write_text('\n'.join([
+            'comment', 'SE23-9   a=180.0   b= 0.0   s= 0.0   d= 0.0   v=11.0E-6m3',
+            'STEP  Xc (Am2)  Yc (Am2)  Zc (Am2)  MAG(A/m)   Dg    Ig    Ds    Is   a95',
+            'AD7  -4.33E-05 10.00E-05 -2.63E-05   1.02E01  66.6 -13.6   0.0   0.0  1.0 ']))
+        result, meas, _ = run_pmd(tmp_path / 'out', str(path))
+        assert result[0], result[1]
+        assert (meas.iloc[0]['dir_dec'], meas.iloc[0]['dir_inc']) == (246.6, -13.6)
+
     def test_blank_header_value(self):
         with pytest.raises(ValueError):
             convert._pmd_header('X1        a=        b= 68.5   s=  0.0   d=  5.0   v=11.0E-6m3')
