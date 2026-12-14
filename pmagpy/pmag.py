@@ -1552,16 +1552,14 @@ def get_specs(data):
     Takes a magic format file and returns a list of unique specimen names.
     """
     # sort the specimen names
-    speclist = []
+    speclist = set()
     for rec in data:
         try:
             spec = rec["er_specimen_name"]
         except KeyError as e:
             spec = rec["specimen"]
-        if spec not in speclist:
-            speclist.append(spec)
-    speclist.sort()
-    return speclist
+        speclist.add(spec)
+    return sorted(speclist)
 
 
 def vector_mean(data):
@@ -9919,6 +9917,24 @@ def _keep_tail_check_marks_of_whole_runs(records):
         run = [rec]
 
 
+def _records_by_specimen(recs):
+    """
+    Group measurement records by specimen name in lower case; a look up in the
+    result gives the records of get_dictitem(recs, 'specimen', specimen, 'T').
+
+    Args:
+        recs (list): measurement records (dicts)
+
+    Returns:
+        dict: lower case specimen name: list of records
+    """
+    groups = {}
+    for rec in recs:
+        if 'specimen' in rec:
+            groups.setdefault(str(rec['specimen']).lower(), []).append(rec)
+    return groups
+
+
 def measurements_methods3(meas_data, noave,savelast=False):
     """
     Add necessary method codes, experiment names, sequence, etc.
@@ -9938,12 +9954,13 @@ def measurements_methods3(meas_data, noave,savelast=False):
 # step through spec by spec
 #
     SpecTmps, SpecOuts = [], []
+    recs_of = _records_by_specimen(meas_data)
     for spec in sids:
         TRM, IRM3D, ATRM, CR, AC = 0, 0, 0, 0, 0
         expcodes = ""
 # first collect all data for this specimen and do lab treatments
         # list  of measurement records for this specimen
-        SpecRecs = get_dictitem(meas_data, 'specimen', spec, 'T')
+        SpecRecs = recs_of.get(str(spec).lower(), [])
         for rec in SpecRecs:
             if 'quality' not in list(rec.keys()):
                 rec['quality'] = 'g'
@@ -10058,6 +10075,7 @@ def measurements_methods3(meas_data, noave,savelast=False):
             SpecTmps.append(rec)
 # ready for second pass through, step through specimens, check whether ptrm, ptrm tail checks, or AARM, etc.
 #
+    recs_of = _records_by_specimen(SpecTmps)
     for spec in sids:
         MD, pTRM, IZ, ZI = 0, 0, 0, 0  # these are flags for the lab protocol codes
         expcodes = ""
@@ -10069,7 +10087,7 @@ def measurements_methods3(meas_data, noave,savelast=False):
             experiment_name = "LP-AN-TRM"
         if CR == 1:
             experiment_name = "LP-CR"
-        NewSpecs = get_dictitem(SpecTmps, 'specimen', spec, 'T')
+        NewSpecs = list(recs_of.get(str(spec).lower(), []))
 #
 # first look for replicate measurements
 #
