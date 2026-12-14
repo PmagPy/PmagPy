@@ -3915,8 +3915,10 @@ def combine_magic(filenames, outfile='measurements.txt', data_model=3, magic_tab
             return False
         if file_type not in con.table_names:
             file_type = magic_table
-        infiles = [pd.read_csv(infile, sep='\t', header=1)
+        infiles = [pd.read_csv(infile, sep='\t', header=1, dtype=cb.NAME_COLUMNS)
                    for infile in filenames]
+        for infile in infiles:
+            cb.repair_names(infile)
         df = pd.concat(infiles, ignore_index=True, sort=True)
         # drop any fully duplicated rows
         df.drop_duplicates(inplace=True)
@@ -12722,7 +12724,7 @@ def sites_extract(site_file='sites.txt', directions_file='directions.xlsx',
     input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, output_dir_path)
     fname = pmag.resolve_file_name(site_file, input_dir_path)
     try:
-        sites_df = pd.read_csv(fname, sep='\t', header=1)
+        sites_df = pd.read_csv(fname, sep='\t', header=1, dtype=cb.NAME_COLUMNS)
     except (IOError, pd.errors.EmptyDataError, pd.errors.ParserError):
         print("bad site file name")
         return False, "bad site file name"
@@ -12842,7 +12844,7 @@ def specimens_extract(spec_file='specimens.txt', output_file='specimens.xlsx', l
     input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, output_dir_path)
     fname = pmag.resolve_file_name(spec_file, input_dir_path)
     try:
-        spec_df = pd.read_csv(fname, sep='\t', header=1)
+        spec_df = pd.read_csv(fname, sep='\t', header=1, dtype=cb.NAME_COLUMNS)
     except (IOError, pd.errors.EmptyDataError, pd.errors.ParserError):
         print("bad specimen file name")
         return False, "bad specimen file name"
