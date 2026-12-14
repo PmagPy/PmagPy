@@ -5290,6 +5290,18 @@ def huji_sample(orient_file, meths='FS-FD:SO-POM:SO-SUN', location_name='unknown
     """
     Convert HUJI sample file to MagIC file(s)
 
+    The columns of the file are the sample name, azimuth (already corrected for
+    declination) and dip, the strike and dip of the bedding, latitude and
+    longitude.
+
+    By default the samples get azimuth 0 and dip 0, because the directions of
+    the older HUJI measurement files (two pairs of declination and inclination)
+    appear to be in geographic coordinates already: those of magdelkrum.txt
+    group better by site without the orientation of the samples. With
+    ignore_dip=False they get the azimuth and 90 - dip (orientation convention 3
+    of pmag.orient); that the dip of the file is a hade has not been confirmed,
+    and huji(datafile=) writes the dip as it is in the file.
+
     Parameters
     ----------
     orient_file : str
@@ -5302,7 +5314,11 @@ def huji_sample(orient_file, meths='FS-FD:SO-POM:SO-SUN', location_name='unknown
     samp_con : str
         sample/site naming convention, default '1', see info below
     ignore_dip : bool
-        set sample az/dip to 0, default True
+        if True, do not use the azimuth and dip of the file: the samples get
+        azimuth 0, dip 0 and SO-NO in place of the orientation codes (SO-) of
+        meths, for measurement files whose directions are already in
+        geographic coordinates, which the orientation would rotate a second
+        time. Default True; give False for directions in specimen coordinates
     data_model_num : int
         MagIC data model 2 or 3, default 3
     samp_file : str
@@ -5347,6 +5363,12 @@ def huji_sample(orient_file, meths='FS-FD:SO-POM:SO-SUN', location_name='unknown
     if message:
         print(message)
         return False, message
+
+    if ignore_dip:
+        meths = ':'.join([code for code in meths.split(':') if code and not code.startswith('SO-')]
+                         + ['SO-NO'])
+        print('-W- the samples get azimuth 0 and dip 0 (SO-NO): the measured directions are taken to be in '
+              'geographic coordinates already. If they are in specimen coordinates, use ignore_dip=False (-Iso)')
 
     version_num = pmag.get_version()
     if data_model_num == 2:
