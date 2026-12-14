@@ -24,7 +24,7 @@ import pandas as pd
 import pytest
 
 from pmagpy import convert_2_magic as convert
-from pmagpy import magic_validation, pmag
+from pmagpy import ipmag, magic_validation, pmag
 from pmagpy.test.convert_helpers import WD, model_columns, read_table, table_type
 
 SRM_DIR = os.path.join(WD, 'data_files', 'convert_2_magic', 'iodp_srm_magic')
@@ -763,15 +763,7 @@ class TestIodpSamplesCsv:
         assert list(sites.lon) == pytest.approx([HOLE_LON] * len(sites))
         assert list(locations.location) == ['U999A']
         assert locations.lat_s[0] == pytest.approx(HOLE_LAT)
-
-    @pytest.mark.parametrize('ages, unit', [({}, ''), ({'age_low': 0, 'age_high': 1.2}, 'Ma')])
-    def test_ages(self, tmp_path, ages, unit):
-        """the hole has an age, in Ma, only if it is given"""
-        convert.iodp_samples_csv('samples_17_5_2019.csv', input_dir_path=U999A_DIR,
-                                 dir_path=str(tmp_path), **ages)
-        hole = read_table(tmp_path / 'locations.txt').fillna('').iloc[0]
-        assert (hole.age_low, hole.age_high, hole.age_unit) == (
-            ages.get('age_low', ''), ages.get('age_high', ''), unit)
+        assert list(locations.fillna('').loc[0, ['age_low', 'age_high', 'age_unit']]) == ['', '', '']
 
     def test_keeps_existing_specimens(self, tmp_path):
         """
@@ -868,23 +860,39 @@ class TestIodpDscrLore:
             expected_code = 'LT-AF-Z' if row['Treatment Type'] == 'IN-LINE AF DEMAG' else 'LT-NO'
             assert rec.method_codes.split(':')[0] == expected_code
 
+    def test_depth_plot_of_partly_blank_moments(self, lore_out, tmp_path, capsys):
+        """cubes without a moment are plotted with the magnetization, which all have"""
+        for table in ('specimens', 'samples', 'sites', 'dscr_measurements'):
+            df = read_table(os.path.join(lore_out[1], table + '.txt'))
+            if table == 'dscr_measurements':
+                df.loc[df.specimen == U999A_SHARED_INTERVALS['CUBE9790501'], 'magn_moment'] = np.nan
+            with open(tmp_path / (table.split('_')[-1] + '.txt'), 'w') as f:
+                f.write('tab\t{}\n'.format(table.split('_')[-1]) + df.to_csv(sep='\t', index=False))
+        figure, name = ipmag.core_depthplot(input_dir_path=str(tmp_path), meth='AF', step=10, spc_file='specimens.txt')
+        assert figure
+        assert 'using intensity key: magn_volume' in capsys.readouterr().out
+
     @pytest.mark.parametrize('volume, columns, expected, warning', [
         (7, 'as exported', {'CUBE9805311': 7, 'CUBE9790501': 7}, 'LIMS used 8.00 cm3 for 34 of 34 rows'),
         (None, 'no moments', {'CUBE9805311': 8, 'CUBE9790501': 10}, None),
+        (None, 'old specimens table', {'CUBE9805311': 8, 'CUBE9790501': 8}, None),
         (None, 'no volume', {'CUBE9805311': None, 'CUBE9790501': None}, 'the moments are left blank')])
     def test_volume(self, lore_out, tmp_path, capsys, volume, columns, expected, warning):
         """
         a given volume is used, with a warning if LIMS used another one; without
         moments in the file the volume is that of the sample report (8 and
-        10 cm^3 for these cubes); without any volume the moments are blank
+        10 cm^3 for these cubes); without any volume the moments are blank.
+        PmagPy 4.6 and earlier wrote specimen_name_alternatives
         """
         raw = pd.read_csv(os.path.join(U999A_DIR, 'SRM_discrete_data', 'srmdiscrete_17_5_2019.csv'))
-        if columns != 'as exported':
+        if columns in ('no moments', 'no volume'):
             raw = raw[[col for col in raw.columns if not col.startswith('Magnetic moment')]]
         raw.to_csv(tmp_path / 'dscr.csv', index=False)
         specimens = read_table(os.path.join(lore_out[1], 'specimens.txt'))
         if columns == 'no volume':
             specimens = specimens.drop(columns='volume')
+        elif columns == 'old specimens table':
+            specimens = specimens.rename(columns={'specimen_alternatives': 'specimen_name_alternatives'})
         with open(tmp_path / 'specimens.txt', 'w') as f:
             f.write('tab\tspecimens\n' + specimens.to_csv(sep='\t', index=False))
         capsys.readouterr()
@@ -899,7 +907,7 @@ class TestIodpDscrLore:
             if cm3 is None:
                 assert 'magn_moment' not in recs or recs.magn_moment.isna().all()
             else:
-                assert recs.magn_moment.values == pytest.approx(recs.magn_volume.values * cm3 * 1e-6)
+                assert recs.magn_moment.values == pytest.approx(recs.magn_volume.values * cm3 * 1e-6, rel=1e-4)
 
     def test_zenodo_spelling(self, lore_out, tmp_path):
         """

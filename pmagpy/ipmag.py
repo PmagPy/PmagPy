@@ -4655,9 +4655,13 @@ def core_depthplot(input_dir_path='.', meas_file='measurements.txt', spc_file=''
             # get all non-blank data for this specimen
             meas_data = pmag.get_dictitem(Meas, m, '', 'F')
             if len(meas_data) > 0:
-                print('using intensity key:', m)
                 meas_key = m
                 break
+        for m in intlist:  # prefer one that all records have
+            if len(Meas) > 0 and len(pmag.get_dictitem(Meas, m, '', 'F')) == len(Meas):
+                meas_key = m
+                break
+        print('using intensity key:', meas_key)
         # fish out the desired method code
         m1 = pmag.get_dictitem(Meas, meth_col_name, method, 'has')
         if method == 'LT-T-Z':

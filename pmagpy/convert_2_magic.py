@@ -6708,13 +6708,20 @@ def _iodp_specimens_in_table(df, specimens_df):
         return specimens
     text_ids = df['Text ID'].astype(str).str.strip()
     specimen_of, named_otherwise = {}, set()
-    if 'specimen_alternatives' in specimens_df.columns:
-        table = specimens_df.dropna(subset=['specimen_alternatives'])
-        for specimen, alternatives in zip(table['specimen'], table['specimen_alternatives']):
+    # tables written by PmagPy 4.6 and earlier have specimen_name_alternatives
+    for column in ('specimen_alternatives', 'specimen_name_alternatives'):
+        if column not in specimens_df.columns:
+            continue
+        table = specimens_df.dropna(subset=[column])
+        for specimen, alternatives in zip(table['specimen'], table[column]):
             named_otherwise.add(specimen)
             for alternative in str(alternatives).split(':'):
                 specimen_of.setdefault(alternative.strip(), specimen)
     in_table = text_ids.map(specimen_of)
+    cubes_of = text_ids[in_table.notna()].groupby(in_table).unique()
+    for specimen, cubes in cubes_of[cubes_of.map(len) > 1].items():
+        print('-W- the specimens table has one name, {}, for the cubes {}, so their measurements are merged; '
+              'make the table again with iodp_samples_csv to tell them apart'.format(specimen, ', '.join(cubes)))
     names = _iodp_distinct_names(specimens, df['Text ID'])
     other_cube = specimens.isin(named_otherwise) & df['Text ID'].notna()
     names = names.where(~other_cube, specimens + '-' + text_ids)

@@ -4151,7 +4151,8 @@ class Demag_GUI(wx.Frame):
 # now convert back to 2.5  changing only those keys that are necessary for thellier_gui
             meas_con_dict = map_magic.get_thellier_gui_meas_mapping(
                 meas_data3_0, output=2)
-            intensity_col = cb.get_intensity_col(meas_data3_0)
+            # a column without blanks if there is one: a blank is read as intensity 1
+            intensity_col = cb.get_intensity_col(meas_data3_0, require_complete=True)
             if not intensity_col:
                 self.user_warning("Your measurements table must have one of the following columns to run Demag GUI: 'magn_moment', 'magn_volume', 'magn_mass',or 'magn_uncal'")
                 return {}, {}
