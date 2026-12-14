@@ -1,0 +1,56 @@
+# PmagPy Convert: lab files to MagIC, in a browser
+
+A web page that converts measurement files to MagIC tables, helps describe the
+study, checks it with MagIC's rules and gives back the file to upload. Nothing
+is installed, and there is no server behind it: the page loads Python
+([Pyodide](https://pyodide.org)) and PmagPy into the visitor's browser and runs
+there, so the files never leave the visitor's computer and any static host
+(GitHub Pages) can hold it.
+
+It is the hub's own pages on a folder in the browser's memory, so a converter
+or a form improved for `pmagpy-apps` is improved here too.
+
+| Step | What it does | Code |
+|---|---|---|
+| 1 Files | Takes lab files, a .zip, MagIC tables, a contribution file, or a .zip saved from step 5 | `web.py` |
+| 2 Convert | Every format of `pmagpy.convert_registry` | `convert.py` |
+| 3 Describe | Lists what MagIC still asks for, and fills it in: from the study's own tables, one description for many sites, or a spreadsheet matched by name. "Edit the tables" is the Metadata grid | `enrich.py`, `metadata.py` |
+| 4 Validate | `pmagpy.magic_validation`, the port of MagIC's validator, offline | `validation.py` |
+| 5 Download | The MagIC upload file, or everything in a .zip to carry on with later | `web.py` |
+
+The work behind step 3 has no UI in it and is in `pmagpy.magic_metadata`
+(`needs`, `complete_from_tables`, `fill_values`, `read_sheet`, `merge_sheet`),
+for a script or notebook to use as well.
+
+## Building and checking it
+
+```
+pip install -e '.[apps]' "panel==1.11.2"        # the Panel named in build_web_convert.py
+python setup_scripts/build_web_convert.py       # dist/web_convert/
+python -m http.server -d dist/web_convert       # http://localhost:8000
+```
+
+To work on the page itself, serve it from Python, with no build:
+`panel serve programs/pmagpy_apps/web.py --show`.
+
+`programs/pmagpy_apps/check_web.py dist/web_convert` drives the built site with
+Playwright (`--browser firefox` or `webkit` for the others): through the five
+steps, reading the downloads back with the PmagPy it runs under, and then
+through every example of the registry, whose tables must be the ones native
+Python makes. The *web-convert* workflow does both on every change to the
+converters or the pages, and keeps the site it built as an artifact. It does
+not publish it.
+
+## What to know
+
+* **The first visit takes longest.** The browser downloads Python, pandas,
+  SciPy and matplotlib (about 50 MB) and keeps them in its cache.
+* **Closing the tab loses the work.** The browser asks first while there are
+  tables that have not been downloaded.
+* **It does not upload to MagIC.** EarthRef's API does not accept requests from
+  pages on other sites (no CORS headers, December 2026), so the visitor takes
+  the file to MagIC's upload page. For the same reason validation uses the data
+  model and vocabularies bundled with PmagPy: they are as recent as the build.
+* **Versions are pinned** in `build_web_convert.py`. Panel decides which Pyodide
+  and Bokeh go with it, and what comes from PyPI is held there; change them
+  together and run the check.

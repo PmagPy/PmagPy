@@ -954,8 +954,10 @@ code does not change between rungs; only the wrapper does.
      account, with the administration that implies. PmagPy as a GitHub
      organisation is not a legal entity and cannot enrol itself.
 
-3. **A browser build (Pyodide)**, when there is a teaching or MagIC reason —
-   see §2 for what it costs and why the code is kept ready for it.
+3. **A browser build (Pyodide)**: PmagPy Convert, the hub's Convert, Metadata
+   and Validation pages as a static site for people who do not install Python
+   (December 2026; [WEB.md](../pmagpy_apps/WEB.md)). The analysis applications
+   stay served, for the reasons in §2.
 
 ### A field application, later
 

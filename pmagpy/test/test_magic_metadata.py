@@ -604,6 +604,15 @@ class TestNeeds:
         assert mm.complete_from_tables(converted) == []                 # nothing left to do, nothing rewritten
 
 
+def test_site_methods_take_the_protocols_from_the_measurements(converted):
+    """A specimen can carry only LP-NOMAG, with the demagnetization in its measurements alone (a CIT file without volumes)."""
+    write(converted, "specimens", [{"specimen": "A1a", "sample": "A1", "method_codes": "LP-NOMAG"},
+                                   {"specimen": "B1a", "sample": "B1", "method_codes": "LP-NO"}])
+    write(converted, "measurements", [{"measurement": "1", "specimen": "A1a", "method_codes": "LT-NO:LP-DIR-T"},
+                                      {"measurement": "2", "specimen": "A1a", "method_codes": "LT-T-Z:LP-DIR-T"}])
+    assert mm.site_methods(converted) == {"A": "SO-SUN:FS-FD:LP-DIR-T", "B": "SO-MAG"}
+
+
 class TestFillValues:
     def test_blank_cells_only_unless_told_to_replace(self, study):
         df = mm.editor_frame(study, "sites").df

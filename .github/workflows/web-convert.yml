@@ -1,0 +1,61 @@
+name: web-convert
+
+# Builds PmagPy Convert (programs/pmagpy_apps/WEB.md) and checks it in browsers.
+# It does not publish the site: the build is kept as an artifact.
+
+on:
+  push:
+    branches:
+      - demag_gui_playground
+    paths: &paths
+      - 'pmagpy/**'
+      - 'programs/pmagpy_apps/**'
+      - 'programs/pmagpy_panel/**'
+      - 'setup_scripts/build_web_convert.py'
+      - 'setup.py'
+      - '.github/workflows/web-convert.yml'
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  site:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          pip install numpy scipy pandas matplotlib requests pytz packaging openpyxl wheel setuptools
+          pip install "panel==1.11.2" playwright pytest
+          playwright install --with-deps chromium firefox webkit
+      - name: Test the page served from Python
+        run: pytest programs/pmagpy_apps/test_web.py pmagpy/test/test_magic_metadata.py -q
+        env:
+          PYTHONPATH: .:programs
+      - name: Build the site
+        run: python setup_scripts/build_web_convert.py --out web_convert
+      - name: Check it in Chromium
+        run: python programs/pmagpy_apps/check_web.py web_convert screenshots/chromium
+      - name: Check it in Firefox
+        if: ${{ !cancelled() }}
+        run: python programs/pmagpy_apps/check_web.py web_convert screenshots/firefox --browser firefox
+      - name: Check it in WebKit
+        if: ${{ !cancelled() }}
+        run: python programs/pmagpy_apps/check_web.py web_convert screenshots/webkit --browser webkit
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: web-convert-screenshots
+          path: screenshots
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web-convert-site
+          path: web_convert
+          include-hidden-files: true

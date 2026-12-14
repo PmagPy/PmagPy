@@ -134,7 +134,8 @@ def columns(table: str) -> Dict[str, Column]:
                 name=name, label=str(row["label"]), group=str(row["group"]), dtype=str(row["type"]),
                 description=str(row["description"]) if not mp.is_null(row["description"]) else "",
                 required="required()" in validations,
-                unit=str(row["unit"]) if "unit" in row and not mp.is_null(row["unit"]) else "",   # criteria has no unit column
+                # criteria has no unit column; "Custom" is an age's, whose unit is in age_unit
+                unit=str(row["unit"]) if "unit" in row and not mp.is_null(row["unit"]) and row["unit"] != "Custom" else "",
                 vocabulary=tuple(str(v) for v in vocab.vocabularies.get(name, ())),
                 suggested=tuple(str(v) for v in vocab.suggested.get(name, ())),
                 minimum=_bound(validations, "min"), maximum=_bound(validations, "max"),
@@ -1156,21 +1157,43 @@ def child_unions(directory: str, table: str, column_name: str) -> Dict[str, str]
     return {name: value for name, value in found.items() if value}
 
 
+#: codes that say a method is not known or not applicable: no use to a site that has real ones
+_NO_METHOD = ("LP-NO", "SO-NO")
+
+
 def site_methods(directory: str) -> Dict[str, str]:
-    """site -> the method codes of its samples and their specimens, the methods its results rest on."""
+    """site -> the methods its results rest on: the codes of its samples and specimens, and the lab protocols
+    (``LP-``) of their measurements.
+
+    ``LP-NOMAG`` (an unnormalized moment, for legacy data) is not a method and is left out; ``LP-NO`` and
+    ``SO-NO`` are kept only for a site with no other.
+    """
     samples, specimens = read_table(directory, "samples"), read_table(directory, "specimens")
     if samples is None or not {"sample", "site"} <= set(samples.columns):
         return {}
     codes: Dict[str, List[str]] = {}
-    site_of = dict(zip(samples["sample"].astype(str), samples["site"].astype(str)))
+
+    def add(names, site_of, cells, prefix=""):
+        for name, cell in zip(names.astype(str), cells.astype(str)):
+            codes.setdefault(site_of.get(name, ""), []).extend(c.strip() for c in cell.split(":") if c.strip().startswith(prefix))
+    by_sample = dict(zip(samples["sample"].astype(str), samples["site"].astype(str)))
     if "method_codes" in samples.columns:
-        for site, cell in zip(samples["site"].astype(str), samples["method_codes"]):
-            codes.setdefault(site, []).append(cell)
-    if specimens is not None and {"sample", "method_codes"} <= set(specimens.columns):
-        for sample, cell in zip(specimens["sample"].astype(str), specimens["method_codes"]):
-            codes.setdefault(site_of.get(sample, ""), []).append(cell)
-    found = {site: _union(cells) for site, cells in codes.items() if site}
-    return {site: value for site, value in found.items() if value}
+        add(samples["sample"], by_sample, samples["method_codes"])
+    if specimens is not None and {"specimen", "sample"} <= set(specimens.columns):
+        if "method_codes" in specimens.columns:
+            add(specimens["sample"], by_sample, specimens["method_codes"])
+        measurements = read_table(directory, "measurements")
+        if measurements is not None and {"specimen", "method_codes"} <= set(measurements.columns):
+            by_specimen = {str(n): by_sample.get(str(s), "") for n, s in zip(specimens["specimen"], specimens["sample"])}
+            distinct = measurements[["specimen", "method_codes"]].drop_duplicates()
+            add(distinct["specimen"], by_specimen, distinct["method_codes"], prefix="LP-")
+    found = {}
+    for site, items in codes.items():
+        items = [c for c in dict.fromkeys(items) if c != "LP-NOMAG"]
+        items = [c for c in items if c not in _NO_METHOD] or items
+        if site and items:
+            found[site] = ":".join(items)
+    return found
 
 
 def _fill_lookup(df: pd.DataFrame, key: str, column_name: str, lookup: Dict[str, str]) -> Tuple[pd.DataFrame, int]:
@@ -1191,14 +1214,14 @@ def complete_from_tables(directory: str) -> List[str]:
 
     * a row for every sample, site and location that the table beneath names;
     * ``citations`` "This study" where there is none (samples, sites, specimens);
-    * a site's ``method_codes`` from its samples and specimens;
+    * a site's ``method_codes`` from its samples, specimens and measurements (:func:`site_methods`);
     * a site's age from ``ages.txt`` or its location, a location's from
       ``ages.txt`` or the span of its sites (:func:`fill_ages`);
     * a location's bounds from its sites' coordinates, and its
       ``geologic_classes`` and ``lithologies`` from those of its sites.
 
     Returns:
-        one line per thing done ("sites: 17 rows given method_codes from their samples and specimens").
+        one line per thing done ("locations: 1 row given lithologies from its sites").
     """
     done: List[str] = []
 
@@ -1214,30 +1237,30 @@ def complete_from_tables(directory: str) -> List[str]:
         changes = len(frame.stubs)
         say(table, len(frame.stubs), f"row{'s' if len(frame.stubs) != 1 else ''} added, named by the {CHILD[table]} table")
         df, n = fold_longitudes(df)
-        say(table, n, "longitude cells written from 0 to 360")
+        say(table, n, f"longitude{'s' if n != 1 else ''} written from 0 to 360")
         changes += n
         if "citations" in required_columns(table):
             df, n = fill_values(table, df, {"citations": DEFAULTS["citations"]})
-            say(table, n, 'rows given the citation "This study"')
+            say(table, n, f"row{'s' if n != 1 else ''} given the citation “This study”")
             changes += n
         if table == "sites":
             df, n = _fill_lookup(df, key, "method_codes", site_methods(directory))
-            say(table, n, "rows given method_codes from their samples and specimens")
+            say(table, n, f"row{'s' if n != 1 else ''} given method_codes from {'their' if n != 1 else 'its'} samples, specimens and measurements")
             changes += n
         if table in AGED_TABLES:
             df, counts, notes = fill_ages(directory, table, df)
-            said = {"ages": "from ages.txt", "location": "from their location", "sites": "from the span of their sites"}
+            said = {"ages": "ages.txt", "location": "the location", "sites": "the span of the sites"}
             for source, n in counts.items():
-                say(table, n, f"rows dated {said[source]}")
+                say(table, n, f"row{'s' if n != 1 else ''} dated from {said[source]}")
                 changes += n
             done.extend(f"{table}: not dated, {note}" for note in notes)
         if table == "locations":
             df, n = fill_location_bounds(directory, df)
-            say(table, n, "bounds taken from the site coordinates")
+            say(table, n, f"bound{'s' if n != 1 else ''} taken from the site coordinates")
             changes += n
             for column_name in ("geologic_classes", "lithologies"):
                 df, n = _fill_lookup(df, key, column_name, child_unions(directory, table, column_name))
-                say(table, n, f"rows given {column_name} from their sites")
+                say(table, n, f"row{'s' if n != 1 else ''} given {column_name} from {'their' if n != 1 else 'its'} sites")
                 changes += n
         if changes:
             save_table(directory, table, df)

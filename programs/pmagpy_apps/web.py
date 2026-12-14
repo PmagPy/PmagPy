@@ -1,0 +1,472 @@
+"""
+PmagPy Convert: the web edition, five steps from lab files to a MagIC contribution, in the browser.
+
+The page is built with ``panel convert`` (``setup_scripts/build_web_convert.py``)
+and runs in the visitor's browser through Pyodide: a static site, no server, and
+the files never leave the visitor's computer. It is the hub's own pages on a
+folder in the browser's memory:
+
+1. *Files*: lab files, a .zip, MagIC tables or a whole contribution file dropped in;
+2. *Convert*: :class:`~pmagpy_apps.convert.ConvertView`;
+3. *Describe*: :class:`~pmagpy_apps.enrich.EnrichView`, or the tables cell by cell
+   in :class:`~pmagpy_apps.metadata.MetadataView`;
+4. *Validate*: :class:`~pmagpy_apps.validation.ValidationView`, MagIC's rules
+   applied offline;
+5. *Download*: the file MagIC takes, or everything in a .zip that can be dropped
+   in again later to carry on.
+
+Nothing here needs the browser: :func:`create_app` serves the same page from
+Python, which is how it is tested and worked on::
+
+    panel serve programs/pmagpy_apps/web.py --show
+"""
+from __future__ import annotations
+
+import html
+import io
+import json
+import os
+import re
+import shutil
+import tempfile
+import zipfile
+from datetime import date
+from typing import Dict, List, Optional
+
+import panel as pn
+
+from pmagpy import magic_metadata as mm
+from pmagpy import magic_project as mp
+from pmagpy import magic_upload as mu
+from pmagpy import version
+from pmagpy.convert_registry import CONVERSION_LOG, FORMATS, record_conversion
+from pmagpy_panel import AppInfo, shell
+from pmagpy_panel.theme import MUTED_STYLE
+from pmagpy_panel.widgets import LayoutHold, LeaveGuard
+from .convert import CHOOSE, ConvertView
+from .enrich import NEEDS_CSS, EnrichView, FAIL_COLOR, OK_COLOR, WARN_COLOR, say, step_html
+from .home import CSS, HubSession
+from .metadata import MetadataView
+from .upload import MAGIC_UPLOAD_URL, size_text
+from .validation import ValidationView, summary, summary_html, verdict
+
+APP = AppInfo(name="PmagPy Convert", app_id="pmagpy_apps")
+LOGO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "pmagpy_logo_white.png")
+STUDY_NAME = "MagIC study"
+LAB_FOLDER = "lab_files"                       # where a saved .zip keeps the files that are not tables
+BUILD_FILE = "pmagpy_build.json"               # written by the site build: the commit the page was made from
+EXAMPLE_FOLDER = "example_lab_files"           # packed by the site build
+EXAMPLE_FORMAT = "cit"
+STEPS = ("files", "convert", "describe", "validate", "download")
+LABELS = {"files": "1 · Files", "convert": "2 · Convert", "describe": "3 · Describe", "validate": "4 · Validate",
+          "download": "5 · Download"}
+TABLE_FILES = {f"{t}.txt" for t in mu.UPLOAD_TABLES + ("contribution",)}
+SOURCE_URL = "https://github.com/PmagPy/PmagPy"
+
+
+def example_files() -> List[str]:
+    """A small study to try the page with: the files of the registry's first CIT example, one site."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for folder in (os.path.join(os.getcwd(), EXAMPLE_FOLDER),
+                   os.path.join(here, "..", "..", "data_files", "convert_2_magic", "cit_magic", "PI47")):
+        if os.path.isdir(folder):
+            return [os.path.join(folder, n) for n in sorted(os.listdir(folder))
+                    if n not in TABLE_FILES and not n.startswith(".")]
+    return []
+
+
+def build_note() -> str:
+    """Which PmagPy this is: the version and, in a built site, the commit."""
+    text = version.version.replace("pmagpy-", "PmagPy ")
+    try:
+        with open(BUILD_FILE, encoding="utf-8") as fh:
+            commit = str(json.load(fh).get("commit", ""))
+    except (OSError, ValueError):
+        commit = ""
+    if re.fullmatch(r"[0-9a-f]{7,40}", commit):
+        text += f' (<a href="{SOURCE_URL}/tree/{commit}" target="_blank" rel="noopener">{commit[:8]}</a>)'
+    return text
+
+
+class Intake:
+    """Files handed to the page, put into the study's folder.
+
+    A .zip is opened (its folders flattened: a converter looks for files side
+    by side) and a MagIC contribution or upload file becomes its tables when
+    the study has none yet. Everything else is kept as it is.
+    """
+
+    def __init__(self, directory: str):
+        self.directory = directory
+        self.notes: List[str] = []             # what was done, for the page
+        self.problems: List[str] = []          # what was refused, and why
+
+    def take(self, files: Dict[str, bytes]) -> None:
+        for name, data in sorted(files.items(), key=lambda item: item[0] not in TABLE_FILES):
+            if isinstance(data, str):
+                data = data.encode("utf-8")
+            name = os.path.basename(name.replace("\\", "/"))
+            if name.lower().endswith(".zip"):
+                self._take_zip(name, data)
+            elif name:
+                self._put(name, data)
+
+    def _take_zip(self, name: str, data: bytes) -> None:
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                members = [m for m in archive.infolist() if not m.is_dir() and "__MACOSX" not in m.filename
+                           and not os.path.basename(m.filename).startswith(".")]
+                names = [os.path.basename(m.filename) for m in members]
+                twice = sorted({n for n in names if names.count(n) > 1})
+                if twice:
+                    self.problems.append(f"{name} has more than one file called {', '.join(twice[:5])} in its folders: "
+                                         "zip one folder at a time")
+                    return
+                # tables first: a contribution file beside them is the upload built from them, not to be unpacked
+                for member, inner in sorted(zip(members, names), key=lambda pair: pair[1] not in TABLE_FILES):
+                    self._put(inner, archive.read(member))
+                self.notes.append(f"{name} opened: {len(names)} files")
+        except (zipfile.BadZipFile, RuntimeError, NotImplementedError) as err:      # damaged, encrypted, unknown method
+            self.problems.append(f"{name} could not be opened: {err}")
+
+    def _put(self, name: str, data: bytes) -> None:
+        path = os.path.join(self.directory, name)
+        with open(path, "wb") as fh:
+            fh.write(data)
+        if name in TABLE_FILES or not name.lower().endswith(".txt") or not mu.is_upload_file(path):
+            return
+        if any(os.path.isfile(os.path.join(self.directory, t)) for t in TABLE_FILES):
+            return
+        text, _ = mp.decode_table_text(data)
+        try:
+            tables = mp.unpack_contribution(text, self.directory)
+        except mp.MagicDownloadError as err:
+            self.problems.append(f"{name}: {err}")
+            return
+        record_conversion(self.directory, "magic", [path], label="MagIC contribution file",
+                          tables={t: mp.table_rows(os.path.join(self.directory, f"{t}.txt")) for t in tables})
+        self.notes.append(f"{name} is a MagIC contribution: unpacked into {len(tables)} tables")
+
+
+class WebConvert:
+    """The page: a row of steps, and the step on show.
+
+    Attributes:
+        session: the hub's session on the study's folder.
+        pages: step -> its layout.
+    """
+
+    def __init__(self, root: str = ""):
+        self.root = root or tempfile.mkdtemp(prefix="pmagpy_web_")
+        self.study = os.path.join(self.root, STUDY_NAME)
+        os.makedirs(self.study, exist_ok=True)
+        self.session = HubSession()
+        self.session.load(self.study)
+        self.step = "files"
+        self.guard = LeaveGuard(width=0, height=0, margin=0)
+        self._stamp = self._tables_stamp()
+
+        self.convert = ConvertView(self.session)
+        self.convert.preview_btn.visible = False
+        self.convert.offer_validation = True
+        self.convert.validation_btn.name, self.convert.validation_btn.width = "Next: describe the study →", 230
+        self.convert.validation_btn.button_type = "primary"
+        self.enrich = EnrichView(self.session, on_checked=self._checked)
+        self.metadata = MetadataView(self.session)
+        self.validation = ValidationView(self.session, open_table=self.open_in_grid)
+        for view in (self.convert, self.metadata, self.validation):
+            view.home_btn.visible = False
+            view.heading.stylesheets = list(view.heading.stylesheets) + [".path { display:none }"]
+
+        self.nav = {s: pn.widgets.Button(name=LABELS[s], button_type="default", width=190 if s == "describe" else 140,
+                                         margin=(6, 4)) for s in STEPS}
+        for s, button in self.nav.items():
+            button.on_click(lambda e, s=s: self.turn_to(s))
+        self.mode = pn.widgets.RadioButtonGroup(options={"Guided": "guided", "Edit the tables": "grid"}, value="guided",
+                                                button_type="default", button_style="outline", width=280, margin=(14, 40, 0, 40))
+        self.mode.param.watch(lambda e: self._mode_changed(e.new), "value")
+        self.enrich_page, self.grid_page = self.enrich.panel(), self.metadata.panel()
+        self.grid_page.visible = False
+        self.pages = {"files": self._files_page(), "convert": self.convert.panel(),
+                      "describe": pn.Column(self.mode, self.enrich_page, self.grid_page, sizing_mode="stretch_width"),
+                      "validate": self.validation.panel(), "download": self._download_page()}
+        for s, page in self.pages.items():
+            page.visible = s == "files"
+        self.convert.validation_btn.on_click(lambda e: self.turn_to("describe"))
+        self.session.param.watch(lambda e: self._study_changed(), "directory")
+        self._study_changed()
+        self._label_steps()
+
+    # ----- the steps -------------------------------------------------------------------------------
+    @property
+    def has_tables(self) -> bool:
+        return bool(self.session.inventory.tables)
+
+    def turn_to(self, step: str) -> bool:
+        """Show a step, with what the last one did in it. False when the table editor's changes could not be saved."""
+        if not self._keep_grid_edits():
+            return False
+        with LayoutHold.batch():
+            self.step = step
+            for s, page in self.pages.items():
+                page.visible = s == step
+            self._label_steps()
+        if step == "describe":
+            (self.enrich if self.mode.value == "guided" else self.metadata).reset()
+        elif step == "validate":
+            self.validation.reset()
+        elif step == "download":
+            self._refresh_download()
+        return True
+
+    def _keep_grid_edits(self) -> bool:
+        """The table editor holds what was typed until it is saved: leaving it saves."""
+        return not self.metadata.dirty or self.metadata.save()
+
+    def _mode_changed(self, mode: str) -> None:
+        if mode == "guided" and not self._keep_grid_edits():
+            self.mode.value = "grid"
+            return
+        with LayoutHold.batch():
+            self.enrich_page.visible, self.grid_page.visible = mode == "guided", mode == "grid"
+        (self.enrich if mode == "guided" else self.metadata).reset()
+
+    def open_in_grid(self, table: str) -> None:
+        """The table editor on one table, its cells painted where the validator objects."""
+        if table not in mm.TABLES:
+            return
+        self.mode.value = "grid"
+        if self.turn_to("describe"):
+            self.metadata.show(table)
+            self.metadata.check()
+
+    def _label_steps(self) -> None:
+        for s, button in self.nav.items():
+            button.button_type = "primary" if s == self.step else "default"
+            button.disabled = s in ("describe", "validate", "download") and not self.has_tables or \
+                s == "convert" and not (self.has_tables or self.session.inventory.files)
+
+    def _checked(self, needs: List[mm.Need]) -> None:
+        n = len(needs)
+        self.nav["describe"].name = LABELS["describe"] + (f" ({n} to do)" if n else " ✓" if self.has_tables else "")
+
+    def _tables_stamp(self) -> tuple:
+        out = []
+        for name in sorted(TABLE_FILES):
+            path = os.path.join(self.study, name)
+            if os.path.isfile(path):
+                out.append((name, os.path.getsize(path), os.stat(path).st_mtime_ns))
+        return tuple(out)
+
+    def _study_changed(self) -> None:
+        self.files_pane.object = self._files_html()
+        self._label_steps()
+        stamp = self._tables_stamp()
+        if stamp != self._stamp:
+            self._stamp = stamp
+            self.guard.active = bool(stamp)
+
+    # ----- 1 · files ---------------------------------------------------------------------------------
+    def _files_page(self) -> pn.Column:
+        self.drop = pn.widgets.FileDropper(multiple=True, sizing_mode="stretch_width", max_width=640, height=130,
+                                           margin=(8, 10))
+        self.drop.param.watch(self._dropped, "value")
+        self.example_btn = pn.widgets.Button(name="Try it with example files", button_type="default", width=200)
+        self.example_btn.on_click(lambda e: self.open_example())
+        self.example_btn.visible = bool(example_files())
+        self.clear_btn = pn.widgets.Button(name="Start over", button_type="default", width=130)
+        self.clear_btn.on_click(lambda e: self.start_over())
+        self.next_btn = pn.widgets.Button(name="Next: convert →", button_type="primary", width=200, visible=False)
+        self.next_btn.on_click(lambda e: self.turn_to("describe" if self.has_tables else "convert"))
+        self.files_msg = pn.pane.HTML("", sizing_mode="stretch_width", min_height=22)
+        self.files_pane = pn.pane.HTML("", stylesheets=[NEEDS_CSS], sizing_mode="stretch_width")
+        self._taken: Dict[str, object] = {}
+        self._clearing = False
+        intro = ('<div class="home"><div class="section">PmagPy</div><h1>Lab files to MagIC, in your browser</h1></div>')
+        lead = ("Drop in the files your magnetometer or rock-magnetic instrument wrote. The page converts them to MagIC "
+                "tables, helps you describe the sites, checks the result with MagIC’s rules and gives you the file to upload. "
+                "<b>Your files stay on this computer</b>: everything runs in this tab, and nothing is kept when you close it.")
+        more = ("A .zip of a folder works too, and so does a MagIC contribution file or a .zip saved from step 5, "
+                "to check it or carry on with it.")
+        return pn.Column(
+            pn.pane.HTML(intro, stylesheets=[CSS], sizing_mode="stretch_width"),
+            pn.pane.HTML(f'<div style="max-width:760px;line-height:1.5">{lead}</div>', sizing_mode="stretch_width"),
+            self.drop,
+            pn.pane.HTML(f'<div style="{MUTED_STYLE};max-width:760px">{more}</div>', sizing_mode="stretch_width"),
+            pn.Row(self.next_btn, self.example_btn, self.clear_btn, margin=(8, 0, 0, 0)),
+            self.files_msg, self.files_pane,
+            pn.pane.HTML(f'<div style="{MUTED_STYLE};margin-top:30px">{build_note()} · '
+                         f'<a href="{SOURCE_URL}/issues" target="_blank" rel="noopener">Report a problem</a></div>',
+                         sizing_mode="stretch_width"),
+            sizing_mode="stretch_width", max_width=1100, margin=(18, 40, 40, 40),
+        )
+
+    def _dropped(self, event=None) -> None:
+        """Files arrived in the drop box, or were taken back out of it."""
+        if self._clearing:
+            return
+        value = dict(self.drop.value or {})
+        new = {n: data for n, data in value.items() if self._taken.get(n) is not data}
+        gone = [n for n in self._taken if n not in value]
+        self._taken = value
+        for name in gone:
+            path = os.path.join(self.study, os.path.basename(name))
+            if os.path.basename(name) not in TABLE_FILES and os.path.isfile(path):
+                os.remove(path)
+        self.add_files(new)
+
+    def add_files(self, files: Dict[str, bytes]) -> Intake:
+        """Put files into the study and read it again."""
+        intake = Intake(self.study)
+        intake.take(files)
+        self.session.load(self.study)
+        lines = [html.escape(x) for x in intake.problems + intake.notes]
+        say(self.files_msg, "<br>".join(lines), FAIL_COLOR if intake.problems else OK_COLOR)
+        self._cancel_clear()
+        return intake
+
+    def open_example(self) -> None:
+        files = {}
+        for path in example_files():
+            with open(path, "rb") as fh:
+                files[os.path.basename(path)] = fh.read()
+        self.add_files(files)
+        # the Convert page is filled in as the registry's own example is: these names need their convention
+        self.convert.format.value = EXAMPLE_FORMAT
+        for name, value in FORMATS[EXAMPLE_FORMAT].examples[0][1].items():
+            self.convert.form.widgets[name].value = value
+        say(self.files_msg, "Example files for one site, in the CIT format: the .sam file names the others and is the one to "
+            "convert. The next step is filled in for them.", OK_COLOR)
+
+    def start_over(self) -> None:
+        """Empty the study; asks for a second click when there are tables to lose."""
+        if self.guard.active and not self.clear_btn.name.startswith("Yes"):
+            self.clear_btn.name, self.clear_btn.button_type, self.clear_btn.width = "Yes, discard everything", "danger", 200
+            return
+        shutil.rmtree(self.study)
+        os.makedirs(self.study)
+        self._clearing = True
+        try:
+            self._taken = {}
+            self.drop.value = {}
+        finally:
+            self._clearing = False
+        self.metadata.dirty = False
+        self.session.load(self.study)
+        self.convert.reset()
+        self.convert.format.value = CHOOSE
+        self._checked([])
+        self.guard.active = False
+        self._cancel_clear()
+        say(self.files_msg, "Everything was discarded.")
+
+    def _cancel_clear(self) -> None:
+        self.clear_btn.name, self.clear_btn.button_type, self.clear_btn.width = "Start over", "default", 130
+
+    def _files_html(self) -> str:
+        inv = self.session.inventory
+        names = [f.name for f in inv.files]
+        self.next_btn.visible = bool(names or inv.tables)
+        self.next_btn.name = "Next: describe →" if inv.tables else "Next: convert →"
+        self.clear_btn.visible = bool(names or inv.tables)
+        rows = []
+        if names:
+            shown = ", ".join(html.escape(n) for n in names[:30]) + (f" … and {len(names) - 30} more" if len(names) > 30 else "")
+            rows.append(f'<tr><td class="t">{len(names)} file{"s" if len(names) != 1 else ""}</td><td>{shown}</td></tr>')
+        if inv.tables:
+            rows.append('<tr><td class="t">MagIC tables</td><td>' + ", ".join(
+                f"{html.escape(t.name)} ({t.rows})" for t in inv.tables.values()) + "</td></tr>")
+        if inv.magic_2_5:
+            rows.append(f'<tr><td class="t">MagIC 2.5</td><td>{html.escape(", ".join(inv.magic_2_5))}: upgrade these at '
+                        f'<a href="{mp.MAGIC_UPGRADE_URL}" target="_blank" rel="noopener">MagIC</a> first</td></tr>')
+        return f'<table class="needs">{"".join(rows)}</table>' if rows else ""
+
+    # ----- 5 · download --------------------------------------------------------------------------------
+    def _download_page(self) -> pn.Column:
+        self.ready_pane = pn.pane.HTML("", stylesheets=[NEEDS_CSS], sizing_mode="stretch_width")
+        self.magic_btn = pn.widgets.FileDownload(callback=self.magic_file, filename="MagIC_upload.txt",
+                                                 label="Download the MagIC upload file", button_type="primary", width=280)
+        self.zip_btn = pn.widgets.FileDownload(callback=self.study_zip, filename="MagIC_study.zip",
+                                               label="Download everything (.zip)", button_type="default", width=280)
+        self.download_msg = pn.pane.HTML("", sizing_mode="stretch_width", min_height=22)
+
+        def step(title, note):
+            return pn.pane.HTML(step_html(title, note), stylesheets=[NEEDS_CSS], sizing_mode="stretch_width")
+        return pn.Column(
+            pn.pane.HTML('<div class="home"><div class="section">Download</div><h1>Take it to MagIC</h1></div>',
+                         stylesheets=[CSS], sizing_mode="stretch_width"),
+            self.ready_pane,
+            step("For MagIC", "One text file with every table. Sign in at "
+                 f'<a href="{MAGIC_UPLOAD_URL}" target="_blank" rel="noopener">MagIC’s upload page</a> and choose it there: '
+                 "it goes into a private contribution of yours, to look over before you publish."),
+            self.magic_btn,
+            step("To keep, or to carry on later", "The tables, the files they came from and the record of how they were "
+                 "converted. Drop this .zip into step 1 another day and go on from here; PmagPy on your computer opens the "
+                 "unzipped folder too."),
+            self.zip_btn, self.download_msg,
+            sizing_mode="stretch_width", max_width=1100, margin=(18, 40, 40, 40),
+        )
+
+    def _stem(self) -> str:
+        """Names the downloads after the location: "Osler_2026-12-14"."""
+        names = mm.read_names(self.study, "locations")
+        first = str(names["location"].iloc[0]) if len(names) and "location" in names else ""
+        return f"{re.sub(r'[^A-Za-z0-9-]+', '_', first).strip('_') or 'MagIC'}_{date.today().isoformat()}"
+
+    def _refresh_download(self) -> None:
+        stem = self._stem()
+        self.magic_btn.filename, self.zip_btn.filename = f"{stem}_MagIC.txt", f"{stem}.zip"
+        self.download_msg.object = ""
+        problems = mp.validation_problems(self.study, mm.STUDY_TABLES)
+        self._checked(mm.needs(self.study, problems))
+        rows = summary(problems, self.study)
+        failing = any(r["error_rows"] or r["table_errors"] for r in rows)
+        more = " You can download it now, but MagIC will ask for these before it can be published." if failing else ""
+        self.ready_pane.object = (f'<div style="color:{WARN_COLOR if failing else OK_COLOR};margin-top:6px">'
+                                  f"{html.escape(verdict(rows))}{more}</div>")
+
+    def magic_file(self) -> io.BytesIO:
+        """The upload file's bytes (built in a scratch copy: the study keeps only its tables)."""
+        with tempfile.TemporaryDirectory() as scratch:
+            for name in os.listdir(self.study):
+                if name in TABLE_FILES:
+                    shutil.copy2(os.path.join(self.study, name), scratch)
+            built = mu.build_upload_file(scratch)
+            with open(built.path, "rb") as fh:
+                data = fh.read()
+        self._downloaded(self.magic_btn.filename, data)
+        return io.BytesIO(data)
+
+    def study_zip(self) -> io.BytesIO:
+        """The tables and the conversion log at the top, the other files under ``lab_files/``."""
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+            for name in sorted(os.listdir(self.study)):
+                path = os.path.join(self.study, name)
+                if os.path.isfile(path):
+                    archive.write(path, name if name in TABLE_FILES or name == CONVERSION_LOG else f"{LAB_FOLDER}/{name}")
+        data = buffer.getvalue()
+        self._downloaded(self.zip_btn.filename, data)
+        return io.BytesIO(data)
+
+    def _downloaded(self, name: str, data: bytes) -> None:
+        self.guard.active = False
+        say(self.download_msg, f"{html.escape(name)} · {size_text(len(data))}", OK_COLOR)
+
+    # ----- the page ------------------------------------------------------------------------------------
+    def body(self) -> shell.Body:
+        nav = pn.Row(*self.nav.values(), self.guard, sizing_mode="stretch_width", margin=(6, 36, 0, 36))
+        return shell.Body(info=APP, main=pn.Column(nav, *self.pages.values(), sizing_mode="stretch_width"))
+
+
+def create_app(root: str = "") -> pn.template.FastListTemplate:
+    """The page as a servable template, with ``web`` (the :class:`WebConvert`) set on it."""
+    shell.setup("filedropper")
+    web = WebConvert(root)
+    template = shell.template(web.body(), logo=LOGO)
+    template.web = web
+    return template
+
+
+if __name__.startswith("bokeh_app"):           # under ``panel serve``
+    create_app().servable()

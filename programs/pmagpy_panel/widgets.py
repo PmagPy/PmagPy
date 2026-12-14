@@ -390,6 +390,26 @@ class LayoutHold(JSComponent):
     """
 
 
+class LeaveGuard(JSComponent):
+    """Invisible component that has the browser ask before the page is closed while ``active``.
+
+    For a page whose data live only in the browser tab (the web edition of
+    Convert): closing or reloading it would lose them without a word. The
+    browser shows its own question; the page cannot choose the words.
+    """
+
+    active = param.Boolean(default=False, doc="there is work that closing the page would lose")
+
+    _esm = """
+    export function render({ model }) {
+      const ask = (event) => { if (model.active) { event.preventDefault(); event.returnValue = ''; } };
+      window.addEventListener('beforeunload', ask);
+      model.on('remove', () => window.removeEventListener('beforeunload', ask));
+      return document.createElement('span');
+    }
+    """
+
+
 class Hotkeys(JSComponent):
     """Invisible component forwarding key presses to Python (not while typing in a field).
 

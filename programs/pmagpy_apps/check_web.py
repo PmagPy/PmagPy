@@ -1,0 +1,286 @@
+"""Browser-level checks of PmagPy Convert, the built site, with Playwright.
+
+    python setup_scripts/build_web_convert.py
+    python programs/pmagpy_apps/check_web.py dist/web_convert [screenshots/web]
+    python programs/pmagpy_apps/check_web.py dist/web_convert --browser webkit
+
+Serves the site as a static host would and goes through it as a visitor does:
+the example files, the conversion, the description, the validation and the
+downloads, which are then read back and validated by the PmagPy running this
+script. Then every example of the conversion registry is converted by the
+PmagPy inside the page and by this one, and the tables are compared. Exits
+non-zero on failure.
+"""
+import argparse
+import contextlib
+import functools
+import http.server
+import io
+import json
+import os
+import shutil
+import sys
+import tempfile
+import threading
+import zipfile
+
+import numpy as np
+import pandas as pd
+from playwright.sync_api import sync_playwright
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path[:0] = [ROOT, os.path.join(ROOT, "programs")]
+from pmagpy import magic_metadata as mm  # noqa: E402
+from pmagpy import magic_project as mp  # noqa: E402
+
+DATA = os.path.join(ROOT, "data_files")
+EXAMPLE_FOLDERS = ("convert_2_magic", "iodp_magic", "orientation_magic", "azdip_magic")
+#: how far numbers may differ, (relative, absolute): some converters work in single precision
+TOLERANCE = (1e-6, 1e-12)
+#: pmag's tensor algebra (a2s, s2a, doseigs, dok15_s) is single precision too: a tensor's elements, normalized to a trace
+#: of 1, are good to 1e-7, its directions and confidence angles to some thousandths of a degree
+K15_TOLERANCE = (1e-3, 1e-6)
+#: Panel announces each root of a template twice when the page starts, one of them before the browser knows it
+#: (the same on a page with nothing in it but a button)
+KNOWN_ERROR = "isn't known"
+SITE_SHEET = "Site name,Rock type,Geologic type,Age (Ma),Colour\nPI47,\"basalt\",Lava Flow,1100,grey\nPI99,basalt,Dike,1,red\n"
+
+#: runs in this process and in the page: every example through its converter, the tables as text
+CONVERT_ALL = '''
+import contextlib, io, json, os, tempfile
+from pmagpy import convert_registry as reg
+
+def convert_all(data):
+    out = {}
+    def path(rel):
+        return os.path.normpath(os.path.join(data, "convert_2_magic", rel))
+    for fmt in reg.FORMATS.values():
+        for rel, values in fmt.examples:
+            with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()):
+                if fmt.needs:                      # the IODP measurements hang from the sample list
+                    first = reg.FORMATS["iodp_samples"]
+                    reg.convert_files(first, [path(first.examples[0][0])], first.examples[0][1], d)
+                result = reg.convert_files(fmt, [path(rel)], values, d, append=bool(fmt.needs))
+                tables = {}
+                for table in reg.MAGIC_TABLES:
+                    if os.path.exists(os.path.join(d, table + ".txt")):
+                        with open(os.path.join(d, table + ".txt"), encoding="utf-8") as fh:
+                            tables[table] = fh.read()
+            out[fmt.key + " " + rel] = {"ok": result.ok, "message": result.message, "tables": tables}
+    return json.dumps(out)
+'''
+
+failures = []
+
+
+def check(condition, message):
+    print(("ok   " if condition else "FAIL ") + message, flush=True)
+    if not condition:
+        failures.append(message)
+    return condition
+
+
+# ----- comparing tables -------------------------------------------------------------------------------
+def numbers(cell):
+    """A cell's colon-delimited items as numbers, or None when one is not."""
+    try:
+        return np.array([float(item) for item in cell.split(":")])
+    except ValueError:
+        return None
+
+
+def differences(here: str, there: str, tolerance: tuple) -> list:
+    """The columns in which two table files differ by more than rounding."""
+    a, b = (pd.read_csv(io.StringIO(t), sep="\t", header=1, dtype=str, keep_default_na=False) for t in (here, there))
+    if a.shape != b.shape or list(a) != list(b):
+        return [f"{a.shape} against {b.shape}"]
+    out = []
+    for column in a:
+        for x, y in zip(a[column], b[column]):
+            if x == y:
+                continue
+            p, q = numbers(x), numbers(y)
+            if p is None or q is None or p.shape != q.shape:
+                out.append(f"{column}: {x[:40]} against {y[:40]}")
+                break
+            apart = ~np.isclose(p, q, *tolerance)
+            if apart.any():
+                out.append(f"{column}: " + ", ".join(f"{a:.8g} against {b:.8g}" for a, b in zip(p[apart], q[apart])))
+                break
+    return out
+
+
+def read_study(folder: str) -> list:
+    """What this PmagPy's validator still asks of the tables in a folder."""
+    return [f"{n.table}.{n.column} {n.kind}" for n in mm.needs(folder)]
+
+
+# ----- the page ------------------------------------------------------------------------------------------
+def serve(folder: str) -> str:
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=folder)
+    handler.func.log_message = lambda *args: None
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return f"http://127.0.0.1:{server.server_port}/"
+
+
+def choose(page, label: str, text: str) -> None:
+    """Type into a searchable list and take the first match."""
+    field = page.locator(".bk-input-group", has=page.get_by_text(label, exact=True)).last
+    box = field.locator("input").last
+    box.click()
+    box.press_sequentially(text, delay=30)         # fill() does not set off the list's search
+    page.wait_for_timeout(300)
+    box.press("Enter")
+    page.wait_for_timeout(200)
+    chosen = field.locator(".choices__list--multiple .choices__item").all_inner_texts()
+    check(len(chosen) == 1 and chosen[0].startswith(text), f"{label.rstrip(' *')}: {text} is chosen")
+    box.press("Escape")
+
+
+def visit(page, url: str, shots: str, work: str) -> None:
+    """The visitor's way through the five steps."""
+    def shot(name):
+        if shots:
+            page.wait_for_timeout(400)
+            page.screenshot(path=f"{shots}_{name}.png", full_page=True)
+
+    def button(name, exact=False):
+        return page.get_by_role("button", name=name, exact=exact)
+
+    def seen(text, seconds=60):
+        try:
+            page.get_by_text(text).first.wait_for(timeout=seconds * 1000)
+            return True
+        except Exception:
+            return False
+
+    page.goto(url + "index.html")
+    button("Try it with example files").wait_for(timeout=240_000)
+    check(True, "the page starts")
+    check(button("5 · Download").is_disabled(), "later steps are shut until there are tables")
+    shot("1_files")
+
+    button("Try it with example files").click()
+    check(seen("PI47-9a"), "the example files are listed")
+    button("2 · Convert").click()
+    button("Convert", exact=True).click()
+    check(seen("266 measurements"), "they are converted")
+    shot("2_convert")
+
+    button("Next: describe the study").click()
+    check(seen("more things before it takes this study"), "step 3 lists what MagIC asks for")
+    check(seen("to do)"), "and the step says how many")
+    page.locator("input[type=file]").last.set_input_files(
+        files=[{"name": "field.csv", "mimeType": "text/csv", "buffer": SITE_SHEET.encode()}])
+    check(seen("Not recognised, so left out: Colour"), "a spreadsheet's headers are matched")
+    button("Bring in 2 rows").click()
+    check(seen("not in the study, so not used: PI99"), "its rows are brought in by name")
+    choose(page, "Geologic Classes *", "Extrusive")
+    button("Write into every site").click()
+    check(seen("written into the sites table"), "the form writes into the sites")
+    button("Fill in from the tables").click()
+    check(seen("given lithologies from its sites"), "the location is filled in from its sites")
+    shot("3_describe")
+    button("Locations", exact=True).click()
+    page.get_by_label("Location Type *").last.select_option("Outcrop")
+    button("Write into every location").click()
+    check(seen("Nothing is missing: the study passes"), "then nothing is missing")
+
+    button("Edit the tables").click()
+    cells = page.locator(".tabulator-cell")
+    cells.filter(has_text="Lava Flow").first.wait_for()
+    shown = cells.all_inner_texts()
+    check({"PI47", "Extrusive", "Lava Flow", "SO-CMD-NORTH:LP-DIR-T"} <= set(shown), "the grid shows what was filled in")
+    shot("3_grid")
+    button("4 · Validate").click()
+    check(seen("The tables pass MagIC's validator"), "the validator passes the study")
+    shot("4_validate")
+
+    button("5 · Download").click()
+    check(seen("Take it to MagIC"), "the download step opens")
+    shot("5_download")
+    for name, label in (("upload.txt", "Download the MagIC upload file"), ("study.zip", "Download everything (.zip)")):
+        with page.expect_download(timeout=60_000) as download:
+            page.get_by_text(label).click()
+        check("Slate_Islands" in download.value.suggested_filename, f"{download.value.suggested_filename} is named after the location")
+        download.value.save_as(os.path.join(work, name))
+    with zipfile.ZipFile(os.path.join(work, "study.zip")) as archive:
+        archive.extractall(os.path.join(work, "zip"))
+    check(read_study(os.path.join(work, "zip")) == [], f"the .zip passes here too {read_study(os.path.join(work, 'zip'))}")
+    with open(os.path.join(work, "upload.txt"), encoding="utf-8") as fh, contextlib.redirect_stdout(io.StringIO()):
+        mp.unpack_contribution(fh.read(), os.path.join(work, "upload"))
+    check(read_study(os.path.join(work, "upload")) == [], f"and so does the upload file {read_study(os.path.join(work, 'upload'))}")
+
+    button("1 · Files").click()
+    button("Start over").click()
+    page.locator("input[type=file]").first.set_input_files(os.path.join(work, "study.zip"))
+    check(seen("study.zip opened"), "the .zip can be dropped in again")
+    check(button("3 · Describe").is_enabled(), "and carried on with")
+
+
+def compare_converters(page) -> None:
+    """Every registry example, converted in the page and here."""
+    in_page = page.workers[0].evaluate("""async (code) => {
+        const zip = await (await fetch('examples.zip')).arrayBuffer();
+        self.pyodide.unpackArchive(zip, 'zip', { extractDir: '/examples' });
+        return await self.pyodide.runPythonAsync(code + "\\nconvert_all('/examples')");
+    }""", CONVERT_ALL)
+    names = {}
+    exec(CONVERT_ALL, names)
+    there, here = json.loads(in_page), json.loads(names["convert_all"](DATA))
+    check(list(here) == list(there), f"the page knows the same {len(here)} examples")
+    bad = []
+    for name, native in here.items():
+        web = there.get(name, {"ok": False, "message": "absent", "tables": {}})
+        if not (native["ok"] and web["ok"]):
+            bad.append(f"{name}: here {native['message']}; in the page {web['message']}")
+        elif set(native["tables"]) != set(web["tables"]):
+            bad.append(f"{name}: tables {sorted(native['tables'])} against {sorted(web['tables'])}")
+        else:
+            for table, text in native["tables"].items():
+                bad += [f"{name} {table}.{d}" for d in
+                        differences(text, web["tables"][table], K15_TOLERANCE if name.startswith("k15 ") else TOLERANCE)]
+    for line in bad:
+        print("     " + line)
+    check(not bad, f"{len(here)} examples give the same tables in the page as here")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("site", help="the folder build_web_convert.py made")
+    parser.add_argument("shots", nargs="?", default="", help="prefix for screenshots")
+    parser.add_argument("--browser", default="chromium", choices=("chromium", "firefox", "webkit"))
+    args = parser.parse_args()
+    if args.shots:
+        os.makedirs(os.path.dirname(os.path.abspath(args.shots)), exist_ok=True)
+    errors = []
+    with tempfile.TemporaryDirectory() as work, sync_playwright() as p:
+        site = os.path.join(work, "site")
+        shutil.copytree(args.site, site)
+        with zipfile.ZipFile(os.path.join(site, "examples.zip"), "w", zipfile.ZIP_DEFLATED) as archive:
+            for top in EXAMPLE_FOLDERS:
+                for folder, _, names in os.walk(os.path.join(DATA, top)):
+                    for n in names:
+                        archive.write(os.path.join(folder, n), os.path.relpath(os.path.join(folder, n), DATA))
+        browser = getattr(p, args.browser).launch()
+        page = browser.new_page(viewport={"width": 1200, "height": 1000}, accept_downloads=True)
+        page.set_default_timeout(60_000)
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.on("dialog", lambda d: d.accept())
+        try:
+            visit(page, serve(site), args.shots, work)
+            compare_converters(page)
+        except Exception as err:
+            check(False, f"stopped: {str(err)[:600]}")
+            if args.shots:
+                page.screenshot(path=f"{args.shots}_stopped.png", full_page=True)
+        unknown = [e for e in errors if KNOWN_ERROR not in e]
+        check(not unknown and len(errors) <= 1, f"no errors in the page {[e[-400:] for e in unknown] or len(errors)}")
+        browser.close()
+    print(f"{len(failures)} failed" if failures else "all passed")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
