@@ -8212,13 +8212,10 @@ def dostilt(s, bed_az, bed_dip):
     array([ 0.33473614  ,  0.32911453  ,  0.33614933  ,  0.0075679934,
         0.0020322995, -0.0014457355], dtype=float32)
     """
-    tau, Vdirs = doseigs(s)
-    Vrot = []
-    for evec in Vdirs:
-        d, i = dotilt(evec[0], evec[1], bed_az, bed_dip)
-        Vrot.append([d, i])
-    s_rot = doeigs_s(tau, Vrot)
-    return s_rot
+    # columns of R: the north, east and down axes after the tilt correction
+    R = np.transpose([dir2cart([*dotilt(dec, inc, bed_az, bed_dip), 1.])
+                      for dec, inc in ((0., 0.), (90., 0.), (0., 90.))])
+    return a2s(R.dot(s2a(s)).dot(R.T))
 
 
 def sbootpars(Taus, Vs):
