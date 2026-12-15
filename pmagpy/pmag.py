@@ -6445,6 +6445,10 @@ def doaniscorr(spec_rec, aniso_rec=None, lab_field_dec=0., lab_field_inc=-90.):
     field direction (Selkin et al., 2000). Without a sigma, the correction is
     applied regardless and check_F prints a warning.
 
+    Apply it once per specimen: the function does not check whether the row
+    has already been corrected (int_corr 'c' or a DA-AC- method code), and a
+    second call corrects the direction and intensity again.
+
     Args:
         spec_rec (dict or pandas.Series): specimens row with 'dir_dec',
             'dir_inc' and 'int_abs' in specimen coordinates (the coordinates
