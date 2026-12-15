@@ -264,6 +264,13 @@ class TestRemasoftExports:
         assert meas is None
         assert '12 90 12 0 only' in result[1]
 
+    def test_parameters_refused_for_other_files(self, tmp_path):
+        """AT036 begins with the site's coordinates, not "JR6 file"."""
+        result, meas, _ = run_pmd(tmp_path, os.path.join(PMD_DIR, 'IssykKul', 'AT036.pmd'),
+                                  agico_parameters='12 90 12 0')
+        assert not result[0]
+        assert 'JR6 file' in result[1]
+
 
 class TestEncodingAndLabels:
 

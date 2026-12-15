@@ -11844,20 +11844,23 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
     pmag.dogeo and pmag.dotilt reproduce the geographic (Dg, Ig) and tilt-corrected
     (Ds, Is) directions stored in the file.
 
-    Files exported by AGICO's Remasoft (first line "JR6 file" or "0.00000 ...")
-    do not hold the orientation in this convention: their a, b, s and d follow
-    from the angles entered in Remasoft and its orientation parameters P1-P4,
-    and the geographic and tilt-corrected directions stored in the file were
+    Files exported by AGICO's Remasoft with the first line "JR6 file" do not
+    hold the orientation in this convention: their a, b, s and d follow from
+    the angles entered in Remasoft and its orientation parameters P1-P4, and
+    the geographic and tilt-corrected directions stored in the file were
     calculated with the same wrong reading, so they cannot be used as a check.
     A warning is printed for such a file. With agico_parameters="12 90 12 0",
-    the parameters of most Remasoft exports we have seen, the orientation is
+    the parameters of most of these exports we have seen, the orientation is
     recovered: Remasoft writes a = SDec + 180, b = -SInc, s = BDec and d = BInc,
-    so azimuth = a - 180, dip = -b - 90 (the plunge of the core axis less 90),
-    bed_dip_direction = s and bed_dip = d. Remasoft exports overturned beds
-    (BInc > 90) as s = BDec - 180 and d = 180 - BInc, so the overturning is
-    lost and their tilt correction is wrong; convert the .rs3 files of such
-    specimens with convert_2_magic.rs3. Other parameters are refused, as their
-    relation is not known.
+    so azimuth = a - 180, dip = -b - 90 (SInc less 90), bed_dip_direction = s
+    and bed_dip = d. Remasoft may export an overturned bed (BInc > 90) as
+    s = BDec - 180 and d = 180 - BInc, which cannot be told apart from an
+    upright bed, so that its tilt correction is wrong; convert the .rs3 files
+    of such specimens with convert_2_magic.rs3. Other parameters, and files
+    with another first line, are refused, as their relation is not known.
+    Remasoft also writes exports whose first line holds the site's latitude and
+    longitude; their a and b are SDec and SInc, which are in this convention
+    only if the project had P2 = 0, and they are read as they are.
 
     The file is read as UTF-8 or, failing that, as Latin-1, so that any single-byte
     text can be read (a degree sign, alpha and beta for a and b), and lines may
@@ -11927,27 +11930,38 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
         return False, str(ex)
     sample_azimuth, sample_dip = azimuth, -hade
     bed_dip_direction = (strike + 90.) % 360.
-    remasoft = re.match(r'\s*(JR6 file|0\.00000\s)', comment)
+    remasoft = comment.strip() == 'JR6 file'
+    no_orientation = remasoft and [azimuth, hade, strike, bed_dip] == [180., 0., 0., 0.]
     if agico_parameters:
         parameters = str(agico_parameters).replace(',', ' ').split()
+        message = ''
         if parameters != ['12', '90', '12', '0']:
             message = ('{}: the orientation of a PMD file exported by Remasoft can be recovered for the orientation '
-                       'parameters 12 90 12 0 only, not {}; convert the .rs3 file with convert_2_magic.rs3').format(
-                           specimen, ' '.join(parameters))
+                       'parameters 12 90 12 0 only (give the four values in quotes), not {}; convert the .rs3 file '
+                       'with convert_2_magic.rs3').format(specimen, ' '.join(parameters))
+        elif not remasoft:
+            message = ('{}: agico_parameters are for PMD files exported by Remasoft whose first line is "JR6 file"; '
+                       'this one begins "{}"').format(specimen, comment.strip())
+        elif not -180. <= -hade - 90. <= 180.:
+            message = '{}: b={:g} gives a dip outside -180 to 180 degrees for 12 90 12 0'.format(specimen, hade)
+        if message:
             print('-W- ' + message)
             return False, message
-        if not remasoft:
-            print('-W- {}: agico_parameters given, but the first line of the file is not that of a Remasoft '
-                  'export ("JR6 file" or "0.00000 ...")'.format(specimen))
-        # Remasoft wrote a = SDec + 180, b = -SInc (the plunge of the core axis) and the dip direction
-        # of the bedding as s (P4 = 0)
         sample_azimuth, sample_dip = (azimuth - 180.) % 360., -hade - 90.
         bed_dip_direction = strike % 360.
+        if bed_dip:
+            print('-I- {}: Remasoft may export an overturned bed as its upright equivalent (s = BDec - 180, '
+                  'd = 180 - BInc); if the bed is overturned, convert the .rs3 file with '
+                  'convert_2_magic.rs3'.format(specimen))
+    elif no_orientation:
+        print('-W- {}: this PMD file was exported by Remasoft with a=180, b=0, s=0, d=0, which Remasoft writes '
+              'when no orientation was entered; the orientation written (azimuth 180, dip 0) may not be the '
+              'sample\'s'.format(specimen))
     elif remasoft:
         print('-W- {}: this PMD file was exported by Remasoft, whose header does not give the orientation and '
               'bedding in the PMD convention, so they are written wrongly (and the geographic directions stored '
-              'in the file are wrong too). Give agico_parameters (e.g. "12 90 12 0"), or convert the .rs3 '
-              'file with convert_2_magic.rs3'.format(specimen))
+              'in the file are wrong too). Give agico_parameters (P1-P4 of the Remasoft project; only 12 90 12 0 '
+              'is supported), or convert the .rs3 file with convert_2_magic.rs3'.format(specimen))
     SpecRecs, SampRecs, SiteRecs, LocRecs, MeasRecs = [], [], [], [], []
     SpecRec, SampRec, SiteRec, LocRec = {}, {}, {}, {}  # make a  sample record
     if specnum != 0:
