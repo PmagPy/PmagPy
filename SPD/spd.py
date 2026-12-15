@@ -450,6 +450,8 @@ class PintPars(object):
         n, steps = lib_ptrm.get_n_ptrm(tmin, tmax, ptrm_temps, ptrm_starting_temps)
         self.pars['n_ptrm'] = n
         self.pars['ptrm_checks_included_temps'] = steps
+        self.pars['ptrm_checks_included_indices'] = [
+            num for num, check in enumerate(ptrm_temps) if check <= tmax and ptrm_starting_temps[num] <= tmax]
         return n, steps
 
     def get_max_ptrm_check(self):
@@ -458,7 +460,7 @@ class PintPars(object):
         ptrm_x = self.x_ptrm_check
         x_Arai, t_Arai = self.x_Arai, self.t_Arai
         ptrm_checks, max_ptrm_check, sum_ptrm_checks, check_percent, sum_abs_ptrm_checks = lib_ptrm.get_max_ptrm_check(ptrm_checks_included_temps,
-            ptrm_checks, ptrm_x, t_Arai, x_Arai)
+            ptrm_checks, ptrm_x, t_Arai, x_Arai, self.pars.get('ptrm_checks_included_indices'))
         self.pars['ptrm_checks'] = ptrm_checks
         self.pars['max_ptrm_check_percent'] = check_percent
         self.pars['max_ptrm_check'] = max_ptrm_check

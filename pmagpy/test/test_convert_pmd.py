@@ -228,6 +228,70 @@ class TestDemagnetizationType:
         assert 'dmg' in result[1]
 
 
+class TestRemasoftExports:
+    """
+    IVB0101.pmd was exported by Remasoft (first line "JR6 file"), whose project
+    has the orientation parameters 12 90 12 0. The .rs3 file of the specimen, in
+    the same archive, gives SDec, SInc = 223, 58 and BDec, BInc = 227, 90, and
+    for the first three steps the geographic (Dge, Ige) and tilt-corrected
+    (Dtc, Itc) directions below; the paper uses these.
+    """
+    PATH = os.path.join(PMD_DIR, 'IvreaVerbano', 'ossola_AF', 'IVB0101.pmd')
+    RS3_STEPS = [(329.9, 41.6, 274.7, 9.6), (329.0, 41.8, 274.6, 8.9), (325.9, 41.3, 275.4, 6.7)]
+
+    def test_orientation_recovered(self, tmp_path):
+        result, meas, sample = run_pmd(tmp_path, self.PATH, agico_parameters='12 90 12 0')
+        assert result[0], result[1]
+        assert (sample['azimuth'], sample['dip']) == (223, -32)
+        assert (sample['bed_dip_direction'], sample['bed_dip']) == (227, 90)
+        for (_, row), (dec_geo, inc_geo, dec_tilt, inc_tilt) in zip(meas.iterrows(), self.RS3_STEPS):
+            dec, inc = pmag.dogeo(row['dir_dec'], row['dir_inc'], sample['azimuth'], sample['dip'])
+            assert pmag.angle([dec, inc], [dec_geo, inc_geo])[0] < 0.2
+            dec, inc = pmag.dotilt(dec, inc, sample['bed_dip_direction'], sample['bed_dip'])
+            assert pmag.angle([dec, inc], [dec_tilt, inc_tilt])[0] < 0.2
+
+    def test_warning_without_parameters(self, tmp_path, capsys):
+        result = convert.pmd(os.path.basename(self.PATH), input_dir_path=os.path.dirname(self.PATH),
+                             dir_path=str(tmp_path), noave=1)
+        assert result[0], result[1]
+        assert 'exported by Remasoft' in capsys.readouterr().out
+        sample = read_table(os.path.join(str(tmp_path), 'samples.txt')).iloc[0]
+        assert (sample['azimuth'], sample['dip']) == (43, 58)
+
+    @pytest.mark.parametrize('parameters', ['', '12 90 12 0'])
+    def test_no_orientation_left_blank(self, tmp_path, capsys, parameters):
+        """a=180, b=0, s=0, d=0 is what Remasoft writes when no orientation was entered."""
+        with open(self.PATH, 'rb') as f:
+            raw = f.read()
+        header = b'IVB0101   a= 43.0   b=-58.0   s=227.0   d= 90.0'
+        assert raw.count(header) == 1
+        path = tmp_path / 'IVB0101.pmd'
+        path.write_bytes(raw.replace(header, b'IVB0101   a=180.0   b=  0.0   s=  0.0   d=  0.0'))
+        out = tmp_path / 'out'
+        out.mkdir()
+        result = convert.pmd(path.name, input_dir_path=str(tmp_path), dir_path=str(out), noave=1,
+                             agico_parameters=parameters)
+        assert result[0], result[1]
+        assert 'no orientation was entered' in capsys.readouterr().out
+        sample = read_table(os.path.join(str(out), 'samples.txt')).iloc[0]
+        for column in ['azimuth', 'dip', 'bed_dip_direction', 'bed_dip']:
+            assert str(sample.get(column, '')).strip() in ('', 'nan'), column
+        assert len(read_table(os.path.join(str(out), 'measurements.txt'))) == 15
+
+    def test_other_parameters_refused(self, tmp_path):
+        result, meas, _ = run_pmd(tmp_path, self.PATH, agico_parameters='12 90 12 90')
+        assert not result[0]
+        assert meas is None
+        assert '12 90 12 0 only' in result[1]
+
+    def test_parameters_refused_for_other_files(self, tmp_path):
+        """AT036 begins with the site's coordinates, not "JR6 file"."""
+        result, meas, _ = run_pmd(tmp_path, os.path.join(PMD_DIR, 'IssykKul', 'AT036.pmd'),
+                                  agico_parameters='12 90 12 0')
+        assert not result[0]
+        assert 'JR6 file' in result[1]
+
+
 class TestEncodingAndLabels:
 
     def test_latin1_greek_keys_and_degree_signs(self, tmp_path):
