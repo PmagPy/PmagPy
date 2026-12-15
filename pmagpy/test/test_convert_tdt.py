@@ -446,3 +446,24 @@ class TestMeasurementsMethods3TailChecks(unittest.TestCase):
         self.assertIn('LP-PI-BT-MD', experiment)
         self.assertNotIn('IZZI', experiment)
         self.assertFalse(any('LP-PI-TRM-ZI' in r['method_codes'] for r in out))
+
+
+class TestTdtAdditivityAndFirstStep(unittest.TestCase):
+    """Additivity checks, and a first step written as a whole number."""
+
+    def test_additivity_check_in_zero_field(self):
+        """an additivity check (Krasa et al., 2003) is a demagnetization after the in-field step"""
+        steps = STEPS[:5] + [('100.14', '0.7', '14', '44')] + STEPS[5:]
+        res, df, _ = _convert_text({'AB1.tdt': HEADER + '\n'.join('AB1\t' + '\t'.join(s) for s in steps) + '\n'})
+        self.assertTrue(res, df)
+        check = df[df['method_codes'].str.contains('LT-PTRM-AC')]
+        self.assertEqual(list(check['treat_dc_field'].astype(float)), [0])
+
+    def test_first_step_without_decimals(self):
+        """100 is a heating to 100 C, also when it is the first step; 20 is the NRM"""
+        for first, temperature, code in (('100', 373, 'LT-T-Z'), ('20', 273, 'LT-NO')):
+            steps = [(first,) + STEPS[1][1:]] + STEPS[2:]
+            res, df, _ = _convert_text({'AB1.tdt': HEADER + '\n'.join('AB1\t' + '\t'.join(s) for s in steps) + '\n'})
+            self.assertTrue(res, df)
+            self.assertEqual(float(df['treat_temp'][0]), temperature)
+            self.assertTrue(df['method_codes'][0].startswith(code))

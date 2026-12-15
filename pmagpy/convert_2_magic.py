@@ -606,7 +606,7 @@ def _2g_bin(dir_path=".", mag_file="", dec_corr=True,meas_file='measurements.txt
                 print('-W- {}: step {} has an unknown paleointensity code and is left out'.format(
                     specname, step['treatment']))
                 continue
-            if code in (1, 2, 4):
+            if code in (1, 2):
                 rec.update(treat_dc_field=field, treat_dc_field_phi=str(labfield_phi),
                            treat_dc_field_theta=str(labfield_theta))
         elif experiment in ('ATRM', 'AARM'):
@@ -15322,7 +15322,8 @@ def tdt(input_dir_path, experiment_name="Thellier", meas_file_name="measurements
 
                     if i == 0:
                         if "." not in meas_line['treatment']:
-                            meas_line['treatment'] = "0.0"
+                            if float(meas_line['treatment']) < 50:
+                                meas_line['treatment'] = "0.0"
                         # if NRM is in the form of ".0" instead of "0.0"
                         elif meas_line['treatment'].split(".")[0] == "" and meas_line['treatment'].split(".")[1] == '0':
                             meas_line['treatment'] = "0.0"
@@ -15487,6 +15488,10 @@ def tdt(input_dir_path, experiment_name="Thellier", meas_file_name="measurements
                     # Additivity check step
                     elif float(treatments[1]) == 4 or float(treatments[1]) == 40 or float(treatments[1]) == 14:
                         MeasRec["method_codes"] = "LT-PTRM-AC"
+                        # demagnetization at a lower temperature after the in-field step (Krasa et al., 2003)
+                        MeasRec["treat_dc_field"] = "0"
+                        MeasRec["treat_dc_field_phi"] = "0"
+                        MeasRec["treat_dc_field_theta"] = "0"
                         MeasRec["treat_temp"] = '%8.3e' % (
                             float(treatments[0])+273.)  # temp in kelvin
                         if "LP-PI-BT" not in methcodes:
