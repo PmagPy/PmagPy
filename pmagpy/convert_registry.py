@@ -1328,7 +1328,11 @@ _add(Format(
     "pmd", "PMD (Enkin)", convert.pmd,
     fields=(LOCATION, SAMP_CON, SPECNUM, LAT, LON, NOAVE, METH_CODE,
             Field("dmg", "choice", "Demagnetization", "When the file does not say (PAL files are thermal).",
-                  choices=(("", "read from the file"), ("af", "AF"), ("t", "thermal")))),
+                  choices=(("", "read from the file"), ("af", "AF"), ("t", "thermal"))),
+            Field("agico_parameters", "choice", "Remasoft orientation parameters",
+                  "For files exported by AGICO Remasoft (first line \"JR6 file\"): the project's P1-P4. "
+                  "Only 12 90 12 0 can be recovered; otherwise convert the .rs3 files.",
+                  choices=(("", "not given"), ("12 90 12 0", "12 90 12 0")))),
     extensions=(".pmd",),
     examples=(("pmd_magic/UCSC/PMD/ss0207a.pmd", {}), ("pmd_magic/IPGP/0110C.PMD", {}), ("pmd_magic/IPGP/0210C.pmd", {})),
     notes="One .pmd file per specimen; choose them all."))
@@ -1598,9 +1602,12 @@ _add(Format(
     examples=(("../iodp_magic/U999A/SRM_archive_data/srmsection_17_5_2019.csv", {"lat": -56.557775, "lon": -42.64212833333333}),),
     notes="Archive-half section measurements; makes its own specimens, samples and sites for the section pieces."))
 
+IODP_VOLUME = Field("volume", "float", "Specimen volume (cm³)",
+                    "Leave blank to use the volume LIMS used for the intensities (moment / intensity in the file), or else the specimens table.")
+
 _add(Format(
     "iodp_dscr", "IODP SRM discrete (LORE)", convert.iodp_dscr_lore,
-    fields=(Field("volume", "float", "Specimen volume (cm³)", VOLUME.help, default=7), NOAVE),
+    fields=(IODP_VOLUME, NOAVE),
     file_kw="dscr_file",
     outputs={"measurements": "meas_file"},
     needs={"specimens": "spec_file"},
@@ -1610,7 +1617,7 @@ _add(Format(
 
 _add(Format(
     "iodp_jr6", "IODP JR6 (LORE)", convert.iodp_jr6_lore,
-    fields=(Field("volume", "float", "Specimen volume (cm³)", VOLUME.help, default=7),
+    fields=(IODP_VOLUME,
             Field("dc_field", "float", "ARM DC field (T)", "", default=5e-05), SPECNUM, NOAVE),
     file_kw="jr6_file",
     outputs={"measurements": "meas_file"},
