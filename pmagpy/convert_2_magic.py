@@ -13514,9 +13514,10 @@ def rennes(mag_file, dir_path=".", input_dir_path="",
             if site not in site_names:
                 site_names.append(site)
                 SiteRec = {'site': site, 'location': location, 'citations': 'This study',
-                           'lat': head.get('Lat') or lat, 'lon': head.get('Long') or lon}
+                           'lat': head['Lat'] if _rennes_value(head.get('Lat')) is not None else lat,
+                           'lon': head['Long'] if _rennes_value(head.get('Long')) is not None else lon}
                 if _rennes_value(head.get('Elevation')):
-                    SiteRec['height'] = head['Elevation']
+                    SiteRec['elevation'] = head['Elevation']  # above sea level, in m
                 notes = ['{}: {}'.format(key, head[key]) for key in ('Formation', 'Age', 'Lithology', 'Locality')
                          if head.get(key) and head[key].lower() not in ('none', 'n.d', 'n.d.')]
                 if notes:
