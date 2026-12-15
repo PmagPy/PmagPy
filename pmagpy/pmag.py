@@ -3346,8 +3346,7 @@ def PintPars(datablock, araiblock, zijdblock, start, end, accept, **kwargs):
             while zend > len(zijdblock) - 1:
                 zend = zend - 2  # don't count alteration that happens after this step
             # Preprocessed callers may not supply raw check records.
-            if (step < zijdblock[zend][0]
-                    and check_start <= zijdblock[zend][0]):
+            if step < estep and check_start <= estep:
                 Nptrm += 1
                 for irec in first_I:
                     if irec[0] == step:
@@ -3366,8 +3365,7 @@ def PintPars(datablock, araiblock, zijdblock, start, end, accept, **kwargs):
             zend = end
             while zend > len(zijdblock) - 1:
                 zend = zend - 1
-            if (step < zijdblock[zend][0]
-                    and check_start <= zijdblock[zend][0]):
+            if step < estep and check_start <= estep:
                 Nptrm += 1
                 for irec in first_I:
                     if irec[0] == step:
@@ -9909,6 +9907,25 @@ def measurements_methods(meas_data, noave):
     return SpecOuts
 
 
+def _warn_checks_above_peak(records):
+    """
+    For measurements_methods3: warn about a pTRM check coded by the converter at a
+    temperature that no earlier record of the specimen reached, which is likely a
+    mislabelled step; it is kept as a check, as the file labels it.
+    """
+    peak = None
+    for rec in records:
+        try:
+            temperature = float(rec.get("treat_temp", ""))
+        except ValueError:
+            continue
+        if rec.get("_ptrm_check") and peak is not None and temperature > peak:
+            print('-W- {}: a pTRM check at {:g} C follows no heating to that temperature (the highest so far is '
+                  '{:g} C); it is kept as a check, as the file labels it'.format(
+                      rec.get("specimen", ""), temperature - 273, peak - 273))
+        peak = temperature if peak is None else max(peak, temperature)
+
+
 def _keep_check_marks_of_whole_runs(records):
     """
     For measurements_methods3: leave the "_tail_check" or "_ptrm_check" mark
@@ -10116,6 +10133,7 @@ def measurements_methods3(meas_data, noave,savelast=False):
 # first look for replicate measurements
 #
         Ninit = len(NewSpecs)
+        _warn_checks_above_peak(NewSpecs)
         if savelast:
             NewSpecs=NewSpecs[-1] # just keep thelast one
         elif not noave:
