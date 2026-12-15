@@ -2,6 +2,8 @@
 Tests for ipmag functions that combine or split MagIC table files:
 combine_magic, and download_magic with separate_locs=True.
 """
+import contextlib
+import io
 import os
 import shutil
 
@@ -128,3 +130,23 @@ def test_download_magic_separate_locations(tmp_path):
         assert set(meas['specimen']) == set(specimens)
         found[locs[0]] = sorted(sites['site'])
     assert found == {'Tel Hazor': ['hz01', 'hz02'], 'Tel Megiddo': ['mg01', 'mg02']}
+
+
+class TestNumericLookingNames:
+    """Names that pandas would read as numbers: 22E1 (2200), 12.10 (12.1) and 001 (1)."""
+
+    @pytest.mark.parametrize('names', [['22E1', '22E2'], ['12.1', '12.10'], ['001', '2'], ['1', '']])
+    def test_combine_and_read(self, tmp_path, names):
+        for k, name in enumerate(names):
+            (tmp_path / '{}.txt'.format(k)).write_text(
+                'tab\tsamples\nsample\tsite\tlat\n{}\t{}\t10\n'.format('a%d' % k, name))
+        with contextlib.redirect_stdout(io.StringIO()):
+            ipmag.combine_magic(['0.txt', '1.txt'], 'samples.txt', dir_path=str(tmp_path), input_dir_path=str(tmp_path))
+            samples = cb.MagicDataFrame(str(tmp_path / 'samples.txt')).df
+        assert list(samples['site'].fillna('')) == names
+        assert list(samples['lat'].astype(float)) == [10, 10]
+
+    def test_whole_numbers_written_with_decimals(self, tmp_path):
+        """PmagPy 4.6 wrote a column of numeric names with a blank as 1.0"""
+        (tmp_path / 'samples.txt').write_text('tab\tsamples\nsample\tsite\na\t1.0\nb\t\nc\t10.0\n')
+        assert list(cb.MagicDataFrame(str(tmp_path / 'samples.txt')).df['site'].fillna('')) == ['1', '', '10']

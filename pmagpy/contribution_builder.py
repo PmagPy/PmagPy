@@ -1404,7 +1404,8 @@ class MagicDataFrame(object):
             # get singular name and plural datatype
             name, self.dtype = self.get_singular_and_plural_dtype(dtype)
             self.df = pd.read_csv(magic_file, skiprows=[0], sep="\t",
-                                  low_memory=False)#, dtype={name: str})
+                                  low_memory=False, dtype=NAME_COLUMNS)
+            repair_names(self.df)
 
             self.magic_file = magic_file
             # make sure names are strings (sometimes could be numbers)
@@ -2411,6 +2412,25 @@ def missing_mask(values):
         pandas.Series or pandas.DataFrame: boolean, True where a cell is missing
     """
     return values.isnull() | values.isin([''])
+
+
+# the columns of MagIC tables that hold names, read as text: 22E1, 12.10 and 001 are not numbers
+NAME_COLUMNS = {column: str for column in ('measurement', 'experiment', 'specimen', 'sample', 'site', 'location')}
+
+
+def repair_names(df):
+    """
+    Change the names of a MagIC table back to whole numbers, in place, where they were
+    written with '.0' (PmagPy 4.6 and earlier did so in a name column that has a blank).
+
+    Args:
+        df (pandas.DataFrame): a table read with dtype=NAME_COLUMNS
+    """
+    for column in NAME_COLUMNS:
+        if column in df.columns:
+            names = df[column].dropna()
+            if 0 < len(names) < len(df) and names.str.fullmatch(r'\d+\.0').all():
+                df[column] = df[column].str.replace(r'\.0$', '', regex=True)
 
 
 def names_as_text(names):
