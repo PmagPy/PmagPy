@@ -11861,6 +11861,9 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
     Remasoft also writes exports whose first line holds the site's latitude and
     longitude; their a and b are SDec and SInc, which are in this convention
     only if the project had P2 = 0, and they are read as they are.
+    An export with a=180, b=0, s=0, d=0, which Remasoft writes when no
+    orientation was entered, gets a blank azimuth, dip and bedding, with a
+    warning.
 
     The file is read as UTF-8 or, failing that, as Latin-1, so that any single-byte
     text can be read (a degree sign, alpha and beta for a and b), and lines may
@@ -11932,7 +11935,12 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
     bed_dip_direction = (strike + 90.) % 360.
     remasoft = comment.strip() == 'JR6 file'
     no_orientation = remasoft and [azimuth, hade, strike, bed_dip] == [180., 0., 0., 0.]
-    if agico_parameters:
+    if no_orientation:
+        # nothing was entered in Remasoft: write no orientation rather than 180/0
+        print('-W- {}: this PMD file was exported by Remasoft with a=180, b=0, s=0, d=0, which Remasoft writes '
+              'when no orientation was entered; azimuth, dip and bedding are left blank. If the sample was '
+              'oriented, convert the .rs3 file with convert_2_magic.rs3'.format(specimen))
+    elif agico_parameters:
         parameters = str(agico_parameters).replace(',', ' ').split()
         message = ''
         if parameters != ['12', '90', '12', '0']:
@@ -11953,10 +11961,6 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
             print('-I- {}: Remasoft may export an overturned bed as its upright equivalent (s = BDec - 180, '
                   'd = 180 - BInc); if the bed is overturned, convert the .rs3 file with '
                   'convert_2_magic.rs3'.format(specimen))
-    elif no_orientation:
-        print('-W- {}: this PMD file was exported by Remasoft with a=180, b=0, s=0, d=0, which Remasoft writes '
-              'when no orientation was entered; the orientation written (azimuth 180, dip 0) may not be the '
-              'sample\'s'.format(specimen))
     elif remasoft:
         print('-W- {}: this PMD file was exported by Remasoft, whose header does not give the orientation and '
               'bedding in the PMD convention, so they are written wrongly (and the geographic directions stored '
@@ -11971,10 +11975,14 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
     site = pmag.parse_site(sample, samp_con, Z)
     SampRec['sample'] = sample
     SampRec['description'] = comment.replace('\t', '').strip()
-    SampRec['azimuth'] = '{:g}'.format(round(sample_azimuth % 360., 6))  # e.g. 363 is written as 3
-    SampRec['dip'] = '%7.1f' % (sample_dip)
-    SampRec['bed_dip_direction'] = '%7.1f' % (bed_dip_direction)
-    SampRec['bed_dip'] = '{:g}'.format(bed_dip)
+    if no_orientation:
+        SampRec['azimuth'], SampRec['dip'] = '', ''
+        SampRec['bed_dip_direction'], SampRec['bed_dip'] = '', ''
+    else:
+        SampRec['azimuth'] = '{:g}'.format(round(sample_azimuth % 360., 6))  # e.g. 363 is written as 3
+        SampRec['dip'] = '%7.1f' % (sample_dip)
+        SampRec['bed_dip_direction'] = '%7.1f' % (bed_dip_direction)
+        SampRec['bed_dip'] = '{:g}'.format(bed_dip)
     SampRec['site'] = site
     SampRec['citations'] = 'This study'
     if meth_code: SampRec['method_codes'] = meth_code
