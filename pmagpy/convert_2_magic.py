@@ -2414,9 +2414,11 @@ def cit(dir_path=".", input_dir_path="", magfile="", user="", meas_file="measure
     locname : location name
     sitename : site name set by user instead of using samp_con
     sampname : sample name set by user instead of using samp_con
-    methods : colon delimited list of sample method codes. full list here (https://www2.earthref.org/MagIC/method-codes) (default : none, SO-CMD-NORTH is always added; e.g. SO-MAG:SO-SUN)
+    methods : colon delimited list of sample orientation method codes. full list here (https://www2.earthref.org/MagIC/method-codes) (default : none; SO-CMD-NORTH is always added, e.g. SO-MAG:SO-SUN)
+        SO-SUN is added (in place of SO-MAG) for a specimen whose file's first line says "sun compass"
     specnum : number of terminal characters that identify a specimen
     norm : unit of the volume or mass in the specimen files' header (options : cc, m3, g (or gm), kg) (default : cc)
+        a volume/mass of exactly 1.0 is taken as "not normalized" (LP-NOMAG, no volume written)
     noave : average measurement data or not. False is average, True is don't average. (default : False)
     samp_con : sample naming convention options as follows:
         [1] XXXXY: where XXXX is an arbitrary length site designation and Y
@@ -2598,16 +2600,12 @@ def cit(dir_path=".", input_dir_path="", magfile="", user="", meas_file="measure
         f = open(os.path.join(input_dir_path, specimen), 'r')
         Lines = f.readlines()
         f.close()
-        comment = ""
-        line = Lines[0].split()
-        if len(line) > 2:
-            comment = line[2]
+        comment = Lines[0].strip()
         info = Lines[1].split()
         volmass = float(info[-1])
         if volmass == 1.0:
-            print('Warning: Specimen volume set to 1.0.')
-            print('Warning: If volume/mass really is 1.0, set volume/mass to 1.001')
-            print('Warning: specimen method code LP-NOMAG set.')
+            print('Warning: %s volume/mass is 1.0, taken as not normalized (LP-NOMAG); '
+                  'set it to 1.001 if it really is 1.0.' % specimen)
             SpecRec['weight'] = ""
             SpecRec['volume'] = ""
             SpecRec['method_codes'] = 'LP-NOMAG'
@@ -2651,13 +2649,19 @@ def cit(dir_path=".", input_dir_path="", magfile="", user="", meas_file="measure
         sample_codes = ['SO-CMD-NORTH']
         user_codes = methods.split(':') if isinstance(methods, str) else list(methods)
         sample_codes += [code for code in user_codes if code and code not in sample_codes]
+        # the CIT programs write the orientation method on the specimen file's first line
+        # (e.g. "sun compass orientation"); a sun compass reading replaces SO-MAG
+        if 'sun compass' in comment.lower() and 'SO-SUN' not in sample_codes:
+            sample_codes = [code for code in sample_codes if code != 'SO-MAG'] + ['SO-SUN']
         SampRec['method_codes'] = ':'.join(sample_codes)
         for line in Lines[2:len(Lines)]:
             if line == '\n':
                 continue
             MeasRec = SpecRec.copy()
             MeasRec.pop('sample')
+            MeasRec.pop('method_codes', None)
             MeasRec['analysts'] = user
+            MeasRec['description'] = ''
 #           Remove volume and weight as they do not exits in the magic_measurement table
             del MeasRec["volume"]
             del MeasRec["weight"]
@@ -2672,12 +2676,15 @@ def cit(dir_path=".", input_dir_path="", magfile="", user="", meas_file="measure
                 float(treat)
             except ValueError:
                 treat = line[3:6]
-                if treat.split() == '':
-                    treat = '0'
-                try:
-                    float(treat)
-                except ValueError:
-                    treat = line.split()[1]
+                if treat.strip() == '':
+                    if treat_type.startswith('TT'):
+                        print('Warning: %s: a TT step without a temperature, recorded at 273 K.' % specimen)
+                        MeasRec['description'] = 'treatment temperature missing in the CIT file'
+                else:
+                    try:
+                        float(treat)
+                    except ValueError:
+                        treat = line.split()[1]
             if treat_type.startswith('NRM'):
                 MeasRec['method_codes'] = 'LT-NO'
                 MeasRec['meas_temp'] = '273'
@@ -2834,7 +2841,8 @@ def cit(dir_path=".", input_dir_path="", magfile="", user="", meas_file="measure
                 MeasRec['treat_dc_field_theta'] = '%1.2f' % DC_THETA
                 MeasRec['treat_ac_field'] = '0'
             else:
-                print("trouble with your treatment steps")
+                print("Warning: %s: treatment '%s' not understood, line skipped." % (specimen, line[0:6].strip()))
+                continue
 #           Some MIT files have and extra digit in the exponent of the magnetude.
 #           That makes those files not compliant with the cit measurement file spec.
 #           Not sure if we should just print an error message and exit. For now we accept the file and fix it.
