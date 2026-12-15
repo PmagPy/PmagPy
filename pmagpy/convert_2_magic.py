@@ -6998,7 +6998,10 @@ def iodp_samples_srm(df, spec_file='specimens.txt',samp_file="samples.txt",site_
     sites_df['method_codes']='FS-C-DRILL-IODP'
     sites_df['location']=holes[0]
     sites_df['citations']="This study"
-    if comp_depth_key: sites_df['composite_depth']=df[comp_depth_key]
+    if comp_depth_key in df.columns:
+        sites_df['composite_depth']=df[comp_depth_key]
+    elif comp_depth_key:
+        print('-W- no column {}; the composite depths are left out'.format(comp_depth_key))
     # now do the samples
 
     samples_df['method_codes']='FS-C-DRILL-IODP:SP-SS-C:SO-V' # could put in sampling tool...
