@@ -360,6 +360,19 @@ class TestTdtRows(unittest.TestCase):
         self.assertIn('specimen AB1 is also in an earlier file', printed)
         self.assertEqual(len(df), len(STEPS))
 
+    def test_atrm_in_a_per_m(self):
+        """the ATRM path writes the magnetization in A/m to magn_volume, as the Thellier path does"""
+        steps = ['0.00\t1.0\t10\t40'] + ['600.{}\t{}\t0\t0'.format(k, 0.5 + 0.1 * k) for k in range(7)]
+        text = HEADER + '\n'.join('AB1\t' + s for s in steps) + '\n'
+        res, df, _ = _convert_text({'AB1.tdt': text}, experiment_name='ATRM 6 positions', moment_units='A/m')
+        self.assertTrue(res, df)
+        self.assertTrue('magn_moment' not in df.columns or df['magn_moment'].isna().all())
+        self.assertEqual(list(df['magn_volume'].astype(float)), [1.0] + [0.5 + 0.1 * k for k in range(7)])
+
+
+class TestTdtChecksOutOfOrder(unittest.TestCase):
+    """pTRM checks that do not follow the usual order."""
+
     def test_ptrm_checks_out_of_order(self):
         """two pTRM checks in a row, and one right after the in-field step, as in published files, stay checks"""
         steps = STEPS + [('100.12', '0.9', '15', '45'), ('200.12', '0.9', '15', '45'),
@@ -378,6 +391,7 @@ class TestTdtRows(unittest.TestCase):
             expected = np.linalg.norm(vector(check) - vector(STEPS[6])) * 1e-3 * 12e-6
             self.assertAlmostEqual(checks[temperature] / expected, 1)
 
+
     def test_check_after_a_zero_field_step_with_spaces_in_the_codes(self):
         """a check after another check is taken from the zero-field step before them, also with codes written ' : '"""
         steps = STEPS[:6] + [('100.12', '0.9', '15', '45'), ('200.12', '0.8', '14', '44')] + STEPS[6:]
@@ -391,22 +405,13 @@ class TestTdtRows(unittest.TestCase):
             expected = np.linalg.norm(vector(check) - vector(STEPS[5])) * 1e-3 * 12e-6
             self.assertAlmostEqual(checks[temperature] / expected, 1)
 
+
     def test_new_pair_after_a_check(self):
         """an in-field step after a check, at a temperature without a zero-field step, starts an IZ pair"""
         steps = STEPS[:3] + [('150.12', '1.0', '12', '42'), ('300.11', '1.0', '16', '46'), ('300.00', '0.6', '15', '45')]
         res, df, _ = _convert_text({'AB1.tdt': HEADER + '\n'.join('AB1\t' + '\t'.join(s) for s in steps) + '\n'})
         self.assertTrue(res, df)
         self.assertEqual(df['method_codes'].iloc[-1].split(':')[0], 'LT-T-Z')
-
-
-    def test_atrm_in_a_per_m(self):
-        """the ATRM path writes the magnetization in A/m to magn_volume, as the Thellier path does"""
-        steps = ['0.00\t1.0\t10\t40'] + ['600.{}\t{}\t0\t0'.format(k, 0.5 + 0.1 * k) for k in range(7)]
-        text = HEADER + '\n'.join('AB1\t' + s for s in steps) + '\n'
-        res, df, _ = _convert_text({'AB1.tdt': text}, experiment_name='ATRM 6 positions', moment_units='A/m')
-        self.assertTrue(res, df)
-        self.assertTrue('magn_moment' not in df.columns or df['magn_moment'].isna().all())
-        self.assertEqual(list(df['magn_volume'].astype(float)), [1.0] + [0.5 + 0.1 * k for k in range(7)])
 
 
 class TestMeasurementsMethods3TailChecks(unittest.TestCase):
