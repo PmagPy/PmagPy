@@ -1007,6 +1007,15 @@ def _2g_asc(dir_path=".", mag_file="", meas_file='measurements.txt',
     if len(without_unit) and labels.str.match(r'[0-9.]+\s*mT$', case=False).any():
         print('-W- {}: {} step(s) have no unit ({} ...) and are read as temperatures, while others are in mT'.format(
             specname, len(without_unit), without_unit.iloc[0]))
+    moments = pd.to_numeric(meas_df['M'], errors='coerce').abs().values
+    if len(moments) > 1 and moments[0] > 0 and np.nanmax(moments) > 100 * moments[0]:
+        print('-W- {}: the moment grows {:.0f} times over the steps, as in an acquisition experiment (IRM, ARM), '
+              'not a demagnetization; the steps are written as demagnetization steps'.format(
+                  specname, np.nanmax(moments) / moments[0]))
+    header_names = names if meta_dict else [str(name).strip() for name in meas_df.columns]
+    field_columns = [name for name in header_names if name.startswith('B (')]
+    if field_columns:
+        print('-W- {}: the column {} is not read'.format(specname, field_columns[0]))
     meas_magic_df = meas_magic_df[keep]
     meths=list(meas_magic_df['method_codes'].unique())
     if 'LT-T-Z' in meths and experiment=='Demag':
