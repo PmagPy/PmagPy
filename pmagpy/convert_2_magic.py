@@ -10357,7 +10357,7 @@ def ldeo(magfile, dir_path=".", input_dir_path="",
 ## LIVDB conversion
 
 # the protocol of a modified Shaw experiment (Rolph and Shaw, 1985; Tsunakawa and Shaw, 1994)
-_LIVDB_SHAW_PROTOCOLS = "LP-PI-TRM:LP-PI-AFAF:LP-PI-ALT-AFARM"
+_LIVDB_SHAW_PROTOCOLS = "LP-PI-TRM:LP-PI-ALT-AFARM"
 
 def _livdb_day_first(dates):
     """
@@ -10537,7 +10537,7 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
     # MW-PI-C++ [November 2013, rshaar]
     # MW-PI-IZZI+ ]November 2013, rshaar]
     # AF-D with the stages of a modified Shaw experiment named in the remarks (NRM0, ACQ0, ARM0, TRM1, ARM1,
-    # TRM2, ARM2), coded LP-PI-TRM:LP-PI-AFAF:LP-PI-ALT-AFARM; the temperature and field of the TRM are read
+    # TRM2, ARM2), coded LP-PI-TRM:LP-PI-ALT-AFARM; the temperature and field of the TRM are read
     # from the comment of the header ("10uT at 600C")
     #
     # Other protocols should be tested before use.

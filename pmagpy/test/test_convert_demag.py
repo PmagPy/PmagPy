@@ -1103,7 +1103,7 @@ class TestLivdb:
         assert codes == [['LT-NO', 'LP-DIR-AF'], ['LT-AF-I', 'LP-ARM'], ['LT-AF-I', 'LP-ARM-AFD'],
                          ['LT-T-I', 'LP-TRM-AFD'], ['LT-AF-I', 'LP-ARM-AFD'], ['LT-T-I', 'LP-TRM-AFD'],
                          ['LT-AF-I', 'LP-ARM-AFD']]
-        assert meas['method_codes'].str.endswith('LP-PI-TRM:LP-PI-AFAF:LP-PI-ALT-AFARM').all()
+        assert meas['method_codes'].str.endswith('LP-PI-TRM:LP-PI-ALT-AFARM').all()
         trm = meas[meas['method_codes'].str.startswith('LT-T-I')]
         assert list(trm['treat_temp']) == [873, 873] and list(trm['treat_dc_field']) == [1e-5, 1e-5]
         # the ARM acquisition: 30 microT along the file's 0/90
