@@ -6012,7 +6012,7 @@ def iodp_kly4s_lore(kly4s_file, meas_out='measurements.txt',
     measurements_df["treat_step_num"] = '1'
     measurements_df["standard"] = 'u'  # assume all data are "good"
     measurements_df['instrument_codes']="IODP-KLY4S" # assume all measurements on shipboard KLY4S
-    measurements_df['description']='Bulk sucsecptibility measurement'
+    measurements_df['description']='Bulk susceptibility measurement'
     measurements_df['method_codes']='LP-X'
     measurements_df['experiment']=measurements_df['specimen'].astype('str')+'_'+\
                                   measurements_df['method_codes'].astype('str')
@@ -14082,7 +14082,7 @@ def sufar4(ascfile, meas_output='measurements.txt', spec_infile=None,
             MeasRec[quality_col] = 'g'
             AniRec[aniso_quality_col] = 'g'
             MeasRec[meas_standard_col] = 'u'
-            MeasRec[meas_description_col] = 'Bulk sucsecptibility measurement'
+            MeasRec[meas_description_col] = 'Bulk susceptibility measurement'
             AniRec[aniso_type_col] = "AMS"
             AniRec[aniso_unit_col] = "Normalized by trace"
             if spin == 1:
