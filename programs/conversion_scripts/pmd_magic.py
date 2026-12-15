@@ -40,6 +40,10 @@ OPTIONS
     -lat: Lattitude of site (if no value given will leave blank)
     -lon: Longitude of site (if no value given will leave blank)
     -mcd [SO-MAG,SO-SUN,SO-SIGHT...] supply how these samples were oriented
+    -agico "P1 P2 P3 P4": for files exported by AGICO's Remasoft (first line
+        "JR6 file"), the orientation parameters of the Remasoft project; only
+        "12 90 12 0" is supported, and recovers the sample orientation and the
+        bedding that the export writes in another convention
 
 
         NB: all others you will have to customize your self
@@ -80,10 +84,11 @@ def main():
     if "-A" in sys.argv:
         noave = 1
     meth_code = pmag.get_named_arg('-mcd', "LP-NO")
+    agico_parameters = pmag.get_named_arg('-agico', '')
     convert.pmd(mag_file, dir_path, input_dir_path, meas_file,
                 spec_file, samp_file, site_file, loc_file,
                 lat, lon, specnum, samp_con, location, noave,
-                meth_code,dmg)
+                meth_code, dmg, agico_parameters)
 
 
 if __name__ == "__main__":

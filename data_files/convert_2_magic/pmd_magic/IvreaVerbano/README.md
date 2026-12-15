@@ -12,4 +12,4 @@ The archive holds 426 such files (4,524 steps) in the folders `ossola_AF`, `stro
 | `strona_AF/IVB2401.pmd` | moments rounded up to `10.00E-10` and `10.00E-09` |
 | `termico/IVB0102.pmd` | steps labelled `2mT` to `68mT` in the folder of thermal demagnetizations; used to test that `dmg` sets the type of every step |
 
-The geographic and tilt-corrected directions stored in the files are reproduced with azimuth = `a`, dip = −`b`, bedding dip direction = `s` + 90 and bedding dip = `d`.
+The geographic and tilt-corrected directions stored in the files are reproduced with azimuth = `a`, dip = −`b`, bedding dip direction = `s` + 90 and bedding dip = `d`. The files were exported by Remasoft (first line `JR6 file`), and these directions are not those of the paper: the `.rs3` files of the same specimens, with the orientation parameters 12 90 12 0, give SDec = `a` − 180, SInc = −`b` and the bedding (here the foliation) as dip direction `s` and dip `d`, which `convert_2_magic.pmd` reads with `agico_parameters="12 90 12 0"`.
