@@ -531,6 +531,114 @@ class TestRs3Magic(unittest.TestCase):
         meas_df = cb.MagicDataFrame(os.path.join(WD, 'custom_meas.txt')).df
         self.assertEqual(set(meas_df['instrument_codes']), {'instrument'})
 
+    def test_rs3_af_fit_with_limits_in_degrees(self):
+        """
+        Remasoft can write the limits of a fit of AF steps with the degree sign (e.g. GA10-04A of Calvin et
+        al., 2026): a copy of PRG2-1C, an AF demagnetization, with such limits gives the same fits
+        """
+        program_ran, outfile = convert.rs3(input_dir_path=self.input_dir, mag_file='PRG2-1C.rs3')
+        self.assertTrue(program_ran)
+        expected = self.fit('PRG2-1C', 'CA', 0)
+        self.changed_copy(os.path.join(self.input_dir, 'PRG2-1C.rs3'), 'no_units.rs3',
+                          [('8mT       90mT OA', '8\xb0C       90\xb0C OA'), ('NRM       8mT ', 'NRM       8\xb0C ')])
+        program_ran, outfile = convert.rs3(mag_file='no_units.rs3', input_dir_path=WD)
+        self.assertTrue(program_ran)
+        fit = self.fit('PRG2-1C', 'CA', 0)
+        for column in ('meas_step_min', 'meas_step_max', 'meas_step_unit', 'dir_n_measurements', 'method_codes'):
+            self.assertEqual(fit[column], expected[column])
+        self.assertIn('limits written as 8\xb0C and 90\xb0C in the file are 8 mT and 90 mT', fit['description'])
+
+    def test_rs3_thermal_fit_with_limits_in_mt(self):
+        """
+        the converse: a copy of PRG1-6B, a thermal demagnetization, with its fit limits written in mT,
+        gives the same fit as the file, as the limits are among the thermal steps and there are no AF steps
+        """
+        program_ran, outfile = convert.rs3(input_dir_path=self.input_dir, mag_file='PRG1-6B.rs3')
+        self.assertTrue(program_ran)
+        expected = self.fit('PRG1-6B', 'CA1', 0)
+        self.changed_copy(os.path.join(self.input_dir, 'PRG1-6B.rs3'), 'no_units.rs3',
+                          [('300\xb0C     580\xb0C OA', '300mT     580mT OA')])
+        program_ran, outfile = convert.rs3(mag_file='no_units.rs3', input_dir_path=WD)
+        self.assertTrue(program_ran)
+        fit = self.fit('PRG1-6B', 'CA1', 0)
+        for column in ('meas_step_min', 'meas_step_max', 'meas_step_unit', 'dir_n_measurements', 'method_codes'):
+            self.assertEqual(fit[column], expected[column])
+        self.assertIn('limits written as 300mT and 580mT in the file are 300 \xb0C and 580 \xb0C',
+                      fit['description'])
+
+    def test_rs3_fit_from_af_step_to_thermal_step(self):
+        """
+        amf1805 (NE Svalbard): AF steps from 2.5 to 20 mT, then thermal steps from 50 to 450 \xb0C, and
+        every fit limit written in \xb0C. A fit written 20\xb0C to 400\xb0C runs from the 20 mT step to
+        400 \xb0C (the stored line is the free line of those 12 steps); one written 50\xb0C to 400\xb0C
+        is thermal; one written 2.5\xb0C to 15\xb0C is AF
+        """
+        import contextlib
+        import io
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            program_ran, outfile = convert.rs3(input_dir_path=os.path.join(self.input_dir, 'svalbard'),
+                                               mag_file='amf1805.rs3')
+        self.assertTrue(program_ran)
+        self.assertNotIn('not reproduced', output.getvalue())
+        df = self.read('specimens')
+        df = df[df['dir_tilt_correction'].astype(float) == -1]
+        df = df.assign(dir_dec=df['dir_dec'].astype(float)).set_index('dir_dec')
+
+        def blank(value):
+            return str(value) in ('', 'nan', 'None')
+
+        # 20°C to 400°C: from an AF step to a thermal step
+        mixed = df.loc[177.5]
+        self.assertEqual(mixed['dir_comp'], 'Cpca2')
+        self.assertTrue(mixed['method_codes'].startswith('DE-BFL:LP-DIR-T:LP-DIR-AF'))
+        self.assertEqual(int(float(mixed['dir_n_measurements'])), 12)
+        for column in ('meas_step_min', 'meas_step_max', 'meas_step_unit'):
+            self.assertTrue(blank(mixed[column]))
+        self.assertIn('limit written as 20\xb0C in the file is 20 mT', mixed['description'])
+        self.assertIn('fit from 20 mT to 400 \xb0C', mixed['description'])
+        # 50°C to 400°C: thermal, unchanged
+        thermal = df.loc[179.7]
+        self.assertTrue(thermal['method_codes'].startswith('DE-BFL:LP-DIR-T'))
+        self.assertAlmostEqual(float(thermal['meas_step_min']), 323.)
+        self.assertAlmostEqual(float(thermal['meas_step_max']), 673.)
+        self.assertEqual(int(float(thermal['dir_n_measurements'])), 11)
+        self.assertTrue(blank(thermal['description']))
+        # 2.5°C to 15°C: AF
+        af = df.loc[202.2]
+        self.assertTrue(af['method_codes'].startswith('DE-BFL:LP-DIR-AF'))
+        self.assertAlmostEqual(float(af['meas_step_min']), 0.0025)
+        self.assertAlmostEqual(float(af['meas_step_max']), 0.015)
+        self.assertEqual(af['meas_step_unit'], 'T')
+        self.assertEqual(int(float(af['dir_n_measurements'])), 5)
+        self.assertIn('limits written as 2.5\xb0C and 15\xb0C in the file are 2.5 mT and 15 mT',
+                      af['description'])
+
+    def test_rs3_fit_from_nrm_not_in_file(self):
+        """
+        amf0403 (NE Svalbard) has no NRM row and starts at 20 mT: its fit from the NRM to 20 mT is not
+        matched to the 20 mT step, so no number of steps is written; files that write the NRM as an AF
+        step at 0 mT (PRG2-1C) still have their fits from the NRM
+        """
+        import contextlib
+        import io
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            program_ran, outfile = convert.rs3(input_dir_path=os.path.join(self.input_dir, 'svalbard'),
+                                               mag_file='amf0403.rs3')
+        self.assertTrue(program_ran)
+        self.assertIn('-W- amf0403.rs3: fit Caf1 starts at the NRM, which is not in the file', output.getvalue())
+        fit = self.fit('amf0403', 'Caf1', -1)
+        self.assertTrue(str(fit.get('dir_n_measurements', '')) in ('', 'nan', 'None'))
+        self.assertTrue(fit['method_codes'].startswith('DE-BFL:LP-DIR-AF'))
+        self.assertAlmostEqual(float(fit['meas_step_max']), 0.02)
+        self.assertIn('the fit starts at the NRM, which is not among the steps in the file', fit['description'])
+        program_ran, outfile = convert.rs3(input_dir_path=self.input_dir, mag_file='PRG2-1C.rs3')
+        self.assertTrue(program_ran)
+        fit = self.fit('PRG2-1C', 'CB', 0)
+        self.assertGreater(int(float(fit['dir_n_measurements'])), 1)
+        self.assertNotIn('NRM', str(fit.get('description', '')))
+
     def test_rs3_m_rows(self):
         """
         OL01-2B (Vernet et al., 2026): steps with ID M and a blank heading of the
