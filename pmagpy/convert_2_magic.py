@@ -9169,7 +9169,7 @@ def k15(k15file, dir_path='.', input_dir_path='',
             AnisRec[software_col] = version_num
             SiteRec[software_col] = version_num
             ResRec[software_col] = version_num
-            MeasRec[method_col] = "LP-X"
+            MeasRec[method_col] = "LP-X:LP-AN-MS"
             MeasRec[quality_col] = "g"
             MeasRec[meas_standard_col] = "u"
             MeasRec[citation_col] = "This study"
