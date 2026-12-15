@@ -77,6 +77,8 @@ CONVERTERS = {
                                              dir_path=out), 'sufar4-asc_magic_example.txt'),
     'utrecht': (lambda f, out: convert.utrecht(f, input_dir_path=in_dir('utrecht_magic'),
                                                dir_path=out), 'Utrecht_Example.af'),
+    'ikayaki': (lambda f, out: convert.ikayaki(f, input_dir_path=in_dir('ikayaki_magic'),
+                                               dir_path=out), 'helsinki.csv'),
 }
 
 
@@ -293,6 +295,8 @@ WITH_NAMING_CONVENTION = {
                                         input_dir_path=in_dir('sio_magic')),
     'sufar4': lambda con, out: convert.sufar4('sufar4-asc_magic_example.txt', sample_naming_con=con,
                                               dir_path=out, input_dir_path=in_dir('sufar_asc_magic')),
+    'ikayaki': lambda con, out: convert.ikayaki('helsinki-block.csv', samp_con=con, dir_path=out,
+                                                input_dir_path=in_dir('ikayaki_magic')),
 }
 
 
@@ -344,6 +348,8 @@ NAMING = {
                                          input_dir_path=in_dir('k15_magic')), 'tr245f'),
     'jr6_txt': (lambda con, out: convert.jr6_txt('AP12.txt', samp_con=con, input_dir_path=in_dir('jr6_magic'),
                                                  dir_path=out), 'AP12-01'),
+    'ikayaki': (lambda con, out: convert.ikayaki('helsinki-block.csv', samp_con=con,
+                                                 input_dir_path=in_dir('ikayaki_magic'), dir_path=out), 'WUL938A'),
 }
 
 
