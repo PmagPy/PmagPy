@@ -15996,6 +15996,12 @@ def utrecht(mag_file, dir_path=".",  input_dir_path="", meas_file="measurements.
         except ValueError:
             return False
 
+    def name(items):
+        return items[0].strip('" ')
+
+    def listed(names):
+        return ', '.join(names[:5]) + (', ...' if len(names) > 5 else '')
+
     headers, blocks, left_out = [], [], []
     in_block = False
     line = _utrecht_line(data)
@@ -16030,16 +16036,55 @@ def utrecht(mag_file, dir_path=".",  input_dir_path="", meas_file="measurements.
         return False, 'no measurements in ' + mag_file
     timestamps, orders, either, example = _utrecht_timestamps(blocks, dmy_flag)
     if AF_or_T.lower() == 'th':
-        numbered = sum(len(rows) > 2 and max(float(items[0]) for items in rows) <= 50 for rows in blocks)
+        numbered = []
+        for items, rows in zip(headers, blocks):
+            steps = [float(row[0]) for row in rows]
+            if len(steps) > 2 and (max(steps) <= 50 or max(steps) > 720 or
+                                   len({step for step in steps if 0 < step <= 50}) > 3):
+                numbered.append(name(items))
         if numbered:
-            print('-W- {}: {} of {} specimens have no step above 50 degrees C; if their steps are numbers or AF steps, '
-                  'they are written as wrong temperatures'.format(mag_file, numbered, len(blocks)))
+            print('-W- {}: {} of {} specimens have no step above 50 degrees C, more than three below it, or one above '
+                  '720 ({}); if their steps are numbers or AF steps, they are written as wrong temperatures'.format(
+                      mag_file, len(numbered), len(blocks), listed(numbered)))
+    else:
+        heated = []
+        for items, rows in zip(headers, blocks):
+            steps = [float(row[0]) for row in rows]
+            if any(step == 0 and any(steps[:k]) and any(steps[k:]) for k, step in enumerate(steps)):
+                heated.append(name(items))
+        if heated:
+            print('-W- {}: the steps of {} of {} specimens go back to 0 and start again ({}); if the first ones are '
+                  'temperatures (heating before the AF demagnetization), they are written as wrong AF steps'.format(
+                      mag_file, len(heated), len(blocks), listed(heated)))
 
-    for line_items, rows, row_timestamps in zip(headers, blocks, timestamps):
+    # a name that is used again is the same specimen if its header is the same and its steps go on from
+    # those before; otherwise it is another specimen, or another run, and gets a number
+    specimen_names, parts, renamed = [], {}, []
+    used_names = {name(items) for items in headers}
+    for items, rows in zip(headers, blocks):
+        values = [float(item) if is_number(item) else item for item in items[2:7]]
+        steps = [float(row[0]) for row in rows]
+        same_name = parts.setdefault(name(items), [])
+        part = next((part for part in same_name if part['values'] == values and
+                     (not steps or not part['steps'] or steps[0] > part['steps'][-1])), None)
+        if part is None:
+            part, number = {'specimen': name(items), 'values': values, 'steps': []}, 2
+            while same_name and part['specimen'] in used_names:
+                part['specimen'] = '{}_{}'.format(name(items), number)
+                number += 1
+            if same_name:
+                renamed.append(part['specimen'])
+            used_names.add(part['specimen'])
+            same_name.append(part)
+        part['steps'] += steps
+        specimen_names.append(part['specimen'])
+    if renamed:
+        print('-W- {}: {} specimens have the name of another specimen, with another orientation, volume or bedding or '
+              'with steps that start again; they are named {}'.format(mag_file, len(renamed), listed(renamed)))
+
+    sample_orientations = {}
+    for spec_name, line_items, rows, row_timestamps in zip(specimen_names, headers, blocks, timestamps):
         SpecRec, SampRec, SiteRec, LocRec = {}, {}, {}, {}
-        spec_name = line_items[0]
-        spec_name = spec_name.replace("\"", "")
-#        print("spec_name=", spec_name)
         free_string = line_items[1]
         free_string = free_string.replace("\"", "")
 #        print("free_string=", free_string)
@@ -16056,16 +16101,18 @@ def utrecht(mag_file, dir_path=".",  input_dir_path="", meas_file="measurements.
 #        print("bed_dip=", bed_dip)
 
         # Configure et er_ tables
-        if specnum == 0:
-            sample_name = spec_name
-        else:
-            sample_name = spec_name[:specnum]
-        site = pmag.parse_site(sample_name, samp_con, site_num)
+        # the site, and a sample of several specimens, from the name in the file, without the number added above
+        name_in_file = name(line_items)
+        sample_in_file = name_in_file[:specnum] if specnum != 0 else name_in_file
+        site = pmag.parse_site(sample_in_file, samp_con, site_num)
+        sample_name = sample_in_file if specnum != 0 else spec_name
         SpecRec['specimen'] = spec_name
         SpecRec['sample'] = sample_name
         if volume != 0:
             SpecRec['volume'] = volume
-        SpecRecs.append(SpecRec)
+        if SpecRec not in SpecRecs:
+            SpecRecs.append(SpecRec)
+        sample_orientations.setdefault(sample_name, set()).add((float(dec), float(inc)))
         if sample_name != "" and sample_name not in [x['sample'] if 'sample' in list(x.keys()) else "" for x in SampRecs]:
             SampRec['sample'] = sample_name
             SampRec['azimuth'] = dec
@@ -16177,6 +16224,11 @@ def utrecht(mag_file, dir_path=".",  input_dir_path="", meas_file="measurements.
             MeasRec['meas_n_orient'] = meas_n_orient
 #            print(MeasRec)
             MeasRecs.append(MeasRec)
+
+    conflicts = [sample for sample, orientations in sample_orientations.items() if len(orientations) > 1]
+    if conflicts:
+        print('-W- {}: {} samples have specimens of different orientations ({}); the samples table has that of the first. '
+              'Use specnum=0 for one sample per specimen'.format(mag_file, len(conflicts), listed(conflicts)))
 
     names = {True: 'day/month/year', False: 'month/day/year'}
     other_order = orders.count(not dmy_flag)
