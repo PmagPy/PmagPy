@@ -20,7 +20,8 @@ OPTIONS
     -F FILE: specify output  measurements file, default is measurements.txt
     -Fsp FILE: specify output specimens.txt file, default is specimens.txt
     -A: don't average replicate measurements
-    -v NUM: volume in cc, will be used if there is no volume in the input data (default : 12cc (rounded one inch diameter core, one inch length))
+    -v NUM: volume in cc by which the intensities are multiplied to get the moments; default is the volume
+        that LIMS used (moment / intensity in the input file), else the volume in the specimens table
 
 INPUTS
      IODP discrete measurement .csv files
@@ -57,7 +58,7 @@ def main():
         kwargs['spec_file'] = sys.argv[ind+1]
     if "-A" in sys.argv:
         kwargs['noave'] = True
-    kwargs['volume'] = pmag.get_named_arg('-v', default_val=7)
+    kwargs['volume'] = pmag.get_named_arg('-v', default_val=None)
     # do conversion
     ran, message = convert.iodp_dscr_lore(**kwargs)
     if not ran:

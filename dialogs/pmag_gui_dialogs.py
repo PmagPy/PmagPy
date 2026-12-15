@@ -1813,7 +1813,7 @@ class convert_IODP_files_to_MagIC(convert_files_to_MagIC):
 
         #---sizer 3 ----
         #self.bSizer1a = pw.labeled_text_field(pnl, 'Specimen volume, default is 12 cc.\nPlease provide volume in cc.')
-        self.bSizer3 = pw.labeled_text_field(pnl, 'Volume in cc, default is 7cc.')
+        self.bSizer3 = pw.labeled_text_field(pnl, 'Volume in cc, default is the volume in the file(s).')
 
         #---sizer 4 ---
         self.bSizer4 = pw.labeled_text_field(pnl, 'Depth Key, default is "Depth CSF-B (m)"')
@@ -1890,14 +1890,11 @@ class convert_IODP_files_to_MagIC(convert_files_to_MagIC):
         try: lat,lon = self.bSizer1.return_value().split()
         except ValueError: lat,lon = '',''
         volume = self.bSizer3.return_value()
-        if not volume and fmt != 'KLY4S':
-            volume = 7
-        elif volume:
-            try:
-                volume = float(volume)
-            except ValueError:
-                pw.simple_warning("You must provide a valid quantity for volume, or no volume")
-                return
+        try:
+            volume = float(volume) if volume else None
+        except ValueError:
+            pw.simple_warning("You must provide a valid quantity for volume, or no volume")
+            return
         comp_depth_key = self.bSizer4.return_value() or 'Depth CSF-B (m)'
         dc_field = self.bSizer4.return_value() or 50e-6
         instrument = self.bSizer4.return_value()
@@ -1957,7 +1954,7 @@ class convert_IODP_files_to_MagIC(convert_files_to_MagIC):
         fmt = self.bSizer0a.return_value()
         if fmt == "SRM section":
             self.bSizer0b.static_text.SetLabel("Please provide Depth key and Volume below.\nYou may optionally provide a samples data file.")
-            self.bSizer3.label.SetLabel('Volume in cc, default is 7cc.')
+            self.bSizer3.label.SetLabel('Volume in cc, default is the volume in the file(s).')
             self.bSizer3.text_field.Enable()
             self.bSizer3.label.SetForegroundColour(wx.BLACK)
             self.bSizer4.label.SetLabel('Depth Key, default is "Depth CSF-B (m)"')
@@ -1971,7 +1968,7 @@ class convert_IODP_files_to_MagIC(convert_files_to_MagIC):
             self.bSizer4.label.SetForegroundColour((190, 190, 190))
         elif fmt == "JR6":
             self.bSizer0b.static_text.SetLabel("If you haven't already imported a samples data file from LIMS, please do so below!\nThis is required to complete the JR6 import.")
-            self.bSizer3.label.SetLabel('Volume in cc, default is 7cc.')
+            self.bSizer3.label.SetLabel('Volume in cc, default is the volume in the file(s).')
             self.bSizer3.text_field.Enable()
             self.bSizer3.label.SetForegroundColour(wx.BLACK)
             self.bSizer4.label.SetLabel('DC field, default is 50e-6 ')
