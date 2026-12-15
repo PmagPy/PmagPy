@@ -134,7 +134,7 @@ class TestKly4s:
         in_dir_path.mkdir()
         with open(str(in_dir_path / 'kly4s.dat'), 'w') as f:
             f.writelines(lines)
-        # name, azimuth and hade of the drill direction, bedding strike and dip
+        # name, azimuth and plunge of the drill direction, bedding strike and dip
         with open(str(in_dir_path / 'azdip.txt'), 'w') as f:
             f.write('{} 40 30 100 20\n'.format(self.SPECIMEN))
         result, out_dir, cwd = convert_into(tmp_path, lambda out: convert.kly4s(
@@ -143,14 +143,29 @@ class TestKly4s:
         assert os.listdir(cwd) == []
         samples = read_table(os.path.join(out_dir, 'samples.txt')).set_index('sample')
         assert len(samples) == 2
-        # orientation convention 3: dip = 90 - hade; the dip is to the right of the
+        # orientation convention 5 (AZDIP): dip = plunge - 90; the dip is to the right of the
         # strike (right-hand rule), so the dip direction is the strike + 90
         oriented = samples.loc[self.SPECIMEN]
-        assert (oriented['azimuth'], oriented['dip']) == (40, 60)
+        assert (oriented['azimuth'], oriented['dip']) == (40, -60)
         assert (oriented['bed_dip_direction'], oriented['bed_dip']) == (190, 20)
         assert samples.loc['318-U1359B-011H-2-W-76', ['azimuth', 'dip']].isnull().all()
         specimens = read_table(os.path.join(out_dir, 'specimens.txt'))
         assert set(ams_rows(specimens, self.SPECIMEN).index) == {-1, 0, 100}
+
+    def test_azdip_names(self, tmp_path):
+        """
+        a specimen does not get the orientation of another whose name is part of its own (A1 and
+        A10), but it gets that of its sample (nw002a1 of NW002a), also without specnum
+        """
+        with open(os.path.join(in_dir('kly4s_magic'), 'KLY4S_magic_example.dat')) as f:
+            fields = f.readline().split()
+        (tmp_path / 'kly4s.dat').write_text(''.join(' '.join([name] + fields[1:]) + '\n' for name in ('A1', 'A10', 'nw002a1')))
+        (tmp_path / 'azdip.txt').write_text('A1 40 30 100 20\nA10 200 50 100 20\nNW002a 310 50 100 20\n')
+        result, out_dir, cwd = convert_into(tmp_path, lambda out: convert.kly4s(
+            'kly4s.dat', azdip_infile='azdip.txt', input_dir_path=str(tmp_path), dir_path=out))
+        assert result[0] is True, result
+        samples = read_table(os.path.join(out_dir, 'samples.txt')).set_index('sample')
+        assert list(samples.loc[['A1', 'A10', 'nw002a1'], 'azimuth']) == [40, 200, 310]
 
     def write_input(self, in_dir_path):
         """the first two lines of the example, and a samples table orienting the first"""
