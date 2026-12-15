@@ -1089,6 +1089,33 @@ class TestLivdb:
         out = run('livdb_t', lambda out: convert.livdb(str(tmp_path), output_dir_path=out))
         assert list(read_table(os.path.join(out, 'measurements.txt'))['timestamp'].fillna('')) == expected
 
+    def test_shaw_experiment(self, run):
+        """
+        IT1-5B of Lloyd et al. (2026): the stages that the remarks name (see livdb_magic/AF_D_Shaw/README.md),
+        and the TRM given in the comment of the header (10 microT at 600 C)
+        """
+        out = run('livdb_shaw', lambda out: convert.livdb(os.path.join(in_dir('livdb_magic'), 'AF_D_Shaw'),
+                                                          output_dir_path=out))
+        meas = read_table(os.path.join(out, 'measurements.txt'))
+        stage = meas['description'].str.extract(r'Shaw stage (\w+)')[0]
+        first = meas.groupby(stage, sort=False).head(1)
+        codes = [code.split(':')[:2] for code in first['method_codes']]
+        assert codes == [['LT-NO', 'LP-DIR-AF'], ['LT-AF-I', 'LP-ARM'], ['LT-AF-I', 'LP-ARM-AFD'],
+                         ['LT-T-I', 'LP-TRM-AFD'], ['LT-AF-I', 'LP-ARM-AFD'], ['LT-T-I', 'LP-TRM-AFD'],
+                         ['LT-AF-I', 'LP-ARM-AFD']]
+        assert meas['method_codes'].str.endswith('LP-PI-TRM:LP-PI-ALT-AFARM').all()
+        trm = meas[meas['method_codes'].str.startswith('LT-T-I')]
+        assert list(trm['treat_temp']) == [873, 873] and list(trm['treat_dc_field']) == [1e-5, 1e-5]
+        # the ARM acquisition: 30 microT along the file's 0/90
+        arm = meas[meas['method_codes'].str.contains('LP-ARM:')]
+        assert set(arm['treat_dc_field']) == {3e-5} and set(arm['treat_dc_field_theta']) == {90}
+        # the ARM before ARM0, measured without a field in the file, in the fields of the last acquisition step
+        arm0 = meas[stage == 'ARM0'].iloc[0]
+        assert (arm0['method_codes'].split(':')[0], arm0['treat_ac_field'], arm0['treat_dc_field']) == ('LT-AF-I', 0.1, 3e-5)
+        assert (meas['treat_temp'][~meas['method_codes'].str.startswith('LT-T-I')] == 273).all()
+        demagnetization = meas[meas['method_codes'].str.startswith('LT-AF-Z')]
+        assert len(demagnetization) == 15 * 6 and (demagnetization['treat_dc_field'] == 0).all()
+
     @pytest.mark.parametrize('options, sample, site', [
         ({}, 'ATPIPV04-1A', 'ATPIPV04-1A'),
         ({'samp_name_con': 2, 'samp_num_chars': 1}, 'ATPIPV04-1', 'ATPIPV04-1'),
