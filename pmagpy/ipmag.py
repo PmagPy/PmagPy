@@ -12194,6 +12194,7 @@ def thellier_magic(meas_file="measurements.txt", dir_path=".", input_dir_path=""
     # get all the Thellier data; the magnetization column is chosen for each specimen (make_plots)
     thel_data = meas_df.dropna(subset=['method_codes'])
     thel_data = thel_data[thel_data['method_codes'].str.contains('LP-PI-TRM')]
+    thel_data = thel_data[~thel_data['method_codes'].str.contains('LP-PI-ALT-AFARM')]
     specimens = thel_data.specimen.unique()  # list of specimen names
     if len(specimens) == 0:
         print('there are no data for plotting')
