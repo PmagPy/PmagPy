@@ -340,7 +340,7 @@ class TestMeasurements:
         meas = read(tmp_path, "measurements")
         assert [float(t) for t in meas["treat_temp"]] == [273.0, 273.0, 373.0]
         # at room temperature it is an NRM measurement (measurements_methods3 says so); the note stays
-        assert meas["method_codes"].iloc[1].startswith("LT-NO") and "missing" in meas["description"].iloc[1]
+        assert meas["method_codes"].iloc[1].startswith("LT-NO") and "without a temperature" in meas["description"].iloc[1]
         assert "TT step without a temperature" in result.log
 
     def test_an_unknown_treatment_is_skipped_with_a_warning(self, tmp_path):
