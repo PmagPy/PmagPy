@@ -9014,7 +9014,7 @@ def docustom(lon, lat, alt, gh):
     --------
     >>> gh = pmag.doigrf(30,70,10,2022,coeffs=True)
     >>> pmag.docustom(30,70,10,gh)
-    (10033.695088989529, 2822.610862622648, 53170.834174096184, 54182.8365443324)
+    (10025.394015333486, 2816.456251419654, 53146.727473256484, 54157.322608262686)
     """
     model, date, itype = 0, 0, 1
     sv = np.zeros(4*len(gh))
@@ -9077,7 +9077,7 @@ def doigrf(lon, lat, alt, date, **kwargs):
     Examples
     --------
     >>> pmag.doigrf(30,70,10,2022)
-    (10030.985358058582, 2797.0490284010084, 53258.99275624336, 54267.52675339505)
+    (9976.230485795884, 2894.0953495955855, 53257.760341374116, 54261.31217707065)
     
     >>> pmag.doigrf(30,70,10,2022,coeffs=True)
     array([-2.94048e+04, -1.45090e+03,  4.65250e+03, -2.49960e+03,
@@ -9263,8 +9263,12 @@ def magsyn(gh, sv, b, date, itype, alt, colat, elong):
  
     Parameters
     ----------
-    gh : main field values for date (calc. in igrf subroutine)
-    sv : secular variation coefficients (calc. in igrf subroutine)
+    gh : main field values for date (calc. in igrf subroutine), ordered
+         g10, g11, h11, g20, ... The synthesis uses every complete degree in
+         gh: a model of maximum degree N has N(N + 2) coefficients (120 for
+         degree 10, 195 for the degree-13 IGRF models from 2000 on).
+    sv : secular variation coefficients (calc. in igrf subroutine), at least
+         as many as the coefficients used from gh
     b : date of dgrf (or igrf) field prior to required date
     date : Required date in years and decimals of a year (A.D.)
     itype : 1, if geodetic coordinates are used, 2 if geocentric
@@ -9289,6 +9293,9 @@ def magsyn(gh, sv, b, date, itype, alt, colat, elong):
 #degree and
 # order 10 as per notes in Malin and Barraclough (1981).
 # coefficients for DGRF 1995 and IGRF 2005 are from http://nssdcftp.gsfc.nasa.gov/models/geomagnetic/igrf/fortran_code/
+# Modified to sum to the maximum degree of the coefficients passed in rather
+# than stopping at degree 10, so that the degree-13 IGRF models (2000 on) are
+# synthesized in full. Coefficient sets of degree 10 are unaffected.
 # igrf subroutine calculates
 # the proper main field and secular variation coefficients (interpolated between
 # dgrf values or extrapolated from 1995 sv values as appropriate).
@@ -9296,10 +9303,15 @@ def magsyn(gh, sv, b, date, itype, alt, colat, elong):
 #
 #       real gh(120),sv(120),p(66),q(66),cl(10),sl(10)
 #               real begin,dateq
-    p = np.zeros((66), 'f')
-    q = np.zeros((66), 'f')
-    cl = np.zeros((10), 'f')
-    sl = np.zeros((10), 'f')
+# maximum degree nmax: the largest complete degree in gh, which holds
+# nmax*(nmax + 2) coefficients (degree 10: 120; degree 13: 195).
+# npq: number of (n, m) terms with 0 <= m <= n <= nmax (66 for degree 10).
+    nmax = int(np.floor(np.sqrt(len(gh) + 1))) - 1
+    npq = (nmax + 1) * (nmax + 2) // 2
+    p = np.zeros((npq), 'f')
+    q = np.zeros((npq), 'f')
+    cl = np.zeros((nmax), 'f')
+    sl = np.zeros((nmax), 'f')
     begin = b
     t = date - begin
     r = alt
@@ -9335,7 +9347,7 @@ def magsyn(gh, sv, b, date, itype, alt, colat, elong):
     p[2] = st
     q[0] = 0.0
     q[2] = ct
-    for k in range(1, 66):
+    for k in range(1, npq):
         if n < m:   # else go to 2
             m = 0
             n = n + 1
@@ -11143,8 +11155,8 @@ def getvec(gh, lat, lon):
     --------
     >>> gh = pmag.doigrf(30,70,10,2022,coeffs=True)
     >>> pmag.getvec(gh, 30,70)
-    array([2.007319473143944e+00, 4.740186709049829e+01,
-       4.831229434010185e+04])
+    array([2.025879013093989e+00, 4.737001077378558e+01,
+       4.830093295236430e+04])
     """
     sv = []
     pad = 120 - len(gh)

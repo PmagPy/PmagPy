@@ -83,11 +83,11 @@ def igrf(input_list, mod='', ghfile=""):
     Examples:
         >>> local_field = ipmag.igrf([2013.6544, .052, 37.87, -122.27])
         >>> local_field
-        array([1.431355648576314e+01, 6.148304376287219e+01, 4.899264739340517e+04])
+        array([1.393150992872937e+01, 6.134397297460625e+01, 4.874198496925057e+04])
         >>> ipmag.igrf_print(local_field)
-        Declination: 14.314
-        Inclination: 61.483
-        Intensity: 48992.647 nT
+        Declination: 13.932
+        Inclination: 61.344
+        Intensity: 48741.985 nT
     """
     if ghfile != "":
         lmgh = np.loadtxt(ghfile)
@@ -129,9 +129,9 @@ def igrf_print(igrf_array):
 
         >>> local_field = ipmag.igrf([2013.6544, .052, 37.87, -122.27])
         >>> ipmag.igrf_print(local_field)
-        Declination: 14.314
-        Inclination: 61.483
-        Intensity: 48992.647 nT
+        Declination: 13.932
+        Inclination: 61.344
+        Intensity: 48741.985 nT
     """
     print("Declination: %0.3f" % (igrf_array[0]))
     print("Inclination: %0.3f" % (igrf_array[1]))
