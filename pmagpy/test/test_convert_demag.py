@@ -12,6 +12,7 @@ xfail(strict=True) record known defects: they start to pass, and so fail the
 suite, once the defect is fixed, which is the reminder to remove the mark.
 """
 import os
+import re
 import subprocess
 import sys
 
@@ -1046,6 +1047,48 @@ class TestLivdb:
             if col in reference:
                 np.testing.assert_allclose(meas[col], reference[col], rtol=1e-6, err_msg=col)
 
+    @pytest.mark.parametrize('folder, file_name', [
+        ('MW_C+', 'CHEV.livdb'), ('MW_IZZI+andC++', 'NVPA.livdb'), ('MW_OT+', '16-1.livdb'), ('MW_P', 'perp.csv')])
+    def test_step_types_of_the_remarks(self, run, folder, file_name):
+        """
+        The step type in the remark that LIVDB wrote (2P or "2P: Thellier:2:2::"), also where the
+        Step Type field is empty or that of another line, and for an experiment named MW-IZZI+
+        """
+        codes = {'NRM': 'LT-NO', 'Z': 'LT-M-Z', 'I': 'LT-M-I', 'P': 'LT-PMRM-I', 'T': 'LT-PMRM-MD'}
+        expected = []
+        with open(os.path.join(in_dir('livdb_magic'), folder, file_name)) as f:
+            for line in f:
+                fields = [field.strip(' "\n') for field in line.split(',')]
+                # date and step type; not the headers, the repeated header in NVPA.livdb and other types (O)
+                step = re.match(r'\d+([A-Z]+)', fields[12] if len(fields) > 12 else '')
+                if step and step[1] in codes:
+                    expected.append((fields[10][-4:] + '-' + fields[10][:5] + 'T' + fields[11], codes[step[1]]))
+        out = run('livdb_r', lambda out: convert.livdb(os.path.join(in_dir('livdb_magic'), folder),
+                                                       output_dir_path=out))
+        meas = read_table(os.path.join(out, 'measurements.txt'))
+        written = dict(zip(meas['timestamp'], meas['method_codes'].str.split(':').str[0]))
+        wrong = [(stamp, written.get(stamp.replace('/', '-')), code) for stamp, code in expected
+                 if written.get(stamp.replace('/', '-')) != code]
+        # NVPA.livdb has a repeated zero-field step, which is taken as a tail check
+        assert wrong == ([('2013-09-11T11:20:42', 'LT-PMRM-MD', 'LT-M-Z')] if folder == 'MW_IZZI+andC++' else [])
+        # the power integrals of an experiment whose step fields contradict the remarks are left out
+        misplaced = {'MW_C+': ['CHEVKH7-7Q'], 'MW_IZZI+andC++': ['NVPATF16C2']}.get(folder, [])
+        integrals = meas.groupby('specimen')['treat_mw_integral'].apply(lambda values: values.notna().any())
+        assert list(integrals[~integrals].index) == misplaced
+
+    @pytest.mark.parametrize('dates, expected', [
+        (['11/20/2024', '2/4/2025'], ['2024-11-20T13:40:43', '2025-02-04T13:40:43']),
+        (['05/06/2025', '99/99/9999', '19/06/2025'], ['2025-06-05T13:40:43', '', '2025-06-19T13:40:43'])])
+    def test_am_pm_and_day_first(self, run, tmp_path, dates, expected):
+        """times with AM or PM; the day comes first where another date of the specimen shows it"""
+        lines = ['IT1-5B,50,250,0,0,0,0,360,-7,325,AF-D,Someone,2G,2G,,,,4.8,2500']
+        for i, date in enumerate(dates):
+            lines.append('0,0,0,-8220.4,-5639.7,4600.5,12,0,0,0,{},1:40:43 PM,NRM0,{},Z,0,0,1,1,1,{},0'.format(
+                date, i, 5 * i))
+        (tmp_path / 'syn.csv').write_text('\n'.join(lines + ['END']) + '\n')
+        out = run('livdb_t', lambda out: convert.livdb(str(tmp_path), output_dir_path=out))
+        assert list(read_table(os.path.join(out, 'measurements.txt'))['timestamp'].fillna('')) == expected
+
     @pytest.mark.parametrize('options, sample, site', [
         ({}, 'ATPIPV04-1A', 'ATPIPV04-1A'),
         ({'samp_name_con': 2, 'samp_num_chars': 1}, 'ATPIPV04-1', 'ATPIPV04-1'),
@@ -1076,8 +1119,7 @@ class TestLivdb:
         if folder == 'TH_IZZI+':
             assert stamps.empty
         else:
-            # one line of NVPA.livdb repeats a header and has no date
-            assert len(stamps) == len(meas) - (folder == 'MW_IZZI+andC++')
+            assert len(stamps) == len(meas)
         phi = meas['treat_dc_field_phi'].dropna()
         assert phi.between(0, 360).all()
         assert not meas['treat_dc_field_theta'].isin([99, -99]).any()

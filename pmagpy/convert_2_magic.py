@@ -10386,6 +10386,37 @@ def ldeo(magfile, dir_path=".", input_dir_path="",
 
 ## LIVDB conversion
 
+def _livdb_day_first(dates):
+    """
+    Order of day and month in a set of dates separated by / or -.
+
+    Returns
+    -------
+    bool or None
+        True or False if a number from 13 to 31 settles the order for all of
+        them, None if none does or if they contradict each other
+    """
+    numbers = [re.match(r"(\d{1,2})[-/](\d{1,2})[-/]\d{4}$", date) for date in dates]
+    day_first = any(12 < int(match[1]) <= 31 for match in numbers if match)
+    month_first = any(12 < int(match[2]) <= 31 for match in numbers if match)
+    return day_first if day_first != month_first else None
+
+
+def _livdb_timestamp(date, hour, day_first=False):
+    """
+    ISO 8601 timestamp of a LIVDB date and time, or None if they cannot be read.
+    """
+    day_month = "%d/%m/%Y" if day_first else "%m/%d/%Y"
+    for time_format in ("%H:%M:%S", "%H:%M", "%I:%M:%S %p", "%I:%M %p"):
+        try:
+            stamp = datetime.datetime.strptime(date.replace("-", "/") + " " + hour,
+                                               day_month + " " + time_format)
+        except ValueError:
+            continue
+        return stamp.strftime("%Y-%m-%dT%H:%M:%S")
+    return None
+
+
 def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
           spec_out="specimens.txt", samp_out="samples.txt",
           site_out="sites.txt", loc_out="locations.txt",
@@ -10486,8 +10517,9 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
     # Applied field intensity (micro_T): (delimiter = space)
     # Applied field Dec (degrees): (delimiter = space)
     # Applied Field Inc (degrees): (delimiter = space)
-    # Measurement Date (DD-MM-YYYY)  or (DD/MM/YYYY) #### CHECK !! ## (delimiter = |)
-    # Measurement Time (HH:SS:MM) (delimiter = |)
+    # Measurement Date (MM-DD-YYYY) or (MM/DD/YYYY) (delimiter = |)
+    #       read as DD/MM/YYYY for a specimen (or file) with days above 12 in that place
+    # Measurement Time (HH:MM:SS, or HH:MM:SS AM/PM) (delimiter = |)
     # Measurement Remark (string) (delimiter = |)
     # Step Number (integer) (delimiter = |)
     # Step Type (string) (Z/I/P/T/O/NRM) (delimiter = |)
@@ -10512,6 +10544,9 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
     #       The program concludes the expected treatment from the following:
     #       ("Experiment Type) + ("Step Number" or "TH Demag/Remag Peak Temperature") + (the order of the measurements).
     #       The conversion script will spit out a WARNING message in a case of contradiction.
+    #       Where LIVDB wrote the step into the "Measurement Remark" ("2P: Thellier:2:2::"), or the "Step Type" is
+    #       empty, the step number and type are taken from the remark: in some files their own fields are empty, or
+    #       are those of other lines. The microwave power integral next to them is then left out for the experiment.
     # (6) If the program finds AF demagnetization before the infield to zerofield steps:
     #       then assumes that this is an AFD step domne before the experiment.
     # (7) The program ignores microwave fields (aka field,Microwave Power,Microwave Time) in Thermal experiments. And these fields will not be converted
@@ -10782,6 +10817,18 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
                         tmp_data = {}
                         for i in range(len(this_line_data)):
                             tmp_data[meas_codes[i]] = this_line_data[i]
+                        step = re.match(r'"?(\d+)(NRM|[ZIPTO])(: Thellier:|"?$)',
+                                        tmp_data.get('Measurement Remark', '').strip())
+                        if step and ('Thellier' in step[3] or not tmp_data.get('Step Type', '').strip()):
+                            if (tmp_data['Step Type'].strip() and
+                                    [tmp_data['Step Number'].strip(), tmp_data['Step Type'].strip()] != [step[1], step[2]]):
+                                Data[specimen][Experiment_Type]['misplaced'] = True
+                            tmp_data['Step Number'], tmp_data['Step Type'] = step[1], step[2]
+                        if not any(float((tmp_data.get(axis) or '').strip() or 0)
+                                   for axis in ('moment_X', 'moment_Y', 'moment_Z')):
+                            print("-W- specimen {}: line {} has no moment and is left out".format(
+                                specimen.strip(), line_number))
+                            continue
                         Data[specimen][Experiment_Type]['meas_data'].append(
                             tmp_data)
             fin.close()
@@ -10789,6 +10836,20 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
             # -----------------------------------
             # Convert to MagIC
             # -----------------------------------
+
+            for specimen in Data:
+                for Experiment_Type in list(Data[specimen]):
+                    # "MW-IZZI+" and "TH-IZZI+" for "MW-PI-IZZI+" and "TH-PI-IZZI+"
+                    full_type = re.sub("^(MW|TH)-(?!PI-|D$)", r"\1-PI-", Experiment_Type)
+                    if full_type not in Data[specimen]:
+                        Data[specimen][full_type] = Data[specimen].pop(Experiment_Type)
+                    # a specimen without measurements is left out
+                    if not Data[specimen].get(full_type, {}).get('meas_data'):
+                        Data[specimen].pop(full_type, None)
+            file_dates = [line['Measurement Date'].strip().strip('"') for experiments in Data.values()
+                          for experiment in experiments.values() for line in experiment['meas_data']]
+            file_day_first = _livdb_day_first(file_dates)
+            unsettled = []
 
             specimens_list = list(Data.keys())
             specimens_list.sort()
@@ -10808,10 +10869,22 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
                     # -----------------------------------
 
                     supported_experiments = ['MW-PI-OT+', 'MW-PI-P', 'MW-PI-C', 'MW-PI-C+', 'MW-PI-C++', 'MW-PI-IZZI', 'MW-PI-IZZI+', 'MW-PI-IZZI++', 'MW-PI-A', 'MW-PI-A+',
-                                             'TH-PI-OT+', 'TH-PI-P', 'TH-PI-C', 'TH-PI-C+', 'TH-PI-C++', 'TH-PI-IZZI', 'TH-PI-IZZI+', 'TH-PI-IZZI++', 'TH-PI-A', 'TH-PI-A+',
+                                             'TH-PI-C', 'TH-PI-C+', 'TH-PI-C++', 'TH-PI-IZZI', 'TH-PI-IZZI+', 'TH-PI-IZZI++', 'TH-PI-A', 'TH-PI-A+',
                                              'TH-D', 'AF-D']
                     if Experiment_Type in supported_experiments:
 
+                        dates = [line['Measurement Date'].strip().strip('"')
+                                 for line in Data[specimen][Experiment_Type]['meas_data']]
+                        day_first = _livdb_day_first(dates)
+                        if day_first is None:
+                            day_first = file_day_first
+                            if day_first is None and any(
+                                    _livdb_timestamp(date, '0:00') != _livdb_timestamp(date, '0:00', True) for date in dates):
+                                unsettled.append(specimen.strip())
+                        unread_dates = []
+                        if Data[specimen][Experiment_Type].get('misplaced'):
+                            print("-W- specimen {}: the step numbers and types contradict the remarks; those of the remarks "
+                                  "are used, and the power integrals are left out".format(specimen.strip()))
                         header_line = Data[specimen][Experiment_Type]['header_data']
                         experiment_treatments, lab_treatments = [], []
                         measurement_running_number = 0
@@ -10874,19 +10947,11 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
                             hour = meas_line['Measurement Time'].strip().strip("\"")
                             MagRec[date_col] = ""
                             if not date.startswith("99"):
-                                stamp = None
-                                for fmt in ("%m-%d-%Y %H:%M:%S", "%m/%d/%Y %H:%M:%S",
-                                            "%m-%d-%Y %H:%M", "%m/%d/%Y %H:%M"):
-                                    try:
-                                        stamp = datetime.datetime.strptime(date + " " + hour, fmt)
-                                        break
-                                    except ValueError:
-                                        continue
+                                stamp = _livdb_timestamp(date, hour, day_first)
                                 if stamp is None:
-                                    print("-W- specimen {}: could not read the date and time '{} {}'; "
-                                          "timestamp left blank".format(specimen, date, hour))
+                                    unread_dates.append(date + " " + hour)
                                 else:
-                                    MagRec[date_col] = stamp.strftime("%Y-%m-%dT%H:%M:%S")
+                                    MagRec[date_col] = stamp
 
                             # lab field data: distinguish between PI experiments to AF/Thermal
                             if Experiment_Type == "TH-D" or Experiment_Type == "AF-D":
@@ -10906,6 +10971,8 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
                                 MagRec[mw_power_col] = meas_line['Microwave Power']
                                 MagRec[mw_time_col] = meas_line['Microwave Time']
                                 MagRec[mw_integral_col] = meas_line['Microwave Power Integral']
+                                if Data[specimen][Experiment_Type].get('misplaced'):
+                                    MagRec[mw_integral_col] = ""
                                 MagRec[meas_descr_col] = "Step Type"+"-" + \
                                     meas_line['Step Type']+":Step Number-" + \
                                     "%i" % int(
@@ -10966,6 +11033,8 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
                                 # first line
                                 if len(experiment_treatments) == 0 and lab_treatment == "":
                                     lab_treatment = "LT-NO"
+                                elif lab_treatment == "LT-NO":
+                                    pass
                                 # PMRM check
                                 elif labfield != 0 and float(treatment) < float(experiment_treatments[-1]):
                                     lab_treatment = "LT-PMRM-I"
@@ -11089,6 +11158,9 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
                                         else:
                                             print("-E- ERROR. specimen %s. Cant relate step %s to the protocol" %
                                                   (MagRec[spec_col], treatment))
+                                    elif (lab_treatment == "" and labfield == 0 and
+                                          (TH or float(meas_line['Microwave Power'] or 0) == 0)):
+                                        lab_treatment = "LT-NO"  # measured again without a treatment
 
                                 # check Step Type in the file and the deduced step from the program
                                 if ((lab_treatment == "LT-M-I" or lab_treatment == "LT-T-I") and meas_line['Step Type'] != "I") or \
@@ -11106,9 +11178,9 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
 
                             if Experiment_Type == 'MW-PI-P':
                                 lab_protocols_string = "LP-PI-M:LP-PI-M-PERP"
-                                if len(experiment_treatments) == 0:
-                                    lab_treatment = "LT-NO"
-                                if labfield == 0:
+                                if lab_treatment == "LT-NO":
+                                    pass
+                                elif labfield == 0:
                                     lab_treatment = "LT-M-Z"
                                 else:
                                     lab_treatment = "LT-M-I:LT-NRM-PERP"
@@ -11179,10 +11251,19 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
                                 if key not in measurement_headers:
                                     measurement_headers.append(
                                         key)
+                        if unread_dates:
+                            print("-W- specimen {}: the date and time of {} measurement(s) could not be read (e.g. '{}') "
+                                  "and are left blank".format(specimen.strip(), len(unread_dates), unread_dates[0]))
 
                     else:
-                        print(
-                            "-W- livdb.py does not support this experiment type yet.\n    Please report your issue on https://github.com/PmagPy/PmagPy/issues")
+                        print("-W- the {} measurements of specimen {} are left out: experiment type '{}' is not "
+                              "supported. Please report it on https://github.com/PmagPy/PmagPy/issues".format(
+                                  len(Data[specimen][Experiment_Type]['meas_data']), specimen.strip(), Experiment_Type))
+
+            if unsettled:
+                print("-W- {}: the dates of {} specimens ({}) can be read as month/day/year and as day/month/year, and "
+                      "are read as month/day/year".format(files, len(unsettled), ', '.join(unsettled[:5]) +
+                                                          (', ...' if len(unsettled) > 5 else '')))
 
             # -----------------------------------
             # Convert Headers data to specimens
@@ -11196,7 +11277,6 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
                     #print(Experiment_Type)
                     if Experiment_Type in supported_experiments:
                         header_line = Data[specimen][Experiment_Type]['header_data']
-                        meas_first_line = Data[specimen][Experiment_Type]['meas_data'][0]
                         ErRec = {}
                         ErRec[citation_col] = "This study"
                         ErRec[spec_col] = header_line["Sample code"]

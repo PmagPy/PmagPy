@@ -1,12 +1,13 @@
 tab	specimens
-azimuth	citations	density	description	dip	geologic_classes	geologic_types	lithologies	sample	specimen	volume
-	This study	2500			Not Specified	Not Specified	Not Specified	NVPADC17A	NVPADC17A2	
-	This study	0			Not Specified	Not Specified	Not Specified	NVPADC18A	NVPADC18A2	
-	This study	2500			Not Specified	Not Specified	Not Specified	NVPADC23C	NVPADC23C2	
-	This study	2500			Not Specified	Not Specified	Not Specified	NVPARP15C	NVPARP15C2	
-	This study	0			Not Specified	Not Specified	Not Specified	NVPARP16A	NVPARP16A3	
-	This study	2500			Not Specified	Not Specified	Not Specified	NVPARP16A	NVPARP16A4	
-	This study	2500			Not Specified	Not Specified	Not Specified	NVPATF06A	NVPATF06A3	
-	This study	2500			Not Specified	Not Specified	Not Specified	NVPATF12A	NVPATF12A2	
-	This study	2500			Not Specified	Not Specified	Not Specified	NVPATF16C	NVPATF16C2	
-	This study	2500			Not Specified	Not Specified	Not Specified	NVPATF25A	NVPATF25A2	
+azimuth	citations	density	description	dip	geologic_classes	geologic_types	lithologies	method_codes	sample	specimen	volume
+	This study	2500			Not Specified	Not Specified	Not Specified	LP-PI-M:LP-PI-ZI:LP-PI-M-ZI:LP-PI-ALT-PMRM:LP-PI-BT-MD	NVPADC17A2	NVPADC17A2	8e-08
+	This study	0			Not Specified	Not Specified	Not Specified	LP-PI-M:LP-PI-BT-IZZI:LP-PI-ALT-PMRM	NVPADC18A2	NVPADC18A2	
+	This study	2500			Not Specified	Not Specified	Not Specified	LP-PI-M:LP-PI-ZI:LP-PI-M-ZI:LP-PI-ALT-PMRM:LP-PI-BT-MD	NVPADC23C2	NVPADC23C2	8e-08
+	This study	0			Not Specified	Not Specified	Not Specified	LP-PI-M:LP-PI-BT-IZZI:LP-PI-ALT-PMRM	NVPARP14A3	NVPARP14A3	
+	This study	2500			Not Specified	Not Specified	Not Specified	LP-PI-M:LP-PI-ZI:LP-PI-M-ZI:LP-PI-ALT-PMRM:LP-PI-BT-MD	NVPARP15C2	NVPARP15C2	8e-08
+	This study	0			Not Specified	Not Specified	Not Specified	LP-PI-M:LP-PI-BT-IZZI:LP-PI-ALT-PMRM	NVPARP16A3	NVPARP16A3	
+	This study	2500			Not Specified	Not Specified	Not Specified	LP-PI-M:LP-PI-ZI:LP-PI-M-ZI:LP-PI-ALT-PMRM:LP-PI-BT-MD	NVPARP16A4	NVPARP16A4	8e-08
+	This study	2500			Not Specified	Not Specified	Not Specified	LP-PI-M:LP-PI-BT-IZZI:LP-PI-ALT-PMRM	NVPATF06A3	NVPATF06A3	8e-08
+	This study	2500			Not Specified	Not Specified	Not Specified	LP-PI-M:LP-PI-BT-IZZI:LP-PI-ALT-PMRM	NVPATF12A2	NVPATF12A2	8e-08
+	This study	2500			Not Specified	Not Specified	Not Specified	LP-PI-M:LP-PI-ZI:LP-PI-M-ZI:LP-PI-ALT-PMRM:LP-PI-BT-MD	NVPATF16C2	NVPATF16C2	8e-08
+	This study	2500			Not Specified	Not Specified	Not Specified	LP-PI-M:LP-PI-BT-IZZI:LP-PI-ALT-PMRM	NVPATF25A2	NVPATF25A2	8e-08
