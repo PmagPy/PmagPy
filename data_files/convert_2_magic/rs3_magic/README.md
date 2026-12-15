@@ -15,6 +15,7 @@ Demagnetization data in the format of Remasoft (Chadima and Hrouda, 2006), one s
 | `garrotxa/GTX0105A.rs3` | La Garrotxa | a line flagged O whose stored direction and MAD are those of the line anchored to the origin |
 | `svalbard/amf1201.rs3` | NE Svalbard | a line flagged O whose stored direction and MAD are those of the free line with the origin added as a point |
 | `svalbard/am10305.rs3` | NE Svalbard | a line without a flag (Cpca23, limits without a unit) whose stored direction and MAD are those of the line anchored to the origin; a free line (Cpca1) |
+| `svalbard/amf1805.rs3` | NE Svalbard | AF steps from 2.5 to 20 mT, then thermal steps; every fit limit written in °C, including those of AF fits (Caf1) and of a fit from the 20 mT step to 400 °C (Cpca2) |
 
 ## Sources
 

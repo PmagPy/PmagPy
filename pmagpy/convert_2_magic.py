@@ -12206,6 +12206,41 @@ def _rs3_limit(label, bare_unit=''):
     raise ValueError('fit limit {} not understood'.format(label))
 
 
+def _rs3_limit_type(number, value, unit, step_values):
+    """
+    Give a Remasoft fit limit the type of the step it names. Remasoft can write
+    a limit at an AF step with the degree sign ('20°C' for the step at 20 mT):
+    a limit that is not among the steps of its own type, but is among those of
+    the other type, takes that type.
+
+    Parameters
+    ----------
+    number : float
+        the limit as written in the file, from _rs3_limit
+    value : float or None
+        the limit in tesla or kelvin, from _rs3_limit
+    unit : str
+        'T', 'K' or '' (the NRM), from _rs3_limit
+    step_values : dict
+        {'T': AF steps in mT, 'K': thermal steps in °C} of the specimen, as sets
+
+    Returns
+    ---------
+    Tuple : (value in tesla or kelvin, 'T', 'K' or '', True if the type changed)
+    """
+    other = {'T': 'K', 'K': 'T'}.get(unit)
+    if not other or number in step_values[unit] or number not in step_values[other]:
+        return value, unit, False
+    if other == 'T':
+        return number * 1e-3, 'T', True
+    return number + 273., 'K', True
+
+
+def _rs3_limit_label(number, unit):
+    """a fit limit with its unit, e.g. '20 mT' or '400 °C'"""
+    return '{:g} {}'.format(number, {'T': 'mT', 'K': '\xb0C'}[unit])
+
+
 def _rs3_average_repeats(rows):
     """
     Average consecutive measurement records of the same step (same treatment
@@ -12788,6 +12823,9 @@ def rs3(mag_file="", dir_path=".", input_dir_path="",
                 SpecRec['analysts'] = user
             SpecRecs.append(SpecRec)
             continue
+        # the AF steps (in mT) and thermal steps (in °C) of the specimen, to check the type of each fit limit
+        step_values = {unit: {float(step['Step']) for step in steps if step['ID'] == ID}
+                       for unit, ID in (('T', 'A'), ('K', 'T'))}
         recoded, not_reproduced = [], []
         for fit in fits:
             FitRec = {'specimen': specimen, 'sample': sample, 'citations': 'This study',
@@ -12824,28 +12862,22 @@ def rs3(mag_file="", dir_path=".", input_dir_path="",
                     message += '; a limit without a unit takes the unit of the steps, which is not clear in this file'
                 print(message)
                 return False, message
-            # Remasoft can write the limit of a fit at an AF step with the degree sign: a limit that is
-            # not among the steps of its type, but is among those of the other type, has that type
-            step_values = {unit: {float(step['Step']) for step in steps if step['ID'] == ID}
-                           for unit, ID in (('T', 'A'), ('K', 'T'))}
-
-            def type_of_steps(number, value, unit):
-                other = {'T': 'K', 'K': 'T', '': ''}[unit]
-                if not unit or number in step_values[unit] or number not in step_values[other]:
-                    return value, unit, ''
-                if other == 'T':
-                    return number * 1e-3, 'T', 'the step at {:g} is an alternating field'.format(number)
-                return number + 273., 'K', 'the step at {:g} is a temperature'.format(number)
-
-            value1, unit1, note1 = type_of_steps(number1, value1, unit1)
-            value2, unit2, note2 = type_of_steps(number2, value2, unit2)
-            if note1 or note2:
-                descriptions.append('limits written as {} and {} in the file, but {}'.format(
-                    fit['Limit1'], fit['Limit2'], ' and '.join(note for note in (note1, note2) if note)))
+            # Remasoft can write the limit of a fit at an AF step with the degree sign
+            value1, unit1, retyped1 = _rs3_limit_type(number1, value1, unit1, step_values)
+            value2, unit2, retyped2 = _rs3_limit_type(number2, value2, unit2, step_values)
+            retyped = [(fit[key], number, limit_unit) for key, number, limit_unit, is_retyped in
+                       (('Limit1', number1, unit1, retyped1), ('Limit2', number2, unit2, retyped2)) if is_retyped]
+            if retyped:
+                descriptions.append('{} written as {} in the file {} {}'.format(
+                    'limits' if len(retyped) == 2 else 'limit',
+                    ' and '.join(label for label, number, limit_unit in retyped),
+                    'are' if len(retyped) == 2 else 'is',
+                    ' and '.join(_rs3_limit_label(number, limit_unit) for label, number, limit_unit in retyped)))
             unit = unit2 or unit1
             lab_code = {'T': 'LP-DIR-AF', 'K': 'LP-DIR-T', '': ''}[unit]
             if unit1 and unit2 and unit1 != unit2:
-                descriptions.append('fit from {} to {}'.format(fit['Limit1'], fit['Limit2']))
+                descriptions.append('fit from {} to {}'.format(_rs3_limit_label(number1, unit1),
+                                                              _rs3_limit_label(number2, unit2)))
                 lab_code = 'LP-DIR-T:LP-DIR-AF'
             elif unit:
                 room = 0. if unit == 'T' else 273.
