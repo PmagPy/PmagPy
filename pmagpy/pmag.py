@@ -10022,6 +10022,12 @@ def measurements_methods3(meas_data, noave,savelast=False):
 #
 # find Thermal/infield/zerofield
 #
+                    elif (rec is SpecRecs[0] and not TRM and 298 <= float(rec["treat_temp"]) <= 303.15
+                          and not any(code in tmpmeths for code in ("LT-T-I", "LT-PTRM-I", "LT-PTRM-MD", "LT-PTRM-Z"))
+                          and ("treat_dc_field" not in rec or str(rec["treat_dc_field"]).strip() == ""
+                               or float(rec["treat_dc_field"]) == 0)):
+                        # a first step at 25 to 30C is the NRM at room temperature (e.g. jr6 T25, 2G 25C)
+                        meths.append("LT-NO")
                     elif 298 <= float(rec["treat_temp"]) <= 323 and any(code.startswith("LT-") for code in tmpmeths):
                         # 25 to 50C: an NRM or a heating, as the converter coded it
                         meths.extend(code for code in tmpmeths if code.startswith("LT-"))

@@ -235,6 +235,17 @@ class TestMeasurementsMethods3Records:
                                                       'magn_moment': '1e-6'}), True)
         assert out[1]['method_codes'].split(':')[0] == expected
 
+    @pytest.mark.parametrize('temp, code, dc_field, expected', [
+        ('298', 'LT-T-Z', '0', 'LT-NO'), ('298.15', '', '0', 'LT-NO'), ('303', 'LT-T-Z', '0', 'LT-NO'),
+        ('323', 'LT-T-Z', '0', 'LT-T-Z'), ('298', 'LT-T-I', '5e-5', 'LT-T-I')])
+    def test_first_step_near_room_temperature(self, temp, code, dc_field, expected):
+        """a first zero-field step at 25 to 30 C (jr6 T25, 2G 25C) is the NRM; heating to 50 C is not"""
+        out = pmag.measurements_methods3(self.records(
+            {'treat_temp': temp, 'method_codes': code, 'treat_dc_field': dc_field, 'magn_moment': '2e-6'},
+            {'treat_temp': '373', 'method_codes': 'LT-T-Z', 'magn_moment': '1e-6'}), True)
+        assert out[0]['method_codes'].split(':')[0] == expected
+        assert out[1]['method_codes'].split(':')[0] == 'LT-T-Z'
+
     @pytest.mark.parametrize('columns, scales', [
         (['magn_moment', 'magn_volume', 'magn_mass'], [8e-6, 1, 5e-4]),
         (['magn_volume'], [1])])
