@@ -1895,8 +1895,8 @@ class convert_IODP_files_to_MagIC(convert_files_to_MagIC):
         except ValueError:
             pw.simple_warning("You must provide a valid quantity for volume, or no volume")
             return
-        comp_depth_key = self.bSizer4.return_value()
-        dc_field = self.bSizer4.return_value()
+        comp_depth_key = self.bSizer4.return_value() or 'Depth CSF-B (m)'
+        dc_field = self.bSizer4.return_value() or 50e-6
         instrument = self.bSizer4.return_value()
         samp_infile = self.bSizer5.return_value()
 
@@ -2387,6 +2387,9 @@ class convert_JR6_files_to_MagIC(wx.Frame):
         else: # Joides Resolution
             if not mag_file:
                 pw.simple_warning('You must provide a valid IODP JR6 file')
+            # remove options that iodp_jr6 does not have
+            for key in ['specnum', 'samp_con', 'user', 'location']:
+                options.pop(key, None)
             program_ran, error_message = convert.iodp_jr6(**options)
             if program_ran:
                 COMMAND = "options={}\nconvert.iodp_jr6(**options)".format(str(options))

@@ -6,6 +6,8 @@ measurements.
 import os
 import unittest
 
+import numpy as np
+
 from pmagpy import pmag
 from pmagpy import contribution_builder as cb
 from pmagpy import convert_2_magic as convert
@@ -358,6 +360,35 @@ class TestTdtRows(unittest.TestCase):
         self.assertIn('specimen AB1 is also in an earlier file', printed)
         self.assertEqual(len(df), len(STEPS))
 
+    def test_step_codes(self):
+        """zeros after a step code (250.110 in published files) are not part of it; other codes stop with a message"""
+        rows = ['AB1\t' + '\t'.join([code + '0' if code.endswith('.11') else code] + list(rest))
+                for code, *rest in STEPS]
+        res, df, _ = _convert_text({'AB1.tdt': HEADER + '\n'.join(rows) + '\n'})
+        self.assertTrue(res, df)
+        self.assertEqual([code.split(':')[0] for code in df['method_codes']], ['LT-NO'] + ['LT-T-Z', 'LT-T-I'] * 3)
+        res, message, _ = _convert_text({'AB1.tdt': HEADER + '\n'.join(rows + ['AB1\t400.15\t1\t10\t40']) + '\n'})
+        self.assertFalse(res)
+        self.assertIn('specimen AB1: the step 400.15 has an unknown code', message)
+
+    def test_options(self):
+        """names up to a delimiter, the short name of the ATRM experiment, and an unknown experiment"""
+        text = HEADER + '\n'.join('AB1-2\t' + '\t'.join(s) for s in STEPS) + '\n'
+        for convention in (3, 'character delimited'):
+            res, df, _ = _convert_text({'AB1.tdt': text}, samp_name_con=convention, samp_name_chars='-',
+                                       site_name_con=2, site_name_chars=1)
+            self.assertTrue(res, df)
+        res, df, printed = _convert_text({'AB1.tdt': text}, samp_name_con=3, site_name_con=3)
+        self.assertTrue(res, df)
+        self.assertEqual(printed.count('needs a delimiter'), 2)
+        steps = ['0.00\t1.0\t10\t40'] + ['600.{}\t0.5\t0\t0'.format(k) for k in range(7)]
+        text = HEADER + '\n'.join('AB1\t' + s for s in steps) + '\n'
+        res, df, _ = _convert_text({'AB1.tdt': text}, experiment_name='ATRM 6 pos')
+        self.assertEqual(len(df), 8)
+        res, message, _ = _convert_text({'AB1.tdt': text}, experiment_name='NLT')
+        self.assertFalse(res)
+        self.assertIn('experiment_name must be', message)
+
     def test_atrm_in_a_per_m(self):
         """the ATRM path writes the magnetization in A/m to magn_volume, as the Thellier path does"""
         steps = ['0.00\t1.0\t10\t40'] + ['600.{}\t{}\t0\t0'.format(k, 0.5 + 0.1 * k) for k in range(7)]
@@ -366,6 +397,50 @@ class TestTdtRows(unittest.TestCase):
         self.assertTrue(res, df)
         self.assertTrue('magn_moment' not in df.columns or df['magn_moment'].isna().all())
         self.assertEqual(list(df['magn_volume'].astype(float)), [1.0] + [0.5 + 0.1 * k for k in range(7)])
+
+
+class TestTdtChecksOutOfOrder(unittest.TestCase):
+    """pTRM checks that do not follow the usual order."""
+
+    def test_ptrm_checks_out_of_order(self):
+        """two pTRM checks in a row, and one right after the in-field step, as in published files, stay checks"""
+        steps = STEPS + [('100.12', '0.9', '15', '45'), ('200.12', '0.9', '15', '45'),
+                         ('400.00', '0.4', '16', '46'), ('400.11', '1.1', '17', '47'), ('400.12', '1.1', '17', '47'),
+                         ('500.00', '0.2', '18', '48')]
+        res, df, _ = _convert_text({'AB1.tdt': HEADER + '\n'.join('AB1\t' + '\t'.join(s) for s in steps) + '\n'})
+        self.assertTrue(res, df)
+        codes = [code.split(':')[0] for code in df['method_codes']]
+        self.assertEqual(codes[7:9] + codes[11:12], ['LT-PTRM-I'] * 3)
+        self.assertEqual(codes.count('LT-T-I'), 4)
+        # checks right after the in-field step at 300 (and after each other) are taken from it, as before
+        araiblock, field = pmag.sortarai(df, 'AB1', 0, version=3)
+        checks = {round(row[0]) - 273: row[3] for row in araiblock[2]}
+        vector = lambda step: pmag.dir2cart([float(x) for x in (step[2], step[3], step[1])])
+        for temperature, check in ((100, steps[7]), (200, steps[8])):
+            expected = np.linalg.norm(vector(check) - vector(STEPS[6])) * 1e-3 * 12e-6
+            self.assertAlmostEqual(checks[temperature] / expected, 1)
+
+
+    def test_check_after_a_zero_field_step_with_spaces_in_the_codes(self):
+        """a check after another check is taken from the zero-field step before them, also with codes written ' : '"""
+        steps = STEPS[:6] + [('100.12', '0.9', '15', '45'), ('200.12', '0.8', '14', '44')] + STEPS[6:]
+        res, df, _ = _convert_text({'AB1.tdt': HEADER + '\n'.join('AB1\t' + '\t'.join(s) for s in steps) + '\n'})
+        self.assertTrue(res, df)
+        df['method_codes'] = df['method_codes'].str.replace(':', ' : ')
+        araiblock, field = pmag.sortarai(df, 'AB1', 0, version=3)
+        checks = {round(row[0]) - 273: row[3] for row in araiblock[2]}
+        vector = lambda step: pmag.dir2cart([float(x) for x in (step[2], step[3], step[1])])
+        for temperature, check in ((100, steps[6]), (200, steps[7])):
+            expected = np.linalg.norm(vector(check) - vector(STEPS[5])) * 1e-3 * 12e-6
+            self.assertAlmostEqual(checks[temperature] / expected, 1)
+
+
+    def test_new_pair_after_a_check(self):
+        """an in-field step after a check, at a temperature without a zero-field step, starts an IZ pair"""
+        steps = STEPS[:3] + [('150.12', '1.0', '12', '42'), ('300.11', '1.0', '16', '46'), ('300.00', '0.6', '15', '45')]
+        res, df, _ = _convert_text({'AB1.tdt': HEADER + '\n'.join('AB1\t' + '\t'.join(s) for s in steps) + '\n'})
+        self.assertTrue(res, df)
+        self.assertEqual(df['method_codes'].iloc[-1].split(':')[0], 'LT-T-Z')
 
 
 class TestMeasurementsMethods3TailChecks(unittest.TestCase):
@@ -417,3 +492,24 @@ class TestMeasurementsMethods3TailChecks(unittest.TestCase):
         self.assertIn('LP-PI-BT-MD', experiment)
         self.assertNotIn('IZZI', experiment)
         self.assertFalse(any('LP-PI-TRM-ZI' in r['method_codes'] for r in out))
+
+
+class TestTdtAdditivityAndFirstStep(unittest.TestCase):
+    """Additivity checks, and a first step written as a whole number."""
+
+    def test_additivity_check_in_zero_field(self):
+        """an additivity check (Krasa et al., 2003) is a demagnetization after the in-field step"""
+        steps = STEPS[:5] + [('100.14', '0.7', '14', '44')] + STEPS[5:]
+        res, df, _ = _convert_text({'AB1.tdt': HEADER + '\n'.join('AB1\t' + '\t'.join(s) for s in steps) + '\n'})
+        self.assertTrue(res, df)
+        check = df[df['method_codes'].str.contains('LT-PTRM-AC')]
+        self.assertEqual(list(check['treat_dc_field'].astype(float)), [0])
+
+    def test_first_step_without_decimals(self):
+        """100 is a heating to 100 C, also when it is the first step; 20 is the NRM"""
+        for first, temperature, code in (('100', 373, 'LT-T-Z'), ('20', 273, 'LT-NO')):
+            steps = [(first,) + STEPS[1][1:]] + STEPS[2:]
+            res, df, _ = _convert_text({'AB1.tdt': HEADER + '\n'.join('AB1\t' + '\t'.join(s) for s in steps) + '\n'})
+            self.assertTrue(res, df)
+            self.assertEqual(float(df['treat_temp'][0]), temperature)
+            self.assertTrue(df['method_codes'][0].startswith(code))

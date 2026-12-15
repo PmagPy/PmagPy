@@ -20,6 +20,7 @@ import pytest
 
 from pmagpy import convert_2_magic as convert
 from pmagpy import ipmag
+from pmagpy import pmag
 from pmagpy.test.convert_helpers import (CONVERT_DIR, convert_into, model_columns,
                                          read_table, table_type)
 
@@ -77,6 +78,16 @@ CONVERTERS = {
                                              dir_path=out), 'sufar4-asc_magic_example.txt'),
     'utrecht': (lambda f, out: convert.utrecht(f, input_dir_path=in_dir('utrecht_magic'),
                                                dir_path=out), 'Utrecht_Example.af'),
+    'ikayaki': (lambda f, out: convert.ikayaki(f, input_dir_path=in_dir('ikayaki_magic'),
+                                               dir_path=out), 'helsinki.csv'),
+    'ngu': (lambda f, out: convert.ngu(f, input_dir_path=in_dir('ngu_magic'), dir_path=out,
+                                       demag='T'), 'ngu.dat'),
+    'anglia': (lambda f, out: convert.anglia(f, input_dir_path=in_dir('anglia_magic'), dir_path=out,
+                                             demag='AF'), 'ANGLIA.dat'),
+    'munich': (lambda f, out: convert.munich(f, input_dir_path=in_dir('munich_magic'), dir_path=out,
+                                             demag='AF'), 'munich.dat'),
+    'rennes': (lambda f, out: convert.rennes(f, input_dir_path=in_dir('rennes_magic'),
+                                             dir_path=out), 'rennesFormat.txt'),
 }
 
 
@@ -263,7 +274,31 @@ def test_orientations_combined_with_converted_samples(tmp_path):
                         data_model=3, dir_path=out_dir)
     samples = read_table(os.path.join(out_dir, 'samples.txt'))
     assert len(samples) == 1
-    assert [samples.azimuth[0], samples.dip[0], samples.bed_dip[0]] == [120, 60, 25]
+    assert [samples.azimuth[0], samples.dip[0], samples.bed_dip[0]] == [120, -60, 25]
+
+
+def test_azdip_orientation_and_append(tmp_path):
+    """
+    the example AzDip file orients the specimens of the example LDEO file, which gives their
+    geographic directions; and samples appended to a file keep their orientations
+    """
+    orientations = {line.split()[0]: line for line in open(
+        os.path.join(CONVERT_DIR, os.pardir, 'azdip_magic', 'azdip_magic_example.dat')) if line.strip()}
+    checked = 0
+    for k, sample in enumerate(['is031c', 'is031d']):
+        (tmp_path / 'azdip.txt').write_text(orientations[sample])
+        ipmag.azdip_magic('azdip.txt', 'samples.txt', '1', 1, 'FS-FD:SO-POM', append=k > 0,
+                          output_dir=str(tmp_path), input_dir=str(tmp_path))
+    samples = read_table(str(tmp_path / 'samples.txt')).set_index('sample')
+    assert sorted(samples.index) == ['is031c', 'is031d']
+    for line in open(os.path.join(CONVERT_DIR, 'ldeo_magic', 'ldeo_magic_example.dat')):
+        fields = line.split()
+        if len(fields) > 10 and fields[0][:-1] in samples.index and fields[1] == '.0':
+            dec, inc, geo_dec, geo_inc = [float(field) for field in fields[5:9]]
+            geo = pmag.dogeo(dec, inc, *samples.loc[fields[0][:-1], ['azimuth', 'dip']])
+            assert pmag.angle(list(geo), [geo_dec, geo_inc])[0] < 0.2
+            checked += 1
+    assert checked == 2
 
 
 @pytest.mark.parametrize('call', [
@@ -293,6 +328,14 @@ WITH_NAMING_CONVENTION = {
                                         input_dir_path=in_dir('sio_magic')),
     'sufar4': lambda con, out: convert.sufar4('sufar4-asc_magic_example.txt', sample_naming_con=con,
                                               dir_path=out, input_dir_path=in_dir('sufar_asc_magic')),
+    'ikayaki': lambda con, out: convert.ikayaki('helsinki-block.csv', samp_con=con, dir_path=out,
+                                                input_dir_path=in_dir('ikayaki_magic')),
+    'ngu': lambda con, out: convert.ngu('ngu.dat', demag='T', samp_con=con, dir_path=out,
+                                        input_dir_path=in_dir('ngu_magic')),
+    'anglia': lambda con, out: convert.anglia('ANGLIA.dat', demag='AF', samp_con=con, dir_path=out,
+                                              input_dir_path=in_dir('anglia_magic')),
+    'munich': lambda con, out: convert.munich('munich.dat', demag='AF', samp_con=con, dir_path=out,
+                                              input_dir_path=in_dir('munich_magic')),
 }
 
 
@@ -344,6 +387,14 @@ NAMING = {
                                          input_dir_path=in_dir('k15_magic')), 'tr245f'),
     'jr6_txt': (lambda con, out: convert.jr6_txt('AP12.txt', samp_con=con, input_dir_path=in_dir('jr6_magic'),
                                                  dir_path=out), 'AP12-01'),
+    'ikayaki': (lambda con, out: convert.ikayaki('helsinki-block.csv', samp_con=con,
+                                                 input_dir_path=in_dir('ikayaki_magic'), dir_path=out), 'WUL938A'),
+    'ngu': (lambda con, out: convert.ngu('ngu.dat', demag='T', samp_con=con, input_dir_path=in_dir('ngu_magic'),
+                                         dir_path=out), 'ET1.1'),
+    'anglia': (lambda con, out: convert.anglia('ANGLIA.dat', demag='AF', samp_con=con,
+                                               input_dir_path=in_dir('anglia_magic'), dir_path=out), '140-8-1A'),
+    'munich': (lambda con, out: convert.munich('munich.dat', demag='AF', samp_con=con,
+                                               input_dir_path=in_dir('munich_magic'), dir_path=out), 'MR1-1B'),
 }
 
 
@@ -361,7 +412,7 @@ def test_naming_convention_site_names(name, con, tmp_path):
     assert site == expected
 
 
-@pytest.mark.parametrize('name, con', [(name, con) for name in ('agm', 'pmd', 'utrecht', 'k15')
+@pytest.mark.parametrize('name, con', [(name, con) for name in ('agm', 'pmd', 'utrecht', 'k15', 'ngu')
                                        for con in ('4-1', '7-0', '4-x')])
 def test_naming_convention_without_a_site_name(name, con, tmp_path):
     """a 4-1 or 7-0 would leave nothing of a sample name for its site"""

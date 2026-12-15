@@ -118,7 +118,7 @@ class convert_tdt_files_to_MagIC(wx.Frame):
         bSizer1a = wx.StaticBoxSizer(wx.StaticBox(
             self.panel, wx.ID_ANY, ""), wx.VERTICAL)
         bSizer1a.Add(wx.StaticText(pnl, label=TEXT), wx.ALIGN_TOP)
-        self.experiments_names = ['Thellier', 'ATRM 6 positions', 'NLT']
+        self.experiments_names = ['Thellier', 'ATRM 6 positions']
         bSizer1a.AddSpacer(5)
         self.protocol_infos = {}
         for i in range(self.max_files):
@@ -218,7 +218,7 @@ class convert_tdt_files_to_MagIC(wx.Frame):
             self.panel, wx.ID_ANY, ""), wx.VERTICAL)
         bSizer4.Add(wx.StaticText(pnl, label=TEXT), wx.ALIGN_TOP)
         self.sample_naming_conventions = [
-            'sample=specimen', 'no. of terminate characters', 'charceter delimited']
+            'sample=specimen', 'no. of terminate characters', 'character delimited']
         bSizer4.AddSpacer(5)
         self.sample_naming = {}
         self.sample_naming_char = {}
@@ -242,7 +242,7 @@ class convert_tdt_files_to_MagIC(wx.Frame):
             self.panel, wx.ID_ANY, ""), wx.VERTICAL)
         bSizer5.Add(wx.StaticText(pnl, label=TEXT), wx.ALIGN_TOP)
         self.site_naming_conventions = [
-            'site=sample', 'no. of terminate characters', 'charceter delimited']
+            'site=sample', 'no. of terminate characters', 'character delimited']
         bSizer5.AddSpacer(5)
         self.site_naming = {}
         self.site_naming_char = {}
@@ -438,6 +438,12 @@ class convert_tdt_files_to_MagIC(wx.Frame):
                                                  samp_name_con, samp_name_chars,
                                                  site_name_con, site_name_chars, volume,
                                                  output_dir_path=self.WD)
+                if not res:
+                    dlg1 = wx.MessageDialog(None, caption="Message:", message="{} was not converted.\n{}".format(
+                        dir_path, fname), style=wx.OK | wx.ICON_ERROR)
+                    dlg1.ShowModal()
+                    dlg1.Destroy()
+                    return
                 outfiles.append(fname)
 
         # combine measurement files

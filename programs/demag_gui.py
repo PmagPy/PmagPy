@@ -85,7 +85,7 @@ import dialogs.demag_dialogs as demag_dialogs
 from dialogs import gui_theme
 import pmagpy.contribution_builder as cb
 from pmagpy.mapping import map_magic
-import help_files.demag_gui_help as dgh
+import dialogs.demag_gui_help as dgh
 
 matplotlib.rc('xtick', labelsize=10)
 matplotlib.rc('ytick', labelsize=10)

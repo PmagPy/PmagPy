@@ -3207,10 +3207,11 @@ def PintPars(datablock, araiblock, zijdblock, start, end, accept, **kwargs):
                 continue
             temperature = float(temperature)
             methods = [m.strip() for m in rec.get(meth_key, "").split(":")]
+            # the highest temperature before each check at a temperature, in the order of the checks
             if "LT-PTRM-I" in methods:
-                ptrm_starts.setdefault(temperature, peak_temp)
+                ptrm_starts.setdefault(temperature, []).append(peak_temp)
             if "LT-PTRM-Z" in methods:
-                zptrm_starts.setdefault(temperature, peak_temp)
+                zptrm_starts.setdefault(temperature, []).append(peak_temp)
             peak_temp = max(peak_temp, temperature)
 # check if even zero and infield steps
     if len(first_Z) > len(first_I):
@@ -3329,17 +3330,23 @@ def PintPars(datablock, araiblock, zijdblock, start, end, accept, **kwargs):
     infield_steps = {rec[0] for rec in first_I}
     ptrm_check = [rec for rec in ptrm_check if rec[0] in infield_steps]
     zptrm_check = [rec for rec in zptrm_check if rec[0] in infield_steps]
+    def start_of(starts, step, seen):
+        """the highest temperature before the next check at step (the checks are in the order of measurement)"""
+        k = seen.get(step, 0)
+        seen[step] = k + 1
+        previous = starts.get(step, [step])
+        return previous[min(k, len(previous) - 1)]
     if len(ptrm_check) != 0:
-        diffcum, drat_max = 0, 0
+        diffcum, drat_max, seen = 0, 0, {}
         for prec in ptrm_check:
             step = prec[0]
+            check_start = start_of(ptrm_starts, step, seen)
             endbak = end
             zend = end
             while zend > len(zijdblock) - 1:
                 zend = zend - 2  # don't count alteration that happens after this step
             # Preprocessed callers may not supply raw check records.
-            if (step < zijdblock[zend][0]
-                    and ptrm_starts.get(step, step) <= zijdblock[zend][0]):
+            if step < estep and check_start <= estep:
                 Nptrm += 1
                 for irec in first_I:
                     if irec[0] == step:
@@ -3350,15 +3357,15 @@ def PintPars(datablock, araiblock, zijdblock, start, end, accept, **kwargs):
         pars[drats_key] = (100 * abs(diffcum) / first_I[zend][3])
         pars[drat_key] = (100 * abs(drat_max) / first_I[zend][3])
     elif len(zptrm_check) != 0:
-        diffcum = 0
+        diffcum, seen = 0, {}
         for prec in zptrm_check:
             step = prec[0]
+            check_start = start_of(zptrm_starts, step, seen)
             endbak = end
             zend = end
             while zend > len(zijdblock) - 1:
                 zend = zend - 1
-            if (step < zijdblock[zend][0]
-                    and zptrm_starts.get(step, step) <= zijdblock[zend][0]):
+            if step < estep and check_start <= estep:
                 Nptrm += 1
                 for irec in first_I:
                     if irec[0] == step:
@@ -8719,13 +8726,21 @@ def sortarai(datablock, s, Zdiff, **kwargs):
             if 180. - gamma < gamma:
                 gamma = 180. - gamma
             GammaChecks.append([temp - 273., gamma])
-    for temp in Treat_PI:  # look through infield steps and find matching Z step
-        step = PISteps[Treat_PI.index(temp)]
+    zero_field = ('LT-NO', 'LT-T-Z', 'LT-PTRM-MD', 'LT-PTRM-AC')
+    for temp, step in zip(Treat_PI, PISteps):  # each pTRM check
         rec = datablock[step]
         dec = float(rec[dec_key])
         inc = float(rec[inc_key])
         st = float(rec[momkey])
-        brec = datablock[step - 1]  # take last record as baseline to subtract
+        # the baseline to subtract: the last zero-field step before the check, or the record before it
+        # (an in-field step at a higher temperature), past any checks in between
+        codes = lambda k: {code.strip() for code in datablock[k][meth_key].split(':')}
+        base = step - 1
+        while base > 0 and not codes(base) & set(zero_field):
+            if 'LT-T-I' in codes(base) and float(datablock[base][temp_key]) > temp:
+                break  # a check right after an in-field step at a higher temperature: as before
+            base -= 1
+        brec = datablock[base]
         pdec = float(brec[dec_key])
         pinc = float(brec[inc_key])
         pint = float(brec[momkey])
@@ -9892,11 +9907,30 @@ def measurements_methods(meas_data, noave):
     return SpecOuts
 
 
-def _keep_tail_check_marks_of_whole_runs(records):
+def _warn_checks_above_peak(records):
     """
-    For measurements_methods3: leave the "_tail_check" mark only on runs of
-    consecutive records with the same treatment (the replicates vspec_magic3
-    averages) in which every record is marked.
+    For measurements_methods3: warn about a pTRM check coded by the converter at a
+    temperature that no earlier record of the specimen reached, which is likely a
+    mislabelled step; it is kept as a check, as the file labels it.
+    """
+    peak = None
+    for rec in records:
+        try:
+            temperature = float(rec.get("treat_temp", ""))
+        except ValueError:
+            continue
+        if rec.get("_ptrm_check") and peak is not None and temperature > peak:
+            print('-W- {}: a pTRM check at {:g} C follows no heating to that temperature (the highest so far is '
+                  '{:g} C); it is kept as a check, as the file labels it'.format(
+                      rec.get("specimen", ""), temperature - 273, peak - 273))
+        peak = temperature if peak is None else max(peak, temperature)
+
+
+def _keep_check_marks_of_whole_runs(records):
+    """
+    For measurements_methods3: leave the "_tail_check" or "_ptrm_check" mark
+    only on runs of consecutive records with the same treatment (the replicates
+    vspec_magic3 averages) in which every record is marked.
     """
     if not records:
         return
@@ -9911,9 +9945,10 @@ def _keep_tail_check_marks_of_whole_runs(records):
         if rec is not None and state(rec) == state(run[-1]):
             run.append(rec)
             continue
-        if not all(r.get("_tail_check") for r in run):
-            for r in run:
-                r.pop("_tail_check", None)
+        for mark in ("_tail_check", "_ptrm_check"):
+            if not all(r.get(mark) for r in run):
+                for r in run:
+                    r.pop(mark, None)
         run = [rec]
 
 
@@ -9970,6 +10005,10 @@ def measurements_methods3(meas_data, noave,savelast=False):
             # ThellierTool); it is marked here and given its code after them
             if "LT-PTRM-MD" in tmpmeths:
                 rec["_tail_check"] = True
+            # likewise a pTRM check that does not follow a zero-field step at a higher temperature
+            # (e.g. two checks in a row, or one after the in-field step at its temperature)
+            if "LT-PTRM-I" in tmpmeths:
+                rec["_ptrm_check"] = True
             meths = []
             if 'LP-HYS' in tmpmeths:
                 HYS = 1  # catch these!
@@ -10022,7 +10061,16 @@ def measurements_methods3(meas_data, noave,savelast=False):
 #
 # find Thermal/infield/zerofield
 #
-                    elif float(rec["treat_temp"]) > 323:  # treatment done at  high T
+                    elif (rec is SpecRecs[0] and not TRM and 298 <= float(rec["treat_temp"]) <= 303.15
+                          and not any(code in tmpmeths for code in ("LT-T-I", "LT-PTRM-I", "LT-PTRM-MD", "LT-PTRM-Z"))
+                          and ("treat_dc_field" not in rec or str(rec["treat_dc_field"]).strip() == ""
+                               or float(rec["treat_dc_field"]) == 0)):
+                        # a first step at 25 to 30C is the NRM at room temperature (e.g. jr6 T25, 2G 25C)
+                        meths.append("LT-NO")
+                    elif 298 <= float(rec["treat_temp"]) <= 323 and any(code.startswith("LT-") for code in tmpmeths):
+                        # 25 to 50C: an NRM or a heating, as the converter coded it
+                        meths.extend(code for code in tmpmeths if code.startswith("LT-"))
+                    elif float(rec["treat_temp"]) >= 298:  # treatment done at  high T
                         if TRM == 1:
                             if "LT-T-I" not in meths:
                                 # TRM - even if zero applied field!
@@ -10094,13 +10142,14 @@ def measurements_methods3(meas_data, noave,savelast=False):
 # first look for replicate measurements
 #
         Ninit = len(NewSpecs)
+        _warn_checks_above_peak(NewSpecs)
         if savelast:
             NewSpecs=NewSpecs[-1] # just keep thelast one
         elif not noave:
             # vspec_magic3 averages each run of consecutive records with the same treatment and
             # keeps the last record of the run; it is a tail check only if every record of the
             # run is one (a zero-field step and the tail check after it are averaged together)
-            _keep_tail_check_marks_of_whole_runs(NewSpecs)
+            _keep_check_marks_of_whole_runs(NewSpecs)
             # averages replicate measurements, returns treatment keys that are
             # being used
             vdata, treatkeys = vspec_magic3(NewSpecs)
@@ -10304,6 +10353,9 @@ def measurements_methods3(meas_data, noave,savelast=False):
                             methcodes = methcodes + "LT-PTRM-Z"
                             meths = methcodes.split(":")
                             pTRM = 1
+                    if rec.pop("_ptrm_check", False) and "LT-T-I" in meths:
+                        meths[meths.index("LT-T-I")] = "LT-PTRM-I"
+                        pTRM = 1
                     methcodes = ""
                     for meth in meths:
                         methcodes = methcodes + meth.strip() + ":"
@@ -10339,6 +10391,7 @@ def measurements_methods3(meas_data, noave,savelast=False):
                     NewSpecs[0]["method_codes"] = methcode[:-1]
                 else:
                     IZorZI = ""  # first measurement is NRM and not one of a pair
+                zero_field_temps = [float(NewSpecs[0]["treat_temp"])] if "LT-T-Z" in methbak else []
                 for k in range(1, len(NewSpecs)):  # hunt through measurements again
                     rec = NewSpecs[k]
                     tmp = rec["method_codes"].split(":")
@@ -10346,6 +10399,12 @@ def measurements_methods3(meas_data, noave,savelast=False):
                     for meth in tmp:
                         # get this guys method codes
                         meths.append(meth.strip())
+                    # an in-field step at a temperature of a zero-field step still to come
+                    new_temp = float(rec["treat_temp"]) not in zero_field_temps and any(
+                        "LT-T-Z" in later["method_codes"].split(":") and
+                        float(later["treat_temp"]) == float(rec["treat_temp"]) for later in NewSpecs[k + 1:])
+                    if "LT-T-Z" in meths:
+                        zero_field_temps.append(float(rec["treat_temp"]))
     #
     # check if this start a new temperature step of a infield/zerofield pair
     #
@@ -10360,7 +10419,8 @@ def measurements_methods3(meas_data, noave,savelast=False):
                             IZorZI = "LP-PI-TRM-ZI"
                             ZI = 1  # at least one ZI pair
                     # new pair after out of sequence PTRM check?
-                    elif float(rec["treat_temp"]) > float(rec_bak["treat_temp"]) and "LT-PTRM-I" in methbak and IZorZI != "LP-PI-TRM-ZI":
+                    elif float(rec["treat_temp"]) > float(rec_bak["treat_temp"]) and "LT-PTRM-I" in methbak and (
+                            IZorZI != "LP-PI-TRM-ZI" or ("LT-T-I" in meths and new_temp)):
                         if "LT-T-I" in meths:  # infield of this pair
                             IZorZI = "LP-PI-TRM-IZ"
                             IZ = 1  # at least one IZ pair
@@ -10506,7 +10566,8 @@ def measurements_methods3(meas_data, noave,savelast=False):
         num+=1
         SpecOutsNoColons.append(rec)
     for rec in SpecOutsNoColons:
-        rec.pop("_tail_check", None)  # a mark not used (e.g. outside a Thellier experiment)
+        rec.pop("_tail_check", None)  # marks not used (e.g. outside a Thellier experiment)
+        rec.pop("_ptrm_check", None)
     return SpecOutsNoColons
 
 

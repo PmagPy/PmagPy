@@ -214,15 +214,28 @@ class Test2gBin(unittest.TestCase):
         samp = table(self.out, 'samples').iloc[0]
         self.assertAlmostEqual(samp.azimuth, (17 - 0.9) % 360, places=5)
 
-    def test_unusual_header(self):
-        # a header whose fields are not where they are in other 2G files (here two bytes are
-        # inserted after the volume, as in one known file, 160-1 of Paleomagnetism.org issue 72):
-        # it is not read, and the conversion stops with a message, rather than guessing
+    def test_header_with_two_more_bytes(self):
+        # some versions of the 2G software write two more bytes for the volume and for the declination
+        # correction (e.g. the files of doi.org/10.5281/zenodo.10914408), and the length of the record
+        # in its byte 3: the same header, read from the other layout
         data = read_bytes(MN001)
         start = header_start(data)
         head = data[start:start + 137]
-        unusual = head[:3] + b'\x88' + head[4:19] + b'\x00\x00' + head[19:] + b'\x00\x00'
-        self.write(data[:start] + unusual + data[start + 137:])
+        self.write(data[:start] + head[:3] + b'\x88' + head[4:19] + b'\x00\x00' + head[19:] + b'\x00\x00' +
+                   data[start + 137:])
+        header, steps = convert._2g_bin_read(os.path.join(self.out, 'changed.dat'))
+        expected, expected_steps = convert._2g_bin_read(MN001)
+        for key in ('name', 'volume', 'azimuth', 'dip', 'bed_dip_direction', 'bed_dip', 'dec_corr', 'date'):
+            self.assertEqual(header[key], expected[key])
+        self.assertEqual(steps, expected_steps)
+
+    def test_unusual_header(self):
+        # a header whose date is in another place is not read, and the conversion stops with a
+        # message, rather than guessing where the other fields are
+        data = read_bytes(MN001)
+        start = header_start(data)
+        head = data[start:start + 137]
+        self.write(data[:start] + head[:19] + b'\x00' * 4 + head[19:] + data[start + 137:])
         with self.assertRaises(convert._TwoGBinHeaderError):
             convert._2g_bin_read(os.path.join(self.out, 'changed.dat'))
         ok, msg, printed = self.run_2g('changed.dat')
@@ -501,6 +514,42 @@ class Test2gAsc(unittest.TestCase):
         # sampling method codes on the samples, lab protocols on the specimens
         self.assertEqual(samp.method_codes, 'FS-FD:SO-POM')
         self.assertIn('LP-DIR', table(self.out, 'specimens').method_codes[0])
+
+    def test_path_position_and_encoding(self):
+        # a path as the file name, a position, and a file saved by a spreadsheet in Latin-1 with a
+        # column added after each of the first columns
+        with open(os.path.join(ASC, 'DR3B.asc'), encoding='latin-1') as f:
+            lines = f.read().rstrip('\n').split('\n')
+        added = ['', '', '', 'B (mT)'] + ['#\xbfNOMBRE?'] * (len(lines) - 4)
+        path = os.path.join(self.out, 'DR3B.asc')
+        with open(path, 'w', encoding='latin-1') as f:
+            for line, cell in zip(lines, added):
+                fields = line.split('\t')
+                f.write('\t'.join(fields[:2] + [cell] + fields[2:]) + '\n')
+        ok, msg = convert._2g_asc(dir_path=self.out, mag_file=path, lat=10, lon=20)
+        self.assertTrue(ok, msg)
+        meas = table(self.out, 'measurements')
+        self.assertEqual(set(meas.specimen), {'DR3B'})
+        self.assertEqual(float(meas.dir_dec[0]), float(lines[4].split('\t')[2]))
+        self.assertAlmostEqual(table(self.out, 'specimens').volume[0], 10e-6)
+        site, location = table(self.out, 'sites').iloc[0], table(self.out, 'locations').iloc[0]
+        self.assertEqual((site.lat, site.lon), (10, 20))
+        self.assertEqual((location.lat_s, location.lat_n, location.lon_w, location.lon_e), (10, 10, 20, 20))
+
+    def test_size_in_grams(self):
+        # the header gives the unit of the size in its columns CC and GM
+        with open(os.path.join(ASC, 'DR3B.asc'), encoding='latin-1') as f:
+            lines = f.read().split('\n')
+        names, values = lines[1].split('\t'), lines[2].split('\t')
+        values[names.index('SIZE')], values[names.index('CC')], values[names.index('GM')] = '0.12', '0', '1'
+        lines[2] = '\t'.join(values)
+        with open(os.path.join(self.out, 'DR3B.asc'), 'w', encoding='latin-1') as f:
+            f.write('\n'.join(lines))
+        ok, msg = convert._2g_asc(dir_path=self.out, input_dir=self.out, mag_file='DR3B.asc')
+        self.assertTrue(ok, msg)
+        specimen = table(self.out, 'specimens').iloc[0]
+        self.assertAlmostEqual(specimen.weight, 1.2e-4)
+        self.assertFalse(specimen.get('volume', '') > 0 if specimen.get('volume', '') != '' else False)
 
     def test_alternating_field_and_savelast(self):
         name = 'OK3_15af.asc'
