@@ -10356,6 +10356,9 @@ def ldeo(magfile, dir_path=".", input_dir_path="",
 
 ## LIVDB conversion
 
+# the protocol of a modified Shaw experiment (Rolph and Shaw, 1985; Tsunakawa and Shaw, 1994)
+_LIVDB_SHAW_PROTOCOLS = "LP-PI-TRM:LP-PI-AFAF:LP-PI-ALT-AFARM"
+
 def _livdb_day_first(dates):
     """
     Order of day and month in a set of dates separated by / or -.
@@ -10533,6 +10536,9 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
     # TH-PI-IZZI+ [November 2013, rshaar]
     # MW-PI-C++ [November 2013, rshaar]
     # MW-PI-IZZI+ ]November 2013, rshaar]
+    # AF-D with the stages of a modified Shaw experiment named in the remarks (NRM0, ACQ0, ARM0, TRM1, ARM1,
+    # TRM2, ARM2), coded LP-PI-TRM:LP-PI-AFAF:LP-PI-ALT-AFARM; the temperature and field of the TRM are read
+    # from the comment of the header ("10uT at 600C")
     #
     # Other protocols should be tested before use.
     #
@@ -10857,6 +10863,37 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
                                   "are used, and the power integrals are left out".format(specimen.strip()))
                         header_line = Data[specimen][Experiment_Type]['header_data']
                         experiment_treatments, lab_treatments = [], []
+                        # a modified Shaw experiment: an AF-D experiment whose remarks name its stages (NRM0, ACQ0,
+                        # ARM0, TRM1, ARM1, TRM2, ARM2); the TRM, its temperature and field, is given in the comment
+                        remarks = [line['Measurement Remark'].strip().strip('"')
+                                   for line in Data[specimen][Experiment_Type]['meas_data']]
+                        shaw = Experiment_Type == 'AF-D' and any(re.fullmatch('TRM[0-9]', r) for r in remarks) and \
+                            all(re.fullmatch('(NRM|ACQ|ARM|TRM)[0-9]', r) for r in remarks)
+                        shaw_trm, shaw_bias = None, None
+                        if shaw:
+                            trm = re.search(r'([0-9.]+)\s*(uT|\u00b5T|microT)\s*at\s*([0-9.]+)\s*C',
+                                            header_line['Specimen/Experiment Comment'])
+                            if trm:
+                                shaw_trm = (float(trm[1]), float(trm[3]))
+                            else:
+                                print("-W- specimen {}: the field and temperature of the TRM of the Shaw experiment are "
+                                      "not in the comment ('{}'), and are left blank".format(
+                                          specimen.strip(), header_line['Specimen/Experiment Comment']))
+                            acquisition = [line for line in Data[specimen][Experiment_Type]['meas_data']
+                                           if line['Measurement Remark'].strip().strip('"')[:3] == 'ACQ' and
+                                           float(line['Applied field Intensity'] or 0)]
+                            if acquisition:
+                                last = acquisition[-1]
+                                shaw_bias = (float(last['Applied field Intensity']), last['Applied field Dec'],
+                                             last['Applied field Inc'], float(last['AF Demag/Remag Peak Field'] or 0))
+                            stages = [r[:3] for k, r in enumerate(remarks) if k == 0 or r != remarks[k - 1]]
+                            restarts = [r for k, (r, line) in enumerate(zip(remarks, Data[specimen][Experiment_Type]['meas_data']))
+                                        if k and r == remarks[k - 1] and line['Step Type'].strip() == 'NRM']
+                            if stages != ['NRM', 'ACQ', 'ARM', 'TRM', 'ARM', 'TRM', 'ARM'] or restarts:
+                                print("-W- specimen {}: the stages of the Shaw experiment are not in the usual order "
+                                      "(NRM, ACQ, ARM, TRM, ARM, TRM, ARM){}; check the codes of its steps".format(
+                                          specimen.strip(), ", and a stage starts again within " + restarts[0]
+                                          if restarts else ""))
                         measurement_running_number = 0
                         for i in range(len(Data[specimen][Experiment_Type]['meas_data'])):
                             meas_line = Data[specimen][Experiment_Type]['meas_data'][i]
@@ -11195,7 +11232,46 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
                             # AF demagnetization
                             # -----------------------------------
 
-                            if Experiment_Type in ['AF-D']:
+                            if Experiment_Type in ['AF-D'] and shaw:
+                                # a modified Shaw experiment, in the stages that the remarks name
+                                stage = meas_line['Measurement Remark'].strip().strip('"')[:3]
+                                first_of_stage = (i == 0 or Data[specimen][Experiment_Type]['meas_data'][i - 1][
+                                    'Measurement Remark'].strip().strip('"') != meas_line['Measurement Remark'].strip().strip('"'))
+                                lab_protocols_string = _LIVDB_SHAW_PROTOCOLS
+                                field = float(meas_line['Applied field Intensity'] or 0)
+                                peak = float(meas_line['AF Demag/Remag Peak Field'] or 0)
+                                MagRec[treat_temp_col] = '273'
+                                if stage == 'NRM':
+                                    lab_treatment = "LT-NO:LP-DIR-AF" if first_of_stage or float(treatment) == 0 \
+                                        else "LT-AF-Z:LP-DIR-AF"
+                                elif stage == 'ACQ' and field:
+                                    lab_treatment = "LT-AF-I:LP-ARM"
+                                elif stage == 'TRM' and first_of_stage and not field and not peak:
+                                    lab_treatment = "LT-T-I:LP-TRM-AFD"
+                                    MagRec[ac_field_col] = '0'
+                                    if shaw_trm:
+                                        MagRec[treat_temp_col] = "%.2f" % (shaw_trm[1] + 273)
+                                        MagRec[dc_field_col] = '%8.3e' % (shaw_trm[0] * 1e-6)
+                                        MagRec[dc_field_phi_col], MagRec[dc_field_theta_col] = '', ''
+                                elif first_of_stage:
+                                    # the ARM given before its demagnetization; where this line gives no field,
+                                    # in the peak and bias fields of the last ARM acquisition step of the specimen
+                                    lab_treatment = "LT-AF-I:LP-ARM-AFD"
+                                    if not field and shaw_bias:
+                                        MagRec[dc_field_col] = '%8.3e' % (shaw_bias[0] * 1e-6)
+                                        MagRec[dc_field_phi_col], MagRec[dc_field_theta_col] = shaw_bias[1:3]
+                                        MagRec[ac_field_col] = '%8.3e' % (shaw_bias[3] * 1e-3)
+                                        MagRec[meas_descr_col] = "the fields of the last ARM acquisition step"
+                                else:
+                                    lab_treatment = "LT-AF-Z:" + ("LP-TRM-AFD" if stage == 'TRM' else "LP-ARM-AFD")
+                                if field and lab_treatment.startswith('LT-AF-I'):
+                                    MagRec[dc_field_col] = '%8.3e' % (field * 1e-6)
+                                    MagRec[dc_field_phi_col] = meas_line['Applied field Dec']
+                                    MagRec[dc_field_theta_col] = meas_line['Applied field Inc']
+                                MagRec[meas_descr_col] = '; '.join(
+                                    x for x in ('Shaw stage ' + meas_line['Measurement Remark'].strip().strip('"'),
+                                                MagRec.get(meas_descr_col)) if x)
+                            elif Experiment_Type in ['AF-D']:
                                 # the NRM step (found above, or a peak field of 0) is LT-NO
                                 lab_protocols_string = "LP-DIR-AF"
                                 if lab_treatment == "LT-NO" or float(treatment) == 0:
@@ -11312,6 +11388,10 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
     # -------------------------------------------
 
     meas_out = pmag.resolve_file_name(meas_out, output_dir_path)
+    # every record has every column: magic_write takes the columns of the first
+    for rec in MagRecs:
+        for key in measurement_headers:
+            rec.setdefault(key, '')
     pmag.magic_write(meas_out, MagRecs, meas_type)
 
     # -------------------------------------------
