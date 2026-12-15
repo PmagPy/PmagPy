@@ -3803,7 +3803,6 @@ def generic(magfile="", dir_path=".", meas_file="measurements.txt",
 _COL_ASSUMED_VOLUMES = {'ANU': 10, 'JR5': 10, 'JR6': 10, 'CENIEH': 10, 'CENIEHREG': 10,
                         'MUNICH': 10, 'XIAN': 10, 'RS3': 1}
 _COL_PROTOCOLS = {'thermal': 'LP-DIR-T', 'alternating': 'LP-DIR-AF'}
-_COL_STEP_CODES = {'thermal': 'LT-T-Z', 'alternating': 'LT-AF-Z'}
 _COL_STEP_UNITS = {'thermal': 'K', 'alternating': 'T'}
 
 
@@ -3817,26 +3816,57 @@ def _col_demag_type(value):
     return None
 
 
+def _col_label_type(label):
+    """the demagnetization type given by a step label (20mT, AF 40; 350C, T350, TT 350), or None"""
+    label = str(label).strip()
+    if re.search(r'mT$', label, re.I) or re.match(r'AF', label, re.I):
+        return 'alternating'
+    if re.search(r'\d\s*(°|º)?C$', label, re.I) or re.match(r'(TT|TH|T)\s*\d', label, re.I):
+        return 'thermal'
+    return None
+
+
 def _col_type_from_labels(steps):
-    """the demagnetization type given by the units of the step labels (20mT, AF 40; 350C, T350), or None"""
-    types = set()
-    for step in steps:
-        label = str(step['step']).strip()
-        if re.search(r'mT$', label, re.I) or re.match(r'AF', label, re.I):
-            types.add('alternating')
-        elif re.search(r'\d\s*(°|º)?C$', label, re.I) or re.match(r'T\s*\d', label, re.I):
-            types.add('thermal')
-    return types.pop() if len(types) == 1 else None
+    """the demagnetization type of the first step whose label gives one, or None"""
+    return next((kind for kind in (_col_label_type(step['step']) for step in steps) if kind), None)
 
 
 def _col_step_value(label):
     """the first number in a step label, in degrees C or mT; 0 for the NRM (NRM, an empty
-    label, or a type without a number such as AF); None for other labels without a number"""
+    label, or a type without a number such as AF); None for other labels without a number.
+    A minus sign counts only at the start of the label (-196, and not TT-350)"""
     label = str(label).strip()
     number = re.search(r'\d*\.?\d+', label)
     if number is None:
         return 0. if re.match(r'^(NRM|N|AF|A|TH|T|)$', label, re.I) else None
-    return float(number.group(0))
+    negative = re.match(r'[-\u2212]\s*$', label[:number.start()])
+    return -float(number.group(0)) if negative else float(number.group(0))
+
+
+def _col_treatments(spec, demag_type, use_labels=True):
+    """the type, value (degrees C or mT), treat_temp, treat_ac_field and step code of each step.
+    The type of a step is the one its label gives, else the type of the specimen. A type given in
+    the file applies to every step, unless the labels show both types: some laboratories write
+    alternating fields as T 50. The NRM has the type of the step after it. CIT files (format
+    CALTECH) give alternating fields in gauss."""
+    label_types = {_col_label_type(step['step']) for step in spec['steps']} - {None}
+    use_labels = use_labels and (not _col_demag_type(spec.get('demagnetizationType')) or len(label_types) == 2)
+    treatments = []
+    for k, step in enumerate(spec['steps']):
+        kind = (_col_label_type(step['step']) if use_labels else None) or demag_type
+        value = _col_step_value(step['step'])
+        if kind == 'alternating':
+            value = abs(value) / (10. if spec.get('format') == 'CALTECH' else 1.)
+        if value == 0 or (kind == 'thermal' and k == 0 and 0 < value <= 25):
+            treatments.append((kind, 0., 273., 0., 'LT-NO'))
+        elif kind == 'thermal':
+            treatments.append((kind, value, value + 273., 0., 'LT-LT-Z' if value < 0 else 'LT-T-Z'))
+        else:
+            treatments.append((kind, value, 273., round(value * 1e-3, 12), 'LT-AF-Z'))
+    for k in range(len(treatments) - 2, -1, -1):
+        if treatments[k][4] == 'LT-NO' and not (use_labels and _col_label_type(spec['steps'][k]['step'])):
+            treatments[k] = (treatments[k + 1][0],) + treatments[k][1:]
+    return treatments
 
 
 def _col_round(value, reference):
@@ -3879,18 +3909,15 @@ def _col_fit_steps(steps, fit):
     return indices, ambiguous
 
 
-def _col_excluded_steps(steps, fits, demag_type=None):
+def _col_excluded_steps(steps, fits, treatments):
     """the steps (indices) written with quality b, so that the fits can be re-made from the
     measurements: hidden steps, and steps that a fit does not use although they are between its
     first and last step, or have a treatment within its range (a repeated step measured after
     the fit, for example). A step that a fit uses is not excluded; if another fit leaves it out
     (or the steps of a fit are ambiguous), the specimen is returned as a conflict. The treatments
-    are compared as in the measurements table: the NRM (a step of 0, or a first thermal step at
-    or below 25 degrees C) is 0."""
+    (treatments, from _col_treatments) are compared within a demagnetization type; the NRM is 0
+    in either type."""
     skipped, used, conflict = set(), set(), False
-    values = [_col_step_value(step['step']) for step in steps]
-    if values and demag_type == 'thermal' and values[0] is not None and values[0] <= 25:
-        values[0] = 0.
     for fit in fits:
         indices, ambiguous = _col_fit_steps(steps, fit)
         conflict = conflict or ambiguous
@@ -3898,11 +3925,13 @@ def _col_excluded_steps(steps, fits, demag_type=None):
             continue
         used.update(indices)
         skipped.update(k for k in range(min(indices), max(indices) + 1) if k not in indices)
-        in_fit = [values[k] for k in indices if values[k] is not None]
-        if in_fit:
-            low, high = min(in_fit), max(in_fit)
-            skipped.update(k for k, value in enumerate(values)
-                           if k not in indices and value is not None and low <= value <= high)
+        for kind in _COL_PROTOCOLS:
+            in_fit = [treatments[k] for k in indices if treatments[k][0] == kind or treatments[k][4] == 'LT-NO']
+            if in_fit and (any(treat[4] != 'LT-NO' for treat in in_fit) or len(in_fit) == len(indices)):
+                low, high = min(treat[1] for treat in in_fit), max(treat[1] for treat in in_fit)
+                # the NRM is in the range of a fit that starts at 0, not of one that starts at -196
+                skipped.update(k for k, treat in enumerate(treatments) if k not in indices and
+                               (low == 0 if treat[4] == 'LT-NO' else treat[0] == kind) and low <= treat[1] <= high)
     hidden = {k for k, step in enumerate(steps) if step.get('visible') is False}
     return (skipped | hidden) - used, conflict or bool(skipped & used)
 
@@ -4105,7 +4134,9 @@ def col(mag_file="", dir_path=".", input_dir_path="",
     --------
     Demagnetization type:
         The type of a specimen is the one in its file, else the one its step
-        labels show, else demag. For a type from demag, a warning is printed
+        labels show, else demag. A specimen whose labels show both types
+        (20mT, AF 40; 350C, T350) has alternating field and thermal steps; a
+        fit over both has no step range, and its description gives the steps. For a type from demag, a warning is printed
         for thermal specimens with no step above 200 and for alternating field
         specimens with steps above 300.
 
@@ -4115,7 +4146,9 @@ def col(mag_file="", dir_path=".", input_dir_path="",
         no treatment (e.g. 'nrn', 'CHT') are left out, with a warning and a
         note in the description of the specimen. A step of 0, or a first
         thermal step at or below 25 degrees C, is the NRM (LT-NO); the other
-        steps are LT-T-Z or LT-AF-Z, and every step has LP-DIR-T or LP-DIR-AF.
+        steps are LT-T-Z, LT-LT-Z (below 0, e.g. -196) or LT-AF-Z, and every
+        step has LP-DIR-T or LP-DIR-AF. The alternating fields of specimens
+        imported from CIT files (format CALTECH) are in gauss.
         Steps without heating have treat_temp 273 K. The vectors are in
         microA/m, in specimen coordinates (x north, y east, z down):
         magn_volume (A/m) is written for every step and magn_moment (Am^2)
@@ -4288,13 +4321,15 @@ def col(mag_file="", dir_path=".", input_dir_path="",
             demag_type = _col_demag_type(given)
             values = [_col_step_value(step['step']) for step in spec['steps']]
             values = [v for v in values if v is not None]
+            if demag_type == 'alternating' and spec.get('format') == 'CALTECH':
+                values = [v / 10. for v in values]
             if values and demag_type == 'thermal' and max(values) <= 200:
                 unlikely.append('{} (thermal, steps to {:g})'.format(name, max(values)))
             elif values and demag_type == 'alternating' and max(values) > 300:
                 unlikely.append('{} (alternating field, steps to {:g})'.format(name, max(values)))
         if demag_type is None:
             untyped.append(name)
-        entry['type'] = demag_type
+        entry['type'], entry['given'] = demag_type, bool(given)
         filled = dict(spec)
         # steps whose label gives no treatment (e.g. 'nrn', 'CHT') are left out, with a note
         readable = [step for step in spec['steps'] if _col_step_value(step['step']) is not None]
@@ -4345,16 +4380,6 @@ def col(mag_file="", dir_path=".", input_dir_path="",
             bed_dip = float(spec['beddingDip'])
         return azimuth, dip, bed_dip_direction, bed_dip
 
-    def treatment(demag_type, label, k):
-        """treat_temp, treat_ac_field and the step code of a step, or None for an unreadable label"""
-        value = _col_step_value(label)
-        if value is None:
-            return None
-        nrm = value == 0 or (demag_type == 'thermal' and k == 0 and value <= 25)
-        treat_temp = value + 273. if demag_type == 'thermal' and not nrm else 273.
-        treat_ac_field = round(value * 1e-3, 12) if demag_type == 'alternating' else 0.
-        return treat_temp, treat_ac_field, 'LT-NO' if nrm else _COL_STEP_CODES[demag_type]
-
     SpecRecs, MeasRecs = [], []
     samples, sites, sample_orientations, conflicts, skip_conflicts = {}, {}, {}, [], []
     site_conflicts, unmatched = {}, []
@@ -4362,7 +4387,9 @@ def col(mag_file="", dir_path=".", input_dir_path="",
     for entry in copies:
         spec, fits, demag_type = entry['spec'], entry['fits'], entry['type']
         name = spec['name']
-        protocol = _COL_PROTOCOLS[demag_type]
+        treatments = _col_treatments(spec, demag_type, use_labels=not entry['given'])
+        protocol = _col_join(_COL_PROTOCOLS[treat[0]] for treat in treatments)
+        entry['protocol'] = protocol
         sample = spec.get('sample') or name
         if samp_con == "":
             site = entry['collection']
@@ -4418,31 +4445,23 @@ def col(mag_file="", dir_path=".", input_dir_path="",
         sites.setdefault(site, []).append((spec, protocol))
 
         # measurements: one experiment per copy of a specimen
-        experiment = name + '_' + protocol
+        experiment = name + '_' + protocol.replace(':', '_')
         experiments[experiment] = experiments.get(experiment, 0) + 1
         if experiments[experiment] > 1:
             experiment += '_{}'.format(experiments[experiment])
         written = [fit for fit in fits if not (fit.get('fitted') and fit['type'] == 'TAU1')]
-        excluded, conflict = _col_excluded_steps(spec['steps'], fits if interpretations else [], demag_type)
+        excluded, conflict = _col_excluded_steps(spec['steps'], fits if interpretations else [], treatments)
         if conflict:
             skip_conflicts.append(name)
-        treatments = []
         for k, step in enumerate(spec['steps']):
-            treat = treatment(demag_type, step['step'], k)
-            if treat is None:
-                message = '{} ({}): the treatment of step {} could not be read'.format(
-                    name, entry['collection'], step['step'])
-                print(message)
-                return False, message
-            treatments.append(treat)
-            treat_temp, treat_ac_field, step_code = treat
+            kind, _, treat_temp, treat_ac_field, step_code = treatments[k]
             length = math.sqrt(step['x'] ** 2 + step['y'] ** 2 + step['z'] ** 2)
             moment, magnetization = _col_magnetization(spec, length)
             MeasRec = {'measurement': '{}-{}'.format(experiment, k + 1), 'experiment': experiment,
                        'specimen': name, 'sequence': str(len(MeasRecs) + 1), 'treat_step_num': str(k + 1),
                        'quality': 'b' if k in excluded else 'g', 'standard': 'u',
                        'treat_temp': treat_temp, 'treat_ac_field': treat_ac_field, 'meas_temp': 273.,
-                       'method_codes': step_code + ':' + protocol, 'citations': citations,
+                       'method_codes': step_code + ':' + _COL_PROTOCOLS[kind], 'citations': citations,
                        'software_packages': version_num}
             if length > 0:  # a vector of length 0 has no direction
                 dec, inc = _col_direction(step)[:2]
@@ -4458,14 +4477,22 @@ def col(mag_file="", dir_path=".", input_dir_path="",
             MeasRecs.append(MeasRec)
 
         # specimens: one record, or one per stored fit and coordinate system
-        unit = _COL_STEP_UNITS[demag_type]
-        column = 0 if demag_type == 'thermal' else 1
-
         def step_range(indices):
-            values = [treatments[k][column] for k in indices]
+            """the range of the treatments, and a note instead of it if they are of two types"""
+            kinds = {treatments[k][0] for k in indices if treatments[k][4] != 'LT-NO'}
+            if len(kinds) > 1:
+                ranges = []
+                for kind, label, unit in (('alternating', 'alternating field', 'mT'), ('thermal', 'thermal', '°C')):
+                    values = [treatments[k][1] for k in indices
+                              if treatments[k][0] == kind and treatments[k][4] != 'LT-NO']
+                    ranges.append('{} {:g} to {:g} {}'.format(label, min(values), max(values), unit))
+                return {}, ['steps over two demagnetization types, so no single step range: ' + ' and '.join(ranges)]
+            kind = kinds.pop() if kinds else demag_type
+            values = [treatments[k][2 if kind == 'thermal' else 3] for k in indices]
             if not values:
-                return {'meas_step_unit': unit}
-            return {'meas_step_min': min(values), 'meas_step_max': max(values), 'meas_step_unit': unit}
+                return {'meas_step_unit': _COL_STEP_UNITS[kind]}, []
+            return {'meas_step_min': min(values), 'meas_step_max': max(values),
+                    'meas_step_unit': _COL_STEP_UNITS[kind]}, []
 
         volume = _col_volume(spec)
         base = {'specimen': name, 'sample': sample, 'experiments': experiment,
@@ -4480,9 +4507,10 @@ def col(mag_file="", dir_path=".", input_dir_path="",
         if name in unreadable:
             specimen_notes.append('steps left out, as their labels give no treatment: ' + ', '.join(unreadable[name]))
         if not (interpretations and written):
-            SpecRec = dict(base, method_codes=protocol, **step_range(range(len(treatments))))
-            if specimen_notes:
-                SpecRec['description'] = '; '.join(specimen_notes)
+            steps_range, range_notes = step_range(range(len(treatments)))
+            SpecRec = dict(base, method_codes=protocol, **steps_range)
+            if specimen_notes or range_notes:
+                SpecRec['description'] = '; '.join(specimen_notes + range_notes)
             SpecRecs.append(SpecRec)
             continue
         components = []
@@ -4498,7 +4526,9 @@ def col(mag_file="", dir_path=".", input_dir_path="",
             else:
                 fit_code = 'DE-BFL'
             indices = _col_fit_steps(spec['steps'], fit)[0]
-            fit_notes = list(specimen_notes)
+            steps_range, range_notes = step_range(indices)
+            fit_protocol = _col_join(_COL_PROTOCOLS[treatments[k][0]] for k in indices) or protocol
+            fit_notes = specimen_notes + range_notes
             if len(indices) < len(fit['steps']):
                 if name not in unmatched:
                     unmatched.append(name)
@@ -4511,7 +4541,7 @@ def col(mag_file="", dir_path=".", input_dir_path="",
             FitRec = dict(base, dir_comp=group if count == 0 else '{}_{}'.format(group, count + 1),
                           dir_n_measurements=str(len(indices)), result_quality='g',
                           software_packages='Paleomagnetism.org {}'.format(fit.get('version') or '').strip(),
-                          **step_range(indices))
+                          **steps_range)
             if _col_is_set(fit.get('MAD')):
                 FitRec['dir_mad_anc' if fit['anchored'] else 'dir_mad_free'] = round(float(fit['MAD']), 4)
             center = fit['specimen'].get('centerMass')
@@ -4530,7 +4560,7 @@ def col(mag_file="", dir_path=".", input_dir_path="",
                 dec, inc = frame_directions[frame]
                 SpecRec['dir_dec'], SpecRec['dir_inc'] = round(dec, 4), round(inc, 4)
                 SpecRec['dir_tilt_correction'] = str(tilt_correction)
-                SpecRec['method_codes'] = ':'.join([protocol, fit_code, frame_code])
+                SpecRec['method_codes'] = ':'.join([fit_protocol, fit_code, frame_code])
                 notes = []
                 if fit['type'] == 'TAU3':
                     notes.append('pole to the best-fit plane ' + (
@@ -4577,7 +4607,7 @@ def col(mag_file="", dir_path=".", input_dir_path="",
         azimuth, dip, bed_dip_direction, bed_dip = sample_orientations[sample]
         SampRec = {'sample': sample, 'site': rec['site'], 'citations': citations,
                    'geologic_classes': classes([spec.get('geology') for spec in members]),
-                   'method_codes': _col_join([protocol for _, protocol in rec['specimens']] +
+                   'method_codes': _col_join([code for _, protocol in rec['specimens'] for code in protocol.split(':')] +
                                              meth_code.split(':'))}
         for key, value in (('azimuth', azimuth), ('dip', dip), ('bed_dip_direction', bed_dip_direction),
                            ('bed_dip', bed_dip)):
@@ -4609,7 +4639,7 @@ def col(mag_file="", dir_path=".", input_dir_path="",
         SiteRec = {'site': site, 'location': location, 'citations': citations,
                    'geologic_classes': classes([spec.get('geology') for spec in specs]),
                    'geologic_types': geologic_types,
-                   'method_codes': _col_join([protocol for _, protocol in members])}
+                   'method_codes': _col_join(code for _, protocol in members for code in protocol.split(':'))}
         position = _col_mean_position([(spec.get('latitude'), spec.get('longitude')) for spec in specs])
         if position:
             SiteRec['lat'], SiteRec['lon'] = position
@@ -4622,7 +4652,7 @@ def col(mag_file="", dir_path=".", input_dir_path="",
     specs = [entry['spec'] for entry in copies]
     LocRec = {'location': location, 'location_type': location_type or _col_location_type(specs),
               'geologic_classes': classes([spec.get('geology') for spec in specs]),
-              'method_codes': _col_join([_COL_PROTOCOLS[entry['type']] for entry in copies]),
+              'method_codes': _col_join(code for entry in copies for code in entry['protocol'].split(':')),
               'citations': citations, 'description': 'All sites of the study'}
     if _col_join([spec.get('lithology') for spec in specs]) or lithologies:
         LocRec['lithologies'] = _col_join([spec.get('lithology') for spec in specs]) or lithologies
