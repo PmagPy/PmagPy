@@ -2883,10 +2883,12 @@ def cit(dir_path=".", input_dir_path="", magfile="", user="", meas_file="measure
             sites.append(site)
             SiteRecs.append(SiteRec)
 
-    if not MeasRecs:
+    if not MeasRecs and skipped:
         message = 'no measurements read: the treatments of the lines are not understood'
         print(message)
         return False, message
+    if not MeasRecs:
+        print('-I- the specimen files hold no measurements; only the orientations are written')
     lost = sorted(set(skipped) - {rec['specimen'] for rec in MeasRecs})
     if lost:
         print('Warning: no line of {} specimen(s) was read: {}'.format(len(lost), ', '.join(lost)))
