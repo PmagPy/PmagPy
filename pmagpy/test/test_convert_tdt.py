@@ -6,6 +6,8 @@ measurements.
 import os
 import unittest
 
+import numpy as np
+
 from pmagpy import pmag
 from pmagpy import contribution_builder as cb
 from pmagpy import convert_2_magic as convert
@@ -395,6 +397,50 @@ class TestTdtRows(unittest.TestCase):
         self.assertTrue(res, df)
         self.assertTrue('magn_moment' not in df.columns or df['magn_moment'].isna().all())
         self.assertEqual(list(df['magn_volume'].astype(float)), [1.0] + [0.5 + 0.1 * k for k in range(7)])
+
+
+class TestTdtChecksOutOfOrder(unittest.TestCase):
+    """pTRM checks that do not follow the usual order."""
+
+    def test_ptrm_checks_out_of_order(self):
+        """two pTRM checks in a row, and one right after the in-field step, as in published files, stay checks"""
+        steps = STEPS + [('100.12', '0.9', '15', '45'), ('200.12', '0.9', '15', '45'),
+                         ('400.00', '0.4', '16', '46'), ('400.11', '1.1', '17', '47'), ('400.12', '1.1', '17', '47'),
+                         ('500.00', '0.2', '18', '48')]
+        res, df, _ = _convert_text({'AB1.tdt': HEADER + '\n'.join('AB1\t' + '\t'.join(s) for s in steps) + '\n'})
+        self.assertTrue(res, df)
+        codes = [code.split(':')[0] for code in df['method_codes']]
+        self.assertEqual(codes[7:9] + codes[11:12], ['LT-PTRM-I'] * 3)
+        self.assertEqual(codes.count('LT-T-I'), 4)
+        # checks right after the in-field step at 300 (and after each other) are taken from it, as before
+        araiblock, field = pmag.sortarai(df, 'AB1', 0, version=3)
+        checks = {round(row[0]) - 273: row[3] for row in araiblock[2]}
+        vector = lambda step: pmag.dir2cart([float(x) for x in (step[2], step[3], step[1])])
+        for temperature, check in ((100, steps[7]), (200, steps[8])):
+            expected = np.linalg.norm(vector(check) - vector(STEPS[6])) * 1e-3 * 12e-6
+            self.assertAlmostEqual(checks[temperature] / expected, 1)
+
+
+    def test_check_after_a_zero_field_step_with_spaces_in_the_codes(self):
+        """a check after another check is taken from the zero-field step before them, also with codes written ' : '"""
+        steps = STEPS[:6] + [('100.12', '0.9', '15', '45'), ('200.12', '0.8', '14', '44')] + STEPS[6:]
+        res, df, _ = _convert_text({'AB1.tdt': HEADER + '\n'.join('AB1\t' + '\t'.join(s) for s in steps) + '\n'})
+        self.assertTrue(res, df)
+        df['method_codes'] = df['method_codes'].str.replace(':', ' : ')
+        araiblock, field = pmag.sortarai(df, 'AB1', 0, version=3)
+        checks = {round(row[0]) - 273: row[3] for row in araiblock[2]}
+        vector = lambda step: pmag.dir2cart([float(x) for x in (step[2], step[3], step[1])])
+        for temperature, check in ((100, steps[6]), (200, steps[7])):
+            expected = np.linalg.norm(vector(check) - vector(STEPS[5])) * 1e-3 * 12e-6
+            self.assertAlmostEqual(checks[temperature] / expected, 1)
+
+
+    def test_new_pair_after_a_check(self):
+        """an in-field step after a check, at a temperature without a zero-field step, starts an IZ pair"""
+        steps = STEPS[:3] + [('150.12', '1.0', '12', '42'), ('300.11', '1.0', '16', '46'), ('300.00', '0.6', '15', '45')]
+        res, df, _ = _convert_text({'AB1.tdt': HEADER + '\n'.join('AB1\t' + '\t'.join(s) for s in steps) + '\n'})
+        self.assertTrue(res, df)
+        self.assertEqual(df['method_codes'].iloc[-1].split(':')[0], 'LT-T-Z')
 
 
 class TestMeasurementsMethods3TailChecks(unittest.TestCase):
