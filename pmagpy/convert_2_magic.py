@@ -12826,7 +12826,12 @@ def rs3(mag_file="", dir_path=".", input_dir_path="",
         # the AF steps (in mT) and thermal steps (in °C) of the specimen, to check the type of each fit limit
         step_values = {unit: {float(step['Step']) for step in steps if step['ID'] == ID}
                        for unit, ID in (('T', 'A'), ('K', 'T'))}
-        recoded, not_reproduced = [], []
+        # a limit 'NRM' is the first step, if that step is the NRM: written N, or as an AF step at
+        # 0 mT or a thermal step at room temperature; a file can also start at a demagnetization step
+        # (amf0403, NE Svalbard, starts at 20 mT), and then the steps of the fit are not known
+        nrm_in_file = bool(steps) and (steps[0]['ID'] not in ('A', 'T') or
+                                       float(steps[0]['Step']) <= {'A': 0., 'T': 25.}[steps[0]['ID']])
+        recoded, not_reproduced, without_nrm = [], [], []
         for fit in fits:
             FitRec = {'specimen': specimen, 'sample': sample, 'citations': 'This study',
                       'experiments': experiment,
@@ -12885,11 +12890,14 @@ def rs3(mag_file="", dir_path=".", input_dir_path="",
                 FitRec['meas_step_max'] = '%8.3e' % (room if value2 is None else value2)
                 FitRec['meas_step_unit'] = unit
             # number of steps from the first limit to the last
+            if 'NRM' in (fit['Limit1'], fit['Limit2']) and not nrm_in_file:
+                descriptions.append('the fit starts at the NRM, which is not among the steps in the file')
+                without_nrm.append(fit['name'])
             first, last = None, None
             for k, step in enumerate(steps):
-                is_first = (fit['Limit1'] == 'NRM' and k == 0) or (
+                is_first = (fit['Limit1'] == 'NRM' and k == 0 and nrm_in_file) or (
                     unit1 and step['ID'] == {'T': 'A', 'K': 'T'}[unit1] and float(step['Step']) == number1)
-                is_last = (fit['Limit2'] == 'NRM' and k == 0) or (
+                is_last = (fit['Limit2'] == 'NRM' and k == 0 and nrm_in_file) or (
                     unit2 and step['ID'] == {'T': 'A', 'K': 'T'}[unit2] and float(step['Step']) == number2)
                 if is_first and first is None:
                     first = k
@@ -12963,6 +12971,10 @@ def rs3(mag_file="", dir_path=".", input_dir_path="",
             else:
                 print('-W- {}: fit {} has {} but is the {}; written as {}'.format(
                     file_name, name, flag_text, _RS3_LINE_NAMES[found], _RS3_LINE_CODES[found]))
+        if without_nrm:
+            print('-W- {}: {} {} at the NRM, which is not in the file; the number of steps is not written'.format(
+                file_name, ('fit ' if len(without_nrm) == 1 else 'fits ') + ', '.join(without_nrm),
+                'starts' if len(without_nrm) == 1 else 'start'))
         if not_reproduced:
             print('-W- {}: {} {} not reproduced by the calculation its flag names (see the description)'.format(
                 file_name, ('fit ' if len(not_reproduced) == 1 else 'fits ') + ', '.join(not_reproduced),

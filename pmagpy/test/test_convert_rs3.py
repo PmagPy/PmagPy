@@ -614,6 +614,31 @@ class TestRs3Magic(unittest.TestCase):
         self.assertIn('limits written as 2.5\xb0C and 15\xb0C in the file are 2.5 mT and 15 mT',
                       af['description'])
 
+    def test_rs3_fit_from_nrm_not_in_file(self):
+        """
+        amf0403 (NE Svalbard) has no NRM row and starts at 20 mT: its fit from the NRM to 20 mT is not
+        matched to the 20 mT step, so no number of steps is written; files that write the NRM as an AF
+        step at 0 mT (PRG2-1C) still have their fits from the NRM
+        """
+        import contextlib
+        import io
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            program_ran, outfile = convert.rs3(input_dir_path=os.path.join(self.input_dir, 'svalbard'),
+                                               mag_file='amf0403.rs3')
+        self.assertTrue(program_ran)
+        self.assertIn('-W- amf0403.rs3: fit Caf1 starts at the NRM, which is not in the file', output.getvalue())
+        fit = self.fit('amf0403', 'Caf1', -1)
+        self.assertTrue(str(fit.get('dir_n_measurements', '')) in ('', 'nan', 'None'))
+        self.assertTrue(fit['method_codes'].startswith('DE-BFL:LP-DIR-AF'))
+        self.assertAlmostEqual(float(fit['meas_step_max']), 0.02)
+        self.assertIn('the fit starts at the NRM, which is not among the steps in the file', fit['description'])
+        program_ran, outfile = convert.rs3(input_dir_path=self.input_dir, mag_file='PRG2-1C.rs3')
+        self.assertTrue(program_ran)
+        fit = self.fit('PRG2-1C', 'CB', 0)
+        self.assertGreater(int(float(fit['dir_n_measurements'])), 1)
+        self.assertNotIn('NRM', str(fit.get('description', '')))
+
     def test_rs3_m_rows(self):
         """
         OL01-2B (Vernet et al., 2026): steps with ID M and a blank heading of the
