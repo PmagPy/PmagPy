@@ -3915,8 +3915,10 @@ def combine_magic(filenames, outfile='measurements.txt', data_model=3, magic_tab
             return False
         if file_type not in con.table_names:
             file_type = magic_table
-        infiles = [pd.read_csv(infile, sep='\t', header=1)
+        infiles = [pd.read_csv(infile, sep='\t', header=1, dtype=cb.NAME_COLUMNS)
                    for infile in filenames]
+        for infile in infiles:
+            cb.repair_names(infile)
         df = pd.concat(infiles, ignore_index=True, sort=True)
         # drop any fully duplicated rows
         df.drop_duplicates(inplace=True)
@@ -4655,9 +4657,13 @@ def core_depthplot(input_dir_path='.', meas_file='measurements.txt', spc_file=''
             # get all non-blank data for this specimen
             meas_data = pmag.get_dictitem(Meas, m, '', 'F')
             if len(meas_data) > 0:
-                print('using intensity key:', m)
                 meas_key = m
                 break
+        for m in intlist:  # prefer one that all records have
+            if len(Meas) > 0 and len(pmag.get_dictitem(Meas, m, '', 'F')) == len(Meas):
+                meas_key = m
+                break
+        print('using intensity key:', meas_key)
         # fish out the desired method code
         m1 = pmag.get_dictitem(Meas, meth_col_name, method, 'has')
         if method == 'LT-T-Z':
@@ -7700,8 +7706,9 @@ def azdip_magic(orient_file='orient.txt', samp_file="samples.txt", samp_con="1",
         Input files must be space delimited:
             Samp  Az Dip Strike Dip
         Orientation convention:
-             Lab arrow azimuth = mag_azimuth; Lab arrow dip = 90-field_dip
+             Lab arrow azimuth = mag_azimuth; Lab arrow dip = field_dip-90
                 e.g. field_dip is degrees from horizontal of drill direction
+                (convention 5 of pmag.orient)
         Bedding convention:
              strike and dip with the right-hand rule: the bed dips to the
              right of the strike, so bed_dip_direction = strike + 90
@@ -7719,7 +7726,7 @@ def azdip_magic(orient_file='orient.txt', samp_file="samples.txt", samp_con="1",
         samp_file = "samples.txt"
     DEBUG = 0
     version_num = pmag.get_version()
-    or_con, corr = "3", "1"
+    or_con, corr = "5", "1"
     # date of sampling, latitude (pos North), longitude (pos East)
     date, lat, lon = "", "", ""
     bed_dip, bed_dip_dir = "", ""
@@ -7794,21 +7801,20 @@ def azdip_magic(orient_file='orient.txt', samp_file="samples.txt", samp_con="1",
             SampOut.append(MagRec)
             if MagRec['er_sample_name'] not in samplist:
                 samplist.append(MagRec['er_sample_name'])
+    if data_model != 2:
+        # translate sample records to MagIC 3
+        SampOut = [map_magic.mapping(samp, map_magic.samp_magic2_2_magic3_map) for samp in SampOut]
+    # keep the samples of the file appended to that are not in the AzDip file
+    name_column = "er_sample_name" if data_model == 2 else "sample"
+    replaced = sorted({samp.get(name_column) for samp in SampRecs} & set(samplist))
+    if replaced:
+        print('-W- {} sample(s) of {} are replaced by those of the AzDip file: {}'.format(
+            len(replaced), samp_file, ', '.join(replaced)))
     for samp in SampRecs:
-        if samp not in samplist:
+        if samp.get(name_column) not in samplist:
             SampOut.append(samp)
     Samps, keys = pmag.fillkeys(SampOut)
-    if data_model == 2:
-        # write to file
-        pmag.magic_write(samp_file, Samps, "er_samples")
-    else:
-        # translate sample records to MagIC 3
-        Samps3 = []
-        for samp in Samps:
-            Samps3.append(map_magic.mapping(
-                samp, map_magic.samp_magic2_2_magic3_map))
-        # write to file
-        pmag.magic_write(samp_file, Samps3, "samples")
+    pmag.magic_write(samp_file, Samps, "er_samples" if data_model == 2 else "samples")
     print("Data saved in ", samp_file)
     return True, None
 
@@ -12227,6 +12233,7 @@ def thellier_magic(meas_file="measurements.txt", dir_path=".", input_dir_path=""
     # get all the Thellier data; the magnetization column is chosen for each specimen (make_plots)
     thel_data = meas_df.dropna(subset=['method_codes'])
     thel_data = thel_data[thel_data['method_codes'].str.contains('LP-PI-TRM')]
+    thel_data = thel_data[~thel_data['method_codes'].str.contains('LP-PI-ALT-AFARM')]
     specimens = thel_data.specimen.unique()  # list of specimen names
     if len(specimens) == 0:
         print('there are no data for plotting')
@@ -12755,7 +12762,7 @@ def sites_extract(site_file='sites.txt', directions_file='directions.xlsx',
     input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, output_dir_path)
     fname = pmag.resolve_file_name(site_file, input_dir_path)
     try:
-        sites_df = pd.read_csv(fname, sep='\t', header=1)
+        sites_df = pd.read_csv(fname, sep='\t', header=1, dtype=cb.NAME_COLUMNS)
     except (IOError, pd.errors.EmptyDataError, pd.errors.ParserError):
         print("bad site file name")
         return False, "bad site file name"
@@ -12875,7 +12882,7 @@ def specimens_extract(spec_file='specimens.txt', output_file='specimens.xlsx', l
     input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, output_dir_path)
     fname = pmag.resolve_file_name(spec_file, input_dir_path)
     try:
-        spec_df = pd.read_csv(fname, sep='\t', header=1)
+        spec_df = pd.read_csv(fname, sep='\t', header=1, dtype=cb.NAME_COLUMNS)
     except (IOError, pd.errors.EmptyDataError, pd.errors.ParserError):
         print("bad specimen file name")
         return False, "bad specimen file name"

@@ -12,6 +12,7 @@ xfail(strict=True) record known defects: they start to pass, and so fail the
 suite, once the defect is fixed, which is the reminder to remove the mark.
 """
 import os
+import re
 import subprocess
 import sys
 
@@ -1046,6 +1047,75 @@ class TestLivdb:
             if col in reference:
                 np.testing.assert_allclose(meas[col], reference[col], rtol=1e-6, err_msg=col)
 
+    @pytest.mark.parametrize('folder, file_name', [
+        ('MW_C+', 'CHEV.livdb'), ('MW_IZZI+andC++', 'NVPA.livdb'), ('MW_OT+', '16-1.livdb'), ('MW_P', 'perp.csv')])
+    def test_step_types_of_the_remarks(self, run, folder, file_name):
+        """
+        The step type in the remark that LIVDB wrote (2P or "2P: Thellier:2:2::"), also where the
+        Step Type field is empty or that of another line, and for an experiment named MW-IZZI+
+        """
+        codes = {'NRM': 'LT-NO', 'Z': 'LT-M-Z', 'I': 'LT-M-I', 'P': 'LT-PMRM-I', 'T': 'LT-PMRM-MD'}
+        expected = []
+        with open(os.path.join(in_dir('livdb_magic'), folder, file_name)) as f:
+            for line in f:
+                fields = [field.strip(' "\n') for field in line.split(',')]
+                # date and step type; not the headers, the repeated header in NVPA.livdb and other types (O)
+                step = re.match(r'\d+([A-Z]+)', fields[12] if len(fields) > 12 else '')
+                if step and step[1] in codes:
+                    expected.append((fields[10][-4:] + '-' + fields[10][:5] + 'T' + fields[11], codes[step[1]]))
+        out = run('livdb_r', lambda out: convert.livdb(os.path.join(in_dir('livdb_magic'), folder),
+                                                       output_dir_path=out))
+        meas = read_table(os.path.join(out, 'measurements.txt'))
+        written = dict(zip(meas['timestamp'], meas['method_codes'].str.split(':').str[0]))
+        wrong = [(stamp, written.get(stamp.replace('/', '-')), code) for stamp, code in expected
+                 if written.get(stamp.replace('/', '-')) != code]
+        # NVPA.livdb has a repeated zero-field step, which is taken as a tail check
+        assert wrong == ([('2013-09-11T11:20:42', 'LT-PMRM-MD', 'LT-M-Z')] if folder == 'MW_IZZI+andC++' else [])
+        # the power integrals of an experiment whose step fields contradict the remarks are left out
+        misplaced = {'MW_C+': ['CHEVKH7-7Q'], 'MW_IZZI+andC++': ['NVPATF16C2']}.get(folder, [])
+        integrals = meas.groupby('specimen')['treat_mw_integral'].apply(lambda values: values.notna().any())
+        assert list(integrals[~integrals].index) == misplaced
+
+    @pytest.mark.parametrize('dates, expected', [
+        (['11/20/2024', '2/4/2025'], ['2024-11-20T13:40:43', '2025-02-04T13:40:43']),
+        (['05/06/2025', '99/99/9999', '19/06/2025'], ['2025-06-05T13:40:43', '', '2025-06-19T13:40:43'])])
+    def test_am_pm_and_day_first(self, run, tmp_path, dates, expected):
+        """times with AM or PM; the day comes first where another date of the specimen shows it"""
+        lines = ['IT1-5B,50,250,0,0,0,0,360,-7,325,AF-D,Someone,2G,2G,,,,4.8,2500']
+        for i, date in enumerate(dates):
+            lines.append('0,0,0,-8220.4,-5639.7,4600.5,12,0,0,0,{},1:40:43 PM,NRM0,{},Z,0,0,1,1,1,{},0'.format(
+                date, i, 5 * i))
+        (tmp_path / 'syn.csv').write_text('\n'.join(lines + ['END']) + '\n')
+        out = run('livdb_t', lambda out: convert.livdb(str(tmp_path), output_dir_path=out))
+        assert list(read_table(os.path.join(out, 'measurements.txt'))['timestamp'].fillna('')) == expected
+
+    def test_shaw_experiment(self, run):
+        """
+        IT1-5B of Lloyd et al. (2026): the stages that the remarks name (see livdb_magic/AF_D_Shaw/README.md),
+        and the TRM given in the comment of the header (10 microT at 600 C)
+        """
+        out = run('livdb_shaw', lambda out: convert.livdb(os.path.join(in_dir('livdb_magic'), 'AF_D_Shaw'),
+                                                          output_dir_path=out))
+        meas = read_table(os.path.join(out, 'measurements.txt'))
+        stage = meas['description'].str.extract(r'Shaw stage (\w+)')[0]
+        first = meas.groupby(stage, sort=False).head(1)
+        codes = [code.split(':')[:2] for code in first['method_codes']]
+        assert codes == [['LT-NO', 'LP-DIR-AF'], ['LT-AF-I', 'LP-ARM'], ['LT-AF-I', 'LP-ARM-AFD'],
+                         ['LT-T-I', 'LP-TRM-AFD'], ['LT-AF-I', 'LP-ARM-AFD'], ['LT-T-I', 'LP-TRM-AFD'],
+                         ['LT-AF-I', 'LP-ARM-AFD']]
+        assert meas['method_codes'].str.endswith('LP-PI-TRM:LP-PI-ALT-AFARM').all()
+        trm = meas[meas['method_codes'].str.startswith('LT-T-I')]
+        assert list(trm['treat_temp']) == [873, 873] and list(trm['treat_dc_field']) == [1e-5, 1e-5]
+        # the ARM acquisition: 30 microT along the file's 0/90
+        arm = meas[meas['method_codes'].str.contains('LP-ARM:')]
+        assert set(arm['treat_dc_field']) == {3e-5} and set(arm['treat_dc_field_theta']) == {90}
+        # the ARM before ARM0, measured without a field in the file, in the fields of the last acquisition step
+        arm0 = meas[stage == 'ARM0'].iloc[0]
+        assert (arm0['method_codes'].split(':')[0], arm0['treat_ac_field'], arm0['treat_dc_field']) == ('LT-AF-I', 0.1, 3e-5)
+        assert (meas['treat_temp'][~meas['method_codes'].str.startswith('LT-T-I')] == 273).all()
+        demagnetization = meas[meas['method_codes'].str.startswith('LT-AF-Z')]
+        assert len(demagnetization) == 15 * 6 and (demagnetization['treat_dc_field'] == 0).all()
+
     @pytest.mark.parametrize('options, sample, site', [
         ({}, 'ATPIPV04-1A', 'ATPIPV04-1A'),
         ({'samp_name_con': 2, 'samp_num_chars': 1}, 'ATPIPV04-1', 'ATPIPV04-1'),
@@ -1076,8 +1146,7 @@ class TestLivdb:
         if folder == 'TH_IZZI+':
             assert stamps.empty
         else:
-            # one line of NVPA.livdb repeats a header and has no date
-            assert len(stamps) == len(meas) - (folder == 'MW_IZZI+andC++')
+            assert len(stamps) == len(meas)
         phi = meas['treat_dc_field_phi'].dropna()
         assert phi.between(0, 360).all()
         assert not meas['treat_dc_field_theta'].isin([99, -99]).any()
@@ -1318,6 +1387,48 @@ class TestUtrecht:
         assert first['KO_86.1'] == '2007-05-31T14:09:48Z'
         # KO_86.3: 0.0, 2.0363E+3, 6.0421E+2, 2.8818E+3,0.99,6/9/2007,8:22:55 AM
         assert first['KO_86.3'] == '2007-06-09T06:22:55Z'
+
+    def write(self, tmp_path, file_name, specimens):
+        """a Utrecht file of specimens given as (header, steps)"""
+        lines = ['"operator","2G"']
+        for header, steps in specimens:
+            lines.append(header)
+            lines += ['{},-1.48E+03,4.58E+02,2.82E+03,0.99,"5/31/2007","12:00:00"'.format(step) for step in steps]
+            lines.append('9999')
+        (tmp_path / file_name).write_text('\n'.join(lines + ['END']) + '\n')
+
+    def test_names(self, run, tmp_path):
+        """
+        names padded in their quotes; a name used for two specimens, as ITIBIT7.10B in the published
+        IT_Shaw.th, or for a second run; and one for two parts of the same specimen
+        """
+        same = '"AB7.11","",10,20,10,270,0'
+        self.write(tmp_path, 'names.af', [('"AB7.10B   ","",119.5,66,6.5,270,0', [0, 10]),
+                                          ('"AB7.10B","",270,90,2.6,270,0', [0, 10]),
+                                          (same, [0, 10]), (same, [20, 30]), (same, [0, 10])])
+        out = run('utrecht_names', lambda out: convert.utrecht('names.af', input_dir_path=str(tmp_path), dir_path=out,
+                                                               samp_con='3'))
+        meas = read_table(os.path.join(out, 'measurements.txt'))
+        assert meas.groupby('specimen').size().to_dict() == {'AB7.10B': 2, 'AB7.10B_2': 2, 'AB7.11': 4, 'AB7.11_2': 2}
+        specimens = read_table(os.path.join(out, 'specimens.txt'))
+        assert list(specimens['specimen']) == ['AB7.10B', 'AB7.10B_2', 'AB7.11', 'AB7.11_2']
+        assert list(specimens['volume']) == pytest.approx([6.5e-6, 2.6e-6, 10e-6, 10e-6])
+        samples = read_table(os.path.join(out, 'samples.txt'))
+        assert list(samples['azimuth']) == [119.5, 270, 10, 10]
+        assert set(samples['site'].astype(str)) == {'AB7'}
+        # the number is not taken for a part of the sample name
+        out = run('utrecht_names', lambda out: convert.utrecht('names.af', input_dir_path=str(tmp_path), dir_path=out,
+                                                               samp_con='3', specnum=1))
+        assert set(read_table(os.path.join(out, 'samples.txt'))['sample'].astype(str)) == {'AB7.10', 'AB7.1'}
+
+    @pytest.mark.parametrize('file_name, steps, warned', [
+        ('a.af', [0, 130, 200, 0, 10, 20], True), ('a.af', [0, 0, 10, 20], False),
+        ('a.th', [0, 5, 10, 15, 20, 60, 90], True), ('a.th', [0, 50, 100, 1000], True), ('a.th', [20, 80, 100, 200], False)])
+    def test_steps_of_the_other_type(self, run, tmp_path, capsys, file_name, steps, warned):
+        """a warning for heating before an AF demagnetization, and for AF steps in a thermal file"""
+        self.write(tmp_path, file_name, [('"AB1","",10,20,10,0,0', steps)])
+        convert.utrecht(file_name, input_dir_path=str(tmp_path), dir_path=str(tmp_path))
+        assert ('they are written as wrong' in capsys.readouterr().out) == warned
 
     @pytest.mark.parametrize('dmy_flag', [False, True])
     @pytest.mark.parametrize('dates, expected', [

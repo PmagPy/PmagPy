@@ -4,6 +4,9 @@ Tests for convert.vftb, the converter of variable field translation balance
 curves. The test files are in data_files/convert_2_magic/vftb_magic.
 """
 import os
+import re
+import shutil
+import tempfile
 import unittest
 
 from pmagpy import pmag
@@ -125,8 +128,6 @@ class TestVftbMagic(unittest.TestCase):
 
     def test_vftb_minus_999_back_field_step(self):
         """-999 Oe is read as a field in a back-field curve, where it can be a real step"""
-        import shutil
-        import tempfile
         with open(os.path.join(self.input_dir, 'PRG1-2.coe'), encoding='latin-1') as f:
             lines = f.read().splitlines()
         k = [n for n, line in enumerate(lines) if line.startswith('-55.2\t')][0]
@@ -140,6 +141,34 @@ class TestVftbMagic(unittest.TestCase):
             self.assertAlmostEqual(float(df.iloc[1]['treat_dc_field']), -0.0999)
         finally:
             shutil.rmtree(tmp_dir)
+
+    def test_vftb_sets(self):
+        """two sets of a back-field curve are two experiments; those of a thermomagnetic curve are one"""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            for name in ('PRG1-2.coe', 'PRG1-2.rmp'):
+                with open(os.path.join(self.input_dir, name), encoding='latin-1') as f:
+                    lines = f.read().splitlines()
+                first = [k for k, line in enumerate(lines) if line.startswith('Set')][0]
+                with open(os.path.join(tmp_dir, name), 'w', encoding='latin-1') as f:
+                    f.write('\n'.join(lines + ['Set 9:'] + lines[first + 1:]) + '\n')
+            self.input_dir = tmp_dir
+            df = self.convert('PRG1-2.coe')
+            self.assertEqual(list(df['experiment']), ['PRG1-2_LP-IRM-DCD_1'] * 18 + ['PRG1-2_LP-IRM-DCD_2'] * 18)
+            # the second of two cycles to the highest temperature warms up again
+            df = self.convert('PRG1-2.rmp')
+            codes = ''.join('w' if code.endswith('LP-MW') else 'c' for code in df['method_codes'])
+            self.assertEqual(set(df['experiment']), {'PRG1-2_LP-IMT'})
+            self.assertEqual(re.sub(r'(.)\1*', r'\1', codes), 'wcwc')
+
+    def test_vftb_other_tables(self):
+        """a file without a magnetization column (a susceptibility curve) is refused with a message"""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            with open(os.path.join(tmp_dir, 'a.rmp'), 'w') as f:
+                f.write('name: a\tweight: 500 mg\nSet 1:\n field / Oe\tsuscep / emu / g / Oe\ttemp / centigrade\n'
+                        '-999.\t0.02\t25.\n')
+            ok, message = convert.vftb('a.rmp', dir_path=WD, input_dir_path=tmp_dir)
+            self.assertFalse(ok)
+            self.assertIn('the columns field, mag and temp, separated by tabs, are needed', message)
 
     def test_vftb_measurement_names(self):
         # every measurement has a name, from its experiment and step number
@@ -165,8 +194,6 @@ class TestVftbMagic(unittest.TestCase):
         the units of the column names are used; without column names, units
         decides the field unit, and temperatures are in kelvin either way
         """
-        import shutil
-        import tempfile
         with open(os.path.join(self.input_dir, 'PRG1-2.irm'), encoding='latin-1') as f:
             lines = f.read().splitlines()
         self.assertTrue(lines[3].startswith(' field / Oe'))

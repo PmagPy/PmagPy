@@ -8,6 +8,6 @@ Demagnetization data in the text format of the paleomagnetic laboratory of Geosc
 
 ## Source
 
-`resources/formats/rennesFormat.txt` of Paleomagnetism.org (https://github.com/Jollyfant/PMAG2, branch `dev`), copied unmodified. Paleomagnetism.org is distributed under the MIT License, Copyright (c) 2015-2019 The Paleomagnetism.org Team. The specimen is the first block of `resources/formats/MY51_to_be_published.txt` in the same repository (site 19MY51, KanzaChaung batholith, Myanmar), whose name says the data were not yet published in 2020; that file is not copied here.
+`resources/formats/rennesFormat.txt` of Paleomagnetism.org (https://github.com/Jollyfant/PMAG2, branch `dev`), copied unmodified. Paleomagnetism.org is distributed under the MIT License, Copyright (c) 2015-2019 The Paleomagnetism.org Team. It is the example file of the Rennes format that Paleomagnetism.org gives for its own converter.
 
 sha256: `8b42527bd66510fbb809f2592dfa0eb91cd92b7395ee888e582b13a24c9a0052`

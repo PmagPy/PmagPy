@@ -103,7 +103,7 @@ plot_geomagia_ron.py
 
 
 TDT_brown_magic.py
-.ipynb_checkpoints/*
+.ipynb_checkpoints/
 #er_ages.txt
 #er_locations.txt
 MyFunctions.py

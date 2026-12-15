@@ -144,6 +144,52 @@ class TestColMagic(unittest.TestCase):
         self.assertEqual(last['method_codes'], 'LT-T-Z:LP-DIR-T')
         self.assertAlmostEqual(float(last['treat_temp']), 140 + 273)
 
+    def test_col_type_of_each_step(self):
+        # alternating field and thermal steps in one specimen, a step in liquid nitrogen, and the fields of CIT
+        # files, in gauss
+        def label(specimens):
+            names = ['NRM', '-196', 'AF 10', 'AF20', 'TT 100', 'T200', 'TT-350']
+            specimens[0]['steps'] = [dict(step, step=name) for step, name in zip(specimens[0]['steps'], names)]
+            specimens[0]['demagnetizationType'], specimens[1]['format'] = 'thermal', 'CALTECH'
+            specimens[1]['steps'] = [dict(step, step=name)
+                                     for step, name in zip(specimens[1]['steps'], ['NRM', 'AF 50', 'AF800'])]
+            for spec in specimens[:2]:
+                spec['interpretations'] = []
+        self.convert(mag_file=self.changed('21E.col', label), demag='T')
+        rows = self.measurements('21E1A')
+        self.assertEqual(list(rows['method_codes']), [
+            'LT-NO:LP-DIR-T', 'LT-LT-Z:LP-DIR-T', 'LT-AF-Z:LP-DIR-AF', 'LT-AF-Z:LP-DIR-AF',
+            'LT-T-Z:LP-DIR-T', 'LT-T-Z:LP-DIR-T', 'LT-T-Z:LP-DIR-T'])
+        self.assertEqual(list(rows['treat_temp'].astype(float)), [273, 77, 273, 273, 373, 473, 623])
+        self.assertEqual(list(rows['treat_ac_field'].astype(float)), [0, 0, 0.01, 0.02, 0, 0, 0])
+        specimens = self.read('specimens').set_index('specimen')
+        self.assertEqual(specimens.loc['21E1A', 'method_codes'], 'LP-DIR-T:LP-DIR-AF')
+        self.assertIn('alternating field 10 to 20 mT and thermal -196 to 350', specimens.loc['21E1A', 'description'])
+        rows = self.measurements('21E4A')
+        self.assertEqual(list(rows['treat_ac_field'].astype(float)), [0, 0.005, 0.08])
+        self.assertEqual(rows.iloc[0]['method_codes'], 'LT-NO:LP-DIR-AF')
+
+    def test_col_type_in_the_file(self):
+        # labels of one type do not overrule the type in the file: some laboratories write AF steps as T 50
+        def label(specimens):
+            specimens[0]['steps'] = [dict(step, step='T ' + step['step']) for step in specimens[0]['steps']]
+            specimens[0]['demagnetizationType'], specimens[0]['interpretations'] = 'alternating', []
+        self.convert(mag_file=self.changed('21E.col', label))
+        self.assertEqual(self.measurements('21E1A').iloc[-1]['method_codes'], 'LT-AF-Z:LP-DIR-AF')
+
+    def test_col_quality_of_the_nrm_before_liquid_nitrogen(self):
+        # a fit from -196 C leaves the NRM out, which comes before it and is not within its range
+        def label(specimens):
+            spec = specimens[0]
+            names = ['NRM', '-196'] + [str(100 * k) for k in range(1, len(spec['steps']) - 1)]
+            spec['steps'] = [dict(step, step=name, visible=True) for step, name in zip(spec['steps'], names)]
+            spec['demagnetizationType'] = 'thermal'
+            spec['interpretations'] = [dict(fit, steps=names[1:5]) for fit in spec['interpretations'][:1]]
+            self.assertEqual(len(spec['interpretations']), 1)
+        self.convert(mag_file=self.changed('28E.col', label))
+        self.assertEqual(list(self.measurements('28E1A')['quality'][:5]), ['g'] * 5)
+        self.assertEqual(float(self.fits('28E1A').iloc[0]['meas_step_min']), 77)
+
     def test_col_unreadable_step_label(self):
         # a step whose label gives no treatment is left out, with a warning and a note
         def label(specimens):
