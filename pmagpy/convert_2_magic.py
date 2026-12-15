@@ -2525,6 +2525,7 @@ def cit(dir_path=".", input_dir_path="", magfile="", user="", meas_file="measure
 
     # define initial variables
     SpecRecs, SampRecs, SiteRecs, LocRecs, MeasRecs = [], [], [], [], []
+    skipped = []
     sids, ln, format, citations = [], 0, 'CIT', "This study"
     formats = ['CIT', '2G', 'APP', 'JRA']
 
@@ -2654,7 +2655,7 @@ def cit(dir_path=".", input_dir_path="", magfile="", user="", meas_file="measure
         if 'sun compass' in comment.lower() and 'SO-SUN' not in sample_codes:
             sample_codes = [code for code in sample_codes if code != 'SO-MAG'] + ['SO-SUN']
         SampRec['method_codes'] = ':'.join(sample_codes)
-        for line in Lines[2:len(Lines)]:
+        for line_number, line in enumerate(Lines[2:len(Lines)]):
             if line == '\n':
                 continue
             MeasRec = SpecRec.copy()
@@ -2678,8 +2679,11 @@ def cit(dir_path=".", input_dir_path="", magfile="", user="", meas_file="measure
                 treat = line[3:6]
                 if treat.strip() == '':
                     if treat_type.startswith('TT'):
-                        print('Warning: %s: a TT step without a temperature, recorded at 273 K.' % specimen)
-                        MeasRec['description'] = 'treatment temperature missing in the CIT file'
+                        # with its line, so that two such steps in a row are not averaged
+                        print('Warning: %s: a TT step without a temperature is written as a measurement without '
+                              'a treatment (LT-NO).' % specimen)
+                        MeasRec['description'] = 'TT step without a temperature in line {} of the CIT file'.format(
+                            line_number + 3)
                 else:
                     try:
                         float(treat)
@@ -2842,6 +2846,7 @@ def cit(dir_path=".", input_dir_path="", magfile="", user="", meas_file="measure
                 MeasRec['treat_ac_field'] = '0'
             else:
                 print("Warning: %s: treatment '%s' not understood, line skipped." % (specimen, line[0:6].strip()))
+                skipped.append(specimen)
                 continue
 #           Some MIT files have and extra digit in the exponent of the magnetude.
 #           That makes those files not compliant with the cit measurement file spec.
@@ -2878,6 +2883,13 @@ def cit(dir_path=".", input_dir_path="", magfile="", user="", meas_file="measure
             sites.append(site)
             SiteRecs.append(SiteRec)
 
+    if not MeasRecs:
+        message = 'no measurements read: the treatments of the lines are not understood'
+        print(message)
+        return False, message
+    lost = sorted(set(skipped) - {rec['specimen'] for rec in MeasRecs})
+    if lost:
+        print('Warning: no line of {} specimen(s) was read: {}'.format(len(lost), ', '.join(lost)))
     con = cb.Contribution(output_dir_path, read_tables=[])
 
     MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
