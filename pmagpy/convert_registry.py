@@ -210,6 +210,7 @@ class ConversionResult:
     removed: List[str] = field(default_factory=list)          # tables a replace removed (kept in the backup)
     warnings: List[str] = field(default_factory=list)         # what to look at in the result (see naming_warning)
     naming: str = ""                                          # how the names were read (see naming_note)
+    replaced: List[str] = field(default_factory=list)         # what files converted again replaced (see convert_files)
 
 
 # ----- the shared fields ------------------------------------------------------------------
@@ -351,7 +352,8 @@ def _normalise(result) -> Tuple[bool, str]:
 def convert_files(fmt: Format, inputs: Sequence[str], values: dict, dir_path: str,
                   append: bool = False, report: Optional[Callable[[str], None]] = None,
                   record: bool = True, magic_dir: str = "", backup: Optional[str] = None,
-                  only: Optional[Sequence[str]] = None, replace: bool = False) -> ConversionResult:
+                  only: Optional[Sequence[str]] = None, replace: bool = False,
+                  again: Sequence[str] = ()) -> ConversionResult:
     """Convert files (or one directory) with one converter and write the MagIC tables into ``dir_path``.
 
     Each input is converted on its own in a scratch directory; the tables are then
@@ -388,6 +390,18 @@ def convert_files(fmt: Format, inputs: Sequence[str], values: dict, dir_path: st
             files to convert (the new ones, when the rest are in the tables
             already): the converter reads a scratch folder holding copies of just
             those, since it would read every file in the directory.
+        again: with ``append``, the inputs the tables hold already (named as the
+            log names them; :func:`already_converted` gives them), converted
+            again: what they gave before is replaced rather than added to. In
+            ``measurements`` the rows of the experiments the log says they wrote
+            are removed (the experiments they write now, for a file the log
+            recorded before it kept experiments), except experiments other
+            files in the tables wrote too, which are kept and named in
+            ``ConversionResult.replaced``. In ``specimens``, ``samples``,
+            ``sites`` and ``locations`` their new rows replace the earlier rows
+            of the same names, as :func:`_replace_reconverted` says: rows
+            holding a result (a fit, a mean, a tensor) are kept, and so is a
+            value entered since in a column the new rows leave blank.
     """
     say = report or (lambda text: None)
     dir_path = os.path.abspath(os.path.expanduser(dir_path))
@@ -401,12 +415,16 @@ def convert_files(fmt: Format, inputs: Sequence[str], values: dict, dir_path: st
         return ConversionResult(False, "No files chosen.")
     if replace and (append or not backup):
         raise ValueError("replace needs a backup, and does not append")
+    if again and not append:
+        raise ValueError("again adds to the tables: it needs append")
     missing = [t for t in fmt.needs if not os.path.exists(os.path.join(magic_dir, f"{t}.txt"))]
     if missing:
         return ConversionResult(False, f"{fmt.label} needs {', '.join(missing)}.txt in the directory first"
                                        f"{' — ' + fmt.notes if fmt.notes else '.'}")
     scratch = tempfile.mkdtemp(prefix="pmagpy_convert_")
     logs, failed, per_table = [], [], {t: [] for t in MAGIC_TABLES}
+    outputs: List[Tuple[List[str], str]] = []      # (the log's names of a unit's files, the unit's output folder)
+    replaced: List[str] = []
     source = inputs[0] if only is not None else ""
     try:
         if only is not None:
@@ -442,22 +460,48 @@ def convert_files(fmt: Format, inputs: Sequence[str], values: dict, dir_path: st
                 continue
             for written in produced:
                 per_table[os.path.basename(written)[:-4]].append(written)
+            outputs.append((_unit_names(fmt, path, dir_path, source, only), out))
+        written_by: Dict[str, set] = {}             # the log's name of a file → the experiments its unit wrote
+        for unit_names, out in outputs:
+            experiments = _names_in(os.path.join(out, "measurements.txt"), "experiment")
+            for name in unit_names:
+                written_by.setdefault(name, set()).update(experiments)
         tables, removed = {}, []
         levels = {t: pd.concat([_read(p) for p in per_table[t]]) for t in ("specimens", "samples") if per_table[t]}
         doubt, naming = naming_warning(fmt, levels), naming_note(levels)
+        again_names: Dict[str, Tuple[set, set]] = {}
+        still_given: Dict[str, set] = {}            # names the measurements of other files still reach
         if append:
             # only the tables this conversion adds to: the others (ages, criteria, a contribution's own
             # tables) are not rewritten
             for table in MAGIC_TABLES:
                 existing = os.path.join(dir_path, f"{table}.txt")
-                if per_table[table] and os.path.exists(existing):
-                    per_table[table].insert(0, existing)
+                if not (per_table[table] and os.path.exists(existing)):
+                    continue
+                if again and table == "measurements":
+                    existing, note, measured = _without_reconverted(existing, scratch, read_conversions(dir_path),
+                                                                    set(again), written_by)
+                    replaced.extend(note)
+                    still_given = _reached(dir_path, measured)
+                per_table[table].insert(0, existing)
+            for table in LEVEL_TABLES if again else ():
+                if len(per_table[table]) < 2 or table in fmt.replaces or \
+                        per_table[table][0] != os.path.join(dir_path, f"{table}.txt"):
+                    continue
+                names = set().union(*(_names_in(os.path.join(out, f"{table}.txt"), table[:-1])
+                                      for unit_names, out in outputs if set(unit_names) & set(again)))
+                shared = names & still_given.get(table, set())
+                if names:
+                    again_names[table] = (names - shared, shared)
+            for note in replaced:
+                say(note)
+                logs.append(note)
         if any(per_table.values()):
             from pmagpy.magic_project import StagedExport
             say("Combining the tables …")
             notes: List[str] = []
             with StagedExport(dir_path, backup=backup, originals=True, replace_tables=replace) as stage:
-                tables = combine_tables(per_table, stage.dir, replaces=fmt.replaces, warnings=notes)
+                tables = combine_tables(per_table, stage.dir, replaces=fmt.replaces, warnings=notes, again=again_names)
                 if fmt.finish:
                     say("Finishing the tables …")
                     notes.extend(fmt.finish(stage.dir, values) or [])
@@ -478,7 +522,8 @@ def convert_files(fmt: Format, inputs: Sequence[str], values: dict, dir_path: st
     read = only or directory_inputs(fmt, inputs[0]) if fmt.takes_directory else inputs
     what = f"{n_ok} of {len(inputs)} files" if failed else (f"{len(read)} files" if len(read) > 1 else os.path.basename(read[0]))
     message = f"{what} converted · {describe_tables(tables)}" + (f" · {len(failed)} failed" if failed else "")
-    result = ConversionResult(True, message, "\n".join(logs), tables, failed, removed, [doubt] if doubt else [], naming)
+    result = ConversionResult(True, message, "\n".join(logs), tables, failed, removed, [doubt] if doubt else [], naming,
+                              replaced)
     if record and tables:
         if source:
             names = [os.path.join(source, n) for n in only]
@@ -488,8 +533,86 @@ def convert_files(fmt: Format, inputs: Sequence[str], values: dict, dir_path: st
         else:
             names = [p for p in inputs if os.path.basename(p) not in {f for f, _ in failed}]
         record_conversion(dir_path, fmt.key, names, values, append=append, tables=tables,
-                          failed=[f for f, _ in failed], label=fmt.label)
+                          failed=[f for f, _ in failed], label=fmt.label, experiments=written_by)
     return result
+
+
+#: the tables of named things a conversion writes besides measurements
+LEVEL_TABLES = ("specimens", "samples", "sites", "locations")
+
+
+def _unit_names(fmt: Format, path, dir_path: str, source: str = "", only: Optional[Sequence[str]] = None) -> List[str]:
+    """How the log names the files of one unit of a conversion (a file, the files converted together, or a
+    directory), as :func:`convert_files` passes them to :func:`record_conversion`."""
+    if source:
+        return [log_name(os.path.join(source, n), dir_path) for n in only or ()]
+    if fmt.takes_directory:
+        return [log_name(os.path.join(path, n), dir_path) if os.path.isfile(os.path.join(path, n)) else n
+                for n in directory_inputs(fmt, path)]
+    return [log_name(p, dir_path) for p in (path if isinstance(path, list) else [path])]
+
+
+def _names_in(path: str, column: str) -> set:
+    """The values of one column of a MagIC table file (blanks left out); empty when there is no such file or column."""
+    if not os.path.exists(path):
+        return set()
+    df = _read(path)
+    if column not in df:
+        return set()
+    return {v for v in df[column] if v.strip()}
+
+
+def _without_reconverted(existing: str, scratch: str, entries: Sequence[dict], again: set,
+                         written_by: Dict[str, set]) -> Tuple[str, List[str], set]:
+    """The measurements table ``existing`` without the rows of the files converted again: the path of a
+    copy in ``scratch`` without them (``existing`` itself when nothing is removed), what was done, and
+    the specimens the measurements left still have.
+
+    A file's rows are those of the experiments the log says it wrote (:func:`record_conversion`), in
+    the entries that account for the tables; for a file the log recorded before it kept experiments,
+    those the file writes now. An experiment another file in the tables wrote too is kept.
+    """
+    recorded: Dict[str, set] = {}
+    for entry in conversion_sources(entries):
+        for name, experiments in (entry.get("experiments") or {}).items():
+            recorded.setdefault(name, set()).update(experiments)
+    remove = set()
+    for name in again:
+        remove |= recorded[name] if name in recorded else written_by.get(name, set())
+    shared = remove & set().union(*(e for n, e in recorded.items() if n not in again))
+    remove -= shared
+    notes = []
+    if shared:
+        notes.append(f"kept the earlier measurements of {len(shared)} experiment(s) that other files in the "
+                     f"tables gave too: {', '.join(sorted(shared)[:5])}{' …' if len(shared) > 5 else ''}")
+    old = _read(existing)
+    measured = lambda df: {v for v in df["specimen"] if v.strip()} if "specimen" in df else set()
+    if not remove or "experiment" not in old:
+        return existing, notes, measured(old)
+    gone = old["experiment"].isin(remove)
+    if not gone.any():
+        return existing, notes, measured(old)
+    from pmagpy.magic_project import magic_write
+    kept = os.path.join(scratch, "measurements_before.txt")
+    with contextlib.redirect_stdout(io.StringIO()):
+        magic_write(kept, old[~gone].replace("", pd.NA), "measurements")
+    notes.insert(0, f"replaced what {', '.join(sorted(again))} gave before: {int(gone.sum()):,} measurements "
+                    f"of {old.loc[gone, 'experiment'].nunique():,} experiments")
+    return kept, notes, measured(old[~gone])
+
+
+def _reached(dir_path: str, specimens: set) -> Dict[str, set]:
+    """``specimens`` and the samples, sites and locations they belong to, by the tables in ``dir_path``."""
+    reached = {"specimens": set(specimens)}
+    for table, parent in (("specimens", "samples"), ("samples", "sites"), ("sites", "locations")):
+        path = os.path.join(dir_path, f"{table}.txt")
+        df = _read(path) if os.path.exists(path) else pd.DataFrame()
+        key, up = table[:-1], parent[:-1]
+        if key not in df or up not in df:
+            reached[parent] = set()
+            continue
+        reached[parent] = {v for v in df.loc[df[key].isin(reached[table]), up] if v.strip()}
+    return reached
 
 
 def _read(path: str) -> pd.DataFrame:
@@ -525,7 +648,8 @@ def directory_inputs(fmt: Format, directory: str) -> List[str]:
 
 def record_conversion(dir_path: str, format_key: str, files: Sequence[str], values: Optional[dict] = None,
                       append: bool = False, tables: Optional[Dict[str, int]] = None,
-                      failed: Sequence[str] = (), label: str = "") -> str:
+                      failed: Sequence[str] = (), label: str = "",
+                      experiments: Optional[Dict[str, set]] = None) -> str:
     """Append one conversion to ``dir_path``'s :data:`CONVERSION_LOG` and return the log's path.
 
     The log is a JSON list, oldest first; each entry has ``when`` (local time,
@@ -534,8 +658,9 @@ def record_conversion(dir_path: str, format_key: str, files: Sequence[str], valu
     directory; the file's own name for one kept elsewhere), ``stamps`` (per
     file that could be read: its ``size``, ``mtime`` and ``sha1``), ``values``
     (the fields the converter was given, blanks left out), ``append``,
-    ``tables`` (rows written per table) and ``failed`` (the files that did
-    not convert). A conversion that replaced the tables makes the earlier
+    ``tables`` (rows written per table), ``failed`` (the files that did
+    not convert) and ``experiments`` (per file, the experiments the
+    measurements it gave belong to; what a conversion of it again replaces). A conversion that replaced the tables makes the earlier
     entries history rather than provenance; readers look at ``append`` to
     tell which (see :func:`conversion_sources`).
 
@@ -566,6 +691,8 @@ def record_conversion(dir_path: str, format_key: str, files: Sequence[str], valu
         "tables": dict(tables or {}),
         "failed": list(failed),
     }
+    if experiments:
+        entry["experiments"] = {n: sorted(e) for n, e in experiments.items() if n in names}
     if len(folders) == 1:
         entry["lab_folder"] = os.path.relpath(folders.pop(), os.path.realpath(dir_path))
     entries = read_conversions(dir_path)
@@ -810,14 +937,18 @@ def describe_tables(tables: Dict[str, int]) -> str:
 
 
 def combine_tables(per_table: Dict[str, List[str]], dir_path: str, replaces: Sequence[str] = (),
-                   warnings: Optional[list] = None) -> Dict[str, int]:
+                   warnings: Optional[list] = None,
+                   again: Optional[Dict[str, Tuple[set, set]]] = None) -> Dict[str, int]:
     """Concatenate each table's files into ``dir_path/<table>.txt``; returns rows per table written.
 
     Exact duplicate rows are dropped and a row that only names something yields to a
     fuller row naming it. In the tables named by ``replaces`` (see
     :attr:`Format.replaces`) the last file naming a sample or site replaces the rows
-    earlier files wrote for it. What the writer had to change (a tab or a line break
-    inside a value) is added to ``warnings``.
+    earlier files wrote for it. In a table named in ``again``, whose first file is the
+    table already in the directory, the two sets of names are those files converted
+    again write: names whose earlier rows the new rows replace, and names other
+    files give too, whose earlier rows are kept (:func:`_replace_reconverted`). What the writer had to change (a tab or a line
+    break inside a value) is added to ``warnings``.
     """
     from pmagpy.magic_project import magic_write
     written = {}
@@ -829,6 +960,9 @@ def combine_tables(per_table: Dict[str, List[str]], dir_path: str, replaces: Seq
         if table in replaces:
             df["_file"] = [i for i, frame in enumerate(frames) for _ in range(len(frame))]
             df = _replace_by_name(df, table)
+        elif again and again.get(table):
+            df["_file"] = [i for i, frame in enumerate(frames) for _ in range(len(frame))]
+            df = _replace_reconverted(df, table, *again[table], warnings=warnings)
         df = df.drop_duplicates()
         df = _drop_redundant(df, table)
         if table == "locations":
@@ -899,6 +1033,67 @@ def _replace_by_name(df: pd.DataFrame, table: str) -> pd.DataFrame:
                     latest[col] = known[col]
         kept.append(latest)
     return pd.concat(kept).sort_index().drop(columns="_file").reset_index(drop=True)
+
+
+def result_columns(table: str) -> List[str]:
+    """The columns of ``table`` that hold a result rather than a description: a direction, an intensity, a
+    tensor, a hysteresis or remanence parameter, a VGP or pole, and the steps a fit used (the data model's
+    groups)."""
+    from pmagpy import magic_metadata as mm
+    return [c.name for c in mm.columns(table).values()
+            if c.group in RESULT_GROUPS or (c.group or "").startswith("Paleointensity")]
+
+
+#: the data model's groups of columns that hold a result (see result_columns)
+RESULT_GROUPS = ("Direction", "Directional Statistics", "Magnetization", "Measurement Parameters", "Critical Temperature",
+                 "Anisotropy", "Hysteresis", "Remanence", "Susceptibility", "VGP", "VDM", "VADM", "Pole", "PDM",
+                 "PADM", "Paleoposition")
+
+
+def _replace_reconverted(df: pd.DataFrame, table: str, names: set, shared: set = frozenset(),
+                         warnings: Optional[list] = None) -> pd.DataFrame:
+    """The rows of files converted again replace the table's earlier rows of the same names.
+
+    ``df`` is the table already in the directory (``_file`` 0) followed by the
+    files just converted. For each of ``names`` and ``shared`` that the new files
+    write, a column the new rows leave blank takes the value of the earlier rows
+    that hold no result (:func:`result_columns`), except the orientation columns:
+    metadata entered since the first conversion is kept. Those earlier rows are
+    then dropped for ``names``; for ``shared``, names other files in the table
+    give too, they are kept (a new row the same as one of them is then a
+    duplicate; a shared name whose new rows differ from its earlier ones is named
+    in ``warnings``). Earlier rows holding a result -- a fit, a mean, a tensor --
+    are kept as they are. Row order is preserved.
+    """
+    key = table[:-1]
+    if key not in df:
+        return df.drop(columns="_file")
+    results = [c for c in result_columns(table) if c in df]
+    has_result = df[results].notna().any(axis=1) if results else pd.Series(False, index=df.index)
+    new = df["_file"] > 0
+    written = set(df.loc[new, key])
+    earlier = ~new & df[key].isin((set(names) | set(shared)) & written) & ~has_result
+    for name, old in df[earlier].groupby(key, sort=False):
+        rows = df.index[new & (df[key] == name)]
+        known = old.ffill().iloc[-1]
+        for col in df.columns:
+            if col in ORIENTATION_COLUMNS or col == "_file" or pd.isna(known[col]):
+                continue
+            if df.loc[rows, col].isna().all():
+                df.loc[rows, col] = known[col]
+    differ = []
+    for name in sorted(set(shared) & written):
+        before = {tuple(r) for r in df[earlier & (df[key] == name)].drop(columns="_file").astype(object)
+                  .where(lambda x: x.notna(), None).itertuples(index=False)}
+        after = {tuple(r) for r in df[new & (df[key] == name)].drop(columns="_file").astype(object)
+                 .where(lambda x: x.notna(), None).itertuples(index=False)}
+        if before and not after <= before:
+            differ.append(name)
+    if differ and warnings is not None:
+        warnings.append(f"{table}: {len(differ)} name(s) other files gave too keep their earlier rows beside the new "
+                        f"ones, which differ: {', '.join(differ[:5])}{' …' if len(differ) > 5 else ''}")
+    dropped = earlier & df[key].isin(set(names))
+    return df[~dropped].drop(columns="_file").reset_index(drop=True)
 
 
 def _drop_redundant(df: pd.DataFrame, table: str) -> pd.DataFrame:

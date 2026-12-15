@@ -826,7 +826,8 @@ class TestDoorsForWhatTheApplicationsRead:
 
 
 class TestConvertAgain:
-    """A folder that has tables: a second batch is added, a file already in them is not added twice,
+    """A folder that has tables: a second batch is added, a file already in them is not added twice (converted
+    again, it replaces what it gave),
     and a fresh conversion asks first whether its tables go to a dated folder or replace the old ones."""
 
     def first(self, tmp_path, files=("AF.jr6",)):
@@ -856,11 +857,12 @@ class TestConvertAgain:
         assert asyncio.run(view._convert()) is False
         assert "Nothing new to convert" in view.message.object and "Convert again" in view.message.object
         assert rows(os.path.join(d, "measurements.txt")) == both and len(reg.read_conversions(d)) == 2
-        # unless the analyst asks for them
+        # unless the analyst asks for them: what they gave before is then replaced, not added a second time
         view.files.value = ["TRM.jr6"]
         view.again.value = True
         assert asyncio.run(view._convert()) is True
-        assert rows(os.path.join(d, "measurements.txt")) > both
+        assert rows(os.path.join(d, "measurements.txt")) == both
+        assert "replaced what TRM.jr6 gave before" in view.message.object
         assert [e["files"] for e in reg.read_conversions(d)][-1] == ["TRM.jr6"]
 
     def test_a_file_changed_since_it_was_converted_is_converted(self, tmp_path):

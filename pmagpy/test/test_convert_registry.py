@@ -473,7 +473,7 @@ class TestConversionLog:
         before = {n: open(tmp_path / n).read() for n in os.listdir(d) if n.endswith(".txt")}
         real = reg.combine_tables
 
-        def half(per_table, dir_path, replaces=(), warnings=None):
+        def half(per_table, dir_path, replaces=(), **kwargs):
             real({"measurements": per_table["measurements"]}, dir_path, replaces)
             raise OSError("disk full")
         monkeypatch.setattr(reg, "combine_tables", half)
@@ -818,3 +818,80 @@ class TestCol:
 
     def test_the_format_is_guessed_from_the_extension(self):
         assert reg.guess_format(["28E.col", "NE02.col"])[0] == "col"
+
+
+# ----- converting a file again --------------------------------------------------------------
+
+
+class TestConvertAgain:
+    """A file the tables hold already, converted again: what it gave before is replaced, not added a second time."""
+
+    def two_files(self, tmp_path):
+        """AF.jr6, then TRM.jr6 added; a lithology entered since on every sample and a fit on one specimen."""
+        d = str(tmp_path)
+        for name in ("AF.jr6", "TRM.jr6"):
+            shutil.copy(example_path(f"jr6_magic/{name}"), d)
+        jr6 = reg.FORMATS["jr6_jr6"]
+        assert reg.convert_files(jr6, ["AF.jr6"], {}, d).ok
+        assert reg.convert_files(jr6, ["TRM.jr6"], {}, d, append=True).ok
+        samples = read_table(tmp_path / "samples.txt")
+        samples["lithologies"] = "Basalt"
+        magic_write(str(tmp_path / "samples.txt"), samples.replace("", pd.NA), "samples")
+        specimens = read_table(tmp_path / "specimens.txt")
+        fit = specimens[specimens["specimen"] == "BR11"].copy()
+        fit[["dir_dec", "dir_inc", "meas_step_min", "method_codes"]] = ["10", "20", "0.01", "DE-BFL"]
+        magic_write(str(tmp_path / "specimens.txt"), pd.concat([specimens, fit]).replace("", pd.NA), "specimens")
+        return d, jr6
+
+    @staticmethod
+    def rows(path, drop=("sequence",)):
+        df = read_table(path)
+        return sorted(map(tuple, df.drop(columns=[c for c in drop if c in df]).sort_index(axis=1).values.tolist()))
+
+    def test_the_same_settings_again_change_nothing(self, tmp_path):
+        d, jr6 = self.two_files(tmp_path)
+        before = {t: self.rows(tmp_path / f"{t}.txt") for t in ("measurements", "specimens", "samples", "sites")}
+        result = reg.convert_files(jr6, ["AF.jr6"], {}, d, append=True, again=reg.already_converted(d, ["AF.jr6"]))
+        assert result.ok
+        assert result.replaced == ["replaced what AF.jr6 gave before: 655 measurements of 57 experiments"]
+        # the same rows, the lithology entered since and the fit included (only the sequence follows the new order)
+        for table, rows in before.items():
+            assert self.rows(tmp_path / f"{table}.txt") == rows, table
+        assert reg.read_conversions(d)[-1]["files"] == ["AF.jr6"]
+        assert len(reg.read_conversions(d)[-1]["experiments"]["AF.jr6"]) == 57
+
+    def test_new_settings_replace_the_rows_the_file_gave(self, tmp_path):
+        d, jr6 = self.two_files(tmp_path)
+        trm = read_table(tmp_path / "measurements.txt")
+        trm = trm[~trm["experiment"].str.contains("LP-DIR-AF")].drop(columns="sequence")
+        n_specimens = len(read_table(tmp_path / "specimens.txt"))
+        result = reg.convert_files(jr6, ["AF.jr6"], {"volume": 10}, d, append=True, again=["AF.jr6"])
+        assert result.ok
+        meas = read_table(tmp_path / "measurements.txt")
+        assert len(meas) == 1156 and not meas["measurement"].duplicated().any()
+        # TRM.jr6's measurements are as they were
+        pd.testing.assert_frame_equal(meas[~meas["experiment"].str.contains("LP-DIR-AF")].drop(columns="sequence")
+                                      .reset_index(drop=True), trm.reset_index(drop=True))
+        specimens = read_table(tmp_path / "specimens.txt")
+        br11 = specimens[specimens["specimen"] == "BR11"]
+        plain, fit = br11[br11["dir_dec"] == ""], br11[br11["dir_dec"] == "10"]
+        assert len(plain) == 1 and float(plain["volume"].iloc[0]) == pytest.approx(1e-5)     # the new volume
+        assert len(fit) == 1 and float(fit["volume"].iloc[0]) == pytest.approx(1.2e-5)       # the fit is kept as it was
+        # ST38B was measured in both files: its earlier rows are kept beside the new one, and said so
+        assert len(specimens) == n_specimens + 1 and (specimens["specimen"] == "ST38B").sum() == 3
+        assert "specimens: 1 name(s) other files gave too keep their earlier rows beside the new ones" in result.log
+        assert (read_table(tmp_path / "samples.txt")["lithologies"] == "Basalt").all()
+
+    def test_a_log_without_experiments_replaces_those_the_file_writes_now(self, tmp_path):
+        import json
+        d, jr6 = self.two_files(tmp_path)
+        entries = reg.read_conversions(d)
+        for entry in entries:
+            del entry["experiments"]                                # as an earlier build wrote the log
+        (tmp_path / reg.CONVERSION_LOG).write_text(json.dumps(entries))
+        result = reg.convert_files(jr6, ["AF.jr6"], {}, d, append=True, again=["AF.jr6"])
+        assert result.ok and len(read_table(tmp_path / "measurements.txt")) == 1156
+
+    def test_again_needs_append(self, tmp_path):
+        with pytest.raises(ValueError, match="append"):
+            reg.convert_files(reg.FORMATS["jr6_jr6"], ["AF.jr6"], {}, str(tmp_path), again=["AF.jr6"])

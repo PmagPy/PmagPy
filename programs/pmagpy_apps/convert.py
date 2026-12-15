@@ -17,7 +17,8 @@ lists the lab folder's files and converts into that folder's tables, whose log
 says which files are in them already. A folder that already has MagIC tables
 is not overwritten on one click: adding to them leaves out the files its
 conversion log says are in them already (unless the analyst asks for them
-again), and converting afresh asks first whether the new tables go into a dated
+again: what they gave before is then replaced, not added to a second time;
+see ``again`` in :func:`~pmagpy.convert_registry.convert_files`), and converting afresh asks first whether the new tables go into a dated
 folder of their own (``MagIC_<date>/``) or replace the old ones, which are then
 kept in ``backup_before_pmagpy_apps/``. A replace leaves exactly the new tables:
 a MagIC table the conversion (or the unpacked contribution) does not write --
@@ -128,7 +129,7 @@ class ConvertView:
         self.run_btn = pn.widgets.Button(name="Convert", button_type="success", width=130, margin=(5, 10, 5, 10))
         # files the log says are in the tables already: left out of an "add", unless asked for again
         self.done_note = pn.pane.HTML("", sizing_mode="stretch_width", visible=False, margin=(0, 10, 0, 10))
-        self.again = pn.widgets.Checkbox(name="Convert again", value=False, visible=False,
+        self.again = pn.widgets.Checkbox(name="Convert again, replacing what they gave before", value=False, visible=False,
                                          margin=(0, 10, 5, 10))
         # a fresh conversion into a folder that has tables: where the new ones go, asked before anything is written
         self.where = pn.widgets.RadioBoxGroup(options={}, inline=False, visible=False, margin=(0, 10, 5, 10))
@@ -391,7 +392,7 @@ class ConvertView:
         target, extra, left_out = tables, {}, []
         if append and not self.again.value:
             left_out = self._already_in()
-            again = "Select “Convert again” to add them a second time."
+            again = "Select “Convert again” to replace what they gave before."
             if fmt.takes_directory:
                 new = [os.path.basename(p) for p in self._chosen_paths() if log_name(p, tables) not in left_out]
                 if left_out and new:
@@ -403,6 +404,11 @@ class ConvertView:
                 self._say(f"Nothing new to convert: <b>{html.escape(', '.join(left_out))}</b> "
                           f"{'is' if len(left_out) == 1 else 'are'} in these tables already. {again}", FAIL_COLOR)
                 return False
+        elif append:
+            # converted again: what the files the tables hold already gave before is replaced
+            done = self._already_in()
+            if done:
+                extra = {"again": done}
         elif not append and has_tables(tables):
             if not self._confirming:
                 self._ask_where(tables)
@@ -455,6 +461,7 @@ class ConvertView:
                 lines.append(html.escape(mp.removed_note(result.removed, BACKUP_DIR)))
         if left_out:
             lines.append(f"left out, in these tables already: {html.escape(', '.join(left_out))}")
+        lines.extend(html.escape(note) for note in result.replaced)
         if result.failed:
             lines.append("not converted: " + "; ".join(reasons(result.failed, fmt, folder)))
         copy = self.s.directory if datasets.working_copy_source(self.s.directory) else ""
