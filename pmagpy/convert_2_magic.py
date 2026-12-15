@@ -11781,7 +11781,7 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
         meas_file="measurements.txt", spec_file='specimens.txt',
         samp_file='samples.txt', site_file="sites.txt", loc_file="locations.txt",
         lat="", lon="", specnum=0, samp_con='1', location="unknown",
-        noave=0, meth_code="LP-NO", dmg=""):
+        noave=0, meth_code="LP-NO", dmg="", agico_parameters=""):
     """
     converts PMD (Enkin)  format files to MagIC format files
 
@@ -11826,6 +11826,9 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
        every step after the NRM, also to steps whose labels give another type, and a
        warning names those labels; the values are kept as written (mT read as degrees C,
        or the reverse).
+    agico_parameters : str
+        for a file exported by AGICO's Remasoft, the orientation parameters
+        P1-P4 of the Remasoft project, e.g. "12 90 12 0", default "" (see Info)
 
     Returns
     ---------
@@ -11840,6 +11843,21 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
     bed_dip_direction = s + 90 and bed_dip = d, the convention under which
     pmag.dogeo and pmag.dotilt reproduce the geographic (Dg, Ig) and tilt-corrected
     (Ds, Is) directions stored in the file.
+
+    Files exported by AGICO's Remasoft (first line "JR6 file" or "0.00000 ...")
+    do not hold the orientation in this convention: their a, b, s and d follow
+    from the angles entered in Remasoft and its orientation parameters P1-P4,
+    and the geographic and tilt-corrected directions stored in the file were
+    calculated with the same wrong reading, so they cannot be used as a check.
+    A warning is printed for such a file. With agico_parameters="12 90 12 0",
+    the parameters of most Remasoft exports we have seen, the orientation is
+    recovered: Remasoft writes a = SDec + 180, b = -SInc, s = BDec and d = BInc,
+    so azimuth = a - 180, dip = -b - 90 (the plunge of the core axis less 90),
+    bed_dip_direction = s and bed_dip = d. Remasoft exports overturned beds
+    (BInc > 90) as s = BDec - 180 and d = 180 - BInc, so the overturning is
+    lost and their tilt correction is wrong; convert the .rs3 files of such
+    specimens with convert_2_magic.rs3. Other parameters are refused, as their
+    relation is not known.
 
     The file is read as UTF-8 or, failing that, as Latin-1, so that any single-byte
     text can be read (a degree sign, alpha and beta for a and b), and lines may
@@ -11907,6 +11925,29 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
     except ValueError as ex:
         print('-W- ' + str(ex))
         return False, str(ex)
+    sample_azimuth, sample_dip = azimuth, -hade
+    bed_dip_direction = (strike + 90.) % 360.
+    remasoft = re.match(r'\s*(JR6 file|0\.00000\s)', comment)
+    if agico_parameters:
+        parameters = str(agico_parameters).replace(',', ' ').split()
+        if parameters != ['12', '90', '12', '0']:
+            message = ('{}: the orientation of a PMD file exported by Remasoft can be recovered for the orientation '
+                       'parameters 12 90 12 0 only, not {}; convert the .rs3 file with convert_2_magic.rs3').format(
+                           specimen, ' '.join(parameters))
+            print('-W- ' + message)
+            return False, message
+        if not remasoft:
+            print('-W- {}: agico_parameters given, but the first line of the file is not that of a Remasoft '
+                  'export ("JR6 file" or "0.00000 ...")'.format(specimen))
+        # Remasoft wrote a = SDec + 180, b = -SInc (the plunge of the core axis) and the dip direction
+        # of the bedding as s (P4 = 0)
+        sample_azimuth, sample_dip = (azimuth - 180.) % 360., -hade - 90.
+        bed_dip_direction = strike % 360.
+    elif remasoft:
+        print('-W- {}: this PMD file was exported by Remasoft, whose header does not give the orientation and '
+              'bedding in the PMD convention, so they are written wrongly (and the geographic directions stored '
+              'in the file are wrong too). Give agico_parameters (e.g. "12 90 12 0"), or convert the .rs3 '
+              'file with convert_2_magic.rs3'.format(specimen))
     SpecRecs, SampRecs, SiteRecs, LocRecs, MeasRecs = [], [], [], [], []
     SpecRec, SampRec, SiteRec, LocRec = {}, {}, {}, {}  # make a  sample record
     if specnum != 0:
@@ -11916,9 +11957,9 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
     site = pmag.parse_site(sample, samp_con, Z)
     SampRec['sample'] = sample
     SampRec['description'] = comment.replace('\t', '').strip()
-    SampRec['azimuth'] = '{:g}'.format(azimuth % 360.)  # e.g. 363 is written as 3
-    SampRec['dip'] = '%7.1f' % (-hade)
-    SampRec['bed_dip_direction'] = '%7.1f' % ((strike + 90.) % 360.)
+    SampRec['azimuth'] = '{:g}'.format(round(sample_azimuth % 360., 6))  # e.g. 363 is written as 3
+    SampRec['dip'] = '%7.1f' % (sample_dip)
+    SampRec['bed_dip_direction'] = '%7.1f' % (bed_dip_direction)
     SampRec['bed_dip'] = '{:g}'.format(bed_dip)
     SampRec['site'] = site
     SampRec['citations'] = 'This study'
