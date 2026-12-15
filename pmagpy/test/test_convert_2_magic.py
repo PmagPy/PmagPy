@@ -85,6 +85,8 @@ CONVERTERS = {
                                              demag='AF'), 'ANGLIA.dat'),
     'munich': (lambda f, out: convert.munich(f, input_dir_path=in_dir('munich_magic'), dir_path=out,
                                              demag='AF'), 'munich.dat'),
+    'rennes': (lambda f, out: convert.rennes(f, input_dir_path=in_dir('rennes_magic'),
+                                             dir_path=out), 'rennesFormat.txt'),
 }
 
 
