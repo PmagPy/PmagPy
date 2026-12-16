@@ -1,9 +1,9 @@
 """
-Drive the browser prototype of PmagPy Directions (setup_scripts/build_web_directions.py) with Playwright.
+Drive PmagPy Directions in the browser (setup_scripts/build_web_app.py) with Playwright.
 
     python programs/pmagpy_directions/check_web.py SITE STUDY_DIR [--browser firefox] [--shots PREFIX]
 
-SITE is the folder build_web_directions.py made (served here) or the URL of a served one.
+SITE is the folder build_web_app.py made (served here) or the URL of a served one.
 
 Opens STUDY_DIR (a MagIC folder; its top-level files are used) through the page's
 "Open a MagIC folder", makes a fit, nudges its bounds, steps through specimens,

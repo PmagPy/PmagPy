@@ -1,15 +1,18 @@
 """
-Build the PmagPy apps site: Convert and Directions in the browser, with a page that leads to them.
+Build the PmagPy apps site: PmagPy's applications in the browser, with a page that leads to them.
 
     python setup_scripts/build_web_apps.py                        # dist/web_apps/
     python -m http.server -d dist/web_apps 8000                   # then http://localhost:8000
 
     dist/web_apps/index.html        the page that leads to the applications
     dist/web_apps/convert/          PmagPy Convert (build_web_convert.py)
-    dist/web_apps/directions/       PmagPy Directions (build_web_directions.py)
+    dist/web_apps/directions/       PmagPy Directions   (build_web_app.py)
+    dist/web_apps/intensity/        PmagPy Intensity
+    dist/web_apps/rockmag/          PmagPy Rock Magnetism
+    dist/web_apps/anisotropy/       PmagPy Anisotropy
 
-The two applications share the site's storage in the browser, so a study Convert
-keeps there opens in Directions. Same environment as build_web_convert.py.
+The applications share the site's storage in the browser, so a study Convert keeps
+there opens in Directions. Same environment as build_web_convert.py.
 """
 import argparse
 import os
@@ -17,7 +20,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import build_web_convert  # noqa: E402
-import build_web_directions  # noqa: E402
+import build_web_app  # noqa: E402
 
 INDEX = """<!DOCTYPE html>
 <html lang="en">
@@ -51,10 +54,18 @@ measurements, specimen fits, site means and poles.</p>
   upload to MagIC.</p></a>
   <a class="app" href="directions/"><h2>Directions</h2>
   <p>Fits to demagnetization data, site means and poles, written to the specimens, sites and locations tables.</p></a>
+  <a class="app" href="intensity/"><h2>Intensity</h2>
+  <p>Paleointensity experiments: Arai plots, specimen statistics and selection criteria, corrections, sample and
+  site results.</p></a>
+  <a class="app" href="rockmag/"><h2>Rock Magnetism</h2>
+  <p>Hysteresis, backfield and IRM curves, thermomagnetic and low-temperature experiments, coercivity unmixing.</p></a>
+  <a class="app" href="anisotropy/"><h2>Anisotropy</h2>
+  <p>Anisotropy tensors from AMS, AARM and ATRM measurements, their principal axes and statistics.</p></a>
 </div>
 <p class="muted">The applications run in the browser: Python is loaded into this page and runs on this computer, and
-files are not sent to a server. The first visit takes about a minute to load. Directions saves into the folder it
-opens in Chrome and Edge; in Firefox and Safari it works on a copy kept in the browser.</p>
+files are not sent to a server. The first visit takes about a minute to load. The applications save into the folder
+they open in Chrome and Edge; in Firefox and Safari they work on a copy kept in the browser. What needs a local
+installation of PmagPy is said on each application's first page.</p>
 <p class="muted">Built from PmagPy {version}. Source, documentation and issues:
 <a href="https://github.com/PmagPy/PmagPy">github.com/PmagPy/PmagPy</a>.</p>
 </main>
@@ -67,9 +78,8 @@ def build(out: str) -> str:
     out = os.path.abspath(out)
     os.makedirs(out, exist_ok=True)
     build_web_convert.build(os.path.join(out, "convert"))
-    build_web_convert.build(os.path.join(out, "directions"), title=build_web_directions.TITLE,
-                            page_code=build_web_directions.PAGE, example=build_web_directions.EXAMPLE,
-                            after=build_web_directions.add_folder_bridge, folders=build_web_directions.EXAMPLE_STUDY)
+    for key in build_web_app.APPS:
+        build_web_app.build_app(key, os.path.join(out, key))
     commit = build_web_convert.commit()
     version = f'commit <a href="https://github.com/PmagPy/PmagPy/commit/{commit}">{commit[:8]}</a>' if commit \
         else "a working tree"
