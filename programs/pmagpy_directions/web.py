@@ -126,6 +126,8 @@ def open_mounted(path: str, name: str, kind: str = "folder", ms: float = 0.0) ->
         say(f"{html.escape(name)} has no measurements.txt. Open the folder that holds the MagIC tables.", "#c0392b")
         return False
     say(f"Reading {html.escape(name)} …")
+    if PAGE.get("session") is not None:
+        PAGE["session"].flush_autosave()          # the study being left keeps its last edits
     start = time.perf_counter()
     session = Session(path, None, cache=False)
     if session.data is None:
@@ -141,8 +143,13 @@ def open_mounted(path: str, name: str, kind: str = "folder", ms: float = 0.0) ->
     note = pn.pane.HTML(f'<span style="font-size:0.85rem;opacity:0.85;margin-left:12px">'
                         f'{html.escape(name)} · {where}</span>', margin=0)
     PAGE["header"][:] = ([body.header] if body.header is not None else []) + [note, downloads(session, name)]
-    PAGE["modal"][:] = [body.modal] if body.modal is not None else []
-    body.open_modal, body.close_modal = tmpl.open_modal, tmpl.close_modal
+    # the desktop's dataset chooser has no place here: "Change data…" asks the browser for another folder
+    PAGE["modal"][:] = []
+    for button in body.side.select(pn.widgets.Button) if body.side is not None else []:
+        if button.name.startswith("Change data"):
+            button.name = "Open another folder"
+            button.js_on_click(code=OPEN_JS)
+    body.open_modal = body.close_modal = lambda: None
     body.show_side = tmpl.workspace.show_side
     tmpl.workspace.show_side(True)
     tmpl.body = body
