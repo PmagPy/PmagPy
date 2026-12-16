@@ -32,7 +32,10 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          # 3.14 is Pyodide's Python: the build compiles PmagPy with it for the browser; 3.12 (the last) runs everything
+          python-version: |
+            3.14
+            3.12
       - name: Install
         run: |
           pip install -r setup_scripts/web_convert_requirements.txt
