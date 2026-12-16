@@ -408,7 +408,7 @@ class InspectorView:
             short = "" if coord == COORDS[self.coord.value] else \
                 f' <span style="color:{WARN_COLOR}">· drawn in {dc.COORD_NAMES[coord]} coordinates: it has no others</span>'
             self.context_pane.object = f'<div style="font-size:.92rem">{place(study, spec)}{short}</div>'
-            self.zij.update(spec, fits, coord, dc.projection_rotation(spec, coord), -1, "nrm")
+            self.zij.update(spec, fits, coord, dc.projection_rotation(spec, coord, "ew"), -1, "ew")
             self.net.update(spec, fits, coord)
             self.decay.update(spec, fits)
             self.logger.unit = mp.INTENSITY_UNITS[spec.intensity_column]
