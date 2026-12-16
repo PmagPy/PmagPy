@@ -222,6 +222,18 @@ class TestNamingCode:
         with pytest.raises(ValueError):
             reg.naming_code("7")
 
+    def test_names_read_as_a_convention_only_when_they_leave_no_doubt(self):
+        assert reg.naming_from_names(["PI47-1a", "PI47-2a", "PI47-12b"]) == {"samp_con": "2", "specnum": 1}
+        assert reg.naming_from_names(["SD1-1", "SD1-2"]) == {"samp_con": "2", "specnum": 0}
+        assert reg.naming_from_names(["sm.01a", "sm.02a"]) == {"samp_con": "3", "specnum": 1}
+        # no separator, two of them, or one name without: not read
+        for names in (["7325B71", "7325B72"], ["TG001a"], ["SD-1-2"], ["SD1-1", "SD12"], ["a.b-1"], []):
+            assert reg.naming_from_names(names) == {}
+
+    def test_cit_names_come_from_the_sam_file(self):
+        sam = os.path.join(DATA, "cit_magic", "PI47", "PI47-.sam")
+        assert reg.suggest_naming(reg.FORMATS["cit"], [sam]) == ({"samp_con": "2", "specnum": 1}, "PI47-1a")
+
 
 # ----- combining ------------------------------------------------------------------------------
 

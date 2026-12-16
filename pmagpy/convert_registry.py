@@ -863,6 +863,65 @@ def naming_note(levels: Dict[str, pd.DataFrame]) -> str:
     return f"{counts}. Example: specimen {first['specimen']}, sample {first['sample']}, site {first['site'] or '(none)'}."
 
 
+_SPECIMEN_LETTER = re.compile(r"^\d+[A-Za-z]$")       # a sample number and one specimen letter: 1a, 12b
+
+
+def naming_from_names(names: Sequence[str]) -> Dict[str, object]:
+    """The sample naming convention and specimen characters that specimen names read as, when they leave no doubt.
+
+    Every name split in two at one dash gives convention 2 (``XXXX-YY``), at one dot convention 3 (``XXXX.YY``).
+    When the part after it is a number and one letter in every name (``PI47-1a``), that letter is the
+    specimen's: one specimen character. Names with no separator, or with more than one, are not read: from
+    the names alone the other conventions cannot be told apart.
+
+    Returns:
+        ``{"samp_con": ..., "specnum": ...}``, or ``{}``.
+    """
+    names = [n.strip() for n in names if n and n.strip()]
+    if not names:
+        return {}
+    for separator, code in (("-", "2"), (".", "3")):
+        other = "." if separator == "-" else "-"
+        parts = [n.split(separator) for n in names]
+        if all(len(p) == 2 and p[0] and p[1] and other not in n for p, n in zip(parts, names)):
+            letter = all(_SPECIMEN_LETTER.match(p[1]) for p in parts)
+            return {"samp_con": code, "specnum": 1 if letter else 0}
+    return {}
+
+
+def specimen_names(fmt: Format, paths: Sequence[str]) -> List[str]:
+    """The specimen names in lab files, where they can be read without converting them; [] otherwise.
+
+    CIT: the names a .sam index file lists below its two header lines.
+    """
+    names: List[str] = []
+    if fmt.key != "cit":
+        return names
+    for path in paths:
+        if not path.lower().endswith(".sam"):
+            continue
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                lines = fh.read().splitlines()[2:]
+        except OSError:
+            continue
+        names += [line.split()[0] for line in lines if line.strip()]
+    return names
+
+
+def suggest_naming(fmt: Format, paths: Sequence[str]) -> Tuple[Dict[str, object], str]:
+    """The naming settings the files' specimen names read as (:func:`naming_from_names`), and an example name.
+
+    ``({}, "")`` for a format that is not asked how its names are read, or names that leave doubt.
+    """
+    asked = {f.name for f in fmt.fields}
+    if not {"samp_con", "specnum"} <= asked:
+        return {}, ""
+    names = specimen_names(fmt, paths)
+    settings = naming_from_names(names)
+    return (settings, names[0]) if settings else ({}, "")
+
+
 def naming_warning(fmt: Format, levels: Dict[str, pd.DataFrame]) -> str:
     """What to say when every specimen became its own sample and its own site, the usual sign of a naming
     convention that does not fit the names; '' otherwise.

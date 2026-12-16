@@ -75,9 +75,9 @@ class Form:
             self.widgets[f.name] = w
             if f.kind == "naming":
                 z = pn.widgets.IntInput(name="Z characters", value=_z_of(start), start=1, width=Z_WIDTH,
-                                        visible=_needs_z(w.value), description="For conventions 4 and 7.")
+                                        visible=_needs_z(w.value), description=_z_help(w.value))
                 self.extras[f.name] = z
-                w.param.watch(lambda e, z=z: setattr(z, "visible", _needs_z(e.new)), "value")
+                w.param.watch(lambda e, z=z: z.param.update(visible=_needs_z(e.new), description=_z_help(e.new)), "value")
                 shown.append(pn.Row(w, z, width=self.width + 20, margin=0))     # one slot, like every other widget
             else:
                 shown.append(w)
@@ -159,6 +159,15 @@ def _choices(f: Field) -> tuple:
 
 def _needs_z(code) -> bool:
     return str(code) in ("4", "7")
+
+
+def _z_help(code) -> str:
+    """What Z counts under a convention: the characters in brackets."""
+    if str(code) == "4":
+        return "Number of characters in [YYY] of XXXX[YYY]: the sample, at the end of the name."
+    if str(code) == "7":
+        return "Number of characters in [XXX] of [XXX]YYY: the site, at the start of the name."
+    return "Number of characters in brackets, for conventions 4 and 7."
 
 
 def _z_of(start) -> int:
