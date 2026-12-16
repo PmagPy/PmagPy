@@ -55,8 +55,12 @@ def commit() -> str:
         return ""
 
 
-def build(out: str) -> str:
-    """Make the site in ``out`` (replaced when it exists); returns its path."""
+def build(out: str, title: str = TITLE, page_code: str = PAGE, example: str = EXAMPLE, after=None) -> str:
+    """Make the site in ``out`` (replaced when it exists); returns its path.
+
+    ``title``, ``page_code`` and ``example`` make another application's site from the same
+    wheel; ``after(site)`` changes the built files before they are copied to ``out``.
+    """
     import panel
     if panel.__version__ != panel_version():
         sys.exit(f"the site is built with Panel {panel_version()}; this environment has {panel.__version__}")
@@ -77,20 +81,20 @@ def build(out: str) -> str:
         with zipfile.ZipFile(os.path.join(page, wheel)) as archive:
             if "pmagpy/data_model/data_model.json" not in archive.namelist():
                 sys.exit(f"{wheel} does not hold the MagIC data model")
-        example = os.path.join(page, "example_lab_files")
-        os.makedirs(example)
-        for name in os.listdir(EXAMPLE):
+        example_dir = os.path.join(page, "example_lab_files")
+        os.makedirs(example_dir)
+        for name in os.listdir(example):
             if not name.endswith(".txt") and not name.startswith("."):
-                shutil.copy2(os.path.join(EXAMPLE, name), example)
+                shutil.copy2(os.path.join(example, name), example_dir)
         with open(os.path.join(page, "pmagpy_build.json"), "w") as fh:
             json.dump({"commit": commit()}, fh)
         with open(os.path.join(page, "index.py"), "w") as fh:
-            fh.write(PAGE)
+            fh.write(page_code)
         site = os.path.join(work, "site")
         env = dict(os.environ, PYTHONPATH=os.pathsep.join([source, os.path.join(source, "programs")]), MPLBACKEND="Agg")
-        resources = ["pmagpy_build.json"] + [os.path.join("example_lab_files", n) for n in sorted(os.listdir(example))]
+        resources = ["pmagpy_build.json"] + [os.path.join("example_lab_files", n) for n in sorted(os.listdir(example_dir))]
         subprocess.run([sys.executable, "-m", "panel", "convert", "index.py", "--to", "pyodide-worker", "--out", site,
-                        "--title", TITLE, "--skip-embed", "--requirements", f"./{wheel}", *PINNED, "--resources", *resources],
+                        "--title", title, "--skip-embed", "--requirements", f"./{wheel}", *PINNED, "--resources", *resources],
                        cwd=page, env=env, check=True)
         if not os.path.isfile(os.path.join(site, "index.html")):
             sys.exit("panel convert made no page")
@@ -103,6 +107,8 @@ def build(out: str) -> str:
             fh.write(text.replace(*LOADING))
         # GitHub Pages otherwise runs the site through Jekyll
         open(os.path.join(site, ".nojekyll"), "w").close()
+        if after is not None:
+            after(site)
         if os.path.isdir(out):
             shutil.rmtree(out)
         shutil.copytree(site, out)
