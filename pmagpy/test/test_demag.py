@@ -981,19 +981,18 @@ class TestCriteria:
         finally:
             judged.set_criteria(None)
 
-    def test_a_blank_statistic_does_not_fail(self, judged):
-        # every fit in dmag_magic is a line or a plane: none has dir_alpha95, so an
-        # alpha95 criterion cannot bite, however tight (pmag.grade would fail them all)
+    def test_a_blank_statistic_passes_a_fit_and_fails_a_mean(self, judged):
+        # every fit in dmag_magic is a line or a plane: none has dir_alpha95, so a DE-SPEC
+        # alpha95 criterion cannot bite, however tight. A sample mean of one specimen has no
+        # alpha95 either, and fails a DE-SAMP alpha95 criterion however loose (pmag.grade's rule)
         judged.set_criteria(criteria_frame(("DE-SPEC", "specimens.dir_alpha95", "<=", "0.1"),
-                                           ("DE-SAMP", "samples.dir_alpha95", "<=", "0.1")))
+                                           ("DE-SAMP", "samples.dir_alpha95", "<=", "180")))
         try:
             assert judged.failing_components() == set()
             samples = judged.mean_directions("sample", COORD_GEOGRAPHIC)
-            singles = samples[samples["dir_n_specimens"] == 1]          # no alpha95 for one specimen
-            assert len(singles) and set(judged.failing_groups("sample", COORD_GEOGRAPHIC)).isdisjoint(
-                zip(singles["sample"], singles["dir_comp_name"]))
-            multi = samples[samples["dir_n_specimens"] > 1]
-            assert judged.failing_groups("sample", COORD_GEOGRAPHIC) == set(zip(multi["sample"], multi["dir_comp_name"]))
+            singles = samples[samples["dir_n_specimens"] == 1]
+            assert 0 < len(singles) < len(samples)
+            assert judged.failing_groups("sample", COORD_GEOGRAPHIC) == set(zip(singles["sample"], singles["dir_comp_name"]))
         finally:
             judged.set_criteria(None)
 

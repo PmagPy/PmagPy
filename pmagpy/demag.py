@@ -1738,11 +1738,14 @@ class DemagData:
                 ``criterion_operation``, ``criterion_value``); None or an empty
                 frame switches the criteria off.
 
-        A criterion on a statistic a row does not carry (``dir_alpha95`` on a
-        line fit, ``dir_mad_free`` on a Fisher mean) does not bite - the rows
-        of one table mix fit types that have different statistics, so a blank
-        is read as "not applicable" rather than as a failure
-        (:func:`pmagpy.magic_metadata.passing_rows` with ``blank_fails=False``).
+        A DE-SPEC criterion on a statistic a fit does not carry
+        (``dir_alpha95`` on a line fit, ``dir_mad_free`` on a Fisher mean)
+        does not bite - the rows of the specimens table mix fit types that
+        have different statistics, so a blank is read there as "not
+        applicable" (:func:`pmagpy.magic_metadata.passing_rows` with
+        ``blank_fails=False``). A sample or site mean without the statistic
+        a DE-SAMP or DE-SITE criterion judges (the alpha95 and k of a mean of
+        one specimen) fails it, as in :func:`pmagpy.pmag.grade`.
 
         Returns:
             The number of criteria rows judging specimens, samples or sites.
@@ -1785,7 +1788,7 @@ class DemagData:
             return pd.Series(False, index=rows.index)
         from pmagpy import magic_metadata as mm
         return ~mm.passing_rows(rows, self.criteria, level + "s", criterion=self.CRITERION_NAMES[level],
-                                blank_fails=False)
+                                blank_fails=level != "specimen")
 
     def failing_components(self) -> set:
         """``{(specimen, component name)}`` of the fits that fail DE-SPEC.
