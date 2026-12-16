@@ -55,11 +55,25 @@ def commit() -> str:
         return ""
 
 
-def build(out: str, title: str = TITLE, page_code: str = PAGE, example: str = EXAMPLE, after=None) -> str:
+def recompress(path: str) -> None:
+    """Rewrite a zip archive with every member compressed (deflate), in place."""
+    if not os.path.isfile(path):
+        return
+    packed = path + ".deflated"
+    with zipfile.ZipFile(path) as source, zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as target:
+        for member in source.infolist():
+            target.writestr(member, source.read(member), compress_type=zipfile.ZIP_DEFLATED)
+    os.replace(packed, path)
+
+
+def build(out: str, title: str = TITLE, page_code: str = PAGE, example: str = EXAMPLE, after=None,
+          folders: dict = None) -> str:
     """Make the site in ``out`` (replaced when it exists); returns its path.
 
     ``title``, ``page_code`` and ``example`` make another application's site from the same
     wheel; ``after(site)`` changes the built files before they are copied to ``out``.
+    ``folders`` maps a folder name to the files packed into it with the page (a study the
+    page offers as an example), found there by the page's code.
     """
     import panel
     if panel.__version__ != panel_version():
@@ -86,13 +100,20 @@ def build(out: str, title: str = TITLE, page_code: str = PAGE, example: str = EX
         for name in os.listdir(example):
             if not name.endswith(".txt") and not name.startswith("."):
                 shutil.copy2(os.path.join(example, name), example_dir)
+        packed = []
+        for folder, files in (folders or {}).items():
+            os.makedirs(os.path.join(page, folder))
+            for path in files:
+                shutil.copy2(path, os.path.join(page, folder))
+                packed.append(os.path.join(folder, os.path.basename(path)))
         with open(os.path.join(page, "pmagpy_build.json"), "w") as fh:
             json.dump({"commit": commit()}, fh)
         with open(os.path.join(page, "index.py"), "w") as fh:
             fh.write(page_code)
         site = os.path.join(work, "site")
         env = dict(os.environ, PYTHONPATH=os.pathsep.join([source, os.path.join(source, "programs")]), MPLBACKEND="Agg")
-        resources = ["pmagpy_build.json"] + [os.path.join("example_lab_files", n) for n in sorted(os.listdir(example_dir))]
+        resources = (["pmagpy_build.json"] + [os.path.join("example_lab_files", n) for n in sorted(os.listdir(example_dir))]
+                     + packed)
         subprocess.run([sys.executable, "-m", "panel", "convert", "index.py", "--to", "pyodide-worker", "--out", site,
                         "--title", title, "--skip-embed", "--requirements", f"./{wheel}", *PINNED, "--resources", *resources],
                        cwd=page, env=env, check=True)
@@ -105,6 +126,8 @@ def build(out: str, title: str = TITLE, page_code: str = PAGE, example: str = EX
             sys.exit(f"index.js no longer says {LOADING[0]!r}: look at what this Panel writes")
         with open(script, "w", encoding="utf-8") as fh:
             fh.write(text.replace(*LOADING))
+        # Panel stores the packed files uncompressed; the browser unpacks a compressed archive as well
+        recompress(os.path.join(site, "index.resources.zip"))
         # GitHub Pages otherwise runs the site through Jekyll
         open(os.path.join(site, ".nojekyll"), "w").close()
         if after is not None:

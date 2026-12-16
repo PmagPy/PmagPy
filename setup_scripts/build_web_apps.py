@@ -69,7 +69,7 @@ def build(out: str) -> str:
     build_web_convert.build(os.path.join(out, "convert"))
     build_web_convert.build(os.path.join(out, "directions"), title=build_web_directions.TITLE,
                             page_code=build_web_directions.PAGE, example=build_web_directions.EXAMPLE,
-                            after=build_web_directions.add_folder_bridge)
+                            after=build_web_directions.add_folder_bridge, folders=build_web_directions.EXAMPLE_STUDY)
     commit = build_web_convert.commit()
     version = f'commit <a href="https://github.com/PmagPy/PmagPy/commit/{commit}">{commit[:8]}</a>' if commit \
         else "a working tree"

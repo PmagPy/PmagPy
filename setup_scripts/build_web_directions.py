@@ -27,6 +27,11 @@ from build_web_convert import ROOT, build  # noqa: E402
 TITLE = "PmagPy Directions"
 PAGE = "from pmagpy_directions.web import create_web_app\n\ncreate_web_app().servable()\n"
 EXAMPLE = os.path.join(ROOT, "data_files", "convert_2_magic", "cit_magic", "PI47")
+#: the example study the page offers, as the desktop application does: McMurdo's MagIC tables
+EXAMPLE_STUDY_DIR = os.path.join(ROOT, "data_files", "3_0", "McMurdo")
+EXAMPLE_STUDY = {"example_study": [os.path.join(EXAMPLE_STUDY_DIR, f"{t}.txt") for t in
+                                   ("contribution", "locations", "sites", "samples", "specimens", "measurements",
+                                    "ages", "criteria")]}
 
 #: added to the worker before its message handler
 WORKER_FUNCTIONS = r"""
@@ -65,21 +70,31 @@ async function pmagpyMount(msg) {
   const path = `/mnt/study${pmagpyMounts}`
   const start = performance.now()
   let handle = msg.handle
+  let memory = false
   try {
     if (!handle) {       // a copy in the browser's storage: opened here, by name (a handle of it does not reach a worker in every browser)
-      const root = await navigator.storage.getDirectory()
-      handle = await (await root.getDirectoryHandle('studies')).getDirectoryHandle(msg.name)
+      const create = {create: msg.kind === 'example'}
+      try {
+        const root = await navigator.storage.getDirectory()
+        handle = await (await root.getDirectoryHandle('studies', create)).getDirectoryHandle(msg.name, create)
+      } catch (e) {
+        if (msg.kind !== 'example') throw e
+        memory = true    // no storage for the site (a private window): the example is opened in memory, and not kept
+      }
     }
-    pmagpyStatus('mounting')
-    pmagpyFS = await self.pyodide.mountNativeFS(path, handle)
-    pmagpyStatus('mounted')
+    if (!memory) {
+      pmagpyStatus('mounting')
+      pmagpyFS = await self.pyodide.mountNativeFS(path, handle)
+      pmagpyStatus('mounted')
+    }
   } catch (e) {
     console.log(e)
     self.postMessage({type: 'pmagpy-error', msg: `The folder could not be opened: ${e}`})
     return
   }
   const ms = performance.now() - start
-  const locals = self.pyodide.toPy({path: path, name: handle.name, kind: msg.kind, ms: ms})
+  const locals = self.pyodide.toPy({path: memory ? `/tmp/${msg.name}` : path, name: memory ? msg.name : handle.name,
+                                    kind: memory ? 'memory' : msg.kind, ms: ms})
   try {
     await self.pyodide.runPythonAsync(`
 from pmagpy_directions.web import open_mounted
@@ -161,6 +176,11 @@ PAGE_SCRIPT = r"""
     })
   }
 
+  // the example study packed with the page, kept in the site's storage so that the fits made in it stay
+  window.pmagpyOpenExample = () => {
+    pyodideWorker.postMessage({type: 'pmagpy-mount', name: 'McMurdo_example', kind: 'example'})
+  }
+
   window.pmagpyOpenFolder = async () => {
     if (window.showDirectoryPicker) {
       let handle
@@ -223,4 +243,5 @@ def add_folder_bridge(site: str) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--out", default=os.path.join(ROOT, "dist", "web_directions"))
-    build(parser.parse_args().out, title=TITLE, page_code=PAGE, example=EXAMPLE, after=add_folder_bridge)
+    build(parser.parse_args().out, title=TITLE, page_code=PAGE, example=EXAMPLE, after=add_folder_bridge,
+          folders=EXAMPLE_STUDY)

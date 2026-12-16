@@ -19,6 +19,7 @@ from __future__ import annotations
 import html
 import io
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -35,6 +36,13 @@ OPEN_JS = """
 if (window.pmagpyOpenFolder) { window.pmagpyOpenFolder(); }
 else { alert('The page is still loading.'); }
 """
+EXAMPLE_JS = """
+if (window.pmagpyOpenExample) { window.pmagpyOpenExample(); }
+else { alert('The page is still loading.'); }
+"""
+#: where the site build packs the example study (setup_scripts/build_web_directions.py), beside the page
+EXAMPLE_FOLDER = "example_study"
+EXAMPLE_NAME = "McMurdo (example)"
 INTRO = """
 <div style="max-width:720px;font-size:0.95rem;line-height:1.5">
 <h2 style="margin:0 0 8px">Open a MagIC folder</h2>
@@ -44,6 +52,8 @@ application uses, and exported tables are written there.</p>
 <p style="color:#6b7280">In Chrome and Edge the page works on the folder itself and asks for permission to save
 in it. In Firefox and Safari it works on a copy kept in the browser's storage for this site: the folder on disk is
 not changed, and the tables are downloaded from the Export tab.</p>
+<p style="color:#6b7280">The example study is PmagPy's McMurdo data set (volcanic rocks of the McMurdo region,
+Antarctica; Lawrence et al., 2009, doi:10.1029/2008GC002072), kept in this browser with the fits made in it.</p>
 </div>
 """
 
@@ -98,8 +108,10 @@ def create_web_app() -> pn.template.FastListTemplate:
     tmpl = shell.template(frame, logo=LOGO)
     open_btn = pn.widgets.Button(name="Open a MagIC folder", button_type="primary", width=240)
     open_btn.js_on_click(code=OPEN_JS)
+    example_btn = pn.widgets.Button(name="Open the example study", button_type="default", width=240)
+    example_btn.js_on_click(code=EXAMPLE_JS)
     message = pn.pane.HTML("", sizing_mode="stretch_width")
-    main_holder[:] = [pn.Column(pn.pane.HTML(INTRO), open_btn, message, margin=(20, 30))]
+    main_holder[:] = [pn.Column(pn.pane.HTML(INTRO), pn.Row(open_btn, example_btn), message, margin=(20, 30))]
     tmpl.workspace.show_side(False)
     PAGE.update(template=tmpl, side=side_holder, main=main_holder, header=header_holder, modal=modal_holder,
                 message=message, session=None, timings={})
@@ -111,17 +123,40 @@ def say(text: str, color: str = "#6b7280") -> None:
     PAGE["message"].object = f'<div style="color:{color};margin-top:8px">{text}</div>'
 
 
+def example_folder() -> str:
+    """The example study packed with the page; '' when the page has none."""
+    folder = os.path.join(os.getcwd(), EXAMPLE_FOLDER)
+    return folder if os.path.isfile(os.path.join(folder, "measurements.txt")) else ""
+
+
+def fill_example(path: str) -> None:
+    """Copy the example study's tables into `path`, keeping any it has already (the work of an earlier visit)."""
+    source = example_folder()
+    os.makedirs(path, exist_ok=True)
+    for name in os.listdir(source):
+        if not os.path.exists(os.path.join(path, name)):
+            shutil.copyfile(os.path.join(source, name), os.path.join(path, name))
+
+
 def open_mounted(path: str, name: str, kind: str = "folder", ms: float = 0.0) -> bool:
     """Open the study the worker mounted at `path` and fill in the page.
 
     Args:
         path: where the worker mounted the folder.
         name: the folder's name on the analyst's computer.
-        kind: ``"folder"`` (the folder itself) or ``"browser"`` (a copy in the browser's storage).
+        kind: ``"folder"`` (the folder itself), ``"browser"`` (a copy in the browser's storage),
+            ``"example"`` (the example study, kept in the browser's storage) or ``"memory"`` (the example
+            study where the browser keeps nothing for the site: not kept).
         ms: how long the mount took, for the timings.
     """
     timings = PAGE["timings"]
     timings["mount_s"] = round(ms / 1000, 2)
+    if kind in ("example", "memory"):
+        if not example_folder():
+            say("This page has no example study.", "#c0392b")
+            return False
+        fill_example(path)
+        name = EXAMPLE_NAME
     if not os.path.isfile(os.path.join(path, "measurements.txt")):
         say(f"{html.escape(name)} has no measurements.txt. Open the folder that holds the MagIC tables.", "#c0392b")
         return False
@@ -139,10 +174,11 @@ def open_mounted(path: str, name: str, kind: str = "folder", ms: float = 0.0) ->
     tmpl = PAGE["template"]
     PAGE["side"][:] = [body.side] if body.side is not None else []
     PAGE["main"][:] = [body.main]
-    where = "the folder itself" if kind == "folder" else "a copy in this browser"
+    where = {"folder": "the folder itself", "browser": "a copy in this browser", "example": "kept in this browser",
+             "memory": "not kept: this window keeps no files"}[kind]
     note = pn.pane.HTML(f'<span style="font-size:0.85rem;opacity:0.85;margin-left:12px">'
                         f'{html.escape(name)} · {where}</span>', margin=0)
-    PAGE["header"][:] = ([body.header] if body.header is not None else []) + [note, downloads(session, name)]
+    PAGE["header"][:] = ([body.header] if body.header is not None else []) + [note, downloads(session, re.sub(r"[^A-Za-z0-9_-]+", "_", name).strip("_"))]
     # the desktop's dataset chooser has no place here: "Change data…" asks the browser for another folder
     PAGE["modal"][:] = []
     for button in body.side.select(pn.widgets.Button) if body.side is not None else []:

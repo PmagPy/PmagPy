@@ -194,11 +194,14 @@ def main():
         page.mouse.click(1100, 600)
         nudges = []
         for _ in range(3):
-            low = highlighted()[0]
-            ok = timed("nudge", lambda: page.keyboard.press("]"), lambda: bool(highlighted()) and highlighted()[0] != low)
+            now = highlighted()
+            if len(now) <= 2:                 # a fit of two steps cannot be shortened further
+                break
+            low = now[0]
+            ok = timed("nudge", lambda: page.keyboard.press("]"), lambda: bool(h := highlighted()) and h[0] != low)
             nudges.append(timings["nudge"] if ok else None)
         timings["nudge"] = nudges
-        check(all(n is not None for n in nudges), f"']' nudges the lower bound, three times ({nudges} s)")
+        check(nudges and all(n is not None for n in nudges), f"']' nudges the lower bound ({nudges} s)")
         moves = []
         for _ in range(3):
             before = page.locator("select").first.evaluate("el => el.value")
@@ -257,6 +260,15 @@ def main():
             chooser.value.set_files(args.study)
         page.get_by_role("button", name="New fit").wait_for(timeout=300_000)
         check(fits_now() == fits_after, f"after a reload the study has the {fits_after} fits it had")
+
+        # the example study packed with the page
+        page.reload()
+        page.get_by_role("button", name="Open the example study").wait_for(timeout=300_000)
+        check(timed("open_example", lambda: page.get_by_role("button", name="Open the example study").click(), opened,
+                    timeout=300), f"the example study opens ({timings['open_example']} s)")
+        n_example = fits_now()
+        check(n_example > 0 and page.get_by_text("McMurdo (example)").count() > 0,
+              f"it is McMurdo, with its {n_example} fits")
         browser.close()
     print("timings:", json.dumps(timings))
     print("all passed" if not failures else f"{len(failures)} failed")
