@@ -1474,11 +1474,14 @@ def _recognise_columns(lines: Sequence[str]) -> str:
 def _recognise_iodp(lines: Sequence[str]) -> str:
     """Which IODP report (LIMS or LORE, .csv) a file is, by its column headings; '' if none.
 
-    The section and the discrete report of the cryogenic magnetometer have the same headings: what was
-    measured is in the Text ID, which begins with SHLF (a section half) or SECT in the first.
+    A cryogenic magnetometer report of LORE gives the step in Treatment Type and Treatment Value and the
+    background & drift corrected direction; the Janus and older LIMS exports give it in Demag level (mT),
+    with the background & tray corrected direction, and one converter reads their sections and cubes. The
+    section and the discrete report of LORE have the same headings: what was measured is in the Text ID,
+    which begins with SHLF (a section half) or SECT in the first.
     """
     rows = list(csv.reader(lines))
-    header = [h.strip().lower() for h in rows[0]]
+    header = [convert.iodp_header_label(h.strip()).lower() for h in rows[0]]
     if not {"exp", "site", "hole", "text id"} <= set(header):
         return ""
     if "date sample logged" in header:
@@ -1487,7 +1490,9 @@ def _recognise_iodp(lines: Sequence[str]) -> str:
         return "iodp_kly4s"
     if "raw data .jr6 file" in header:
         return "iodp_jr6"
-    if "inclination raw (deg)" in header:
+    if "demag level (mt)" in header:
+        return "iodp_srm_lims"
+    if {"inclination raw (deg)", "treatment value", "intensity background & drift corrected (a/m)"} <= set(header):
         at = header.index("text id")
         ids = [row[at] for row in rows[1:] if len(row) > at and row[at]]
         if ids:
@@ -2233,6 +2238,18 @@ _add(Format(
     examples=(("../iodp_magic/U999A/KLY4S_data/ex-kappa_17_5_2019.csv", {}),),
     notes="The LORE 'ex-kappa' report: bulk susceptibility and the AMS tensor per specimen. Convert the "
           "LIMS sample report with IODP samples first; the results open in Anisotropy."))
+
+_add(Format(
+    "iodp_srm_lims", "IODP SRM (Janus, older LIMS)", convert.iodp_srm,
+    fields=(LAT, LON, NOAVE),
+    file_kw="csv_file",
+    extensions=(".csv",),
+    examples=(("iodp_srm_magic/IODP_Janus_312_U1256.csv", {}),
+              ("iodp_srm_magic/IODP_LIMS_SRMdiscrete_344_1414A.csv", {}),
+              ("../iodp_magic/Zenodo_352/352-U1439C-SRM-SECT_19R-3.csv", {})),
+    notes="Section-half and discrete exports with a Demag level (mT) column and background & tray corrected "
+          "directions. Makes its own specimens (one per interval or cube), samples (cores) and sites (holes), "
+          "without depths; the volume is the one LIMS used (raw moment / raw intensity)."))
 
 
 # ----- Kappabridge exports: anisotropy of susceptibility, opened by the Anisotropy app ---------------
