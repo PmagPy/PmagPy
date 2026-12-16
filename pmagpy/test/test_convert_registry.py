@@ -369,6 +369,82 @@ class TestConvertFiles:
         assert "1 of 2 files converted" in result.message and "1 failed" in result.message
         assert "── AF.jr6" in result.log and "── junk.jr6" in result.log
 
+    def test_a_remasoft_pmd_export_takes_its_parameters_from_the_rs3_file(self, tmp_path):
+        # IVB0101.pmd (Siravo et al.) holds a=43 b=-58 s=227 d=90: SDec 223, SInc 58, BDec 227, BInc 90 entered
+        # in Remasoft with P1-P4 12 90 12 0; read as PMD angles its geographic directions are ~130° off
+        folder = tmp_path / "in"
+        folder.mkdir()
+        pmd = folder / "IVB0101.pmd"
+        shutil.copy(example_path("pmd_magic/IvreaVerbano/ossola_AF/IVB0101.pmd"), pmd)
+        pmd_fmt = reg.FORMATS["pmd"]
+        alone = reg.convert_files(pmd_fmt, [str(pmd)], {}, str(tmp_path / "a"))
+        assert not alone.ok and "“Remasoft orientation parameters”" in alone.failed[0][1]
+
+        def rs3(parameters):
+            (folder / "IVB0101.rs3").write_text(
+                "Name      Site      Latitude  Longitude  Height    Rock           Age  Fm SDec  SInc  BDec  BInc  "
+                "FDec  FInc  P1 P2 P3 P4 Note\n"
+                "IVB0101" + " " * 67 + f"223   58    227   90                {parameters}      \n"
+                "ID Step[mT]         M[A/m]   Dsp   Isp   Dge   Ige   Dtc   Itc   Dfc   Ifc   Prec    K[e-06 SI] "
+                "Limit1    Limit2    Note      \n")
+        rs3("12 90 12 0")
+        beside = reg.convert_files(pmd_fmt, [str(pmd)], {}, str(tmp_path / "b"))
+        assert beside.ok, beside.log
+        sample = read_table(tmp_path / "b" / "samples.txt").iloc[0]
+        assert (float(sample["azimuth"]), float(sample["dip"])) == (223, -32)
+        rs3("12 90 12 90")
+        other = reg.convert_files(pmd_fmt, [str(pmd)], {"agico_parameters": "12 90 12 0"}, str(tmp_path / "c"))
+        assert not other.ok and "12 90 12 90" in other.failed[0][1]
+        assert reg.recognise_files(["IVB0101.pmd", "IVB0101.rs3"], str(folder))[0] == "rs3"
+
+    def test_the_minispin_experiment_reaches_the_converter(self, tmp_path):
+        # mini() reads "AF" or "T"; the codes LP-DIR-AF and LP-DIR-T made every step an NRM at 0 mT
+        source = example_path("mini_magic/Peru_rev1.txt")
+        assert reg.FORMATS["mini"].fields[0].required
+        result = reg.convert_files(reg.FORMATS["mini"], [source], {"meth_code": "AF"}, str(tmp_path))
+        meas = read_table(tmp_path / "measurements.txt")
+        assert result.ok and meas["treat_ac_field"].astype(float).max() == pytest.approx(0.25)
+        assert meas["method_codes"].str.contains("LT-AF-Z").all()
+
+    def test_utrecht_naming_is_read_from_the_specimen_names(self):
+        # KO_86.1 … KO_86.25 are each a core: specimen characters 1 made 3 samples of differently oriented cores
+        utrecht = reg.FORMATS["utrecht"]
+        assert next(f for f in utrecht.fields if f.name == "specnum").default == 0
+        assert reg.suggest_naming(utrecht, [example_path("utrecht_magic/Utrecht_Example.af")]) == \
+            ({"samp_con": "3", "specnum": 0}, "KO_86.1")
+
+    def test_files_that_stop_a_conversion_together_are_left_out(self, tmp_path):
+        # one call of rs3() for all 14 files stopped at the first problem and converted none of them
+        files = sorted(example_path(os.path.join("rs3_magic", sub, name)) for sub in ("", "garrotxa", "svalbard")
+                       for name in os.listdir(example_path(os.path.join("rs3_magic", sub))) if name.endswith(".rs3"))
+        result = reg.convert_files(reg.FORMATS["rs3"], files, {}, str(tmp_path))
+        assert result.ok and result.message.startswith("11 of 14 files converted")
+        failed = dict(result.failed)
+        assert set(failed) == {"OL01-2B.rs3", "GTX080101A.rs3", "GTX080102A.rs3"}
+        assert "both hold specimen GTX08010" in failed["GTX080102A.rs3"] and "m_rows" in failed["OL01-2B.rs3"]
+        assert "GTX0105A" in set(read_table(tmp_path / "specimens.txt")["specimen"])
+
+    def test_what_files_converted_one_at_a_time_disagree_on_is_named(self, tmp_path):
+        # Kodama's 165A, 165B and 165C hold the name "16": one specimen unless named after the files
+        kodama = os.path.join(DATA, "2g_bin_magic", "KodamaFiles")
+        files = [os.path.join(kodama, n) for n in ("165A.dat", "165B.dat", "165C.dat", "60A.dat")]
+        result = reg.convert_files(reg.FORMATS["2g_bin"], files, {}, str(tmp_path / "a"))
+        assert result.joined == ["16: 165A.dat, 165B.dat, 165C.dat"]
+        assert not reg.convert_files(reg.FORMATS["2g_bin"], files, {"specname": True}, str(tmp_path / "b")).joined
+        # one specimen in two PMD files with two orientations: both rows are kept, and named
+        folder = tmp_path / "in"
+        folder.mkdir()
+        text = open(example_path("pmd_magic/UCSC/PMD/ss0207a.pmd"), encoding="latin-1").read()
+        (folder / "ss0207a.pmd").write_text(text, encoding="latin-1")
+        (folder / "ss0207a_again.pmd").write_text(text.replace("a=282.6", "a=102.6"), encoding="latin-1")
+        result = reg.convert_files(reg.FORMATS["pmd"], [str(p) for p in sorted(folder.iterdir())], {}, str(tmp_path / "c"))
+        assert len(result.orientations) == 1
+        assert result.orientations[0].startswith("ss0207a: azimuth 282.6, dip -68.5")
+        assert "(ss0207a.pmd); azimuth 102.6" in result.orientations[0] and result.orientations[0].endswith("(ss0207a_again.pmd)")
+        assert "samples with more than one orientation (1)" in result.log
+        alone = reg.convert_files(reg.FORMATS["pmd"], [str(folder / "ss0207a.pmd")], {}, str(tmp_path / "d"))
+        assert alone.orientations == [] and alone.joined == []
+
     def test_nothing_chosen(self, tmp_path):
         assert not reg.convert_files(reg.FORMATS["sio"], [], {}, str(tmp_path)).ok
 
@@ -788,11 +864,12 @@ class TestCol:
         assert set(read_table(tmp_path / "sites.txt")["site"]) == {"28E", "NE02-Circ_subset"}
         assert result.message.startswith("2 files converted")
 
-    def test_a_failure_names_every_file(self, tmp_path):
+    def test_a_file_that_stops_the_converter_is_left_out(self, tmp_path):
         files = self.FILES + [example_path("col_magic/21E.col")]     # 21E has no demagnetization type
         result = reg.convert_files(reg.FORMATS["col"], files, {}, str(tmp_path))
-        assert not result.ok and len(result.failed) == 3
+        assert result.ok and [name for name, _ in result.failed] == ["21E.col"]
         assert "no demagnetization type" in result.failed[0][1]
+        assert set(read_table(tmp_path / "sites.txt")["site"]) == {"28E", "NE02-Circ_subset"}
         result = reg.convert_files(reg.FORMATS["col"], files, {"demag": "AF"}, str(tmp_path))
         assert result.ok and not result.failed
 

@@ -78,14 +78,14 @@ class TestWidgets:
         assert form.widgets["labfield"] in list(form.box)                     # what was set by hand stays in sight
 
     def test_an_untouched_default_does_not_follow_into_a_format_that_defaults_the_other_way(self):
-        form = Form(FORMATS["utrecht"].fields)                   # Utrecht specimens end in one character
-        assert form.values()["specnum"] == 1
-        form.set_fields(FORMATS["cit"].fields)                   # CIT's own default must show
-        assert form.values()["specnum"] == 0
-        form.widgets["specnum"].value = 2                        # but a choice the analyst made does carry
-        form.set_fields(FORMATS["utrecht"].fields)
-        form.set_fields(FORMATS["cit"].fields)
-        assert form.values()["specnum"] == 2
+        form = Form(FORMATS["bgc"].fields)                       # BGC timestamps are Berkeley's
+        assert form.values()["timezone"] == "US/Pacific"
+        form.set_fields(FORMATS["jr6_txt"].fields)               # REMA6's own default must show
+        assert form.values()["timezone"] == "UTC"
+        form.widgets["timezone"].value = "Europe/Rome"           # but a choice the analyst made does carry
+        form.set_fields(FORMATS["bgc"].fields)
+        form.set_fields(FORMATS["jr6_txt"].fields)
+        assert form.values()["timezone"] == "Europe/Rome"
 
     def test_the_replicate_choice_names_both_ways(self):
         form = Form(FORMATS["cit"].fields)

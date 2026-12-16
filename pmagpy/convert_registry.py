@@ -149,6 +149,11 @@ class Format:
             converters read the ``specimens.txt`` made from the LIMS sample file).
         prepare: turns the canonical values into extra keyword arguments when a
             plain rename will not do (``generic``'s naming lists).
+        prepare_file: for a format converted one file at a time, the keyword
+            arguments for one file, as ``prepare_file(path, values, kwargs)``: what
+            the file itself shows (a PMD file exported by Remasoft). Raises
+            :class:`NotConverted` for a file that must not be converted with the
+            values given; what it prints goes to the log.
         replaces: tables in which this format's rows *replace* the rows already
             naming the same sample or site when the tables are combined — the
             placeholder a measurement converter wrote for a sample (azimuth 90,
@@ -160,7 +165,9 @@ class Format:
             ``(relative path, {canonical values})``; the registry's tests run them.
         notes: a line for the form about the format or the files it wants beside the input.
         together: the chosen files go to one call of the converter, as a list: they
-            are one study (a site may span files, one location holds them all).
+            are one study (a site may span files, one location holds them all). Files
+            that stop the converter are left out and the rest converted (see
+            :func:`_convert_together`).
         finish_fields: what the form also asks for ``finish`` (not passed to the converter).
         finish: run on the combined tables before they are written, as
             ``finish(directory, values)``; returns lines for the log. The
@@ -182,6 +189,7 @@ class Format:
     takes_directory: bool = False
     needs: Dict[str, str] = field(default_factory=dict)
     prepare: Optional[Callable[[dict], dict]] = None
+    prepare_file: Optional[Callable[[str, dict, dict], dict]] = None
     replaces: Tuple[str, ...] = ()
     examples: Tuple[Tuple[str, dict], ...] = ()
     notes: str = ""
@@ -211,6 +219,12 @@ class ConversionResult:
     warnings: List[str] = field(default_factory=list)         # what to look at in the result (see naming_warning)
     naming: str = ""                                          # how the names were read (see naming_note)
     replaced: List[str] = field(default_factory=list)         # what files converted again replaced (see convert_files)
+    orientations: List[str] = field(default_factory=list)     # samples given more than one orientation (orientation_conflicts)
+    joined: List[str] = field(default_factory=list)           # specimens of several files with cut names (joined_specimens)
+
+
+class NotConverted(ValueError):
+    """A file the registry does not pass to its converter with the values given; the message says why."""
 
 
 # ----- the shared fields ------------------------------------------------------------------
@@ -328,7 +342,11 @@ def run_one(fmt: Format, input_path: str, values: dict, out_dir: str, magic_dir:
     log = io.StringIO()
     try:
         with contextlib.redirect_stdout(log):
+            if fmt.prepare_file and not isinstance(input_path, (list, tuple)):
+                kwargs = fmt.prepare_file(input_path, values, kwargs)
             result = fmt.function(**kwargs)
+    except NotConverted as err:
+        return False, str(err), log.getvalue()
     except Exception as err:                      # the converters raise on malformed files; say which
         return False, f"{err.__class__.__name__}: {err}", log.getvalue()
     ok, message = _normalise(result)
@@ -356,7 +374,9 @@ def convert_files(fmt: Format, inputs: Sequence[str], values: dict, dir_path: st
                   again: Sequence[str] = ()) -> ConversionResult:
     """Convert files (or one directory) with one converter and write the MagIC tables into ``dir_path``.
 
-    Each input is converted on its own in a scratch directory; the tables are then
+    Each input is converted on its own in a scratch directory (the inputs of a format
+    that takes its files ``together`` in one call, leaving out any file that stops it,
+    each named in ``ConversionResult.failed``); the tables are then
     combined (rows concatenated, exact duplicates dropped) into ``dir_path``'s
     ``measurements.txt``, ``specimens.txt`` … — replacing what is there, or adding
     to it when ``append`` is set. The tables are written all or nothing
@@ -441,7 +461,12 @@ def convert_files(fmt: Format, inputs: Sequence[str], values: dict, dir_path: st
             say(f"Converting {name} ({i + 1} of {len(units)}) …" if len(units) > 1 else f"Converting {name} …")
             out = os.path.join(scratch, f"{i:03d}")
             os.makedirs(out)
-            ok, message, log = run_one(fmt, path, values, out, magic_dir)
+            if isinstance(path, list) and len(path) > 1:
+                ok, message, log, path, left_out = _convert_together(fmt, path, values, out, magic_dir, say)
+                failed.extend(left_out)
+                names = [os.path.basename(p) for p in path]
+            else:
+                ok, message, log = run_one(fmt, path, values, out, magic_dir)
             # the scratch directory is nobody's business; macOS prints it through /private, so the
             # longer spelling goes first or its tail would survive
             for prefix in sorted({out, os.path.realpath(out)}, key=len, reverse=True):
@@ -467,6 +492,8 @@ def convert_files(fmt: Format, inputs: Sequence[str], values: dict, dir_path: st
             for name in unit_names:
                 written_by.setdefault(name, set()).update(experiments)
         tables, removed = {}, []
+        orientations: List[str] = []
+        joined = joined_specimens(outputs) if not fmt.together else []
         levels = {t: pd.concat([_read(p) for p in per_table[t]]) for t in ("specimens", "samples") if per_table[t]}
         doubt, naming = naming_warning(fmt, levels), naming_note(levels)
         again_names: Dict[str, Tuple[set, set]] = {}
@@ -502,6 +529,8 @@ def convert_files(fmt: Format, inputs: Sequence[str], values: dict, dir_path: st
             notes: List[str] = []
             with StagedExport(dir_path, backup=backup, originals=True, replace_tables=replace) as stage:
                 tables = combine_tables(per_table, stage.dir, replaces=fmt.replaces, warnings=notes, again=again_names)
+                if "samples" not in fmt.replaces:
+                    orientations = orientation_conflicts(os.path.join(stage.dir, "samples.txt"), outputs)
                 if fmt.finish:
                     say("Finishing the tables …")
                     notes.extend(fmt.finish(stage.dir, values) or [])
@@ -513,6 +542,10 @@ def convert_files(fmt: Format, inputs: Sequence[str], values: dict, dir_path: st
             for note in notes:
                 say(note)
                 logs.append(note)
+            if orientations:
+                logs.append(f"samples with more than one orientation ({len(orientations)}):\n" + "\n".join(orientations))
+            if joined:
+                logs.append(f"specimens read from several files ({len(joined)}):\n" + "\n".join(joined))
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     n_ok = len(inputs) - len(failed)
@@ -523,7 +556,7 @@ def convert_files(fmt: Format, inputs: Sequence[str], values: dict, dir_path: st
     what = f"{n_ok} of {len(inputs)} files" if failed else (f"{len(read)} files" if len(read) > 1 else os.path.basename(read[0]))
     message = f"{what} converted · {describe_tables(tables)}" + (f" · {len(failed)} failed" if failed else "")
     result = ConversionResult(True, message, "\n".join(logs), tables, failed, removed, [doubt] if doubt else [], naming,
-                              replaced)
+                              replaced, orientations, joined)
     if record and tables:
         if source:
             names = [os.path.join(source, n) for n in only]
@@ -535,6 +568,190 @@ def convert_files(fmt: Format, inputs: Sequence[str], values: dict, dir_path: st
         record_conversion(dir_path, fmt.key, names, values, append=append, tables=tables,
                           failed=[f for f, _ in failed], label=fmt.label, experiments=written_by)
     return result
+
+
+def _named_in(message: str, paths: Sequence[str]) -> List[str]:
+    """The paths whose file name a converter's message names."""
+    return [p for p in paths
+            if re.search(r"(?<![\w.-])" + re.escape(os.path.basename(p)) + r"(?![\w-])", message)]
+
+
+def _convert_together(fmt: Format, paths: List[str], values: dict, out: str, magic_dir: str,
+                      say: Callable[[str], None]) -> Tuple[bool, str, str, List[str], List[Tuple[str, str]]]:
+    """Convert files that go to one call of the converter, leaving out those that stop it.
+
+    A converter that takes its files together stops at the first file it cannot convert. When it does,
+    each file is converted on its own, and the files that share a specimen with another are converted
+    together, as a group: a file that fails on its own, or a group that fails (two files holding one
+    specimen with different measurements), is left out with the converter's reason (in a group, the
+    files the reason names, or else all of them). The rest are converted together again, leaving out
+    any file a further stop names.
+
+    Returns:
+        (ok, message, log, the paths converted, [(file name, reason) of the files left out]).
+    """
+    ok, message, log = run_one(fmt, paths, values, out, magic_dir)
+    if ok:
+        return ok, message, log, paths, []
+    say(f"Stopped: {message[:160]} — converting each file on its own to find those that cannot be converted …")
+    left: Dict[str, str] = {}
+    specimens: Dict[str, set] = {}
+    alone = out + "_alone"
+    try:
+        for k, path in enumerate(paths):
+            folder = os.path.join(alone, str(k))
+            os.makedirs(folder)
+            ok_one, why, _ = run_one(fmt, [path], values, folder, magic_dir)
+            if not ok_one:
+                left[path] = why or "the converter reported failure"
+                continue
+            specimens[path] = (_names_in(os.path.join(folder, "measurements.txt"), "specimen")
+                               or _names_in(os.path.join(folder, "specimens.txt"), "specimen"))
+        holders: Dict[str, List[str]] = {}
+        for path, names in specimens.items():
+            for name in names:
+                holders.setdefault(name, []).append(path)
+        groups: List[set] = []
+        for together in holders.values():
+            if len(together) < 2:
+                continue
+            joined = [g for g in groups if g & set(together)]
+            merged = set(together).union(*joined)
+            groups = [g for g in groups if not g & set(together)] + [merged]
+        for k, group in enumerate(groups):
+            group = [p for p in paths if p in group]
+            folder = os.path.join(alone, f"group{k}")
+            os.makedirs(folder)
+            ok_group, why, _ = run_one(fmt, group, values, folder, magic_dir)
+            if not ok_group:
+                for path in _named_in(why, group) or group:
+                    left[path] = why or "the converter reported failure"
+    finally:
+        shutil.rmtree(alone, ignore_errors=True)
+    stops = [f"Stopped: {message}", f"{len(left)} of the {len(paths)} files cannot be converted (listed in the "
+                                    f"result); the others were converted together again."]
+    rest = [p for p in paths if p not in left]
+    while rest:
+        shutil.rmtree(out, ignore_errors=True)
+        os.makedirs(out)
+        ok, message, log = run_one(fmt, rest, values, out, magic_dir)
+        if ok:
+            break
+        named = _named_in(message, rest)
+        if not named:
+            break
+        stops.append(f"Stopped: {message}")
+        for path in named:
+            left[path] = message
+        rest = [p for p in rest if p not in named]
+    if not rest:
+        ok, message, log = False, next(iter(left.values()), message), ""
+    stops += [why if why.startswith(os.path.basename(p)) else f"{os.path.basename(p)}: {why}" for p, why in left.items()]
+    log = "\n".join(stops) + "\n" + log
+    return ok, message, log, rest, [(os.path.basename(p), why) for p, why in left.items()]
+
+
+ORIENTATION_KEYS = ("azimuth", "dip", "bed_dip_direction", "bed_dip")
+
+
+def _orientation(row) -> Tuple[float, ...]:
+    """A samples row's azimuth, dip, bed dip direction and bed dip; nan where blank."""
+    values = []
+    for key in ORIENTATION_KEYS:
+        try:
+            values.append(float(row.get(key, "")))
+        except (TypeError, ValueError):
+            values.append(float("nan"))
+    return tuple(values)
+
+
+def _same_orientation(a: Sequence[float], b: Sequence[float], tolerance: float) -> bool:
+    """Whether two orientations agree in every value both give (angles compared round the circle)."""
+    return all(abs((x - y + 180.) % 360. - 180.) <= tolerance for x, y in zip(a, b) if x == x and y == y)
+
+
+def _orientation_text(values: Sequence[float]) -> str:
+    """'azimuth 138, dip 10, bed 340/11' (the parts given)."""
+    azimuth, dip, bed_dip_direction, bed_dip = values
+    parts = []
+    if azimuth == azimuth or dip == dip:
+        parts.append(f"azimuth {azimuth:g}, dip {dip:g}")
+    if bed_dip_direction == bed_dip_direction or bed_dip == bed_dip:
+        parts.append(f"bed {bed_dip_direction:g}/{bed_dip:g}")
+    return ", ".join(parts)
+
+
+def orientation_conflicts(samples: str, outputs: Sequence[Tuple[List[str], str]], tolerance: float = 0.1) -> List[str]:
+    """Samples given more than one orientation, one line each, with the files that gave each orientation.
+
+    Rows of one sample with the same orientation method (their SO- codes) must agree in azimuth, dip and
+    bedding: files converted one at a time can each hold a sample (a specimen measured in two runs, AF and
+    thermal specimens of one core) with an orientation of their own, and the tables combined keep both rows.
+    Rows of different methods (a magnetic and a sun compass azimuth) may differ.
+
+    Args:
+        samples: the combined samples table.
+        outputs: (the files of a unit of the conversion, the folder its tables were written to), as
+            :func:`convert_files` keeps them; an orientation no unit wrote was in the tables already.
+        tolerance: degrees within which two values are the same.
+    """
+    if not os.path.exists(samples):
+        return []
+    df = _read(samples)
+    if "sample" not in df or not set(ORIENTATION_KEYS) & set(df):
+        return []
+    sources: Dict[Tuple[str, str], List[str]] = {}
+    for unit_names, out in outputs:
+        path = os.path.join(out, "samples.txt")
+        if not os.path.exists(path):
+            continue
+        for _, row in _read(path).iterrows():
+            files = sources.setdefault((row["sample"], _orientation_text(_orientation(row))), [])
+            files.extend(os.path.basename(n) for n in unit_names if os.path.basename(n) not in files)
+    codes = df.get("method_codes", pd.Series("", index=df.index)).map(
+        lambda text: ":".join(sorted(c.strip() for c in str(text).split(":") if c.strip().startswith("SO-"))))
+    lines = []
+    for (sample, _), rows in df.groupby([df["sample"], codes], sort=False):
+        distinct: List[Tuple[float, ...]] = []
+        for _, row in rows.iterrows():
+            values = _orientation(row)
+            if all(v != v for v in values) or any(_same_orientation(values, d, tolerance) for d in distinct):
+                continue
+            distinct.append(values)
+        if len(distinct) > 1:
+            parts = []
+            for values in distinct:
+                text = _orientation_text(values)
+                files = sources.get((sample, text)) or ["the tables already there"]
+                parts.append(f"{text} ({', '.join(files[:3])}{' …' if len(files) > 3 else ''})")
+            lines.append(f"{sample}: {'; '.join(parts)}")
+    return lines
+
+
+def joined_specimens(outputs: Sequence[Tuple[List[str], str]]) -> List[str]:
+    """Specimens read from several files whose names begin with the specimen's name, one line each.
+
+    The 2G software keeps 8 characters of a name (Remasoft keeps them too): GTX080101A.dat and
+    GTX080102A.dat both hold GTX08010, and converted one file at a time they become one specimen.
+
+    Args:
+        outputs: (the files of a unit of the conversion, the folder its tables were written to), as
+            :func:`convert_files` keeps them; only units of one file count.
+    """
+    files: Dict[str, List[str]] = {}
+    for unit_names, out in outputs:
+        if len(unit_names) != 1:
+            continue
+        name = os.path.basename(unit_names[0])
+        for specimen in (_names_in(os.path.join(out, "measurements.txt"), "specimen")
+                         or _names_in(os.path.join(out, "specimens.txt"), "specimen")):
+            files.setdefault(specimen, []).append(name)
+    lines = []
+    for specimen, names in files.items():
+        stems = {os.path.splitext(n)[0] for n in names}
+        if len(stems) > 1 and all(len(s) > len(specimen) and s.upper().startswith(specimen.upper()) for s in stems):
+            lines.append(f"{specimen}: {', '.join(names[:4])}{' …' if len(names) > 4 else ''}")
+    return lines
 
 
 #: the tables of named things a conversion writes besides measurements
@@ -892,20 +1109,26 @@ def naming_from_names(names: Sequence[str]) -> Dict[str, object]:
 def specimen_names(fmt: Format, paths: Sequence[str]) -> List[str]:
     """The specimen names in lab files, where they can be read without converting them; [] otherwise.
 
-    CIT: the names a .sam index file lists below its two header lines.
+    CIT: the names a .sam index file lists below its two header lines. Utrecht: the first field of the line
+    after the file's first line and after each 9999 that ends a specimen.
     """
     names: List[str] = []
-    if fmt.key != "cit":
+    if fmt.key not in ("cit", "utrecht"):
         return names
     for path in paths:
-        if not path.lower().endswith(".sam"):
+        if fmt.key == "cit" and not path.lower().endswith(".sam"):
             continue
         try:
             with open(path, encoding="utf-8", errors="replace") as fh:
-                lines = fh.read().splitlines()[2:]
+                lines = fh.read().splitlines()
         except OSError:
             continue
-        names += [line.split()[0] for line in lines if line.strip()]
+        if fmt.key == "cit":
+            names += [line.split()[0] for line in lines[2:] if line.strip()]
+            continue
+        lines = [line for line in lines[1:] if line.strip()]
+        names += [line.split(",")[0].strip(' "') for previous, line in zip(["9999"] + lines, lines)
+                  if previous.split(",")[0].strip() == "9999" and line.split(",")[0].strip() not in ("9999", "END")]
     return names
 
 
@@ -1356,7 +1579,8 @@ def recognise_files(names: Sequence[str], directory: str = "") -> Tuple[str, Dic
     It is certain when every file recognised was recognised from its content or from an extension only one
     format uses, and they are all of one format (or of the one that has to be converted first, an orientation
     file before the lab files). A guess from an extension several formats use, or a folder whose files are of
-    two lab formats, is not.
+    two lab formats, is not. PMD files beside .rs3 files of the same names (Remasoft's exports of them) leave
+    the .rs3 files the format.
     """
     roles: Dict[str, str] = {}
     lower = {n: n.lower() for n in names}
@@ -1384,6 +1608,11 @@ def recognise_files(names: Sequence[str], directory: str = "") -> Tuple[str, Dic
             recognised.setdefault(key, []).append(n)
     if not recognised:
         return "", {}, False
+    # PMD files exported by Remasoft beside the .rs3 files they came from: the .rs3 files are the ones to convert
+    if "rs3" in recognised and "pmd" in recognised:
+        stems = {os.path.splitext(n)[0].lower() for n in recognised["rs3"]}
+        if all(os.path.splitext(n)[0].lower() in stems for n in recognised["pmd"]):
+            del recognised["pmd"]
     # what has to be converted first goes before the format most of the files are in
     first = next((k for k in ("rennes", "orient", "iodp_samples") if k in recognised), "")
     key = first or max(recognised, key=lambda k: len(recognised[k]))
@@ -1521,7 +1750,9 @@ _add(Format(
     "2g_bin", "2G binary", convert._2g_bin,
     fields=(LOCATION, Field("samp_con", "naming", "Sample naming convention", "", default="2"), SPECNUM, LAT, LON, NOAVE, USER,
             replace(OR_CON, default="5"), GMETHS, EXPERIMENT, LABFIELD, PHI, THETA, INSTRUMENT, SAVELAST,
-            Field("dec_corr", "bool", "Declination corrected", "The file's azimuths are already true north.", default=True),
+            Field("dec_corr", "bool", "Declination correction", "The correction stored in the file is added to the "
+                  "azimuths and bedding dip directions; the file's geographic directions include it.", default=True,
+                  choices=((True, "add the file's correction"), (False, "leave it out"))),
             Field("specname", "bool", "Specimen name from file name", "Rather than from inside the file.", default=False)),
     kwargs={"phi": "labfield_phi", "theta": "labfield_theta", "instrument": "inst"},
     input_dir_kw="input_dir",
@@ -1592,18 +1823,111 @@ _add(Format(
     extensions=(".dat", ".txt"),
     examples=(("ldeo_magic/ldeo_magic_example.dat", {"codelist": ["AF"]}),)))
 
+def remasoft_export(path: str) -> bool:
+    """Whether a PMD file was exported by AGICO's Remasoft: its first line is "JR6 file"."""
+    try:
+        with open(path, "rb") as fh:
+            first = fh.readline(64)
+    except OSError:
+        return False
+    return first.decode("latin-1").strip() == "JR6 file"
+
+
+#: the Remasoft orientation parameters whose orientation can be recovered from a PMD export
+REMASOFT_RECOVERABLE = "12 90 12 0"
+
+
+def _rs3_beside(path: str) -> str:
+    """The .rs3 file of the same name in the folder of ``path`` (any case of the extension); '' if none."""
+    folder, stem = os.path.dirname(path), os.path.splitext(os.path.basename(path))[0]
+    try:
+        names = os.listdir(folder or ".")
+    except OSError:
+        return ""
+    found = [n for n in names if n.lower() == f"{stem.lower()}.rs3"]
+    return os.path.join(folder, found[0]) if found else ""
+
+
+def _same_as_rs3(path: str, head: dict, tolerance: float = 0.5) -> bool:
+    """Whether a PMD file exported by Remasoft with parameters 12 90 12 0 holds the orientation and bedding of
+    the .rs3 header ``head``: a = SDec + 180, b = −SInc, s = BDec, d = BInc (an .rs3 file without them: True)."""
+    rs3 = _numbers([head.get(k) or "" for k in ("SDec", "SInc", "BDec", "BInc")])
+    if rs3 is None:
+        return True
+    try:
+        with open(path, "rb") as fh:
+            line = fh.read(4096).decode("latin-1").replace("\r\n", "\n").replace("\r", "\n").split("\n")[1]
+        a, b, s, d = convert._pmd_header(line)[1]
+    except (OSError, IndexError, ValueError):
+        return True
+    expected = ((rs3[0] + 180.) % 360., -rs3[1], rs3[2] % 360., rs3[3])
+    return all(abs((x - y + 180.) % 360. - 180.) <= tolerance for x, y in zip((a % 360., b, s % 360., d), expected))
+
+
+def _pmd_file(path: str, values: dict, kwargs: dict) -> dict:
+    """The Remasoft orientation parameters for one PMD file, given only to a file exported by Remasoft.
+
+    A Remasoft export holds the angles entered in Remasoft, not the PMD orientation, and the
+    directions stored in it were calculated from them as if they were: converted as written, the
+    geographic directions are wrong and the stored ones agree with them. The parameters P1–P4 are
+    taken from the .rs3 file of the same name beside it, or from the form; without either the file
+    is not converted. With the .rs3 file, an export whose P1–P4 are other than 12 90 12 0, whose
+    bed is overturned (written by Remasoft as the upright bed), or whose orientation is not the
+    one in the .rs3 file (exported before it was entered) is not converted either: the .rs3
+    file holds what the export lost.
+    """
+    kwargs = {k: v for k, v in kwargs.items() if k != "agico_parameters"}
+    if not remasoft_export(path):
+        return kwargs
+    name = os.path.basename(path)
+    rs3 = _rs3_beside(path)
+    if rs3:
+        try:
+            head = convert._rs3_read_file(rs3)[0]
+        except (OSError, ValueError):
+            head = {}
+        parameters = " ".join(str(head.get(p, "")).strip() for p in ("P1", "P2", "P3", "P4")).split()
+        if len(parameters) == 4:
+            parameters = " ".join(parameters)
+            if parameters != REMASOFT_RECOVERABLE:
+                raise NotConverted(f"{name}: exported by Remasoft with orientation parameters {parameters} (from the "
+                                   f".rs3 file of the same name), from which the PMD file's orientation cannot be "
+                                   f"recovered. Convert the .rs3 files.")
+            if (_numbers([head.get("BInc") or "0"]) or [0])[0] > 90:
+                raise NotConverted(f"{name}: the .rs3 file of the same name gives an overturned bed, which the "
+                                   f"Remasoft export writes as upright. Convert the .rs3 files.")
+            if not _same_as_rs3(path, head):
+                raise NotConverted(f"{name}: the orientation or bedding in this Remasoft export is not the one in "
+                                   f"the .rs3 file of the same name (exported before the orientation was entered "
+                                   f"or changed). Convert the .rs3 files.")
+            print(f"-I- {name}: exported by Remasoft; orientation parameters {parameters} from "
+                  f"{os.path.basename(rs3)}")
+            return {**kwargs, "agico_parameters": parameters}
+    given = str(values.get("agico_parameters") or "").strip()
+    if not given:
+        raise NotConverted(f"{name}: exported by Remasoft (first line \"JR6 file\"). Its orientation is the "
+                           "angles entered in Remasoft, and the directions stored in it were calculated from them as "
+                           "PMD angles, so neither is right as written. Set “Remasoft orientation parameters” to the "
+                           "project's P1–P4, or convert the .rs3 files.")
+    return {**kwargs, "agico_parameters": given}
+
+
 _add(Format(
     "pmd", "PMD (Enkin)", convert.pmd,
     fields=(LOCATION, SAMP_CON, SPECNUM, LAT, LON, NOAVE, METH_CODE,
             Field("dmg", "choice", "Demagnetization", "When the file does not say (PAL files are thermal).",
                   choices=(("", "read from the file"), ("af", "AF"), ("t", "thermal"))),
             Field("agico_parameters", "choice", "Remasoft orientation parameters",
-                  "For files exported by AGICO Remasoft (first line \"JR6 file\"): the project's P1-P4. "
-                  "Only 12 90 12 0 can be recovered; otherwise convert the .rs3 files.",
-                  choices=(("", "not given"), ("12 90 12 0", "12 90 12 0")))),
+                  "For PMD files exported by AGICO Remasoft (first line \"JR6 file\") with no .rs3 file of the "
+                  "same name beside them: the project's P1–P4. Only 12 90 12 0 can be recovered; otherwise "
+                  "convert the .rs3 files.",
+                  choices=(("", "from the .rs3 file of the same name"), (REMASOFT_RECOVERABLE, REMASOFT_RECOVERABLE)))),
+    prepare_file=_pmd_file,
     extensions=(".pmd",),
     examples=(("pmd_magic/UCSC/PMD/ss0207a.pmd", {}), ("pmd_magic/IPGP/0110C.PMD", {}), ("pmd_magic/IPGP/0210C.pmd", {})),
-    notes="One .pmd file per specimen; choose them all."))
+    notes="One .pmd file per specimen; choose them all. A PMD file exported by Remasoft (first line \"JR6 file\") "
+          "is converted with the orientation parameters P1–P4 of the .rs3 file of the same name beside it, or "
+          "those set below; without either it is not converted."))
 
 _add(Format(
     "jr6_jr6", "JR6 (.jr6)", convert.jr6_jr6,
@@ -1709,7 +2033,7 @@ _add(Format(
 _add(Format(
     "utrecht", "Utrecht", convert.utrecht,
     fields=(LOCATION, Field("samp_con", "naming", "Sample naming convention", "", default="2"),
-            Field("specnum", "int", "Specimen characters", SPECNUM.help, default=1), LAT, LON, NOAVE,
+            SPECNUM, LAT, LON, NOAVE,
             METH_CODE, LABFIELD, PHI, THETA,
             Field("meas_n_orient", "int", "Orientations per measurement", "", default=8),
             Field("dmy_flag", "bool", "Dates are day-month-year", "Rather than month-day-year.", default=False)),
@@ -1726,11 +2050,14 @@ _add(Format(
 
 _add(Format(
     "mini", "MINI", convert.mini,
-    fields=(NOAVE, USER, VOLUME, INSTRUMENT, Field("meth_code", "choice", "Experiment", METH_CODE.help,
-                                                    default="LP-NO", choices=METH_CODE.choices)),
+    fields=(Field("meth_code", "choice", "Experiment", "What the step in each name (J-99-1_50) is: the file does not "
+                  "say.", required=True,
+                  choices=(("AF", "AF demagnetization, steps in mT"), ("T", "thermal demagnetization, steps in °C"),
+                           ("LP-NO", "NRM only"))),
+            NOAVE, USER, VOLUME, INSTRUMENT),
     kwargs={"mag_file": "magfile", "instrument": "inst", "meth_code": "methcode"},
     outputs={"measurements": "meas_file"},
-    examples=(("mini_magic/Peru_rev1.txt", {}),),
+    examples=(("mini_magic/Peru_rev1.txt", {"meth_code": "AF"}),),
     notes="Writes measurements only — specimens, samples and sites are made afterwards."))
 
 _add(Format(
