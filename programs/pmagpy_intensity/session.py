@@ -16,7 +16,7 @@ import pmagpy.paleointensity as pint
 from pmagpy import magic_project as mp
 from pmagpy import pint_stats as ps
 
-from pmagpy_panel import AppInfo, autosave as guard, datasets
+from pmagpy_panel import AppInfo, autosave as guard, datasets, runtime
 
 APP = AppInfo(name="PmagPy Intensity", app_id=pint.APP_ID,
               env_prefixes=("PMAGPY_INTENSITY_", "THELLIER_"))
@@ -445,12 +445,16 @@ class Session(param.Parameterized):
         (under the document lock, like any other change) and every edit within
         the delay restarts the clock, so nudging a bound does not rewrite the
         whole study's session file at every key press; outside a session it
-        happens at once.
+        happens at once. In the browser (Pyodide) it is deferred on the page's
+        event loop the same way, and the page is told that a write is pending.
         """
         if not self.autosave_enabled:
             return
         doc = _server_document()
         if doc is None:
+            if runtime.in_browser() and self.autosave_delay > 0:
+                self._defer_in_browser()
+                return
             self.autosave()
             return
         if self._autosave_pending is not None and self._autosave_doc is doc:
@@ -533,15 +537,30 @@ class Session(param.Parameterized):
                 error = exc
         raise error or OSError("no folder could take the session file")
 
+    def _defer_in_browser(self) -> None:
+        """The autosave in ``autosave_delay`` seconds on the browser's event loop, the clock restarted."""
+        if self._autosave_pending is not None and self._autosave_doc is None:
+            self._autosave_pending.cancel()
+        self._autosave_doc = None
+        self._autosave_pending = runtime.call_later(self.autosave_delay, self._deferred_autosave)
+        runtime.folder_changed(pending=True)
+
+    def _deferred_autosave(self) -> None:
+        self.autosave()
+        runtime.folder_changed()
+
     def flush_autosave(self) -> None:
         """Write a pending autosave now (before the dataset or the output directory changes)."""
         if self._autosave_pending is None:
             return
-        try:
-            self._autosave_doc.remove_timeout_callback(self._autosave_pending)
-        except (ValueError, AttributeError):
-            pass
-        self.autosave()
+        if self._autosave_doc is None:
+            self._autosave_pending.cancel()
+        else:
+            try:
+                self._autosave_doc.remove_timeout_callback(self._autosave_pending)
+            except ValueError:
+                pass
+        self._deferred_autosave()
 
     def save_session(self, path: str) -> str:
         guard.guard_of(self.data).check(os.path.dirname(os.path.abspath(path)))

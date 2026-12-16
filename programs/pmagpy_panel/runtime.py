@@ -77,6 +77,39 @@ def locked(fn) -> None:
         fn()
 
 
+def in_browser() -> bool:
+    """True when Python runs in the browser (Pyodide; ``setup_scripts/build_web_app.py``)."""
+    return sys.platform == "emscripten"
+
+
+def call_later(seconds: float, fn: Callable[[], None]) -> asyncio.TimerHandle:
+    """Run ``fn`` once after ``seconds`` on the running event loop (the browser's, in Pyodide).
+
+    Returns the handle; ``handle.cancel()`` stops it. In a served session defer on the
+    session's document instead (``doc.add_timeout_callback``), which holds its lock.
+    """
+    return asyncio.get_event_loop().call_later(seconds, fn)
+
+
+def folder_changed(pending: bool = False) -> None:
+    """In the browser: tell the page that Python wrote into the folder it mounted, or is about to.
+
+    The page's worker writes the folder back to the analyst's disk shortly after a
+    change (``pmagpyFolderChanged`` in ``setup_scripts/build_web_app.py``); while a
+    write is ``pending`` (an autosave deferred by a moment), closing the tab asks
+    first. Nothing happens outside the browser or on a page without the folder bridge.
+    """
+    if not in_browser():
+        return
+    try:
+        import js
+        notify = getattr(js, "pmagpyFolderChanged", None)
+    except ImportError:
+        return
+    if notify is not None:
+        notify(bool(pending))
+
+
 def query_param(name: str, default: str = "") -> str:
     """The value of ``?name=`` on the URL that opened this session, or `default`.
 
