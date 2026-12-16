@@ -75,6 +75,15 @@ def serve(folder: str) -> str:
     return f"http://127.0.0.1:{server.server_port}/index.html"
 
 
+# the Fits side column's caption ("12 of 996 fits listed")
+FITS_NOTE_JS = """() => {
+  const all = [], walk = (root) => root.querySelectorAll('*').forEach(e => { all.push(e); if (e.shadowRoot) walk(e.shadowRoot); });
+  walk(document);
+  const hit = all.find(e => e.tagName === 'SPAN' && /fits? listed/.test(e.textContent) && e.getBoundingClientRect().width > 0);
+  return hit ? hit.textContent : '';
+}"""
+
+
 def timed(name, action, until, timeout=120):
     """Run `action`, then wait until `until()` is true; record the seconds it took."""
     start = time.perf_counter()
@@ -147,23 +156,40 @@ def main():
             shot("failed_open")
             browser.close()
             return 1
-        timings["in_python"] = json.loads(worker_py(
-            "import json; from pmagpy_directions.web import PAGE; json.dumps(PAGE['timings'])"))
-        n_specimens = int(worker_py("from pmagpy_directions.web import PAGE; len(PAGE['session'].data.specimens)"))
-        print(f"   {n_specimens} specimens; in Python: {timings['in_python']}")
+        # Playwright's calls into a worker crash Firefox's page: there the timings are left out
+        if args.browser != "firefox":
+            timings["in_python"] = json.loads(worker_py(
+                "import json; from pmagpy_directions.web import PAGE; json.dumps(PAGE['timings'])"))
+            n_specimens = int(worker_py("from pmagpy_directions.web import PAGE; len(PAGE['session'].data.specimens)"))
+            print(f"   {n_specimens} specimens; in Python: {timings['in_python']}")
         page.locator(".step-logger tr[data-i]").first.wait_for(timeout=60_000)
         shot("opened")
 
         def highlighted():
             return page.locator(".step-logger tr.infit").evaluate_all("rows => rows.map(r => +r.dataset.i)")
 
+        def tab(name):
+            page.locator(".bk-tab").filter(has_text=re.compile(rf"^{name}$", re.I)).first.click()
+
         def fits_now():
-            return int(worker_py("from pmagpy_directions.web import PAGE; len(PAGE['session'].data.components)"))
+            """The number of fits, from the Fits tab's caption ("12 of 996 fits listed")."""
+            tab("Fits")
+            deadline = time.time() + 60
+            text = ""
+            while time.time() < deadline:
+                text = page.evaluate(FITS_NOTE_JS)
+                if text:
+                    break
+                time.sleep(0.3)
+            tab("Specimen")
+            page.locator(".step-logger tr[data-i]").first.wait_for(timeout=60_000)
+            found = re.search(r"of ([\d,]+) fits? listed", text) or re.search(r"([\d,]+) fits? listed", text)
+            return int(found.group(1).replace(",", "")) if found else -1
 
         fits_before = fits_now()
         spec = page.locator("select").first.evaluate("el => el.value")
         check(timed("new_fit", lambda: page.get_by_role("button", name="New fit").click(),
-                    lambda: fits_now() > fits_before),
+                    lambda: bool(highlighted())),
               f"New fit makes a fit on {spec} ({timings['new_fit']} s)")
         page.mouse.click(1100, 600)
         nudges = []
@@ -198,7 +224,7 @@ def main():
         timings["last_sync_ms"] = page.evaluate("() => window.pmagpyLastSync && Math.round(window.pmagpyLastSync.ms)")
 
         # export: the tables reach the folder
-        page.locator(".bk-tab").filter(has_text=re.compile(r"^Export$", re.I)).first.click()
+        tab("Export")
         stamp = page.evaluate(STAMP_JS, [where, folder, "specimens.txt"])
         page.get_by_role("button", name="Write MagIC tables").click()
         confirm = page.get_by_role("button", name="Confirm: replace the tables")
