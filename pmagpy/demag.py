@@ -225,7 +225,11 @@ def axis_labels(coord: int, mode: str, rotation: float = 0.0) -> dict:
 
 @dataclass
 class DirectionResult:
-    """Result of fitting a Component in one coordinate system (MagIC 3 names)."""
+    """Result of fitting a Component in one coordinate system (MagIC 3 names).
+
+    ``dir_mad_free`` holds the MAD of every fit type; :meth:`to_record` writes
+    that of an anchored line (DE-BFL-A) as ``dir_mad_anc``.
+    """
     specimen: str
     dir_comp: str
     dir_tilt_correction: int
@@ -266,7 +270,8 @@ class DirectionResult:
             "result_type": "i",
         }
         if not np.isnan(self.dir_mad_free):
-            rec["dir_mad_free"] = round(self.dir_mad_free, 1)
+            # the MAD of a line anchored to the origin is MagIC's dir_mad_anc
+            rec["dir_mad_anc" if self.fit_type == "DE-BFL-A" else "dir_mad_free"] = round(self.dir_mad_free, 1)
         if not np.isnan(self.dir_dang):
             rec["dir_dang"] = round(self.dir_dang, 1)
         if not np.isnan(self.dir_alpha95):
@@ -1468,6 +1473,9 @@ class DemagData:
         out["result_quality"] = ["b" if str(q).strip() == "b" else "g" for q in quality]
         for col in self.STORED_STAT_COLUMNS:
             out[col] = pd.to_numeric(rows[col], errors="coerce").values if col in rows.columns else np.nan
+        if "dir_mad_anc" in rows.columns:          # an anchored line's MAD, shown with the others
+            out["dir_mad_free"] = out["dir_mad_free"].fillna(
+                pd.Series(pd.to_numeric(rows["dir_mad_anc"], errors="coerce").values, index=out.index))
         return out
 
     @staticmethod
@@ -1846,15 +1854,23 @@ class DemagData:
 
         The statistics judged (MAD, DANG, alpha95, number of steps) do not
         depend on the coordinate system, so the fits are judged once, in
-        specimen coordinates.
+        specimen coordinates. A criterion on ``dir_mad_free`` judges the MAD
+        of anchored lines (``dir_mad_anc``) as well unless the criteria give
+        ``dir_mad_anc`` one of its own.
         """
         if self.criteria is None:
             return set()
+        from pmagpy import magic_metadata as mm
         key = tuple((c.specimen, c.name, c.imin, c.imax, c.fit_type) for c in self.components)
         if key not in self._criteria_cache:
             results = self.fit_all(COORD_SPECIMEN)
             if results:
                 rows = pd.DataFrame([r.to_record() for r in results])
+                judged = {mm.split_table_column(c)[1] for c in self.criteria["table_column"]}
+                if "dir_mad_anc" in rows.columns and "dir_mad_free" in judged and "dir_mad_anc" not in judged:
+                    # a MAD criterion written before anchored MADs had a column of their own judges them too
+                    rows["dir_mad_free"] = rows.get("dir_mad_free", pd.Series(np.nan, index=rows.index)) \
+                        .fillna(rows["dir_mad_anc"])
                 fails = self._fails(rows, "specimen")
                 failing = {(r.specimen, r.dir_comp) for r, bad in zip(results, fails) if bad}
             else:
@@ -2063,9 +2079,15 @@ class DemagData:
 
     @staticmethod
     def _vgp(rec: dict, lat: float, lon: float) -> dict:
-        """The VGP of a mean direction; dp and dm are blank where the mean has no alpha95 (one direction)."""
+        """The VGP of a mean direction.
+
+        dp and dm are blank where the mean has no alpha95 (one direction) and
+        where alpha95 is 90 degrees or more: the dipole formula behind them
+        holds for a cone about the mean, not for one that takes in half the
+        sphere (and ``pmag.fisher_mean`` writes any alpha95 above 90 as 180).
+        """
         a95 = rec["dir_alpha95"]
-        known = not np.isnan(a95)
+        known = not np.isnan(a95) and a95 < 90.0
         plon, plat, dp, dm = pmag.dia_vgp(rec["dir_dec"], rec["dir_inc"], a95 if known else 0.0, lat, lon)
         return {"lat": lat, "lon": lon, "vgp_lat": float(plat), "vgp_lon": float(plon),
                 "vgp_dp": float(dp) if known else np.nan, "vgp_dm": float(dm) if known else np.nan}
@@ -2343,8 +2365,12 @@ class DemagData:
         # combining their directions means nothing
         bfv = {coord: self.best_fit_vectors(coord) for coord in coords if coord != COORD_SPECIMEN}
         failing = self.failing_components()
+        unfitted = []
         for comp in self.components:
             spec = self.specimens[comp.specimen]
+            if self.fit(comp, COORD_SPECIMEN) is None:
+                unfitted.append(f"{comp.specimen} {comp.name}")
+                continue
             for coord in coords:
                 result = self.fit(comp, coord)
                 if result is None:
@@ -2357,6 +2383,11 @@ class DemagData:
                 if vector is not None:
                     rec["dir_bfv_dec"], rec["dir_bfv_inc"] = round(vector[0], 1), round(vector[1], 1)
                 rows.append(rec)
+        if unfitted:
+            self._warn_once(f"specimens: {len(unfitted)} fit{'s' if len(unfitted) != 1 else ''} with fewer than two "
+                            "good steps between the bounds (three for a plane) cannot be computed and "
+                            f"{'are' if len(unfitted) != 1 else 'is'} not written: " + ", ".join(unfitted[:8])
+                            + (" ..." if len(unfitted) > 8 else ""))
         return self._stamp(pd.DataFrame(rows), analysts)
 
     def merged_specimens_table(self, coords=(COORD_SPECIMEN, COORD_GEOGRAPHIC, COORD_TILT),
@@ -2500,7 +2531,10 @@ class DemagData:
         if len(means) == 0:
             return pd.DataFrame()
         self._report_stored(level + "s", means)
-        means["result_type"] = "a"
+        # MagIC: a site row is an individual (i) site value, itself an average of samples or specimens;
+        # a sample row is an average (a) of several specimens or the individual (i) result of one
+        means["result_type"] = "i" if level == "site" else \
+            np.where(pd.to_numeric(means["dir_n_specimens"], errors="coerce") > 1, "a", "i")
         means["result_quality"] = "g"
         means.loc[self._fails(means, level), "result_quality"] = "b"
         if level == "site" and "vgp_lat" in means.columns:

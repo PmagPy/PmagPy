@@ -748,6 +748,34 @@ def _gad_inc(lat):
     return float(np.degrees(np.arctan(2 * np.tan(np.radians(lat)))))
 
 
+class TestExportDetails:
+    def test_columns_codes_and_messages_of_the_written_rows(self, tmp_path):
+        data = _write_one_component_study(tmp_path, [("A1", "L", 30.0, 100.0, [(10.0, 40.0), (12.0, 42.0)]),
+                                                     ("A2", "L", 30.0, 100.0, [(14.0, 44.0)])])
+        # an anchored line's MAD is dir_mad_anc, and a MAD criterion judges it all the same
+        anchored = data.add_component("A1-0a", "B", 0, 3, "DE-BFL-A")
+        rec = data.fit(anchored, COORD_GEOGRAPHIC).to_record()
+        assert "dir_mad_anc" in rec and "dir_mad_free" not in rec
+        data.set_criteria(criteria_frame(("DE-SPEC", "specimens.dir_mad_free", "<=", "-1")))
+        assert ("A1-0a", "B") in data.failing_components()
+        data.set_criteria(None)
+        data.remove_component(anchored)
+        # sites are individual results; a sample of one specimen is too
+        sites = data.means_table("site", coords=(COORD_GEOGRAPHIC,))
+        assert set(sites.loc[sites["dir_dec"].notna(), "result_type"]) == {"i"}
+        samples = data.means_table("sample", coords=(COORD_GEOGRAPHIC,))
+        assert set(samples.loc[samples["dir_dec"].notna(), "result_type"]) == {"i"}
+        # no dp/dm from an alpha95 of 90 degrees or more
+        vgp = DemagData._vgp({"dir_dec": 10.0, "dir_inc": 40.0, "dir_alpha95": 120.0}, 30.0, 100.0)
+        assert np.isfinite(vgp["vgp_lat"]) and np.isnan(vgp["vgp_dp"]) and np.isnan(vgp["vgp_dm"])
+        # a fit left with too few good steps is not written, and the export says so
+        for index in (1, 2, 3):
+            data.set_step_quality("A2-0a", index, "b")
+        table = data.specimens_table(coords=(COORD_GEOGRAPHIC,))
+        assert "A2-0a" not in set(table["specimen"])
+        assert any("A2-0a A" in w and "not written" in w for w in data.warnings)
+
+
 class TestPolarity:
     def test_the_pole_is_oriented_to_the_reference_pole_not_the_majority(self, tmp_path):
         """3 normal and 5 reversed sites at 45N on a dipole field: 62.5 % reversed, paleolatitude +45."""
