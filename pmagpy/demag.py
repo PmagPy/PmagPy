@@ -1165,11 +1165,11 @@ class DemagData:
         return index
 
     def _si_bound(self, spec: SpecimenData, index: int) -> tuple[float, str]:
-        row = spec.steps.iloc[index]
-        unit = row["treat_unit"]
-        if row["treat_type"] == "NRM":
+        steps = spec.steps
+        unit = steps["treat_unit"].iat[index]
+        if steps["treat_type"].iat[index] == "NRM":
             return (KELVIN_OFFSET if unit == "K" else 0.0), unit
-        return float(row["treat_value"]), unit
+        return float(steps["treat_value"].iat[index]), unit
 
     # ----- .redo files (legacy Demag GUI intermediary format) -------------
     # One tab-separated line per fit:
@@ -1646,12 +1646,13 @@ class DemagData:
 
     @staticmethod
     def _datablock(spec: SpecimenData, coord: int) -> list:
-        """The steps of a specimen in the form ``pmag.domean`` takes."""
+        """The steps of a specimen in the form ``pmag.domean`` takes: [treatment, dec, inc, moment, 0, quality]."""
         dec_col, inc_col = COORD_COLUMNS[coord]
-        block = spec.steps[["treat_value", dec_col, inc_col, "moment_norm"]].copy()
-        block["zi"] = 0
-        block["quality"] = spec.steps["quality"].values
-        return block.values.tolist()
+        steps = spec.steps
+        columns = [steps[name].to_numpy(dtype=object).tolist()
+                   for name in ("treat_value", dec_col, inc_col, "moment_norm")]
+        quality = steps["quality"].to_numpy(dtype=object).tolist()
+        return [[treat, dec, inc, moment, 0, q] for treat, dec, inc, moment, q in zip(*columns, quality)]
 
     def _fit_uncached(self, spec: SpecimenData, comp: Component, coord: int) -> Optional[DirectionResult]:
         imin, imax = self._snap_bounds(spec, comp.imin, comp.imax)
@@ -1870,7 +1871,13 @@ class DemagData:
             if group is not None and len(means):
                 means = means[means[level].astype(str) == str(group)].reset_index(drop=True)
             return means
-        results = self.fit_all(coord)
+        if group is not None and level != "location":
+            # only the fits of the group's specimens (a location's polarity axis needs the whole study)
+            members = {name for name, spec in self.specimens.items() if str(getattr(spec, level)) == str(group)}
+            results = [r for r in (self.fit(c, coord) for c in self.components if c.specimen in members)
+                       if r is not None]
+        else:
+            results = self.fit_all(coord)
         failing = self.failing_components() if not include_bad else set()
         failing_sites = self.failing_groups("site", coord) if level == "location" and not include_bad else set()
         rows = []
