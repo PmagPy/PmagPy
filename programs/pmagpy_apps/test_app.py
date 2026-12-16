@@ -784,6 +784,21 @@ class TestConvert:
         (tmp_path / "MagIC_2026-10-20-2").write_text("a file of that name counts too")
         assert convert.dated_folder(str(tmp_path), day) == str(tmp_path / "MagIC_2026-10-20-3")
 
+    def test_specimens_joined_from_several_files_are_named_under_the_result(self, tmp_path):
+        d = tmp_path / "kodama"
+        d.mkdir()
+        for name in ("165A.dat", "165B.dat", "165C.dat"):
+            shutil.copy(os.path.join(os.path.dirname(CIT), "..", "2g_bin_magic", "KodamaFiles", name), d)
+        view = convert.ConvertView(home.HubSession(str(d)))
+        choose(view, "2g_bin")
+        view.files.value = ["165A.dat", "165B.dat", "165C.dat"]
+        view.form.widgets["experiment"].value = "Demag"
+        assert asyncio.run(view._convert()) is True
+        advice = view.advice.object
+        assert "Check specimen names.</b> 1 specimen name is the start of several file names" in advice
+        assert "Select “Specimen name from file name” and convert again." in advice
+        assert "<li>16: 165A.dat, 165B.dat, 165C.dat</li>" in advice and view.append.value is False
+
 
 def jr6_lab(tmp_path) -> str:
     d = tmp_path / "jr6_lab"

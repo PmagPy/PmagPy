@@ -219,7 +219,8 @@ class ConversionResult:
     warnings: List[str] = field(default_factory=list)         # what to look at in the result (see naming_warning)
     naming: str = ""                                          # how the names were read (see naming_note)
     replaced: List[str] = field(default_factory=list)         # what files converted again replaced (see convert_files)
-    orientations: List[str] = field(default_factory=list)     # samples files gave different orientations (see orientation_conflicts)
+    orientations: List[str] = field(default_factory=list)     # samples given more than one orientation (orientation_conflicts)
+    joined: List[str] = field(default_factory=list)           # specimens of several files with cut names (joined_specimens)
 
 
 class NotConverted(ValueError):
@@ -491,6 +492,8 @@ def convert_files(fmt: Format, inputs: Sequence[str], values: dict, dir_path: st
             for name in unit_names:
                 written_by.setdefault(name, set()).update(experiments)
         tables, removed = {}, []
+        orientations: List[str] = []
+        joined = joined_specimens(outputs) if not fmt.together else []
         levels = {t: pd.concat([_read(p) for p in per_table[t]]) for t in ("specimens", "samples") if per_table[t]}
         doubt, naming = naming_warning(fmt, levels), naming_note(levels)
         again_names: Dict[str, Tuple[set, set]] = {}
@@ -526,6 +529,8 @@ def convert_files(fmt: Format, inputs: Sequence[str], values: dict, dir_path: st
             notes: List[str] = []
             with StagedExport(dir_path, backup=backup, originals=True, replace_tables=replace) as stage:
                 tables = combine_tables(per_table, stage.dir, replaces=fmt.replaces, warnings=notes, again=again_names)
+                if "samples" not in fmt.replaces:
+                    orientations = orientation_conflicts(os.path.join(stage.dir, "samples.txt"), outputs)
                 if fmt.finish:
                     say("Finishing the tables …")
                     notes.extend(fmt.finish(stage.dir, values) or [])
@@ -537,6 +542,10 @@ def convert_files(fmt: Format, inputs: Sequence[str], values: dict, dir_path: st
             for note in notes:
                 say(note)
                 logs.append(note)
+            if orientations:
+                logs.append(f"samples with more than one orientation ({len(orientations)}):\n" + "\n".join(orientations))
+            if joined:
+                logs.append(f"specimens read from several files ({len(joined)}):\n" + "\n".join(joined))
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     n_ok = len(inputs) - len(failed)
@@ -547,7 +556,7 @@ def convert_files(fmt: Format, inputs: Sequence[str], values: dict, dir_path: st
     what = f"{n_ok} of {len(inputs)} files" if failed else (f"{len(read)} files" if len(read) > 1 else os.path.basename(read[0]))
     message = f"{what} converted · {describe_tables(tables)}" + (f" · {len(failed)} failed" if failed else "")
     result = ConversionResult(True, message, "\n".join(logs), tables, failed, removed, [doubt] if doubt else [], naming,
-                              replaced)
+                              replaced, orientations, joined)
     if record and tables:
         if source:
             names = [os.path.join(source, n) for n in only]
@@ -640,6 +649,109 @@ def _convert_together(fmt: Format, paths: List[str], values: dict, out: str, mag
     stops += [why if why.startswith(os.path.basename(p)) else f"{os.path.basename(p)}: {why}" for p, why in left.items()]
     log = "\n".join(stops) + "\n" + log
     return ok, message, log, rest, [(os.path.basename(p), why) for p, why in left.items()]
+
+
+ORIENTATION_KEYS = ("azimuth", "dip", "bed_dip_direction", "bed_dip")
+
+
+def _orientation(row) -> Tuple[float, ...]:
+    """A samples row's azimuth, dip, bed dip direction and bed dip; nan where blank."""
+    values = []
+    for key in ORIENTATION_KEYS:
+        try:
+            values.append(float(row.get(key, "")))
+        except (TypeError, ValueError):
+            values.append(float("nan"))
+    return tuple(values)
+
+
+def _same_orientation(a: Sequence[float], b: Sequence[float], tolerance: float) -> bool:
+    """Whether two orientations agree in every value both give (angles compared round the circle)."""
+    return all(abs((x - y + 180.) % 360. - 180.) <= tolerance for x, y in zip(a, b) if x == x and y == y)
+
+
+def _orientation_text(values: Sequence[float]) -> str:
+    """'azimuth 138, dip 10, bed 340/11' (the parts given)."""
+    azimuth, dip, bed_dip_direction, bed_dip = values
+    parts = []
+    if azimuth == azimuth or dip == dip:
+        parts.append(f"azimuth {azimuth:g}, dip {dip:g}")
+    if bed_dip_direction == bed_dip_direction or bed_dip == bed_dip:
+        parts.append(f"bed {bed_dip_direction:g}/{bed_dip:g}")
+    return ", ".join(parts)
+
+
+def orientation_conflicts(samples: str, outputs: Sequence[Tuple[List[str], str]], tolerance: float = 0.1) -> List[str]:
+    """Samples given more than one orientation, one line each, with the files that gave each orientation.
+
+    Rows of one sample with the same orientation method (their SO- codes) must agree in azimuth, dip and
+    bedding: files converted one at a time can each hold a sample (a specimen measured in two runs, AF and
+    thermal specimens of one core) with an orientation of their own, and the tables combined keep both rows.
+    Rows of different methods (a magnetic and a sun compass azimuth) may differ.
+
+    Args:
+        samples: the combined samples table.
+        outputs: (the files of a unit of the conversion, the folder its tables were written to), as
+            :func:`convert_files` keeps them; an orientation no unit wrote was in the tables already.
+        tolerance: degrees within which two values are the same.
+    """
+    if not os.path.exists(samples):
+        return []
+    df = _read(samples)
+    if "sample" not in df or not set(ORIENTATION_KEYS) & set(df):
+        return []
+    sources: Dict[Tuple[str, str], List[str]] = {}
+    for unit_names, out in outputs:
+        path = os.path.join(out, "samples.txt")
+        if not os.path.exists(path):
+            continue
+        for _, row in _read(path).iterrows():
+            files = sources.setdefault((row["sample"], _orientation_text(_orientation(row))), [])
+            files.extend(os.path.basename(n) for n in unit_names if os.path.basename(n) not in files)
+    codes = df.get("method_codes", pd.Series("", index=df.index)).map(
+        lambda text: ":".join(sorted(c.strip() for c in str(text).split(":") if c.strip().startswith("SO-"))))
+    lines = []
+    for (sample, _), rows in df.groupby([df["sample"], codes], sort=False):
+        distinct: List[Tuple[float, ...]] = []
+        for _, row in rows.iterrows():
+            values = _orientation(row)
+            if all(v != v for v in values) or any(_same_orientation(values, d, tolerance) for d in distinct):
+                continue
+            distinct.append(values)
+        if len(distinct) > 1:
+            parts = []
+            for values in distinct:
+                text = _orientation_text(values)
+                files = sources.get((sample, text)) or ["the tables already there"]
+                parts.append(f"{text} ({', '.join(files[:3])}{' …' if len(files) > 3 else ''})")
+            lines.append(f"{sample}: {'; '.join(parts)}")
+    return lines
+
+
+def joined_specimens(outputs: Sequence[Tuple[List[str], str]]) -> List[str]:
+    """Specimens read from several files whose names begin with the specimen's name, one line each.
+
+    The 2G software keeps 8 characters of a name (Remasoft keeps them too): GTX080101A.dat and
+    GTX080102A.dat both hold GTX08010, and converted one file at a time they become one specimen.
+
+    Args:
+        outputs: (the files of a unit of the conversion, the folder its tables were written to), as
+            :func:`convert_files` keeps them; only units of one file count.
+    """
+    files: Dict[str, List[str]] = {}
+    for unit_names, out in outputs:
+        if len(unit_names) != 1:
+            continue
+        name = os.path.basename(unit_names[0])
+        for specimen in (_names_in(os.path.join(out, "measurements.txt"), "specimen")
+                         or _names_in(os.path.join(out, "specimens.txt"), "specimen")):
+            files.setdefault(specimen, []).append(name)
+    lines = []
+    for specimen, names in files.items():
+        stems = {os.path.splitext(n)[0] for n in names}
+        if len(stems) > 1 and all(len(s) > len(specimen) and s.upper().startswith(specimen.upper()) for s in stems):
+            lines.append(f"{specimen}: {', '.join(names[:4])}{' …' if len(names) > 4 else ''}")
+    return lines
 
 
 #: the tables of named things a conversion writes besides measurements

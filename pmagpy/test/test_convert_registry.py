@@ -424,6 +424,27 @@ class TestConvertFiles:
         assert "both hold specimen GTX08010" in failed["GTX080102A.rs3"] and "m_rows" in failed["OL01-2B.rs3"]
         assert "GTX0105A" in set(read_table(tmp_path / "specimens.txt")["specimen"])
 
+    def test_what_files_converted_one_at_a_time_disagree_on_is_named(self, tmp_path):
+        # Kodama's 165A, 165B and 165C hold the name "16": one specimen unless named after the files
+        kodama = os.path.join(DATA, "2g_bin_magic", "KodamaFiles")
+        files = [os.path.join(kodama, n) for n in ("165A.dat", "165B.dat", "165C.dat", "60A.dat")]
+        result = reg.convert_files(reg.FORMATS["2g_bin"], files, {}, str(tmp_path / "a"))
+        assert result.joined == ["16: 165A.dat, 165B.dat, 165C.dat"]
+        assert not reg.convert_files(reg.FORMATS["2g_bin"], files, {"specname": True}, str(tmp_path / "b")).joined
+        # one specimen in two PMD files with two orientations: both rows are kept, and named
+        folder = tmp_path / "in"
+        folder.mkdir()
+        text = open(example_path("pmd_magic/UCSC/PMD/ss0207a.pmd"), encoding="latin-1").read()
+        (folder / "ss0207a.pmd").write_text(text, encoding="latin-1")
+        (folder / "ss0207a_again.pmd").write_text(text.replace("a=282.6", "a=102.6"), encoding="latin-1")
+        result = reg.convert_files(reg.FORMATS["pmd"], [str(p) for p in sorted(folder.iterdir())], {}, str(tmp_path / "c"))
+        assert len(result.orientations) == 1
+        assert result.orientations[0].startswith("ss0207a: azimuth 282.6, dip -68.5")
+        assert "(ss0207a.pmd); azimuth 102.6" in result.orientations[0] and result.orientations[0].endswith("(ss0207a_again.pmd)")
+        assert "samples with more than one orientation (1)" in result.log
+        alone = reg.convert_files(reg.FORMATS["pmd"], [str(folder / "ss0207a.pmd")], {}, str(tmp_path / "d"))
+        assert alone.orientations == [] and alone.joined == []
+
     def test_nothing_chosen(self, tmp_path):
         assert not reg.convert_files(reg.FORMATS["sio"], [], {}, str(tmp_path)).ok
 
