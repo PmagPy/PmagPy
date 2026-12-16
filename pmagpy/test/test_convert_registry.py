@@ -753,6 +753,15 @@ class TestGuessFormat:
                     unsure.add(fmt.key)
         assert unsure == {"mst"}                     # two columns of numbers could be many things
 
+    def test_iodp_srm_exports_of_janus_and_older_lims_are_not_taken_for_lore(self):
+        for rel, key in (("iodp_srm_magic/IODP_LIMS_SRMsection_344_1414A.csv", "iodp_srm_lims"),
+                         ("iodp_srm_magic/SRM_318_U1359_B_A.csv", "iodp_srm_lims"),
+                         ("../iodp_magic/U999A/SRM_archive_data/srmsection_17_5_2019.csv", "iodp_srm"),
+                         ("../iodp_magic/U999A/SRM_discrete_data/srmdiscrete_17_5_2019.csv", "iodp_dscr")):
+            path = example_path(rel)
+            assert reg.recognise_files([os.path.basename(path)], os.path.dirname(path)) == \
+                (key, {os.path.basename(path): reg.FORMATS[key].label}, True), rel
+
     @pytest.mark.parametrize("name,text", [
         ("means.dat", "S1 12.1 45.0 8 120.1 4.5\nS2 350.2 -40.1 7 88.0 6.1\nS3 8.8 51.3 9 210.4 3.2\n"),     # dec inc n k a95
         ("means.txt", "S1 12.1 45.0 120.1 4.5\nS2 350.2 40.1 88.0 6.1\nS3 8.8 51.3 210.4 3.2\n"),            # as AzDip's columns
