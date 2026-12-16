@@ -2571,11 +2571,23 @@ class DemagData:
                                 "meas_pos": int(positions[k]), "quality": str(now[k])})
         return changes
 
-    def _bound_ref(self, spec: SpecimenData, index: int) -> dict:
-        value, unit = self._si_bound(spec, index)
-        row = spec.steps.iloc[index]
-        return {"index": int(index), "measurement": str(row["measurement"]), "value": float(value),
-                "unit": unit, "label": str(row["label"])}
+    @staticmethod
+    def _bound_columns(spec: SpecimenData) -> dict:
+        """The step columns a session's bounds are recorded with, as arrays (read once per specimen)."""
+        steps = spec.steps
+        return {name: steps[name].to_numpy(dtype=object)
+                for name in ("measurement", "label", "treat_type", "treat_unit", "treat_value")}
+
+    def _bound_ref(self, spec: SpecimenData, index: int, columns: Optional[dict] = None) -> dict:
+        if columns is None:
+            columns = self._bound_columns(spec)
+        unit = columns["treat_unit"][index]
+        if columns["treat_type"][index] == "NRM":
+            value = KELVIN_OFFSET if unit == "K" else 0.0
+        else:
+            value = float(columns["treat_value"][index])
+        return {"index": int(index), "measurement": str(columns["measurement"][index]), "value": float(value),
+                "unit": unit, "label": str(columns["label"][index])}
 
     def components_to_json(self, current_specimen: Optional[str] = None, writer: Optional[str] = None) -> str:
         """The interpretation state -- fits and step flags -- as a JSON session.
@@ -2587,14 +2599,18 @@ class DemagData:
         names the window that wrote the file (an application's autosave).
         """
         payload = []
+        columns_of = {}
         for c in self.components:
             spec = self.specimens[c.specimen]
+            columns = columns_of.get(c.specimen)
+            if columns is None:
+                columns = columns_of[c.specimen] = self._bound_columns(spec)
             payload.append({"specimen": c.specimen, "name": c.name, "fit_type": c.fit_type, "quality": c.quality,
                             "color": c.color, "imin": int(c.imin), "imax": int(c.imax),
-                            "min": self._bound_ref(spec, c.imin), "max": self._bound_ref(spec, c.imax),
+                            "min": self._bound_ref(spec, c.imin, columns), "max": self._bound_ref(spec, c.imax, columns),
                             # read by earlier builds
-                            "step_min_label": spec.steps["label"].iloc[c.imin],
-                            "step_max_label": spec.steps["label"].iloc[c.imax]})
+                            "step_min_label": columns["label"][c.imin],
+                            "step_max_label": columns["label"][c.imax]})
         session = {"format": self.SESSION_FORMAT, "version": 2, "software": SOFTWARE_TAG,
                    "directory": self.contribution.directory, "current": current_specimen,
                    "components": payload, "step_flags": self.step_flag_changes()}
