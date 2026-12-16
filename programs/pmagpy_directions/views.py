@@ -486,7 +486,8 @@ class SpecimenView:
         self.reset_layout_btn.on_click(self._reset_layout)
 
         s.param.watch(self._reset_pending, ["specimen"])
-        s.param.watch(self.redraw, ["specimen", "coord", "projection", "label_every", "version", "current"])
+        self._drawn = None
+        s.param.watch(self._on_session, ["specimen", "coord", "projection", "label_every", "version", "current"])
         self.redraw()
 
     # the panels' titles (the leaves of a saved layout, and the grips' tooltips), and the
@@ -761,10 +762,23 @@ class SpecimenView:
             next_tick(lambda: setattr(self.s, "current", comp))
 
     # --- drawing --------------------------------------------------------------
+    def _state(self) -> tuple:
+        """What the plots and the fit controls follow, the selected fit by identity."""
+        s = self.s
+        return s.specimen, s.coord, s.projection, s.label_every, s.version, id(s.current)
+
+    def _on_session(self, *events):
+        """Redraw for a change of the session, unless a redraw since the change has drawn it: a new
+        specimen selects its fit first, and that change has already redrawn the specimen."""
+        if self._drawn is not None and self._drawn[0] == self._state() and self._drawn[1] is self.s.current:
+            return
+        self.redraw()
+
     def redraw(self, *events):
         s = self.s
         if not s.ready:
             return
+        self._drawn = (self._state(), s.current)
         spec, coord = s.spec, s.active_coord
         self._syncing = True
         try:

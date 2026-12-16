@@ -1910,9 +1910,9 @@ class DemagData:
             if level == "location" and common_polarity else {}
         out = []
         wanted = group
+        if wanted is not None:
+            df = df[df["group"].astype(str) == str(wanted)]
         for (group, comp_name), grp in df.groupby(["group", "dir_comp"], sort=False):
-            if wanted is not None and str(group) != str(wanted):
-                continue
             recs = grp.to_dict("records")
             reversed_perc = 0.0
             if level == "location" and (common_polarity or flip):
