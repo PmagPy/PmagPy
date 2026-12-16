@@ -12,6 +12,7 @@ import html
 import io
 import math
 import os
+import sys
 import threading
 from typing import Optional
 
@@ -943,6 +944,9 @@ class InterpretationsView(LazyView):
                 doc.add_next_tick_callback(done)
             else:
                 done()
+        if sys.platform == "emscripten":          # the browser edition has no threads: the run blocks the page
+            worker()
+            return
         threading.Thread(target=worker, daemon=True).start()
 
     def redraw(self, *events):
@@ -1733,6 +1737,11 @@ class BicepView(LazyView):
             self.install.object = (f'<div style="color:{PASS_COLOR}">Stan is available '
                                    f'(cmdstanpy {status["version"]}, CmdStan at '
                                    f'{shorten(status["cmdstan"] or "", 40)}).</div>')
+        elif sys.platform == "emscripten":
+            self.install.object = (
+                f'<div style="{MUTED_STYLE}">In the browser BiCEP uses its built-in sampler, which gives the '
+                f'same posterior as Stan, more slowly; the page waits while it runs. Stan runs in a local '
+                f'installation of PmagPy.</div>')
         else:
             self.install.object = (
                 f'<div style="{MUTED_STYLE}">Stan is not installed, so the built-in sampler is '
@@ -1824,6 +1833,9 @@ class BicepView(LazyView):
                 doc.add_next_tick_callback(done)
             else:
                 done()
+        if sys.platform == "emscripten":          # the browser edition has no threads: the run blocks the page
+            worker()
+            return
         threading.Thread(target=worker, daemon=True).start()
 
     def _cancel(self, event=None):
