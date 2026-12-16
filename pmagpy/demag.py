@@ -88,6 +88,10 @@ COORD_COLUMNS = {COORD_SPECIMEN: ("dec_s", "inc_s"),
                  COORD_GEOGRAPHIC: ("dec_g", "inc_g"),
                  COORD_TILT: ("dec_t", "inc_t")}
 
+#: the coordinate systems a mean direction has a VGP in: a direction in specimen
+#: coordinates is not oriented in the Earth's frame, so neither is a pole from it
+VGP_COORDS = (COORD_GEOGRAPHIC, COORD_TILT)
+
 FIT_TYPES = {"DE-BFL": "best-fit line",
              "DE-BFL-A": "anchored line",
              "DE-BFL-O": "line through origin",
@@ -1892,7 +1896,8 @@ class DemagData:
         Returns:
             DataFrame with MagIC 3 style columns (``dir_dec``, ``dir_inc``,
             ``dir_alpha95``, ``dir_k``, ``dir_r``, ``dir_n_specimens`` ...) and,
-            where site coordinates are known, ``vgp_lat``/``vgp_lon``/``vgp_dp``/``vgp_dm``.
+            for geographic and tilt-corrected means where site coordinates are
+            known, ``vgp_lat``/``vgp_lon``/``vgp_dp``/``vgp_dm``.
         """
         if level not in ("sample", "site", "location"):
             raise ValueError(level)
@@ -1976,7 +1981,8 @@ class DemagData:
                 codes.add(PCA_CODE)
             rec["method_codes"] = _join_codes(codes)
             site_for_vgp = group if level == "site" else rec["site"]
-            if level in ("sample", "site") and site_for_vgp in self.site_coords and _has_direction(rec):
+            if level in ("sample", "site") and coord in VGP_COORDS and site_for_vgp in self.site_coords \
+                    and _has_direction(rec):
                 rec.update(self._vgp(rec, *self.site_coords[site_for_vgp]))
             out.append(rec)
         return pd.DataFrame(out)
@@ -2095,7 +2101,7 @@ class DemagData:
                                                | {"DE-FM-LP" if any(r["dir_type"] == "p" for r in recs) else "DE-FM"})}
             if level == "site":
                 rec["site"] = group
-                if group in self.site_coords and _has_direction(rec):
+                if coord in VGP_COORDS and group in self.site_coords and _has_direction(rec):
                     rec.update(self._vgp(rec, *self.site_coords[group]))
             out.append(rec)
         return pd.DataFrame(out)

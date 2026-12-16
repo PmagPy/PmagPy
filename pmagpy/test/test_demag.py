@@ -824,6 +824,17 @@ class TestExportPolicy:
             source = dmag._table("samples")
             assert mine["lat"].isna().all() or "lat" in source.columns
 
+    def test_no_vgp_or_pole_from_specimen_coordinates(self, study):
+        """A mean in specimen coordinates is not oriented: no VGP, pole or paleolatitude is formed from it."""
+        sites = study.mean_directions("site", COORD_SPECIMEN, "A")
+        assert len(sites) > 5 and ("vgp_lat" not in sites.columns or sites["vgp_lat"].isna().all())
+        assert study.mean_directions("site", COORD_GEOGRAPHIC, "A")["vgp_lat"].notna().sum() > 5
+        assert study.mean_pole(COORD_SPECIMEN, "A") == {}
+        loc = study.locations_table(coords=(COORD_SPECIMEN,))
+        mine = loc[loc["software_packages"].fillna("").str.contains("pmagpy_directions")]
+        assert len(mine) and mine["dir_dec"].notna().all()
+        assert all(c not in mine.columns or mine[c].isna().all() for c in ("pole_lat", "paleolat"))
+
     def test_import_falls_back_to_other_coordinate_systems(self):
         data = DemagData.from_directory(DMAG_DIR)
         table = data.contribution.tables["specimens"]
