@@ -1956,8 +1956,12 @@ class BicepView(LazyView):
 # ---------------------------------------------------------------------------
 # Export
 # ---------------------------------------------------------------------------
-class ExportView:
-    """Preview, merge policy, validation, figures and persistence."""
+class ExportView(LazyView):
+    """Preview, merge policy, validation, figures and persistence.
+
+    The preview is of the whole study's tables: built while the tab is on show (``active``),
+    and when it is next opened after a change otherwise.
+    """
 
     POLICY = """
 The intensity results of the specimens this study has measurements for are
@@ -1977,7 +1981,8 @@ correction method codes it was produced under. The first export into the data
 directory copies the original tables to a backup folder.
 """
 
-    def __init__(self, session: Session):
+    def __init__(self, session: Session, active: bool = True):
+        super().__init__()
         self.s = session
         self.analysts = pn.widgets.TextInput(name="Analyst(s)", placeholder="written to analysts",
                                              width=280)
@@ -2033,8 +2038,11 @@ directory copies the original tables to a backup folder.
         self.import_btn.on_click(self._import)
         self.figure_btn.on_click(self._save_figure)
         # (one call with an event per parameter when a load changes several at once)
-        session.param.watch(lambda *events: self._refresh(), ["version", "directory", "specimen"])
+        session.param.watch(self._lazy_redraw, ["version", "directory", "specimen"])
         session.param.watch(lambda *events: self._reset_confirmation(), ["directory", "output_dir"])
+        self.set_active(active)
+
+    def redraw(self):
         self._refresh()
 
     def _refresh(self):
