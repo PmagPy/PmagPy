@@ -1,6 +1,9 @@
 from pmagpy import ipmag
 import numpy as np
 
+TOL_DEG = 0.003  # degrees
+TOL_NT = 1.5     # nT
+
 # NOAA IGRF14 reference values calculated with the magnetic field calculator at
 # https://www.ngdc.noaa.gov/geomag/calculators/magcalc.shtml
 # on Feb 28, 2026. All test cases at sea level (elevation=0 km).
@@ -8,8 +11,17 @@ import numpy as np
 # PmagPy returns [dec, inc, intensity] where dec is 0-360.
 # NOAA returns dec as -180 to 180. References below use NOAA convention.
 #
-# PmagPy agrees with NOAA to within:
-#   Dec: ~0.05 deg, Inc: ~0.05 deg, F: ~30 nT
+# The references below give Dec and Inc to 0.001 deg and F to 0.1 nT (BGS: 1 nT);
+# PmagPy must agree with them to within TOL_DEG and TOL_NT.
+#
+# The NOAA values for 1999 (in the 1995-2000 interpolation) differ from the BGS
+# IGRF-14 service (https://geomag.bgs.ac.uk/web_service/GMModels/igrf/14/) by
+# 14-23 nT at all three sites below, and agree to about 1 nT with a synthesis
+# truncated at degree 10. So do the Inc and F recorded here for 2000 at 60N, 10W
+# and 30S, 30E (their Dec agrees with BGS).
+# The tests for 1999 at 20N, 50E and for 2000 at 60N, 10W and 30S, 30E use BGS
+# values, queried Dec 15, 2026
+# (date YYYY-01-01, altitude 0 km); test_igrf_bgs.py has more BGS cases.
 #
 # ---- NOAA full-vector time series for 20N, 50E (1999-2029) ----
 # Calculated using the IGRF model at the NOAA magnetic field calculator.
@@ -123,7 +135,7 @@ import numpy as np
 # 2029  -15.44681  32.73402  34669.4   28110.1   -7767.5   18747.1
 
 
-# --- Epoch boundary tests (NOAA-verified) ---
+# --- Epoch boundary tests (NOAA, or BGS where noted) ---
 
 def test_igrf_2000_arabian_sea():
     """2000, 20N, 50E — DGRF epoch boundary"""
@@ -131,29 +143,29 @@ def test_igrf_2000_arabian_sea():
     # NOAA IGRF14: Dec=1.213, Inc=28.395, F=40484.5
     noaa_ref = np.array([1.213, 28.395, 40484.5])
     pmagpy_dec = result[0] if result[0] < 180 else result[0] - 360
-    assert abs(pmagpy_dec - noaa_ref[0]) < 0.1
-    assert abs(result[1] - noaa_ref[1]) < 0.1
-    assert abs(result[2] - noaa_ref[2]) < 50
+    assert abs(pmagpy_dec - noaa_ref[0]) < TOL_DEG
+    assert abs(result[1] - noaa_ref[1]) < TOL_DEG
+    assert abs(result[2] - noaa_ref[2]) < TOL_NT
 
 
 def test_igrf_2000_north_atlantic():
     """2000, 60N, 10W — high latitude, large declination, DGRF epoch"""
     result = ipmag.igrf([2000, 0, 60, -10])
-    # NOAA IGRF14: Dec=-10.085, Inc=72.626, F=50651.7
+    # BGS IGRF-14: Dec=-10.085, Inc=72.624, F=50604
     pmagpy_dec = result[0] if result[0] < 180 else result[0] - 360
-    assert abs(pmagpy_dec - (-10.085)) < 0.1
-    assert abs(result[1] - 72.626) < 0.1
-    assert abs(result[2] - 50651.7) < 50
+    assert abs(pmagpy_dec - (-10.085)) < TOL_DEG
+    assert abs(result[1] - 72.624) < TOL_DEG
+    assert abs(result[2] - 50604) < TOL_NT
 
 
 def test_igrf_2000_south_africa():
     """2000, 30S, 30E — southern hemisphere, DGRF epoch"""
     result = ipmag.igrf([2000, 0, -30, 30])
-    # NOAA IGRF14: Dec=-22.516, Inc=-63.827, F=28089.7
+    # BGS IGRF-14: Dec=-22.517, Inc=-63.816, F=28078
     pmagpy_dec = result[0] if result[0] < 180 else result[0] - 360
-    assert abs(pmagpy_dec - (-22.516)) < 0.1
-    assert abs(result[1] - (-63.827)) < 0.1
-    assert abs(result[2] - 28089.7) < 50
+    assert abs(pmagpy_dec - (-22.517)) < TOL_DEG
+    assert abs(result[1] - (-63.816)) < TOL_DEG
+    assert abs(result[2] - 28078) < TOL_NT
 
 
 def test_igrf_2000_indian_ocean():
@@ -161,9 +173,9 @@ def test_igrf_2000_indian_ocean():
     result = ipmag.igrf([2000, 0, -20, 50])
     # NOAA IGRF14: Dec=-16.885, Inc=-53.556, F=34279.8
     pmagpy_dec = result[0] if result[0] < 180 else result[0] - 360
-    assert abs(pmagpy_dec - (-16.885)) < 0.1
-    assert abs(result[1] - (-53.556)) < 0.1
-    assert abs(result[2] - 34279.8) < 50
+    assert abs(pmagpy_dec - (-16.885)) < TOL_DEG
+    assert abs(result[1] - (-53.556)) < TOL_DEG
+    assert abs(result[2] - 34279.8) < TOL_NT
 
 
 def test_igrf_2020_arabian_sea():
@@ -171,9 +183,9 @@ def test_igrf_2020_arabian_sea():
     result = ipmag.igrf([2020, 0, 20, 50])
     # NOAA IGRF14: Dec=1.956, Inc=29.832, F=41232.3
     pmagpy_dec = result[0] if result[0] < 180 else result[0] - 360
-    assert abs(pmagpy_dec - 1.956) < 0.1
-    assert abs(result[1] - 29.832) < 0.1
-    assert abs(result[2] - 41232.3) < 50
+    assert abs(pmagpy_dec - 1.956) < TOL_DEG
+    assert abs(result[1] - 29.832) < TOL_DEG
+    assert abs(result[2] - 41232.3) < TOL_NT
 
 
 def test_igrf_2025_arabian_sea():
@@ -181,9 +193,9 @@ def test_igrf_2025_arabian_sea():
     result = ipmag.igrf([2025, 0, 20, 50])
     # NOAA IGRF14: Dec=1.972, Inc=30.012, F=41406.0
     pmagpy_dec = result[0] if result[0] < 180 else result[0] - 360
-    assert abs(pmagpy_dec - 1.972) < 0.1
-    assert abs(result[1] - 30.012) < 0.1
-    assert abs(result[2] - 41406.0) < 50
+    assert abs(pmagpy_dec - 1.972) < TOL_DEG
+    assert abs(result[1] - 30.012) < TOL_DEG
+    assert abs(result[2] - 41406.0) < TOL_NT
 
 
 def test_igrf_2025_indian_ocean():
@@ -191,21 +203,22 @@ def test_igrf_2025_indian_ocean():
     result = ipmag.igrf([2025, 0, -20, 50])
     # NOAA IGRF14: Dec=-17.785, Inc=-52.950, F=36339.3
     pmagpy_dec = result[0] if result[0] < 180 else result[0] - 360
-    assert abs(pmagpy_dec - (-17.785)) < 0.1
-    assert abs(result[1] - (-52.950)) < 0.1
-    assert abs(result[2] - 36339.3) < 50
+    assert abs(pmagpy_dec - (-17.785)) < TOL_DEG
+    assert abs(result[1] - (-52.950)) < TOL_DEG
+    assert abs(result[2] - 36339.3) < TOL_NT
 
 
-# --- Between-epoch tests (NOAA-verified) ---
+# --- Between-epoch tests (NOAA, or BGS where noted) ---
 
 def test_igrf_1999_arabian_sea():
     """1999, 20N, 50E — between DGRF epochs (1995-2000)"""
     result = ipmag.igrf([1999, 0, 20, 50])
-    # NOAA IGRF14: Dec=1.235, Inc=28.273, F=40435.6
+    # BGS IGRF-14: Dec=1.206, Inc=28.312, F=40458 (NOAA: Dec=1.235, Inc=28.273,
+    # F=40435.6; see the note at the top)
     pmagpy_dec = result[0] if result[0] < 180 else result[0] - 360
-    assert abs(pmagpy_dec - 1.235) < 0.1
-    assert abs(result[1] - 28.273) < 0.1
-    assert abs(result[2] - 40435.6) < 50
+    assert abs(pmagpy_dec - 1.206) < TOL_DEG
+    assert abs(result[1] - 28.312) < TOL_DEG
+    assert abs(result[2] - 40458) < TOL_NT
 
 
 def test_igrf_2007_indian_ocean():
@@ -213,9 +226,9 @@ def test_igrf_2007_indian_ocean():
     result = ipmag.igrf([2007, 0, -20, 50])
     # NOAA IGRF14: Dec=-17.191, Inc=-53.384, F=34826.5
     pmagpy_dec = result[0] if result[0] < 180 else result[0] - 360
-    assert abs(pmagpy_dec - (-17.191)) < 0.1
-    assert abs(result[1] - (-53.384)) < 0.1
-    assert abs(result[2] - 34826.5) < 50
+    assert abs(pmagpy_dec - (-17.191)) < TOL_DEG
+    assert abs(result[1] - (-53.384)) < TOL_DEG
+    assert abs(result[2] - 34826.5) < TOL_NT
 
 
 def test_igrf_2012_western_atlantic():
@@ -223,9 +236,9 @@ def test_igrf_2012_western_atlantic():
     result = ipmag.igrf([2012, 0, 20, -50])
     # NOAA IGRF14: Dec=-16.648, Inc=37.161, F=35864.6
     pmagpy_dec = result[0] if result[0] < 180 else result[0] - 360
-    assert abs(pmagpy_dec - (-16.648)) < 0.1
-    assert abs(result[1] - 37.161) < 0.1
-    assert abs(result[2] - 35864.6) < 50
+    assert abs(pmagpy_dec - (-16.648)) < TOL_DEG
+    assert abs(result[1] - 37.161) < TOL_DEG
+    assert abs(result[2] - 35864.6) < TOL_NT
 
 
 def test_igrf_2017_arabian_sea():
@@ -233,9 +246,9 @@ def test_igrf_2017_arabian_sea():
     result = ipmag.igrf([2017, 0, 20, 50])
     # NOAA IGRF14: Dec=1.848, Inc=29.604, F=41089.1
     pmagpy_dec = result[0] if result[0] < 180 else result[0] - 360
-    assert abs(pmagpy_dec - 1.848) < 0.1
-    assert abs(result[1] - 29.604) < 0.1
-    assert abs(result[2] - 41089.1) < 50
+    assert abs(pmagpy_dec - 1.848) < TOL_DEG
+    assert abs(result[1] - 29.604) < TOL_DEG
+    assert abs(result[2] - 41089.1) < TOL_NT
 
 
 def test_igrf_2022_arabian_sea():
@@ -243,9 +256,9 @@ def test_igrf_2022_arabian_sea():
     result = ipmag.igrf([2022, 0, 20, 50])
     # NOAA IGRF14: Dec=1.962, Inc=29.904, F=41301.8
     pmagpy_dec = result[0] if result[0] < 180 else result[0] - 360
-    assert abs(pmagpy_dec - 1.962) < 0.1
-    assert abs(result[1] - 29.904) < 0.1
-    assert abs(result[2] - 41301.8) < 50
+    assert abs(pmagpy_dec - 1.962) < TOL_DEG
+    assert abs(result[1] - 29.904) < TOL_DEG
+    assert abs(result[2] - 41301.8) < TOL_NT
 
 
 def test_igrf_2027_indian_ocean():
@@ -253,9 +266,9 @@ def test_igrf_2027_indian_ocean():
     result = ipmag.igrf([2027, 0, -20, 50])
     # NOAA IGRF14: Dec=-17.934, Inc=-52.986, F=36524.4
     pmagpy_dec = result[0] if result[0] < 180 else result[0] - 360
-    assert abs(pmagpy_dec - (-17.934)) < 0.1
-    assert abs(result[1] - (-52.986)) < 0.1
-    assert abs(result[2] - 36524.4) < 50
+    assert abs(pmagpy_dec - (-17.934)) < TOL_DEG
+    assert abs(result[1] - (-52.986)) < TOL_DEG
+    assert abs(result[2] - 36524.4) < TOL_NT
 
 
 def test_igrf_2027_western_atlantic():
@@ -264,6 +277,6 @@ def test_igrf_2027_western_atlantic():
     # NOAA IGRF14 (interpolated from 2027 and 2028 yearly values):
     # Dec=-15.555, Inc=33.146, F=34777.2
     pmagpy_dec = result[0] if result[0] < 180 else result[0] - 360
-    assert abs(pmagpy_dec - (-15.555)) < 0.1
-    assert abs(result[1] - 33.146) < 0.1
-    assert abs(result[2] - 34777.2) < 50
+    assert abs(pmagpy_dec - (-15.555)) < TOL_DEG
+    assert abs(result[1] - 33.146) < TOL_DEG
+    assert abs(result[2] - 34777.2) < TOL_NT

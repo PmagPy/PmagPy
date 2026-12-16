@@ -6736,6 +6736,103 @@ def check_F(AniSpec):
     return chi, chi_inv
 
 
+
+def doaniscorr(spec_rec, aniso_rec=None, lab_field_dec=0., lab_field_inc=-90.):
+    """
+    Correct a specimen's paleointensity direction and intensity for remanence
+    anisotropy, using data model 3 columns.
+
+    The tensor goes through check_F first: when aniso_s_sigma and
+    aniso_s_n_measurements are present and the Hext F test is not significant,
+    the tensor is treated as isotropic and the direction and intensity are
+    returned unchanged (method code DA-AC-NN, tested but none needed). Otherwise
+    the remanence is multiplied by the inverse tensor to recover the ancient
+    field direction, and the intensity is scaled by the ratio of the tensor's
+    response along the laboratory field to its response along that ancient
+    field direction (Selkin et al., 2000). Without a sigma, the correction is
+    applied regardless and check_F prints a warning.
+
+    Apply it once per specimen: the function does not check whether the row
+    has already been corrected (int_corr 'c' or a DA-AC- method code), and a
+    second call corrects the direction and intensity again.
+
+    Args:
+        spec_rec (dict or pandas.Series): specimens row with 'dir_dec',
+            'dir_inc' and 'int_abs' in specimen coordinates (the coordinates
+            of the tensor), and optionally 'method_codes' and
+            'dir_tilt_correction' (which, if given, must be -1).
+        aniso_rec (dict or pandas.Series): row holding the tensor: 'aniso_s'
+            (colon-delimited c11, c22, c33, c12, c23, c13, normalized so that
+            c11 + c22 + c33 = 1 as in MagIC), 'aniso_type' (AMS, AARM, ATRM,
+            AIRM) and, for the F test, 'aniso_s_sigma' and
+            'aniso_s_n_measurements'. Default: spec_rec itself, since data
+            model 3 keeps the tensor on the specimen's row.
+        lab_field_dec, lab_field_inc (float): direction of the laboratory
+            field in specimen coordinates; default along -z (0, -90), the
+            common convention for TRM acquisition along the specimen axis.
+
+    Returns:
+        dict: a copy of spec_rec with 'dir_dec', 'dir_inc' and 'int_abs'
+        corrected (floats), 'int_corr' set to 'c', 'int_corr_aniso' the
+        factor applied to the intensity (1.0 when none was needed), and
+        DA-AC-<aniso_type>, or DA-AC-NN, added to 'method_codes'.
+
+    Raises:
+        ValueError: if spec_rec gives a dir_tilt_correction other than -1
+            (geographic or tilt-corrected directions cannot be corrected with
+            a tensor in specimen coordinates), or if aniso_s does not hold six
+            values.
+    """
+    tilt_correction = spec_rec.get('dir_tilt_correction', None) if hasattr(spec_rec, 'get') else None
+    if tilt_correction not in (None, '') and tilt_correction == tilt_correction:  # NaN: not given
+        if float(tilt_correction) != -1:
+            raise ValueError(
+                'doaniscorr needs the direction in specimen coordinates (dir_tilt_correction -1), '
+                'the coordinates of the anisotropy tensor; got dir_tilt_correction {!r}'.format(tilt_correction))
+    if aniso_rec is None:
+        aniso_rec = spec_rec
+    out = dict(spec_rec)
+    aniso_type = str(aniso_rec['aniso_type']).strip()
+    s = [float(v) for v in str(aniso_rec['aniso_s']).split(':')]
+    if len(s) != 6:
+        raise ValueError('aniso_s must hold six colon-delimited values, got {!r}'.format(aniso_rec['aniso_s']))
+    # check_F takes the data model 2.5 keys
+    ani = {'anisotropy_s{}'.format(k + 1): s[k] for k in range(6)}
+    ani['anisotropy_type'] = aniso_type
+    sigma = aniso_rec.get('aniso_s_sigma', None) if hasattr(aniso_rec, 'get') else None
+    n_meas = aniso_rec.get('aniso_s_n_measurements', None) if hasattr(aniso_rec, 'get') else None
+    if sigma not in (None, '') and n_meas not in (None, '') and sigma == sigma and n_meas == n_meas:
+        ani['anisotropy_sigma'] = float(sigma)
+        ani['anisotropy_n'] = int(float(n_meas))
+    chi, chi_inv = check_F(ani)
+    dec, inc, intensity = float(spec_rec['dir_dec']), float(spec_rec['dir_inc']), float(spec_rec['int_abs'])
+    if np.allclose(chi, np.identity(3)):  # F test not passed: isotropic
+        new_dec, new_inc, factor = dec, inc, 1.
+        aniso_code = 'DA-AC-NN'
+    else:
+        remanence = dir2cart([dec, inc, 1.])
+        ancient = np.dot(chi_inv, remanence)  # unit tensor applied to the NRM gives the field
+        ancient_dir = cart2dir(ancient)
+        ancient_unit = ancient / ancient_dir[2]
+        lab_unit = dir2cart([lab_field_dec, lab_field_inc, 1.])
+        # magnitude of the TRM acquired along each field direction
+        ancient_response = cart2dir(np.dot(chi, ancient_unit))[2]
+        lab_response = cart2dir(np.dot(chi, lab_unit))[2]
+        factor = lab_response / ancient_response
+        new_dec, new_inc = ancient_dir[0] % 360., ancient_dir[1]
+        aniso_code = 'DA-AC-' + aniso_type
+    out['dir_dec'] = new_dec
+    out['dir_inc'] = new_inc
+    out['int_abs'] = intensity * factor
+    out['int_corr'] = 'c'
+    out['int_corr_aniso'] = factor
+    codes = str(out.get('method_codes', '') or '')
+    if codes in ('', 'nan'):
+        out['method_codes'] = aniso_code
+    else:
+        out['method_codes'] = codes.strip(':') + ':' + aniso_code
+    return out
+
 def vfunc(pars_1, pars_2):
     """
     Calculate the Watson Vw test statistic. Calculated as 2*(Sw-Rw)
@@ -9282,8 +9379,12 @@ def docustom(lon, lat, alt, gh):
     ----------
     lon : east longitude in degrees (0 to 360 or -180 to 180)
     lat : latitude in degrees (-90 to 90)
-    alt : height above mean sea level in km (itype = 1 assumed)
-    gh : list of gauss coefficients
+    alt : height above the WGS84 ellipsoid in km (geodetic coordinates,
+          itype = 1); within about 0.1 km of height above sea level
+    gh : list of gauss coefficients ordered g10, g11, h11, g20, ..., for
+         every degree up to the maximum degree N: N(N + 2) coefficients (120
+         for degree 10, 195 for degree 13). pmag.read_gh_file reads them from
+         a file of l m g h rows.
     
     Returns
     -------
@@ -9296,13 +9397,51 @@ def docustom(lon, lat, alt, gh):
     --------
     >>> gh = pmag.doigrf(30,70,10,2022,coeffs=True)
     >>> pmag.docustom(30,70,10,gh)
-    (10033.695088989529, 2822.610862622648, 53170.834174096184, 54182.8365443324)
+    (10025.394015333486, 2816.456251419654, 53146.727473256484, 54157.322608262686)
+
+    Raises
+    ------
+    ValueError
+        If gh does not hold N(N + 2) coefficients for some degree N >= 1
+        (magsyn would otherwise ignore the coefficients of an incomplete
+        last degree).
     """
+    nmax = int(np.floor(np.sqrt(len(gh) + 1))) - 1
+    if nmax < 1 or nmax * (nmax + 2) != len(gh):
+        raise ValueError(
+            "gh must hold the coefficients of complete degrees, N(N + 2) of "
+            "them (3, 8, 15, ..., 120 for degree 10, 195 for degree 13); "
+            "got {}".format(len(gh)))
     model, date, itype = 0, 0, 1
     sv = np.zeros(4*len(gh))
     colat = 90. - lat
     x, y, z, f = magsyn(gh, sv, model, date, itype, alt, colat, lon)
     return x, y, z, f
+
+
+def read_gh_file(ghfile):
+    """
+    Reads Gauss coefficients from a file with one row per (l, m) term.
+
+    Parameters
+    ----------
+    ghfile : path to a whitespace-delimited file of l m g h rows (degree,
+        order, g and h in nT), ordered by l and then m, with a row for every
+        m from 0 to l. The h of m = 0 rows is ignored (it is zero by
+        definition); pmag.unpack gives rows in this form.
+
+    Returns
+    -------
+    gh : list of coefficients ordered g10, g11, h11, g20, ..., as docustom
+        and magsyn take them
+    """
+    lmgh = np.atleast_2d(np.loadtxt(ghfile))
+    gh = []
+    for l, m, g, h in lmgh[:, :4]:
+        gh.append(g)
+        if m != 0:
+            gh.append(h)
+    return gh
 
 
 def doigrf(lon, lat, alt, date, **kwargs):
@@ -9315,7 +9454,8 @@ def doigrf(lon, lat, alt, date, **kwargs):
     ----------
     lon : east longitude in degrees (0 to 360 or -180 to 180)
     lat : latitude in degrees (-90 to 90)
-    alt : height above mean sea level in km (itype = 1 assumed)
+    alt : height above the WGS84 ellipsoid in km (geodetic coordinates,
+          itype = 1); within about 0.1 km of height above sea level
     date : Required date in years and decimals of a year (A.D.)
 
     Optional Parameters
@@ -9359,7 +9499,7 @@ def doigrf(lon, lat, alt, date, **kwargs):
     Examples
     --------
     >>> pmag.doigrf(30,70,10,2022)
-    (10030.985358058582, 2797.0490284010084, 53258.99275624336, 54267.52675339505)
+    (9976.230485795884, 2894.0953495955855, 53257.760341374116, 54261.31217707065)
     
     >>> pmag.doigrf(30,70,10,2022,coeffs=True)
     array([-2.94048e+04, -1.45090e+03,  4.65250e+03, -2.49960e+03,
@@ -9545,8 +9685,12 @@ def magsyn(gh, sv, b, date, itype, alt, colat, elong):
  
     Parameters
     ----------
-    gh : main field values for date (calc. in igrf subroutine)
-    sv : secular variation coefficients (calc. in igrf subroutine)
+    gh : main field values for date (calc. in igrf subroutine), ordered
+         g10, g11, h11, g20, ... The synthesis uses every complete degree in
+         gh: a model of maximum degree N has N(N + 2) coefficients (120 for
+         degree 10, 195 for the degree-13 IGRF models from 2000 on).
+    sv : secular variation coefficients (calc. in igrf subroutine), at least
+         as many as the coefficients used from gh
     b : date of dgrf (or igrf) field prior to required date
     date : Required date in years and decimals of a year (A.D.)
     itype : 1, if geodetic coordinates are used, 2 if geocentric
@@ -9571,6 +9715,9 @@ def magsyn(gh, sv, b, date, itype, alt, colat, elong):
 #degree and
 # order 10 as per notes in Malin and Barraclough (1981).
 # coefficients for DGRF 1995 and IGRF 2005 are from http://nssdcftp.gsfc.nasa.gov/models/geomagnetic/igrf/fortran_code/
+# Modified to sum to the maximum degree of the coefficients passed in rather
+# than stopping at degree 10, so that the degree-13 IGRF models (2000 on) are
+# synthesized in full. Coefficient sets of degree 10 are unaffected.
 # igrf subroutine calculates
 # the proper main field and secular variation coefficients (interpolated between
 # dgrf values or extrapolated from 1995 sv values as appropriate).
@@ -9578,10 +9725,18 @@ def magsyn(gh, sv, b, date, itype, alt, colat, elong):
 #
 #       real gh(120),sv(120),p(66),q(66),cl(10),sl(10)
 #               real begin,dateq
-    p = np.zeros((66), 'f')
-    q = np.zeros((66), 'f')
-    cl = np.zeros((10), 'f')
-    sl = np.zeros((10), 'f')
+# maximum degree nmax: the largest complete degree in gh, which holds
+# nmax*(nmax + 2) coefficients (degree 10: 120; degree 13: 195).
+# npq: number of (n, m) terms with 0 <= m <= n <= nmax (66 for degree 10).
+    nmax = int(np.floor(np.sqrt(len(gh) + 1))) - 1
+    if nmax < 1:
+        raise ValueError("magsyn needs at least the 3 degree-1 coefficients; "
+                         "got {}".format(len(gh)))
+    npq = (nmax + 1) * (nmax + 2) // 2
+    p = np.zeros((npq), 'f')
+    q = np.zeros((npq), 'f')
+    cl = np.zeros((nmax), 'f')
+    sl = np.zeros((nmax), 'f')
     begin = b
     t = date - begin
     r = alt
@@ -9617,7 +9772,7 @@ def magsyn(gh, sv, b, date, itype, alt, colat, elong):
     p[2] = st
     q[0] = 0.0
     q[2] = ct
-    for k in range(1, 66):
+    for k in range(1, npq):
         if n < m:   # else go to 2
             m = 0
             n = n + 1
@@ -11425,8 +11580,8 @@ def getvec(gh, lat, lon):
     --------
     >>> gh = pmag.doigrf(30,70,10,2022,coeffs=True)
     >>> pmag.getvec(gh, 30,70)
-    array([2.007319473143944e+00, 4.740186709049829e+01,
-       4.831229434010185e+04])
+    array([2.025879013093989e+00, 4.737001077378558e+01,
+       4.830093295236430e+04])
     """
     sv = []
     pad = 120 - len(gh)
