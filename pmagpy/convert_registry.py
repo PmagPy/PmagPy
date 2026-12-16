@@ -1285,8 +1285,19 @@ def guess_format(names: Sequence[str], directory: str = "") -> Tuple[str, Dict[s
     """A format key for the files of a directory, and a role per file.
 
     From the content of the files (:func:`recognise_file`), when ``directory`` says where they are, and from
-    the extensions that belong to one format. Offered to the analyst, never assumed. Returns ``("", {})``
-    when nothing is recognised.
+    the extensions that belong to one format. Returns ``("", {})`` when nothing is recognised.
+    """
+    key, roles, _ = recognise_files(names, directory)
+    return key, roles
+
+
+def recognise_files(names: Sequence[str], directory: str = "") -> Tuple[str, Dict[str, str], bool]:
+    """As :func:`guess_format`, and whether the guess is certain.
+
+    It is certain when every file recognised was recognised from its content or from an extension only one
+    format uses, and they are all of one format (or of the one that has to be converted first, an orientation
+    file before the lab files). A guess from an extension several formats use, or a folder whose files are of
+    two lab formats, is not.
     """
     roles: Dict[str, str] = {}
     lower = {n: n.lower() for n in names}
@@ -1298,24 +1309,27 @@ def guess_format(names: Sequence[str], directory: str = "") -> Tuple[str, Dict[s
                 roles[n] = "CIT index"
             elif any(n.startswith(s) for s in stems):
                 roles[n] = "CIT specimen"
-        return "cit", roles
+        return "cit", roles, True
     recognised: Dict[str, List[str]] = {}    # format key -> its files
+    from_usual_extension = False
     for n in names:
         key = next((k for k in _OWN_EXTENSION if lower[n].endswith(FORMATS[k].extensions)), "")
         if not key and directory:
             key = recognise_file(os.path.join(directory, n))
         if not key:
             key = next((k for k, extensions in _USUAL_EXTENSION.items() if lower[n].endswith(extensions)), "")
+            from_usual_extension = from_usual_extension or bool(key)
         if key == "magic":                   # a downloaded contribution is a .txt like any other
-            return "magic", {n: "MagIC contribution file"}
+            return "magic", {n: "MagIC contribution file"}, True
         if key:
             recognised.setdefault(key, []).append(n)
     if not recognised:
-        return "", {}
+        return "", {}, False
     # what has to be converted first goes before the format most of the files are in
-    key = next((k for k in ("rennes", "orient", "iodp_samples") if k in recognised),
-               max(recognised, key=lambda k: len(recognised[k])))
-    return key, {n: "Orientation file" if key == "orient" else FORMATS[key].label for n in recognised[key]}
+    first = next((k for k in ("rennes", "orient", "iodp_samples") if k in recognised), "")
+    key = first or max(recognised, key=lambda k: len(recognised[k]))
+    certain = not from_usual_extension and (len(recognised) == 1 or bool(first))
+    return key, {n: "Orientation file" if key == "orient" else FORMATS[key].label for n in recognised[key]}, certain
 
 
 #: formats whose extensions no other format uses

@@ -58,7 +58,7 @@ OK_COLOR = "#1a7f5a"
 WARN_COLOR = "#b45309"
 MAX_WARNINGS = 5           # kinds of converter warning shown above the log
 MAGIC_FILE = "magic"       # the pseudo-format for a contribution file
-CHOOSE = ""                # no format chosen yet: the page never chooses one for the analyst
+CHOOSE = ""                # no format chosen yet
 
 
 def has_tables(directory: str) -> bool:
@@ -195,12 +195,15 @@ class ConvertView:
                           f'the applications work on the copy {html.escape(shorten_home(self.s.directory))}.</div>')
             self.heading.object = (f'<div class="home"><div class="section">Convert</div><h1>{html.escape(inv.name)}</h1>'
                                    f'{lines}</div>')
-            # the format is the analyst's to choose: what the files look like is only a hint under the
-            # selector; their choice stays while the page is on the same folder (a second batch), and a
-            # new folder starts unchosen
+            # a new folder starts with the format its files are recognised as, when there is no doubt about it,
+            # and unchosen otherwise; the analyst's choice stays while the page is on the same folder (a second
+            # batch), and a format still unchosen there is filled in once the files leave no doubt
+            certain = inv.format_key if inv.format_certain and inv.format_key in self.format.options.values() else CHOOSE
             if folder != self._chosen_for:
-                self.format.value = CHOOSE
+                self.format.value = certain
                 self._chosen_for = folder
+            elif self.format.value == CHOOSE:
+                self.format.value = certain
             # any table already there is worth keeping — the samples and sites from a field notebook as much as measurements
             self._held = self.tables_inv.is_magic or self.tables_inv.has_level_tables
             self.append.visible = self.append.value = self._held
@@ -241,6 +244,7 @@ class ConvertView:
             self.form.set_fields(())
             self._note("One text file with every table in it, as MagIC serves a contribution. It unpacks into "
                        "the tables here; where there are tables already, the page asks first.")
+            self._say_detected()
             return
         self.append.visible = self._held
         self.form.set_fields(fmt.fields + fmt.finish_fields, first=SHAPING_FIELDS)
@@ -248,6 +252,7 @@ class ConvertView:
             self._offer(names, [])
             self.files.disabled = True
             self._note(fmt.notes or f"{fmt.label} converts all of its files in the folder.")
+            self._say_detected()
             return
         self.files.disabled = False
         roles = {f.name: f.role for f in inv.files if f.role} if inv.format_key == fmt.key else {}
@@ -257,10 +262,19 @@ class ConvertView:
         # .txt beside a field notebook
         self._offer(accepted or names, [n for n in accepted if n in roles] or accepted)
         self._note(fmt.notes or "")
+        self._say_detected()
         guess = FORMATS.get(inv.format_key)
         if guess and guess is not fmt and set(self.files.value) <= {f.name for f in inv.files if f.role == guess.label}:
             self.notes.object += (f'<div style="color:{WARN_COLOR};margin:2px 0 6px">Detected format of these files: '
                                   f'{html.escape(guess.label)}.</div>')
+
+    def _say_detected(self) -> None:
+        """Above the notes: that the format chosen is the one the files were recognised as without doubt."""
+        inv = self.inv
+        if not inv.format_certain or inv.format_key != self.format.value:
+            return
+        self.notes.object = (f'<div style="{MUTED_STYLE};margin:2px 0 6px">Detected format: {html.escape(inv.format_guess)}, '
+                             'from the content of the files. Another format can be chosen.</div>') + self.notes.object
 
     def _offer(self, options, chosen) -> None:
         """The file list: the files this format takes, sized to them, the likely ones chosen."""

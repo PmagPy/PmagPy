@@ -25,7 +25,7 @@ from typing import Dict, List, Optional, Tuple
 
 import pandas as pd
 
-from pmagpy.convert_registry import CONVERSION_LOG, FORMATS, conversion_sources, guess_format, read_conversions
+from pmagpy.convert_registry import CONVERSION_LOG, FORMATS, conversion_sources, read_conversions, recognise_files
 from pmagpy.magic_project import is_magic_2_5_file
 from pmagpy.magic_upload import is_upload_file
 from pmagpy_panel import datasets
@@ -109,6 +109,7 @@ class Inventory:
     folders: int = 0
     format_key: str = ""                                          # a convert_registry key, "magic", or ""
     format_guess: str = ""                                        # its label: "CIT", "JR6 (.jr6)", "MagIC contribution file", or ""
+    format_certain: bool = False                                  # recognised without doubt: Convert preselects it
     error: str = ""
 
     @property
@@ -274,18 +275,18 @@ def _missing(df: pd.DataFrame, key: str, columns) -> int:
     return int(len(set(df[key].dropna()) - filled))
 
 
-def _guess_format(names: List[str], directory: str) -> Tuple[str, str, Dict[str, str]]:
-    """The registry's guess for a directory: (format key, label for the page, role per file).
+def _guess_format(names: List[str], directory: str) -> Tuple[str, str, Dict[str, str], bool]:
+    """The registry's guess for a directory: (format key, label for the page, role per file, certain).
 
-    Offered to the analyst, never assumed. A MagIC contribution file is not a
-    conversion format but is recognised here so Home can say what it is.
+    A MagIC contribution file is not a conversion format but is recognised here
+    so Home can say what it is.
     """
-    key, roles = guess_format(names, directory)
+    key, roles, certain = recognise_files(names, directory)
     if key == "magic":
-        return key, "MagIC contribution file", roles
+        return key, "MagIC contribution file", roles, certain
     if key in FORMATS:
-        return key, FORMATS[key].label, roles
-    return "", "", roles
+        return key, FORMATS[key].label, roles, certain
+    return "", "", roles, False
 
 
 def take_inventory(directory: str) -> Inventory:
@@ -331,7 +332,7 @@ def take_inventory(directory: str) -> Inventory:
         inv.uploads = sorted((n for n in others if n.endswith(".txt") and is_upload_file(os.path.join(directory, n))),
                              key=lambda n: -os.path.getmtime(os.path.join(directory, n)))
         others = [n for n in others if n not in inv.uploads]
-    inv.format_key, inv.format_guess, roles = _guess_format(others, directory)
+    inv.format_key, inv.format_guess, roles, inv.format_certain = _guess_format(others, directory)
     inv.files = [FileRole(n, roles.get(n, "")) for n in others]
     if not frames:
         return inv

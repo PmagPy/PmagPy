@@ -54,8 +54,12 @@ def shorten_home_in(text: str, path: str) -> bool:
 
 
 def choose(view, key: str, hint: str = "") -> None:
-    """The analyst's step: the page never picks the format itself; its guess is a hint under the selector."""
-    assert view.format.value == convert.CHOOSE and view.files.disabled is True
+    """The analyst's step: a format the files leave no doubt about is chosen already, any other guess is a
+    hint under the selector."""
+    if view.format.value != convert.CHOOSE:
+        assert view.format.value == key
+    else:
+        assert view.files.disabled is True
     if hint:
         assert hint in view.notes.object, view.notes.object
     view.format.value = key
@@ -620,6 +624,8 @@ class TestConvert:
     def test_nothing_chosen_and_a_required_blank_are_refused_in_place(self, tmp_path):
         session = home.HubSession(cit_only(tmp_path))
         view = convert.ConvertView(session)
+        assert view.format.value == "cit"                           # recognised without doubt
+        view.format.value = convert.CHOOSE
         assert asyncio.run(view._convert()) is False
         assert "Choose the format" in view.message.object
         view.format.value = "cit"
