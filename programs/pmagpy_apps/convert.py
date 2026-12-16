@@ -57,6 +57,7 @@ FAIL_COLOR = "#c0392b"
 OK_COLOR = "#1a7f5a"
 WARN_COLOR = "#b45309"
 MAX_WARNINGS = 5           # kinds of converter warning shown above the log
+MAX_REASONS = 8            # reasons files were not converted, shown in the message
 MAGIC_FILE = "magic"       # the pseudo-format for a contribution file
 CHOOSE = ""                # no format chosen yet
 
@@ -95,6 +96,13 @@ def reasons(failed: List[tuple], fmt: Format, folder: str) -> List[str]:
         who = ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
         lines.append(f"<b>{html.escape(who)}</b>: {html.escape(why)}")
     return lines
+
+
+def reason_list(why: List[str]) -> str:
+    """The reasons of :func:`reasons` as a list, the first :data:`MAX_REASONS` of them."""
+    items = why[:MAX_REASONS] + ([f"{len(why) - MAX_REASONS} other reasons in the log below"]
+                                 if len(why) > MAX_REASONS else [])
+    return f'<ul style="margin:2px 0;padding-left:18px">{"".join(f"<li>{item}</li>" for item in items)}</ul>'
 
 
 def format_options() -> dict:
@@ -495,7 +503,7 @@ class ConvertView:
         if not result.ok:
             self._forget(target, tables)
             why = reasons(result.failed, fmt, folder)
-            self._say(html.escape(result.message) + "".join(f"<br>{line}" for line in why) if len(result.failed) > 1
+            self._say(html.escape(result.message) + reason_list(why) if len(result.failed) > 1
                       else why[0] if why else html.escape(result.message), FAIL_COLOR)
             return False
         if not self.s.load(target):
@@ -511,14 +519,15 @@ class ConvertView:
         if left_out:
             lines.append(f"left out, in these tables already: {html.escape(', '.join(left_out))}")
         lines.extend(html.escape(note) for note in result.replaced)
-        if result.failed:
-            lines.append("not converted: " + "; ".join(reasons(result.failed, fmt, folder)))
         copy = self.s.directory if datasets.working_copy_source(self.s.directory) else ""
         if copy:
             lines.append(f"the tables are in {html.escape(shorten_home(target))}; the working copy the applications "
                          f"use, {html.escape(shorten_home(copy))}, was made before and does not have them "
                          f"({datasets.copy_remedy(copy)})")
-        self._say(" · ".join(lines), OK_COLOR if not (result.failed or copy) else WARN_COLOR)
+        not_converted = (f'<div style="margin-top:4px"><b>Not converted</b> ({len(result.failed):,} '
+                         f'file{"s" if len(result.failed) != 1 else ""}){reason_list(reasons(result.failed, fmt, folder))}'
+                         '</div>' if result.failed else "")
+        self._say(" · ".join(lines) + not_converted, OK_COLOR if not (result.failed or copy) else WARN_COLOR)
         self._advise(fmt, result, values, given)
         if result.warnings and not append:
             self.append.value = False               # the next conversion corrects this one: it is not added to it

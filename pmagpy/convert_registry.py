@@ -165,7 +165,9 @@ class Format:
             ``(relative path, {canonical values})``; the registry's tests run them.
         notes: a line for the form about the format or the files it wants beside the input.
         together: the chosen files go to one call of the converter, as a list: they
-            are one study (a site may span files, one location holds them all).
+            are one study (a site may span files, one location holds them all). Files
+            that stop the converter are left out and the rest converted (see
+            :func:`_convert_together`).
         finish_fields: what the form also asks for ``finish`` (not passed to the converter).
         finish: run on the combined tables before they are written, as
             ``finish(directory, values)``; returns lines for the log. The
@@ -371,7 +373,9 @@ def convert_files(fmt: Format, inputs: Sequence[str], values: dict, dir_path: st
                   again: Sequence[str] = ()) -> ConversionResult:
     """Convert files (or one directory) with one converter and write the MagIC tables into ``dir_path``.
 
-    Each input is converted on its own in a scratch directory; the tables are then
+    Each input is converted on its own in a scratch directory (the inputs of a format
+    that takes its files ``together`` in one call, leaving out any file that stops it,
+    each named in ``ConversionResult.failed``); the tables are then
     combined (rows concatenated, exact duplicates dropped) into ``dir_path``'s
     ``measurements.txt``, ``specimens.txt`` … — replacing what is there, or adding
     to it when ``append`` is set. The tables are written all or nothing
@@ -456,7 +460,12 @@ def convert_files(fmt: Format, inputs: Sequence[str], values: dict, dir_path: st
             say(f"Converting {name} ({i + 1} of {len(units)}) …" if len(units) > 1 else f"Converting {name} …")
             out = os.path.join(scratch, f"{i:03d}")
             os.makedirs(out)
-            ok, message, log = run_one(fmt, path, values, out, magic_dir)
+            if isinstance(path, list) and len(path) > 1:
+                ok, message, log, path, left_out = _convert_together(fmt, path, values, out, magic_dir, say)
+                failed.extend(left_out)
+                names = [os.path.basename(p) for p in path]
+            else:
+                ok, message, log = run_one(fmt, path, values, out, magic_dir)
             # the scratch directory is nobody's business; macOS prints it through /private, so the
             # longer spelling goes first or its tail would survive
             for prefix in sorted({out, os.path.realpath(out)}, key=len, reverse=True):
@@ -550,6 +559,87 @@ def convert_files(fmt: Format, inputs: Sequence[str], values: dict, dir_path: st
         record_conversion(dir_path, fmt.key, names, values, append=append, tables=tables,
                           failed=[f for f, _ in failed], label=fmt.label, experiments=written_by)
     return result
+
+
+def _named_in(message: str, paths: Sequence[str]) -> List[str]:
+    """The paths whose file name a converter's message names."""
+    return [p for p in paths
+            if re.search(r"(?<![\w.-])" + re.escape(os.path.basename(p)) + r"(?![\w-])", message)]
+
+
+def _convert_together(fmt: Format, paths: List[str], values: dict, out: str, magic_dir: str,
+                      say: Callable[[str], None]) -> Tuple[bool, str, str, List[str], List[Tuple[str, str]]]:
+    """Convert files that go to one call of the converter, leaving out those that stop it.
+
+    A converter that takes its files together stops at the first file it cannot convert. When it does,
+    each file is converted on its own, and the files that share a specimen with another are converted
+    together, as a group: a file that fails on its own, or a group that fails (two files holding one
+    specimen with different measurements), is left out with the converter's reason (in a group, the
+    files the reason names, or else all of them). The rest are converted together again, leaving out
+    any file a further stop names.
+
+    Returns:
+        (ok, message, log, the paths converted, [(file name, reason) of the files left out]).
+    """
+    ok, message, log = run_one(fmt, paths, values, out, magic_dir)
+    if ok:
+        return ok, message, log, paths, []
+    say(f"Stopped: {message[:160]} — converting each file on its own to find those that cannot be converted …")
+    left: Dict[str, str] = {}
+    specimens: Dict[str, set] = {}
+    alone = out + "_alone"
+    try:
+        for k, path in enumerate(paths):
+            folder = os.path.join(alone, str(k))
+            os.makedirs(folder)
+            ok_one, why, _ = run_one(fmt, [path], values, folder, magic_dir)
+            if not ok_one:
+                left[path] = why or "the converter reported failure"
+                continue
+            specimens[path] = (_names_in(os.path.join(folder, "measurements.txt"), "specimen")
+                               or _names_in(os.path.join(folder, "specimens.txt"), "specimen"))
+        holders: Dict[str, List[str]] = {}
+        for path, names in specimens.items():
+            for name in names:
+                holders.setdefault(name, []).append(path)
+        groups: List[set] = []
+        for together in holders.values():
+            if len(together) < 2:
+                continue
+            joined = [g for g in groups if g & set(together)]
+            merged = set(together).union(*joined)
+            groups = [g for g in groups if not g & set(together)] + [merged]
+        for k, group in enumerate(groups):
+            group = [p for p in paths if p in group]
+            folder = os.path.join(alone, f"group{k}")
+            os.makedirs(folder)
+            ok_group, why, _ = run_one(fmt, group, values, folder, magic_dir)
+            if not ok_group:
+                for path in _named_in(why, group) or group:
+                    left[path] = why or "the converter reported failure"
+    finally:
+        shutil.rmtree(alone, ignore_errors=True)
+    stops = [f"Stopped: {message}", f"{len(left)} of the {len(paths)} files cannot be converted (listed in the "
+                                    f"result); the others were converted together again."]
+    rest = [p for p in paths if p not in left]
+    while rest:
+        shutil.rmtree(out, ignore_errors=True)
+        os.makedirs(out)
+        ok, message, log = run_one(fmt, rest, values, out, magic_dir)
+        if ok:
+            break
+        named = _named_in(message, rest)
+        if not named:
+            break
+        stops.append(f"Stopped: {message}")
+        for path in named:
+            left[path] = message
+        rest = [p for p in rest if p not in named]
+    if not rest:
+        ok, message, log = False, next(iter(left.values()), message), ""
+    stops += [why if why.startswith(os.path.basename(p)) else f"{os.path.basename(p)}: {why}" for p, why in left.items()]
+    log = "\n".join(stops) + "\n" + log
+    return ok, message, log, rest, [(os.path.basename(p), why) for p, why in left.items()]
 
 
 #: the tables of named things a conversion writes besides measurements

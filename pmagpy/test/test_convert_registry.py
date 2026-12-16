@@ -413,6 +413,17 @@ class TestConvertFiles:
         assert reg.suggest_naming(utrecht, [example_path("utrecht_magic/Utrecht_Example.af")]) == \
             ({"samp_con": "3", "specnum": 0}, "KO_86.1")
 
+    def test_files_that_stop_a_conversion_together_are_left_out(self, tmp_path):
+        # one call of rs3() for all 14 files stopped at the first problem and converted none of them
+        files = sorted(example_path(os.path.join("rs3_magic", sub, name)) for sub in ("", "garrotxa", "svalbard")
+                       for name in os.listdir(example_path(os.path.join("rs3_magic", sub))) if name.endswith(".rs3"))
+        result = reg.convert_files(reg.FORMATS["rs3"], files, {}, str(tmp_path))
+        assert result.ok and result.message.startswith("11 of 14 files converted")
+        failed = dict(result.failed)
+        assert set(failed) == {"OL01-2B.rs3", "GTX080101A.rs3", "GTX080102A.rs3"}
+        assert "both hold specimen GTX08010" in failed["GTX080102A.rs3"] and "m_rows" in failed["OL01-2B.rs3"]
+        assert "GTX0105A" in set(read_table(tmp_path / "specimens.txt")["specimen"])
+
     def test_nothing_chosen(self, tmp_path):
         assert not reg.convert_files(reg.FORMATS["sio"], [], {}, str(tmp_path)).ok
 
@@ -832,11 +843,12 @@ class TestCol:
         assert set(read_table(tmp_path / "sites.txt")["site"]) == {"28E", "NE02-Circ_subset"}
         assert result.message.startswith("2 files converted")
 
-    def test_a_failure_names_every_file(self, tmp_path):
+    def test_a_file_that_stops_the_converter_is_left_out(self, tmp_path):
         files = self.FILES + [example_path("col_magic/21E.col")]     # 21E has no demagnetization type
         result = reg.convert_files(reg.FORMATS["col"], files, {}, str(tmp_path))
-        assert not result.ok and len(result.failed) == 3
+        assert result.ok and [name for name, _ in result.failed] == ["21E.col"]
         assert "no demagnetization type" in result.failed[0][1]
+        assert set(read_table(tmp_path / "sites.txt")["site"]) == {"28E", "NE02-Circ_subset"}
         result = reg.convert_files(reg.FORMATS["col"], files, {"demag": "AF"}, str(tmp_path))
         assert result.ok and not result.failed
 
