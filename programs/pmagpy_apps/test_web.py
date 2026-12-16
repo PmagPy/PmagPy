@@ -118,7 +118,7 @@ class TestFeedback:
             return parse_qs(urlsplit(url).query)["body"][0]
         assert web.PMAGPY in report() and "File format: not chosen" in report()
         page.add_files({"a.JR6": b"x"})
-        assert "the files look like JR6 (.jr6)" in report() and "a.JR6" not in report()
+        assert "File format: JR6 (.jr6)\n" in report() and "a.JR6" not in report()
         page.convert.format.value = "sio"
         assert "Detected format of these files: JR6 (.jr6)" in page.convert.notes.object
         page.turn_to("convert")
