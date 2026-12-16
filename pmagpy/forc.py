@@ -7157,9 +7157,13 @@ def coercivity_distribution(
         f(Bc) = integral rho(Bc, Bu) dBu,
 
     which is the FORC diagram's statement about the switching-field spectrum of
-    the assemblage with the interaction spread projected out. It is directly
-    comparable with a coercivity spectrum obtained by unmixing a backfield or
-    IRM acquisition curve, so it is a useful bridge between the two kinds of
+    the assemblage with the interaction spread projected out. It is comparable
+    with, but not identical to, a coercivity spectrum obtained from a backfield
+    or IRM acquisition curve: under a Preisach description an element at
+    (Bc, Bu) is switched by a backfield of magnitude Bc - Bu, so a backfield
+    spectrum projects rho along the diagonals of the diagram rather than along
+    Bu, and the two coincide only for a distribution centred on Bu = 0. With
+    that difference in mind it is a useful bridge between the two kinds of
     measurement, and it is far less sensitive to the smoothing level than the
     peak amplitude of the two-dimensional diagram, because integrating over Bu
     undoes much of what vertical smoothing does.
