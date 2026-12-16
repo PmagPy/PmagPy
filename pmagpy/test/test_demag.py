@@ -711,7 +711,76 @@ class TestPolarityAndBinghamMeans:
         assert all(pmag.angle(d, [mean["dir_dec"], mean["dir_inc"]])[0] < 90 for d in block)
 
 
+def _write_one_component_study(directory, sites):
+    """A study of one-component specimens measured with x north and horizontal (specimen = geographic).
+
+    Args:
+        sites: (site, location, lat, lon, [(dec, inc) of each specimen]) tuples.
+    """
+    tables = {"measurements": [], "specimens": [], "samples": [], "sites": [], "locations": []}
+    for site, location, lat, lon, directions in sites:
+        tables["sites"].append({"site": site, "location": location, "lat": lat, "lon": lon, "result_type": "i",
+                                "citations": "This study"})
+        for j, (dec, inc) in enumerate(directions):
+            sample, specimen = f"{site}-{j}", f"{site}-{j}a"
+            tables["samples"].append({"sample": sample, "site": site, "azimuth": 0, "dip": 0,
+                                      "method_codes": "SO-MAG", "citations": "This study"})
+            tables["specimens"].append({"specimen": specimen, "sample": sample, "citations": "This study"})
+            for k, temp in enumerate((273, 473, 573, 673)):
+                tables["measurements"].append({
+                    "measurement": f"{specimen}-{k}", "experiment": f"{specimen}-LP-DIR-T", "specimen": specimen,
+                    "sequence": len(tables["measurements"]) + 1, "treat_temp": temp, "treat_ac_field": 0,
+                    "meas_temp": 273, "dir_dec": dec, "dir_inc": inc, "magn_moment": 1e-5 * (1 - k / 4),
+                    "quality": "g", "method_codes": "LT-NO" if k == 0 else "LT-T-Z:LP-DIR-T",
+                    "citations": "This study", "standard": "u"})
+    tables["locations"] = [{"location": loc, "citations": "This study"} for loc in dict.fromkeys(s[1] for s in sites)]
+    for name, rows in tables.items():
+        with open(os.path.join(directory, name + ".txt"), "w") as fh:
+            fh.write(f"tab\t{name}\n")
+            pd.DataFrame(rows).to_csv(fh, sep="\t", index=False)
+    data = DemagData.from_directory(str(directory))
+    for specimen in data.specimens:
+        data.add_component(specimen, "A", 0, 3, "DE-BFL")
+    return data
+
+
+def _gad_inc(lat):
+    return float(np.degrees(np.arctan(2 * np.tan(np.radians(lat)))))
+
+
 class TestPolarity:
+    def test_the_pole_is_oriented_to_the_reference_pole_not_the_majority(self, tmp_path):
+        """3 normal and 5 reversed sites at 45N on a dipole field: 62.5 % reversed, paleolatitude +45."""
+        inc = _gad_inc(45.0)
+        normal = [(f"N{i}", "L", 45.0, 250.0, [(2.0, inc), (358.0, inc + 2), (0.0, inc - 2)]) for i in range(3)]
+        reverse = [(f"R{i}", "L", 45.0, 250.0, [(182.0, -inc), (178.0, -inc - 2), (180.0, -inc + 2)]) for i in range(5)]
+        data = _write_one_component_study(tmp_path, normal + reverse)
+        pole = data.mean_pole(COORD_GEOGRAPHIC, "A", "site", location="L")
+        assert pole["plat"] > 89 and pole["reversed_perc"] == pytest.approx(62.5)
+        assert pole["paleolat"] == pytest.approx(45.0, abs=0.5)
+        written = lambda table: table[table["dir_dec"].notna()].set_index("location")      # noqa: E731
+        row = written(data.locations_table(coords=(COORD_GEOGRAPHIC,))).loc["L"]
+        assert row["pole_reversed_perc"] == pytest.approx(62.5) and row["paleolat"] == pytest.approx(45.0, abs=0.5)
+        assert row["dir_inc"] == pytest.approx(inc, abs=1.0) and pmag.angle([row["dir_dec"], 0], [0, 0])[0] < 2
+        # a reference pole given for the analyst's own polarity convention decides it the same way
+        south = written(data.locations_table(coords=(COORD_GEOGRAPHIC,), polarity_pole=(-90.0, 0.0))).loc["L"]
+        assert south["pole_lat"] < -89 and south["pole_reversed_perc"] == pytest.approx(37.5)
+        unified = written(data.locations_table(coords=(COORD_GEOGRAPHIC,), common_polarity=False)).loc["L"]
+        assert "pole_reversed_perc" not in unified or pd.isna(unified["pole_reversed_perc"])
+
+    def test_a_location_direction_takes_the_polarity_of_its_pole(self, tmp_path):
+        """One normal field sampled at 60N and 50S: both locations normal, directions and poles alike."""
+        north = [(f"N{i}", "L_N", 60.0, 10.0, [(1.0, _gad_inc(60.0) + 1), (359.0, _gad_inc(60.0) - 1)]) for i in range(3)]
+        south = [(f"S{i}", "L_S", -50.0, 140.0, [(1.0, _gad_inc(-50.0) + 1), (359.0, _gad_inc(-50.0) - 1)]) for i in range(2)]
+        data = _write_one_component_study(tmp_path, north + south)
+        for over in ("sites", "specimens"):
+            rows = data.locations_table(coords=(COORD_GEOGRAPHIC,), over=over)
+            rows = rows[rows["dir_dec"].notna()].set_index("location")
+            for loc, lat in (("L_N", 60.0), ("L_S", -50.0)):
+                assert rows.loc[loc, "dir_inc"] == pytest.approx(_gad_inc(lat), abs=1.5), (over, loc)
+                assert rows.loc[loc, "pole_lat"] > 85 and rows.loc[loc, "pole_reversed_perc"] == 0
+                assert rows.loc[loc, "paleolat"] == pytest.approx(lat, abs=1.0)
+
     def test_unify_polarity_uses_the_principal_axis_and_the_majority(self):
         rng = np.random.default_rng(0)
         normal = [[(rng.normal(0, 3)) % 360, 60 + rng.normal(0, 3)] for _ in range(10)]
