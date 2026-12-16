@@ -74,7 +74,8 @@ def igrf(input_list, mod='', ghfile=""):
                 - ggf100k (Panovska et al., 2018) [only dates from -98050 to 1990 allowed]
             arch3k, cals3k, cals10k.1b and pfm9k are constrained to agree
             with gufm1 (Jackson et al., 2000) for the past four centuries
-        gh : path to file with l m g h data
+        ghfile : path to a file of l m g h rows, one per (l, m) term ordered
+            by l and then m (see pmag.read_gh_file); sets mod to 'custom'
 
     Returns:
         igrf_array 
@@ -83,20 +84,14 @@ def igrf(input_list, mod='', ghfile=""):
     Examples:
         >>> local_field = ipmag.igrf([2013.6544, .052, 37.87, -122.27])
         >>> local_field
-        array([1.431355648576314e+01, 6.148304376287219e+01, 4.899264739340517e+04])
+        array([1.393150992872937e+01, 6.134397297460625e+01, 4.874198496925057e+04])
         >>> ipmag.igrf_print(local_field)
-        Declination: 14.314
-        Inclination: 61.483
-        Intensity: 48992.647 nT
+        Declination: 13.932
+        Inclination: 61.344
+        Intensity: 48741.985 nT
     """
     if ghfile != "":
-        lmgh = np.loadtxt(ghfile)
-        gh = []
-        lmgh = np.loadtxt(ghfile).transpose()
-        gh.append(lmgh[2][0])
-        for i in range(1, lmgh.shape[1]):
-            gh.append(lmgh[2][i])
-            gh.append(lmgh[3][i])
+        gh = pmag.read_gh_file(ghfile)
         if len(gh) == 0:
             print('no valid gh file')
             return
@@ -129,9 +124,9 @@ def igrf_print(igrf_array):
 
         >>> local_field = ipmag.igrf([2013.6544, .052, 37.87, -122.27])
         >>> ipmag.igrf_print(local_field)
-        Declination: 14.314
-        Inclination: 61.483
-        Intensity: 48992.647 nT
+        Declination: 13.932
+        Inclination: 61.344
+        Intensity: 48741.985 nT
     """
     print("Declination: %0.3f" % (igrf_array[0]))
     print("Inclination: %0.3f" % (igrf_array[1]))

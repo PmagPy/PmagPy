@@ -71,13 +71,7 @@ def main():
     if '-fgh' in sys.argv:
         ind = sys.argv.index('-fgh')
         ghfile = sys.argv[ind+1]
-        lmgh = numpy.loadtxt(ghfile)
-        gh = []
-        lmgh = numpy.loadtxt(ghfile).transpose()
-        gh.append(lmgh[2][0])
-        for i in range(1, lmgh.shape[1]):
-            gh.append(lmgh[2][i])
-            gh.append(lmgh[3][i])
+        gh = pmag.read_gh_file(ghfile)
         mod = 'custom'
         inp = [[0, alt, lat, lon]]
     elif '-f' in sys.argv:
