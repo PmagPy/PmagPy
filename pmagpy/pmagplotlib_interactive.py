@@ -450,6 +450,8 @@ class StepEqualAreaPlot:
         self.fig.add_tools(HoverTool(renderers=[stars], tooltips=[("component", "@name"), ("inc", "@inc{0.0}")]))
         self.circles = ColumnDataSource(dict(xs=[], ys=[], color=[]))
         self.fig.multi_line("xs", "ys", source=self.circles, color="color", line_width=2)
+        self.upper_circles = ColumnDataSource(dict(xs=[], ys=[], color=[]))     # dashed: upper hemisphere
+        self.fig.multi_line("xs", "ys", source=self.upper_circles, color="color", line_width=2, line_dash="dashed")
         self.mark_src = add_mark(self.fig, size=16)
         self._xy = None
         self._marked = None
@@ -490,6 +492,7 @@ class StepEqualAreaPlot:
         self._xy = (np.asarray(x), np.asarray(y))
         self.mark(self._marked)
         dx, dy, dfill, dline, dwidth, names, dinc, gxs, gys, gcol = [], [], [], [], [], [], [], [], [], []
+        uxs, uys = [], []
         for comp, res, color in fits:
             if res is None:
                 continue
@@ -502,8 +505,11 @@ class StepEqualAreaPlot:
             if res.direction_type == "p":
                 gx, gy = dc.great_circle_xy(res.dir_dec, res.dir_inc)
                 gxs.append(list(gx)); gys.append(list(gy)); gcol.append(color)
+                ux, uy = dc.great_circle_xy(res.dir_dec, res.dir_inc, hemisphere="upper")
+                uxs.append(list(ux)); uys.append(list(uy))
         self.dirs.data = dict(x=dx, y=dy, fill=dfill, line=dline, width=dwidth, name=names, inc=dinc)
         self.circles.data = dict(xs=gxs, ys=gys, color=gcol)
+        self.upper_circles.data = dict(xs=uxs, ys=uys, color=gcol)
 
 
 class DecayPlot:

@@ -41,6 +41,9 @@ class DirectionsPlot:
         self.fig.add_tools(HoverTool(renderers=[self.points], tooltips=[("", "@label"), ("component", "@comp")]))
         self.circles = ColumnDataSource(dict(xs=[], ys=[], color=[]))
         self.great = self.fig.multi_line("xs", "ys", source=self.circles, color="color", line_width=1, alpha=0.8)
+        self.upper_circles = ColumnDataSource(dict(xs=[], ys=[], color=[]))     # dashed: upper hemisphere
+        self.fig.multi_line("xs", "ys", source=self.upper_circles, color="color", line_width=1, alpha=0.8,
+                            line_dash="dashed")
         # where each great circle is resolved to once the lines pin it down: a third
         # kind of thing on the net, so a third symbol. It takes the dark edge of the
         # mean square, both being worked out rather than measured, and is drawn under
@@ -130,10 +133,14 @@ class DirectionsPlot:
         else:
             self.src.data = dict(x=[], y=[], fill=[], line=[], label=[], comp=[])
         gxs, gys, gcol = [], [], []
+        uxs, uys, ucol = [], [], []
         for pdec, pinc, color in planes:
             gx, gy = dc.great_circle_xy(pdec, pinc)
             gxs.append(list(gx)); gys.append(list(gy)); gcol.append(color)
+            ux, uy = dc.great_circle_xy(pdec, pinc, hemisphere="upper")
+            uxs.append(list(ux)); uys.append(list(uy)); ucol.append(color)
         self.circles.data = dict(xs=gxs, ys=gys, color=gcol)
+        self.upper_circles.data = dict(xs=uxs, ys=uys, color=ucol)
         vecs = list(plane_vectors)
         if vecs:
             vdec = np.array([v[0] for v in vecs], float)

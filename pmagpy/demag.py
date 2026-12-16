@@ -332,19 +332,31 @@ def zijderveld_xy(steps: pd.DataFrame, coord: int = COORD_SPECIMEN,
     return out
 
 
-def great_circle_xy(pole_dec: float, pole_inc: float, npts: int = 181) -> tuple[np.ndarray, np.ndarray]:
-    """Equal-area coordinates of the great circle whose pole is (dec, inc).
+def great_circle_xy(pole_dec: float, pole_inc: float, npts: int = 181,
+                    hemisphere: str = "lower") -> tuple[np.ndarray, np.ndarray]:
+    """Equal-area coordinates of one hemisphere's half of the great circle whose pole is (dec, inc).
 
-    Only the lower-hemisphere half of the circle is returned so that the
-    trace can be drawn as one continuous line.
+    Each half is returned as one continuous run of points, so that it can be
+    drawn as one line: the lower half solid and the upper half dashed, by the
+    convention of equal-area nets. A plane's direction may lie on either half
+    (a best-fit vector pointing up lies on the upper one).
+
+    Args:
+        hemisphere: 'lower' (inclination >= 0) or 'upper' (inclination <= 0).
     """
     decs, incs = pmag.circ(pole_dec, pole_inc, 90.0, npts=npts)
-    decs, incs = np.asarray(decs), np.asarray(incs)
-    keep = incs >= 0
+    decs, incs = np.asarray(decs, dtype=float), np.asarray(incs, dtype=float)
+    keep = incs >= 0 if hemisphere == "lower" else incs <= 0
     if keep.sum() == 0:
+        if hemisphere != "lower":
+            return np.array([]), np.array([])
         keep = ~keep
         incs = -incs
         decs = (decs + 180.0) % 360.0
+    elif not keep.all():
+        # start at the beginning of the run, so that a half that wraps past the end of the array is one line
+        start = int(np.flatnonzero(keep & ~np.roll(keep, 1))[0])
+        decs, incs, keep = np.roll(decs, -start), np.roll(incs, -start), np.roll(keep, -start)
     x, y = pmag.dimap_V(decs[keep], incs[keep]).T
     return x, y
 

@@ -351,6 +351,8 @@ def specimen_figure(spec: dc.SpecimenData, fits: Iterable[FitTriple], coord: int
         if res.direction_type == "p":
             gx, gy = dc.great_circle_xy(res.dir_dec, res.dir_inc)
             ax_eq.plot(gx, gy, color=color, lw=1.4)
+            gx, gy = dc.great_circle_xy(res.dir_dec, res.dir_inc, hemisphere="upper")
+            ax_eq.plot(gx, gy, color=color, lw=1.4, ls="--")
         _equal_area_points(ax_eq, [res.dir_dec], [res.dir_inc], [color], size=55, zorder=6)
         fit_handles.append(Line2D([], [], marker="o", ls="", markerfacecolor=color if res.dir_inc >= 0 else "white",
                                   markeredgecolor=color if res.dir_inc < 0 else POINT_EDGE, markersize=7))
@@ -467,6 +469,8 @@ def directions_figure(directions, mean: Optional[dict] = None, title: str = "", 
     for pdec, pinc, color in planes:
         gx, gy = dc.great_circle_xy(pdec, pinc)
         ax.plot(gx, gy, color=color, lw=0.9, alpha=0.8)
+        gx, gy = dc.great_circle_xy(pdec, pinc, hemisphere="upper")
+        ax.plot(gx, gy, color=color, lw=0.9, alpha=0.8, ls="--")
     for vdec, vinc, _label, _comp, color in plane_vectors:
         vx, vy = pmag.dimap_V([vdec], [vinc]).T
         ax.scatter(vx, vy, marker="^", s=48, zorder=6, linewidths=0.6, edgecolors=POINT_EDGE,

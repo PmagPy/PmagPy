@@ -347,6 +347,15 @@ class TestGeometry:
         assert len(gx) > 10 and np.all(np.hypot(gx, gy) <= 1.0 + 1e-9)
         dmag.clear_components("jm002a1")
 
+    def test_both_halves_of_a_great_circle(self):
+        """The circle with a horizontal pole at 0 runs through 90/-30 (upper half) and 270/30 (lower half)."""
+        for hemisphere, (dec, inc) in (("upper", (90.0, -30.0)), ("lower", (270.0, 30.0))):
+            gx, gy = great_circle_xy(0.0, 0.0, hemisphere=hemisphere)
+            px, py = pmag.dimap_V([dec], [inc]).T
+            assert len(gx) > 50 and np.hypot(gx - px[0], gy - py[0]).min() < 0.02
+            # one continuous run: no jump across the net between neighbouring points
+            assert np.hypot(np.diff(gx), np.diff(gy)).max() < 0.05
+
     def test_synthetic_tilt_correction(self, dmag):
         spec = dmag.specimens["jm002a1"]
         orient = build_orientation(dmag._table("samples"), "jm002a")
