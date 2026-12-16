@@ -1,3 +1,4 @@
+import bisect
 import math
 import os
 import sys
@@ -1449,10 +1450,18 @@ def vspec_magic(data):
 def vspec_magic3(data):
     """
     Takes average vector of replicate measurements.
+
+    Consecutive records with the same treatment are averaged into the last of
+    them. The direction is that of the vector mean weighted by magn_moment or,
+    without moments, by magn_volume or magn_mass; each of the three columns gets
+    the length of its own vector mean, so that moment, volume and mass
+    normalized values of a record stay in proportion. A column that is blank in
+    some of the averaged records is left blank.
     """
-    vdata, Dirdata, step_meth = [], [], ""
+    vdata, step_meth = [], ""
     if len(data) == 0:
         return vdata
+    intensity_cols = ["magn_moment", "magn_volume", "magn_mass"]
     treat_init = ["treat_temp", "treat_temp_decay_rate", "treat_temp_dc_on", "treat_temp_dc_off", "treat_ac_field", "treat_ac_field_decay_rate", "treat_ac_field_dc_on",
                   "treat_ac_field_dc_off", "treat_dc_field", "treat_dc_field_decay_rate", "treat_dc_field_ac_on", "treat_dc_field_ac_off", "treat_dc_field_phi", "treat_dc_field_theta",'description']
     treats = []
@@ -1475,7 +1484,7 @@ def vspec_magic3(data):
         DataState0[key] = data[0][key]  # set beginning treatment
     k, R = 1, 0
     for i in range(k, len(data)):
-        FDirdata, Dirdata, DataStateCurr, newstate = [], [], {}, 0
+        FDirdata, DataStateCurr, newstate = [], {}, 0
         for key in treats:  # check if anything changed
             DataStateCurr[key] = data[i][key]
             DataStateCurr[key] = str(DataStateCurr[key])
@@ -1490,16 +1499,28 @@ def vspec_magic3(data):
                 for l in range(k - 1, i):
                     if 'orientation' in data[l]['description']:
                         data[l]['description'] = ""
-                    Dirdata.append([float(data[l]['dir_dec']), float(
-                        data[l]['dir_inc']), float(data[l]['magn_moment'])])
                     FDirdata.append(
                         [float(data[l]['dir_dec']), float(data[l]['dir_inc'])])
-                dir, R = vector_mean(Dirdata)
                 Fpars = fisher_mean(FDirdata)
                 vrec = data[i - 1]
+                # vector mean with each intensity column that all records have
+                dir, means = None, {}
+                for col in intensity_cols:
+                    values = [str(rec.get(col, "")).strip() for rec in data[k - 1:i]]
+                    if "" in values:
+                        if col in vrec:
+                            means[col] = ""
+                        continue
+                    col_dir, R = vector_mean([direction + [float(value)] for direction, value
+                                              in zip(FDirdata, values)])
+                    means[col] = '%8.3e' % (R / (i - k + 1))
+                    if dir is None:
+                        dir = col_dir
+                if dir is None:
+                    dir, R = vector_mean([direction + [1.] for direction in FDirdata])
                 vrec['dir_dec'] = '%7.1f' % (dir[0])
                 vrec['dir_inc'] = '%7.1f' % (dir[1])
-                vrec['magn_moment'] = '%8.3e' % (R / (i - k + 1))
+                vrec.update(means)
                 vrec['dir_csd'] = '%7.1f' % (Fpars['csd'])
                 vrec['meas_n_orient'] = '%7.1f' % (Fpars['n'])
                 descr=vrec['description']+': average of multiple measurements'
@@ -1531,16 +1552,14 @@ def get_specs(data):
     Takes a magic format file and returns a list of unique specimen names.
     """
     # sort the specimen names
-    speclist = []
+    speclist = set()
     for rec in data:
         try:
             spec = rec["er_specimen_name"]
         except KeyError as e:
             spec = rec["specimen"]
-        if spec not in speclist:
-            speclist.append(spec)
-    speclist.sort()
-    return speclist
+        speclist.add(spec)
+    return sorted(speclist)
 
 
 def vector_mean(data):
@@ -1612,10 +1631,12 @@ def find_dmag_rec(s, data, **kwargs):
     units : list of units found ['T','K','J'] for tesla, kelvin or joules
     """
     if 'version' in list(kwargs.keys()) and kwargs['version'] == 3:
+        # data model 3 keeps the good/bad flag of a measurement in 'quality'
+        flag_key = 'quality' if 'quality' in data.columns else 'flag'
         # convert dataframe to list of dictionaries
         data = data.to_dict('records')
         spec_key, dec_key, inc_key = 'specimen', 'dir_dec', 'dir_inc'
-        flag_key, temp_key, ac_key = 'flag', 'treat_temp', 'treat_ac_field'
+        temp_key, ac_key = 'treat_temp', 'treat_ac_field'
         meth_key = 'method_codes'
         power_key, time_key = 'treat_mw_power', 'treat_mw_time'
         Mkeys = ['magn_moment', 'magn_volume', 'magn_mass', 'magnitude']
@@ -1640,7 +1661,7 @@ def find_dmag_rec(s, data, **kwargs):
     units = []
     spec_meas = get_dictitem(data, spec_key, s, 'T')
     for rec in spec_meas:
-        if flag_key not in list(rec.keys()):
+        if flag_key not in list(rec.keys()) or rec[flag_key] != 'b':
             rec[flag_key] = 'g'
         skip = 1
         tr = ""
@@ -3186,10 +3207,11 @@ def PintPars(datablock, araiblock, zijdblock, start, end, accept, **kwargs):
                 continue
             temperature = float(temperature)
             methods = [m.strip() for m in rec.get(meth_key, "").split(":")]
+            # the highest temperature before each check at a temperature, in the order of the checks
             if "LT-PTRM-I" in methods:
-                ptrm_starts.setdefault(temperature, peak_temp)
+                ptrm_starts.setdefault(temperature, []).append(peak_temp)
             if "LT-PTRM-Z" in methods:
-                zptrm_starts.setdefault(temperature, peak_temp)
+                zptrm_starts.setdefault(temperature, []).append(peak_temp)
             peak_temp = max(peak_temp, temperature)
 # check if even zero and infield steps
     if len(first_Z) > len(first_I):
@@ -3308,17 +3330,23 @@ def PintPars(datablock, araiblock, zijdblock, start, end, accept, **kwargs):
     infield_steps = {rec[0] for rec in first_I}
     ptrm_check = [rec for rec in ptrm_check if rec[0] in infield_steps]
     zptrm_check = [rec for rec in zptrm_check if rec[0] in infield_steps]
+    def start_of(starts, step, seen):
+        """the highest temperature before the next check at step (the checks are in the order of measurement)"""
+        k = seen.get(step, 0)
+        seen[step] = k + 1
+        previous = starts.get(step, [step])
+        return previous[min(k, len(previous) - 1)]
     if len(ptrm_check) != 0:
-        diffcum, drat_max = 0, 0
+        diffcum, drat_max, seen = 0, 0, {}
         for prec in ptrm_check:
             step = prec[0]
+            check_start = start_of(ptrm_starts, step, seen)
             endbak = end
             zend = end
             while zend > len(zijdblock) - 1:
                 zend = zend - 2  # don't count alteration that happens after this step
             # Preprocessed callers may not supply raw check records.
-            if (step < zijdblock[zend][0]
-                    and ptrm_starts.get(step, step) <= zijdblock[zend][0]):
+            if step < estep and check_start <= estep:
                 Nptrm += 1
                 for irec in first_I:
                     if irec[0] == step:
@@ -3329,15 +3357,15 @@ def PintPars(datablock, araiblock, zijdblock, start, end, accept, **kwargs):
         pars[drats_key] = (100 * abs(diffcum) / first_I[zend][3])
         pars[drat_key] = (100 * abs(drat_max) / first_I[zend][3])
     elif len(zptrm_check) != 0:
-        diffcum = 0
+        diffcum, seen = 0, {}
         for prec in zptrm_check:
             step = prec[0]
+            check_start = start_of(zptrm_starts, step, seen)
             endbak = end
             zend = end
             while zend > len(zijdblock) - 1:
                 zend = zend - 1
-            if (step < zijdblock[zend][0]
-                    and zptrm_starts.get(step, step) <= zijdblock[zend][0]):
+            if step < estep and check_start <= estep:
                 Nptrm += 1
                 for irec in first_I:
                     if irec[0] == step:
@@ -6426,6 +6454,103 @@ def check_F(AniSpec):
     return chi, chi_inv
 
 
+
+def doaniscorr(spec_rec, aniso_rec=None, lab_field_dec=0., lab_field_inc=-90.):
+    """
+    Correct a specimen's paleointensity direction and intensity for remanence
+    anisotropy, using data model 3 columns.
+
+    The tensor goes through check_F first: when aniso_s_sigma and
+    aniso_s_n_measurements are present and the Hext F test is not significant,
+    the tensor is treated as isotropic and the direction and intensity are
+    returned unchanged (method code DA-AC-NN, tested but none needed). Otherwise
+    the remanence is multiplied by the inverse tensor to recover the ancient
+    field direction, and the intensity is scaled by the ratio of the tensor's
+    response along the laboratory field to its response along that ancient
+    field direction (Selkin et al., 2000). Without a sigma, the correction is
+    applied regardless and check_F prints a warning.
+
+    Apply it once per specimen: the function does not check whether the row
+    has already been corrected (int_corr 'c' or a DA-AC- method code), and a
+    second call corrects the direction and intensity again.
+
+    Args:
+        spec_rec (dict or pandas.Series): specimens row with 'dir_dec',
+            'dir_inc' and 'int_abs' in specimen coordinates (the coordinates
+            of the tensor), and optionally 'method_codes' and
+            'dir_tilt_correction' (which, if given, must be -1).
+        aniso_rec (dict or pandas.Series): row holding the tensor: 'aniso_s'
+            (colon-delimited c11, c22, c33, c12, c23, c13, normalized so that
+            c11 + c22 + c33 = 1 as in MagIC), 'aniso_type' (AMS, AARM, ATRM,
+            AIRM) and, for the F test, 'aniso_s_sigma' and
+            'aniso_s_n_measurements'. Default: spec_rec itself, since data
+            model 3 keeps the tensor on the specimen's row.
+        lab_field_dec, lab_field_inc (float): direction of the laboratory
+            field in specimen coordinates; default along -z (0, -90), the
+            common convention for TRM acquisition along the specimen axis.
+
+    Returns:
+        dict: a copy of spec_rec with 'dir_dec', 'dir_inc' and 'int_abs'
+        corrected (floats), 'int_corr' set to 'c', 'int_corr_aniso' the
+        factor applied to the intensity (1.0 when none was needed), and
+        DA-AC-<aniso_type>, or DA-AC-NN, added to 'method_codes'.
+
+    Raises:
+        ValueError: if spec_rec gives a dir_tilt_correction other than -1
+            (geographic or tilt-corrected directions cannot be corrected with
+            a tensor in specimen coordinates), or if aniso_s does not hold six
+            values.
+    """
+    tilt_correction = spec_rec.get('dir_tilt_correction', None) if hasattr(spec_rec, 'get') else None
+    if tilt_correction not in (None, '') and tilt_correction == tilt_correction:  # NaN: not given
+        if float(tilt_correction) != -1:
+            raise ValueError(
+                'doaniscorr needs the direction in specimen coordinates (dir_tilt_correction -1), '
+                'the coordinates of the anisotropy tensor; got dir_tilt_correction {!r}'.format(tilt_correction))
+    if aniso_rec is None:
+        aniso_rec = spec_rec
+    out = dict(spec_rec)
+    aniso_type = str(aniso_rec['aniso_type']).strip()
+    s = [float(v) for v in str(aniso_rec['aniso_s']).split(':')]
+    if len(s) != 6:
+        raise ValueError('aniso_s must hold six colon-delimited values, got {!r}'.format(aniso_rec['aniso_s']))
+    # check_F takes the data model 2.5 keys
+    ani = {'anisotropy_s{}'.format(k + 1): s[k] for k in range(6)}
+    ani['anisotropy_type'] = aniso_type
+    sigma = aniso_rec.get('aniso_s_sigma', None) if hasattr(aniso_rec, 'get') else None
+    n_meas = aniso_rec.get('aniso_s_n_measurements', None) if hasattr(aniso_rec, 'get') else None
+    if sigma not in (None, '') and n_meas not in (None, '') and sigma == sigma and n_meas == n_meas:
+        ani['anisotropy_sigma'] = float(sigma)
+        ani['anisotropy_n'] = int(float(n_meas))
+    chi, chi_inv = check_F(ani)
+    dec, inc, intensity = float(spec_rec['dir_dec']), float(spec_rec['dir_inc']), float(spec_rec['int_abs'])
+    if np.allclose(chi, np.identity(3)):  # F test not passed: isotropic
+        new_dec, new_inc, factor = dec, inc, 1.
+        aniso_code = 'DA-AC-NN'
+    else:
+        remanence = dir2cart([dec, inc, 1.])
+        ancient = np.dot(chi_inv, remanence)  # unit tensor applied to the NRM gives the field
+        ancient_dir = cart2dir(ancient)
+        ancient_unit = ancient / ancient_dir[2]
+        lab_unit = dir2cart([lab_field_dec, lab_field_inc, 1.])
+        # magnitude of the TRM acquired along each field direction
+        ancient_response = cart2dir(np.dot(chi, ancient_unit))[2]
+        lab_response = cart2dir(np.dot(chi, lab_unit))[2]
+        factor = lab_response / ancient_response
+        new_dec, new_inc = ancient_dir[0] % 360., ancient_dir[1]
+        aniso_code = 'DA-AC-' + aniso_type
+    out['dir_dec'] = new_dec
+    out['dir_inc'] = new_inc
+    out['int_abs'] = intensity * factor
+    out['int_corr'] = 'c'
+    out['int_corr_aniso'] = factor
+    codes = str(out.get('method_codes', '') or '')
+    if codes in ('', 'nan'):
+        out['method_codes'] = aniso_code
+    else:
+        out['method_codes'] = codes.strip(':') + ':' + aniso_code
+    return out
+
 def vfunc(pars_1, pars_2):
     """
     Calculate the Watson Vw test statistic. Calculated as 2*(Sw-Rw)
@@ -8209,13 +8334,10 @@ def dostilt(s, bed_az, bed_dip):
     array([ 0.33473614  ,  0.32911453  ,  0.33614933  ,  0.0075679934,
         0.0020322995, -0.0014457355], dtype=float32)
     """
-    tau, Vdirs = doseigs(s)
-    Vrot = []
-    for evec in Vdirs:
-        d, i = dotilt(evec[0], evec[1], bed_az, bed_dip)
-        Vrot.append([d, i])
-    s_rot = doeigs_s(tau, Vrot)
-    return s_rot
+    # columns of R: the north, east and down axes after the tilt correction
+    R = np.transpose([dir2cart([*dotilt(dec, inc, bed_az, bed_dip), 1.])
+                      for dec, inc in ((0., 0.), (90., 0.), (0., 90.))])
+    return a2s(R.dot(s2a(s)).dot(R.T))
 
 
 def sbootpars(Taus, Vs):
@@ -8701,13 +8823,21 @@ def sortarai(datablock, s, Zdiff, **kwargs):
             if 180. - gamma < gamma:
                 gamma = 180. - gamma
             GammaChecks.append([temp - 273., gamma])
-    for temp in Treat_PI:  # look through infield steps and find matching Z step
-        step = PISteps[Treat_PI.index(temp)]
+    zero_field = ('LT-NO', 'LT-T-Z', 'LT-PTRM-MD', 'LT-PTRM-AC')
+    for temp, step in zip(Treat_PI, PISteps):  # each pTRM check
         rec = datablock[step]
         dec = float(rec[dec_key])
         inc = float(rec[inc_key])
         st = float(rec[momkey])
-        brec = datablock[step - 1]  # take last record as baseline to subtract
+        # the baseline to subtract: the last zero-field step before the check, or the record before it
+        # (an in-field step at a higher temperature), past any checks in between
+        codes = lambda k: {code.strip() for code in datablock[k][meth_key].split(':')}
+        base = step - 1
+        while base > 0 and not codes(base) & set(zero_field):
+            if 'LT-T-I' in codes(base) and float(datablock[base][temp_key]) > temp:
+                break  # a check right after an in-field step at a higher temperature: as before
+            base -= 1
+        brec = datablock[base]
         pdec = float(brec[dec_key])
         pinc = float(brec[inc_key])
         pint = float(brec[momkey])
@@ -9006,19 +9136,20 @@ def doigrf(lon, lat, alt, date, **kwargs):
     Optional Parameters
     -------------------
     coeffs : if True, then return the gh coefficients
-    mod  : model to use ('arch3k','cals3k','pfm9k','hfm10k','cals10k.2','cals10k.1b','cals10k','shadif14k','shawq2k','shawqIA','ggf100k')
+    mod  : model to use ('arch3k','cals3k','pfm9k','pfm9k.2','hfm10k','cals10k.2','cals10k.1b','cals10k','shadif14k','shawq2k','shawqIA','ggf100k')
         arch3k (Korte et al., 2009)
         cals3k (Korte and Constable, 2011)
         cals10k.1b (Korte et al., 2011)
         cals10k (legacy alias for cals10k.1b)
         pfm9k  (Nilsson et al., 2014)
+        pfm9k.2 (Nilsson et al., 2022) [posterior mean, from -7500 to 2000 only]
         hfm.OL1.A1 (Constable et al., 2016)
         cals10k.2 (Constable et al., 2016)
         shadif14k (Pavon-Carrasco et al., 2014)
         shawq2k (Campuzano et al., 2019)
         shawqIA (Osete et al., 2020)
         ggf100k (Panovska et al., 2018) [from -98050 to 1990 only]
-          NB : the first four of these models, are constrained to agree
+          NB : arch3k, cals3k, cals10k.1b and pfm9k are constrained to agree
                with gufm1 (Jackson et al., 2000) for the past four centuries
     Raises
     ------
@@ -9066,6 +9197,7 @@ def doigrf(lon, lat, alt, date, **kwargs):
         'arch3k': cf.get_arch3k,
         'cals3k': cf.get_cals3k,
         'pfm9k': cf.get_pfm9k,
+        'pfm9k.2': cf.get_pfm9k_2,
         'hfm10k': cf.get_hfm10k,
         'cals10k.2': cf.get_cals10k_2,
         'cals10k.1b': cf.get_cals10k,
@@ -9107,6 +9239,21 @@ def doigrf(lon, lat, alt, date, **kwargs):
         x, y, z, f = magsyn(gh, sv, date, date, itype, alt, colat, lon)
         if 'coeffs' in list(kwargs.keys()):
             return gh
+        return x, y, z, f
+    if model_name == 'pfm9k.2':
+        # pfm9k.2 is tabulated every 50 years over its whole range, so it is
+        # used up to 2000 rather than handing over to IGRF at 1900.
+        start, end = psvmodels[0], psvmodels[-1]
+        if date < start or date > end:
+            raise ValueError("pfm9k.2 is only valid from %s to %s"
+                             % (start, end))
+        i = min(bisect.bisect_right(psvmodels, date) - 1, len(psvmodels) - 2)
+        model = psvmodels[i]
+        gh = psvcoeffs[i]
+        sv = (psvcoeffs[i + 1] - gh) / float(psvmodels[i + 1] - model)
+        x, y, z, f = magsyn(gh, sv, model, date, itype, alt, colat, lon)
+        if 'coeffs' in list(kwargs.keys()):
+            return gh + sv * (date - model)
         return x, y, z, f
     if date < -100000:
         print('too old')
@@ -9857,11 +10004,30 @@ def measurements_methods(meas_data, noave):
     return SpecOuts
 
 
-def _keep_tail_check_marks_of_whole_runs(records):
+def _warn_checks_above_peak(records):
     """
-    For measurements_methods3: leave the "_tail_check" mark only on runs of
-    consecutive records with the same treatment (the replicates vspec_magic3
-    averages) in which every record is marked.
+    For measurements_methods3: warn about a pTRM check coded by the converter at a
+    temperature that no earlier record of the specimen reached, which is likely a
+    mislabelled step; it is kept as a check, as the file labels it.
+    """
+    peak = None
+    for rec in records:
+        try:
+            temperature = float(rec.get("treat_temp", ""))
+        except ValueError:
+            continue
+        if rec.get("_ptrm_check") and peak is not None and temperature > peak:
+            print('-W- {}: a pTRM check at {:g} C follows no heating to that temperature (the highest so far is '
+                  '{:g} C); it is kept as a check, as the file labels it'.format(
+                      rec.get("specimen", ""), temperature - 273, peak - 273))
+        peak = temperature if peak is None else max(peak, temperature)
+
+
+def _keep_check_marks_of_whole_runs(records):
+    """
+    For measurements_methods3: leave the "_tail_check" or "_ptrm_check" mark
+    only on runs of consecutive records with the same treatment (the replicates
+    vspec_magic3 averages) in which every record is marked.
     """
     if not records:
         return
@@ -9876,10 +10042,28 @@ def _keep_tail_check_marks_of_whole_runs(records):
         if rec is not None and state(rec) == state(run[-1]):
             run.append(rec)
             continue
-        if not all(r.get("_tail_check") for r in run):
-            for r in run:
-                r.pop("_tail_check", None)
+        for mark in ("_tail_check", "_ptrm_check"):
+            if not all(r.get(mark) for r in run):
+                for r in run:
+                    r.pop(mark, None)
         run = [rec]
+
+
+def _records_by_specimen(recs):
+    """
+    Group measurement records by specimen name.
+
+    Args:
+        recs (list): measurement records (dicts)
+
+    Returns:
+        dict: specimen name: list of records
+    """
+    groups = {}
+    for rec in recs:
+        if 'specimen' in rec:
+            groups.setdefault(rec['specimen'], []).append(rec)
+    return groups
 
 
 def measurements_methods3(meas_data, noave,savelast=False):
@@ -9901,12 +10085,13 @@ def measurements_methods3(meas_data, noave,savelast=False):
 # step through spec by spec
 #
     SpecTmps, SpecOuts = [], []
+    recs_of = _records_by_specimen(meas_data)
     for spec in sids:
         TRM, IRM3D, ATRM, CR, AC = 0, 0, 0, 0, 0
         expcodes = ""
 # first collect all data for this specimen and do lab treatments
         # list  of measurement records for this specimen
-        SpecRecs = get_dictitem(meas_data, 'specimen', spec, 'T')
+        SpecRecs = recs_of[spec]
         for rec in SpecRecs:
             if 'quality' not in list(rec.keys()):
                 rec['quality'] = 'g'
@@ -9917,6 +10102,10 @@ def measurements_methods3(meas_data, noave,savelast=False):
             # ThellierTool); it is marked here and given its code after them
             if "LT-PTRM-MD" in tmpmeths:
                 rec["_tail_check"] = True
+            # likewise a pTRM check that does not follow a zero-field step at a higher temperature
+            # (e.g. two checks in a row, or one after the in-field step at its temperature)
+            if "LT-PTRM-I" in tmpmeths:
+                rec["_ptrm_check"] = True
             meths = []
             if 'LP-HYS' in tmpmeths:
                 HYS = 1  # catch these!
@@ -9933,6 +10122,9 @@ def measurements_methods3(meas_data, noave,savelast=False):
 # Bypass overwriting method codes if "B" and "D" demag types used by Scott Bogue have been used
             elif rec['method_codes'] == "LP-ARM:LT-NO:LP-DIR-AF" or rec['method_codes'] == "LP-ARM-AFD:LT-AF-Z:LP-DIR-AF":
                 pass
+# microwave steps have no temperature, so the rules below would take them for NRMs and IRMs
+            elif any(code.startswith(("LT-M-", "LT-PMRM")) for code in tmpmeths):
+                meths = [code for code in tmpmeths if code.startswith("LT-")]
 #
 # otherwise write over existing method codes
 #
@@ -9966,7 +10158,16 @@ def measurements_methods3(meas_data, noave,savelast=False):
 #
 # find Thermal/infield/zerofield
 #
-                    elif float(rec["treat_temp"]) > 323:  # treatment done at  high T
+                    elif (rec is SpecRecs[0] and not TRM and 298 <= float(rec["treat_temp"]) <= 303.15
+                          and not any(code in tmpmeths for code in ("LT-T-I", "LT-PTRM-I", "LT-PTRM-MD", "LT-PTRM-Z"))
+                          and ("treat_dc_field" not in rec or str(rec["treat_dc_field"]).strip() == ""
+                               or float(rec["treat_dc_field"]) == 0)):
+                        # a first step at 25 to 30C is the NRM at room temperature (e.g. jr6 T25, 2G 25C)
+                        meths.append("LT-NO")
+                    elif 298 <= float(rec["treat_temp"]) <= 323 and any(code.startswith("LT-") for code in tmpmeths):
+                        # 25 to 50C: an NRM or a heating, as the converter coded it
+                        meths.extend(code for code in tmpmeths if code.startswith("LT-"))
+                    elif float(rec["treat_temp"]) >= 298:  # treatment done at  high T
                         if TRM == 1:
                             if "LT-T-I" not in meths:
                                 # TRM - even if zero applied field!
@@ -10021,6 +10222,7 @@ def measurements_methods3(meas_data, noave,savelast=False):
             SpecTmps.append(rec)
 # ready for second pass through, step through specimens, check whether ptrm, ptrm tail checks, or AARM, etc.
 #
+    recs_of = _records_by_specimen(SpecTmps)
     for spec in sids:
         MD, pTRM, IZ, ZI = 0, 0, 0, 0  # these are flags for the lab protocol codes
         expcodes = ""
@@ -10032,18 +10234,19 @@ def measurements_methods3(meas_data, noave,savelast=False):
             experiment_name = "LP-AN-TRM"
         if CR == 1:
             experiment_name = "LP-CR"
-        NewSpecs = get_dictitem(SpecTmps, 'specimen', spec, 'T')
+        NewSpecs = list(recs_of[spec])
 #
 # first look for replicate measurements
 #
         Ninit = len(NewSpecs)
+        _warn_checks_above_peak(NewSpecs)
         if savelast:
             NewSpecs=NewSpecs[-1] # just keep thelast one
         elif not noave:
             # vspec_magic3 averages each run of consecutive records with the same treatment and
             # keeps the last record of the run; it is a tail check only if every record of the
             # run is one (a zero-field step and the tail check after it are averaged together)
-            _keep_tail_check_marks_of_whole_runs(NewSpecs)
+            _keep_check_marks_of_whole_runs(NewSpecs)
             # averages replicate measurements, returns treatment keys that are
             # being used
             vdata, treatkeys = vspec_magic3(NewSpecs)
@@ -10086,6 +10289,13 @@ def measurements_methods3(meas_data, noave,savelast=False):
             if ("LT-T-Z" in SpecMeths or "LT-LT-Z" in SpecMeths) and experiment_name == "":  # thermal demag steps
                 if TI == 0:
                     experiment_name = "LP-DIR-T"  # just ordinary thermal demag
+                    # alternating field and then thermal demagnetization (AF steps
+                    # after a low-temperature demagnetization are not LP-DIR-AFT)
+                    step_codes = [rec['method_codes'].split(':') for rec in NewSpecs]
+                    first_af = next((k for k, c in enumerate(step_codes) if "LT-AF-Z" in c), None)
+                    first_t = next((k for k, c in enumerate(step_codes) if "LT-T-Z" in c), None)
+                    if first_af is not None and first_t is not None and first_af < first_t:
+                        experiment_name = "LP-DIR-AFT"
                 elif TRM != 1:  # heart pounding - could be some  kind of TRM normalized paleointensity or LP-TRM-TD experiment
                     Temps = []
                     for step in Steps:  # check through the infield steps - if all at same temperature, then must be a demag of a total TRM with checks
@@ -10240,6 +10450,9 @@ def measurements_methods3(meas_data, noave,savelast=False):
                             methcodes = methcodes + "LT-PTRM-Z"
                             meths = methcodes.split(":")
                             pTRM = 1
+                    if rec.pop("_ptrm_check", False) and "LT-T-I" in meths:
+                        meths[meths.index("LT-T-I")] = "LT-PTRM-I"
+                        pTRM = 1
                     methcodes = ""
                     for meth in meths:
                         methcodes = methcodes + meth.strip() + ":"
@@ -10275,6 +10488,7 @@ def measurements_methods3(meas_data, noave,savelast=False):
                     NewSpecs[0]["method_codes"] = methcode[:-1]
                 else:
                     IZorZI = ""  # first measurement is NRM and not one of a pair
+                zero_field_temps = [float(NewSpecs[0]["treat_temp"])] if "LT-T-Z" in methbak else []
                 for k in range(1, len(NewSpecs)):  # hunt through measurements again
                     rec = NewSpecs[k]
                     tmp = rec["method_codes"].split(":")
@@ -10282,6 +10496,12 @@ def measurements_methods3(meas_data, noave,savelast=False):
                     for meth in tmp:
                         # get this guys method codes
                         meths.append(meth.strip())
+                    # an in-field step at a temperature of a zero-field step still to come
+                    new_temp = float(rec["treat_temp"]) not in zero_field_temps and any(
+                        "LT-T-Z" in later["method_codes"].split(":") and
+                        float(later["treat_temp"]) == float(rec["treat_temp"]) for later in NewSpecs[k + 1:])
+                    if "LT-T-Z" in meths:
+                        zero_field_temps.append(float(rec["treat_temp"]))
     #
     # check if this start a new temperature step of a infield/zerofield pair
     #
@@ -10296,7 +10516,8 @@ def measurements_methods3(meas_data, noave,savelast=False):
                             IZorZI = "LP-PI-TRM-ZI"
                             ZI = 1  # at least one ZI pair
                     # new pair after out of sequence PTRM check?
-                    elif float(rec["treat_temp"]) > float(rec_bak["treat_temp"]) and "LT-PTRM-I" in methbak and IZorZI != "LP-PI-TRM-ZI":
+                    elif float(rec["treat_temp"]) > float(rec_bak["treat_temp"]) and "LT-PTRM-I" in methbak and (
+                            IZorZI != "LP-PI-TRM-ZI" or ("LT-T-I" in meths and new_temp)):
                         if "LT-T-I" in meths:  # infield of this pair
                             IZorZI = "LP-PI-TRM-IZ"
                             IZ = 1  # at least one IZ pair
@@ -10401,7 +10622,10 @@ def measurements_methods3(meas_data, noave,savelast=False):
             else:  # not a Thellier-Thellier  or a Shaw experiemnt
                 for rec in NewSpecs:
                     if experiment_name == "":
-                        rec["method_codes"] = "LT-NO"
+                        # a single treatment step (ARM, IRM, TRM...) measured with NRMs keeps its code
+                        if not any(code.startswith("LT-") and code != "LT-NO"
+                                   for code in rec["method_codes"].split(":")):
+                            rec["method_codes"] = "LT-NO"
                         rec["experiment"] = spec + ":LT-NO"
                         rec['treat_step_num'] = '%i' % (
                             measnum)  # assign measurement numbers
@@ -10439,8 +10663,53 @@ def measurements_methods3(meas_data, noave,savelast=False):
         num+=1
         SpecOutsNoColons.append(rec)
     for rec in SpecOutsNoColons:
-        rec.pop("_tail_check", None)  # a mark not used (e.g. outside a Thellier experiment)
+        rec.pop("_tail_check", None)  # marks not used (e.g. outside a Thellier experiment)
+        rec.pop("_ptrm_check", None)
     return SpecOutsNoColons
+
+
+def parse_samp_con(samp_con, Z=1):
+    """
+    Split a sample naming convention such as "4-2" or "7-3" into the
+    convention and its number of characters, as parse_site uses them:
+    4-Z takes the site name to be the sample name without its last Z - 1
+    characters, 7-Z takes it to be the first Z characters of the sample name.
+
+    Parameters
+    ----------
+    samp_con : str
+        naming convention, e.g. "1", "4-2", "7-3"
+    Z : int
+        number of characters returned for conventions other than 4 and 7
+
+    Returns
+    -------
+    convention : str, e.g. "4"
+    Z : int
+    message : str, empty unless the convention is 4 or 7 without a number of
+        characters, or with one that would give empty site names (4-1 or 7-0)
+
+    Examples
+    --------
+    >>> pmag.parse_samp_con("7-4")
+    ('7', 4, '')
+    >>> pmag.parse_samp_con("2")
+    ('2', 1, '')
+    """
+    convention, _, chars = str(samp_con).strip().partition("-")
+    convention = convention.strip()
+    if convention not in ("4", "7"):
+        return convention, Z, ""
+    chars = chars.strip()
+    if not chars.isdecimal():
+        return convention, Z, ("naming convention option [{0}] must be in form "
+                               "{0}-Z where Z is an integer".format(convention))
+    Z = int(chars)
+    if (convention == "4" and Z < 2) or (convention == "7" and Z < 1):
+        return convention, Z, ("naming convention {}-{} would give empty site names "
+                               "(4-Z removes the last Z - 1 characters of the sample name, "
+                               "7-Z keeps the first Z)".format(convention, Z))
+    return convention, Z, ""
 
 
 def parse_site(sample, convention, Z):
@@ -10600,6 +10869,234 @@ def get_tilt(dec_geo, inc_geo, dec_tilt, inc_tilt):
     return DipDir, Dip
 
 
+def _unit_vectors(decs, incs):
+    """unit vectors (n x 3) of declinations and inclinations in degrees"""
+    decs, incs = np.radians(decs), np.radians(incs)
+    return np.column_stack([np.cos(decs) * np.cos(incs), np.sin(decs) * np.cos(incs),
+                            np.sin(incs)])
+
+
+def _angles_between(decs1, incs1, decs2, incs2):
+    """angles in degrees between two sets of directions, element by element"""
+    dots = np.sum(_unit_vectors(decs1, incs1) * _unit_vectors(decs2, incs2), axis=1)
+    return np.degrees(np.arccos(np.clip(dots, -1., 1.)))
+
+
+def _azpl_misfits(pairs, az, pl):
+    """angles in degrees between the geographic directions of pairs of
+    [cdec, cinc, gdec, ginc] and the specimen directions rotated with (az, pl)"""
+    n = len(pairs)
+    gdec, ginc = dogeo_V(np.column_stack([pairs[:, 0], pairs[:, 1], np.full(n, az), np.full(n, pl)]))
+    return _angles_between(gdec, ginc, pairs[:, 2], pairs[:, 3])
+
+
+def _refine_azpl(pairs, az, pl):
+    """
+    Least-squares (az, pl) for pairs of [cdec, cinc, gdec, ginc], starting
+    from (az, pl). Also returns the change in (az, pl), in degrees, along
+    which the misfit grows the least, and the root mean square misfit
+    (in radians) that a change of one degree in that direction adds.
+    """
+    from scipy.optimize import least_squares
+    n = len(pairs)
+    observed = _unit_vectors(pairs[:, 2], pairs[:, 3])
+
+    def residuals(params):
+        gdec, ginc = dogeo_V(np.column_stack([pairs[:, 0], pairs[:, 1],
+                                              np.full(n, params[0]), np.full(n, params[1])]))
+        return (_unit_vectors(gdec, ginc) - observed).ravel()
+
+    fit = least_squares(residuals, [az, pl])
+    eigenvalues, eigenvectors = np.linalg.eigh(fit.jac.T @ fit.jac)
+    az, pl = fit.x
+    return (float(az) % 360., (float(pl) + 180.) % 360. - 180., eigenvectors[:, 0],
+            np.sqrt(max(eigenvalues[0], 0.) / n))
+
+
+def _azpl_axes_angle(az1, pl1, az2, pl2):
+    """the larger of the angles between the X axes and between the Y axes of
+    two sample orientations, in degrees"""
+    axes1 = _unit_vectors([az1, az1 + 90.], [pl1, 0.])
+    axes2 = _unit_vectors([az2, az2 + 90.], [pl2, 0.])
+    return np.degrees(np.arccos(np.clip(np.sum(axes1 * axes2, axis=1), -1., 1.))).max()
+
+
+def get_azpl_from_pairs(pairs, tolerance=0.2, separation=5.):
+    """
+    Recover the sample orientation (azimuth and plunge of the specimen X axis)
+    from several pairs of specimen and geographic directions, so that
+    dogeo(cdec, cinc, az, pl) gives (gdec, ginc) for all of them.
+
+    One pair has two solutions (see get_azpl), and a general rotation fitted to
+    the pairs ignores the constraint built into dogeo (the Y axis is
+    horizontal), so it is not determined when the directions are close to
+    parallel. Instead, both solutions of every pair are tried on all the pairs,
+    and the one with the smallest root mean square misfit is refined by least
+    squares on all of them.
+
+    Parameters
+    ----------
+    pairs : list of [cdec, cinc, gdec, ginc]
+        specimen and geographic directions of the same vectors, e.g. the
+        demagnetization steps of the specimens of one sample
+    tolerance : float
+        root mean square misfit in degrees below which a second orientation
+        fits as well as the returned one (default 0.2)
+    separation : float
+        angle in degrees by which the X or Y axis of a second orientation must
+        differ from the returned one to be reported as an alternative
+        (default 5)
+
+    Returns
+    -------
+    az : float
+        azimuth of the X axis (0-360)
+    pl : float
+        plunge of the X axis (positive down, -180 to 180)
+    misfit : float
+        largest angle in degrees between a given geographic direction and the
+        specimen direction rotated with (az, pl)
+    alternative : tuple or None
+        (az, pl) of an orientation that differs by more than separation and
+        fits with a root mean square misfit within tolerance or twice that of
+        the returned one, so that the pairs cannot tell the two apart (as for
+        one direction, or directions that are all close to parallel); None if
+        there is none. The root mean square is used so that one poor step, such
+        as a weak one near the origin, does not make an orientation ambiguous
+
+    Examples
+    --------
+    >>> pairs = [[d, i] + list(pmag.dogeo(d, i, 120., 60.)) for d, i in [[10., 20.], [200., -45.]]]
+    >>> az, pl, misfit, alternative = pmag.get_azpl_from_pairs(pairs)
+    >>> round(az, 6), round(pl, 6), alternative
+    (120.0, 60.0, None)
+    """
+    pairs = np.atleast_2d(np.asarray(pairs, dtype=float))
+    if pairs.size == 0:
+        raise ValueError('get_azpl_from_pairs needs at least one pair of directions')
+    candidates = []
+    for cdec, cinc, gdec, ginc in pairs:
+        for az, pl in _azpl_candidates(cdec, cinc, gdec, ginc):
+            misfits = _azpl_misfits(pairs, az, pl)
+            candidates.append((np.sqrt(np.mean(misfits ** 2)), az, pl))
+    candidates.sort(key=lambda c: c[0])
+    az, pl, weakest, sensitivity = _refine_azpl(pairs, *candidates[0][1:])
+    misfits = _azpl_misfits(pairs, az, pl)
+    misfit = misfits.max()
+    within = max(tolerance, 2. * np.sqrt(np.mean(misfits ** 2)))
+    alternative = None
+    # a continuum of solutions: e.g. directions along the specimen Y axis
+    # leave the plunge undetermined
+    if sensitivity * separation < np.radians(within):
+        other_az, other_pl = az + 2. * separation * weakest[0], pl + 2. * separation * weakest[1]
+        alternative = (float(other_az) % 360., (float(other_pl) + 180.) % 360. - 180.)
+    # a second, separate solution: e.g. the two solutions of one direction
+    for rms, other_az, other_pl in candidates[1:]:
+        if alternative is not None or rms > within + separation:
+            break  # sorted: the rest fit worse still
+        if _azpl_axes_angle(az, pl, other_az, other_pl) <= separation:
+            continue
+        other_az, other_pl = _refine_azpl(pairs, other_az, other_pl)[:2]
+        if _azpl_axes_angle(az, pl, other_az, other_pl) <= separation:
+            continue
+        if np.sqrt(np.mean(_azpl_misfits(pairs, other_az, other_pl) ** 2)) <= within:
+            alternative = (other_az, other_pl)
+    return az, pl, float(misfit), alternative
+
+
+def get_tilt_from_pairs(pairs):
+    """
+    Recover the bedding orientation (dip direction, dip) from several pairs of
+    geographic and tilt-corrected directions, so that dotilt(dec_geo, inc_geo,
+    dip_direction, dip) gives (dec_tilt, inc_tilt) for all of them.
+
+    get_tilt solves for one pair, which is poorly determined when that
+    direction is close to the strike of the bedding (or to the geographic
+    direction itself). The solution of every pair, and horizontal bedding, are
+    tried on all the pairs, and the one with the smallest root mean square
+    misfit is returned.
+
+    Parameters
+    ----------
+    pairs : list of [dec_geo, inc_geo, dec_tilt, inc_tilt]
+
+    Returns
+    -------
+    dip_direction : float
+        bedding dip direction (0-360)
+    dip : float
+        bedding dip
+    misfit : float
+        largest angle in degrees between a given tilt-corrected direction and
+        the geographic direction corrected with (dip_direction, dip)
+
+    Examples
+    --------
+    >>> pairs = [[d, i] + list(pmag.dotilt(d, i, 200., 45.)) for d, i in [[10., 20.], [200., -45.]]]
+    >>> dip_direction, dip, misfit = pmag.get_tilt_from_pairs(pairs)
+    >>> round(dip_direction, 6), round(dip, 6)
+    (200.0, 45.0)
+    """
+    pairs = np.atleast_2d(np.asarray(pairs, dtype=float))
+    if pairs.size == 0:
+        raise ValueError('get_tilt_from_pairs needs at least one pair of directions')
+    n = len(pairs)
+    candidates = [(0., 0.)] + [get_tilt(*pair) for pair in pairs]
+    scored = []
+    for dip_direction, dip in candidates:
+        tdec, tinc = dotilt_V(np.column_stack([pairs[:, 0], pairs[:, 1],
+                                               np.full(n, dip_direction), np.full(n, dip)]))
+        misfits = _angles_between(tdec, tinc, pairs[:, 2], pairs[:, 3])
+        scored.append((np.sqrt(np.mean(misfits ** 2)), misfits.max(), dip_direction, dip))
+    _, misfit, dip_direction, dip = min(scored, key=lambda s: s[0])
+    return float(dip_direction) % 360., float(dip), float(misfit)
+
+
+def _azpl_candidates(cdec, cinc, gdec, ginc):
+    """
+    The orientations (az, pl) for which dogeo(cdec, cinc, az, pl) gives
+    (gdec, ginc): two in general, with plunges in [-180, 180); one, with
+    plunge 0, when the specimen direction is along the +/- y axis and the
+    plunge is undetermined. See get_azpl.
+    """
+    X = np.asarray(dir2cart([cdec, cinc, 1.]), dtype=float)
+    Xp = np.asarray(dir2cart([gdec, ginc, 1.]), dtype=float)
+    a, b = float(X[0]), float(X[2])
+    zp = float(Xp[2])
+    # Solve a*sin(pl) + b*cos(pl) = zp for pl by writing the LHS as
+    # R*sin(pl + phi) with R = sqrt(a^2 + b^2), phi = atan2(b, a).
+    r2 = a * a + b * b
+    if r2 < 1e-12:
+        # Specimen direction along +/- y axis: plunge has no effect on
+        # how X maps to Xp, so it is undetermined. Default to pl = 0.
+        plunges = [0.0]
+    else:
+        R = np.sqrt(r2)
+        phi = np.arctan2(b, a)
+        s = np.arcsin(np.clip(zp / R, -1.0, 1.0))
+        # Two candidate plunges; both round-trip exactly through dogeo.
+        plunges = [(raw + np.pi) % (2 * np.pi) - np.pi
+                   for raw in (s - phi, np.pi - s - phi)]
+    solutions = []
+    for pl_rad in plunges:
+        # With pl known, az comes from the 2D rotation
+        #     [xp, yp] = R(az) . [u, v]
+        # where u = cos(pl)*X[0] - sin(pl)*X[2] and v = X[1].
+        u = np.cos(pl_rad) * a - np.sin(pl_rad) * b
+        v = float(X[1])
+        xp, yp = float(Xp[0]), float(Xp[1])
+        az_deg = float(np.degrees(np.arctan2(yp * u - xp * v,
+                                             xp * u + yp * v)))
+        # Wrap to [0, 360); guard against tiny negative float values that
+        # would otherwise alias to 360.
+        if az_deg < 0:
+            az_deg += 360.
+        if az_deg >= 360.:
+            az_deg -= 360.
+        solutions.append((az_deg, float(np.degrees(pl_rad))))
+    return solutions
+
+
 def get_azpl(cdec, cinc, gdec, ginc):
     """
     Recover the sample-orientation azimuth and plunge (az, pl) such that
@@ -10632,44 +11129,11 @@ def get_azpl(cdec, cinc, gdec, ginc):
     >>> pmag.get_azpl(85, 110, 80.2, 112.3)
     (324.08509406620256, -12.050207555689255)
     """
-    X = np.asarray(dir2cart([cdec, cinc, 1.]), dtype=float)
-    Xp = np.asarray(dir2cart([gdec, ginc, 1.]), dtype=float)
-    a, b = float(X[0]), float(X[2])
-    zp = float(Xp[2])
-    # Solve a*sin(pl) + b*cos(pl) = zp for pl by writing the LHS as
-    # R*sin(pl + phi) with R = sqrt(a^2 + b^2), phi = atan2(b, a).
-    r2 = a * a + b * b
-    if r2 < 1e-12:
-        # Specimen direction along +/- y axis: plunge has no effect on
-        # how X maps to Xp, so it is undetermined. Default to pl = 0.
-        pl_rad = 0.0
-    else:
-        R = np.sqrt(r2)
-        phi = np.arctan2(b, a)
-        s = np.arcsin(np.clip(zp / R, -1.0, 1.0))
-        # Two candidate plunges; both round-trip exactly through dogeo.
-        candidates = [(raw + np.pi) % (2 * np.pi) - np.pi
-                      for raw in (s - phi, np.pi - s - phi)]
-        # Match the previous function's scan range pl in [-90, 180]
-        # degrees; otherwise accept the smaller candidate.
-        in_range = [c for c in candidates
-                    if -np.pi / 2 - 1e-9 <= c <= np.pi + 1e-9]
-        pl_rad = min(in_range) if in_range else min(candidates)
-    # With pl known, az comes from the 2D rotation
-    #     [xp, yp] = R(az) . [u, v]
-    # where u = cos(pl)*X[0] - sin(pl)*X[2] and v = X[1].
-    u = np.cos(pl_rad) * a - np.sin(pl_rad) * b
-    v = float(X[1])
-    xp, yp = float(Xp[0]), float(Xp[1])
-    az_deg = float(np.degrees(np.arctan2(yp * u - xp * v,
-                                         xp * u + yp * v)))
-    # Wrap to [0, 360); guard against tiny negative float values that
-    # would otherwise alias to 360.
-    if az_deg < 0:
-        az_deg += 360.
-    if az_deg >= 360.:
-        az_deg -= 360.
-    return az_deg, float(np.degrees(pl_rad))
+    candidates = _azpl_candidates(cdec, cinc, gdec, ginc)
+    # Match the previous function's scan range pl in [-90, 180]
+    # degrees; otherwise accept the smaller candidate.
+    in_range = [c for c in candidates if -90. - 1e-7 <= c[1] <= 180. + 1e-7]
+    return min(in_range or candidates, key=lambda c: c[1])
 
 
 def set_priorities(SO_methods, ask):
@@ -12312,7 +12776,7 @@ def do_mag_map(date, lon_0=0, alt=0, file="", mod="cals10k",resolution='low'):
 
     Optional Parameters
     -------------------
-    mod  = model to use ('arch3k','cals3k','pfm9k','hfm10k','cals10k.2','shadif14k','cals10k.1b','cals10k','shawq2k','shawqIA','ggf100k','custom')
+    mod  = model to use ('arch3k','cals3k','pfm9k','pfm9k.2','hfm10k','cals10k.2','shadif14k','cals10k.1b','cals10k','shawq2k','shawqIA','ggf100k','custom')
            cals10k is a legacy alias for cals10k.1b
     file = l m g h formatted filefor custom model
     lon_0 : central longitude for Hammer projection

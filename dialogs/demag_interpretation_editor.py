@@ -5,7 +5,7 @@ from numpy import vstack,sqrt
 from matplotlib.backends.backend_wxagg import FigureCanvasWxAgg as FigCanvas
 from matplotlib.backends.backend_wxagg import NavigationToolbar2WxAgg as NavigationToolbar
 from matplotlib.figure import Figure
-import help_files.demag_interpretation_editor_help as dieh
+import dialogs.demag_interpretation_editor_help as dieh
 from dialogs import gui_theme
 from pmagpy.demag_gui_utilities import *
 from pmagpy.Fit import *

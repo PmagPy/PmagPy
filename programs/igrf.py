@@ -35,8 +35,8 @@ def main():
        -plt; make a plot of the time series
        -sav, saves plot and quits
        -fmt [pdf,jpg,eps,svg]  specify format for output figure  (default is svg)
-       -mod [arch3k,cals3k,pfm9k,hfm10k,cals10k.2,cals10k.1b,cals10k,shadif14k,shawq2k,shawqIA,ggf100k] specify model for 3ka to 1900 AD; cals10k is a legacy alias for cals10k.1b and the default
-             NB:  program uses IGRF13 for dates 1900 to 2019.
+       -mod [arch3k,cals3k,pfm9k,pfm9k.2,hfm10k,cals10k.2,cals10k.1b,cals10k,shadif14k,shawq2k,shawqIA,ggf100k] specify a paleosecular variation model; cals10k is a legacy alias for cals10k.1b and the default
+             NB:  program uses IGRF14 for dates from 1900 to 2030, except with pfm9k.2 (valid from -7500 to 2000) and ggf100k (valid from -98050 to 1990), which are used over their whole range with no IGRF handoff.
 
     INPUT FORMAT
       interactive entry:
@@ -162,13 +162,13 @@ def main():
         fig = plt.figure(num=1, figsize=(7, 9))
         fig.add_subplot(411)
         plt.plot(Ages, Decs)
-        plt.ylabel('Declination ($^{\circ}$)')
+        plt.ylabel(r'Declination ($^{\circ}$)')
         fig.add_subplot(412)
         plt.plot(Ages, Incs)
-        plt.ylabel('Inclination ($^{\circ}$)')
+        plt.ylabel(r'Inclination ($^{\circ}$)')
         fig.add_subplot(413)
         plt.plot(Ages, Ints)
-        plt.ylabel('Intensity ($\mu$T)')
+        plt.ylabel(r'Intensity ($\mu$T)')
         fig.add_subplot(414)
         plt.plot(Ages, VADMs)
         plt.ylabel('VADMs (ZAm$^2$)')

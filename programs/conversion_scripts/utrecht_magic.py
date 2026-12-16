@@ -38,6 +38,7 @@ OPTIONS
     -mcd: [SO-MAG,SO-SUN,SO-SIGHT...] supply how these samples were oriented
     -dc B PHI THETA: dc lab field (in microTesla), phi,and theta (in degrees) must be spaced after flag (i.e -dc 30 0 -90)
     -mno: number of orientations measured (default=8)
+    -dmy: the dates are day/month/year (default: month/day/year); if only the other order reads the dates of the file, it is used
 
 INPUT
     Utrecht magnetometer data file

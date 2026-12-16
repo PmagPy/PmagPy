@@ -1404,7 +1404,8 @@ class MagicDataFrame(object):
             # get singular name and plural datatype
             name, self.dtype = self.get_singular_and_plural_dtype(dtype)
             self.df = pd.read_csv(magic_file, skiprows=[0], sep="\t",
-                                  low_memory=False)#, dtype={name: str})
+                                  low_memory=False, dtype=NAME_COLUMNS)
+            repair_names(self.df)
 
             self.magic_file = magic_file
             # make sure names are strings (sometimes could be numbers)
@@ -1791,12 +1792,19 @@ class MagicDataFrame(object):
         # or with actual data
         ignore_cols = [col for col in ignore_cols if col in self.df.columns]
         relevant_df = self.df.drop(ignore_cols, axis=1)
+        if self.dtype == 'samples' and 'method_codes' in relevant_df.columns:
+            # SO-NO alone (unknown orientation method) is what the converters give a
+            # sample they know nothing about; it is not data
+            relevant_df['method_codes'] = relevant_df['method_codes'].where(
+                relevant_df['method_codes'] != 'SO-NO')
         cond2 = relevant_df.notnull().any(axis=1)
         orig_len = len(self.df)
         new_df = self.df[cond1 | cond2]
         # make sure we haven't lost anything important
-        if any(unique_index.difference(new_df.index.unique())):
-                cond1 = ~self.df.index.duplicated(keep="first")
+        lost = unique_index.difference(new_df.index.unique())
+        if len(lost):
+            # keep the first row of those items only, not the empty rows of the others
+            cond1 = cond1 | (self.df.index.isin(lost) & ~self.df.index.duplicated(keep="first"))
         self.df = self.df[cond1 | cond2]
         end_len = len(self.df)
         removed = orig_len - end_len
@@ -2404,6 +2412,25 @@ def missing_mask(values):
         pandas.Series or pandas.DataFrame: boolean, True where a cell is missing
     """
     return values.isnull() | values.isin([''])
+
+
+# the columns of MagIC tables that hold names, read as text: 22E1, 12.10 and 001 are not numbers
+NAME_COLUMNS = {column: str for column in ('measurement', 'experiment', 'specimen', 'sample', 'site', 'location')}
+
+
+def repair_names(df):
+    """
+    Change the names of a MagIC table back to whole numbers, in place, where they were
+    written with '.0' (PmagPy 4.6 and earlier did so in a name column that has a blank).
+
+    Args:
+        df (pandas.DataFrame): a table read with dtype=NAME_COLUMNS
+    """
+    for column in NAME_COLUMNS:
+        if column in df.columns:
+            names = df[column].dropna()
+            if 0 < len(names) < len(df) and names.str.fullmatch(r'\d+\.0').all():
+                df[column] = df[column].str.replace(r'\.0$', '', regex=True)
 
 
 def names_as_text(names):

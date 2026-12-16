@@ -23,7 +23,7 @@ def main():
         -fsp SPFILE: specify existing er_specimens.txt file for appending
         -F MFILE: specify magic_measurements output file
         -Fa AFILE: specify rmag_anisotropy output file
-        -ocn ORCON:  specify orientation convention: default is #3 below -only with AZDIP file
+        -ocn ORCON:  specify orientation convention: default is #5 below -only with AZDIP file
         -usr USER: specify who made the measurements
         -loc LOC: specify location name for study
         -ins INST: specify instrument used
@@ -54,13 +54,14 @@ def main():
 
        Orientation convention:
             [1] Lab arrow azimuth= azimuth; Lab arrow dip=-dip
-                i.e., dip is degrees from vertical down - the hade [default]
+                i.e., dip is degrees from vertical down - the hade
             [2] Lab arrow azimuth = azimuth-90; Lab arrow dip = -dip
                 i.e., azimuth is strike and dip is hade
-            [3] Lab arrow azimuth = azimuth; Lab arrow dip = dip-90
-                e.g. dip is degrees from horizontal of drill direction
+            [3] Lab arrow azimuth = azimuth; Lab arrow dip = 90-dip
+                e.g. dip is the hade of the lab arrow, the opposite of the drill direction
             [4] Lab arrow azimuth = azimuth; Lab arrow dip = dip
-            [5] Lab arrow azimuth = azimuth; Lab arrow dip = 90-dip
+            [5] Lab arrow azimuth = azimuth; Lab arrow dip = dip-90 [default]
+                e.g. dip is degrees from horizontal of drill direction (AZDIP)
             [6] all others you will have to either customize your
                 self or e-mail ltauxe@ucsd.edu for help.
 
@@ -73,7 +74,7 @@ def main():
     dataframe = extractor.command_line_dataframe([['f', True, ''], ['fad', False, ''],
                                                   ['fsa', False, ''], ['fsp', False, ''],
                                                   ['Fsp', False, 'specimens.txt'], ['F', False, 'measurements.txt'],
-                                                  ['Fa', False, 'rmag_anisotropy.txt'], ['ocn', False, '3'],
+                                                  ['Fa', False, 'rmag_anisotropy.txt'], ['ocn', False, '5'],
                                                   ['usr', False, ''], ['loc', False, ''],
                                                   ['ins', False, 'SIO-KLY4S'], ['spc', False, 0],
                                                   ['ncn', False, '1'], ['WD', False, '.'],

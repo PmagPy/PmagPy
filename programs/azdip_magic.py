@@ -36,7 +36,7 @@ def main():
         Input files must be space delimited:
             Samp  Az Dip Strike Dip
         Orientation convention:
-             Lab arrow azimuth = mag_azimuth; Lab arrow dip = 90-field_dip
+             Lab arrow azimuth = mag_azimuth; Lab arrow dip = field_dip-90
                 e.g. field_dip is degrees from horizontal of drill direction
 
          Magnetic declination convention:

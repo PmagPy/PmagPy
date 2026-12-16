@@ -9,14 +9,22 @@ on:
     branches:
       - master
    workflow_dispatch:
-      
+    inputs:
+      macos:
+        description: 'Also run on macOS'
+        type: boolean
+        default: false
+
 jobs:
   build:
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest]
+        # macOS runners often time out or are cancelled, so pull requests and
+        # pushes run on Ubuntu only. Run the workflow by hand from the Actions
+        # tab with "Also run on macOS" ticked to include macOS.
+        os: ${{ fromJSON(inputs.macos && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
         python-version: ["3.12"]
         numba: [false]
         # numba is optional: the jobs above test the NumPy engines, and this

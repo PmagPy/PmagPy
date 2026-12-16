@@ -103,7 +103,7 @@ plot_geomagia_ron.py
 
 
 TDT_brown_magic.py
-.ipynb_checkpoints/*
+.ipynb_checkpoints/
 #er_ages.txt
 #er_locations.txt
 MyFunctions.py
@@ -251,3 +251,6 @@ data_files/aarm_magic/samples.txt
 data_files/aarm_magic/sites.txt
 data_files/aarm_magic/locations.txt
 data_files/k15_magic/*.txt
+
+# output directory created by PmagPy_online.ipynb
+PmagPy_online/
