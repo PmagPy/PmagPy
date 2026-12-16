@@ -397,6 +397,22 @@ class TestConvertFiles:
         assert not other.ok and "12 90 12 90" in other.failed[0][1]
         assert reg.recognise_files(["IVB0101.pmd", "IVB0101.rs3"], str(folder))[0] == "rs3"
 
+    def test_the_minispin_experiment_reaches_the_converter(self, tmp_path):
+        # mini() reads "AF" or "T"; the codes LP-DIR-AF and LP-DIR-T made every step an NRM at 0 mT
+        source = example_path("mini_magic/Peru_rev1.txt")
+        assert reg.FORMATS["mini"].fields[0].required
+        result = reg.convert_files(reg.FORMATS["mini"], [source], {"meth_code": "AF"}, str(tmp_path))
+        meas = read_table(tmp_path / "measurements.txt")
+        assert result.ok and meas["treat_ac_field"].astype(float).max() == pytest.approx(0.25)
+        assert meas["method_codes"].str.contains("LT-AF-Z").all()
+
+    def test_utrecht_naming_is_read_from_the_specimen_names(self):
+        # KO_86.1 … KO_86.25 are each a core: specimen characters 1 made 3 samples of differently oriented cores
+        utrecht = reg.FORMATS["utrecht"]
+        assert next(f for f in utrecht.fields if f.name == "specnum").default == 0
+        assert reg.suggest_naming(utrecht, [example_path("utrecht_magic/Utrecht_Example.af")]) == \
+            ({"samp_con": "3", "specnum": 0}, "KO_86.1")
+
     def test_nothing_chosen(self, tmp_path):
         assert not reg.convert_files(reg.FORMATS["sio"], [], {}, str(tmp_path)).ok
 

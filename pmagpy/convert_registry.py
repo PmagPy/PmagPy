@@ -907,20 +907,26 @@ def naming_from_names(names: Sequence[str]) -> Dict[str, object]:
 def specimen_names(fmt: Format, paths: Sequence[str]) -> List[str]:
     """The specimen names in lab files, where they can be read without converting them; [] otherwise.
 
-    CIT: the names a .sam index file lists below its two header lines.
+    CIT: the names a .sam index file lists below its two header lines. Utrecht: the first field of the line
+    after the file's first line and after each 9999 that ends a specimen.
     """
     names: List[str] = []
-    if fmt.key != "cit":
+    if fmt.key not in ("cit", "utrecht"):
         return names
     for path in paths:
-        if not path.lower().endswith(".sam"):
+        if fmt.key == "cit" and not path.lower().endswith(".sam"):
             continue
         try:
             with open(path, encoding="utf-8", errors="replace") as fh:
-                lines = fh.read().splitlines()[2:]
+                lines = fh.read().splitlines()
         except OSError:
             continue
-        names += [line.split()[0] for line in lines if line.strip()]
+        if fmt.key == "cit":
+            names += [line.split()[0] for line in lines[2:] if line.strip()]
+            continue
+        lines = [line for line in lines[1:] if line.strip()]
+        names += [line.split(",")[0].strip(' "') for previous, line in zip(["9999"] + lines, lines)
+                  if previous.split(",")[0].strip() == "9999" and line.split(",")[0].strip() not in ("9999", "END")]
     return names
 
 
@@ -1542,7 +1548,9 @@ _add(Format(
     "2g_bin", "2G binary", convert._2g_bin,
     fields=(LOCATION, Field("samp_con", "naming", "Sample naming convention", "", default="2"), SPECNUM, LAT, LON, NOAVE, USER,
             replace(OR_CON, default="5"), GMETHS, EXPERIMENT, LABFIELD, PHI, THETA, INSTRUMENT, SAVELAST,
-            Field("dec_corr", "bool", "Declination corrected", "The file's azimuths are already true north.", default=True),
+            Field("dec_corr", "bool", "Declination correction", "The correction stored in the file is added to the "
+                  "azimuths and bedding dip directions; the file's geographic directions include it.", default=True,
+                  choices=((True, "add the file's correction"), (False, "leave it out"))),
             Field("specname", "bool", "Specimen name from file name", "Rather than from inside the file.", default=False)),
     kwargs={"phi": "labfield_phi", "theta": "labfield_theta", "instrument": "inst"},
     input_dir_kw="input_dir",
@@ -1823,7 +1831,7 @@ _add(Format(
 _add(Format(
     "utrecht", "Utrecht", convert.utrecht,
     fields=(LOCATION, Field("samp_con", "naming", "Sample naming convention", "", default="2"),
-            Field("specnum", "int", "Specimen characters", SPECNUM.help, default=1), LAT, LON, NOAVE,
+            SPECNUM, LAT, LON, NOAVE,
             METH_CODE, LABFIELD, PHI, THETA,
             Field("meas_n_orient", "int", "Orientations per measurement", "", default=8),
             Field("dmy_flag", "bool", "Dates are day-month-year", "Rather than month-day-year.", default=False)),
@@ -1840,11 +1848,14 @@ _add(Format(
 
 _add(Format(
     "mini", "MINI", convert.mini,
-    fields=(NOAVE, USER, VOLUME, INSTRUMENT, Field("meth_code", "choice", "Experiment", METH_CODE.help,
-                                                    default="LP-NO", choices=METH_CODE.choices)),
+    fields=(Field("meth_code", "choice", "Experiment", "What the step in each name (J-99-1_50) is: the file does not "
+                  "say.", required=True,
+                  choices=(("AF", "AF demagnetization, steps in mT"), ("T", "thermal demagnetization, steps in °C"),
+                           ("LP-NO", "NRM only"))),
+            NOAVE, USER, VOLUME, INSTRUMENT),
     kwargs={"mag_file": "magfile", "instrument": "inst", "meth_code": "methcode"},
     outputs={"measurements": "meas_file"},
-    examples=(("mini_magic/Peru_rev1.txt", {}),),
+    examples=(("mini_magic/Peru_rev1.txt", {"meth_code": "AF"}),),
     notes="Writes measurements only — specimens, samples and sites are made afterwards."))
 
 _add(Format(
