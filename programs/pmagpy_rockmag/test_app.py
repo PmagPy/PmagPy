@@ -23,7 +23,7 @@ pn = pytest.importorskip("panel")
 
 from pmagpy import forc, rockmag  # noqa: E402
 from pmagpy_rockmag import app, results, session as rs  # noqa: E402
-from pmagpy_rockmag.views import (AcSusceptibilityView, BackfieldView, ChiTView, CurieView, ForcView,  # noqa: E402
+from pmagpy_rockmag.views import (TABS, AcSusceptibilityView, BackfieldView, ChiTView, CurieView, ForcView,  # noqa: E402
                                   GoethiteView, HysteresisView, MpmsDcView, UnmixingView, VerweyView)
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "pmagpy", "test"))
@@ -852,8 +852,12 @@ class TestApp:
 
     def test_the_body_has_the_index_and_the_views(self, session):
         body = app.build_body(session)
-        assert list(body.views) == ["mpms_dc", "verwey", "goethite", "mpms_ac", "chi_t", "curie", "hys", "bcr", "unmix", "forc"]
-        assert [name for name, _ in zip(body.main._names, body.main)] == [
-            "MPMS DC", "Verwey", "Goethite", "χ AC", "χ–T", "Curie", "Hysteresis", "Backfield", "Unmixing", "FORC"]
-        assert body.views["verwey"].specimen.value == body.views["mpms_dc"].specimen.value
+        assert list(body.views) == ["mpms_dc", "mpms_ac", "chi_t", "curie", "hys", "bcr", "unmix", "forc",
+                                    "curves", "verwey", "goethite"]
+        assert [name for name, _ in zip(body.tabs._names, body.tabs)] == [
+            "MPMS DC", "χ AC", "χ–T", "Curie", "Hysteresis", "Backfield", "Unmixing", "FORC"]
+        assert body.views["verwey"].specimen.value == body.views["curves"].specimen.value
+        # the tabs of experiments the data does not have are greyed out
+        present = app.present_types(session)
+        assert body.idle == [key for key, _, _, types in TABS if not present & set(types)]
         assert body.info.app_id == "pmagpy_rockmag"

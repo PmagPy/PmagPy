@@ -24,7 +24,7 @@ from pmagpy import forc, rockmag
 from pmagpy_panel import code
 from pmagpy_panel.chooser import DirectoryChooser
 from pmagpy.pmagplotlib_interactive import style_figure
-from pmagpy_panel.theme import MUTED_STYLE, SECTION_STYLE, kpi
+from pmagpy_panel.theme import BUTTON_GROUP_CSS, MUTED_STYLE, SECTION_STYLE, kpi
 from pmagpy_panel.widgets import LayoutHold
 from . import plots
 from .results import SpecimenSave
@@ -1672,8 +1672,29 @@ class ForcView:
 
 
 # ----------------------------------------------------------------------------- the set of views
-TABS = (("mpms_dc", "MPMS DC", MpmsDcView), ("verwey", "Verwey", VerweyView), ("goethite", "Goethite", GoethiteView),
-        ("mpms_ac", "χ AC", AcSusceptibilityView), ("chi_t", "χ–T", ChiTView), ("curie", "Curie", CurieView),
-        ("hys", "Hysteresis", HysteresisView), ("bcr", "Backfield", BackfieldView), ("unmix", "Unmixing", UnmixingView),
-        ("forc", "FORC", ForcView))
-"""``(key, tab label, view class)`` in tab order. Experiment types without a view are listed in the index only."""
+class MpmsDcTab:
+    """The MPMS DC tab: the FC / ZFC / RTSIRM curves, and the Verwey transition and goethite analyses of
+    them, chosen above the plots (one tab for one kind of experiment)."""
+
+    CHOICES = (("curves", "FC / ZFC / RTSIRM curves", MpmsDcView), ("verwey", "Verwey transition", VerweyView),
+               ("goethite", "Goethite", GoethiteView))
+
+    def __init__(self, session):
+        self.views = {key: cls(session) for key, _, cls in self.CHOICES}
+        self.panels = {key: view.panel() for key, view in self.views.items()}
+        self.choice = pn.widgets.RadioButtonGroup(options={label: key for key, label, _ in self.CHOICES}, value="curves",
+                                                  button_type="primary", button_style="outline", margin=(6, 10, 4, 10),
+                                                  stylesheets=[BUTTON_GROUP_CSS])
+        self.area = pn.Column(self.panels["curves"], sizing_mode="stretch_width", margin=0)
+        self.choice.param.watch(lambda e: setattr(self.area, "objects", [self.panels[e.new]]), "value")
+
+    def panel(self) -> pn.Column:
+        return pn.Column(self.choice, self.area, sizing_mode="stretch_width")
+
+
+TABS = (("mpms_dc", "MPMS DC", MpmsDcTab, ("mpms_dc",)), ("mpms_ac", "χ AC", AcSusceptibilityView, ("mpms_ac",)),
+        ("chi_t", "χ–T", ChiTView, THERMOMAG_TYPES), ("curie", "Curie", CurieView, THERMOMAG_TYPES),
+        ("hys", "Hysteresis", HysteresisView, ("hys",)), ("bcr", "Backfield", BackfieldView, ("bcr",)),
+        ("unmix", "Unmixing", UnmixingView, ("bcr",)), ("forc", "FORC", ForcView, ("forc",)))
+"""``(key, tab label, view class, the experiment types it shows)`` in tab order. A tab whose types are not in the
+data is greyed out. Experiment types without a view are listed in the index only."""
