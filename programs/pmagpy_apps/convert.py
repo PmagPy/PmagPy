@@ -43,7 +43,7 @@ import panel as pn
 from pmagpy import magic_project as mp
 from pmagpy.convert_registry import (FORMATS, MAGIC_TABLES, NEW_FOLDER, REPLACE, SHAPING_FIELDS, Format, already_converted,  # noqa: F401
                                      convert_files, dated_folder, defaults_used, directory_inputs, lab_folder, log_name,
-                                     record_conversion, where_choices, printed_warnings)
+                                     record_conversion, where_choices, printed_warnings, suggest_naming)
 from pmagpy.magic_metadata import BACKUP_DIR
 from pmagpy_panel import datasets
 from pmagpy_panel.forms import Form
@@ -125,6 +125,9 @@ class ConvertView:
                                             description="Every file chosen goes through the converter; the tables are combined.")
         self.notes = pn.pane.HTML("", sizing_mode="stretch_width")
         self.form = Form()
+        # how the naming fields were filled in from the specimen names, under the form
+        self.naming_note = pn.pane.HTML("", sizing_mode="stretch_width", margin=(0, 10, 0, 10))
+        self._named: set = set()                 # the naming fields filled in from the names
         self.append = pn.widgets.Checkbox(name="Add to existing tables", value=False, margin=(12, 10, 5, 10))
         self.run_btn = pn.widgets.Button(name="Convert", button_type="success", width=130, margin=(5, 10, 5, 10))
         # files the log says are in the tables already: left out of an "add", unless asked for again
@@ -335,6 +338,7 @@ class ConvertView:
     def _choice_changed(self) -> None:
         """Another format, file or "add": nothing waits to be confirmed, and the files converted before are named."""
         self._cancel_confirm()
+        self._suggest_naming()
         done = self._already_in() if self.fmt is not None and self.append.visible and self.append.value else []
         self.done_note.visible = self.again.visible = bool(done)
         if done:
@@ -346,6 +350,37 @@ class ConvertView:
             self.done_note.object = f'<div style="{MUTED_STYLE}">{text}</div>'
         else:
             self.again.value = False
+
+    def _suggest_naming(self) -> None:
+        """Fill in the naming convention and the specimen characters from the chosen files' specimen names.
+
+        Only fields the analyst has not set by hand are filled in, and only when the names leave no doubt
+        (:func:`pmagpy.convert_registry.suggest_naming`); the line under the form says what was read.
+        """
+        self.naming_note.object = ""
+        self._named = set()
+        fmt = self.fmt
+        if fmt is None or not {"samp_con", "specnum"} <= set(self.form.widgets):
+            return
+        settings, example = suggest_naming(fmt, self._chosen_paths())
+        if not settings:
+            return
+        filled = []
+        for name, value in settings.items():
+            if name in self.form.touched:
+                continue
+            self.form.widgets[name].value = value
+            self.form.touched.discard(name)          # filled in, not set by hand: another choice of files may change it
+            filled.append(name)
+        self._named = set(filled)                    # not defaults: read from the names
+        if not filled:
+            return
+        specnum, code = settings["specnum"], settings["samp_con"]
+        sample = example[:-specnum] if specnum else example
+        site = sample.split("-" if code == "2" else ".")[0]
+        self.naming_note.object = (f'<div style="{MUTED_STYLE};margin:0 0 6px">Naming read from the specimen names: '
+                                   f'{html.escape(example)} is specimen {html.escape(example)}, sample {html.escape(sample)}, '
+                                   f'site {html.escape(site)}.</div>')
 
     def _cancel_confirm(self) -> None:
         self._confirming = False
@@ -433,7 +468,7 @@ class ConvertView:
                 target = dated_folder(folder)
                 extra = {"magic_dir": tables}
         self._cancel_confirm()
-        values, given = self.form.values(), set(self.form.touched)
+        values, given = self.form.values(), set(self.form.touched) | self._named
         self.run_btn.disabled = True
         self.advice.visible = False
         loop = asyncio.get_running_loop()
@@ -527,7 +562,7 @@ class ConvertView:
         import tempfile
         scratch = tempfile.mkdtemp(prefix="pmagpy_preview_")
         inputs = [self.folder] if fmt.takes_directory else [os.path.join(self.folder, n) for n in self.files.value]
-        values, given = self.form.values(), set(self.form.touched)
+        values, given = self.form.values(), set(self.form.touched) | self._named
         self.preview_btn.disabled = True
         self.advice.visible = False
         self._say(f"Converting with {html.escape(fmt.label)} into a scratch folder …")
@@ -617,6 +652,7 @@ class ConvertView:
             pn.Row(self.format, self.files, sizing_mode="stretch_width", margin=(10, 0, 0, 0)),
             self.notes,
             self.form.panel(),
+            self.naming_note,
             pn.Row(self.run_btn, self.preview_btn, self.append, sizing_mode="stretch_width", margin=(8, 0, 0, 0)),
             self.done_note, self.again, self.where,
             self.message, self.advice, self.validation, self.validation_btn, self.log_fold,
