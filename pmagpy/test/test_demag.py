@@ -605,6 +605,19 @@ class TestBestFitVectors:
         assert len(vectors) == 2
         assert vectors[0] == pytest.approx(vectors[1], abs=0.1)
 
+    def test_planes_alone_meet_on_the_side_their_paths_end(self, study):
+        """Two circles cross twice; the last demagnetization steps choose the intersection (pmag.dolnp, PR #1130)."""
+        if not hasattr(pmag, "lnp_start_vector"):
+            pytest.skip("this pmag.dolnp starts planes alone from a fixed direction")
+        planes = [{"dir_dec": 90.0, "dir_inc": 0.0, "dir_type": "p", "end_dec": 10.0, "end_inc": 50.0},
+                  {"dir_dec": 0.0, "dir_inc": -30.0, "dir_type": "p", "end_dec": 340.0, "end_inc": 55.0}]
+        for dec, inc in plane_best_fit_vectors(planes):
+            assert inc > 0 and pmag.angle([dec, inc], [0.0, 60.0])[0] < 5
+        # the means pass each plane's last step, in the mean's coordinates, to pmag.dolnp
+        rows = study.mean_directions("site", COORD_GEOGRAPHIC, "A")
+        measured = rows[rows["site"].isin(study.names_at("site")) & (rows["dir_n_specimens_planes"] > 0)]
+        assert len(measured) and measured["end_dec"].notna().all()
+
     def test_mcmurdo_planes_resolve_towards_their_site_mean(self, mcmurdo):
         mcmurdo.clear_components()
         mcmurdo.load_components_from_specimens_table()

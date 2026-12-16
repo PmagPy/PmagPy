@@ -391,8 +391,10 @@ def plane_best_fit_vectors(records) -> List[Tuple[float, float]]:
     Returns:
         (dec, inc) per plane, in the order the planes appear in ``records``;
         empty when the set holds no plane. A set of planes alone has no mean
-        to converge on: MM88 starts the iteration from a fixed direction, and
-        that is what pmag.dolnp does for the mean as well.
+        to converge on: the iteration starts where ``pmag.dolnp`` starts it,
+        from the planes' last demagnetization steps (``end_dec``/``end_inc``)
+        where this PmagPy's dolnp reads them (``pmag.lnp_start_vector``),
+        else from a fixed direction.
     """
     if not records:
         return []
@@ -415,13 +417,31 @@ def _lnp_vectors(records) -> tuple[np.ndarray, np.ndarray]:
     lines_sum = np.asarray(lines_sum, dtype=float)
     if not n_planes:
         return lines_sum, np.zeros((0, 3))
-    if n_lines == 0:
+    if hasattr(pmag, "lnp_start_vector"):
+        # without lines, from the planes' last demagnetization steps (end_dec/end_inc), as pmag.dolnp starts
+        start = list(np.asarray(pmag.lnp_start_vector(records, lines_sum if n_lines else None), dtype=float))
+    elif n_lines == 0:
         start = list(np.asarray(pmag.dir2cart([180., -45., 1.]), dtype=float).ravel())
     else:
         start = list(lines_sum / np.linalg.norm(lines_sum))
     # calculate_best_fit_vectors returns one vector per pole, in the order of `poles`
     vectors = pmag.calculate_best_fit_vectors(list(poles), list(lines_sum), start, n_planes)
     return lines_sum, np.asarray(vectors, dtype=float).reshape(-1, 3)
+
+
+def _end_direction(records) -> tuple[float, float]:
+    """The direction of the resultant of the planes' end directions (``end_dec``/``end_inc``); NaN without any."""
+    total = np.zeros(3)
+    for rec in records:
+        if rec.get("dir_type") != "p":
+            continue
+        dec, inc = _to_float(rec.get("end_dec")), _to_float(rec.get("end_inc"))
+        if np.isfinite(dec) and np.isfinite(inc):
+            total += np.asarray(pmag.dir2cart([dec, inc, 1.0]), dtype=float).ravel()
+    if not total.any():
+        return np.nan, np.nan
+    dec, inc = pmag.cart2dir(list(total))[:2]
+    return float(dec), float(inc)
 
 
 def lnp_resultant(records) -> float:
@@ -1415,7 +1435,8 @@ class DemagData:
 
     def _read_stored_only(self) -> pd.DataFrame:
         columns = ["specimen", "sample", "site", "location", "dir_comp", "dir_tilt_correction", "dir_dec", "dir_inc",
-                   "dir_type", "method_codes", "result_quality", *self.STORED_STAT_COLUMNS]
+                   "dir_type", "method_codes", "result_quality", *self.STORED_STAT_COLUMNS,
+                   "dir_bfv_dec", "dir_bfv_inc"]
         empty = pd.DataFrame(columns=columns)
         spec_df = self._table("specimens")
         if spec_df is None or not {"specimen", "dir_dec", "dir_inc", "method_codes"} <= set(spec_df.columns):
@@ -1472,6 +1493,8 @@ class DemagData:
         quality = rows["result_quality"] if "result_quality" in rows.columns else pd.Series("g", index=rows.index)
         out["result_quality"] = ["b" if str(q).strip() == "b" else "g" for q in quality]
         for col in self.STORED_STAT_COLUMNS:
+            out[col] = pd.to_numeric(rows[col], errors="coerce").values if col in rows.columns else np.nan
+        for col in ("dir_bfv_dec", "dir_bfv_inc"):   # a stored plane's direction: where its mean may start
             out[col] = pd.to_numeric(rows[col], errors="coerce").values if col in rows.columns else np.nan
         if "dir_mad_anc" in rows.columns:          # an anchored line's MAD, shown with the others
             out["dir_mad_free"] = out["dir_mad_free"].fillna(
@@ -1997,11 +2020,13 @@ class DemagData:
                 continue                                # a site not chosen for this component's pole
             if not getattr(spec, level):                # no sample/site/location to average into
                 continue
+            end_dec, end_inc = self._end_of(r, coord)
             rows.append({"group": getattr(spec, level), "sample": spec.sample, "site": spec.site,
                          "location": spec.location, "dir_comp": r.dir_comp,
                          "dir_dec": r.dir_dec, "dir_inc": r.dir_inc,
                          "dir_tilt_correction": coord, "method_codes": r.method_codes,
-                         "dir_type": r.direction_type, "specimen": r.specimen, "stored": False})
+                         "dir_type": r.direction_type, "specimen": r.specimen, "stored": False,
+                         "end_dec": end_dec, "end_inc": end_inc})
         # the interpretations of specimens without measurements here, as specimens.txt stores them
         for r in self._stored_for_means(coord, component, include_bad).to_dict("records"):
             if not r[level] or (r["site"], r["dir_comp"]) in failing_sites:
@@ -2011,7 +2036,8 @@ class DemagData:
             rows.append({"group": r[level], "sample": r["sample"], "site": r["site"], "location": r["location"],
                          "dir_comp": r["dir_comp"], "dir_dec": r["dir_dec"], "dir_inc": r["dir_inc"],
                          "dir_tilt_correction": coord, "method_codes": r["method_codes"],
-                         "dir_type": r["dir_type"], "specimen": r["specimen"], "stored": True})
+                         "dir_type": r["dir_type"], "specimen": r["specimen"], "stored": True,
+                         "dir_bfv_dec": r.get("dir_bfv_dec", np.nan), "dir_bfv_inc": r.get("dir_bfv_inc", np.nan)})
         if not rows:
             return pd.DataFrame()
         df = pd.DataFrame(rows)
@@ -2046,6 +2072,7 @@ class DemagData:
                    "dir_n_samples": len(set(grp["sample"])),
                    "stored_specimens": ":".join(grp.loc[grp["stored"], "specimen"]),
                    "site": grp["site"].iloc[0], "location": grp["location"].iloc[0]}
+            rec["end_dec"], rec["end_inc"] = _end_direction(recs)
             if level == "site":
                 rec["samples"] = ":".join(dict.fromkeys(grp["sample"]))
             elif level == "location":
@@ -2063,6 +2090,20 @@ class DemagData:
                 rec.update(self._vgp(rec, *self.site_coords[site_for_vgp]))
             out.append(rec)
         return pd.DataFrame(out)
+
+    def _end_of(self, result: DirectionResult, coord: int) -> tuple[float, float]:
+        """The direction of the last step of a plane fit (its imax) in ``coord``; NaN for a line.
+
+        A plane's great circle runs through its demagnetization path, whose
+        last step points the way the remanence is heading on the circle: it
+        settles which of two intersections of circles is the direction
+        (``pmag.lnp_start_vector``).
+        """
+        if result.direction_type != "p":
+            return np.nan, np.nan
+        dec_col, inc_col = COORD_COLUMNS[coord]
+        step = self.specimens[result.specimen].steps.iloc[result.imax]
+        return _to_float(step[dec_col]), _to_float(step[inc_col])
 
     def _with_vgps(self, df: pd.DataFrame, coord: int) -> pd.DataFrame:
         """``vgp_lon``/``vgp_lat`` of each line of a frame of directions (with ``site``), where they can be formed."""
@@ -2121,9 +2162,11 @@ class DemagData:
                 continue
             spec = self.specimens[r.specimen]
             key = (getattr(spec, level), r.dir_comp)
+            end_dec, end_inc = self._end_of(r, coord)
             groups.setdefault(key, []).append(
                 {"dir_dec": r.dir_dec, "dir_inc": r.dir_inc, "dir_type": r.direction_type,
-                 "dir_tilt_correction": coord, "method_codes": r.method_codes, "specimen": r.specimen})
+                 "dir_tilt_correction": coord, "method_codes": r.method_codes, "specimen": r.specimen,
+                 "end_dec": end_dec, "end_inc": end_inc})
         # stored-only interpretations take part in the group's mean, so they place its planes as well;
         # their own rows are kept as stored, so only the re-fitted planes are returned
         for r in self._stored_for_means(coord, None, include_bad).to_dict("records"):
@@ -2131,7 +2174,8 @@ class DemagData:
                 groups.setdefault((r[level], r["dir_comp"]), []).append(
                     {"dir_dec": r["dir_dec"], "dir_inc": r["dir_inc"], "dir_type": r["dir_type"],
                      "dir_tilt_correction": coord, "method_codes": r["method_codes"], "specimen": r["specimen"],
-                     "stored": True})
+                     "stored": True, "dir_bfv_dec": r.get("dir_bfv_dec", np.nan),
+                     "dir_bfv_inc": r.get("dir_bfv_inc", np.nan)})
         out = {}
         for (_, comp_name), recs in groups.items():
             planes = [rec for rec in recs if rec["dir_type"] == "p"]
@@ -2186,7 +2230,8 @@ class DemagData:
             # intersection) and enters as one.
             recs = [{"dir_dec": m["dir_dec"], "dir_inc": m["dir_inc"], "dir_tilt_correction": coord,
                      "dir_type": "p" if _is_lone_plane(m) else "l",
-                     "vgp_lon": m.get("vgp_lon", np.nan), "vgp_lat": m.get("vgp_lat", np.nan)}
+                     "vgp_lon": m.get("vgp_lon", np.nan), "vgp_lat": m.get("vgp_lat", np.nan),
+                     "end_dec": m.get("end_dec", np.nan), "end_inc": m.get("end_inc", np.nan)}
                     for _, m in grp.iterrows()]
             reversed_perc = 0.0
             if level == "location" and (common_polarity or flip):
@@ -2208,6 +2253,7 @@ class DemagData:
                    "location": grp["location"].iloc[0] if "location" in grp else group,
                    "method_codes": _join_codes(set(c for mc in grp["method_codes"] for c in _codes(mc))
                                                | {"DE-FM-LP" if any(r["dir_type"] == "p" for r in recs) else "DE-FM"})}
+            rec["end_dec"], rec["end_inc"] = _end_direction(recs)
             if level == "location" and "dir_n_samples" in grp:
                 rec["dir_n_samples"] = int(grp["dir_n_samples"].sum())
             if level == "site":
@@ -2549,7 +2595,7 @@ class DemagData:
                 means[col] = pd.to_numeric(means[col], errors="coerce").round(4 if col == "dir_r" else 1)
         if "dir_k" in means.columns:
             means["dir_k"] = means["dir_k"].replace([np.inf], np.nan)
-        internal = ["reversed_perc", "stored_specimens"]     # helper columns of mean_directions, not MagIC columns
+        internal = ["reversed_perc", "stored_specimens", "end_dec", "end_inc"]   # helper columns, not MagIC columns
         if level == "sample":           # sample coordinates and VGPs belong to sites, never to sample rows
             internal += ["lat", "lon", "location", "vgp_lat", "vgp_lon", "vgp_dp", "vgp_dm"]
         means = means.drop(columns=[c for c in internal if c in means.columns])
