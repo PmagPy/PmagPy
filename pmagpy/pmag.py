@@ -9000,8 +9000,12 @@ def docustom(lon, lat, alt, gh):
     ----------
     lon : east longitude in degrees (0 to 360 or -180 to 180)
     lat : latitude in degrees (-90 to 90)
-    alt : height above mean sea level in km (itype = 1 assumed)
-    gh : list of gauss coefficients
+    alt : height above the WGS84 ellipsoid in km (geodetic coordinates,
+          itype = 1); within about 0.1 km of height above sea level
+    gh : list of gauss coefficients ordered g10, g11, h11, g20, ..., for
+         every degree up to the maximum degree N: N(N + 2) coefficients (120
+         for degree 10, 195 for degree 13). pmag.read_gh_file reads them from
+         a file of l m g h rows.
     
     Returns
     -------
@@ -9015,12 +9019,50 @@ def docustom(lon, lat, alt, gh):
     >>> gh = pmag.doigrf(30,70,10,2022,coeffs=True)
     >>> pmag.docustom(30,70,10,gh)
     (10025.394015333486, 2816.456251419654, 53146.727473256484, 54157.322608262686)
+
+    Raises
+    ------
+    ValueError
+        If gh does not hold N(N + 2) coefficients for some degree N >= 1
+        (magsyn would otherwise ignore the coefficients of an incomplete
+        last degree).
     """
+    nmax = int(np.floor(np.sqrt(len(gh) + 1))) - 1
+    if nmax < 1 or nmax * (nmax + 2) != len(gh):
+        raise ValueError(
+            "gh must hold the coefficients of complete degrees, N(N + 2) of "
+            "them (3, 8, 15, ..., 120 for degree 10, 195 for degree 13); "
+            "got {}".format(len(gh)))
     model, date, itype = 0, 0, 1
     sv = np.zeros(4*len(gh))
     colat = 90. - lat
     x, y, z, f = magsyn(gh, sv, model, date, itype, alt, colat, lon)
     return x, y, z, f
+
+
+def read_gh_file(ghfile):
+    """
+    Reads Gauss coefficients from a file with one row per (l, m) term.
+
+    Parameters
+    ----------
+    ghfile : path to a whitespace-delimited file of l m g h rows (degree,
+        order, g and h in nT), ordered by l and then m, with a row for every
+        m from 0 to l. The h of m = 0 rows is ignored (it is zero by
+        definition); pmag.unpack gives rows in this form.
+
+    Returns
+    -------
+    gh : list of coefficients ordered g10, g11, h11, g20, ..., as docustom
+        and magsyn take them
+    """
+    lmgh = np.atleast_2d(np.loadtxt(ghfile))
+    gh = []
+    for l, m, g, h in lmgh[:, :4]:
+        gh.append(g)
+        if m != 0:
+            gh.append(h)
+    return gh
 
 
 def doigrf(lon, lat, alt, date, **kwargs):
@@ -9033,7 +9075,8 @@ def doigrf(lon, lat, alt, date, **kwargs):
     ----------
     lon : east longitude in degrees (0 to 360 or -180 to 180)
     lat : latitude in degrees (-90 to 90)
-    alt : height above mean sea level in km (itype = 1 assumed)
+    alt : height above the WGS84 ellipsoid in km (geodetic coordinates,
+          itype = 1); within about 0.1 km of height above sea level
     date : Required date in years and decimals of a year (A.D.)
 
     Optional Parameters
@@ -9307,6 +9350,9 @@ def magsyn(gh, sv, b, date, itype, alt, colat, elong):
 # nmax*(nmax + 2) coefficients (degree 10: 120; degree 13: 195).
 # npq: number of (n, m) terms with 0 <= m <= n <= nmax (66 for degree 10).
     nmax = int(np.floor(np.sqrt(len(gh) + 1))) - 1
+    if nmax < 1:
+        raise ValueError("magsyn needs at least the 3 degree-1 coefficients; "
+                         "got {}".format(len(gh)))
     npq = (nmax + 1) * (nmax + 2) // 2
     p = np.zeros((npq), 'f')
     q = np.zeros((npq), 'f')

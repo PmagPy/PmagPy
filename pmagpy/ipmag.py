@@ -74,7 +74,8 @@ def igrf(input_list, mod='', ghfile=""):
                 - ggf100k (Panovska et al., 2018) [only dates from -98050 to 1990 allowed]
             arch3k, cals3k, cals10k.1b and pfm9k are constrained to agree
             with gufm1 (Jackson et al., 2000) for the past four centuries
-        gh : path to file with l m g h data
+        ghfile : path to a file of l m g h rows, one per (l, m) term ordered
+            by l and then m (see pmag.read_gh_file); sets mod to 'custom'
 
     Returns:
         igrf_array 
@@ -90,13 +91,7 @@ def igrf(input_list, mod='', ghfile=""):
         Intensity: 48741.985 nT
     """
     if ghfile != "":
-        lmgh = np.loadtxt(ghfile)
-        gh = []
-        lmgh = np.loadtxt(ghfile).transpose()
-        gh.append(lmgh[2][0])
-        for i in range(1, lmgh.shape[1]):
-            gh.append(lmgh[2][i])
-            gh.append(lmgh[3][i])
+        gh = pmag.read_gh_file(ghfile)
         if len(gh) == 0:
             print('no valid gh file')
             return
