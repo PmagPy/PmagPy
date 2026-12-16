@@ -149,6 +149,11 @@ class Format:
             converters read the ``specimens.txt`` made from the LIMS sample file).
         prepare: turns the canonical values into extra keyword arguments when a
             plain rename will not do (``generic``'s naming lists).
+        prepare_file: for a format converted one file at a time, the keyword
+            arguments for one file, as ``prepare_file(path, values, kwargs)``: what
+            the file itself shows (a PMD file exported by Remasoft). Raises
+            :class:`NotConverted` for a file that must not be converted with the
+            values given; what it prints goes to the log.
         replaces: tables in which this format's rows *replace* the rows already
             naming the same sample or site when the tables are combined — the
             placeholder a measurement converter wrote for a sample (azimuth 90,
@@ -182,6 +187,7 @@ class Format:
     takes_directory: bool = False
     needs: Dict[str, str] = field(default_factory=dict)
     prepare: Optional[Callable[[dict], dict]] = None
+    prepare_file: Optional[Callable[[str, dict, dict], dict]] = None
     replaces: Tuple[str, ...] = ()
     examples: Tuple[Tuple[str, dict], ...] = ()
     notes: str = ""
@@ -211,6 +217,11 @@ class ConversionResult:
     warnings: List[str] = field(default_factory=list)         # what to look at in the result (see naming_warning)
     naming: str = ""                                          # how the names were read (see naming_note)
     replaced: List[str] = field(default_factory=list)         # what files converted again replaced (see convert_files)
+    orientations: List[str] = field(default_factory=list)     # samples files gave different orientations (see orientation_conflicts)
+
+
+class NotConverted(ValueError):
+    """A file the registry does not pass to its converter with the values given; the message says why."""
 
 
 # ----- the shared fields ------------------------------------------------------------------
@@ -328,7 +339,11 @@ def run_one(fmt: Format, input_path: str, values: dict, out_dir: str, magic_dir:
     log = io.StringIO()
     try:
         with contextlib.redirect_stdout(log):
+            if fmt.prepare_file and not isinstance(input_path, (list, tuple)):
+                kwargs = fmt.prepare_file(input_path, values, kwargs)
             result = fmt.function(**kwargs)
+    except NotConverted as err:
+        return False, str(err), log.getvalue()
     except Exception as err:                      # the converters raise on malformed files; say which
         return False, f"{err.__class__.__name__}: {err}", log.getvalue()
     ok, message = _normalise(result)
@@ -1356,7 +1371,8 @@ def recognise_files(names: Sequence[str], directory: str = "") -> Tuple[str, Dic
     It is certain when every file recognised was recognised from its content or from an extension only one
     format uses, and they are all of one format (or of the one that has to be converted first, an orientation
     file before the lab files). A guess from an extension several formats use, or a folder whose files are of
-    two lab formats, is not.
+    two lab formats, is not. PMD files beside .rs3 files of the same names (Remasoft's exports of them) leave
+    the .rs3 files the format.
     """
     roles: Dict[str, str] = {}
     lower = {n: n.lower() for n in names}
@@ -1384,6 +1400,11 @@ def recognise_files(names: Sequence[str], directory: str = "") -> Tuple[str, Dic
             recognised.setdefault(key, []).append(n)
     if not recognised:
         return "", {}, False
+    # PMD files exported by Remasoft beside the .rs3 files they came from: the .rs3 files are the ones to convert
+    if "rs3" in recognised and "pmd" in recognised:
+        stems = {os.path.splitext(n)[0].lower() for n in recognised["rs3"]}
+        if all(os.path.splitext(n)[0].lower() in stems for n in recognised["pmd"]):
+            del recognised["pmd"]
     # what has to be converted first goes before the format most of the files are in
     first = next((k for k in ("rennes", "orient", "iodp_samples") if k in recognised), "")
     key = first or max(recognised, key=lambda k: len(recognised[k]))
@@ -1592,18 +1613,111 @@ _add(Format(
     extensions=(".dat", ".txt"),
     examples=(("ldeo_magic/ldeo_magic_example.dat", {"codelist": ["AF"]}),)))
 
+def remasoft_export(path: str) -> bool:
+    """Whether a PMD file was exported by AGICO's Remasoft: its first line is "JR6 file"."""
+    try:
+        with open(path, "rb") as fh:
+            first = fh.readline(64)
+    except OSError:
+        return False
+    return first.decode("latin-1").strip() == "JR6 file"
+
+
+#: the Remasoft orientation parameters whose orientation can be recovered from a PMD export
+REMASOFT_RECOVERABLE = "12 90 12 0"
+
+
+def _rs3_beside(path: str) -> str:
+    """The .rs3 file of the same name in the folder of ``path`` (any case of the extension); '' if none."""
+    folder, stem = os.path.dirname(path), os.path.splitext(os.path.basename(path))[0]
+    try:
+        names = os.listdir(folder or ".")
+    except OSError:
+        return ""
+    found = [n for n in names if n.lower() == f"{stem.lower()}.rs3"]
+    return os.path.join(folder, found[0]) if found else ""
+
+
+def _same_as_rs3(path: str, head: dict, tolerance: float = 0.5) -> bool:
+    """Whether a PMD file exported by Remasoft with parameters 12 90 12 0 holds the orientation and bedding of
+    the .rs3 header ``head``: a = SDec + 180, b = −SInc, s = BDec, d = BInc (an .rs3 file without them: True)."""
+    rs3 = _numbers([head.get(k) or "" for k in ("SDec", "SInc", "BDec", "BInc")])
+    if rs3 is None:
+        return True
+    try:
+        with open(path, "rb") as fh:
+            line = fh.read(4096).decode("latin-1").replace("\r\n", "\n").replace("\r", "\n").split("\n")[1]
+        a, b, s, d = convert._pmd_header(line)[1]
+    except (OSError, IndexError, ValueError):
+        return True
+    expected = ((rs3[0] + 180.) % 360., -rs3[1], rs3[2] % 360., rs3[3])
+    return all(abs((x - y + 180.) % 360. - 180.) <= tolerance for x, y in zip((a % 360., b, s % 360., d), expected))
+
+
+def _pmd_file(path: str, values: dict, kwargs: dict) -> dict:
+    """The Remasoft orientation parameters for one PMD file, given only to a file exported by Remasoft.
+
+    A Remasoft export holds the angles entered in Remasoft, not the PMD orientation, and the
+    directions stored in it were calculated from them as if they were: converted as written, the
+    geographic directions are wrong and the stored ones agree with them. The parameters P1–P4 are
+    taken from the .rs3 file of the same name beside it, or from the form; without either the file
+    is not converted. With the .rs3 file, an export whose P1–P4 are other than 12 90 12 0, whose
+    bed is overturned (written by Remasoft as the upright bed), or whose orientation is not the
+    one in the .rs3 file (exported before it was entered) is not converted either: the .rs3
+    file holds what the export lost.
+    """
+    kwargs = {k: v for k, v in kwargs.items() if k != "agico_parameters"}
+    if not remasoft_export(path):
+        return kwargs
+    name = os.path.basename(path)
+    rs3 = _rs3_beside(path)
+    if rs3:
+        try:
+            head = convert._rs3_read_file(rs3)[0]
+        except (OSError, ValueError):
+            head = {}
+        parameters = " ".join(str(head.get(p, "")).strip() for p in ("P1", "P2", "P3", "P4")).split()
+        if len(parameters) == 4:
+            parameters = " ".join(parameters)
+            if parameters != REMASOFT_RECOVERABLE:
+                raise NotConverted(f"{name}: exported by Remasoft with orientation parameters {parameters} (from the "
+                                   f".rs3 file of the same name), from which the PMD file's orientation cannot be "
+                                   f"recovered. Convert the .rs3 files.")
+            if (_numbers([head.get("BInc") or "0"]) or [0])[0] > 90:
+                raise NotConverted(f"{name}: the .rs3 file of the same name gives an overturned bed, which the "
+                                   f"Remasoft export writes as upright. Convert the .rs3 files.")
+            if not _same_as_rs3(path, head):
+                raise NotConverted(f"{name}: the orientation or bedding in this Remasoft export is not the one in "
+                                   f"the .rs3 file of the same name (exported before the orientation was entered "
+                                   f"or changed). Convert the .rs3 files.")
+            print(f"-I- {name}: exported by Remasoft; orientation parameters {parameters} from "
+                  f"{os.path.basename(rs3)}")
+            return {**kwargs, "agico_parameters": parameters}
+    given = str(values.get("agico_parameters") or "").strip()
+    if not given:
+        raise NotConverted(f"{name}: exported by Remasoft (first line \"JR6 file\"). Its orientation is the "
+                           "angles entered in Remasoft, and the directions stored in it were calculated from them as "
+                           "PMD angles, so neither is right as written. Set “Remasoft orientation parameters” to the "
+                           "project's P1–P4, or convert the .rs3 files.")
+    return {**kwargs, "agico_parameters": given}
+
+
 _add(Format(
     "pmd", "PMD (Enkin)", convert.pmd,
     fields=(LOCATION, SAMP_CON, SPECNUM, LAT, LON, NOAVE, METH_CODE,
             Field("dmg", "choice", "Demagnetization", "When the file does not say (PAL files are thermal).",
                   choices=(("", "read from the file"), ("af", "AF"), ("t", "thermal"))),
             Field("agico_parameters", "choice", "Remasoft orientation parameters",
-                  "For files exported by AGICO Remasoft (first line \"JR6 file\"): the project's P1-P4. "
-                  "Only 12 90 12 0 can be recovered; otherwise convert the .rs3 files.",
-                  choices=(("", "not given"), ("12 90 12 0", "12 90 12 0")))),
+                  "For PMD files exported by AGICO Remasoft (first line \"JR6 file\") with no .rs3 file of the "
+                  "same name beside them: the project's P1–P4. Only 12 90 12 0 can be recovered; otherwise "
+                  "convert the .rs3 files.",
+                  choices=(("", "from the .rs3 file of the same name"), (REMASOFT_RECOVERABLE, REMASOFT_RECOVERABLE)))),
+    prepare_file=_pmd_file,
     extensions=(".pmd",),
     examples=(("pmd_magic/UCSC/PMD/ss0207a.pmd", {}), ("pmd_magic/IPGP/0110C.PMD", {}), ("pmd_magic/IPGP/0210C.pmd", {})),
-    notes="One .pmd file per specimen; choose them all."))
+    notes="One .pmd file per specimen; choose them all. A PMD file exported by Remasoft (first line \"JR6 file\") "
+          "is converted with the orientation parameters P1–P4 of the .rs3 file of the same name beside it, or "
+          "those set below; without either it is not converted."))
 
 _add(Format(
     "jr6_jr6", "JR6 (.jr6)", convert.jr6_jr6,

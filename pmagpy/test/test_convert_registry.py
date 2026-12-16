@@ -369,6 +369,34 @@ class TestConvertFiles:
         assert "1 of 2 files converted" in result.message and "1 failed" in result.message
         assert "── AF.jr6" in result.log and "── junk.jr6" in result.log
 
+    def test_a_remasoft_pmd_export_takes_its_parameters_from_the_rs3_file(self, tmp_path):
+        # IVB0101.pmd (Siravo et al.) holds a=43 b=-58 s=227 d=90: SDec 223, SInc 58, BDec 227, BInc 90 entered
+        # in Remasoft with P1-P4 12 90 12 0; read as PMD angles its geographic directions are ~130° off
+        folder = tmp_path / "in"
+        folder.mkdir()
+        pmd = folder / "IVB0101.pmd"
+        shutil.copy(example_path("pmd_magic/IvreaVerbano/ossola_AF/IVB0101.pmd"), pmd)
+        pmd_fmt = reg.FORMATS["pmd"]
+        alone = reg.convert_files(pmd_fmt, [str(pmd)], {}, str(tmp_path / "a"))
+        assert not alone.ok and "“Remasoft orientation parameters”" in alone.failed[0][1]
+
+        def rs3(parameters):
+            (folder / "IVB0101.rs3").write_text(
+                "Name      Site      Latitude  Longitude  Height    Rock           Age  Fm SDec  SInc  BDec  BInc  "
+                "FDec  FInc  P1 P2 P3 P4 Note\n"
+                "IVB0101" + " " * 67 + f"223   58    227   90                {parameters}      \n"
+                "ID Step[mT]         M[A/m]   Dsp   Isp   Dge   Ige   Dtc   Itc   Dfc   Ifc   Prec    K[e-06 SI] "
+                "Limit1    Limit2    Note      \n")
+        rs3("12 90 12 0")
+        beside = reg.convert_files(pmd_fmt, [str(pmd)], {}, str(tmp_path / "b"))
+        assert beside.ok, beside.log
+        sample = read_table(tmp_path / "b" / "samples.txt").iloc[0]
+        assert (float(sample["azimuth"]), float(sample["dip"])) == (223, -32)
+        rs3("12 90 12 90")
+        other = reg.convert_files(pmd_fmt, [str(pmd)], {"agico_parameters": "12 90 12 0"}, str(tmp_path / "c"))
+        assert not other.ok and "12 90 12 90" in other.failed[0][1]
+        assert reg.recognise_files(["IVB0101.pmd", "IVB0101.rs3"], str(folder))[0] == "rs3"
+
     def test_nothing_chosen(self, tmp_path):
         assert not reg.convert_files(reg.FORMATS["sio"], [], {}, str(tmp_path)).ok
 
