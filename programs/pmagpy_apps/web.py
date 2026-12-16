@@ -30,11 +30,12 @@ import json
 import os
 import re
 import shutil
+import sys
 import tempfile
 import zipfile
 from datetime import date
 from typing import Dict, List
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import panel as pn
 
@@ -457,6 +458,12 @@ class WebConvert:
         self.zip_btn = pn.widgets.FileDownload(callback=self.study_zip, filename="MagIC_study.zip",
                                                label="Download study archive (.zip)", button_type="default", width=280)
         self.download_msg = pn.pane.HTML("", sizing_mode="stretch_width", min_height=22)
+        # Directions, on the same site, opens a study this page keeps in the site's storage in the browser
+        in_browser = sys.platform == "emscripten"
+        self.directions_btn = pn.widgets.Button(name="Open in Directions", button_type="primary", width=280,
+                                                visible=in_browser)
+        self.directions_btn.on_click(self.to_directions)
+        self.directions_msg = pn.pane.HTML("", sizing_mode="stretch_width", min_height=22, visible=in_browser)
 
         def step(title, note):
             return pn.pane.HTML(step_html(title, note), stylesheets=[NEEDS_CSS], sizing_mode="stretch_width")
@@ -471,8 +478,44 @@ class WebConvert:
             step("Study archive", "A .zip with the tables, the original files and the conversion log. Load it in step 1 to continue "
                  "editing, or open the unzipped folder with PmagPy."),
             self.zip_btn, self.download_msg,
+            *([step("Fits, site means and poles", "PmagPy Directions makes the specimen fits, site means and poles "
+                    "from these tables and writes them to the specimens, sites and locations tables. The study is kept "
+                    "in this browser for Directions, which opens in a new tab.")] if in_browser else []),
+            self.directions_btn, self.directions_msg,
             sizing_mode="stretch_width", max_width=1100, margin=(18, 40, 40, 40),
         )
+
+    async def to_directions(self, event=None) -> None:
+        """Keep the study's tables in the site's storage in the browser, and link to Directions opening them.
+
+        The copy is ``studies/<location and date>/`` of the site's private storage (shared by the pages of the
+        site). A copy of the same name is updated: its tables are replaced, and the session file Directions keeps
+        there, with the fits made so far, stays.
+        """
+        import js
+        import pyodide_js
+        from pyodide.ffi import to_js
+        name = self._stem()
+        say(self.directions_msg, "Keeping the study in this browser …")
+        try:
+            create = to_js({"create": True}, dict_converter=js.Object.fromEntries)
+            root = await js.navigator.storage.getDirectory()
+            studies = await root.getDirectoryHandle("studies", create)
+            target = await studies.getDirectoryHandle(name, create)
+            self._handoffs = getattr(self, "_handoffs", 0) + 1
+            mount = f"/mnt/directions_{self._handoffs}"
+            mounted = await pyodide_js.mountNativeFS(mount, target)
+            for table in sorted(os.listdir(self.study)):
+                if table in TABLE_FILES:
+                    shutil.copyfile(os.path.join(self.study, table), os.path.join(mount, table))
+            await mounted.syncfs()
+        except Exception as exc:
+            say(self.directions_msg, f"The study could not be kept in this browser: {html.escape(str(exc))}. Download the "
+                "study archive and open the unzipped folder in Directions instead.", FAIL_COLOR)
+            return
+        url = f"../directions/?study={quote(name)}"
+        say(self.directions_msg, f'<a href="{url}" target="_blank" rel="noopener">Open {html.escape(name)} in Directions</a>',
+            OK_COLOR)
 
     def _stem(self) -> str:
         """Names the downloads after the location: "Osler_2026-12-14"."""
