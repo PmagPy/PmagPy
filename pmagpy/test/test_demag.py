@@ -252,6 +252,17 @@ class TestMeansAndExport:
         plon, plat, dp, dm = pmag.dia_vgp(row["dir_dec"], row["dir_inc"], row["dir_alpha95"], row["lat"], row["lon"])
         np.testing.assert_allclose([row["vgp_lat"], row["vgp_lon"]], [plat, plon], atol=1e-6)
 
+    def test_site_k_comes_from_the_unrounded_resultant(self, study):
+        """k = (N - 1) / (N - R) of a lines-only site is the Fisher k of its fits, R not rounded first."""
+        means = study.mean_directions("site", COORD_GEOGRAPHIC, "A")
+        lines_only = means[(means["dir_n_specimens_planes"] == 0) & (means["dir_n_specimens"] >= 2)]
+        assert len(lines_only) > 5
+        fits = [r for r in study.fit_all(COORD_GEOGRAPHIC) if r.dir_comp == "A" and r.result_quality == "g"]
+        for _, row in lines_only.iterrows():
+            fm = pmag.fisher_mean([[r.dir_dec, r.dir_inc] for r in fits if study.specimens[r.specimen].site == row["site"]])
+            assert row["dir_k"] == pytest.approx(fm["k"], rel=1e-9)
+            assert row["dir_r"] == pytest.approx(fm["r"], rel=1e-12)
+
     def test_sample_means(self, dmag):
         means = dmag.mean_directions(level="sample", coord=COORD_SPECIMEN)
         assert len(means) > 100

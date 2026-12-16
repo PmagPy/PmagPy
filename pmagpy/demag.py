@@ -387,21 +387,48 @@ def plane_best_fit_vectors(records) -> List[Tuple[float, float]]:
     """
     if not records:
         return []
-    _, n_lines, poles, n_planes, lines_sum = pmag.process_data_for_mean(records, "dir_type")
-    if not n_planes:
-        return []
-    if n_lines == 0:
-        start = list(np.asarray(pmag.dir2cart([180., -45., 1.]), dtype=float).ravel())
-    else:
-        norm = float(np.sqrt(sum(c ** 2 for c in lines_sum)))
-        start = [c / norm for c in lines_sum]
-    # calculate_best_fit_vectors returns one vector per pole, in the order of `poles`
-    vectors = pmag.calculate_best_fit_vectors(list(poles), list(lines_sum), start, n_planes)
+    _, vectors = _lnp_vectors(records)
     out = []
     for vec in vectors:
         dec, inc = pmag.cart2dir(list(vec))[:2]
         out.append((float(dec), float(inc)))
     return out
+
+
+def _lnp_vectors(records) -> tuple[np.ndarray, np.ndarray]:
+    """The sum of the lines' unit vectors and the planes' best-fit vectors (MM88), as ``pmag.dolnp`` finds them.
+
+    Returns:
+        (sum of the line unit vectors, array of one unit vector per plane in
+        the order the planes appear in ``records``).
+    """
+    _, n_lines, poles, n_planes, lines_sum = pmag.process_data_for_mean(records, "dir_type")
+    lines_sum = np.asarray(lines_sum, dtype=float)
+    if not n_planes:
+        return lines_sum, np.zeros((0, 3))
+    if n_lines == 0:
+        start = list(np.asarray(pmag.dir2cart([180., -45., 1.]), dtype=float).ravel())
+    else:
+        start = list(lines_sum / np.linalg.norm(lines_sum))
+    # calculate_best_fit_vectors returns one vector per pole, in the order of `poles`
+    vectors = pmag.calculate_best_fit_vectors(list(poles), list(lines_sum), start, n_planes)
+    return lines_sum, np.asarray(vectors, dtype=float).reshape(-1, 3)
+
+
+def lnp_resultant(records) -> float:
+    """The resultant length R of a lines-and-planes set (McFadden & McElhinny, 1988) at full precision.
+
+    ``pmag.dolnp`` reports R to four decimals, and the precision parameter
+    k = (N' - 1) / (N - R) of a well-grouped set (N - R of order 1e-4) taken
+    from that R is off by up to tens of percent.
+
+    Args:
+        records: dicts with ``dir_dec``, ``dir_inc`` and ``dir_type`` ('l' or 'p').
+    """
+    if not records:
+        return np.nan
+    lines_sum, vectors = _lnp_vectors(records)
+    return float(np.linalg.norm(lines_sum + vectors.sum(axis=0)))
 
 
 def polarity_axis(directions) -> list:
@@ -763,16 +790,17 @@ POLE_CODE = "DE-VGP"
 PCA_CODE = "LP-DC4"        # IAGA DC4: principal component analysis (written to means built from PCA fits)
 
 
-def _lnp_k(lnp: dict) -> float:
+def _lnp_k(lnp: dict, r: float) -> float:
     """The precision parameter of a lines-and-planes mean, at full precision.
 
-    ``pmag.dolnp`` formats K as a whole number (k = 3.4 was written 3); this is
-    its formula, K = (N' - 1) / (N - R) with N' = lines + planes / 2 (at least
-    1.1), from the R it reports to four decimals.
+    ``pmag.dolnp`` formats K as a whole number (k = 3.4 was written 3) and R to
+    four decimals; this is its formula, K = (N' - 1) / (N - R) with
+    N' = lines + planes / 2 (at least 1.1), from the unrounded R
+    (:func:`lnp_resultant`).
     """
     n_lines = _to_float(lnp.get("n_lines"), 0.0)
     n_planes = _to_float(lnp.get("n_planes"), 0.0)
-    r, n_total = _to_float(lnp.get("R")), n_lines + n_planes
+    n_total = n_lines + n_planes
     if np.isnan(r) or n_total < 2:
         return np.nan
     n_prime = max(n_lines + 0.5 * n_planes, 1.1)
@@ -1920,11 +1948,12 @@ class DemagData:
             lnp = pmag.dolnp(recs, "dir_type")
             if not lnp:
                 continue
+            r_full = lnp_resultant(recs) if len(recs) > 1 else np.nan
             rec = {level: group, "dir_comp_name": comp_name, "dir_tilt_correction": coord,
                    "reversed_perc": reversed_perc,
                    "dir_dec": _to_float(lnp.get("dec")), "dir_inc": _to_float(lnp.get("inc")),
-                   "dir_alpha95": _to_float(lnp.get("alpha95")), "dir_k": _lnp_k(lnp),
-                   "dir_r": _to_float(lnp.get("R")),
+                   "dir_alpha95": _to_float(lnp.get("alpha95")), "dir_k": _lnp_k(lnp, r_full),
+                   "dir_r": r_full,
                    "dir_n_specimens": int(_to_float(lnp.get("n_total"), 0)),
                    "dir_n_specimens_lines": int(_to_float(lnp.get("n_lines"), 0)),
                    "dir_n_specimens_planes": int(_to_float(lnp.get("n_planes"), 0)),
@@ -2045,11 +2074,12 @@ class DemagData:
             if level == "location" and (common_polarity or flip):
                 recs, reversed_perc = _unify_records(recs, common_polarity, flip, axes.get(comp_name))
             lnp = pmag.dolnp(recs, "dir_type")
+            r_full = lnp_resultant(recs) if len(recs) > 1 else np.nan
             rec = {level: group, "dir_comp_name": comp_name, "dir_tilt_correction": coord,
                    "reversed_perc": reversed_perc,
                    "dir_dec": _to_float(lnp.get("dec")), "dir_inc": _to_float(lnp.get("inc")),
-                   "dir_alpha95": _to_float(lnp.get("alpha95")), "dir_k": _lnp_k(lnp),
-                   "dir_r": _to_float(lnp.get("R")), n_col: int(_to_float(lnp.get("n_total"), len(recs))),
+                   "dir_alpha95": _to_float(lnp.get("alpha95")), "dir_k": _lnp_k(lnp, r_full),
+                   "dir_r": r_full, n_col: int(_to_float(lnp.get("n_total"), len(recs))),
                    "dir_n_specimens_lines": int(_to_float(lnp.get("n_lines"), 0)),
                    "dir_n_specimens_planes": int(_to_float(lnp.get("n_planes"), 0)),
                    "dir_n_specimens": int(grp["dir_n_specimens"].sum()),
