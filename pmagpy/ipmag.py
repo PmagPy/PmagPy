@@ -13156,6 +13156,8 @@ def site_means_magic(dir_path=".", input_dir_path="", spec_file="specimens.txt",
             continue
         rows.append({'site': site, 'dir_comp_name': component, 'dir_tilt_correction': int(tilt),
                      'dir_dec': dec, 'dir_inc': inc, 'dir_type': 'p' if 'DE-BFP' in fit else 'l',
+                     'dir_bfv_dec': _mean_number(row.get('dir_bfv_dec')),
+                     'dir_bfv_inc': _mean_number(row.get('dir_bfv_inc')),
                      'specimen': row['specimen'], 'sample': row.get('sample', ''),
                      'codes': [code for code in codes if code.startswith('LP-')]})
     if not rows:
@@ -13179,13 +13181,16 @@ def site_means_magic(dir_path=".", input_dir_path="", spec_file="specimens.txt",
             ', '.join(missing.astype(str))))
     for (site, component, tilt), group in directions.groupby(['site', 'dir_comp_name', 'dir_tilt_correction'],
                                                             sort=False):
-        records = group[['dir_dec', 'dir_inc', 'dir_tilt_correction', 'dir_type']].to_dict('records')
+        # a plane's stored best-fit vector sets the polarity of a mean of planes (pmag.lnp_start_vector)
+        records = group[['dir_dec', 'dir_inc', 'dir_tilt_correction', 'dir_type',
+                         'dir_bfv_dec', 'dir_bfv_inc']].to_dict('records')
         specimen_lines = sum(rec['dir_type'] == 'l' for rec in records)
         specimen_planes = len(records) - specimen_lines
         if average_by == 'samples':
             records = []
             for _, sample in group.groupby('sample', sort=False):
-                sample_records = sample[['dir_dec', 'dir_inc', 'dir_tilt_correction', 'dir_type']].to_dict('records')
+                sample_records = sample[['dir_dec', 'dir_inc', 'dir_tilt_correction', 'dir_type',
+                                         'dir_bfv_dec', 'dir_bfv_inc']].to_dict('records')
                 sample_mean = pmag.dolnp(sample_records, 'dir_type')
                 single_plane = int(sample_mean['n_lines']) == 0 and int(sample_mean['n_planes']) == 1
                 records.append({'dir_dec': float(sample_mean['dec']), 'dir_inc': float(sample_mean['inc']),
