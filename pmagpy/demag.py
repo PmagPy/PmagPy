@@ -1816,11 +1816,14 @@ class DemagData:
             self._criteria_cache[key] = failing
         return self._criteria_cache[key]
 
-    def failing_groups(self, level: str, coord: int) -> set:
-        """``{(name, component name)}`` of the sample or site means that fail DE-SAMP / DE-SITE."""
+    def failing_groups(self, level: str, coord: int, site_over: str = "specimens") -> set:
+        """``{(name, component name)}`` of the sample or site means that fail DE-SAMP / DE-SITE.
+
+        ``site_over`` is what the site means judged average ('specimens' or 'samples').
+        """
         if self.criteria is None or level not in ("sample", "site"):
             return set()
-        means = self.mean_directions(level, coord, over="specimens")
+        means = self.mean_directions(level, coord, over=site_over if level == "site" else "specimens")
         if len(means) == 0:
             return set()
         fails = self._fails(means, level)
@@ -1869,7 +1872,8 @@ class DemagData:
     def mean_directions(self, level: str = "site", coord: int = COORD_GEOGRAPHIC,
                         component: Optional[str] = None, include_bad: bool = False,
                         over: str = "specimens", common_polarity: bool = True,
-                        flip: bool = False, group: Optional[str] = None) -> pd.DataFrame:
+                        flip: bool = False, group: Optional[str] = None,
+                        site_over: str = "specimens") -> pd.DataFrame:
         """Fisher means of lines and planes (McFadden & McElhinny, 1988) per group.
 
         Args:
@@ -1892,6 +1896,9 @@ class DemagData:
             flip: at the location level, report the antipode of the (unified)
                 directions — the polarity an analyst wants to report is a
                 choice the principal axis cannot make.
+            site_over: at the location level, what the site means that are
+                averaged (``over='sites'``) and judged by DE-SITE average:
+                'specimens' or 'samples', as in the sites table written.
 
         Returns:
             DataFrame with MagIC 3 style columns (``dir_dec``, ``dir_inc``,
@@ -1902,13 +1909,15 @@ class DemagData:
         if level not in ("sample", "site", "location"):
             raise ValueError(level)
         if over != "specimens":
-            means = self._mean_of_means(level, coord, component, include_bad, over, common_polarity, flip)
+            means = self._mean_of_means(level, coord, component, include_bad, over, common_polarity, flip,
+                                        site_over=site_over)
             if group is not None and len(means):
                 means = means[means[level].astype(str) == str(group)].reset_index(drop=True)
             return means
         results = self.fit_all(coord)
         failing = self.failing_components() if not include_bad else set()
-        failing_sites = self.failing_groups("site", coord) if level == "location" and not include_bad else set()
+        failing_sites = self.failing_groups("site", coord, site_over) if level == "location" and not include_bad \
+            else set()
         rows = []
         for r in results:
             if r.result_quality == "b" and not include_bad:
@@ -2048,11 +2057,18 @@ class DemagData:
         return out
 
     def _mean_of_means(self, level, coord, component, include_bad, over, common_polarity=True,
-                       flip=False) -> pd.DataFrame:
+                       flip=False, site_over: str = "specimens") -> pd.DataFrame:
+        """Means of the means of the level below: site means of sample means, location means of site means.
+
+        The counts of lines and planes are those of the specimens the lower
+        means rest on (``dir_n_specimens_lines``/``_planes``); the number of
+        lower means is ``dir_n_samples`` / ``dir_n_sites``.
+        """
         lower = {"site": "sample", "location": "site"}.get(level)
         if lower is None or over != lower + "s":
             raise ValueError(f"cannot average {over} into {level} means")
-        lower_means = self.mean_directions(lower, coord, component, include_bad, over="specimens")
+        lower_means = self.mean_directions(lower, coord, component, include_bad,
+                                           over=site_over if lower == "site" else "specimens")
         if not include_bad:                      # a mean failing its criterion stops here
             lower_means = lower_means[~self._fails(lower_means, lower)]
             if lower == "site":                  # ... as does a site not chosen for its component's pole
@@ -2089,8 +2105,8 @@ class DemagData:
                    "dir_dec": _to_float(lnp.get("dec")), "dir_inc": _to_float(lnp.get("inc")),
                    "dir_alpha95": _to_float(lnp.get("alpha95")), "dir_k": _lnp_k(lnp, r_full),
                    "dir_r": r_full, n_col: int(_to_float(lnp.get("n_total"), len(recs))),
-                   "dir_n_specimens_lines": int(_to_float(lnp.get("n_lines"), 0)),
-                   "dir_n_specimens_planes": int(_to_float(lnp.get("n_planes"), 0)),
+                   "dir_n_specimens_lines": int(grp["dir_n_specimens_lines"].sum()),
+                   "dir_n_specimens_planes": int(grp["dir_n_specimens_planes"].sum()),
                    "dir_n_specimens": int(grp["dir_n_specimens"].sum()),
                    lower + "s": ":".join(grp[lower].astype(str)),
                    "stored_specimens": ":".join(dict.fromkeys(
@@ -2099,6 +2115,8 @@ class DemagData:
                    "location": grp["location"].iloc[0] if "location" in grp else group,
                    "method_codes": _join_codes(set(c for mc in grp["method_codes"] for c in _codes(mc))
                                                | {"DE-FM-LP" if any(r["dir_type"] == "p" for r in recs) else "DE-FM"})}
+            if level == "location" and "dir_n_samples" in grp:
+                rec["dir_n_samples"] = int(grp["dir_n_samples"].sum())
             if level == "site":
                 rec["site"] = group
                 if coord in VGP_COORDS and group in self.site_coords and _has_direction(rec):
@@ -2108,7 +2126,7 @@ class DemagData:
 
     def mean_pole(self, coord: int = COORD_GEOGRAPHIC, component: Optional[str] = None,
                   level: str = "site", common_polarity: bool = True,
-                  location: Optional[str] = None, flip: bool = False) -> dict:
+                  location: Optional[str] = None, flip: bool = False, site_over: str = "specimens") -> dict:
         """Fisher mean of the VGPs of one level (a paleomagnetic pole).
 
         Args:
@@ -2120,6 +2138,8 @@ class DemagData:
             flip: report the antipodes of the (unified) VGPs and pole — the
                 unification points at the majority, the analyst chooses the
                 polarity; ``paleolat`` changes sign accordingly.
+            site_over: what the site means whose VGPs are averaged rest on
+                ('specimens' or 'samples'), as in the sites table written.
 
         Returns:
             dict with plon, plat, A95, K, N, R, the DataFrame of VGPs used
@@ -2128,7 +2148,7 @@ class DemagData:
             (``site_lon``/``site_lat``) with its ``paleolat`` — empty dict if
             fewer than two VGPs are available.
         """
-        means = self.mean_directions(level, coord, component)
+        means = self.mean_directions(level, coord, component, over=site_over if level == "site" else "specimens")
         if level in ("sample", "site"):
             means = means[~self._fails(means, level)]          # a site failing DE-SITE gives no VGP to the pole
             means = means[self._in_pole_rows(means)]           # nor does a site not chosen for the pole
@@ -2442,17 +2462,19 @@ class DemagData:
     def write_means(self, level: str, dir_path: str, coord: Optional[int] = None,
                     custom_name: Optional[str] = None, over: str = "specimens",
                     analysts: Optional[str] = None, common_polarity: bool = True,
-                    flip: bool = False, coords=None, polarity_pole: Optional[tuple] = None) -> Optional[str]:
+                    flip: bool = False, coords=None, polarity_pole: Optional[tuple] = None,
+                    site_over: str = "specimens") -> Optional[str]:
         """Write sample or site means (and VGPs) merged into the existing table.
 
         ``common_polarity`` and ``flip`` apply to the location level only (see
         ``mean_directions`` / ``mean_pole``); ``coords`` writes one row per
         coordinate system; ``polarity_pole`` asks for ``dir_polarity`` (see
-        :meth:`means_table`)."""
+        :meth:`means_table`); ``site_over`` is what the site means beneath a
+        location row average (see :meth:`locations_table`)."""
         if level == "location":
             return self.write_locations(dir_path, coord=coord, custom_name=custom_name, over=over, analysts=analysts,
                                         common_polarity=common_polarity, flip=flip, coords=coords,
-                                        polarity_pole=polarity_pole)
+                                        polarity_pole=polarity_pole, site_over=site_over)
         df = self.means_table(level, coord=coord, over=over, analysts=analysts, coords=coords,
                               polarity_pole=polarity_pole)
         if len(df) == 0:
@@ -2462,7 +2484,8 @@ class DemagData:
 
     def locations_table(self, coord: Optional[int] = None, over: str = "sites",
                         analysts: Optional[str] = None, common_polarity: bool = True,
-                        flip: bool = False, coords=None, polarity_pole: Optional[tuple] = None) -> pd.DataFrame:
+                        flip: bool = False, coords=None, polarity_pole: Optional[tuple] = None,
+                        site_over: str = "specimens") -> pd.DataFrame:
         """Location rows: the mean direction per component plus the paleomagnetic pole.
 
         One row per (location, component, coordinate system). The pole is the
@@ -2471,9 +2494,12 @@ class DemagData:
         reported in the same polarity; ``pole_reversed_perc``, ``paleolat`` and
         ``dir_polarity`` follow the MagIC definitions. The geographic extent
         (``lat_s`` ...) is derived from the site coordinates when the existing
-        table does not carry it.
+        table does not carry it. The site means beneath a row (its mean
+        direction over sites, its VGPs, the DE-SITE verdicts) average what
+        ``site_over`` says, as the sites table written with them does.
         """
-        parts = [self.mean_directions("location", coord=c, over=over, common_polarity=common_polarity, flip=flip)
+        parts = [self.mean_directions("location", coord=c, over=over, common_polarity=common_polarity, flip=flip,
+                                      site_over=site_over)
                  for c in self._coords_arg(coord, coords)]
         parts = [p for p in parts if len(p)]
         if not parts:
@@ -2492,7 +2518,8 @@ class DemagData:
                         "dir_n_specimens"):
                 if col in m and not _is_null(m[col]) and np.isfinite(float(m[col])):
                     rec[col] = int(m[col]) if "n_" in col else round(float(m[col]), 4 if col == "dir_r" else 1)
-            pole = self.mean_pole(coord, comp, "site", common_polarity=common_polarity, location=loc, flip=flip)
+            pole = self.mean_pole(coord, comp, "site", common_polarity=common_polarity, location=loc, flip=flip,
+                                  site_over=site_over)
             if pole:
                 rec.update({"pole_lat": round(pole["plat"], 1), "pole_lon": round(pole["plon"], 1),
                             "pole_alpha95": round(pole["A95"], 1), "pole_k": round(pole["K"], 1),
@@ -2578,9 +2605,10 @@ class DemagData:
 
     def write_locations(self, dir_path: str, coord: Optional[int] = None, custom_name: Optional[str] = None,
                         over: str = "sites", analysts: Optional[str] = None, common_polarity: bool = True,
-                        flip: bool = False, coords=None, polarity_pole: Optional[tuple] = None) -> Optional[str]:
+                        flip: bool = False, coords=None, polarity_pole: Optional[tuple] = None,
+                        site_over: str = "specimens") -> Optional[str]:
         df = self.locations_table(coord=coord, over=over, analysts=analysts, common_polarity=common_polarity,
-                                  flip=flip, coords=coords, polarity_pole=polarity_pole)
+                                  flip=flip, coords=coords, polarity_pole=polarity_pole, site_over=site_over)
         if len(df) == 0:
             return None
         return mp.magic_write(os.path.join(dir_path, os.path.basename(custom_name or "locations.txt")), df,

@@ -723,7 +723,8 @@ class Session(param.Parameterized):
             for level in levels:
                 over = {"site": site_over, "location": "sites"}.get(level, "specimens")
                 self.data.write_means(level, stage.dir, coords=tuple(mean_coords), over=over, analysts=analysts,
-                                      common_polarity=common_polarity, flip=flip, polarity_pole=polarity_pole)
+                                      common_polarity=common_polarity, flip=flip, polarity_pole=polarity_pole,
+                                      site_over=site_over)
             self.data.write_redo(os.path.join(stage.dir, REDO_NAME), current_specimen=self.specimen)
         written = list(stage.written)
         if stage.protected:

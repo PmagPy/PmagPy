@@ -499,6 +499,24 @@ class TestRedoAndPersistence:
         with pytest.raises(ValueError):
             dmag.mean_directions("sample", COORD_GEOGRAPHIC, over="sites")
 
+    def test_site_means_over_samples_reach_the_location_and_the_pole(self, study):
+        """With site means over sample means, the location mean and the pole average those same site means."""
+        sites = study.mean_directions("site", COORD_GEOGRAPHIC, "A", over="samples")
+        # the line and plane counts are of specimens, the sample means are dir_n_samples
+        assert (sites["dir_n_specimens_lines"] + sites["dir_n_specimens_planes"] == sites["dir_n_specimens"]).all()
+        assert (sites["dir_n_samples"] < sites["dir_n_specimens"]).any()
+        per_specimen = study.mean_directions("site", COORD_GEOGRAPHIC, "A")
+        assert not np.allclose(sites.set_index("site")["dir_dec"], per_specimen.set_index("site")["dir_dec"])
+        pole = study.mean_pole(COORD_GEOGRAPHIC, "A", "site", site_over="samples")
+        vgps = sites.dropna(subset=["vgp_lat"]).set_index("site")
+        used = pole["vgps"].set_index("site")
+        assert sorted(used.index) == sorted(vgps.index)
+        np.testing.assert_allclose(used["vgp_lat"].abs(), vgps.loc[used.index, "vgp_lat"].abs(), atol=1e-9)
+        loc = study.mean_directions("location", COORD_GEOGRAPHIC, "A", over="sites", site_over="samples")
+        assert loc["dir_n_sites"].sum() == len(sites)
+        assert loc["dir_n_samples"].sum() == sites["dir_n_samples"].sum()
+        assert loc["dir_n_specimens_lines"].sum() == sites["dir_n_specimens_lines"].sum()
+
     def test_mean_pole(self, dmag):
         pole = dmag.mean_pole(COORD_GEOGRAPHIC, component="A")
         assert pole and pole["N"] > 5 and 0 < pole["A95"] < 90
