@@ -270,7 +270,7 @@ class EnrichView:
         self.import_btn.on_click(self._import)
 
         self.sheet_card = fold(pn.pane.HTML(f'<div class="step-note">{SHEET_NOTE}</div>', stylesheets=[NEEDS_CSS], sizing_mode="stretch_width"),
-                               pn.Row(self.upload, self.template_btn), self.worksheet, self.mapping_box, self.import_row,
+                               pn.FlexBox(self.upload, self.template_btn, align_items="center"), self.worksheet, self.mapping_box, self.import_row,
                                self.sheet_msg, title="")
         self.form_card = fold(self.only, self.fields, self.more_card, pn.Row(self.apply_btn, margin=(10, 0, 0, 0)), self.form_msg,
                               title="", collapsed=False, collapsible=False)

@@ -982,7 +982,7 @@ class TestInterpretationsView:
         rows = [i for i, c in enumerate(s.data.components) if c.quality == "g"][:3]
         view.table.selection = rows
         assert len(view.plot.src.data["x"]) + len(view.plot.circles.data["xs"]) == len(rows)
-        assert "ticked in the table" in view.plot_note.object
+        assert "checked in the table" in view.plot_note.object
         specs = set(view.plot.src.data["label"])
         assert specs <= {s.data.components[i].specimen for i in rows}
 

@@ -1684,9 +1684,9 @@ class InterpretationsView(LazyView):
                                             width=200, **same)
         self.batch_lower = pn.widgets.Select(name="From step", options={"keep": ""}, value="", width=120, **same)
         self.batch_upper = pn.widgets.Select(name="To step", options={"keep": ""}, value="", width=120, **same)
-        self.apply_btn = pn.widgets.Button(name="Apply to ticked fits", button_type="primary", width=170,
+        self.apply_btn = pn.widgets.Button(name="Apply to checked fits", button_type="primary", width=170,
                                            margin=(22, 5, 5, 5))
-        self.add_to_btn = pn.widgets.Button(name="Add fit to ticked specimens", button_type="success", width=210,
+        self.add_to_btn = pn.widgets.Button(name="Add fit to checked specimens", button_type="success", width=210,
                                             margin=(22, 5, 5, 5))
         self.apply_btn.on_click(self._apply_batch)
         self.add_to_btn.on_click(self._add_batch)
@@ -1741,7 +1741,7 @@ class InterpretationsView(LazyView):
         """
         sel = self._selected()
         if sel:
-            return sel, "ticked"
+            return sel, "checked"
         comps = self.s.data.components
         # current_view is the filtered (and sorted) frame, indexed as the value frame,
         # which is built row for row from data.components
@@ -1770,7 +1770,7 @@ class InterpretationsView(LazyView):
                 dirs.append((res.dir_dec, res.dir_inc, comp.specimen, comp.name, color))
         n = len(dirs) + len(planes)
         self.plot.update(dirs, planes, [], title=dc.COORD_NAMES[coord])
-        parts = [f"<b>{n}</b> fit{'s' if n != 1 else ''} ticked in the table" if what == "ticked"
+        parts = [f"<b>{n}</b> fit{'s' if n != 1 else ''} checked in the table" if what == "checked"
                  else f"<b>{n}</b> of {len(self.s.data.components)} fits listed"]
         if planes:
             parts.append(f"{len(planes)} planes as great circles" if len(planes) > 1
@@ -1835,7 +1835,7 @@ class InterpretationsView(LazyView):
     def _apply_batch(self, event=None):
         sel = self._selected()
         if not sel:
-            self.batch_note.object = f'<div style="color:#b45309">tick the fits to change first</div>'
+            self.batch_note.object = f'<div style="color:#b45309">Check the fits to change first</div>'
             return
         n, skipped = self.s.edit_components(sel, name=self.batch_name.value, fit_type=self.batch_type.value or None,
                                             lower=self._bound(self.batch_lower), upper=self._bound(self.batch_upper))
@@ -1844,7 +1844,7 @@ class InterpretationsView(LazyView):
     def _add_batch(self, event=None):
         sel = self._selected()
         if not sel:
-            self.batch_note.object = f'<div style="color:#b45309">tick a fit of each specimen to add to first</div>'
+            self.batch_note.object = f'<div style="color:#b45309">Check a fit of each specimen to add to first</div>'
             return
         name = self.batch_name.value.strip() or self.s.next_fit_name(sel[0].specimen)
         n, skipped = self.s.add_fit_to([c.specimen for c in sel], name, self.batch_type.value or "DE-BFL",
@@ -1901,14 +1901,14 @@ class InterpretationsView(LazyView):
         self._show_focus()
 
     def sidebar(self):
-        return pn.Column(section("Fits plotted · tick rows or filter the table"),
+        return pn.Column(section("Fits plotted · check rows or filter the table"),
                          plot_box(self.plot.fig, SIDE_PLOT), self.plot_note,
                          section("Orthogonal plot · click a row of the table"), self.zij_caption,
                          pn.pane.Bokeh(self.zij.fig, margin=(0, 0, 0, 5)))
 
     def panel(self):
         batch = pn.Column(
-            pn.Row(section("Batch edit · the ticked fits"),
+            pn.Row(section("Batch edit · the checked fits"),
                    pn.pane.HTML(f'<span style="{MUTED_STYLE}">fields left at "keep" are not changed · each '
                                 "specimen uses the step of the chosen treatment, or the nearest step</span>",
                                 margin=(4, 0, 0, 10)), margin=(4, 0, 0, 5)),
