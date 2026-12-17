@@ -33,6 +33,8 @@ from .session import RECENT_FILE, Session, as_session, env
 #: the Bokeh figures keep at least this width and the pane scrolls sideways below it: squeezed further,
 #: the two-column grids overlap their tick labels
 PLOT_MIN_WIDTH = 560
+#: the check box that processes a statistically linear hysteresis loop in full (fit_linear_loop)
+FIT_LINEAR_LABEL = "process the linear loop in full"
 MPMS_DC_SERIES = (("fc_data", "FC"), ("zfc_data", "ZFC"), ("rtsirm_cool_data", "RTSIRM cooling"),
                   ("rtsirm_warm_data", "RTSIRM warming"))
 
@@ -1011,7 +1013,9 @@ class HysteresisView:
         self.centering = pn.widgets.RadioButtonGroup(name="Centering", options=CENTERING, value="legacy", width=150,
                                                      button_type="default", margin=(24, 5, 0, 10))
         self.nl_fit = pn.widgets.Checkbox(name="non-linear HF fit", value=False, width=130, margin=(28, 5, 0, 10))
-        self.fit_linear = pn.widgets.Checkbox(name="fit linear loop", value=False, width=110, margin=(28, 5, 0, 10))
+        # the override of the decision tree's exit for a statistically linear loop: offered only for such a loop
+        self.fit_linear = pn.widgets.Checkbox(name=FIT_LINEAR_LABEL, value=False, width=230, margin=(28, 5, 0, 10),
+                                              visible=False)
         self.result = pn.pane.HTML("", sizing_mode="stretch_width")
         self.quality = pn.pane.HTML("", width=330, margin=(10, 0, 0, 20))
         self.plot = pn.pane.Bokeh()
@@ -1046,7 +1050,10 @@ class HysteresisView:
         if exp:
             exps = self.s.experiments
             self.s.specimen = exps.loc[exps["experiment"] == exp, "specimen"].iloc[0]
-        self.refresh()
+        if self.fit_linear.value:          # a choice about one loop: another loop starts without it (and refreshes)
+            self.fit_linear.value = False
+        else:
+            self.refresh()
 
     def _follow_session(self, event) -> None:
         exps = self._experiments()
@@ -1102,6 +1109,7 @@ class HysteresisView:
             self.figure.legend.location = "top_left"                     # the loop's empty corner
             self.figure.legend.label_text_font_size = "9pt"
         self.plot.object = self.figure
+        self.fit_linear.visible = bool(self.results.get("loop_is_linear")) or bool(self.fit_linear.value)
         self.result.object = self._result_html(MAGNETIZATION_COLUMNS[column], caught)
         self.quality.object = self._quality_html()
         self.code.set(preamble(self.s) + [
@@ -1145,10 +1153,13 @@ class HysteresisView:
         if all(np.isfinite(r.get(k, np.nan)) for k in ("Mr", "Ms")) and r["Ms"]:
             items.insert(2, ("M<sub>r</sub>/M<sub>s</sub>", f"{r['Mr'] / r['Ms']:.3f}"))
         html = kpi(items)
-        if r["loop_is_linear"]:
+        if r["loop_is_linear"] and not self.fit_linear.value:
             html += muted("the loop is statistically linear (paramagnetic or diamagnetic material dominates): only "
-                          "χ<sub>HF</sub> from the whole-loop regression is reported. Check <i>fit linear loop</i> "
-                          "to process it anyway")
+                          f"χ<sub>HF</sub> from the whole-loop regression is reported. Check <i>{FIT_LINEAR_LABEL}</i> "
+                          "to compute the ferromagnetic parameters anyway, for a weak signal near the noise level")
+        elif r["loop_is_linear"]:
+            html += muted("the loop is statistically linear and has been processed in full: read the ferromagnetic "
+                          "parameters with the data quality statistics")
         elif r.get("closure_state") == "open":
             html += muted("the loop remains open at the highest fields: M<sub>s</sub>, B<sub>c</sub> and "
                           "χ<sub>HF</sub> come from a high-field fit biased by the unsaturated fraction")
