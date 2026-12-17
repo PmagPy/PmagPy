@@ -302,3 +302,21 @@ class TestCurieFitsOnRawBranch:
                            method_kwargs={'inverse_susceptibility': {'fit_range': (600, 700)}})
         assert 'repeat identical' in estimates['warning'].iloc[0]
         assert 'repeat identical' in estimates['notes'].iloc[0]
+
+
+# ---------------------------------------------------------------------------
+# backfield spline smoothing
+# ---------------------------------------------------------------------------
+
+def test_backfield_spline_smoothing_does_not_depend_on_units():
+    fields = -np.logspace(-3.5, 0, 60)
+    rng = np.random.default_rng(3)
+    magnetization = 1 - 2 * 0.5 * (1 + np.tanh((np.log10(-fields * 1e3) - np.log10(40)) / 0.3))
+    magnetization = magnetization + 1e-2 * rng.standard_normal(fields.size)
+    smoothed = {}
+    for scale in (1.0, 1e-8):
+        experiment = pd.DataFrame({'treat_dc_field': fields, 'magn_mass': magnetization * scale})
+        out, _ = rmag.process_backfield_data(experiment, smooth_mode='spline', smooth_frac=0.1, drop_first=True)
+        smoothed[scale] = out['smoothed_magn_mass_shift'].to_numpy() / scale
+    assert np.allclose(smoothed[1.0], smoothed[1e-8], rtol=1e-6, atol=1e-9)
+    assert not np.allclose(smoothed[1.0], magnetization[1:] - magnetization[1:].min())

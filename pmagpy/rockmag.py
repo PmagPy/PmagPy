@@ -9056,7 +9056,13 @@ def process_backfield_data(experiment, field='treat_dc_field', magnetization='ma
     smooth_mode : str
         The smoothing mode to be used, either 'lowess' or 'spline'
     smooth_frac : float
-        Fraction of the data to be used for LOWESS smoothing, value must be between 0 and 1
+        Strength of the smoothing, between 0 (none) and 1. For 'lowess' it
+        is the fraction of the data in each local fit; for 'spline' the
+        smoothing spline is fitted to the standardized magnetization (zero
+        mean, unit variance) with smoothing factor smooth_frac times the
+        number of points, so its rms departure from the data is about
+        sqrt(smooth_frac) standard deviations of the curve, whatever the
+        unit of the magnetization
     drop_first : bool
         Whether to drop the first data point or not
         in some cases you may want to drop the first data point to avoid negative log values.
@@ -9095,8 +9101,9 @@ def process_backfield_data(experiment, field='treat_dc_field', magnetization='ma
         y_std = np.std(y)
         y_scaled = (y - y_mean) / y_std
 
-        # Map it to actual s value
-        s = smooth_frac * len(x) * y_mean
+        # the smoothing factor bounds the sum of squared residuals of the
+        # standardized data, so it must not carry the unit of the data
+        s = smooth_frac * len(x)
 
         spl = UnivariateSpline(x, y_scaled, s=s)
         experiment['smoothed_magn_mass_shift'] = spl(x) * y_std + y_mean
