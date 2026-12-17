@@ -381,3 +381,36 @@ class TestNltSigma:
         assert res.sigma == pytest.approx(expected, rel=1e-9)
         # larger than the plain scaling it replaced, by the analytic ratio
         assert res.sigma > sigma_uncorrected * res.b_anc / res.b_anc_uncorrected * 1.2
+
+
+# ---------------------------------------------------------------------------
+# Diagnostics added in the parity review
+# ---------------------------------------------------------------------------
+
+def test_a_reversed_recorded_field_is_reported(tmp_path):
+    """pTRMs acquired along +z but recorded as (0, -90): gamma is 180 and the study says why."""
+    spec = synth.Specimen("Ra", 25.0, protocol="Coe")
+    path = synth.write_study(tmp_path / "rev", [spec])
+    meas = pd.read_csv(os.path.join(path, "measurements.txt"), sep="\t", skiprows=1)
+    meas["treat_dc_field_theta"] = -90.0
+    synth.write_table(os.path.join(path, "measurements.txt"), "measurements", meas.to_dict("records"))
+    data = _open(path)
+    assert float(_whole_plot(data, "Ra").stats["gamma"]) == pytest.approx(180.0, abs=1e-6)
+    assert any("acquired their pTRM against the laboratory field" in w for w in data.warnings)
+    ordinary = _open(synth.write_study(tmp_path / "ok", [synth.Specimen("Oa", 25.0, protocol="Coe")]))
+    assert not any("against the laboratory field" in w for w in ordinary.warnings)
+
+
+def test_criteria_the_core_cannot_apply_are_named(tmp_path):
+    path = synth.write_study(tmp_path / "crit", [synth.Specimen("Ca", 25.0)])
+    synth.write_table(os.path.join(path, "criteria.txt"), "criteria", [
+        {"criterion": "IE-SPEC", "table_column": "specimens.int_b_beta", "criterion_operation": "<=",
+         "criterion_value": 0.1},
+        {"criterion": "IE-SAMP", "table_column": "samples.int_abs_sigma_perc", "criterion_operation": "<=",
+         "criterion_value": 10},
+        {"criterion": "IE-SAMP", "table_column": "samples.int_n_specimens", "criterion_operation": ">=",
+         "criterion_value": 2}])
+    data = _open(path)
+    warning = next(w for w in data.warnings if "intensity criteria that are not applied" in w)
+    assert "samples.int_abs_sigma_perc" in warning and "samples.int_n_specimens" in warning
+    assert data.criteria.name == "This study"

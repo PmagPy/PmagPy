@@ -911,6 +911,21 @@ def build_arai(steps: pd.DataFrame, warnings: Optional[list] = None) -> Optional
                     protocol=protocol)
 
 
+def pTRM_opposes_field(arai: AraiData, direction: np.ndarray) -> bool:
+    """Whether the pTRM gained points away from the recorded laboratory field (more than 90 degrees).
+
+    A pTRM is acquired along the applied field, deflected only by anisotropy, so
+    the sum of the pTRM vectors makes an obtuse angle with the field only when
+    the recorded direction (or the sign of the moments) is wrong.
+    """
+    if arai.trm_vectors is None or len(arai.trm_vectors) < 2:
+        return False
+    total = np.sum(np.asarray(arai.trm_vectors, dtype=float), axis=0)
+    if not np.all(np.isfinite(total)) or not np.linalg.norm(total):
+        return False
+    return float(np.dot(total, direction)) < 0
+
+
 def _antiparallel_pairs(steps: pd.DataFrame) -> Dict[float, Tuple[pd.Series, pd.Series]]:
     """Temperatures measured twice in antiparallel laboratory fields.
 
@@ -1467,7 +1482,7 @@ class PintData:
 
         pi_rows = paleointensity_rows(meas)
         microwave_only = []
-        no_direction, bad_unit = [], []
+        no_direction, bad_unit, reversed_field = [], [], []
         for name, spec_meas in pi_rows.groupby("specimen", sort=False):
             if _is_microwave(spec_meas):
                 microwave_only.append(name)
@@ -1488,6 +1503,8 @@ class PintData:
             if arai is None or arai.n < 2:
                 self.warnings.append(f"{name}: no usable Arai points")
                 continue
+            if direction is not None and pTRM_opposes_field(arai, direction):
+                reversed_field.append(name)
             if sample and str(sample) not in orientations:
                 own = sample_rows.get(str(sample))
                 orientations[str(sample)] = mp.orientation_from_rows(own, sample, None, self.warnings) \
@@ -1508,6 +1525,13 @@ class PintData:
                 f"{len(bad_unit)} specimens record a laboratory field (treat_dc_field) that cannot be in "
                 f"tesla, e.g. {', '.join(bad_unit[:3])}: MagIC records it in T (40 uT is 4e-05), so "
                 f"their intensities are wrong by the unit's factor")
+        if reversed_field:
+            self.warnings.append(
+                f"{len(reversed_field)} specimens acquired their pTRM against the laboratory field "
+                f"their measurements record (treat_dc_field_phi/theta), e.g. "
+                f"{', '.join(reversed_field[:3])}: the recorded direction is probably reversed, so "
+                f"theta, gamma, delta_t* and CRM% are computed against the wrong direction for them "
+                f"(the intensity and the anisotropy correction are not affected)")
         if no_direction:
             self.warnings.append(
                 f"{len(no_direction)} specimens do not record the laboratory field direction "
@@ -2242,10 +2266,15 @@ class PintData:
             return None
         column_to_key = criteria_columns()
         specimen, site = [], []
+        unread_intensity = []
         for _, row in table.iterrows():
             column = str(row.get("table_column", "")).strip()
             level_key = column_to_key.get(column)
             if level_key is None:
+                # an intensity criterion this core does not test (a sample-level
+                # one, say) is reported rather than dropped without a word
+                if ".int_" in column and str(row.get("criterion_value", "")).strip() not in ("-999", ""):
+                    unread_intensity.append(column)
                 continue
             level, key = level_key
             op = str(row.get("criterion_operation", "")).strip() or "<="
@@ -2263,6 +2292,13 @@ class PintData:
                     continue
                 value = value / MAGIC_UNIT_SCALE.get(key, 1.0)
             (site if level == "site" else specimen).append(Criterion(key, op, value))
+        if unread_intensity:
+            names = sorted(set(unread_intensity))
+            sample_level = any(c.startswith("samples.") for c in names)
+            self.warnings.append(
+                f"criteria.txt has {len(unread_intensity)} intensity criteria that are not applied: "
+                f"{', '.join(names)}"
+                + ("; sample means are tested against the site criteria" if sample_level else ""))
         if not specimen and not site:
             return None
         # a table that is a preset (the one an earlier export wrote, say) keeps the preset's name,
