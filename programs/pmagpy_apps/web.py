@@ -35,7 +35,7 @@ import tempfile
 import zipfile
 from datetime import date
 from typing import Dict, List
-from urllib.parse import quote, urlencode
+from urllib.parse import parse_qs, quote, urlencode
 
 import panel as pn
 
@@ -84,8 +84,6 @@ def example_files() -> List[str]:
 
 PMAGPY = version.version.replace("pmagpy-", "PmagPy ")
 HEADER_CSS = f":host {{ color:{text_on(APP.color)} }}" + """
-.beta { display:inline-block; border:1px solid currentColor; border-radius:999px; padding:1px 10px; font-size:.8rem;
-        letter-spacing:.06em; text-transform:uppercase; margin-right:14px }
 a { color:inherit }
 """
 
@@ -163,8 +161,8 @@ class Intake:
                 names = [os.path.basename(m.filename) for m in members]
                 twice = self._twice(names)
                 if twice:
-                    self.problems.append(f"{name} has more than one file called {twice} in its folders: "
-                                         "zip one folder at a time")
+                    self.problems.append(f"{name} contains more than one file named {twice} in different "
+                                         "folders. Zip one folder at a time.")
                     return
                 # tables first: a contribution file beside them is the upload built from them, not to be unpacked
                 for member, inner in sorted(zip(members, names), key=lambda pair: pair[1] not in TABLE_FILES):
@@ -189,7 +187,7 @@ class Intake:
             return
         record_conversion(self.directory, "magic", [path], label="MagIC contribution file",
                           tables={t: mp.table_rows(os.path.join(self.directory, f"{t}.txt")) for t in tables})
-        self.notes.append(f"{name} is a MagIC contribution: unpacked into {len(tables)} tables")
+        self.notes.append(f"{name} is a MagIC contribution file and was unpacked into {len(tables)} tables")
 
 
 class WebConvert:
@@ -235,7 +233,8 @@ class WebConvert:
         self.grid_page.visible = False
         self.pages = {"files": self._files_page(), "convert": self.convert.panel(),
                       "plot": self._plot_page(),
-                      "describe": pn.Column(self.mode, self.enrich_page, self.grid_page, sizing_mode="stretch_width"),
+                      "describe": pn.Column(self.mode, self.enrich_page, self.grid_page, sizing_mode="stretch_width",
+                                            styles={"min-width": "0"}),      # the hidden table editor is wider
                       "validate": self.validation.panel(), "download": self._download_page()}
         for s, page in self.pages.items():
             page.visible = s == "files"
@@ -342,7 +341,7 @@ class WebConvert:
 
     def _refresh_feedback(self) -> None:
         url = html.escape(feedback_url(self.format_label(), LABELS[self.step]))
-        self.feedback.object = (f'<span class="beta">Beta</span><a href="{url}" target="_blank" rel="noopener" '
+        self.feedback.object = (f'<a href="{url}" target="_blank" rel="noopener" '
                                 'title="Opens an issue on PmagPy’s GitHub page, with the version and the file format filled in">'
                                 "Send feedback</a>")
 
@@ -480,9 +479,9 @@ class WebConvert:
             step("Study archive", "A .zip with the tables, the original files and the conversion log. Load it in step 1 to continue "
                  "editing, or open the unzipped folder with PmagPy."),
             self.zip_btn, self.download_msg,
-            *([step("Fits, site means and poles", "PmagPy Directions makes the specimen fits, site means and poles "
-                    "from these tables and writes them to the specimens, sites and locations tables. The study is kept "
-                    "in this browser for Directions, which opens in a new tab.")] if in_browser else []),
+            *([step("Fits, site means and poles", "PmagPy Directions calculates specimen fits, site means and poles "
+                    "from these tables and writes them to the specimens, sites and locations tables. The study is saved "
+                    "in this browser's storage for Directions, which opens in a new tab.")] if in_browser else []),
             self.directions_btn, self.directions_msg,
             sizing_mode="stretch_width", max_width=1100, margin=(18, 40, 40, 40),
         )
@@ -498,7 +497,7 @@ class WebConvert:
         import pyodide_js
         from pyodide.ffi import to_js
         name = self._stem()
-        say(self.directions_msg, "Keeping the study in this browser …")
+        say(self.directions_msg, "Saving the study in this browser's storage …")
         try:
             create = to_js({"create": True}, dict_converter=js.Object.fromEntries)
             root = await js.navigator.storage.getDirectory()
@@ -512,7 +511,7 @@ class WebConvert:
                     shutil.copyfile(os.path.join(self.study, table), os.path.join(mount, table))
             await mounted.syncfs()
         except Exception as exc:
-            say(self.directions_msg, f"The study could not be kept in this browser: {html.escape(str(exc))}. Download the "
+            say(self.directions_msg, f"The study could not be saved in this browser's storage: {html.escape(str(exc))}. Download the "
                 "study archive and open the unzipped folder in Directions instead.", FAIL_COLOR)
             return
         url = f"../directions/?study={quote(name)}"
@@ -567,9 +566,41 @@ class WebConvert:
 
     # ----- the page ------------------------------------------------------------------------------------
     def body(self) -> shell.Body:
-        nav = pn.Row(*self.nav.values(), self.guard, sizing_mode="stretch_width", margin=(6, 36, 0, 36))
-        return shell.Body(info=APP, main=pn.Column(nav, *self.pages.values(), sizing_mode="stretch_width"),
+        # a row that wraps: a Row's minimum width is the sum of its buttons', which held every page below it
+        # at that width in a narrow window
+        nav = pn.FlexBox(*self.nav.values(), self.guard, sizing_mode="stretch_width", margin=(6, 36, 0, 36))
+        # min-width 0: Panel gives a column the min-width of its widest child, hidden or not, so the Plot step's
+        # fixed-width figures would hold every step at their width (as in shell.SidePanels)
+        steps = pn.Column(nav, *self.pages.values(), sizing_mode="stretch_width", styles={"min-width": "0"})
+        return shell.Body(info=APP, main=steps,
                           header=pn.Row(self.feedback, sizing_mode="stretch_width"))
+
+
+def asked_for_example(search: str) -> bool:
+    """Whether the page's query string (``?example``) asks for the example files to be loaded.
+
+    The site's front page links ``convert/?example``.
+    """
+    return "example" in parse_qs((search or "").lstrip("?"), keep_blank_values=True)
+
+
+def load_example_when_asked(web: "WebConvert") -> None:
+    """Load the example files once if the page was opened as ``convert/?example``.
+
+    In the browser the page's URL reaches Python only after the page has loaded, so the
+    location is watched as well as read; a served session has it at once.
+    """
+    loc = runtime.location()
+    if loc is None:
+        return
+    done = []
+
+    def check(*_):
+        if not done and asked_for_example(loc.search):
+            done.append(True)
+            web.open_example()
+    loc.param.watch(check, "search")
+    pn.state.onload(check)
 
 
 def create_app(root: str = "") -> pn.template.FastListTemplate:
@@ -577,6 +608,7 @@ def create_app(root: str = "") -> pn.template.FastListTemplate:
     shell.setup()
     web = WebConvert(root)
     template = shell.template(web.body(), logo=LOGO)
+    load_example_when_asked(web)
     template.web = web
     return template
 

@@ -178,6 +178,45 @@ def plotted(page, name: str) -> int:
     }""", name)
 
 
+#: the narrowest window every step is laid out for without scrolling sideways: a tablet held upright, or a
+#: window on half of a laptop screen. Plots and tables may be no wider than this either
+TARGET_WIDTH = 768
+#: what reaches past the right edge of the window, through shadow roots: [tag, class, right edge]. The
+#: columns inside a table scroll within the table, so only the table itself counts
+OVERFLOW_JS = """() => {
+  const out = [];
+  const walk = (root) => {
+    for (const el of root.querySelectorAll('*')) {
+      const r = el.getBoundingClientRect();
+      const inTable = !el.classList.contains('tabulator') && el.closest('.tabulator');
+      if (!inTable && r.width > 0 && r.height > 0 && r.right > window.innerWidth + 1)
+        out.push([el.tagName, (el.className || '').toString().slice(0, 40), Math.round(r.right)]);
+      if (el.shadowRoot) walk(el.shadowRoot);
+    }
+  };
+  walk(document);
+  return out;
+}"""
+
+
+def fits_narrow_window(page, button, shot) -> None:
+    """Every step at TARGET_WIDTH: nothing reaches past the window's right edge."""
+    page.set_viewport_size({"width": TARGET_WIDTH, "height": 1000})
+    for step in ("1 · Files", "2 · Convert", "3 · Plot", "4 · Metadata", "5 · Validate", "6 · Download"):
+        button(step).click()
+        page.wait_for_timeout(1500)
+        modes = ("Form", "Table editor") if step == "4 · Metadata" else ("",)
+        for mode in modes:
+            if mode:
+                page.get_by_role("button", name=mode, exact=True).click()
+                page.wait_for_timeout(1500)
+            wide = page.evaluate(OVERFLOW_JS)
+            name = f"{step}{' · ' + mode if mode else ''}"
+            check(not wide, f"{name} fits a window {TARGET_WIDTH} px wide{'' if not wide else ': ' + str(wide[:3])}")
+            shot(f"narrow_{step[0]}{mode[:4].lower()}")
+    page.set_viewport_size({"width": 1200, "height": 1000})
+
+
 def visit(page, url: str, shots: str, work: str) -> None:
     """The visitor's way through the six steps."""
     def shot(name):
@@ -229,7 +268,7 @@ def visit(page, url: str, shots: str, work: str) -> None:
     page.wait_for_timeout(800)
     check(page.get_by_label("Specimen", exact=True).input_value() == "PI47-2a", "the arrow keys go to the next specimen")
     button("All specimens").click()
-    check(seen("Click one to open that specimen"), "every specimen is drawn together")
+    check(seen("Click a specimen to open it"), "every specimen is drawn together")
     page.wait_for_timeout(800)
     check(plotted(page, "first_moments") == 9, "all nine of them")
     shot("3_plot_all")
@@ -283,6 +322,7 @@ def visit(page, url: str, shots: str, work: str) -> None:
     with open(os.path.join(work, "upload.txt"), encoding="utf-8") as fh, contextlib.redirect_stdout(io.StringIO()):
         mp.unpack_contribution(fh.read(), os.path.join(work, "upload"))
     check(read_study(os.path.join(work, "upload")) == [], f"and so does the upload file {read_study(os.path.join(work, 'upload'))}")
+    fits_narrow_window(page, button, shot)
 
     button("1 · Files").click()
     button("Start over").click()

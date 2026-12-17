@@ -533,7 +533,7 @@ class TestExportView:
         assert s.version == version + 1 and s.data.criteria is not None
         failing = s.data.failing_components()
         assert len(failing) > 20 and f"{len(failing)} fits fail DE-SPEC" in view.criteria_note.object
-        assert "enter the means as published" in view.criteria_note.object         # Spitsbergen, stored only
+        assert "included in the means as published" in view.criteria_note.object         # Spitsbergen, stored only
         view._write()
         spec = pd.read_csv(out / "specimens.txt", sep="\t", skiprows=1, dtype=str)
         mine = spec[spec["software_packages"].fillna("").str.contains(dc.APP_ID)]
@@ -741,7 +741,7 @@ class TestSpecimenView:
             html_none = orientation_html(nothing)
             assert html_none.count("none recorded") == 2 and "lab arrow" in html_none and "bedding" in html_none
         visible = re.sub(r'title="[^"]*"', "", html_both)
-        assert "turns" not in visible and "turns specimen into geographic" in html_both   # the use: tooltips only
+        assert "rotate" not in visible and "rotate specimen coordinates into geographic" in html_both   # the use: tooltips only
 
     def test_the_level_card_shows_the_specimens_group(self, tmp_path):
         """The hierarchical card plots the good fits of the current specimen's site, its means, and shades the
@@ -895,7 +895,7 @@ class TestSpecimenView:
         assert first is not None and (first.imin, first.imax) == (0, n - 1)
         assert first.fit_type == view.fit_type_sel.value
         assert first.name in view.comp_table.value["fit"].tolist()
-        assert "click a point" in s.status
+        assert "Click a point" in s.status
 
         # the next plot taps shape the new fit rather than starting another one
         view._pick(3)
@@ -982,7 +982,7 @@ class TestInterpretationsView:
         rows = [i for i, c in enumerate(s.data.components) if c.quality == "g"][:3]
         view.table.selection = rows
         assert len(view.plot.src.data["x"]) + len(view.plot.circles.data["xs"]) == len(rows)
-        assert "ticked in the table" in view.plot_note.object
+        assert "checked in the table" in view.plot_note.object
         specs = set(view.plot.src.data["label"])
         assert specs <= {s.data.components[i].specimen for i in rows}
 
@@ -1062,7 +1062,7 @@ class TestInterpretationsView:
         comp = s.add_component("zz-tmp", 0, 2)
         assert s.rename_component(comp, "MT")
         assert comp.name == "mt" and comp.color == s.color_of("mt")
-        assert "coloured as the 1 other mt fit" in s.status
+        assert "given the colour of the 1 other mt fit" in s.status
 
     def test_the_status_does_not_name_a_deleted_fit_as_current(self, tmp_path):
         s = Session(_DMAG, output_dir=str(tmp_path))
@@ -1279,9 +1279,9 @@ class TestMeansView:
         for stat in ("polarity", "bingham"):
             means.stat.value = stat
             assert len(means.stats.object) == 0
-            assert "5 plane fits take no part" in means.stats_note.object
+            assert "5 plane fits are not included" in means.stats_note.object
         means.stat.value = "fisher"
-        assert len(means.stats.object) == 1 and "take no part" not in means.stats_note.object
+        assert len(means.stats.object) == 1 and "not included" not in means.stats_note.object
 
     def test_one_plane_sample_means_are_planes_in_the_site_view(self, tmp_path):
         """McMurdo mc42: five samples of one plane each are great circles, not points at their poles.
@@ -1308,7 +1308,7 @@ class TestMeansView:
         for stat in ("polarity", "bingham"):
             means.stat.value = stat
             assert len(means.stats.object) == 0
-            assert "5 sample means resting on a single plane take no part" in means.stats_note.object
+            assert "5 sample means based on a single plane are not included" in means.stats_note.object
             assert "there are no directions to average, only planes" in means.stats_note.object
         means.stat.value = "fisher"
         assert means.stats.object.iloc[0]["dec"] == 330.0 and means.stats.object.iloc[0]["inc"] == -68.5
@@ -1341,8 +1341,8 @@ class TestMeansView:
         assert len(lines) == 8 and len(planes) == 5 and (lines["note"] == STORED_NOTE).all()
         assert (planes["note"] == STORED_NOTE).all() and (planes["bfv dec"] != "–").all()
         assert len(means.plot.src.data["x"]) == 8 and len(means.plot.circles.data["xs"]) == 5
-        assert ("A: 13 stored interpretations, no measurements here (as published in specimens.txt: not re-fitted, "
-                "criteria not applied): "
+        assert ("A: 13 stored interpretations without measurements here (used as published in specimens.txt, not "
+                "refitted and without criteria): "
                 "sp102a1, sp102a2, sp102b1") in means.stats_note.object
         means.stat.value = "bingham"                     # the 8 lines only
         assert means.stats.object.iloc[0]["n_spec"] == 8
@@ -1375,7 +1375,7 @@ class TestMeansView:
         view.levels.level.value = "site"
         dirs, planes, _vectors, _mark = view.levels._collect("site", "jm002", dc.COORD_GEOGRAPHIC)
         assert "jm002a1" in [d[2] for d in dirs]
-        assert ("1 stored interpretation (stored, no measurements here; as published, criteria not applied)"
+        assert ("1 stored interpretation (stored without measurements here; used as published, without criteria)"
                 in view.levels.stats.object)
         fisher = s.data.mean_directions("site", dc.COORD_GEOGRAPHIC, group="jm002").iloc[0]
         assert fisher["dir_n_specimens"] == len(dirs) + len(planes)

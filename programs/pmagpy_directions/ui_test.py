@@ -49,11 +49,11 @@ BUSY_JS = """async (ms) => {
   return on / n;
 }"""
 
-# the Fits side column's caption ("12 of 996 fits listed", "2 fits ticked in the table")
+# the Fits side column's caption ("12 of 996 fits listed", "2 fits checked in the table")
 FITS_NOTE_JS = """() => {
   const all = [], walk = (root) => root.querySelectorAll('*').forEach(e => { all.push(e); if (e.shadowRoot) walk(e.shadowRoot); });
   walk(document);
-  const hit = all.find(e => e.tagName === 'SPAN' && /fits? (listed|ticked)/.test(e.textContent) && e.getBoundingClientRect().width > 0);
+  const hit = all.find(e => e.tagName === 'SPAN' && /fits? (listed|checked)/.test(e.textContent) && e.getBoundingClientRect().width > 0);
   return hit ? hit.textContent : '';
 }"""
 
@@ -332,7 +332,7 @@ with sync_playwright() as p:
             ticks = page.locator(".tabulator-row input[type='checkbox']")
             ticks.nth(0).click(); ticks.nth(1).click(); time.sleep(2.5)
             ticked = page.evaluate(FITS_NOTE_JS)
-            check("2 fits ticked" in ticked, f"Fits tab: ticking two rows plots just those ({ticked.split(' ·')[0]})")
+            check("2 fits checked" in ticked, f"Fits tab: checking two rows plots just those ({ticked.split(' ·')[0]})")
             ticks.nth(0).click(); ticks.nth(1).click(); time.sleep(2.5)
         if tab == "Poles":
             n_land = page.evaluate("""() => {
@@ -533,7 +533,7 @@ with sync_playwright() as p:
     check(not pol_box.is_checked(), "dir_polarity is not asked for by default")
     page.get_by_role("button", name="Write MagIC tables").click()
     if wc_base:
-        check(wait_text("Wrote into the working copy of") and wait_text(re.escape(spec_path)),
+        check(wait_text("Wrote to the working copy of") and wait_text(re.escape(spec_path)),
               "export into the working copy: one click writes the tables, and says where")
     else:
         confirm = page.get_by_role("button", name="Confirm: replace the tables")

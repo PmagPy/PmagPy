@@ -1144,7 +1144,7 @@ class HysteresisView:
         html = kpi(items)
         if r["loop_is_linear"]:
             html += muted("the loop is statistically linear (paramagnetic or diamagnetic material dominates): only "
-                          "χ<sub>HF</sub> from the whole-loop regression is reported — tick <i>fit linear loop</i> "
+                          "χ<sub>HF</sub> from the whole-loop regression is reported. Check <i>fit linear loop</i> "
                           "to process it anyway")
         elif r.get("closure_state") == "open":
             html += muted("the loop remains open at the highest fields: M<sub>s</sub>, B<sub>c</sub> and "

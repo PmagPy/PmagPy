@@ -245,28 +245,28 @@ SPECNUM = Field("specnum", "int", "Specimen characters",
                 "Characters at the end of a specimen name that are not part of the sample name (0: specimen = sample).",
                 default=0)
 JR6_SPECNUM = Field("specnum", "int", "Specimen characters", SPECNUM.help + " Specimens grouped into one "
-                    "sample must have the same orientation: if they do not, the conversion stops and names them.",
+                    "sample must have the same orientation. If they do not, the conversion stops and lists them.",
                     default=0)
-LAT = Field("lat", "float", "Latitude", "Of the sites, in decimal degrees; leave blank to fill in later.")
-LON = Field("lon", "float", "Longitude", "Of the sites, in decimal degrees, east positive.")
+LAT = Field("lat", "float", "Latitude", "Site latitude in decimal degrees. Leave blank to fill in later.")
+LON = Field("lon", "float", "Longitude", "Site longitude in decimal degrees, east positive.")
 REPLICATES = ((True, "Keep replicate measurements"), (False, "Average replicate measurements"))
 # Measurements are brought in as they are in the file: replicates are kept unless the analyst
 # chooses to average them
-NOAVE = Field("noave", "bool", "Replicate measurements", "Repeated measurements at the same step: kept as separate "
-              "rows (the default, so every measurement in the file is brought in), or averaged into one.",
+NOAVE = Field("noave", "bool", "Replicate measurements", "Repeated measurements at the same step are kept as "
+              "separate rows (the default, so that every measurement in the file is imported) or averaged into one.",
               default=True, choices=REPLICATES)
-USER = Field("user", "text", "Analyst", "Goes in the analysts column.")
+USER = Field("user", "text", "Analyst", "Written to the analysts column.")
 LABFIELD = Field("labfield", "float", "Lab field (μT)", "DC field of the paleointensity or ARM steps; 0 for none.",
                  default=0)
 PHI = Field("phi", "float", "Lab field declination", "In specimen coordinates.", default=0)
 THETA = Field("theta", "float", "Lab field inclination", "In specimen coordinates.", default=0)
 PEAKFIELD = Field("peakfield", "float", "Peak AF field (mT)", "For ARM acquisition steps.", default=0)
 INSTRUMENT = Field("instrument", "text", "Instrument", "Name of the magnetometer, for the instrument_codes column.")
-VOLUME = Field("volume", "float", "Specimen volume (cm³)", "Used to turn moment into magnetization.", default=12)
-METH_CODE = Field("meth_code", "choice", "Experiment", "The lab protocol, when the file does not say.",
+VOLUME = Field("volume", "float", "Specimen volume (cm³)", "Used to convert moment to magnetization.", default=12)
+METH_CODE = Field("meth_code", "choice", "Experiment", "The lab protocol, used when the file does not specify it.",
                   default="LP-NO", choices=(("LP-NO", "not specified"), ("LP-DIR-AF", "AF demagnetization"),
                                             ("LP-DIR-T", "thermal demagnetization")))
-TIMEZONE = Field("timezone", "text", "Time zone", "Of the measurement timestamps (e.g. US/Pacific).", default="UTC")
+TIMEZONE = Field("timezone", "text", "Time zone", "Time zone of the measurement timestamps (e.g. US/Pacific).", default="UTC")
 
 DEMAG_BLOCK = (LOCATION, SAMP_CON, SPECNUM, LAT, LON, NOAVE, USER)
 
@@ -440,7 +440,7 @@ def convert_files(fmt: Format, inputs: Sequence[str], values: dict, dir_path: st
     missing = [t for t in fmt.needs if not os.path.exists(os.path.join(magic_dir, f"{t}.txt"))]
     if missing:
         return ConversionResult(False, f"{fmt.label} needs {', '.join(missing)}.txt in the directory first"
-                                       f"{' — ' + fmt.notes if fmt.notes else '.'}")
+                                       f".{' ' + fmt.notes if fmt.notes else ''}")
     scratch = tempfile.mkdtemp(prefix="pmagpy_convert_")
     logs, failed, per_table = [], [], {t: [] for t in MAGIC_TABLES}
     outputs: List[Tuple[List[str], str]] = []      # (the log's names of a unit's files, the unit's output folder)
@@ -593,7 +593,8 @@ def _convert_together(fmt: Format, paths: List[str], values: dict, out: str, mag
     ok, message, log = run_one(fmt, paths, values, out, magic_dir)
     if ok:
         return ok, message, log, paths, []
-    say(f"Stopped: {message[:160]} — converting each file on its own to find those that cannot be converted …")
+    say(f"Stopped: {message[:160].rstrip('.')}. Converting each file separately to find the ones that cannot be "
+        f"converted …")
     left: Dict[str, str] = {}
     specimens: Dict[str, set] = {}
     alone = out + "_alone"
@@ -1372,8 +1373,8 @@ def _replace_reconverted(df: pd.DataFrame, table: str, names: set, shared: set =
         if before and not after <= before:
             differ.append(name)
     if differ and warnings is not None:
-        warnings.append(f"{table}: {len(differ)} name(s) other files gave too keep their earlier rows beside the new "
-                        f"ones, which differ: {', '.join(differ[:5])}{' …' if len(differ) > 5 else ''}")
+        warnings.append(f"{table}: {len(differ)} name(s) also given by other files keep their earlier rows alongside the "
+                        f"new rows, which differ: {', '.join(differ[:5])}{' …' if len(differ) > 5 else ''}")
     dropped = earlier & df[key].isin(set(names))
     return df[~dropped].drop(columns="_file").reset_index(drop=True)
 
@@ -1645,14 +1646,14 @@ EXAMPLES = "data_files/convert_2_magic"      # example paths below are relative 
 PROTOCOLS = (("AF", "AF demagnetization"), ("T", "thermal (including Thellier)"), ("N", "NRM only"),
              ("TRM", "TRM acquisition"), ("ANI", "anisotropy"), ("S", "Shaw"), ("I", "IRM acquisition"),
              ("D", "double AF (DC bias)"), ("G", "triple AF (GRM)"), ("CR", "cooling rate"))
-CODELIST = Field("codelist", "codes", "Lab protocols", "Every protocol in the file; the steps are decoded by these.",
+CODELIST = Field("codelist", "codes", "Lab protocols", "All the protocols in the file. The treatment steps are interpreted with these.",
                  choices=PROTOCOLS)
-EXPERIMENT = Field("experiment", "choice", "Experiment", "What the treatment steps in the file are.",
+EXPERIMENT = Field("experiment", "choice", "Experiment", "The experiment the treatment steps in the file belong to.",
                    required=True,                  # no default on purpose: the file cannot say, so the analyst must
                    choices=(("Demag", "AF and/or thermal demagnetization"), ("PI", "thermal paleointensity (ZI/IZ/IZZI)"),
                             ("ATRM 6", "anisotropy of TRM, 6 positions"), ("AARM 6", "anisotropy of ARM, 6 positions"),
                             ("CR", "cooling rate")))
-OR_CON = Field("or_con", "choice", "Orientation convention", "How the file's azimuth and dip give the lab arrow.",
+OR_CON = Field("or_con", "choice", "Orientation convention", "How the azimuth and dip in the file give the orientation of the lab arrow.",
                default="3", choices=(("1", "azimuth; dip = −hade"), ("2", "strike; dip = −hade"),
                                      ("3", "azimuth; dip = 90 − hade"), ("4", "azimuth and dip as given"),
                                      ("5", "azimuth; dip = dip − 90"), ("6", "azimuth − 90; dip = 90 − hade")))
@@ -1702,12 +1703,12 @@ def _generic_naming(values: dict) -> dict:
 
 NC_HOW = (("same", "same as the level below"), ("initial", "the first N characters"),
           ("terminal", "all but the last N characters"), ("delimiter", "the part before a delimiter"))
-SAMPLE_NC_HOW = Field("sample_nc_how", "choice", "Sample name is", "How the sample name comes from the specimen name.",
+SAMPLE_NC_HOW = Field("sample_nc_how", "choice", "Sample name is", "How the sample name is derived from the specimen name.",
                       default="same", choices=NC_HOW)
-SAMPLE_NC_N = Field("sample_nc_n", "text", "… N or delimiter", "Characters to keep or strip, or the delimiter.", default="0")
-SITE_NC_HOW = Field("site_nc_how", "choice", "Site name is", "How the site name comes from the sample name.",
+SAMPLE_NC_N = Field("sample_nc_n", "text", "… N or delimiter", "The number of characters to keep or remove, or the delimiter.", default="0")
+SITE_NC_HOW = Field("site_nc_how", "choice", "Site name is", "How the site name is derived from the sample name.",
                     default="same", choices=NC_HOW)
-SITE_NC_N = Field("site_nc_n", "text", "… N or delimiter", "Characters to keep or strip, or the delimiter.", default="0")
+SITE_NC_N = Field("site_nc_n", "text", "… N or delimiter", "The number of characters to keep or remove, or the delimiter.", default="0")
 
 
 _add(Format(
@@ -1715,7 +1716,7 @@ _add(Format(
     fields=(*DEMAG_BLOCK, CODELIST, LABFIELD, PHI, THETA, PEAKFIELD,
             Field("coil", "choice", "IRM coil", "ASC coil used when IRM fields are in volts.",
                   choices=(("", "fields in T"), ("1", "coil 1"), ("2", "coil 2"), ("3", "coil 3"))),
-            Field("cooling_rates", "text", "Cooling rates", "For CR experiments: comma-separated K/min, matching XXX.10, .20 …"),
+            Field("cooling_rates", "text", "Cooling rates", "For CR experiments: comma-separated cooling rates (K/min) matching the steps XXX.10, XXX.20 …"),
             INSTRUMENT, TIMEZONE),
     extensions=(".dat", ".txt", ".mag"),
     examples=(("sio_magic/sio_af_example.dat", {"codelist": ["AF"], "location": "Hawaii", "specnum": 1}),
@@ -1725,7 +1726,7 @@ _add(Format(
 _add(Format(
     "cit", "CIT", convert.cit,
     fields=(Field("location", "text", "Location name", "The MagIC location these sites belong to.", default="unknown"),
-            Field("sitename", "text", "Site name", "One site for every specimen in the file; blank to read it from the names."),
+            Field("sitename", "text", "Site name", "Puts every specimen in the file in this site. Leave blank to read the site from the names."),
             Field("samp_con", "naming", "Sample naming convention", "How the site name is read from the sample name.",
                   default="3"),
             SPECNUM,
@@ -1734,8 +1735,8 @@ _add(Format(
             Field("noave", "bool", "Replicate measurements", NOAVE.help, default=True, choices=REPLICATES),
             USER,
             Field("methods", "codes", "Orientation method codes",
-                  "How the samples were oriented. SO-CMD-NORTH (the .sam header's declination correction) is "
-                  "always added; a specimen file whose first line says \"sun compass\" gets SO-SUN in place "
+                  "How the samples were oriented. SO-CMD-NORTH (the declination correction in the .sam header) is "
+                  "always added. Specimens whose file has \"sun compass\" on the first line get SO-SUN instead "
                   "of SO-MAG.", default="",
                   choices=ORIENTATION_CODES),
             Field("meas_n_orient", "int", "Orientations per measurement", "Number of positions the specimen was measured in.",
@@ -1748,23 +1749,24 @@ _add(Format(
     examples=(("cit_magic/PI47/PI47-.sam", {"location": "Slate Islands", "samp_con": "2", "specnum": 1}),
               ("cit_magic/MIT/7325B/7325B.sam", {"samp_con": "1"}),
               ("cit_magic/USGS/bl9-1/bl9-1.sam", {"samp_con": "1"})),
-    notes="Choose the .sam index file; the specimen files it lists must sit beside it. Site latitude and "
-          "longitude come from the .sam header (to its precision)."))
+    notes="Choose the .sam index file; the specimen files it lists need to be in the same folder. Site latitude "
+          "and longitude are read from the .sam header (at the precision given there)."))
 
 _add(Format(
     "2g_bin", "2G binary", convert._2g_bin,
     fields=(LOCATION, Field("samp_con", "naming", "Sample naming convention", "", default="2"), SPECNUM, LAT, LON, NOAVE, USER,
             replace(OR_CON, default="5"), GMETHS, EXPERIMENT, LABFIELD, PHI, THETA, INSTRUMENT, SAVELAST,
-            Field("dec_corr", "bool", "Declination correction", "The correction stored in the file is added to the "
-                  "azimuths and bedding dip directions; the file's geographic directions include it.", default=True,
+            Field("dec_corr", "bool", "Declination correction", "The declination correction stored in the file is added "
+                  "to the azimuths and bedding dip directions. The geographic directions in the file include it.", default=True,
                   choices=((True, "add the file's correction"), (False, "leave it out"))),
             Field("specname", "bool", "Specimen name from file name", "Rather than from inside the file.", default=False)),
     kwargs={"phi": "labfield_phi", "theta": "labfield_theta", "instrument": "inst"},
     input_dir_kw="input_dir",
     extensions=(".dat",),
     examples=(("2g_bin_magic/mn1/mn001-1a.dat", {}),),
-    notes="One binary file per specimen; choose them all. The geographic directions stored in the files check the "
-          "orientation convention: if the converter warns that they do not follow from it, try another."))
+    notes="One binary file per specimen; choose all of them. The geographic directions stored in the files are used "
+          "to check the orientation convention. If the converter warns that they do not match it, try another "
+          "convention."))
 
 _add(Format(
     "2g_asc", "2G ASCII", convert._2g_asc,
@@ -1787,8 +1789,8 @@ _add(Format(
     together=True,
     extensions=(".dat", ".txt"),
     examples=(("2g_tab_magic/han2022/SYTJG5-205.DAT", {}),),
-    notes="Text files of the 2G software with a row of column names (Sample ID, Declination: Unrotated …). Choose "
-          "them all: they are converted together, so a specimen measured in two files is one specimen."))
+    notes="Text files from the 2G software with a header row of column names (Sample ID, Declination: Unrotated …). "
+          "Choose all of them. They are converted together, so a specimen measured in two files becomes one specimen."))
 
 _add(Format(
     "generic", "Generic (PmagPy)", convert.generic,
@@ -1799,7 +1801,7 @@ _add(Format(
     prepare=_generic_naming,
     extensions=(".txt", ".dat", ".csv"),
     examples=(("generic_magic/generic_magic_example.txt", {"experiment": "Demag"}),),
-    notes="PmagPy's own tab-delimited layout — see the generic_magic help for the columns."))
+    notes="PmagPy's tab-delimited format. See the generic_magic help for the columns."))
 
 _add(Format(
     "huji", "HUJI", convert.huji,
@@ -1813,16 +1815,17 @@ _add(Format(
     kwargs={"mag_file": "magfile"},
     extensions=(".txt", ".dat"),
     examples=(("huji_magic/Massada_AF_HUJI_new_format.txt", {"codelist": ["AF"]}),),
-    notes="Hebrew University format; the demagnetization data file goes with an optional .dat of sample orientations."))
+    notes="Hebrew University format. The demagnetization data file can be accompanied by an optional .dat file of "
+          "sample orientations."))
 
 _add(Format(
     "ldeo", "LDEO", convert.ldeo,
     fields=(LOCATION, SAMP_CON, SPECNUM, NOAVE,
-            Field("codelist", "codes", "Lab protocols", CODELIST.help + " Required: the file does not say.",
+            Field("codelist", "codes", "Lab protocols", CODELIST.help + " Required, as the file does not specify them.",
                   required=True, choices=PROTOCOLS), LABFIELD, PHI, THETA, PEAKFIELD,
             Field("coil", "choice", "IRM coil", "ASC coil used when IRM fields are in volts.",
                   choices=(("", "fields in T"), ("1", "coil 1"), ("2", "coil 2"), ("3", "coil 3"))),
-            Field("mass_or_vol", "choice", "Normalized by", "What the file's normalization column holds.", default="v",
+            Field("mass_or_vol", "choice", "Normalized by", "What the normalization column in the file contains.", default="v",
                   choices=(("v", "volume"), ("m", "mass")))),
     kwargs={"mag_file": "magfile"},
     extensions=(".dat", ".txt"),
@@ -1910,9 +1913,9 @@ def _pmd_file(path: str, values: dict, kwargs: dict) -> dict:
             return {**kwargs, "agico_parameters": parameters}
     given = str(values.get("agico_parameters") or "").strip()
     if not given:
-        raise NotConverted(f"{name}: exported by Remasoft (first line \"JR6 file\"). Its orientation is the "
-                           "angles entered in Remasoft, and the directions stored in it were calculated from them as "
-                           "PMD angles, so neither is right as written. Set “Remasoft orientation parameters” to the "
+        raise NotConverted(f"{name}: exported by Remasoft (first line \"JR6 file\"). Its orientation is given as the "
+                           "angles entered in Remasoft, and the directions stored in it were calculated by treating "
+                           "them as PMD angles, so neither is correct as written. Set “Remasoft orientation parameters” to the "
                            "project's P1–P4, or convert the .rs3 files.")
     return {**kwargs, "agico_parameters": given}
 
@@ -1920,19 +1923,19 @@ def _pmd_file(path: str, values: dict, kwargs: dict) -> dict:
 _add(Format(
     "pmd", "PMD (Enkin)", convert.pmd,
     fields=(LOCATION, SAMP_CON, SPECNUM, LAT, LON, NOAVE, METH_CODE,
-            Field("dmg", "choice", "Demagnetization", "When the file does not say (PAL files are thermal).",
+            Field("dmg", "choice", "Demagnetization", "Used when the file does not specify it (PAL files are thermal).",
                   choices=(("", "read from the file"), ("af", "AF"), ("t", "thermal"))),
             Field("agico_parameters", "choice", "Remasoft orientation parameters",
-                  "For PMD files exported by AGICO Remasoft (first line \"JR6 file\") with no .rs3 file of the "
-                  "same name beside them: the project's P1–P4. Only 12 90 12 0 can be recovered; otherwise "
-                  "convert the .rs3 files.",
+                  "For PMD files exported by AGICO Remasoft (first line \"JR6 file\") without an .rs3 file of the "
+                  "same name in the same folder: the project's P1–P4. Only 12 90 12 0 can be recovered; for "
+                  "other parameters, convert the .rs3 files.",
                   choices=(("", "from the .rs3 file of the same name"), (REMASOFT_RECOVERABLE, REMASOFT_RECOVERABLE)))),
     prepare_file=_pmd_file,
     extensions=(".pmd",),
     examples=(("pmd_magic/UCSC/PMD/ss0207a.pmd", {}), ("pmd_magic/IPGP/0110C.PMD", {}), ("pmd_magic/IPGP/0210C.pmd", {})),
-    notes="One .pmd file per specimen; choose them all. A PMD file exported by Remasoft (first line \"JR6 file\") "
-          "is converted with the orientation parameters P1–P4 of the .rs3 file of the same name beside it, or "
-          "those set below; without either it is not converted."))
+    notes="One .pmd file per specimen; choose all of them. A PMD file exported by Remasoft (first line \"JR6 file\") "
+          "is converted with the orientation parameters P1–P4 from the .rs3 file of the same name in the same "
+          "folder, or with those set below. Without either, it is not converted."))
 
 _add(Format(
     "jr6_jr6", "JR6 (.jr6)", convert.jr6_jr6,
@@ -1947,15 +1950,15 @@ _add(Format(
     "rs3", "Remasoft (.rs3)", convert.rs3,
     fields=(LOCATION, SAMP_CON, SPECNUM, LAT, LON,
             # every row is kept: the limits of the stored fits count the file's rows
-            Field("noave", "bool", "Replicate measurements", "Kept as separate rows: the limits of the fits "
-                  "saved in Remasoft refer to them.", default=True, choices=REPLICATES),
+            Field("noave", "bool", "Replicate measurements", "Kept as separate rows, because the bounds of the "
+                  "fits saved in Remasoft refer to them.", default=True, choices=REPLICATES),
             USER, INSTRUMENT,
             Field("meth_code", "codes", "Orientation method codes", "How the samples were oriented "
                   "(written as SO-NO when none is given).", choices=ORIENTATION_CODES),
-            Field("interpretations", "bool", "Bring in the saved fits",
-                  "The lines and great circles saved in Remasoft become the specimens table.", default=True),
-            Field("m_rows", "choice", "Steps with ID M", "When the step column's heading gives no unit (Step[ ]).",
-                  default="", choices=(("", "stop: the file does not say"), ("T", "thermal, °C"),
+            Field("interpretations", "bool", "Import the saved fits",
+                  "The lines and great circles saved in Remasoft are written to the specimens table.", default=True),
+            Field("m_rows", "choice", "Steps with ID M", "Used when the heading of the step column gives no unit (Step[ ]).",
+                  default="", choices=(("", "stop: the file does not give the unit"), ("T", "thermal, °C"),
                                        ("A", "alternating field, mT"))),
             Field("specname", "bool", "Specimen name from file name",
                   "Remasoft keeps only the first 8 characters of a name read from a 2G file.", default=False),
@@ -1964,54 +1967,54 @@ _add(Format(
     together=True,
     extensions=(".rs3",),
     examples=(("rs3_magic/PRG2-1C.rs3", {}), ("rs3_magic/BO6-6-3.rs3", {})),
-    notes="AGICO Remasoft files, one specimen each; choose them all. They are converted together, so a specimen "
-          "saved twice is found. The orientation parameters P1–P4 are converted to MagIC's azimuth and dip."))
+    notes="AGICO Remasoft files, one specimen per file; choose all of them. They are converted together so that a "
+          "specimen saved twice is detected. The orientation parameters P1–P4 are converted to MagIC azimuth and dip."))
 
 _add(Format(
     "rennes", "Rennes (Geosciences Rennes)", convert.rennes,
     fields=(LOCATION, LAT, LON, USER, INSTRUMENT,
             Field("meth_code", "codes", "Orientation method codes", "How the samples were oriented (written as "
-                  "SO-NO when none is given); the file's magnetic and sun compass azimuths go to each sample's "
-                  "description.", choices=ORIENTATION_CODES),
+                  "SO-NO when none is given). The magnetic and sun compass azimuths in the file are written to each "
+                  "sample's description.", choices=ORIENTATION_CODES),
             Field("tolerance", "float", "Orientation check (°)", "Largest angle allowed between the in situ "
                   "directions in the file and those calculated from the converted orientation.", default=0.5)),
     together=True,
     extensions=(".txt", ".dat"),
     examples=(("rennes_magic/rennesFormat.txt", {}),),
-    notes="Text files of the Geosciences Rennes laboratory: specimen blocks with the site, sample and specimen "
-          "names, the AGICO orientation code and each step in specimen, in situ and tilt-corrected coordinates. "
-          "The orientation is checked against the file's own in situ directions."))
+    notes="Text files from the Geosciences Rennes laboratory, with a block for each specimen that gives the site, "
+          "sample and specimen names, the AGICO orientation code and each step in specimen, in situ and "
+          "tilt-corrected coordinates. The orientation is checked against the in situ directions in the file."))
 
-DEMAG = Field("demag", "choice", "Demagnetization", "The file does not say.", required=True,
+DEMAG = Field("demag", "choice", "Demagnetization", "Required, as the file does not specify it.", required=True,
               choices=(("AF", "alternating field, steps in mT"), ("T", "thermal, steps in °C")))
 LEGACY_VOLUME = Field("volume", "float", "Specimen volume (cm³)", "Used only when the file gives none.")
-LEGACY_UNITS = (" Intensities are read as mA/m and bedding as dip direction, as Paleomagnetism.org reads them; "
-                "neither is documented.")
+LEGACY_UNITS = (" Intensities are read as mA/m and bedding as dip direction, following Paleomagnetism.org. "
+                "Neither is documented in the format.")
 
 _add(Format(
     "ngu", "NGU (Norway)", convert.ngu,
     fields=(LOCATION, SAMP_CON, SPECNUM, LAT, LON, DEMAG, NOAVE, USER, INSTRUMENT, LEGACY_VOLUME),
     extensions=(".dat",),
     examples=(("ngu_magic/ngu.dat", {"demag": "T"}),),
-    notes="Geological Survey of Norway, one specimen per file; the stored geographic directions check the "
-          "orientation." + LEGACY_UNITS))
+    notes="Geological Survey of Norway format, one specimen per file. The geographic directions stored in the "
+          "file are used to check the orientation." + LEGACY_UNITS))
 
 _add(Format(
     "anglia", "East Anglia", convert.anglia,
     fields=(LOCATION, SAMP_CON, SPECNUM, LAT, LON, DEMAG, NOAVE, USER, INSTRUMENT, LEGACY_VOLUME),
     extensions=(".dat",),
     examples=(("anglia_magic/ANGLIA.dat", {"demag": "AF"}),),
-    notes="University of East Anglia, one specimen per file; the stored geographic directions check the "
-          "orientation." + LEGACY_UNITS))
+    notes="University of East Anglia format, one specimen per file. The geographic directions stored in the "
+          "file are used to check the orientation." + LEGACY_UNITS))
 
 _add(Format(
     "munich", "Munich (older LMU)", convert.munich,
     fields=(LOCATION, SAMP_CON, SPECNUM, LAT, LON, DEMAG, NOAVE, USER, INSTRUMENT,
-            Field("volume", "float", "Specimen volume (cm³)", "The file gives none; with it, moments are written too.")),
+            Field("volume", "float", "Specimen volume (cm³)", "The file does not give a volume. If you enter one, moments are written as well.")),
     extensions=(".dat",),
     examples=(("munich_magic/munich.dat", {"demag": "AF"}),),
-    notes="Older LMU Munich format (LMU now writes PaleoMac .pmd); the stored geographic and tilt-corrected "
-          "directions check the orientation." + LEGACY_UNITS))
+    notes="Older LMU Munich format (LMU now writes PaleoMac .pmd). The geographic and tilt-corrected directions "
+          "stored in the file are used to check the orientation." + LEGACY_UNITS))
 
 _add(Format(
     "ikayaki", "Ikayaki / GTK (Helsinki)", convert.ikayaki,
@@ -2024,8 +2027,9 @@ _add(Format(
     extensions=(".csv", ".dat"),
     examples=(("ikayaki_magic/helsinki.csv", {}), ("ikayaki_magic/helsinki-block.csv", {}),
               ("ikayaki_magic/GTK.dat", {})),
-    notes="Helsinki (Ikayaki) CSV exports and GTK DAT files, one specimen each; choose them all. Core and hand "
-          "samples are oriented as Ikayaki orients them, checked against the geographic directions in each file."))
+    notes="Helsinki (Ikayaki) CSV exports and GTK DAT files, one specimen per file; choose all of them. Core and "
+          "hand samples are oriented following Ikayaki, and the orientation is checked against the geographic "
+          "directions in each file."))
 
 _add(Format(
     "jr6_txt", "JR6 (.txt)", convert.jr6_txt,
@@ -2047,7 +2051,7 @@ _add(Format(
 
 _add(Format(
     "bgc", "BGC", convert.bgc,
-    fields=(LOCATION, Field("site", "text", "Site name", "One site for the whole file; blank to read it from the names."),
+    fields=(LOCATION, Field("site", "text", "Site name", "Puts the whole file in this site. Leave blank to read the site from the names."),
             SAMP_CON, SPECNUM, NOAVE, USER, VOLUME, METH_CODE,
             Field("timezone", "text", "Time zone", TIMEZONE.help, default="US/Pacific")),
     examples=(("bgc_magic/96MT.05.01", {}),),
@@ -2055,15 +2059,15 @@ _add(Format(
 
 _add(Format(
     "mini", "MINI", convert.mini,
-    fields=(Field("meth_code", "choice", "Experiment", "What the step in each name (J-99-1_50) is: the file does not "
-                  "say.", required=True,
+    fields=(Field("meth_code", "choice", "Experiment", "The type of step in each name (J-99-1_50). Required, as the file "
+                  "does not specify it.", required=True,
                   choices=(("AF", "AF demagnetization, steps in mT"), ("T", "thermal demagnetization, steps in °C"),
                            ("LP-NO", "NRM only"))),
             NOAVE, USER, VOLUME, INSTRUMENT),
     kwargs={"mag_file": "magfile", "instrument": "inst", "meth_code": "methcode"},
     outputs={"measurements": "meas_file"},
     examples=(("mini_magic/Peru_rev1.txt", {"meth_code": "AF"}),),
-    notes="Writes measurements only — specimens, samples and sites are made afterwards."))
+    notes="Writes measurements only. The specimens, samples and sites tables are created afterwards."))
 
 _add(Format(
     "tdt", "TDT (ThellierTool)", convert.tdt,
@@ -2113,19 +2117,19 @@ _add(Format(
     extensions=(".livdb", ".livdb.csv"),
     examples=(("livdb_magic/TH_IZZI+", {"location": "ATPI"}), ("livdb_magic/MW_IZZI+andC++", {"location": "NVPA"}),
               ("livdb_magic/MW_P", {"location": "Perp"})),
-    notes="Liverpool's Livdb exports (.livdb or .csv), thermal and microwave paleointensity protocols; "
-          "converts every such file in the directory at once, so keep one location per directory."))
+    notes="Liverpool Livdb exports (.livdb or .csv) of thermal and microwave paleointensity experiments. Every "
+          "such file in the directory is converted at once, so keep one location per directory."))
 
 _add(Format(
     "agm", "AGM / VSM (MicroMag)", convert.agm,
     fields=(LOCATION, SAMP_CON, SPECNUM, USER, INSTRUMENT,
-            Field("specimen", "text", "Specimen name", "Blank to take it from the file name."),
+            Field("specimen", "text", "Specimen name", "Leave blank to use the file name."),
             Field("fmt", "choice", "File layout", "MicroMag 2900 ASCII files are recognized from their header "
-                  "whatever is chosen here.", default="new",
+                  "regardless of this choice.", default="new",
                   choices=(("new", "current MicroMag header"), ("old", "old MicroMag header"), ("xy", "two columns: field, moment"))),
             Field("units", "choice", "Units in the file", "", default="cgs", choices=(("cgs", "cgs"), ("SI", "SI"))),
-            Field("bak", "bool", "Backfield (IRM) curve", "The file is a DCD/backfield run, not a hysteresis loop; its remanence column "
-                  "is written.", default=False)),
+            Field("bak", "bool", "Backfield (IRM) curve", "The file is a DCD (backfield) curve rather than a hysteresis loop. Its "
+                  "remanence column is written.", default=False)),
     file_kw="agm_file",
     outputs={"measurements": "meas_outfile", "specimens": "spec_outfile", "samples": "samp_outfile",
              "sites": "site_outfile", "locations": "loc_outfile"},
@@ -2137,12 +2141,12 @@ _add(Format(
 _add(Format(
     "vftb", "VFTB (Petersen)", convert.vftb,
     fields=(LOCATION, Field("samp_con", "naming", "Sample naming convention", "", default="5"), SPECNUM, USER,
-            INSTRUMENT, Field("specimen", "text", "Specimen name", "Blank to take it from the file name."),
+            INSTRUMENT, Field("specimen", "text", "Specimen name", "Leave blank to use the file name."),
             Field("experiment_type", "choice", "Curve", "", default="",
                   choices=(("", "from the file extension (.rmp, .irm, .coe, .hys)"),
                            ("thermomagnetic", "thermomagnetic curve (LP-IMT)"), ("irm", "IRM acquisition (LP-IRM)"),
                            ("backfield", "backfield (LP-IRM-DCD)"), ("hysteresis", "hysteresis loop (LP-HYS)"))),
-            Field("units", "choice", "Field units", "Used only when the column headings do not say.", default="cgs",
+            Field("units", "choice", "Field units", "Used only when the column headings do not give the units.", default="cgs",
                   choices=(("cgs", "Oe"), ("SI", "tesla")))),
     file_kw="vftb_file",
     outputs={"measurements": "meas_outfile", "specimens": "spec_outfile", "samples": "samp_outfile",
@@ -2168,7 +2172,7 @@ _add(Format(
             Field("coord_type", "choice", "Coordinates", "", default="s",
                   choices=(("s", "specimen"), ("g", "geographic"), ("t", "tilt corrected"))),
             Field("name_in_file", "bool", "Specimen name first on each line", "", default=False),
-            Field("spec", "text", "Specimen name", "When the lines do not name their specimens.", default="unknown"),
+            Field("spec", "text", "Specimen name", "Used when the lines do not include specimen names.", default="unknown"),
             Field("sigma", "bool", "Last column is sigma", "", default=False),
             Field("sitename", "text", "Site name", "", default="unknown"),
             SAMP_CON, SPECNUM, LOCATION, USER),
@@ -2176,7 +2180,7 @@ _add(Format(
     outputs={"specimens": "anisfile"},
     extensions=(".s",),
     examples=(("s_magic/s_magic_example.dat", {}),),
-    notes="Six tensor elements per line (X11 X22 X33 X12 X23 X13), as k15_s and the AGICO exports give them."))
+    notes="Six tensor elements per line (X11 X22 X33 X12 X23 X13), as written by k15_s and the AGICO exports."))
 
 _add(Format(
     "iodp_samples", "IODP samples (LIMS)", convert.iodp_samples_csv,
@@ -2191,7 +2195,7 @@ _add(Format(
     outputs={"specimens": "spec_file", "samples": "samp_file", "sites": "site_file", "locations": "loc_file"},
     extensions=(".csv",),
     examples=(("../iodp_magic/U999A/samples_17_5_2019.csv", {"lat": -56.557775, "lon": -42.64212833333333}),),
-    notes="The LIMS sample report; run it first — the measurement converters need the specimens it makes."))
+    notes="The LIMS sample report. Convert it first, as the measurement converters need the specimens it creates."))
 
 _add(Format(
     "iodp_srm", "IODP SRM section (LORE)", convert.iodp_srm_lore,
@@ -2200,10 +2204,11 @@ _add(Format(
     outputs={"measurements": "meas_file", "specimens": "spec_file", "samples": "samp_file", "sites": "site_file"},
     extensions=(".csv",),
     examples=(("../iodp_magic/U999A/SRM_archive_data/srmsection_17_5_2019.csv", {"lat": -56.557775, "lon": -42.64212833333333}),),
-    notes="Archive-half section measurements; makes its own specimens, samples and sites for the section pieces."))
+    notes="Archive-half section measurements. Creates specimens, samples and sites for the section pieces."))
 
 IODP_VOLUME = Field("volume", "float", "Specimen volume (cm³)",
-                    "Leave blank to use the volume LIMS used for the intensities (moment / intensity in the file), or else the specimens table.")
+                    "Leave blank to use the volume LIMS used for the intensities (moment / intensity in the file) or, if "
+                    "there is none, the volume in the specimens table.")
 
 _add(Format(
     "iodp_dscr", "IODP SRM discrete (LORE)", convert.iodp_dscr_lore,
@@ -2213,7 +2218,7 @@ _add(Format(
     needs={"specimens": "spec_file"},
     extensions=(".csv",),
     examples=(("../iodp_magic/U999A/SRM_discrete_data/srmdiscrete_17_5_2019.csv", {}),),
-    notes="convert the LIMS sample report with IODP samples first."))
+    notes="Convert the LIMS sample report with IODP samples first."))
 
 _add(Format(
     "iodp_jr6", "IODP JR6 (LORE)", convert.iodp_jr6_lore,
@@ -2224,20 +2229,21 @@ _add(Format(
     needs={"specimens": "spec_file"},
     extensions=(".csv",),
     examples=(("../iodp_magic/U999A/JR6_data/spinner_17_5_2019.csv", {}),),
-    notes="convert the LIMS sample report with IODP samples first."))
+    notes="Convert the LIMS sample report with IODP samples first."))
 
 _add(Format(
     "iodp_kly4s", "IODP KLY4S (LORE)", convert.iodp_kly4s_lore,
     fields=(Field("instrument", "text", "Instrument", INSTRUMENT.help, default="IODP-KLY4S"),
             Field("actual_volume", "float", "Actual volume (cm³)",
-                  "The shipboard software assumes a nominal 8 or 10 cm³; give the real volume to rescale.")),
+                  "The shipboard software assumes a nominal volume of 8 or 10 cm³. Enter the actual volume to "
+                  "rescale.")),
     file_kw="kly4s_file",
     outputs={"measurements": "meas_out", "specimens": "spec_out"},
     needs={"specimens": "spec_infile"},
     extensions=(".csv",),
     examples=(("../iodp_magic/U999A/KLY4S_data/ex-kappa_17_5_2019.csv", {}),),
     notes="The LORE 'ex-kappa' report: bulk susceptibility and the AMS tensor per specimen. Convert the "
-          "LIMS sample report with IODP samples first; the results open in Anisotropy."))
+          "LIMS sample report with IODP samples first. The results can be opened in the Anisotropy app."))
 
 _add(Format(
     "iodp_srm_lims", "IODP SRM (Janus, older LIMS)", convert.iodp_srm,
@@ -2248,23 +2254,23 @@ _add(Format(
               ("iodp_srm_magic/IODP_LIMS_SRMdiscrete_344_1414A.csv", {}),
               ("../iodp_magic/Zenodo_352/352-U1439C-SRM-SECT_19R-3.csv", {})),
     notes="Section-half and discrete exports with a Demag level (mT) column and background & tray corrected "
-          "directions. Makes its own specimens (one per interval or cube), samples (cores) and sites (holes), "
-          "without depths; the volume is the one LIMS used (raw moment / raw intensity)."))
+          "directions. Creates specimens (one per interval or cube), samples (cores) and sites (holes) without "
+          "depths. The volume is the one LIMS used (raw moment / raw intensity)."))
 
 
 # ----- Kappabridge exports: anisotropy of susceptibility, opened by the Anisotropy app ---------------
 
 KLY_INSTRUMENT = Field("instrument", "text", "Instrument", INSTRUMENT.help, default="SIO-KLY4S")
 SUFAR_OR_CON = Field("or_con", "choice", "Orientation convention",
-                     "Leave 'as written' to apply the file's AGICO orientation parameters (P1–P4); otherwise the "
-                     "azimuth and dip are read with this convention and P1–P3 are not used.",
+                     "Leave 'as written in the file' to apply the AGICO orientation parameters (P1–P4) in the file. "
+                     "Otherwise the azimuth and dip are read with this convention and P1–P3 are not used.",
                      default="", choices=(("", "as written in the file"), *OR_CON.choices))
 STATIC_15 = Field("static_15_position_mode", "bool", "Static 15-position mode",
                   "The file is from the static (not spinning) 15-position measurement scheme.", default=False)
 SPECNAME_FROM_FILE = Field("specname", "bool", "Specimen name from the file name",
-                           "Use the file's stem as the specimen name instead of the name inside the file.", default=False)
+                           "Use the file name (without the extension) as the specimen name instead of the name inside the file.", default=False)
 PRESERVE_CASE = Field("preserve_case", "bool", "Keep the case of names",
-                      "Untick to lower-case specimen, sample and site names as the command-line converter does.",
+                      "Uncheck to convert specimen, sample and site names to lower case, as the command-line converter does.",
                       default=True)
 
 _add(Format(
@@ -2275,9 +2281,10 @@ _add(Format(
     outputs={"measurements": "meas_file", "specimens": "aniso_outfile", "samples": "samp_file"},
     extensions=(".k15", ".dat", ".txt"),
     examples=(("k15_magic/k15_example.dat", {"location": "Trinidad"}),),
-    notes="Jelinek's 15-position scheme: a line 'specimen [azimuth plunge strike dip]' then three lines of five "
-          "susceptibilities per specimen. Writes the 15 measurements and the tensor (aniso_s) per specimen, in "
-          "specimen, geographic and tilt-corrected coordinates when the orientations are given."))
+    notes="Jelinek's 15-position scheme: for each specimen, a line 'specimen [azimuth plunge strike dip]' followed "
+          "by three lines of five susceptibilities. Writes the 15 measurements and the tensor (aniso_s) of each "
+          "specimen in specimen coordinates and, when the orientations are given, in geographic and "
+          "tilt-corrected coordinates."))
 
 _add(Format(
     "kly4s", "KLY4S (SIO LabView)", convert.kly4s,
@@ -2287,8 +2294,9 @@ _add(Format(
     outputs={"measurements": "measfile", "specimens": "spec_outfile", "samples": "samp_outfile", "sites": "site_outfile"},
     extensions=(".dat", ".txt"),
     examples=(("kly4s_magic/KLY4S_magic_example.dat", {"location": "IODP Expedition 318"}),),
-    notes="One line per specimen as the SIO KLY4S LabView program writes it (normalised tensor, bulk "
-          "susceptibility, temperature, field, date, operator). Writes the bulk measurement and the tensor per specimen."))
+    notes="One line per specimen, as written by the SIO KLY4S LabView program (normalized tensor, bulk "
+          "susceptibility, temperature, field, date, operator). Writes the bulk susceptibility measurement and the "
+          "tensor of each specimen."))
 
 _add(Format(
     "sufar4", "AGICO anisotropy report: SUFAR, SAFYR (.asc)", convert.sufar4,
@@ -2298,15 +2306,16 @@ _add(Format(
     outputs={"measurements": "meas_output", "specimens": "spec_outfile", "samples": "samp_outfile", "sites": "site_outfile"},
     extensions=(".asc", ".txt"),
     examples=(("sufar_asc_magic/sufar4-asc_magic_example.txt", {"location": "IODP Expedition 318"}),),
-    notes="The ASCII report AGICO's SUFAR and SAFYR programs write for a Kappabridge (one or many specimens per file). Writes "
-          "the bulk susceptibility measurement, the tensor per specimen with the file's own orientation, and the "
-          "sample orientation the operator entered."))
+    notes="The ASCII report written by the AGICO SUFAR and SAFYR programs for a Kappabridge (one or more specimens "
+          "per file). Writes the bulk susceptibility measurement, the tensor of each specimen using the orientation "
+          "in the file, and the sample orientation entered by the operator."))
 
 
 # ----- field notebooks: the samples and sites, before any measurement ------------------------------
 
 ORIENT_CON = Field("or_con", "choice", "Orientation convention",
-                   "How the notebook's mag_azimuth and field_dip give the lab arrow (hade: degrees from vertical).",
+                   "How mag_azimuth and field_dip in the notebook give the orientation of the lab arrow (hade: angle "
+                   "from vertical).",
                    default="1", choices=(("1", "Pomeroy: azimuth of the drill direction; dip = −hade"),
                                          ("2", "strike of the plane normal to the drill direction; dip = −hade"),
                                          ("3", "azimuth of the drill direction; dip = 90 − hade"),
@@ -2325,9 +2334,9 @@ DEC_CORRECTION = Field("dec_correction", "float", "Declination correction (°)",
 BED_CORRECTION = Field("bed_correction", "bool", "Correct bedding for declination",
                        "Apply the declination correction to bedding_dip_direction as well.", default=True)
 HOURS_FROM_GMT = Field("hours_from_gmt", "float", "Hours from GMT",
-                       "Subtracted from the notebook's hh:mm to reach GMT, for sun-compass azimuths.", default=0)
+                       "Subtracted from the notebook times (hh:mm) to get GMT, for sun compass azimuths.", default=0)
 AVERAGE_BEDDING = Field("average_bedding", "bool", "Average the bedding",
-                        "Give every sample the Fisher mean of the bedding poles in the file.", default=False)
+                        "Assign the Fisher mean of the bedding poles in the file to every sample.", default=False)
 
 
 def _azdip_naming(values: dict) -> dict:
@@ -2351,8 +2360,9 @@ _add(Format(
     extensions=(".txt", ".tsv", ".dat"),
     examples=(("../orientation_magic/orient_example.txt", {"gmeths": "FS-FD"}),),
     notes="PmagPy's tab-delimited field notebook: 'tab <location>' on the first line, then sample_name, "
-          "mag_azimuth, field_dip, date, lat, long, bedding and the rest; blank cells inherit the row above. "
-          "Writes samples and sites (and images); the measurements come from the lab files afterwards."))
+          "mag_azimuth, field_dip, date, lat, long, bedding and other columns. Blank cells take the value of the "
+          "row above. Writes the samples and sites tables (and images). The measurements are converted from the "
+          "lab files afterwards."))
 
 _add(Format(
     "azdip", "AzDip file", Deferred("pmagpy.ipmag", "azdip_magic"),
@@ -2365,9 +2375,9 @@ _add(Format(
     replaces=("samples",),
     extensions=(".dat", ".txt"),
     examples=(("../azdip_magic/azdip_magic_example.dat", {"location": "Iceland"}),),
-    notes="Space-delimited 'sample azimuth dip strike dip' lines, azimuths already true north; the converter "
-          "applies orientation convention 3 (lab arrow dip = 90 − dip) and takes bedding as strike and dip "
-          "with the right-hand rule (dip direction = strike + 90). Writes samples only."))
+    notes="Space-delimited 'sample azimuth dip strike dip' lines, with azimuths already corrected to true north. "
+          "The converter applies orientation convention 3 (lab arrow dip = 90 − dip) and reads bedding as strike "
+          "and dip with the right-hand rule (dip direction = strike + 90). Writes samples only."))
 
 
 # ----- Paleomagnetism.org collections --------------------------------------------------------
@@ -2395,33 +2405,33 @@ def _col_means(directory: str, values: dict) -> List[str]:
 
 
 COL_SITES = Field("samp_con", "naming", "Sites from",
-                  "Each .col file (collection) as a site, or the site read from the sample names.", default="",
+                  "Treat each .col file (collection) as a site, or read the site from the sample names.", default="",
                   choices=(("", "each .col file is a site"),))
 NOT_SPECIFIED = "Not Specified"
 
 _add(Format(
     "col", "Paleomagnetism.org (.col)", convert.col,
     fields=(
-        Field("location", "text", "Location name", "The one location that holds every site of the study.",
+        Field("location", "text", "Location name", "A single location that includes every site of the study.",
               default="unknown"),
         COL_SITES,
-        Field("demag", "choice", "Demagnetization type", "For specimens whose file gives none and whose step "
-              "labels (20mT, 350C) do not show it.", default="",
-              choices=(("", "the files say (stop if not)"), ("AF", "alternating field"), ("T", "thermal"))),
-        Field("location_type", "choice", "Location type", "Of the study's location.", default="",
+        Field("demag", "choice", "Demagnetization type", "Used for specimens whose file does not give it and "
+              "whose step labels (20mT, 350C) do not show it.", default="",
+              choices=(("", "from the files (stop if not given)"), ("AF", "alternating field"), ("T", "thermal"))),
+        Field("location_type", "choice", "Location type", "The type of the study's location.", default="",
               choices=(("", "from the specimens (outcrop, section or region)"),),
               vocabulary="locations.location_type"),
-        Field("lat", "float", "Latitude", "Of the specimens whose file gives no position."),
-        Field("lon", "float", "Longitude", "Of the specimens whose file gives no position, east positive."),
-        Field("age", "float", "Age (Ma)", "Of the specimens whose file gives no age."),
+        Field("lat", "float", "Latitude", "Used for specimens whose file gives no position."),
+        Field("lon", "float", "Longitude", "Used for specimens whose file gives no position; east positive."),
+        Field("age", "float", "Age (Ma)", "Used for specimens whose file gives no age."),
         Field("age_low", "float", "Age, lower bound (Ma)", "With the age."),
         Field("age_high", "float", "Age, upper bound (Ma)", "With the age."),
-        Field("geologic_classes", "codes", "Geologic classes", "Of the samples and sites whose specimens give none.",
+        Field("geologic_classes", "codes", "Geologic classes", "Used for samples and sites whose specimens give none.",
               default=NOT_SPECIFIED, vocabulary="sites.geologic_classes"),
-        Field("geologic_types", "codes", "Geologic types", "Of the sites (Paleomagnetism.org has none).",
+        Field("geologic_types", "codes", "Geologic types", "Used for the sites (Paleomagnetism.org files do not record them).",
               default=NOT_SPECIFIED, vocabulary="sites.geologic_types"),
-        Field("lithologies", "codes", "Lithologies", "Of the samples and sites whose specimens give none; "
-              "left empty, MagIC asks for them at upload.", vocabulary="sites.lithologies"),
+        Field("lithologies", "codes", "Lithologies", "Used for samples and sites whose specimens give none. "
+              "If left empty, MagIC asks for them at upload.", vocabulary="sites.lithologies"),
         Field("citations", "text", "Citation", "\"This study\", or the DOI of the publication.", default="This study"),
         Field("meth_code", "codes", "Sampling and orientation codes", "Added to the samples' method codes.",
               choices=SAMPLING_CODES),
@@ -2438,8 +2448,8 @@ _add(Format(
     extensions=(".col",),
     examples=(("col_magic/28E.col", {}), ("col_magic/NE02-Circ_subset.col", {"samp_con": "5", "site_means": True,
                                                                          "location_means": True})),
-    notes="The collection files Paleomagnetism.org saves. Choose every file of the study: they are converted "
-          "together, so a site can span files and one location holds them all. The fits made in "
-          "Paleomagnetism.org become the specimens table; the site and location means are made from them "
-          "as they are, not fitted again."))
+    notes="Collection files saved by Paleomagnetism.org. Choose all the files of the study. They are converted "
+          "together, so that a site can span several files and a single location includes all of them. The fits "
+          "made in Paleomagnetism.org are written to the specimens table, and the site and location means are "
+          "calculated from these fits without fitting again."))
 

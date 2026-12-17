@@ -61,7 +61,7 @@ def choose(view, key: str, hint: str = "") -> None:
     else:
         assert view.files.disabled is True
     if hint:
-        assert hint in view.notes.object, view.notes.object
+        assert hint in view.detected.object + view.notes.object, (view.detected.object, view.notes.object)
     view.format.value = key
 
 
@@ -341,7 +341,7 @@ class TestDownloadFromMagic:
         assert list(dialog.where.options) == [
             f"Into a new folder here, {dated}/ (nothing is overwritten)",
             "Replace the tables here (the old ones are kept in backup_before_pmagpy_apps/)"]
-        assert "has MagIC tables already (contribution.txt, measurements.txt" in dialog.message.object
+        assert "already has MagIC tables (contribution.txt, measurements.txt" in dialog.message.object
         assert dialog.download_btn.name == f"Confirm: download into {dated}/"
         assert dialog.download_btn.button_type == "warning"
         assert asyncio.run(dialog._download()) is True
@@ -556,7 +556,7 @@ class TestConvert:
         assert inv.conversions[0]["values"]["location"] == "Kolob" and inv.conversions[0]["format"] == "cit"
         assert inv.files and all(f.name != "pmagpy_conversions.json" for f in inv.files)       # the log is not a lab file
         imp = home.stages(inv)[0]
-        assert imp[2].startswith("converted from PI47-.sam (CIT) · ") and "beside the tables" not in imp[2]
+        assert imp[2].startswith("converted from PI47-.sam (CIT) · ") and "with the tables" not in imp[2]
         assert home.aside_html(inv) == ""                        # a MagIC directory now: the files are Convert's to list
 
     def test_home_reads_the_conversion_log_left_by_a_script(self, tmp_path):
@@ -693,7 +693,7 @@ class TestConvert:
         assert asyncio.run(view._convert()) is False
         new = f"MagIC_{date.today().isoformat()}"
         assert view.where.visible and view.where.value == convert.NEW_FOLDER
-        assert view.run_btn.name == f"Confirm: write into {new}/" and "has MagIC tables already" in view.message.object
+        assert view.run_btn.name == f"Confirm: write into {new}/" and "already has MagIC tables" in view.message.object
         assert "Add to the tables" not in view.message.object
         assert {n: (lab / n).read_text() for n in first} == first and len(reg.read_conversions(str(lab))) == 1
         assert asyncio.run(view._convert()) is True
@@ -756,9 +756,9 @@ class TestConvert:
         inv = session.inventory
         assert inv.has_level_tables and not inv.is_magic and inv.lab_files == []
         assert "No measurements yet" in home.ref_html(inv)
-        assert "<b>2</b> sites, <b>8</b> samples and no measurements yet" in home.facts_html(inv)
+        assert "<b>2</b> sites, <b>8</b> samples, but no measurements yet" in home.facts_html(inv)
         assert "Copy the lab files into this directory" in home.facts_html(inv)
-        assert home.stages(inv)[0][2] == "samples and sites in; measurements to convert"
+        assert home.stages(inv)[0][2] == "samples and sites imported; measurements to convert"
         page = home.HomeView(session)
         assert page.convert_btn.button_type == "primary" and page.metadata_btn.visible is False
         # the lab files arrive: Convert offers to add to the tables, and the notebook's rows survive the conversion
@@ -795,7 +795,7 @@ class TestConvert:
         view.form.widgets["experiment"].value = "Demag"
         assert asyncio.run(view._convert()) is True
         advice = view.advice.object
-        assert "Check specimen names.</b> 1 specimen name is the start of several file names" in advice
+        assert "Check specimen names.</b> 1 specimen name is the beginning of several file names" in advice
         assert "Select “Specimen name from file name” and convert again." in advice
         assert "<li>16: 165A.dat, 165B.dat, 165C.dat</li>" in advice and view.append.value is False
 
@@ -868,7 +868,7 @@ class TestConvertAgain:
         assert view.done_note.visible and "AF.jr6" in view.done_note.object and "TRM.jr6" not in view.done_note.object
         assert view.again.visible and view.again.value is False
         assert asyncio.run(view._convert()) is True
-        assert "left out, in these tables already: AF.jr6" in view.message.object
+        assert "skipped, already in these tables: AF.jr6" in view.message.object
         both = rows(os.path.join(d, "measurements.txt"))
         assert both > af
         from pmagpy import convert_registry as reg
@@ -952,7 +952,7 @@ class TestConvertAgain:
         # the page on the dated folder lists the lab folder's files and adds to the dated folder's tables
         assert view.folder == d and view.tables_dir == dated
         assert view.format.value == "jr6_jr6" and sorted(view.files.options) == ["AF.jr6", "TRM.jr6"]
-        assert "the tables are written into " + os.path.basename(dated) + "/" in view.heading.object
+        assert "The tables are written to " + os.path.basename(dated) + "/" in view.heading.object
         assert view.append.visible and view.append.value
         view.files.value = ["AF.jr6", "TRM.jr6"]
         assert view.done_note.visible and "TRM.jr6" in view.done_note.object and "AF.jr6" not in view.done_note.object
@@ -967,7 +967,7 @@ class TestConvertAgain:
         view.files.value = ["AF.jr6"]
         assert asyncio.run(view._convert()) is False
         assert view.run_btn.name == f"Confirm: write into {os.path.basename(dated)}-2/"
-        assert os.path.basename(dated) + "/ has MagIC tables already" in view.message.object
+        assert os.path.basename(dated) + "/ already has MagIC tables" in view.message.object
         assert asyncio.run(view._convert()) is True and session.directory == dated + "-2"
         assert not [n for n in os.listdir(dated) if n.startswith("MagIC_")]
 
@@ -986,14 +986,14 @@ class TestConvertAgain:
         session.load(str(lab))
         assert view.append.value is True
         assert view.done_note.visible and "skipped: <b>Krasa_MGH1.tdt</b>" in view.done_note.object
-        assert "new, to convert: <b>Krasa_MGH1_noAC.tdt</b>" in view.done_note.object
+        assert "new files to convert: <b>Krasa_MGH1_noAC.tdt</b>" in view.done_note.object
         assert asyncio.run(view._convert()) is True, view.message.object
-        assert "left out, in these tables already: Krasa_MGH1.tdt" in view.message.object
+        assert "skipped, already in these tables: Krasa_MGH1.tdt" in view.message.object
         assert [e["files"] for e in reg.read_conversions(str(lab))] == [["Krasa_MGH1.tdt"], ["Krasa_MGH1_noAC.tdt"]]
         both = rows(lab / "measurements.txt")
         assert both > first
         # nothing new: said, and nothing written
-        assert "nothing new here" in view.done_note.object
+        assert "no new files" in view.done_note.object
         assert asyncio.run(view._convert()) is False
         assert "Nothing new to convert" in view.message.object and rows(lab / "measurements.txt") == both
         assert len(reg.read_conversions(str(lab))) == 2
@@ -1107,7 +1107,7 @@ class TestConvertAgain:
         assert sorted(inv.magic_2_5) == names and inv.files == [] and inv.format_key == ""
         assert len(names) == (1 if contribution_file else 17)
         facts = home.facts_html(inv)
-        assert ("MagIC 2.5 tables, which PmagPy no longer reads — upgrade them with MagIC's own tool "
+        assert ("MagIC 2.5 tables, which PmagPy no longer reads. Upgrade them with MagIC's tool "
                 '(<a href="https://earthref.org/MagIC/upgrade" target="_blank">https://earthref.org/MagIC/upgrade</a>) '
                 "and open the result.") in facts
         assert "Convert" not in facts and "convert" not in facts
@@ -1131,7 +1131,7 @@ class TestConvertAgain:
         assert inv.is_magic_2_5 and [f.name for f in inv.files] == ["AF.jr6"] and inv.format_key == "jr6_jr6"
         facts = home.facts_html(inv)
         assert facts.count("which PmagPy no longer reads") == 1
-        assert "Beside them, 1 other file. They look like JR6 (.jr6) files. Convert them" in facts
+        assert "The folder also has 1 other file. They look like JR6 (.jr6) files. Convert them" in facts
         assert "MagIC 2.5" not in home.aside_html(inv) and "AF.jr6" in home.aside_html(inv)
         view = home.HomeView(session)
         assert view.convert_btn.visible and view.convert_btn.button_type == "primary"
@@ -1151,7 +1151,7 @@ class TestConvertAgain:
         shutil.copy(os.path.join(os.path.dirname(CIT), "..", "jr6_magic", "AF.jr6"), tmp_path)
         inv = take_inventory(str(tmp_path))
         assert [f.name for f in inv.lab_files] == ["AF.jr6"]
-        assert home.stages(inv)[0][2] == "1 JR6 (.jr6) file beside the tables"
+        assert home.stages(inv)[0][2] == "1 JR6 (.jr6) file with the tables"
 
     def test_appending_to_a_magic_directory_is_offered_and_keeps_what_is_there(self, tmp_path):
         d = cit_only(tmp_path)
@@ -1238,7 +1238,7 @@ class TestMetadata:
         view._edited(SimpleNamespace(row=1, column="lat", value="12.3456", old="47.0501"))
         assert list(view.grid.value.lat[:3]) == ["12.3456", "12.3456", "47.1"]
         assert "Site Z11 has 2 rows" in view.message.object and "1 other row changed" in view.message.object
-        assert "disagreed before this edit (lat 47.05, 47.0501)" in view.message.object
+        assert "had different values before this edit (lat 47.05, 47.0501)" in view.message.object
         assert view.save() is True
         back = metadata.mm.read_table(d, "sites")
         assert list(back.lat[:3]) == ["12.3456", "12.3456", "47.1"]
@@ -1301,8 +1301,8 @@ class TestMetadata:
         assert list(grid.lat[:3]) == ["47.06"] * 3 and list(grid.height[:3]) == ["3"] * 3
         assert list(grid.elevation[:3]) == ["", "", ""]
         said = view.message.object
-        assert "This row was blank where its other rows agree, and took their values (height 3)." in said
-        assert "This row leaves blank what its other rows had (elevation 1500, 1510)" in said and "#b45309" in said
+        assert "This row was blank where its other rows agree, and their values were copied to it (height 3)." in said
+        assert "This row is blank where its other rows had values (elevation 1500, 1510)" in said and "#b45309" in said
 
     def test_a_save_keeps_what_an_application_wrote_since_the_table_was_shown(self, tmp_path):
         """The page wrote back the grid it read when the table was shown, undoing the site means PmagPy
@@ -1327,10 +1327,10 @@ class TestMetadata:
         assert list(back.dir_dec) == ["10.0", "", "11.0", ""] and back.lithologies[1] == "Basalt"
         assert back.lat[1] == "45"                                  # changed on disk too: the disk's value
         said = view.message.object
-        assert "had changed on disk since it was shown" in said and "1 row added" in said
+        assert "was changed on disk after it was opened here" in said and "1 row added" in said
         assert "Z12 lat (yours 47.1, on disk 45)" in said and metadata.WARN_COLOR in said
         # the analyst's value stays in the grid, highlighted and unsaved, and the next Save writes it
-        assert "The grid keeps yours, highlighted and not yet saved: Save again to write them over" in said
+        assert "The grid shows your values, highlighted and not yet saved. Save again to overwrite" in said
         row = view.current().index[view.current().site == "Z12"][0]
         assert view.current().lat[row] == "47.1" and view.dirty and view.pending == {((("Z12",), 0), "lat"): "47.1"}
         styles = view.grid.style._compute().ctx
@@ -1360,7 +1360,7 @@ class TestMetadata:
         findings = view.check()
         assert any(f.row == "Z12" and f.column == "lat" for f in findings)
         assert any(f.column == "geologic_classes" and not f.row for f in findings)
-        assert "objects to" in view.message.object and "required column" in view.findings_pane.object
+        assert "The validator reports" in view.message.object and "required column" in view.findings_pane.object
         styled = view.grid.style._compute().ctx
         assert styled                                                # the stub row and the bad cell are painted
         assert any(metadata.CELL_FAIL.split(":")[1] in str(v) for v in styled.values())
@@ -1417,7 +1417,7 @@ class TestMetadata:
         assert by.loc["Z11", ["age", "age_sigma", "age_unit"]].tolist() == ["805", "2", "Ma"]
         assert by.loc["Z12", "age"] == "" and view.dirty is True
         view.fill_ages()
-        assert "No site to date" in view.message.object                                        # nothing more is known
+        assert "No sites dated" in view.message.object                                        # nothing more is known
         view.show("locations")
         assert view.ages_btn.visible is True
         view.fill_ages()
@@ -1442,7 +1442,7 @@ class TestMetadata:
         session = home.HubSession(small_study(tmp_path))
         view = metadata.MetadataView(session)
         view.delete_selected()
-        assert "Tick the rows" in view.message.object and len(view.grid.value) == 3
+        assert "Select the rows" in view.message.object and len(view.grid.value) == 3
         view.grid.selection = [2]
         view.delete_selected()
         assert list(view.grid.value.site) == ["Z11", "Z12"] and view.dirty is True

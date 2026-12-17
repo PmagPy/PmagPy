@@ -27,7 +27,7 @@ from typing import Callable, Optional, Union
 
 import panel as pn
 
-from . import AppInfo, runtime, text_on
+from . import FAMILY_COLOR, AppInfo, runtime, text_on
 from .theme import ACCENT, MUTED_STYLE, RAW_CSS, asset_data_uri
 from .widgets import LayoutHold, Splitter
 
@@ -50,6 +50,10 @@ STATUS_STYLE = "color:inherit;opacity:.88;font-size:0.85rem"   # follows the hea
 #: a long status (a legacy .redo not read, a warning count) is cut at two lines rather than
 #: pushing the header down over the tabs; the whole text is its tooltip
 STATUS_CLAMP = "display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden"
+#: the applications are a beta version: every page says so in its header, on the desktop as in the browser
+BETA = True
+BETA_STYLE = ("display:inline-block;border:1px solid currentColor;border-radius:999px;padding:1px 10px;"
+              "font-size:.8rem;letter-spacing:.06em;text-transform:uppercase;white-space:nowrap;margin-right:14px")
 
 
 def setup(*extensions: str) -> None:
@@ -232,7 +236,10 @@ class Workspace:
                                            "max-height": f"calc(100vh - {HEADER_HEIGHT + 8}px)",
                                            "padding-left": "8px" if self.side_area is not None else "0"})
         parts = [self.side_area, self.main_area] if self.side_area is not None else [self.main_area]
-        self.layout = pn.Row(*parts, sizing_mode="stretch_both")
+        # min-width 0 here too: Panel gives the row the min-width of the pane's widest content (a hidden
+        # page's fixed-width plots included), which held the whole page wider than a narrow window; the
+        # main pane scrolls what does not fit
+        self.layout = pn.Row(*parts, sizing_mode="stretch_both", styles={"min-width": "0"})
         body.show_side = self.show_side
 
     def show_side(self, show: bool) -> None:
@@ -252,6 +259,36 @@ def back_link(hub_url: str) -> pn.pane.HTML:
         f'style="{STATUS_STYLE};text-decoration:none;white-space:nowrap;'
         f'padding-right:14px;border-right:1px solid currentColor;margin-right:4px">'
         f'&larr; PmagPy Apps</a>', margin=(0, 0, 0, 0))
+
+
+def beta_tag(color: str = FAMILY_COLOR) -> pn.pane.HTML:
+    """The header's "Beta" label, in the text colour of a header of this colour.
+
+    The colour is set, not inherited: an HTML pane does not take the header's text colour.
+    """
+    return pn.pane.HTML(f'<span style="color:{text_on(color)};{BETA_STYLE}">Beta</span>', margin=(0, 0, 0, 0))
+
+
+def static_header(title: str, logo: str, color: str = FAMILY_COLOR) -> str:
+    """The header of :func:`template` as plain HTML, for a page that is not a Panel page.
+
+    The web site's front page (``setup_scripts/build_web_apps.py``) is static HTML; this
+    gives it the applications' header: the logo, the name, the "Beta" label and the colour.
+
+    Args:
+        title: the name in the header.
+        logo: path to the logo; it is embedded in the page.
+        color: the header's colour.
+
+    Returns:
+        a ``<header>`` element with its styles inline.
+    """
+    text = text_on(color)
+    beta = f'<span style="{BETA_STYLE};margin-left:18px">Beta</span>' if BETA else ""
+    return (f'<header style="display:flex;align-items:center;height:50px;box-sizing:border-box;padding:3px 10px;'
+            f'background:{color};color:{text}">'
+            f'<img src="{asset_data_uri(logo)}" alt="PmagPy" style="height:28px;width:auto;margin-right:6px">'
+            f'<span style="font-size:1.15rem;font-weight:600">{html.escape(title)}</span>{beta}</header>')
 
 
 def asset_url(info: AppInfo, name: str) -> str:
@@ -284,7 +321,7 @@ def template(body: Body, logo: str, hub_url: str = "") -> pn.template.FastListTe
         set on it for the application and its tests.
     """
     workspace = Workspace(body)
-    header = []
+    header = [beta_tag(body.info.color)] if BETA else []
     if hub_url:
         header.append(back_link(hub_url))
     if body.header is not None:

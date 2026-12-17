@@ -193,14 +193,18 @@ PAGE_SCRIPT = r"""
     return name
   }
 
-  // ?study=<name>: a study PmagPy Convert kept in this site's storage, opened once the page has been drawn
-  const asked = new URLSearchParams(window.location.search).get('study')
-  if (asked) {
+  // ?study=<name>: a study PmagPy Convert kept in this site's storage; ?example: the example study (the site's
+  // front page links it). Either is opened once the page has been drawn
+  const params = new URLSearchParams(window.location.search)
+  const asked = params.get('study')
+  const mount = asked ? {type: 'pmagpy-mount', name: asked, kind: 'browser'}
+    : params.has('example') ? {type: 'pmagpy-mount', name: '__EXAMPLE__', kind: 'example'} : null
+  if (mount) {
     let sent = false
     pyodideWorker.addEventListener('message', (event) => {
       if (sent || event.data.type !== 'render') return
       sent = true
-      const send = () => pyodideWorker.postMessage({type: 'pmagpy-mount', name: asked, kind: 'browser'})
+      const send = () => pyodideWorker.postMessage(mount)
       const wait = () => (window.Bokeh && Bokeh.documents.length) ? setTimeout(send, 500) : setTimeout(wait, 200)
       wait()
     })

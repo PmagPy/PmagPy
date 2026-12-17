@@ -184,7 +184,7 @@ def _status(inv: Inventory) -> str:
 
 
 #: what Home says of MagIC 2.5 tables (or a 2.5 contribution file) in a folder with no MagIC 3 tables
-MAGIC_2_5_HTML = ("MagIC 2.5 tables, which PmagPy no longer reads — upgrade them with MagIC's own tool "
+MAGIC_2_5_HTML = ("MagIC 2.5 tables, which PmagPy no longer reads. Upgrade them with MagIC's tool "
                   f'(<a href="{MAGIC_UPGRADE_URL}" target="_blank">{MAGIC_UPGRADE_URL}</a>) and open the result.')
 
 
@@ -271,7 +271,8 @@ def ref_html(inv: Inventory) -> str:
     """Under the title, at full width: the path, then contribution · DOI · contributor or what the directory lacks."""
     source = datasets.working_copy_source(inv.directory)
     if source and os.path.realpath(source) != os.path.realpath(inv.directory):
-        tip = (f"an earlier PmagPy worked on {source} in this copy; the applications now work in the study itself"
+        tip = (f"an earlier version of PmagPy worked on {source} in this copy; the applications now work in the study "
+               f"folder itself"
                if datasets.is_superseded_copy(inv.directory) else
                f"{source} ships with PmagPy or cannot be written, so every application reads and writes this copy of it")
         lines = [f'<div class="path">{_esc(shorten_home(source))}</div>',
@@ -322,17 +323,17 @@ def facts_html(inv: Inventory) -> str:
             f'{" · " + _esc(k.detail) if k.detail else ""}</span></span>' for k in inv.kinds)
         return f'<div class="home">{kpi}<div class="kinds">{chips}</div></div>'
     if inv.is_empty:
-        text = ("Nothing here yet. Copy your measurement files into this directory and convert them, or download "
-                "a published contribution from MagIC by its ID or DOI. Either way the MagIC tables land in this "
-                "directory and this page fills in.")
+        text = ("This directory is empty. Copy your measurement files into it and convert them, or download "
+                "a published contribution from MagIC by its ID or DOI. The MagIC tables are then written to this "
+                "directory and shown on this page.")
     elif inv.has_level_tables:
         have = [f"<b>{fmt(inv.counts[k])}</b> {k if inv.counts[k] != 1 else k[:-1]}"
                 for k in ("locations", "sites", "samples", "specimens") if inv.counts.get(k)]
-        text = (f"{', '.join(have)} and no measurements yet — the tables a field notebook or a sample list gives. "
-                + (f"The {_esc(inv.format_guess)} files here are the next thing to convert, adding to these tables."
+        text = (f"{', '.join(have)}, but no measurements yet (the tables created from a field notebook or a sample list). "
+                + (f"Convert the {_esc(inv.format_guess)} files here next, adding to these tables."
                    if inv.lab_files else
                    "Copy the lab files into this directory and convert them, adding to these tables.")
-                + " The measurements then hang from these samples and the analysis applications open.")
+                + " The measurements are then linked to these samples, and the analysis applications become available.")
     elif inv.is_magic_2_5 and not inv.files:
         text = MAGIC_2_5_HTML
     else:
@@ -340,14 +341,14 @@ def facts_html(inv: Inventory) -> str:
         if inv.format_key == "cit":
             guess = " They look like CIT specimen files with a <code>.sam</code> index."
         elif inv.format_key == "magic":
-            guess = " They include a MagIC contribution file, which unpacks into the tables."
+            guess = " They include a MagIC contribution file, which can be unpacked into the tables."
         elif inv.format_key:
             guess = f" They look like {_esc(inv.format_guess)} files."
         else:
             guess = ""
-        lead = (f"{MAGIC_2_5_HTML} Beside them, {fmt(n)} other file{'s' if n != 1 else ''}." if inv.is_magic_2_5
+        lead = (f"{MAGIC_2_5_HTML} The folder also has {fmt(n)} other file{'s' if n != 1 else ''}." if inv.is_magic_2_5
                 else f"{fmt(n)} file{'s' if n != 1 else ''}, none of them MagIC tables.")
-        text = f"{lead}{guess} Convert them with the button above, and this page fills in as the tables appear."
+        text = f"{lead}{guess} Convert them with the button above. This page shows the tables once they are written."
     return f'<div class="home"><p class="empty">{text}</p></div>'
 
 
@@ -370,7 +371,7 @@ def _stages(inv: Inventory) -> list:
             imp = ("warn", "MagIC 2.5 tables · upgrade them with MagIC's tool")
         elif inv.has_level_tables:
             n = len(inv.lab_files)
-            imp = ("warn", "samples and sites in; " + (f"{fmt(n)} file{'s' if n != 1 else ''} to convert · {inv.format_guess}?"
+            imp = ("warn", "samples and sites imported; " + (f"{fmt(n)} file{'s' if n != 1 else ''} to convert · {inv.format_guess}?"
                                                       if n else "measurements to convert"))
         else:
             n = len(inv.files)
@@ -384,7 +385,7 @@ def _stages(inv: Inventory) -> list:
     elif not others:
         imp = ("ok", "tables in place")
     else:
-        imp = ("ok", f"{len(others)} {inv.format_guess} file{'s' if len(others) != 1 else ''} beside the tables")
+        imp = ("ok", f"{len(others)} {inv.format_guess} file{'s' if len(others) != 1 else ''} with the tables")
     if inv.gaps:
         g = inv.gaps[0]
         more = len(inv.gaps) - 1
@@ -560,17 +561,18 @@ class Door:
 
 DOORS = (
     Door("open_btn", "Open MagIC data",
-         "A directory of MagIC tables on this computer — a study in progress, or a contribution you downloaded before.",
+         "A directory of MagIC tables on this computer, such as a study in progress or a contribution you downloaded "
+         "earlier.",
          "Open a directory…", "#1f4e9c"),
     Door("download_start_btn", "Download from MagIC",
-         "A published contribution by its MagIC ID or the DOI of the paper; its tables land in a folder of your own "
-         "and open here.", "Download…", "#6d4fc2"),
+         "A published contribution, found by its MagIC ID or the DOI of the paper. Its tables are saved in a folder "
+         "you choose and opened here.", "Download…", "#6d4fc2"),
     Door("convert_start_btn", "Convert measurement files",
-         "Lab files — CIT, 2G, JR6, AGICO, MPMS, VSM and more — become MagIC tables in their folder, which then opens "
-         "here.", "Choose the files' folder…", "#d97706"),
+         "Lab files (CIT, 2G, JR6, AGICO, MPMS, VSM and more) are converted to MagIC tables in their folder, which then "
+         "opens here.", "Choose the files' folder…", "#d97706"),
     Door("example_btn", "Explore an example",
-         f"The {EXAMPLE_NAME} Sound volcanics (Lawrence et al. 2009, MagIC 13436), shipped with PmagPy — "
-         "demagnetization, paleointensity, hysteresis and anisotropy in one study.",
+         f"The {EXAMPLE_NAME} Sound volcanics (Lawrence et al. 2009, MagIC 13436), included with PmagPy: "
+         "demagnetization, paleointensity, hysteresis and anisotropy data in one study.",
          "Explore the example", "#2e8b57"),
 )
 
@@ -701,7 +703,7 @@ class HomeView:
             _set_url(source)
             self.s.status = (f"brought {len(names)} file{'s' if len(names) != 1 else ''} from the earlier working copy "
                              f"into {shorten_home(source)}" if names else
-                             f"the earlier working copy held nothing new; working in {shorten_home(source)}")
+                             f"the earlier working copy had nothing new; now working in {shorten_home(source)}")
             return True
         return False
 
@@ -760,4 +762,4 @@ def open_directory(session: HubSession, chooser_stub: str = "") -> DirectoryChoo
     """
     return DirectoryChooser(session, recent_file=session.recent_file, chooser_stub=chooser_stub,
                             title="Open a directory", require_measurements=False,
-                            note="A MagIC directory, a folder of files to convert, or an empty one to start in.")
+                            note="A MagIC directory, a folder of files to convert, or an empty folder for a new study.")

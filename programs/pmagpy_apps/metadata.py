@@ -71,7 +71,7 @@ def column_help_html(table: str, name: str) -> str:
     col = mm.column(table, name)
     if col is None:
         return (f'<div class="help"><h4>{html.escape(name)}</h4><p class="grp">not in the MagIC data model</p>'
-                f"<p>This column is kept as it is and written back, but MagIC will not read it.</p></div>")
+                f"<p>This column is kept and saved unchanged, but MagIC does not read it.</p></div>")
     bits = [f"<h4>{html.escape(col.label)}</h4>", f'<div class="name">{html.escape(col.name)}</div>',
             f'<div class="grp">{html.escape(col.group)} · {html.escape(col.dtype)}'
             + (" · <span class='req'>required</span>" if col.required else "") + "</div>"]
@@ -255,8 +255,9 @@ class MetadataView:
             self.message.object = ""
             self.bounds_btn.visible = table == "locations"
             self.ages_btn.visible = table in mm.AGED_TABLES
-            self.ages_btn.description = ("Undated sites take their row in ages.txt, else their location's age" if table == "sites"
-                                         else "Undated locations take their row in ages.txt, else the age span of their sites")
+            self.ages_btn.description = ("Date undated sites from ages.txt or, failing that, from the age of their location"
+                                         if table == "sites" else
+                                         "Date undated locations from ages.txt or, failing that, from the age span of their sites")
             self.defaults_btn.visible = table == "criteria"
             down = table in mm.PARENT
             self.parent_fill.visible = self.parent_btn.visible = down
@@ -292,7 +293,7 @@ class MetadataView:
             bits.append(f"no {self.table}.txt yet")
         if f.stubs:
             below = mm.CHILD.get(self.table, "")
-            bits.append(f"{fmt(len(f.stubs))} added from {below} (highlighted) — fill them in and save")
+            bits.append(f"{fmt(len(f.stubs))} added from {below} (highlighted); fill them in and save")
         blank = [c for c in mm.required_columns(self.table) if c in f.df.columns and (f.df[c].astype(str).str.strip() == "").all()]
         if blank:
             bits.append(f"required and empty: {', '.join(blank)}")
@@ -356,20 +357,20 @@ class MetadataView:
             return
         what = {"sites": "Site", "samples": "Sample"}[self.table]
         cols = " and ".join(shared.columns) if len(shared.columns) == 2 else ", ".join(shared.columns)
-        text = (f"Unsaved changes. {what} {html.escape(shared.name)} has {shared.rows} rows: this row's "
-                f"{html.escape(cols)} now in every one of them ({shared.changed} other "
-                f"row{'s' if shared.changed != 1 else ''} changed).")
+        text = (f"Unsaved changes. {what} {html.escape(shared.name)} has {shared.rows} rows, and this row's "
+                f"{html.escape(cols)} {'is' if len(shared.columns) == 1 else 'are'} now copied to all of them "
+                f"({shared.changed} other row{'s' if shared.changed != 1 else ''} changed).")
         warn = False
         if shared.disagreed:
             differ = "; ".join(f"{html.escape(c)} {html.escape(', '.join(v))}" for c, v in shared.disagreed.items())
-            text += f" Its rows disagreed before this edit ({differ}); all now take this row's values."
+            text += f" Its rows had different values before this edit ({differ}); all of them now have this row's values."
             warn = True
         if shared.filled:
             took = ", ".join(f"{html.escape(c)} {html.escape(v)}" for c, v in shared.filled.items())
-            text += f" This row was blank where its other rows agree, and took their values ({took})."
+            text += f" This row was blank where its other rows agree, and their values were copied to it ({took})."
         if shared.cleared:
             gone = "; ".join(f"{html.escape(c)} {html.escape(', '.join(v))}" for c, v in shared.cleared.items())
-            text += (f" This row leaves blank what its other rows had ({gone}): those cells are now blank in every "
+            text += (f" This row is blank where its other rows had values ({gone}). Those cells are now blank in every "
                      "row; type a value into this row to keep one.")
             warn = True
         if stale:
@@ -429,22 +430,22 @@ class MetadataView:
         df = pd.concat([df, pd.DataFrame([row])], ignore_index=True)
         self._replace(df)
         self.grid.page = max(1, (len(df) + PAGE_SIZE - 1) // PAGE_SIZE)
-        self._say("A blank row at the end; give it a name.")
+        self._say("A blank row was added at the end. Give it a name.")
 
     def delete_selected(self) -> None:
         chosen = list(self.grid.selection)
         if not chosen:
-            self._say("Tick the rows to delete first.", WARN_COLOR)
+            self._say("Select the rows to delete first.", WARN_COLOR)
             return
         df = self.current().drop(index=chosen).reset_index(drop=True)
         self.origin = [o for k, o in enumerate(self.origin) if k not in set(chosen)]
         self._replace(df)
-        self._say(f"{len(chosen)} row{'s' if len(chosen) != 1 else ''} removed — not yet saved.")
+        self._say(f"{len(chosen)} row{'s' if len(chosen) != 1 else ''} removed (not yet saved).")
 
     def add_columns(self) -> None:
         names = list(self.add_cols.value)
         if not names:
-            self._say("Pick the columns to add.", WARN_COLOR)
+            self._say("Choose the columns to add.", WARN_COLOR)
             return
         df = self.current()
         for name in names:
@@ -469,7 +470,7 @@ class MetadataView:
             self._replace(df[mm.order_columns(self.table, df.columns)])
             self._say(f"{n} bound{'s' if n != 1 else ''} filled from the site coordinates.")
         else:
-            self._say("No site coordinates to take bounds from, or the bounds are already filled.", WARN_COLOR)
+            self._say("No site coordinates to calculate bounds from, or the bounds are already filled.", WARN_COLOR)
 
     def fill_ages(self) -> None:
         """Date the undated rows from ages.txt and from the level above (sites) or below (locations)."""
@@ -483,9 +484,9 @@ class MetadataView:
         if n:
             text = f"{n} {what}{'s' if n != 1 else ''} dated: " + ", ".join(parts) + "."
         else:
-            text = f"No {what} to date: every {what} has an age, or nothing else knows one."
+            text = f"No {what}s dated: every {what} has an age, or no age is available for it in the other tables."
         if notes:
-            text += " Not spanned — " + "; ".join(html.escape(x) for x in notes) + "."
+            text += " Not spanned: " + "; ".join(html.escape(x) for x in notes) + "."
         self._say(text, "" if n else WARN_COLOR)
 
     def add_default_criteria(self) -> None:
@@ -494,7 +495,7 @@ class MetadataView:
         if n:
             self._replace(df)
             self.grid.page = max(1, (len(df) + PAGE_SIZE - 1) // PAGE_SIZE)
-            self._say(f"{n} default criteri{'a' if n != 1 else 'on'} added — PmagPy's usual thresholds; edit the values to the study's, then save.")
+            self._say(f"{n} default criteri{'a' if n != 1 else 'on'} added (PmagPy's usual thresholds). Edit the values for this study, then save.")
         else:
             self._say("Every default criterion is already in the table.")
 
@@ -536,16 +537,16 @@ class MetadataView:
             if not self.findings:
                 self._say(said + ". The table passes PmagPy's MagIC validator.", FAIL_COLOR if stuck else OK_COLOR)
                 return self.findings
-            self._say(said + ". The validator objects, see below.", FAIL_COLOR)
+            self._say(said + ". The validator reports problems, listed below.", FAIL_COLOR)
             return self.findings
         if not self.findings:
             self._say(f"{LABELS[self.table]} pass PmagPy's MagIC validator.", OK_COLOR)
         else:
             cells = sum(1 for f in self.findings if f.row)
             cols = sum(1 for f in self.findings if not f.row)
-            parts = ([f"{cells} cell{'s' if cells != 1 else ''}"] if cells else []) + \
+            parts = ([f"{cells} cell{'s' if cells != 1 else ''} with errors"] if cells else []) + \
                     ([f"{cols} required column{'s' if cols != 1 else ''} missing"] if cols else [])
-            self._say("The validator objects to " + " and ".join(parts) + ".", FAIL_COLOR)
+            self._say("The validator reports " + " and ".join(parts) + ".", FAIL_COLOR)
         return self.findings
 
     def save(self) -> bool:
@@ -612,16 +613,16 @@ class MetadataView:
                      n(report.disk_cells, "cell") + " changed"]
             mine = [n(report.cells, "cell")] + ([n(report.added, "row") + " added"] if report.added else []) + \
                    ([n(report.deleted, "row") + " deleted"] if report.deleted else [])
-            bits.append(f"{self.table}.txt had changed on disk since it was shown here (an export from PmagPy "
-                        f"Directions or PmagPy Intensity, or another program: {', '.join(there)}). Your edits "
-                        f"({', '.join(mine)}) were merged into it and its other changes kept.")
+            bits.append(f"{self.table}.txt was changed on disk after it was opened here (by an export from PmagPy "
+                        f"Directions or PmagPy Intensity, or by another program: {', '.join(there)}). Your edits "
+                        f"({', '.join(mine)}) were merged into it, and its other changes were kept.")
         if report.conflicts:
             cells = "; ".join(f"{html.escape(row)} {html.escape(col)} (yours {html.escape(mine) or 'blank'}, on disk "
                               f"{html.escape(disk) or 'blank'})" for row, col, mine, disk in report.conflicts[:10])
             more = f" and {len(report.conflicts) - 10} more" if len(report.conflicts) > 10 else ""
-            then = ("The grid keeps yours, highlighted and not yet saved: Save again to write them over the "
-                    "values on disk." if self.pending else "The grid shows the values on disk; type yours again "
-                    "to replace them.")
+            then = ("The grid shows your values, highlighted and not yet saved. Save again to overwrite the "
+                    "values on disk." if self.pending else "The grid shows the values on disk; type your values "
+                    "again to replace them.")
             bits.append(f"Not saved, as they were changed on disk too: {cells}{more}. {then}")
         if report.kept:
             bits.append("Not deleted, as they were changed on disk since: " + html.escape(", ".join(report.kept)) + ".")
@@ -635,10 +636,12 @@ class MetadataView:
 
     # ----- layout ------------------------------------------------------------------------------------
     def panel(self) -> pn.Column:
-        tools = pn.Row(self.save_btn, self.check_btn, pn.Spacer(width=14), self.add_row_btn, self.delete_btn,
-                       self.fill_btn, self.bounds_btn, self.ages_btn, self.defaults_btn, sizing_mode="stretch_width", margin=(6, 0, 0, 0))
-        fills = pn.Row(self.add_cols, self.add_cols_btn, pn.Spacer(width=30), self.parent_fill, self.parent_btn,
-                       sizing_mode="stretch_width")
+        # rows that wrap in a narrow window: a Row is as wide as its buttons, and held the whole page at that width
+        tools = pn.FlexBox(self.save_btn, self.check_btn, pn.Spacer(width=14), self.add_row_btn, self.delete_btn,
+                           self.fill_btn, self.bounds_btn, self.ages_btn, self.defaults_btn, sizing_mode="stretch_width",
+                           margin=(6, 0, 0, 0))
+        fills = pn.FlexBox(self.add_cols, self.add_cols_btn, pn.Spacer(width=30), self.parent_fill, self.parent_btn,
+                           sizing_mode="stretch_width", align_items="flex-end")
         return pn.Column(
             pn.Row(self.heading, self.home_btn, sizing_mode="stretch_width"),
             pn.Row(self.tables, margin=(10, 0, 0, 0)),

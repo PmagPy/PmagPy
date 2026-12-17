@@ -13,13 +13,13 @@ def open_study(path: str):
 
 APPLICATION = WebApp(
     info=APP, open_study=open_study, build_body=build_body, logo=LOGO, side_width=SIDE_WIDTH,
-    what="A folder with MagIC tables (measurements.txt and the specimens, samples and sites tables), as PmagPy "
-         "Convert or the MagIC database gives them. The fits are saved in the folder as you work, in the same "
-         "session file the desktop application uses, and exported tables are written there.",
+    what="A folder with MagIC tables (measurements.txt and the specimens, samples and sites tables), as written "
+         "by PmagPy Convert or downloaded from the MagIC database. Your fits are saved to the folder as you work, in "
+         "the same session file that the desktop application uses, and exported tables are written there too.",
     example_name="McMurdo (example)",
     example_note="The example study is PmagPy's McMurdo data set (volcanic rocks of the McMurdo region, "
-                 "Antarctica; Lawrence et al., 2009, doi:10.1029/2008GC002072), kept in this browser with the fits "
-                 "made in it.")
+                 "Antarctica; Lawrence et al., 2009, doi:10.1029/2008GC002072). It is saved in this browser's storage, "
+                 "together with the fits you make.")
 PAGE = APPLICATION.page
 
 

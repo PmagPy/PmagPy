@@ -222,9 +222,9 @@ class EnrichView:
         self.checklist = pn.pane.HTML("", stylesheets=[NEEDS_CSS], sizing_mode="stretch_width")
         self.next_btn = pn.widgets.Button(name="Next: download →", button_type="primary", width=220, visible=False)
 
-        self.only = pn.widgets.MultiChoice(name="Apply to sites", options=[], width=2 * WIDTH + 20, placeholder="all sites; select to restrict")
+        self.only = pn.widgets.MultiChoice(name="Apply to sites", options=[], sizing_mode="stretch_width", max_width=2 * WIDTH + 20, placeholder="all sites; select to restrict")
         self.fields = pn.Column(sizing_mode="stretch_width")
-        self.more = pn.widgets.MultiChoice(name="Add column", options=[], width=2 * WIDTH + 20,
+        self.more = pn.widgets.MultiChoice(name="Add column", options=[], sizing_mode="stretch_width", max_width=2 * WIDTH + 20,
                                            placeholder="search the MagIC data model, e.g. formation", max_items=12)
         self.more_fields = pn.FlexBox(sizing_mode="stretch_width", gap="4px 18px")
         self.more_card = fold(self.more, self.more_fields, title="Additional columns (optional)")
@@ -270,7 +270,7 @@ class EnrichView:
         self.import_btn.on_click(self._import)
 
         self.sheet_card = fold(pn.pane.HTML(f'<div class="step-note">{SHEET_NOTE}</div>', stylesheets=[NEEDS_CSS], sizing_mode="stretch_width"),
-                               pn.Row(self.upload, self.template_btn), self.worksheet, self.mapping_box, self.import_row,
+                               pn.FlexBox(self.upload, self.template_btn, align_items="center"), self.worksheet, self.mapping_box, self.import_row,
                                self.sheet_msg, title="")
         self.form_card = fold(self.only, self.fields, self.more_card, pn.Row(self.apply_btn, margin=(10, 0, 0, 0)), self.form_msg,
                               title="", collapsed=False, collapsible=False)
@@ -600,7 +600,7 @@ class EnrichView:
                 self.worksheet.visible = len(names) > 1
             sheet = mm.read_sheet(self.upload.value, name, TABLE, worksheet)
         except ImportError:
-            say(self.sheet_msg, "Excel files cannot be read here: save it as .csv.", FAIL_COLOR)
+            say(self.sheet_msg, "Excel files cannot be read here. Save the file as .csv.", FAIL_COLOR)
             return False
         except Exception as err:                      # pandas, zipfile and openpyxl each raise their own for a bad file
             say(self.sheet_msg, f"Could not read {html.escape(name)}: {html.escape(str(err))}", FAIL_COLOR)

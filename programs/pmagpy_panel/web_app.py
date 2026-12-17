@@ -49,8 +49,8 @@ else { alert('The page is still loading.'); }
 EXAMPLE_FOLDER = "example_study"
 #: the MagIC tables of a study folder, as an upload file holds them
 TABLE_FILES = {f"{t}.txt" for t in mu.UPLOAD_TABLES + ("contribution",)}
-WHERE = {"folder": "the folder itself", "browser": "a copy in this browser", "example": "kept in this browser",
-         "memory": "not kept: this window keeps no files"}
+WHERE = {"folder": "the folder itself", "browser": "a copy in this browser's storage",
+         "example": "saved in this browser's storage", "memory": "not saved: this browser window does not store files"}
 FAIL = "#c0392b"
 MUTED = "#6b7280"
 
@@ -86,7 +86,7 @@ def downloads(directory: Callable[[], str], name: str) -> pn.Row:
                                                  "for MagIC's upload page.")
     archive = pn.widgets.FileDownload(callback=lambda: study_zip(directory()), filename=f"{name}.zip",
                                       label="Study (.zip)", button_type="default", width=130,
-                                      description="Every file of the study folder, the session files included.")
+                                      description="All files in the study folder, including the session files.")
     return pn.Row(upload, archive, margin=(0, 0, 0, 12))
 
 
@@ -134,9 +134,10 @@ class WebApp:
 
     def intro(self) -> str:
         parts = [f'<h2 style="margin:0 0 8px">Open a MagIC folder</h2>', f"<p>{self.what}</p>",
-                 f'<p style="color:{MUTED}">In Chrome and Edge the page works on the folder itself and asks for '
-                 "permission to save in it. In Firefox and Safari it works on a copy kept in the browser's storage "
-                 "for this site: the folder on disk is not changed, and the tables are downloaded from the header.</p>"]
+                 f'<p style="color:{MUTED}">In Chrome and Edge, the application works on the folder itself, and the '
+                 "browser asks for permission to save changes to it. In Firefox and Safari, the application works on "
+                 "a copy saved in this browser's storage for this site. The folder on disk is not changed, and you "
+                 "download the tables with the buttons in the header.</p>"]
         if self.example_note:
             parts.append(f'<p style="color:{MUTED}">{self.example_note}</p>')
         if self.limits:

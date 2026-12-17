@@ -47,20 +47,37 @@ the browser does not compile PmagPy at each visit (Convert loads about a second
 sooner; the page is about 3.5 MB larger). Without it the build says so and the
 page compiles PmagPy as it loads.
 
-To work on the page itself, serve it from Python, with no build:
-`panel serve programs/pmagpy_apps/web.py --show`.
+To work on the page itself, serve it from Python, with no build. `web.py` is a
+module of the package (it imports its neighbours relatively), so serve a short
+script that imports it rather than the file itself:
+
+```
+printf 'from pmagpy_apps.web import create_app\ncreate_app().servable()\n' > /tmp/convert_page.py
+PYTHONPATH=$PWD:$PWD/programs panel serve /tmp/convert_page.py --show
+```
+
+`?example` on the page's address loads the example files at once.
 
 `programs/pmagpy_apps/check_web.py dist/web_convert` drives the built site with
 Playwright (`--browser firefox` or `webkit` for the others): through the six
 steps, reading the downloads back with the PmagPy it runs under, and then
 through every example of the registry, whose tables must be the ones native
-Python makes. The *web-convert* workflow does both on every change to the
-converters or the pages, and keeps the site it built as an artifact. It does
-not publish it: the [PmagPy/convert](https://github.com/PmagPy/convert)
-repository does, from the newest commit that passed here, when its *publish*
-workflow is started.
+Python makes. It also checks that every step fits a window 768 px wide
+(`TARGET_WIDTH`) without scrolling sideways. The *web-convert* workflow does all
+of this on every change to the converters or the pages, and keeps the site it
+built as an artifact. It does not publish it: the
+[PmagPy/apps](https://github.com/PmagPy/apps) repository builds the whole site
+(`setup_scripts/build_web_apps.py`) from the commit named in its `PMAGPY_REF`
+and publishes it when its *publish* workflow is started.
 
 ## What to know
+
+* **Narrow windows.** Every step is laid out for windows down to 768 px (a
+  tablet held upright, or half of a laptop screen); below that the page scrolls
+  sideways. Panel gives a column the minimum width of its widest child, hidden
+  or not, so a row of fixed-width widgets on any step holds every step at its
+  width. Rows of buttons or fields are `pn.FlexBox`es, which wrap, and the
+  containers of the steps set `min-width: 0`.
 
 * **The first visit takes longest.** The browser downloads Python, pandas,
   SciPy and matplotlib (about 50 MB) and keeps them in its cache.
