@@ -47,12 +47,21 @@ class Splitter(JSComponent):
     main_min = param.Integer(default=360, doc="width the main pane always keeps (it scrolls sideways below "
                                               "what its content wants)")
     width_px = param.Integer(default=450, doc="width of the panel after the last drag")
+    collapsed = param.Boolean(default=False, doc="the side panel is folded away; the handle's button or a "
+                                                 "click on the handle brings it back")
+    collapse_below = param.Integer(default=0, doc="fold the panel when the page first shows in a window "
+                                                  "narrower than this (0: never)")
+    auto_done = param.Boolean(default=False, doc="the window width has been checked against collapse_below")
 
     _esm = """
     export function render({ model, el }) {
+      const frameEl = document.createElement('div');
+      frameEl.className = 'splitter-frame';
       const bar = document.createElement('div');
       bar.className = 'splitter';
-      bar.title = 'drag to move the boundary between the panels · double click resets';
+      const toggle = document.createElement('button');
+      toggle.className = 'splitter-toggle';
+      frameEl.appendChild(bar); frameEl.appendChild(toggle);
       const host = () => el.getRootNode().host || el;
       const target = () => host().previousElementSibling;   // the side panel
       // the row holding panel + handle. Bokeh renders each model into a shadow root,
@@ -62,6 +71,14 @@ class Splitter(JSComponent):
       const wrapper = () => { const h = host(), p = h.parentNode;
                               return h.parentElement || (p && p.host) || null; };
       let startX = 0, startW = 0, handleW = 14, minW = 0, maxW = 0, pending = null, frame = null, guide = null;
+      // The panes changed width without the window changing. Bokeh lays its figures out again when
+      // the window resizes, not when their container does (a synthetic resize event is not enough
+      // either), so ask every root view to: without it a figure drawn at one width keeps it
+      const relayout = () => requestAnimationFrame(() => {
+        const index = (window.Bokeh && window.Bokeh.index) || {};
+        for (const view of (index instanceof Map ? index.values() : Object.values(index)))
+          if (view && view.invalidate_layout) view.invalidate_layout();
+      });
       const apply = (w) => {
         const t = target(), wrap = wrapper();
         if (!t) return;
@@ -117,11 +134,45 @@ class Splitter(JSComponent):
         bar.classList.remove('dragging');
         if (frame !== null) { cancelAnimationFrame(frame); frame = null; }
         if (guide) { guide.remove(); guide = null; }
-        if (pending !== null) { apply(pending); model.width_px = Math.round(pending); pending = null; }
+        if (pending !== null) { apply(pending); model.width_px = Math.round(pending); pending = null; relayout(); }
       };
+      // Folding: the panel is hidden and the row shrinks to the handle, so the main pane takes the
+      // width; unfolding gives back the width it had. A narrow window starts folded where the
+      // application asks for it (collapse_below), once: after that the analyst decides.
+      const fold = () => {
+        const t = target(), wrap = wrapper();
+        if (!t) return;
+        handleW = host().getBoundingClientRect().width || handleW;
+        if (model.collapsed) {
+          t.style.display = 'none';
+          if (wrap) { const w = handleW + 'px'; wrap.style.flex = '0 0 ' + w;
+                      wrap.style.width = w; wrap.style.minWidth = w; wrap.style.maxWidth = w; }
+        } else if (t.style.display === 'none') {
+          t.style.display = '';
+          apply(model.width_px || model.panel_default);
+        }
+        toggle.textContent = model.collapsed ? '\u203a' : '\u2039';
+        toggle.title = model.collapsed ? 'show the side column' : 'hide the side column';
+        bar.title = model.collapsed ? 'click to show the side column'
+                                    : 'drag to move the boundary between the panels \u00b7 double click resets';
+        bar.classList.toggle('collapsed', model.collapsed);
+        relayout();
+      };
+      const auto = () => {
+        if (model.auto_done || model.collapse_below <= 0) return;
+        model.auto_done = true;
+        if (window.innerWidth < model.collapse_below) model.collapsed = true;
+        fold();
+      };
+      toggle.addEventListener('click', (e) => { e.preventDefault(); model.collapsed = !model.collapsed; fold(); });
+      model.on('collapsed', fold);
+      model.on('collapse_below', auto);
+      // the panel and the row are siblings of the handle, there only once it is in the page
+      requestAnimationFrame(() => { auto(); if (model.collapsed) fold(); });
       bar.addEventListener('mousedown', (e) => {
         const t = target();
         if (!t || e.button !== 0) return;
+        if (model.collapsed) { model.collapsed = false; fold(); e.preventDefault(); return; }
         startX = e.clientX; startW = t.getBoundingClientRect().width;
         measure();
         showGuide();
@@ -131,17 +182,26 @@ class Splitter(JSComponent):
         document.addEventListener('mouseup', onUp);
         e.preventDefault();
       });
-      bar.addEventListener('dblclick', () => { measure(); apply(model.width_px = model.panel_default); });
-      return bar;
+      bar.addEventListener('dblclick', () => {
+        if (model.collapsed) return;
+        measure(); apply(model.width_px = model.panel_default); relayout();
+      });
+      return frameEl;
     }
     """
 
     _stylesheets = ["""
     :host { display: flex; align-self: stretch; width: 14px !important; min-width: 14px; max-width: 14px; }
+    .splitter-frame { position: relative; display: flex; width: 14px; }
     .splitter { width: 8px; min-height: 100%; cursor: col-resize; background: #e5e7eb; border-radius: 4px;
                 margin: 4px 3px; transition: background .15s; }
     .splitter:hover { background: #9aa1ab; }
     .splitter.dragging { background: #c7d2e5; }
+    .splitter.collapsed { cursor: pointer; background: #d5dbe5; }
+    .splitter-toggle { position: absolute; top: 4px; left: 0; width: 14px; height: 26px; padding: 0;
+                       border: 1px solid #c3c9d3; border-radius: 4px; background: #fff; color: #1f4e9c;
+                       font: 700 15px/22px sans-serif; cursor: pointer; z-index: 1; }
+    .splitter-toggle:hover { background: #dbe4f3; }
     """]
 
 

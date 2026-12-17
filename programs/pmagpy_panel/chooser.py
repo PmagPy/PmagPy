@@ -306,7 +306,8 @@ class DirectoryChooser:
     # ----- layout -----------------------------------------------------------
     def sidebar(self) -> pn.Column:
         return pn.Column(pn.pane.HTML(f'<div style="{SECTION_STYLE}">Data</div>'),
-                         pn.Row(self.summary, self.change_btn), self.stale, self.fresh_btn, self.bring_btn,
+                         # the button goes under the study's name when the column is too narrow for both
+                         pn.FlexBox(self.summary, self.change_btn, align_items="center"), self.stale, self.fresh_btn, self.bring_btn,
                          sizing_mode="stretch_width")
 
     @staticmethod

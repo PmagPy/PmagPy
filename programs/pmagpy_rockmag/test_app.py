@@ -455,6 +455,22 @@ class TestHysteresisView:
         assert r["chi_HF"] == pytest.approx(2e-7, rel=0.05)
         view.set_parameters(fit_linear_loop=True)
         assert not view.results["loop_is_linear"] or np.isfinite(view.results["Bc"])
+        assert "processed in full" in view.result.object
+
+    def test_the_linear_loop_override_is_offered_only_for_a_linear_loop(self, ecmb):
+        view = HysteresisView(ecmb)                         # NED1-5c: a ferromagnetic loop
+        assert not view.results["loop_is_linear"] and not view.fit_linear.visible
+        linear = HysteresisView(hysteresis_loop(ms=0.0, chi_hf=2e-7, noise=1e-4))
+        assert linear.fit_linear.visible and linear.fit_linear.name == "process the linear loop in full"
+        assert "process the linear loop in full" in linear.result.object
+
+    def test_another_loop_starts_without_the_override(self, ecmb):
+        view = HysteresisView(ecmb)
+        view.set_parameters(fit_linear_loop=True)
+        view.experiment.value = "IRM-VSM3-LP-HYS-218855"
+        assert view.fit_linear.value is False and "fit_linear_loop" not in view.code.text
+        assert not view.fit_linear.visible
+        ecmb.specimen = "NED1-5c"
 
     def test_nothing_to_process_is_said_not_raised(self):
         view = HysteresisView(pd.DataFrame({"specimen": ["a"], "method_codes": ["LP-FC"], "experiment": ["e"],

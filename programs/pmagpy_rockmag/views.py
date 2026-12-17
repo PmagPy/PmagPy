@@ -30,6 +30,11 @@ from . import plots
 from .results import SpecimenSave
 from .session import RECENT_FILE, Session, as_session, env
 
+#: the Bokeh figures keep at least this width and the pane scrolls sideways below it: squeezed further,
+#: the two-column grids overlap their tick labels
+PLOT_MIN_WIDTH = 560
+#: the check box that processes a statistically linear hysteresis loop in full (fit_linear_loop)
+FIT_LINEAR_LABEL = "process the linear loop in full"
 MPMS_DC_SERIES = (("fc_data", "FC"), ("zfc_data", "ZFC"), ("rtsirm_cool_data", "RTSIRM cooling"),
                   ("rtsirm_warm_data", "RTSIRM warming"))
 
@@ -116,11 +121,11 @@ class MpmsDcView:
     def __init__(self, session):
         self.s = as_session(session)
         self.specimen = pn.widgets.Select(name="Specimen", options=[], width=320)
-        self.derivative = pn.widgets.Checkbox(name="dM/dT panels", value=True, margin=(26, 5, 0, 10))
-        self.drop_first = pn.widgets.Checkbox(name="drop first point", value=False, margin=(26, 5, 0, 10))
-        self.drop_last = pn.widgets.Checkbox(name="drop last point", value=False, margin=(26, 5, 0, 10))
+        self.derivative = pn.widgets.Checkbox(name="dM/dT panels", value=True, width=120, margin=(26, 5, 0, 10))
+        self.drop_first = pn.widgets.Checkbox(name="drop first point", value=False, width=135, margin=(26, 5, 0, 10))
+        self.drop_last = pn.widgets.Checkbox(name="drop last point", value=False, width=135, margin=(26, 5, 0, 10))
         self.series = pn.pane.HTML("", sizing_mode="stretch_width")
-        self.plot = pn.pane.Bokeh(sizing_mode="stretch_width")
+        self.plot = pn.pane.Bokeh(sizing_mode="stretch_width", min_width=PLOT_MIN_WIDTH)
         self.code = code.CodePane()
         self.figure = None
 
@@ -185,7 +190,7 @@ class MpmsDcView:
 
     # ----- layout -------------------------------------------------------------
     def panel(self) -> pn.Column:
-        return pn.Column(pn.Row(self.specimen, self.derivative, self.drop_first, self.drop_last),
+        return pn.Column(pn.FlexBox(self.specimen, self.derivative, self.drop_first, self.drop_last),
                          self.series, self.plot, self.code.panel(), sizing_mode="stretch_width")
 
 
@@ -220,7 +225,7 @@ class VerweyView:
                                              width=180)
         self.reset_btn = pn.widgets.Button(name="Reset", width=80, margin=(24, 5, 0, 10))
         self.result = pn.pane.HTML("", sizing_mode="stretch_width")
-        self.plot = pn.pane.Bokeh(sizing_mode="stretch_width")
+        self.plot = pn.pane.Bokeh(sizing_mode="stretch_width", min_width=PLOT_MIN_WIDTH)
         self.code = code.CodePane()
         self.save = SpecimenSave(self.s, self.code, "Verwey temperature")
         self.figure = None
@@ -370,8 +375,8 @@ class VerweyView:
 
     # ----- layout -------------------------------------------------------------
     def panel(self) -> pn.Column:
-        return pn.Column(pn.Row(self.specimen, self.method, self.reset_btn),
-                         pn.Row(self.background, self.excluded, self.poly_deg),
+        return pn.Column(pn.FlexBox(self.specimen, self.method, self.reset_btn),
+                         pn.FlexBox(self.background, self.excluded, self.poly_deg),
                          self.result, self.plot, self.save.panel(), self.code.panel(), sizing_mode="stretch_width")
 
 
@@ -398,7 +403,7 @@ class GoethiteView:
                                              width=180)
         self.reset_btn = pn.widgets.Button(name="Reset", width=80, margin=(24, 5, 0, 10))
         self.result = pn.pane.HTML("", sizing_mode="stretch_width")
-        self.plot = pn.pane.Bokeh(sizing_mode="stretch_width")
+        self.plot = pn.pane.Bokeh(sizing_mode="stretch_width", min_width=PLOT_MIN_WIDTH)
         self.code = code.CodePane()
         self.figure = None
         self.removal = None                       # calc_goethite_removal's dict for what is plotted
@@ -492,7 +497,7 @@ class GoethiteView:
 
     # ----- layout -------------------------------------------------------------
     def panel(self) -> pn.Column:
-        return pn.Column(pn.Row(self.specimen, self.fit_range, self.poly_deg, self.reset_btn),
+        return pn.Column(pn.FlexBox(self.specimen, self.fit_range, self.poly_deg, self.reset_btn),
                          self.result, self.plot, self.code.panel(), sizing_mode="stretch_width")
 
 
@@ -513,7 +518,7 @@ class AcSusceptibilityView:
         self.phase = pn.widgets.RadioButtonGroup(name="Phase", options=self.PHASES, value="in", button_type="default",
                                                  margin=(24, 5, 0, 10))
         self.frequency = pn.widgets.Select(name="Frequency", options={"all": None}, value=None, width=140)
-        self.plot = pn.pane.Bokeh(sizing_mode="stretch_width")
+        self.plot = pn.pane.Bokeh(sizing_mode="stretch_width", min_width=PLOT_MIN_WIDTH)
         self.code = code.CodePane()
         self.figure = None
 
@@ -582,7 +587,7 @@ class AcSusceptibilityView:
         ])
 
     def panel(self) -> pn.Column:
-        return pn.Column(pn.Row(self.experiment, self.phase, self.frequency), self.plot, self.code.panel(),
+        return pn.Column(pn.FlexBox(self.experiment, self.phase, self.frequency), self.plot, self.code.panel(),
                          sizing_mode="stretch_width")
 
 
@@ -695,7 +700,7 @@ class ThermomagView:
         self.refresh()
 
     def controls(self) -> pn.Row:
-        return pn.Row(self.experiment, self.temp_unit, self.smooth_window, self.remove_holder)
+        return pn.FlexBox(self.experiment, self.temp_unit, self.smooth_window, self.remove_holder)
 
     def refresh(self) -> None:                                                  # pragma: no cover - subclasses
         raise NotImplementedError
@@ -712,7 +717,7 @@ class ChiTView(ThermomagView):
         super().__init__(session)
         self.derivative = pn.widgets.Checkbox(name="derivative", value=True, margin=(28, 5, 0, 10))
         self.inverse = pn.widgets.Checkbox(name="reciprocal", value=False, margin=(28, 5, 0, 10))
-        self.plot = pn.pane.Bokeh(sizing_mode="stretch_width")
+        self.plot = pn.pane.Bokeh(sizing_mode="stretch_width", min_width=PLOT_MIN_WIDTH)
         self.derivative.param.watch(self._changed, "value")
         self.inverse.param.watch(self._changed, "value")
         self.reset()
@@ -962,8 +967,8 @@ class CurieView(ThermomagView):
 
     def panel(self) -> pn.Column:
         label = lambda text: pn.pane.HTML(f'<div style="{SECTION_STYLE}">{text}</div>', width=80, margin=(12, 0, 0, 0))
-        return pn.Column(self.controls(), pn.Row(label("Methods"), self.methods), pn.Row(label("Branches"), self.branches),
-                         pn.Row(label("Windows"), *self.windows.values(), self.min_chi),
+        return pn.Column(self.controls(), pn.FlexBox(label("Methods"), self.methods), pn.FlexBox(label("Branches"), self.branches),
+                         pn.FlexBox(label("Windows"), *self.windows.values(), self.min_chi),
                          self.table, self.plot, pn.Row(self.chosen, self.save.panel(), align="end"), self.code.panel(),
                          sizing_mode="stretch_width")
 
@@ -1008,7 +1013,9 @@ class HysteresisView:
         self.centering = pn.widgets.RadioButtonGroup(name="Centering", options=CENTERING, value="legacy", width=150,
                                                      button_type="default", margin=(24, 5, 0, 10))
         self.nl_fit = pn.widgets.Checkbox(name="non-linear HF fit", value=False, width=130, margin=(28, 5, 0, 10))
-        self.fit_linear = pn.widgets.Checkbox(name="fit linear loop", value=False, width=110, margin=(28, 5, 0, 10))
+        # the override of the decision tree's exit for a statistically linear loop: offered only for such a loop
+        self.fit_linear = pn.widgets.Checkbox(name=FIT_LINEAR_LABEL, value=False, width=230, margin=(28, 5, 0, 10),
+                                              visible=False)
         self.result = pn.pane.HTML("", sizing_mode="stretch_width")
         self.quality = pn.pane.HTML("", width=330, margin=(10, 0, 0, 20))
         self.plot = pn.pane.Bokeh()
@@ -1043,7 +1050,10 @@ class HysteresisView:
         if exp:
             exps = self.s.experiments
             self.s.specimen = exps.loc[exps["experiment"] == exp, "specimen"].iloc[0]
-        self.refresh()
+        if self.fit_linear.value:          # a choice about one loop: another loop starts without it (and refreshes)
+            self.fit_linear.value = False
+        else:
+            self.refresh()
 
     def _follow_session(self, event) -> None:
         exps = self._experiments()
@@ -1099,6 +1109,7 @@ class HysteresisView:
             self.figure.legend.location = "top_left"                     # the loop's empty corner
             self.figure.legend.label_text_font_size = "9pt"
         self.plot.object = self.figure
+        self.fit_linear.visible = bool(self.results.get("loop_is_linear")) or bool(self.fit_linear.value)
         self.result.object = self._result_html(MAGNETIZATION_COLUMNS[column], caught)
         self.quality.object = self._quality_html()
         self.code.set(preamble(self.s) + [
@@ -1142,10 +1153,13 @@ class HysteresisView:
         if all(np.isfinite(r.get(k, np.nan)) for k in ("Mr", "Ms")) and r["Ms"]:
             items.insert(2, ("M<sub>r</sub>/M<sub>s</sub>", f"{r['Mr'] / r['Ms']:.3f}"))
         html = kpi(items)
-        if r["loop_is_linear"]:
+        if r["loop_is_linear"] and not self.fit_linear.value:
             html += muted("the loop is statistically linear (paramagnetic or diamagnetic material dominates): only "
-                          "χ<sub>HF</sub> from the whole-loop regression is reported. Check <i>fit linear loop</i> "
-                          "to process it anyway")
+                          f"χ<sub>HF</sub> from the whole-loop regression is reported. Check <i>{FIT_LINEAR_LABEL}</i> "
+                          "to compute the ferromagnetic parameters anyway, for a weak signal near the noise level")
+        elif r["loop_is_linear"]:
+            html += muted("the loop is statistically linear and has been processed in full: read the ferromagnetic "
+                          "parameters with the data quality statistics")
         elif r.get("closure_state") == "open":
             html += muted("the loop remains open at the highest fields: M<sub>s</sub>, B<sub>c</sub> and "
                           "χ<sub>HF</sub> come from a high-field fit biased by the unsaturated fraction")
@@ -1177,8 +1191,8 @@ class HysteresisView:
 
     # ----- layout -------------------------------------------------------------
     def panel(self) -> pn.Column:
-        return pn.Column(pn.Row(self.experiment, self.centering, self.nl_fit, self.fit_linear),
-                         self.result, pn.Row(self.plot, self.quality), self.save.panel(), self.code.panel(),
+        return pn.Column(pn.FlexBox(self.experiment, self.centering, self.nl_fit, self.fit_linear),
+                         self.result, pn.FlexBox(self.plot, self.quality), self.save.panel(), self.code.panel(),
                          sizing_mode="stretch_width")
 
 
@@ -1319,7 +1333,7 @@ class BackfieldBase:
             mode = pn.pane.HTML(muted("spline smoothing<br>(LOWESS needs statsmodels)"), width=170, margin=(18, 5, 0, 10))
         else:
             mode = self.smooth_mode
-        return pn.Row(self.experiment, mode, self.smooth_frac, self.drop_first)
+        return pn.FlexBox(self.experiment, mode, self.smooth_frac, self.drop_first)
 
     def refresh(self) -> None:                                                  # pragma: no cover - subclasses
         raise NotImplementedError
@@ -1333,7 +1347,7 @@ class BackfieldView(BackfieldBase):
     def __init__(self, session):
         super().__init__(session)
         self.result = pn.pane.HTML("", sizing_mode="stretch_width")
-        self.plot = pn.pane.Bokeh(sizing_mode="stretch_width")
+        self.plot = pn.pane.Bokeh(sizing_mode="stretch_width", min_width=PLOT_MIN_WIDTH)
         self.save = SpecimenSave(self.s, self.code, "Bcr")
         self.reset()
 
@@ -1525,7 +1539,7 @@ class UnmixingView(BackfieldBase):
         return html + muted(" · ".join(notes[:3])) + ("".join(muted(n) for n in notes[3:]))
 
     def panel(self) -> pn.Column:
-        return pn.Column(self.controls(), pn.Row(self.method, self.n_components, self.vary_skew, self.select_btn),
+        return pn.Column(self.controls(), pn.FlexBox(self.method, self.n_components, self.vary_skew, self.select_btn),
                          self.table, self.plot, self.save.panel(), self.code.panel(), sizing_mode="stretch_width")
 
 
@@ -1773,8 +1787,8 @@ class ForcView:
         return kpi(items)
 
     def panel(self) -> pn.Column:
-        return pn.Column(pn.Row(self.experiment, self.smoothing, self.smooth_strength, self.preset, self.smoothing_factor),
-                         pn.Row(self.Bc_max, self.Bu_max, pn.pane.HTML(muted("colour scale"), margin=(28, 0, 0, 10)),
+        return pn.Column(pn.FlexBox(self.experiment, self.smoothing, self.smooth_strength, self.preset, self.smoothing_factor),
+                         pn.FlexBox(self.Bc_max, self.Bu_max, pn.pane.HTML(muted("colour scale"), margin=(28, 0, 0, 10)),
                                 self.color_scale, self.show_contours, self.do_regrid),
                          self.result, pn.Row(self.curves, self.plot), self.code.panel(), sizing_mode="stretch_width")
 

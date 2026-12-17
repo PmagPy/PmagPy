@@ -33,7 +33,7 @@ import panel as pn
 
 from pmagpy import magic_upload as mu
 from . import runtime, shell
-from . import AppInfo
+from . import AppInfo, FAMILY_COLOR, text_on
 
 runtime.lighten_browser_patches()
 
@@ -51,8 +51,27 @@ EXAMPLE_FOLDER = "example_study"
 TABLE_FILES = {f"{t}.txt" for t in mu.UPLOAD_TABLES + ("contribution",)}
 WHERE = {"folder": "the folder itself", "browser": "a copy in this browser's storage",
          "example": "saved in this browser's storage", "memory": "not saved: this browser window does not store files"}
+#: below this window width the header leaves out the study's name and where it is kept (the side
+#: column says both), so that the status line keeps room beside the download buttons
+NOTE_MIN_WINDOW = 1250
+#: a header item as wide as its text while there is room, cut with an ellipsis when there is not
+SHRINKS = (":host { width: max-content !important; flex: 0 1 auto !important; min-width: 0 !important; "
+           "align-self: center; }")
 FAIL = "#c0392b"
 MUTED = "#6b7280"
+
+
+#: a button on the coloured header: outlined in the header's text colour, so it reads as a button
+#: on every application's colour (the default style left it as plain text). The colour is set, not
+#: inherited: a pane does not take the header's text colour
+HEADER_BUTTON = (".bk-btn {{ color: {color} !important; background: rgba(255,255,255,0.18) !important; "
+                 "border: 1px solid currentColor !important; border-radius: 6px !important; }}"
+                 ".bk-btn:hover {{ background: rgba(255,255,255,0.35) !important; }}")
+
+
+def hide_below(width: int) -> str:
+    """A stylesheet that hides a header item in a window narrower than `width` pixels."""
+    return f"@media (max-width: {width - 1}px) {{ :host {{ display: none !important; }} }}"
 
 
 def upload_file(directory: str) -> io.BytesIO:
@@ -78,16 +97,22 @@ def study_zip(directory: str) -> io.BytesIO:
     return buffer
 
 
-def downloads(directory: Callable[[], str], name: str) -> pn.Row:
-    """Buttons that download the study: the upload file of its tables, and the whole folder."""
+def downloads(directory: Callable[[], str], name: str, color: str = FAMILY_COLOR) -> pn.Row:
+    """Buttons that download the study: the upload file of its tables, and the whole folder.
+
+    Args:
+        color: the header's colour; the buttons take the text colour that goes on it.
+    """
     upload = pn.widgets.FileDownload(callback=lambda: upload_file(directory()), filename=f"{name}_MagIC.txt",
-                                     label="MagIC upload file", button_type="default", width=170,
+                                     label="MagIC upload file", button_type="default", width=140,
                                      description="The tables as they are now (after the last export), in one file "
                                                  "for MagIC's upload page.")
     archive = pn.widgets.FileDownload(callback=lambda: study_zip(directory()), filename=f"{name}.zip",
-                                      label="Study (.zip)", button_type="default", width=130,
+                                      label="Study (.zip)", button_type="default", width=100,
                                       description="All files in the study folder, including the session files.")
-    return pn.Row(upload, archive, margin=(0, 0, 0, 12))
+    for button in (upload, archive):
+        button.stylesheets = [HEADER_BUTTON.format(color=text_on(color))]
+    return pn.Row(upload, archive, margin=(0, 0, 0, 12), stylesheets=[shell.FIT_CONTENT])
 
 
 def example_folder() -> str:
@@ -206,21 +231,28 @@ class WebApp:
         tmpl = self.page["template"]
         self.page["side"][:] = [body.side] if body.side is not None else []
         self.page["main"][:] = [body.main]
-        note = pn.pane.HTML(f'<span style="font-size:0.85rem;opacity:0.85;margin-left:12px">'
-                            f'{html.escape(name)} · {WHERE[kind]}</span>', margin=0)
+        # one line, cut short with an ellipsis in a narrow window (the whole text is its tooltip): left to
+        # wrap, the header squeezed it to a column of single words
+        whole = f"{html.escape(name)} · {WHERE[kind]}"
+        note = pn.pane.HTML(f'<span title="{whole}" style="color:{text_on(self.info.color)};font-size:0.85rem;'
+                            f'opacity:0.85;margin-left:12px;'
+                            f'display:inline-block;max-width:100%;white-space:nowrap;overflow:hidden;'
+                            f'text-overflow:ellipsis;vertical-align:middle">{whole}</span>', margin=0,
+                            stylesheets=[hide_below(NOTE_MIN_WINDOW), SHRINKS])
         stem = re.sub(r"[^A-Za-z0-9_-]+", "_", name).strip("_") or "study"
-        self.page["header"][:] = ([body.header] if body.header is not None else []) + [
-            note, downloads(lambda: getattr(session, "directory", "") or path, stem)]
+        self.page["header"][:] = ([shell.on_header(body.header, self.info.color)] if body.header is not None else []) + [
+            note, downloads(lambda: getattr(session, "directory", "") or path, stem, self.info.color)]
         # the desktop's dataset chooser has no place here: "Change data…" asks the browser for another folder
         self.page["modal"][:] = []
         for part in (body.side, body.main, body.header):
             for button in part.select(pn.widgets.Button) if part is not None else []:
                 if button.name.startswith("Change data"):
-                    button.name = "Open another folder"
+                    button.name, button.width = "Open another folder", 170
                     button.js_on_click(code=OPEN_JS)
         body.open_modal = body.close_modal = lambda: None
         body.show_side = tmpl.workspace.show_side
         tmpl.workspace.show_side(body.side is not None)
+        tmpl.workspace.adopt(body)
         tmpl.body = body
         timings["build_s"] = round(time.perf_counter() - start, 2)
         self.page["session"] = session
