@@ -469,6 +469,10 @@ class SpecimenView:
             layout="fit_data_table",
             stylesheets=[TABLE_ROW_CSS])
         self.comp_table.param.watch(self._on_comp_select, "selection")
+        # why a fit's MAD is blank: shown only while the specimen has such a fit
+        self.mad_note = pn.pane.HTML(
+            f'<div style="{MUTED_STYLE}">MAD –: a free line through two steps fits them exactly, so it has '
+            'no MAD; a MAD criterion rejects it.</div>', visible=False, margin=(0, 5, 4, 5))
 
         # --- figures ---------------------------------------------------------
         # cards on a canvas the analyst rearranges (drag a card's grip, or a gap between
@@ -858,6 +862,8 @@ class SpecimenView:
                            α95=_fmt(res.dir_alpha95), n=res.dir_n_measurements)
             rows.append(row)
         df = pd.DataFrame(rows, columns=["fit", "type", "bounds", "dec", "inc", "MAD", "DANG", "α95", "n", "q"])
+        self.mad_note.visible = any(res is not None and res.fit_type == "DE-BFL" and np.isnan(res.dir_mad_free)
+                                    for _, res, _ in fits)
         comps = s.components()
         wanted = [comps.index(cur)] if cur in comps else []
         # Tabulator sends a table's cell styles with its data, so the styles are set
@@ -938,6 +944,7 @@ class SpecimenView:
             pn.FlexBox(self.comp_name, self.color_pick, self.fit_type_sel, self.tmin_sel, self.tmax_sel,
                        self.add_btn, self.del_btn),
             self.comp_table,
+            self.mad_note,
             # the current specimen among its sample, site or location, the page's width under the fits
             self.levels.panel(self.LEVELS),
             # min-width 0: the plots' minimum width would otherwise be every tab's (the tabs share one

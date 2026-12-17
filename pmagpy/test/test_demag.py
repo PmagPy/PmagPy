@@ -15,7 +15,7 @@ import pytest
 
 import pmagpy.pmag as pmag
 
-from pmagpy.demag import (DemagData, COORD_SPECIMEN, COORD_GEOGRAPHIC, COORD_TILT,
+from pmagpy.demag import (DemagData, Component, COORD_SPECIMEN, COORD_GEOGRAPHIC, COORD_TILT,
                         zijderveld_xy, fit_line_segment,
                         great_circle_xy, step_label, build_orientation, plane_best_fit_vectors,
                         fisher_means_by_polarity, bingham_mean,
@@ -369,6 +369,46 @@ class TestGeometry:
 @pytest.fixture(scope="module")
 def mcmurdo():
     return DemagData.from_directory(MCMURDO_DIR)
+
+
+class TestTwoStepFits:
+    """Two good steps make a fit (as in PuffinPlot and Paleomagnetism.org); a free line through them has no MAD."""
+
+    @staticmethod
+    def _two_good_steps(data):
+        """A specimen and the first index from which two consecutive steps are good."""
+        for name, spec in data.specimens.items():
+            q = spec.steps["quality"].values
+            for i in range(1, len(q) - 1):
+                if q[i] == "g" and q[i + 1] == "g":
+                    return name, i
+        raise AssertionError("no specimen with two consecutive good steps")
+
+    def test_free_line_through_two_steps_has_no_mad(self):
+        data = DemagData.from_directory(MCMURDO_DIR)
+        name, i = self._two_good_steps(data)
+        free = data.fit(Component(name, "T2", i, i + 1, "DE-BFL"), COORD_SPECIMEN)
+        assert free is not None and free.dir_n_measurements == 2
+        assert np.isnan(free.dir_mad_free) and np.isfinite(free.dir_dang)
+        assert "dir_mad_free" not in free.to_record() or free.to_record()["dir_mad_free"] in ("", None)
+        three = data.fit(Component(name, "T3", i, i + 2, "DE-BFL"), COORD_SPECIMEN)
+        assert three is not None and three.dir_n_measurements >= 2 and \
+            (three.dir_n_measurements < 3 or np.isfinite(three.dir_mad_free))
+        # anchored to the origin, two steps and the origin: the MAD measures something, and is kept
+        anchored = data.fit(Component(name, "A2", i, i + 1, "DE-BFL-A"), COORD_SPECIMEN)
+        assert anchored is not None and np.isfinite(anchored.dir_mad_free)
+        assert "dir_mad_anc" in anchored.to_record()
+
+    def test_mad_criterion_rejects_a_two_step_free_line(self):
+        data = DemagData.from_directory(MCMURDO_DIR)
+        name, i = self._two_good_steps(data)
+        data.components = [Component(name, "T2", i, i + 1, "DE-BFL"),
+                           Component(name, "A2", i, i + 1, "DE-BFL-A")]
+        data.set_criteria(criteria_frame(("DE-SPEC", "specimens.dir_mad_free", "<=", "15")))
+        assert data.failing_components() == {(name, "T2")}
+        # without a MAD criterion the blank MAD does not fail it
+        data.set_criteria(criteria_frame(("DE-SPEC", "specimens.dir_n_measurements", ">=", "2")))
+        assert data.failing_components() == set()
 
 
 class TestMcMurdo:

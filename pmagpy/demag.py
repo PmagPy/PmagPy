@@ -223,6 +223,11 @@ def axis_labels(coord: int, mode: str, rotation: float = 0.0) -> dict:
     return dict(right=f"N′ ({rotation:.0f}°)", left="", top_h="", bottom_h="E′", top_v="Up", bottom_v="Down")
 
 
+#: a free line (DE-BFL) needs this many steps for its MAD to mean anything: through two it is exact.
+#: Two steps still make a fit, as in PuffinPlot and Paleomagnetism.org; the legacy Demag GUI wanted three
+MAD_MIN_STEPS = 3
+
+
 @dataclass
 class DirectionResult:
     """Result of fitting a Component in one coordinate system (MagIC 3 names).
@@ -1798,6 +1803,10 @@ class DemagData:
         dang = _to_float(mpars.get("specimen_dang"))
         if comp.fit_type in ("DE-FM", "DE-BFP") or dang < 0:
             dang = np.nan
+        mad = _to_float(mpars.get("specimen_mad"))
+        if comp.fit_type == "DE-BFL" and int(mpars["specimen_n"]) < MAD_MIN_STEPS:
+            # a free line through two points fits them exactly: its MAD of 0 measures nothing
+            mad = np.nan
         return DirectionResult(
             specimen=comp.specimen, dir_comp=comp.name, dir_tilt_correction=coord,
             dir_dec=float(mpars["specimen_dec"]), dir_inc=float(mpars["specimen_inc"]),
@@ -1805,7 +1814,7 @@ class DemagData:
             meas_step_min=vmin, meas_step_max=vmax, meas_step_unit=unit,
             method_codes=_join_codes(codes), result_quality=comp.quality,
             fit_type=comp.fit_type,
-            dir_mad_free=_to_float(mpars.get("specimen_mad")),
+            dir_mad_free=mad,
             dir_dang=dang,
             dir_alpha95=_to_float(mpars.get("specimen_alpha95")),
             center_of_mass=tuple(float(v) for v in mpars.get("center_of_mass", (0, 0, 0))),
@@ -1916,6 +1925,11 @@ class DemagData:
                     rows["dir_mad_free"] = rows.get("dir_mad_free", pd.Series(np.nan, index=rows.index)) \
                         .fillna(rows["dir_mad_anc"])
                 fails = self._fails(rows, "specimen")
+                if "dir_mad_free" in judged:
+                    # a free line with no MAD (two steps) has not shown the scatter a MAD criterion asks
+                    # about: it fails it, where a blank of another fit type means "not applicable"
+                    fails = fails | pd.Series([r.fit_type == "DE-BFL" and np.isnan(r.dir_mad_free)
+                                               for r in results], index=fails.index)
                 failing = {(r.specimen, r.dir_comp) for r, bad in zip(results, fails) if bad}
             else:
                 failing = set()
