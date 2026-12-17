@@ -34,7 +34,8 @@ from pmagpy_panel.theme import (ACCENT, BUTTON_GROUP_CSS, CHECKBOX_CSS, INPUT_CS
                                 MUTED_STYLE, SECTION_STYLE, STATS_TABLE_CSS, TABLE_ROW_CSS, kpi)
 from pmagpy.pmagplotlib_interactive import AraiPlot
 from . import APP_NAME
-from .plots import ChecksPlot, DecayPlot, GroupPlot, SpecimenZijderveldPlot, StepNetPlot
+from .plots import (ChecksPlot, CoolingRatePlot, DecayPlot, GroupPlot, NltPlot, SpecimenZijderveldPlot,
+                    StepNetPlot)
 from .session import AUTOSAVE_NAME, LEGACY_REDO_NAMES, RECENT_FILE, REDO_NAME, SESSION_NAME, Session, env
 
 #: The four companion figures are a 2 x 2 block beside the Arai plot, and a
@@ -884,7 +885,7 @@ class InterpretationsView(LazyView):
         if self.s.data is None:
             return
         if names is not None and not names:
-            self.message.object = f'<div style="{MUTED_STYLE}">tick the specimens to interpret first</div>'
+            self.message.object = f'<div style="{MUTED_STYLE}">check the specimens to interpret first</div>'
             return
         button = self.auto_selected if names else self.auto_btn
         candidates = list(names) if names else list(self.s.data.specimen_names)
@@ -894,7 +895,7 @@ class InterpretationsView(LazyView):
         if not targets:
             self.message.object = (
                 f'<div style="{MUTED_STYLE}">{"every" if not names else "each selected"} specimen already '
-                f'has an interpretation; tick <i>replace existing interpretations too</i> to redo '
+                f'has an interpretation; check <i>replace existing interpretations too</i> to redo '
                 f'{"them" if len(existing) > 1 else "it"}</div>')
             return
         if replace and existing and self._awaiting_confirm != (button, tuple(targets)):
@@ -906,7 +907,7 @@ class InterpretationsView(LazyView):
             self.message.object = (
                 f'<div style="color:{FAIL_COLOR}">This replaces {len(existing)} existing '
                 f'interpretation{"s" if len(existing) > 1 else ""}: {self._describe_replaced(existing)}. '
-                f'Click <i>Confirm: replace {len(existing)}</i> to go on, or untick the option to '
+                f'Click <i>Confirm: replace {len(existing)}</i> to continue, or clear the option to '
                 + (f'interpret only the {len(targets) - len(existing)} without one.</div>'
                    if len(targets) > len(existing) else 'keep them.</div>'))
             return
@@ -998,7 +999,7 @@ class InterpretationsView(LazyView):
     def sidebar(self):
         return pn.Column(pn.pane.HTML(f'<div style="{SECTION_STYLE}">Interpretations</div>'),
                          pn.pane.HTML(f'<div style="{MUTED_STYLE}">Filter with the boxes in the '
-                                      f'table header. Tick rows to go to a specimen, flag it, '
+                                      f'table header. Check rows to go to a specimen, flag it, '
                                       f'delete it or re-interpret it.</div>'),
                          self.summary, sizing_mode="stretch_width")
 
@@ -1045,10 +1046,13 @@ class CriteriaView(LazyView):
                       '<%= value === \'pass\' ? \'' + PASS_COLOR + '\' : value === \'fail\' ? \''
                       + FAIL_COLOR + '\' : \'' + NA_COLOR + '\' %>"><%= value %></span>')
 
+    EDIT_COLUMNS = ["level", "statistic", "test", "value", "on"]
+    LEVELS = ("specimen", "sample", "site")
+
     def __init__(self, session: Session):
         super().__init__()
         self.s = session
-        self.preset = pn.widgets.Select(name="Criteria set", options=list(pint.CRITERIA_SETS),
+        self.preset = pn.widgets.Select(name="Criteria set", options=list(session.param.criteria_name.objects),
                                         value=session.criteria_name,
                                         sizing_mode="stretch_width")
         self.preset.link(session, value="criteria_name")
@@ -1069,9 +1073,37 @@ class CriteriaView(LazyView):
                                                value=False)
         self.only_tested.param.watch(lambda e: self.redraw(), "value")
         self.criteria_info = pn.pane.HTML("", sizing_mode="stretch_width")
-        self.criteria_table = pn.widgets.Tabulator(pd.DataFrame(), show_index=False, height=260,
-                                                   disabled=True, sizing_mode="stretch_width",
-                                                   theme="simple", stylesheets=[STATS_TABLE_CSS])
+        # the editor: every threshold of the active set, at its level, which can be
+        # changed, switched off or added to; an edit makes the study's "Edited" set
+        self.editor = pn.widgets.Tabulator(
+            pd.DataFrame(columns=self.EDIT_COLUMNS + ["key"]), show_index=False, height=250,
+            sizing_mode="stretch_width", theme="simple", hidden_columns=["key"],
+            layout="fit_columns", widths={"level": 76, "statistic": 110, "test": 56,
+                                          "value": 72, "on": 44},
+            editors={"level": None, "statistic": None,
+                     "test": {"type": "list", "values": ["<=", ">=", "<", ">", "="]},
+                     "value": {"type": "input"}, "on": {"type": "tickCross"}},
+            formatters={"on": {"type": "tickCross"}},
+            stylesheets=[STATS_TABLE_CSS])
+        self.editor.on_edit(self._edited)
+        self._editor_rows: list = []                 # with the switched-off ones, as the analyst left them
+        self._editor_source = None                   # the set the rows were filled from
+        self.add_level = pn.widgets.Select(name="Level", options=list(self.LEVELS), value="specimen",
+                                           width=95)
+        self.add_statistic = pn.widgets.Select(name="Statistic", options={}, width=130)
+        self.add_operation = pn.widgets.Select(name="Test", options=["<=", ">=", "<", ">", "="],
+                                               value="<=", width=62)
+        self.add_value = pn.widgets.TextInput(name="Value", placeholder="0.1", width=70)
+        self.add_btn = pn.widgets.Button(name="Add", width=60, align="end")
+        self.add_level.param.watch(lambda e: self._fill_statistics(), "value")
+        self.add_btn.on_click(self._add_criterion)
+        self._fill_statistics()
+        self.edit_msg = pn.pane.HTML("", sizing_mode="stretch_width")
+        self.quality = pn.widgets.Checkbox(
+            name="write result_quality 'b' for specimens that fail these criteria", value=True)
+        self.quality.param.watch(lambda e: self.s.set_criteria_quality(e.new), "value")
+        self.quality_note = pn.pane.HTML("", sizing_mode="stretch_width")
+        self.criteria_table = self.editor
         self.summary = pn.pane.HTML("", sizing_mode="stretch_width")
         self.table = pn.widgets.Tabulator(
             pd.DataFrame(columns=self.COLUMNS), show_index=False, disabled=True, selectable=1,
@@ -1088,6 +1120,114 @@ class CriteriaView(LazyView):
         self.code = code.CodePane()
         session.param.watch(self._lazy_redraw, ["specimen", "version", "directory",
                                                 "criteria_name", "add_ziggie"])
+
+    # ----- the editor -------------------------------------------------------
+    @staticmethod
+    def _value_text(crit) -> str:
+        if isinstance(crit.value, bool):
+            return "true" if crit.value else "false"
+        return f"{crit.value:g}"
+
+    def _rows_of(self, criteria) -> list:
+        return [{"level": level, "statistic": ("|" + ps.describe(c.key).label + "|"
+                                               if c.key in pint.MAGNITUDE_CRITERIA
+                                               else ps.describe(c.key).label),
+                 "test": c.operation, "value": self._value_text(c), "on": True, "key": c.key}
+                for level in self.LEVELS for c in criteria.at(level)]
+
+    def _fill_editor(self):
+        criteria = self.s.data.criteria
+        if criteria is not self._editor_source:
+            if criteria.name != pint.EDITED_CRITERIA or not self._editor_rows:
+                self._editor_rows = self._rows_of(criteria)
+            self._editor_source = criteria
+        self.editor.value = pd.DataFrame(self._editor_rows, columns=self.EDIT_COLUMNS + ["key"])
+
+    def _fill_statistics(self):
+        if self.add_level.value == "specimen":
+            keys = [k for k, spec in ps.CATALOG.items()
+                    if spec.category != "Group" and spec.magic_column and k not in ("Tmin", "Tmax")]
+        else:
+            keys = list(pint.GROUP_CRITERION_KEYS)
+        self.add_statistic.options = {ps.describe(k).label: k for k in keys}
+        self.add_statistic.value = keys[0] if keys else None
+
+    def _apply_rows(self):
+        """Turn the editor's rows into the study's Edited criteria, or say what is wrong."""
+        levels = {level: [] for level in self.LEVELS}
+        for row in self._editor_rows:
+            if not row["on"]:
+                continue
+            try:
+                levels[row["level"]].append(
+                    pint.criterion_from_text(row["key"], row["test"], row["value"]))
+            except ValueError as exc:
+                self.edit_msg.object = f'<div style="color:{FAIL_COLOR}">{html.escape(str(exc))}</div>'
+                return
+        self.edit_msg.object = ""
+        self.s.edit_criteria(specimen=levels["specimen"], sample=levels["sample"], site=levels["site"])
+        self._editor_source = self.s.data.criteria
+
+    def _edited(self, event):
+        frame = self.editor.value
+        self._editor_rows = frame.to_dict("records")
+        for row in self._editor_rows:
+            row["on"] = bool(row["on"])
+        self._apply_rows()
+
+    def _add_criterion(self, event=None):
+        key = self.add_statistic.value
+        if not key:
+            return
+        try:
+            crit = pint.criterion_from_text(key, self.add_operation.value, self.add_value.value)
+        except ValueError as exc:
+            self.edit_msg.object = f'<div style="color:{FAIL_COLOR}">{html.escape(str(exc))}</div>'
+            return
+        self._editor_rows = [r for r in self._editor_rows
+                             if not (r["level"] == self.add_level.value and r["key"] == key)]
+        self._editor_rows.append({"level": self.add_level.value, "statistic": ps.describe(key).label,
+                                  "test": crit.operation, "value": self._value_text(crit),
+                                  "on": True, "key": key})
+        self.add_value.value = ""
+        self._apply_rows()
+
+    def _criteria_statement(self, criteria) -> str:
+        """Where the active criteria come from, in one plain statement."""
+        if criteria.is_empty:
+            return (f'<div><b>No criteria applied.</b> Interpretations have no pass/fail verdict and '
+                    f'no group is rejected by criteria. Choose a set to apply it; its thresholds can '
+                    f'then be edited, or add thresholds below.</div>')
+        study_table = self.s.data.study_criteria
+        if criteria.name == "This study":
+            source = ""
+        elif (self.s.data.criteria_from_study_table and study_table is not None
+              and all(set(study_table.at(level)) == set(criteria.at(level))
+                      for level in ("specimen", "sample", "site"))):
+            source = (f"Applied from this study's criteria.txt, which has the values of this "
+                      f"published set ({criteria.citation}).")
+        elif criteria.name == pint.EDITED_CRITERIA:
+            source = criteria.description
+        else:
+            source = (f"{criteria.citation}"
+                      + (f' · <a href="https://doi.org/{criteria.doi}" target="_blank">{criteria.doi}</a>'
+                         if criteria.doi else ""))
+        return (f'<div><b>{html.escape(criteria.name)}</b> — {criteria.description if criteria.name != pint.EDITED_CRITERIA else ""}</div>'
+                f'<div style="{MUTED_STYLE}">{source}</div>')
+
+    def _quality_statement(self, criteria) -> str:
+        data = self.s.data
+        if criteria.is_empty:
+            return (f'<div style="{MUTED_STYLE}">With no criteria, result_quality is the analyst\'s '
+                    f'flag only.</div>')
+        if not data.criteria_set_quality:
+            return (f'<div style="{MUTED_STYLE}">Not checked: result_quality is the analyst\'s flag '
+                    f'only; specimens that fail are written as \'g\'.</div>')
+        n = len(data.criteria_rejections())
+        return (f'<div style="color:{FAIL_COLOR if n else NA_COLOR}">{n} specimen{"s" if n != 1 else ""} '
+                f'will be written to specimens.txt with result_quality \'b\' because '
+                f'{"they fail" if n != 1 else "it fails"} these criteria; the failed criteria go in '
+                f'description.</div>')
 
     # ----- the table --------------------------------------------------------
     def _frame(self, stats, verdict) -> pd.DataFrame:
@@ -1125,19 +1265,19 @@ class CriteriaView(LazyView):
             self.detail.object = "<i>no specimen</i>"
             return
         criteria = self.s.data.criteria
-        self.criteria_info.object = (
-            f'<div><b>{criteria.name}</b> — {criteria.description}</div>'
-            f'<div style="{MUTED_STYLE}">{criteria.citation}'
-            + (f' · <a href="https://doi.org/{criteria.doi}" target="_blank">{criteria.doi}</a>'
-               if criteria.doi else "") + "</div>")
+        options = list(self.s.param.criteria_name.objects)
+        if list(self.preset.options) != options:
+            self.preset.options = options
+        if self.preset.value != self.s.criteria_name and self.s.criteria_name in options:
+            self.preset.value = self.s.criteria_name
+        self.criteria_info.object = self._criteria_statement(criteria)
+        self._fill_editor()
+        if self.quality.value != self.s.data.criteria_set_quality:
+            self.quality.value = self.s.data.criteria_set_quality
+        self.quality.disabled = criteria.is_empty
+        self.quality_note.object = self._quality_statement(criteria)
         stats = self.s.statistics()
         verdict = criteria.evaluate(stats, "specimen")
-        self.criteria_table.value = pd.DataFrame([
-            {"criterion": row["criterion"], "value": row["value"].rounded(),
-             "result": "pass" if row["pass"] else ("fail" if row["pass"] is False
-                                                   else "not tested"),
-             "why": "" if row["pass"] is not None else row["value"].reason}
-            for row in verdict["rows"]])
         frame = self._frame(stats, verdict)
         keep = self.table.value["key"].iloc[self.table.selection[0]] \
             if self.table.selection and len(self.table.value) else None
@@ -1218,7 +1358,19 @@ class CriteriaView(LazyView):
 
     def sidebar(self):
         return pn.Column(pn.pane.HTML(f'<div style="{SECTION_STYLE}">Criteria</div>'),
-                         self.preset, self.ziggie, self.criteria_info, self.criteria_table,
+                         self.preset, self.criteria_info,
+                         pn.pane.HTML(f'<div style="{SECTION_STYLE}">Thresholds</div>'
+                                      f'<div style="{MUTED_STYLE}">Edit a value or test, or clear '
+                                      f'"on" to switch a threshold off. Sample and site '
+                                      f'thresholds test the group means.</div>'),
+                         self.editor,
+                         pn.FlexBox(self.add_level, self.add_statistic, self.add_operation,
+                                    self.add_value, self.add_btn, flex_wrap="wrap",
+                                    styles={"min-width": "0"}),
+                         self.edit_msg,
+                         pn.Row(self.ziggie, stylesheets=[CHECKBOX_CSS]),
+                         pn.pane.HTML(f'<div style="{SECTION_STYLE}">Result quality</div>'),
+                         pn.Row(self.quality, stylesheets=[CHECKBOX_CSS]), self.quality_note,
                          pn.pane.HTML(f'<div style="{SECTION_STYLE}">Find</div>'),
                          self.search, self.category,
                          pn.Row(self.only_tested, stylesheets=[CHECKBOX_CSS]),
@@ -1282,6 +1434,12 @@ class CorrectionsView(LazyView):
         self.alt_limit.param.watch(self._on_limit, "value")
         self.ftest = pn.widgets.Checkbox(name="require Hext's F-test", value=False)
         self.ftest.param.watch(self._on_ftest, "value")
+        # the NLT and cooling-rate experiments of the specimen, as the legacy GUI drew them
+        self.nlt_plot, self.cooling_plot = NltPlot(), CoolingRatePlot()
+        self.nlt_box = pn.Column(pn.pane.HTML(f'<div style="{SECTION_STYLE}">Non-linear TRM</div>'),
+                                 pn.pane.Bokeh(self.nlt_plot.fig, margin=0), visible=False)
+        self.cooling_box = pn.Column(pn.pane.HTML(f'<div style="{SECTION_STYLE}">Cooling rate</div>'),
+                                     pn.pane.Bokeh(self.cooling_plot.fig, margin=0), visible=False)
         session.param.watch(self._lazy_redraw, ["specimen", "version", "directory"])
 
     LABELS = {"anisotropy": "anisotropy", "nlt": "non-linear TRM", "cooling_rate": "cooling rate"}
@@ -1453,7 +1611,17 @@ class CorrectionsView(LazyView):
             + ("".join(blocks) or f'<div style="{MUTED_STYLE}">none: every specimen follows the '
                                   f'study-wide settings</div>'))
 
+    def _fill_plots(self):
+        name = self.s.specimen if self.s.ready else None
+        spec = self.s.data.specimens.get(name) if name else None
+        self.nlt_box.visible = self.nlt_plot.update(self.s.data.nlt.get(name) if name else None,
+                                                    spec.blab if spec is not None else np.nan)
+        cooling = self.s.data.cooling_rate.get(name) if name else None
+        self.cooling_box.visible = self.cooling_plot.update(cooling)
+
     def _fill_detail(self):
+        if self.s.data is not None:
+            self._fill_plots()
         if not self.s.ready:
             self.detail.object = ""
             return
@@ -1523,7 +1691,9 @@ class CorrectionsView(LazyView):
             sizing_mode="stretch_width")
 
     def panel(self):
-        return pn.Column(self.exceptions, self.table, sizing_mode="stretch_width")
+        plots = pn.FlexBox(self.nlt_box, self.cooling_box, flex_wrap="wrap", gap="8px 24px",
+                           styles={"min-width": "0"}, sizing_mode="stretch_width")
+        return pn.Column(plots, self.exceptions, self.table, sizing_mode="stretch_width")
 
 
 # ---------------------------------------------------------------------------
@@ -1680,15 +1850,17 @@ class BicepView(LazyView):
         super().__init__()
         self.s = session
         self.site = pn.widgets.Select(name="Site", options=[], sizing_mode="stretch_width")
+        # the built-in sampler everywhere, so that a local run and the browser give the
+        # same numbers; the Stan program is not the same model yet (bicep._run_stan)
         self.method = pn.widgets.Select(name="Sampler", width=170,
-                                        options={"automatic": "auto",
-                                                 "Stan (HMC)": "stan",
-                                                 "Metropolis-within-Gibbs": "mcmc",
+                                        options={"Metropolis-within-Gibbs": "mcmc",
                                                  "bootstrap (approximate)": "bootstrap"})
-        self.draws = pn.widgets.IntInput(name="draws", value=2000, start=100, end=20000, width=110)
-        self.warmup = pn.widgets.IntInput(name="warm-up", value=1000, start=100, end=20000,
-                                          width=110)
-        self.chains = pn.widgets.IntInput(name="chains", value=4, start=1, end=8, width=90)
+        self.draws = pn.widgets.IntInput(name="draws", value=bicep_core.DEFAULT_DRAWS, start=100,
+                                         end=40000, width=110)
+        self.warmup = pn.widgets.IntInput(name="warm-up", value=bicep_core.DEFAULT_WARMUP, start=100,
+                                          end=40000, width=110)
+        self.chains = pn.widgets.IntInput(name="chains", value=bicep_core.DEFAULT_CHAINS, start=2,
+                                          end=8, width=90)
         self.seed = pn.widgets.IntInput(name="seed", value=20210, width=110)
         self.prior = pn.widgets.FloatInput(name="σ_B prior (µT)",
                                            value=bicep_core.SIGMA_B_PRIOR_SD, width=130)
@@ -1732,22 +1904,11 @@ class BicepView(LazyView):
         self._refresh_install()
 
     def _refresh_install(self):
-        status = bicep_core.stan_status()
-        if status["available"]:
-            self.install.object = (f'<div style="color:{PASS_COLOR}">Stan is available '
-                                   f'(cmdstanpy {status["version"]}, CmdStan at '
-                                   f'{shorten(status["cmdstan"] or "", 40)}).</div>')
-        elif sys.platform == "emscripten":
-            self.install.object = (
-                f'<div style="{MUTED_STYLE}">In the browser BiCEP uses its built-in sampler, which gives the '
-                f'same posterior as Stan, more slowly; the page waits while it runs. Stan runs in a local '
-                f'installation of PmagPy.</div>')
-        else:
-            self.install.object = (
-                f'<div style="{MUTED_STYLE}">Stan is not installed, so the built-in sampler is '
-                f'used instead. It needs nothing extra and gives the same posterior, more '
-                f'slowly.<br>To use Stan: <code>{status["hint"]}</code><br>'
-                f'({status["reason"]})</div>')
+        self.install.object = (
+            f'<div style="{MUTED_STYLE}">BiCEP is sampled with the built-in sampler, the same '
+            f'locally and in the browser. A run is converged when R-hat of B_site is below '
+            f'{bicep_core.R_HAT_MAX} and its effective sample size at least {bicep_core.ESS_MIN}.'
+            + (' The page waits while it runs.' if sys.platform == "emscripten" else "") + '</div>')
 
     def _sites(self):
         if self.s.data is None:
@@ -1760,17 +1921,7 @@ class BicepView(LazyView):
         site = self.site.value
         if not site or self.s.data is None:
             return []
-        rows = []
-        for name in self.s.data.specimens_in("site", site):
-            res = self.s.data.result(name)
-            if res is None:
-                continue
-            if self.only_accepted.value and not self.s.data.is_accepted(res):
-                continue
-            spec = self.s.data.specimens[name]
-            arai = spec.arai
-            rows.append((name, arai.x[res.imin:res.imax + 1], arai.y[res.imin:res.imax + 1],
-                         spec.blab_uT))
+        rows = self.s.data.bicep_rows(site, accepted_only=self.only_accepted.value)
         prepared = bicep_core.prepare(rows)
         for item in prepared:
             if self._excluded.get((site, item.name)):
@@ -1863,15 +2014,22 @@ class BicepView(LazyView):
         self.specimens.value = pd.DataFrame([
             {"specimen": p.name, "n": p.n, "k′": round(p.k_prime, 3) if np.isfinite(p.k_prime)
              else None, "B (µT)": round(p.b_anc, 1) if np.isfinite(p.b_anc) else None,
+             "correction": round(p.correction, 3),
              "used": "yes" if p.included else "no", "note": p.note} for p in prepared])
         result = self.s.bicep_results.get(self.site.value)
+        corrected = sum(1 for p in prepared if abs(p.correction - 1.0) > 1e-12)
+        corrections_note = (
+            f'<div style="{MUTED_STYLE}">Corrections: each specimen enters with its anisotropy, '
+            f'cooling-rate and non-linear TRM corrections, as the factor between its corrected and '
+            f'uncorrected intensity (the correction column; {corrected} of {len(prepared)} '
+            f'corrected). B is the straight-line estimate with that factor.</div>')
         if result is None:
             self.result_pane.object = (f'<div style="{MUTED_STYLE}">No BiCEP result for this '
-                                       f'site yet. Press Run.</div>')
+                                       f'site yet. Press Run.</div>' + corrections_note)
             self.methods.object = ""
             self.plot.object = None
         else:
-            self.result_pane.object = self._result_html(result)
+            self.result_pane.object = self._result_html(result) + corrections_note
             self.methods.object = (f'<div style="{SECTION_STYLE}">Methods and citation</div>'
                                    f'<pre style="white-space:pre-wrap;font-size:0.82rem">'
                                    f'{result.methods_block()}</pre>')
@@ -1890,11 +2048,10 @@ class BicepView(LazyView):
                                  "the segments this site's specimens were interpreted over: the session "
                                  "as it is now (saved after every change)", where) + [
             "from pmagpy import bicep", "",
-            "# BiCEP is fed the selected part of each Arai plot, and the lab field",
-            f"rows = [(name, spec.arai.x[r.imin:r.imax + 1], spec.arai.y[r.imin:r.imax + 1],",
-            "         spec.blab_uT)",
-            f"        for name in data.specimens_in('site', {site!r})",
-            "        for spec, r in [(data.specimens[name], data.result(name))] if r]",
+            "# BiCEP is fed the selected part of each Arai plot, the lab field and the",
+            "# specimen's correction factor (corrected / uncorrected intensity)",
+            code.assign("rows", code.call("data.bicep_rows", site,
+                                          accepted_only=bool(self.only_accepted.value))),
             code.assign("specimens", code.call("bicep.prepare", code.Name("rows")))]
         if excluded:
             lines += ["", "# the specimens excluded on this panel",
@@ -1929,6 +2086,9 @@ class BicepView(LazyView):
             html += kpi([f'<span style="{MUTED_STYLE}">posterior predictive: RMS residual '
                          f'{result.ppc["rms_residual"]:.2f} µT, R² '
                          f'{result.ppc["r_squared"]:.3f}</span>'])
+        message = result.convergence_message()
+        if message:
+            html += f'<div style="color:{FAIL_COLOR};font-weight:600">{message}</div>'
         for warning in result.warnings:
             html += f'<div style="color:{FAIL_COLOR}">{warning}</div>'
         if result.excluded:
@@ -1944,7 +2104,7 @@ class BicepView(LazyView):
             pn.Row(self.run_btn, self.cancel_btn), self.progress, self.status,
             pn.pane.HTML(f'<div style="{SECTION_STYLE}">Specimens</div>'),
             pn.Row(self.exclude_btn, self.include_btn), self.audit,
-            pn.pane.HTML(f'<div style="{SECTION_STYLE}">Installation</div>'), self.install,
+            pn.pane.HTML(f'<div style="{SECTION_STYLE}">Sampler</div>'), self.install,
             sizing_mode="stretch_width")
 
     def panel(self):
@@ -1990,6 +2150,8 @@ directory copies the original tables to a backup folder.
                                                options=["sample", "site"], inline=True)
         self.only_accepted = pn.widgets.Checkbox(name="export accepted specimens only",
                                                  value=False)
+        self.only_accepted.param.watch(
+            lambda e: setattr(self.quality_note, "object", self._quality_statement()), "value")
         self.weighted = pn.widgets.Checkbox(name="weighted group means", value=False)
         self.measurements = pn.widgets.Checkbox(name="write measurements.txt with the flags",
                                                 value=True)
@@ -2003,6 +2165,7 @@ directory copies the original tables to a backup folder.
                                                  value="specimens", button_type="primary")
         self.which.param.watch(lambda e: self._preview(), "value")
         self.report = pn.pane.HTML("", sizing_mode="stretch_width")
+        self.quality_note = pn.pane.HTML("", sizing_mode="stretch_width")
         self.message = pn.pane.HTML("", sizing_mode="stretch_width")
         #: what reading the data and the last export reported (skipped steps, units, kept rows ...)
         self.messages = pn.pane.HTML("", sizing_mode="stretch_width")
@@ -2047,9 +2210,33 @@ directory copies the original tables to a backup folder.
 
     def _refresh(self):
         self._preview()
+        self.quality_note.object = self._quality_statement()
         self.citations.object = self._citations()
         self._show_messages()
         self._refresh_sessions()
+
+    def _quality_statement(self) -> str:
+        """How result_quality will be written: by the criteria too, or by the analyst's flag only."""
+        data = self.s.data
+        if data is None:
+            return ""
+        criteria = data.criteria
+        if criteria.is_empty:
+            return (f'<div style="{MUTED_STYLE}">No criteria are applied: result_quality is the '
+                    f'analyst\'s flag only.</div>')
+        if not data.criteria_set_quality:
+            return (f'<div style="{MUTED_STYLE}">result_quality is the analyst\'s flag only '
+                    f'(set on the Criteria tab).</div>')
+        rejected = data.criteria_rejections(only_accepted=self.only_accepted.value)
+        if not rejected:
+            return (f'<div style="{MUTED_STYLE}">Every interpretation written passes '
+                    f'{html.escape(criteria.name)}.</div>')
+        names = ", ".join(name for name, _ in rejected[:5]) + (", …" if len(rejected) > 5 else "")
+        return (f'<div style="color:{FAIL_COLOR}"><b>{len(rejected)} specimen'
+                f'{"s" if len(rejected) != 1 else ""} will be written with result_quality \'b\' '
+                f'because {"they fail" if len(rejected) != 1 else "it fails"} the criteria '
+                f'({html.escape(criteria.name)}):</b> {html.escape(names)}. The failed criteria are '
+                f'written in description. This is set on the Criteria tab.</div>')
 
     def _show_messages(self):
         """What reading the data (and the last export) reported, so that nothing is said only to a log."""
@@ -2411,6 +2598,7 @@ directory copies the original tables to a backup folder.
             pn.Row(self.analysts, self.levels),
             pn.Row(self.only_accepted, self.weighted, self.measurements,
                    stylesheets=[CHECKBOX_CSS]),
+            self.quality_note,
             pn.Row(self.export_btn, self.validate_btn), self.message, self.report,
             pn.pane.HTML(f'<div style="{SECTION_STYLE}">Messages</div>'), self.messages,
             pn.pane.HTML(f'<div style="{SECTION_STYLE}">Merge policy</div>'

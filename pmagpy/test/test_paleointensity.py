@@ -538,6 +538,17 @@ class TestSpdCalibration:
         assert float(reference["dpal"]) == pytest.approx(82.7, abs=0.05)
         assert float(data.statistics(specimen)["delta_pal"]) == pytest.approx(32.64, abs=0.1)
 
+    #: IZZI_MD of the three IZZI calibration specimens in the published table (0.050, 0.009,
+    #: -0.005), which SPD computes over the whole Arai plot and signs positive for ZI above IZ;
+    #: the app follows the original definition of Shaar et al. (2011), positive for IZ above ZI,
+    #: as the legacy Thellier GUI does, so it gives the table's values with the sign reversed
+    SPD_IZZI_MD_REVERSED = {"RS25b": -0.050, "RS26a": -0.009, "RS26e": 0.005}
+
+    def test_izzi_md_is_the_spd_table_with_shaars_sign(self, spd_results):
+        for name, want in self.SPD_IZZI_MD_REVERSED.items():
+            data, specimen, _ = spd_results[name]
+            assert float(data.statistics(specimen)["IZZI_MD"]) == pytest.approx(want, abs=6e-4), name
+
     def test_the_intensity_matches_where_no_correction_is_needed(self, spd_results):
         corrected = {"m428b1", "RS25b", "RS26a", "RS26e"}
         for name, (data, specimen, reference) in spd_results.items():
@@ -602,7 +613,7 @@ class TestCriteria:
                 assert criterion.describe()
 
     def test_a_failure_names_the_criterion_and_the_value(self, megiddo):
-        megiddo.set_criteria("CCRIT")
+        megiddo.set_criteria("Cromwell et al. (2015) Table 1")
         failures = []
         for name in list(megiddo.interpretations)[:200]:
             res = megiddo.result(name)
@@ -629,29 +640,29 @@ class TestCriteria:
         mcmurdo = pi.PintData.from_directory(os.path.join(REPO, "data_files", "3_0", "McMurdo"))
         own = {(c.key, c.operation, c.value) for c in megiddo.study_criteria.specimen}
         assert own != {(c.key, c.operation, c.value) for c in mcmurdo.study_criteria.specimen}
-        megiddo.set_criteria("CCRIT")
+        megiddo.set_criteria("Cromwell et al. (2015) Table 1")
         megiddo.set_criteria("This study")
         assert megiddo.criteria is megiddo.study_criteria
         assert {(c.key, c.operation, c.value) for c in megiddo.criteria.specimen} == own
 
     def test_the_ziggie_criterion_can_be_added_to_any_set(self):
-        base = pi.CRITERIA_SETS["CCRIT"]
+        base = pi.CRITERIA_SETS["Cromwell et al. (2015) Table 1"]
         extended = base.with_criterion("Ziggie", "<=", 0.1)
         assert len(extended.specimen) == len(base.specimen) + 1
         assert any(c.key == "Ziggie" for c in extended.specimen)
 
     def test_the_criteria_table_round_trips_to_magic(self, megiddo):
-        megiddo.set_criteria("CCRIT")
+        megiddo.set_criteria("Cromwell et al. (2015) Table 1")
         table = megiddo.criteria_table()
         assert set(table["table_column"]) >= {"specimens.int_b_beta", "specimens.int_frac"}
         assert (table["criterion_operation"].isin(["<=", ">=", "=", "<", ">"])).all()
 
     def test_the_beta_threshold_of_the_active_criteria_drives_scat(self, megiddo):
-        megiddo.set_criteria("CCRIT")
+        megiddo.set_criteria("Cromwell et al. (2015) Table 1")
         assert megiddo._beta_threshold() == pytest.approx(0.1)
         megiddo.set_criteria("TTB")
         assert megiddo._beta_threshold() == pytest.approx(0.15)
-        megiddo.set_criteria("CCRIT")
+        megiddo.set_criteria("Cromwell et al. (2015) Table 1")
 
 
 # ---------------------------------------------------------------------------
@@ -659,7 +670,7 @@ class TestCriteria:
 # ---------------------------------------------------------------------------
 class TestInterpretations:
     def test_auto_interpretation_finds_a_passing_segment(self, megiddo):
-        megiddo.set_criteria("CCRIT")
+        megiddo.set_criteria("Cromwell et al. (2015) Table 1")
         name = "hz05a1"
         original = megiddo.interpretations[name]
         bounds = (original.imin, original.imax)
@@ -681,7 +692,7 @@ class TestInterpretations:
             interp = megiddo.auto_interpret(name)
             assert "fails:" in interp.notes
         finally:
-            megiddo.set_criteria("CCRIT")
+            megiddo.set_criteria("Cromwell et al. (2015) Table 1")
             megiddo.set_interpretation(name, *original)
 
     def test_bounds_are_copied_only_where_both_treatments_exist(self, megiddo):

@@ -70,8 +70,8 @@ Three of these are **new in v1.2** and were absent from every PmagPy code path:
   Tested against a hand evaluation of the printed equation, and against the
   wrong `|b|` form, which it must *not* equal
   (`test_sigma_b_follows_spd_v1_2_and_uses_b_not_its_modulus`).
-* **`Pck`** (v1.2 change 3; Carvallo et al., 2004,
-  [10.1029/2003GC000638](https://doi.org/10.1029/2003GC000638)):
+* **`Pck`** (v1.2 change 3; Carvallo, Özdemir & Dunlop, 2004, as SPD v1.2.0 cites it,
+  [10.1111/j.1365-246X.2004.02110.x](https://doi.org/10.1111/j.1365-246X.2004.02110.x)):
   `Pck = 100·max|δpTRM| / x_end`. Implemented, verified on all 20 calibration
   specimens.
 * **`S`, `S′` and `pχ²`** (v1.2 change 4; York, 1966; Yu et al., 2000).
@@ -350,8 +350,8 @@ Every preset is transcribed from a published table. None was invented.
 | `RCRIT` | the same table's relaxed companion: FRAC ≥ 0.60, GAP-MAX ≤ 0.6, \|k′\| ≤ 0.300, MAD ≤ 12 |
 | `TTA`, `TTB` | Leonhardt, Heunemann & Krása (2004), ThellierTool v4.22 defaults, [10.1029/2004GC000807](https://doi.org/10.1029/2004GC000807), as tabulated in Paterson et al. (2014) Table 2 |
 | `TTA (modified)`, `TTB (modified)` | Paterson et al. (2014) Table 2 — thresholds relaxed to the 95th (A) and 99th (B) percentiles of ideal single-domain behaviour under realistic noise, plus the relaxed curvature criterion the paper tests |
-| `PICRIT03`, `PICRIT03 (modified)` | Kissel & Laj (2004), [10.1016/j.pepi.2003.11.006](https://doi.org/10.1016/j.pepi.2003.11.006); modified per Paterson et al. (2014). The α′ ≤ 15° criterion is **omitted**, exactly as Paterson et al. omit it, because it needs an independent direction |
-| `SELCRIT2`, `SELCRIT2 (modified)` | Biggin, Perrin & Dekkers (2007), [10.1016/j.epsl.2007.05.016](https://doi.org/10.1016/j.epsl.2007.05.016); modified per Paterson et al. (2014), minimum NRM fraction raised to 0.35 |
+| `PICRIT03`, `PICRIT03 (modified)` | Kissel & Laj (2004), [10.1016/j.pepi.2004.06.010](https://doi.org/10.1016/j.pepi.2004.06.010); modified per Paterson et al. (2014). The α′ ≤ 15° criterion is **omitted**, exactly as Paterson et al. omit it, because it needs an independent direction |
+| `SELCRIT2`, `SELCRIT2 (modified)` | Biggin, Perrin & Dekkers (2007), [10.1016/j.epsl.2007.03.017](https://doi.org/10.1016/j.epsl.2007.03.017); modified per Paterson et al. (2014), minimum NRM fraction raised to 0.35 |
 | `This study` | read from the loaded contribution's own `criteria.txt`, so a re-analysis starts from the study's published rule |
 | `None` | no criteria; every interpretation is listed as it is |
 | + Ziggie | any preset above, with `Ziggie ≤ 0.1` added — Tully & Paterson (2025) |
