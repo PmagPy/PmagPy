@@ -320,3 +320,39 @@ def test_backfield_spline_smoothing_does_not_depend_on_units():
         smoothed[scale] = out['smoothed_magn_mass_shift'].to_numpy() / scale
     assert np.allclose(smoothed[1.0], smoothed[1e-8], rtol=1e-6, atol=1e-9)
     assert not np.allclose(smoothed[1.0], magnetization[1:] - magnetization[1:].min())
+
+
+# ---------------------------------------------------------------------------
+# coercivity unmixing
+# ---------------------------------------------------------------------------
+
+def _backfield(B_mT, components, noise=0.0, seed=0):
+    """Shifted backfield curve of symmetric components (remanence, B in mT, dp)."""
+    x = np.log10(B_mT)
+    parameters = np.array([[m, np.log10(B), dp, 0.0] for m, B, dp in components])
+    M = rmag.coercivity_curve_model(x, parameters, curve_type='backfield') - parameters[:, 0].sum()
+    M = M + np.random.default_rng(seed).normal(0.0, noise, x.size)
+    return x, M - M.min()
+
+
+class TestAutomaticSeeding:
+    @pytest.mark.parametrize('method', ['curve', 'spectrum'])
+    def test_overlapping_components_on_a_linear_field_grid(self, method):
+        B = np.arange(5.0, 1001.0, 5.0)
+        misses = 0
+        for seed in range(5):
+            x, M = _backfield(B, [(0.5, 40.0, 0.30), (0.5, 110.0, 0.25)], noise=1e-3, seed=seed)
+            result = _quiet(rmag.unmix_coercivity, x, M, method=method, n_components=2, vary_skew=False)
+            params = result['params'].sort_values('B_mean_mT')
+            miss = (np.max(np.abs(np.log10(params['B_mean_mT'].to_numpy()) - np.log10([40.0, 110.0]))) > 0.1
+                    or np.max(np.abs(params['proportion'].to_numpy() - 0.5)) > 0.1)
+            misses += int(miss)
+            assert result['stats']['n_starts'] >= 2
+        assert misses == 0
+
+    def test_monotone_curve_is_monotone_on_a_uniform_log_grid(self):
+        B = np.arange(5.0, 1001.0, 5.0)
+        x, M = _backfield(B, [(1.0, 40.0, 0.3)], noise=1e-3)
+        x_grid, curve = rmag._monotone_remanence_curve(x, M, 'backfield', n_grid=50)
+        assert np.allclose(np.diff(x_grid), np.diff(x_grid)[0])
+        assert np.all(np.diff(curve) <= 0)

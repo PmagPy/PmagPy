@@ -9949,6 +9949,108 @@ def estimate_coercivity_components(x, spectrum, n_components, smooth_window=None
     return initial.sort_values('location').reset_index(drop=True)
 
 
+def _monotone_remanence_curve(x, magnetization, curve_type='backfield', n_grid=100):
+    """The remanence curve made monotone and resampled on a uniform log-field grid.
+
+    An isotonic (pool-adjacent-violators) fit makes a backfield curve
+    non-increasing and an acquisition curve non-decreasing in log10 field;
+    it removes the measurement noise that differentiation would amplify
+    where a linearly stepped curve is densely sampled in log field. The fit
+    is then interpolated onto `n_grid` evenly spaced values of log10 field.
+
+    Returns
+    -------
+    x_grid, curve_grid : numpy.ndarray
+    """
+    from scipy.optimize import isotonic_regression
+    x = np.asarray(x, dtype=float)
+    M = np.asarray(magnetization, dtype=float)
+    finite = np.isfinite(x) & np.isfinite(M)
+    x, M = x[finite], M[finite]
+    order = np.argsort(x, kind='stable')
+    x, M = x[order], M[order]
+    increasing = curve_type == 'acquisition'
+    M_monotone = isotonic_regression(M, increasing=increasing).x
+    x_unique, inverse = np.unique(x, return_inverse=True)
+    M_unique = np.bincount(inverse, weights=M_monotone) / np.bincount(inverse)
+    x_grid = np.linspace(x_unique[0], x_unique[-1], n_grid)
+    return x_grid, np.interp(x_grid, x_unique, M_unique)
+
+
+def _initial_parameter_candidates(x, magnetization, n_components, curve_type='backfield'):
+    """Starting points for an automatically seeded unmixing fit.
+
+    Three seeds, in this order: `estimate_coercivity_components` on the
+    spectrum of the monotone, uniformly resampled curve
+    (`_monotone_remanence_curve`); the same on the finite-difference
+    spectrum of the measurements themselves; and components of equal
+    contribution and dp 0.25 at evenly spaced quantiles of the monotone
+    curve. Duplicates are dropped.
+
+    Parameters
+    ----------
+    x : array-like
+        log10 of field values (mT).
+    magnetization : array-like
+        The remanence curve at x (shifted positive for backfield data).
+    n_components : int
+    curve_type : str
+        'backfield' or 'acquisition'.
+
+    Returns
+    -------
+    list of pandas.DataFrame
+    """
+    factor = _remanence_curve_factor(curve_type)
+    x_grid, curve = _monotone_remanence_curve(x, magnetization, curve_type)
+    x_mid, smooth_spectrum = coercivity_spectrum_from_curve(x_grid, curve, curve_type)
+    candidates = [estimate_coercivity_components(x_mid, smooth_spectrum, n_components,
+                                                 curve_type=curve_type)]
+    x_raw_mid, raw_spectrum = coercivity_spectrum_from_curve(
+        np.sort(np.asarray(x, dtype=float)),
+        np.asarray(magnetization, dtype=float)[np.argsort(np.asarray(x, dtype=float), kind='stable')],
+        curve_type)
+    finite = np.isfinite(x_raw_mid) & np.isfinite(raw_spectrum)
+    if finite.sum() > 5:
+        candidates.append(estimate_coercivity_components(
+            x_raw_mid[finite], raw_spectrum[finite], n_components, curve_type=curve_type))
+    span = abs(curve[-1] - curve[0])
+    if span > 0:
+        cumulative = np.abs(curve - curve[0]) / span
+        quantiles = (np.arange(n_components) + 0.5) / n_components
+        locations = np.interp(quantiles, cumulative, x_grid)
+        candidates.append(pd.DataFrame({
+            'contribution': np.full(n_components, span / factor / n_components),
+            'location': locations, 'dp': 0.25, 'skew': 0.0}))
+    unique = []
+    for candidate in candidates:
+        if not any(len(candidate) == len(seen) and np.allclose(
+                candidate[UNMIX_PARAM_COLUMNS].to_numpy(), seen[UNMIX_PARAM_COLUMNS].to_numpy())
+                for seen in unique):
+            unique.append(candidate)
+    return unique
+
+
+def _fit_from_candidates(fit, candidates):
+    """Run `fit(initial_parameters)` from each candidate and keep the fit
+    with the lowest residual sum of squares among those that succeeded (or
+    among all, when none did). The result's stats record 'n_starts' and the
+    seed used ('start')."""
+    results = []
+    for i, candidate in enumerate(candidates):
+        try:
+            results.append((i, fit(candidate)))
+        except (ValueError, np.linalg.LinAlgError) as error:
+            last_error = error
+    if not results:
+        raise last_error
+    succeeded = [item for item in results if item[1].get('success', True)]
+    i, best = min(succeeded or results, key=lambda item: item[1]['stats']['rss'])
+    best['stats']['n_starts'] = len(candidates)
+    best['stats']['start'] = i
+    return best
+
+
 def _unmix_fit_engine(x, y, initial, method, curve_type='backfield',
                       vary_skew=True, fit_offset=True, weights=None,
                       dp_bounds=(0.01, 2.0), skew_bounds=(-10.0, 10.0),
@@ -10197,7 +10299,7 @@ def unmix_coercivity_spectrum(x, spectrum, n_components=None,
                               vary_skew=DEFAULT_UNMIX_VARY_SKEW,
                               weights=None, dp_bounds=(0.01, 2.0),
                               skew_bounds=(-10.0, 10.0),
-                              curve_type='backfield'):
+                              curve_type='backfield', curve=None):
     """
     Unmix a coercivity spectrum into skew-normal (log-Gaussian) components.
 
@@ -10221,8 +10323,12 @@ def unmix_coercivity_spectrum(x, spectrum, n_components=None,
         Number of components. Required if initial_parameters is None.
     initial_parameters : pandas.DataFrame, optional
         Initial guesses with columns 'contribution', 'location', 'dp',
-        'skew' (one row per component). If None, automatic estimates from
-        estimate_coercivity_components are used.
+        'skew' (one row per component). If None, the fit is started from
+        several automatic estimates (`estimate_coercivity_components` on the
+        spectrum of the monotone, uniformly resampled curve, on the raw
+        finite-difference spectrum, and at quantiles of the curve) and the
+        lowest-misfit fit is returned; stats['n_starts'] and
+        stats['start'] record the starts and the one kept.
     vary_skew : bool
         If False, skew values are fixed at their initial values (default 0,
         i.e. symmetric log-Gaussian components).
@@ -10242,6 +10348,10 @@ def unmix_coercivity_spectrum(x, spectrum, n_components=None,
         curve_type='acquisition', or its contributions come out halved.
         Initial contributions saved from earlier backfield fits are twice
         the remanence and should be halved.
+    curve : tuple of array-like, optional
+        (x, magnetization) of the remanence curve the spectrum was derived
+        from, used for the automatic starting points; when None the curve
+        is rebuilt by integrating the spectrum.
 
     Returns
     -------
@@ -10252,21 +10362,36 @@ def unmix_coercivity_spectrum(x, spectrum, n_components=None,
         'residuals', 'stats' (rss, r_squared, aic, bic, total_contribution,
         measured_remanence, ...), 'success', and 'initial_parameters'.
     """
+    def fit(initial):
+        engine = _unmix_fit_engine(x, spectrum, initial,
+                                   method='spectrum', curve_type=curve_type,
+                                   vary_skew=vary_skew, weights=weights,
+                                   dp_bounds=dp_bounds, skew_bounds=skew_bounds)
+        return _build_unmix_result(engine, 'spectrum', curve_type, vary_skew,
+                                   False, initial)
+
     if initial_parameters is None:
         if n_components is None:
             raise ValueError('specify n_components or initial_parameters')
-        initial_parameters = estimate_coercivity_components(
-            x, spectrum, n_components, curve_type=curve_type)
-    elif (n_components is not None
-          and len(initial_parameters) != n_components):
+        if curve is None:
+            # the curve the spectrum came from, up to a constant
+            x_values = np.asarray(x, dtype=float)
+            values = np.asarray(spectrum, dtype=float)
+            finite = np.isfinite(x_values) & np.isfinite(values)
+            order = np.argsort(x_values[finite], kind='stable')
+            x_values, values = x_values[finite][order], values[finite][order]
+            steps = np.concatenate([[0.0], np.diff(x_values) * 0.5 * (values[1:] + values[:-1])])
+            sign = -1.0 if curve_type == 'backfield' else 1.0
+            curve = (x_values, sign * np.cumsum(steps))
+        candidates = _initial_parameter_candidates(curve[0], curve[1], n_components,
+                                                   curve_type=curve_type)
+        candidates.append(estimate_coercivity_components(
+            x, spectrum, n_components, curve_type=curve_type))
+        return _fit_from_candidates(fit, candidates)
+    if n_components is not None and len(initial_parameters) != n_components:
         raise ValueError('n_components does not match the number of rows in '
                          'initial_parameters')
-    engine = _unmix_fit_engine(x, spectrum, initial_parameters,
-                               method='spectrum', curve_type=curve_type,
-                               vary_skew=vary_skew, weights=weights,
-                               dp_bounds=dp_bounds, skew_bounds=skew_bounds)
-    return _build_unmix_result(engine, 'spectrum', curve_type, vary_skew,
-                               False, initial_parameters)
+    return fit(initial_parameters)
 
 
 def unmix_backfield_curve(x, magnetization, n_components=None,
@@ -10306,8 +10431,9 @@ def unmix_backfield_curve(x, magnetization, n_components=None,
     n_components : int, optional
         Number of components. Required if initial_parameters is None.
     initial_parameters : pandas.DataFrame, optional
-        Initial guesses (see unmix_coercivity_spectrum). If None, automatic
-        estimates are derived from the finite-difference spectrum.
+        Initial guesses (see unmix_coercivity_spectrum). If None, the fit is
+        started from several automatic estimates (see
+        unmix_coercivity_spectrum) and the lowest-misfit fit is returned.
     curve_type : str
         'backfield' (decaying curve) or 'acquisition' (growing curve).
     vary_skew : bool
@@ -10325,24 +10451,24 @@ def unmix_backfield_curve(x, magnetization, n_components=None,
         Standardized result dictionary (see unmix_coercivity_spectrum),
         additionally including the fitted 'offset' and 'se_offset'.
     """
+    def fit(initial):
+        engine = _unmix_fit_engine(x, magnetization, initial,
+                                   method='curve', curve_type=curve_type,
+                                   vary_skew=vary_skew, fit_offset=fit_offset,
+                                   weights=weights, dp_bounds=dp_bounds,
+                                   skew_bounds=skew_bounds)
+        return _build_unmix_result(engine, 'curve', curve_type, vary_skew,
+                                   fit_offset, initial)
+
     if initial_parameters is None:
         if n_components is None:
             raise ValueError('specify n_components or initial_parameters')
-        x_mid, spec = coercivity_spectrum_from_curve(x, magnetization,
-                                                     curve_type)
-        initial_parameters = estimate_coercivity_components(
-            x_mid, spec, n_components, curve_type=curve_type)
-    elif (n_components is not None
-          and len(initial_parameters) != n_components):
+        return _fit_from_candidates(fit, _initial_parameter_candidates(
+            x, magnetization, n_components, curve_type=curve_type))
+    if n_components is not None and len(initial_parameters) != n_components:
         raise ValueError('n_components does not match the number of rows in '
                          'initial_parameters')
-    engine = _unmix_fit_engine(x, magnetization, initial_parameters,
-                               method='curve', curve_type=curve_type,
-                               vary_skew=vary_skew, fit_offset=fit_offset,
-                               weights=weights, dp_bounds=dp_bounds,
-                               skew_bounds=skew_bounds)
-    return _build_unmix_result(engine, 'curve', curve_type, vary_skew,
-                               fit_offset, initial_parameters)
+    return fit(initial_parameters)
 
 
 def _unmix_method_spectrum(x, magnetization, n_components=None,
@@ -10355,7 +10481,8 @@ def _unmix_method_spectrum(x, magnetization, n_components=None,
                                        n_components=n_components,
                                        initial_parameters=initial_parameters,
                                        vary_skew=vary_skew,
-                                       curve_type=curve_type, **kwargs)
+                                       curve_type=curve_type,
+                                       curve=(x, magnetization), **kwargs)
     result['stats']['measured_remanence'] = _measured_remanence(
         x, magnetization, 'curve', curve_type)
     return result
