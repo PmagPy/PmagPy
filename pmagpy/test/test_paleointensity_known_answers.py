@@ -4,6 +4,7 @@ Each test builds an ideal synthetic experiment (``pint_synthetic``) whose
 answer is known exactly, or uses a published reference value, and fails on the
 code as it was reviewed (``demag_gui_playground`` at 76d0e423).
 """
+import math
 import os
 import warnings
 
@@ -332,3 +333,51 @@ def test_bicep_rows_carry_each_specimens_correction(tmp_path):
     assert max(uncorrected) - min(uncorrected) > 1.0
     for item in prepared:
         assert item.b_anc == pytest.approx(35.0, rel=1e-6)
+
+
+# ---------------------------------------------------------------------------
+# The specimen sigma through the NLT correction (F10)
+# ---------------------------------------------------------------------------
+
+class TestNltSigma:
+    @pytest.mark.parametrize("a2_b, ratio", [(1.17, 2.19), (0.35, 1.083)])
+    def test_the_relative_error_grows_by_the_analytic_ratio(self, a2_b, ratio):
+        """sigma_B / B over sigma_Bu / Bu is u / ((1 - u^2) atanh(u)), u = tanh(A2 B).
+
+        The review's two cases: A2 B = 1.17 (x 2.2) and A2 = 1/200 uT^-1 at 70 uT (x 1.08).
+        """
+        a2, blab = 1 / 60e-6, 40e-6
+        banc = a2_b / a2
+        u = math.tanh(a2 * banc)
+        b = u / math.tanh(a2 * blab)                       # the slope that gives this B_anc
+        assert ps.nlt_correction(b, blab, a2) == pytest.approx(banc, rel=1e-12)
+        relative = ps.nlt_sensitivity(b, blab, a2) * (b * blab) / banc
+        assert relative == pytest.approx(u / ((1 - u * u) * math.atanh(u)), rel=1e-12)
+        assert relative == pytest.approx(ratio, abs=0.01)
+
+    @pytest.mark.parametrize("c", [1.0, 0.8])
+    def test_it_is_the_derivative_of_the_correction(self, c):
+        a2, blab, b = 1 / 60e-6, 40e-6, 1.3
+        step = 1e-7
+        numeric = (ps.nlt_correction(b + step, blab, a2, c)
+                   - ps.nlt_correction(b - step, blab, a2, c)) / (2 * step) / blab
+        assert ps.nlt_sensitivity(b, blab, a2, c) == pytest.approx(numeric, rel=1e-6)
+
+    def test_the_specimen_sigma_is_carried_through_the_derivative(self, tmp_path):
+        spec = synth.Specimen("n1a", 70.0, nlt=(1.0, 1 / 60e-6))
+        path = synth.write_study(tmp_path / "nlt", [spec], extra_rows=synth.nlt_rows(spec))
+        meas = pd.read_csv(os.path.join(path, "measurements.txt"), sep="\t", skiprows=1)
+        zero = meas.method_codes.str.contains("LT-T-Z")
+        # a deterministic +-1 % scatter on the zero-field steps, so that sigma_b is finite
+        meas.loc[zero, "magn_moment"] *= 1 + 0.01 * np.where(np.arange(zero.sum()) % 2, 1, -1)
+        synth.write_table(os.path.join(path, "measurements.txt"), "measurements",
+                          meas.to_dict("records"))
+        data = _open(path)
+        res = _whole_plot(data, "n1a")
+        sigma_uncorrected = float(res.stats["sigma_B"])
+        b = float(res.stats["b"])
+        assert np.isfinite(sigma_uncorrected) and sigma_uncorrected > 0
+        expected = sigma_uncorrected * ps.nlt_sensitivity(b, spec.blab, data.nlt["n1a"]["A2"])
+        assert res.sigma == pytest.approx(expected, rel=1e-9)
+        # larger than the plain scaling it replaced, by the analytic ratio
+        assert res.sigma > sigma_uncorrected * res.b_anc / res.b_anc_uncorrected * 1.2

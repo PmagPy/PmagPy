@@ -1433,6 +1433,27 @@ def nlt_correction(b: float, blab: float, a2: float, c: float = 1.0) -> float:
     return math.atanh(arg) / a2
 
 
+def nlt_sensitivity(b: float, blab: float, a2: float, c: float = 1.0) -> float:
+    """dB_anc / dB_uncorrected of the non-linear TRM correction.
+
+    With ``u = c |b| tanh(A2 B_lab)`` and ``B_anc = atanh(u) / A2`` (SPD
+    section 9), ``dB_anc / d|b| = c tanh(A2 B_lab) / (A2 (1 - u^2))``; dividing
+    by ``dB_uncorrected / d|b| = B_lab`` gives the factor by which the
+    uncertainty of the uncorrected estimate (``sigma_b B_lab``) carries into
+    the corrected one. Its ratio to ``B_anc / B_uncorrected`` is
+    ``u / ((1 - u^2) atanh(u))``, which is 1 in the linear limit and grows as
+    the TRM saturates; scaling sigma by ``B_anc / B_uncorrected`` instead
+    understates it by that ratio. Linear (``c``) when A2 is zero; NaN outside
+    the domain of atanh.
+    """
+    if not a2:
+        return c
+    arg = c * abs(b) * math.tanh(a2 * blab)
+    if not -1.0 < arg < 1.0:
+        return np.nan
+    return c * math.tanh(a2 * blab) / (a2 * blab * (1.0 - arg * arg))
+
+
 def fit_nlt_coefficients(fields: Sequence[float], moments: Sequence[float]) -> Tuple[float, float]:
     """Fit ``TRM = A1 tanh(A2 B)`` to a TRM acquisition series.
 

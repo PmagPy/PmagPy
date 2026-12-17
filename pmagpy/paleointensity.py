@@ -1965,6 +1965,9 @@ class PintData:
         res.b_anc_uncorrected = uncorrected
         value = uncorrected
         sigma = float(stats["sigma_B"]) if stats.get("sigma_B") else np.nan
+        # dB_anc / dB_uncorrected, through which the uncertainty of the fit is
+        # carried; None while every correction applied is a plain factor
+        sensitivity = None
 
         # --- anisotropy ---------------------------------------------------
         aniso = self.anisotropy.get(spec.name)
@@ -2028,6 +2031,7 @@ class PintData:
             corrected = ps.nlt_correction(b, spec.blab, nlt["A2"], applied_c)
             if np.isfinite(corrected):
                 value = corrected * 1e6
+                sensitivity = ps.nlt_sensitivity(b, spec.blab, nlt["A2"], applied_c)
                 res.corrections["nlt"] = Correction(
                     "nlt", value / uncorrected if uncorrected else np.nan, True,
                     CORRECTION_CODES["nlt"], "measurements",
@@ -2054,6 +2058,8 @@ class PintData:
             factor = cr.get("factor", np.nan)
             if np.isfinite(factor):
                 value = value * factor
+                if sensitivity is not None:
+                    sensitivity = sensitivity * factor
                 res.corrections["cooling_rate"] = Correction(
                     "cooling_rate", float(factor), True, CORRECTION_CODES["cooling_rate"],
                     cr.get("flag", ""), {k: cr.get(k) for k in ("alteration", "n", "ancient_rate",
@@ -2071,8 +2077,12 @@ class PintData:
 
         res.b_anc = value
         # the relative error is a property of the fit, so it scales with the
-        # corrections that scale the estimate
-        res.sigma = sigma * (value / uncorrected) if (np.isfinite(sigma) and uncorrected) else sigma
+        # corrections that scale the estimate; the NLT correction is not a
+        # scale factor, so the error is carried through its derivative
+        if sensitivity is not None:
+            res.sigma = sigma * sensitivity if np.isfinite(sigma) else sigma
+        else:
+            res.sigma = sigma * (value / uncorrected) if (np.isfinite(sigma) and uncorrected) else sigma
 
         # --- criteria --------------------------------------------------------
         verdict = self.criteria.evaluate(stats, "specimen")
