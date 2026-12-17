@@ -1554,8 +1554,7 @@ class PintData:
             codes = set(c for v in own["method_codes"].fillna("").astype(str) for c in split_codes(v)) \
                 if len(own) else set()
             aniso = anisotropy_from_measurements(own, name, spec.steps, intensity_column=column)
-            if aniso is None and codes & {CODE_ANISO_TRM, CODE_ANISO_ARM}:
-                unread["anisotropy"].append(name)
+            measured_but_unread = aniso is None and bool(codes & {CODE_ANISO_TRM, CODE_ANISO_ARM})
             stored = anisotropy_from_specimens_table(spec_df, name, notes=tensor_notes)
             if stored is not None and stored.get("frame_assumed"):
                 frame_assumed.append(name)
@@ -1570,6 +1569,8 @@ class PintData:
                         aniso.setdefault("alternatives", {})[tensor["type"]] = extra
             if aniso is not None:
                 self.anisotropy[name] = aniso
+            elif measured_but_unread:
+                unread["anisotropy"].append(name)
             nlt = nlt_from_measurements(own, name, intensity_column=column)
             if nlt is not None:
                 self.nlt[name] = nlt
@@ -1582,12 +1583,17 @@ class PintData:
                     self.cooling_rate[name] = cr
                 elif CODE_COOLING_RATE in codes:
                     unread["cooling-rate"].append(name)
+        consequence = {"anisotropy": "so no anisotropy correction is applied to them",
+                       "NLT": "so no NLT correction is applied to them",
+                       "cooling-rate": "so their own experiment is not used (the sample's mean "
+                                       "factor is, where the sample has one)"}
         for kind, names in unread.items():
             if names:
+                article = "an" if kind[0] in "aeiou" else "a"
                 self.warnings.append(
-                    f"{len(names)} specimens have a {kind} experiment in the measurements that could "
-                    f"not be read, e.g. {', '.join(names[:3])}, so that correction is not applied to "
-                    f"them; check the experiment's steps, field directions and intensity column")
+                    f"{len(names)} specimens have {article} {kind} experiment in the measurements that "
+                    f"could not be read, e.g. {', '.join(names[:3])}, {consequence[kind]}; check the "
+                    f"experiment's steps, field directions and intensity column")
         if tensor_notes:
             more = f"; and {len(tensor_notes) - 5} more" if len(tensor_notes) > 5 else ""
             self.warnings.append(f"{len(tensor_notes)} stored anisotropy tensors are not used: "
