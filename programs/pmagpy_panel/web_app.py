@@ -172,7 +172,9 @@ class WebApp:
     def create(self) -> pn.template.FastListTemplate:
         """The page before a folder is opened: the header and the buttons that ask the browser for a folder."""
         side_holder = pn.Column(sizing_mode="stretch_width")
-        main_holder = pn.Column(sizing_mode="stretch_both", min_height=300)
+        # min-width 0: the holder otherwise keeps the minimum width of what it held first (the buttons of the
+        # page before a folder is opened), and the application's tabs could not be narrower than that
+        main_holder = pn.Column(sizing_mode="stretch_both", min_height=300, styles={"min-width": "0"})
         header_holder = pn.Row(sizing_mode="stretch_width")
         modal_holder = pn.Column()
         frame = shell.Body(info=self.info, main=main_holder, side=side_holder, header=header_holder,
