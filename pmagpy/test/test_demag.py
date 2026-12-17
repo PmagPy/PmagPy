@@ -1066,6 +1066,19 @@ class TestCriteria:
         assert judged.set_criteria(criteria_frame()) == 0 and judged.criteria is None
         assert judged.load_criteria() == 0                       # dmag_magic ships no criteria.txt
 
+    def test_legacy_accept_rows_are_reported_not_applied(self, judged):
+        """The legacy Demag GUI wrote its criteria as ACCEPT rows: not applied, and said so (once)."""
+        before = len(judged.warnings)
+        table = criteria_frame(("ACCEPT", "specimens.dir_mad_free", ">=", "10"),
+                               ("ACCEPT", "sites.dir_alpha95", ">=", "15"),
+                               ("IE-SPEC", "specimens.int_frac", ">=", "0.78"))
+        assert judged.set_criteria(table) == 0 and judged.criteria is None
+        new = judged.warnings[before:]
+        assert len(new) == 1 and "2 rows with criterion ACCEPT" in new[0] and "not applied" in new[0]
+        judged.set_criteria(table)
+        assert len(judged.warnings) == before + 1               # not repeated
+        judged.set_criteria(None)
+
     def test_without_criteria_nothing_fails(self, judged):
         judged.set_criteria(None)
         assert judged.failing_components() == set() and judged.failing_groups("site", COORD_GEOGRAPHIC) == set()

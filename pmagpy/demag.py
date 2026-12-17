@@ -1852,10 +1852,15 @@ class DemagData:
             return 0
         criteria = criteria.fillna("").astype(str).copy()
         names = set(self.CRITERION_NAMES.values())
-        used = []
+        used, set_aside = [], {}
         for i, row in criteria.iterrows():
-            if row.get("criterion", "").strip() not in names or \
-                    mm.split_table_column(row.get("table_column", ""))[0] not in ("specimens", "samples", "sites"):
+            name = row.get("criterion", "").strip()
+            table = mm.split_table_column(row.get("table_column", ""))[0]
+            if name not in names or table not in ("specimens", "samples", "sites"):
+                # other applications' criteria (IE-SPEC, ...) are theirs; the legacy Demag GUI's ACCEPT
+                # rows are the analyst's directional criteria, which must not vanish without a word
+                if name == "ACCEPT" and table in ("specimens", "samples", "sites"):
+                    set_aside[name] = set_aside.get(name, 0) + 1
                 continue
             # the variants people write by hand: =< and =>, a degree sign on the value
             op = {"=<": "<=", "=>": ">=", "≤": "<=", "≥": ">="}.get(row["criterion_operation"].strip(),
@@ -1870,6 +1875,9 @@ class DemagData:
                                 "and is not applied")
                 continue
             used.append(i)
+        for name, n in set_aside.items():
+            self._warn_once(f"criteria.txt: {n} row{'s' if n != 1 else ''} with criterion {name} (as the legacy "
+                            "Demag GUI wrote them) not applied; Directions applies DE-SPEC, DE-SAMP and DE-SITE rows")
         self.criteria = criteria.loc[used].reset_index(drop=True) if used else None
         return len(used)
 
