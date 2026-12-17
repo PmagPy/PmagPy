@@ -41,6 +41,12 @@ python setup_scripts/build_web_convert.py       # dist/web_convert/
 python -m http.server -d dist/web_convert       # http://localhost:8000
 ```
 
+With Pyodide's Python (python3.14 for Pyodide 314) on the PATH, or named by
+`PMAGPY_PYODIDE_PYTHON`, the build puts PmagPy into the page compiled for it, and
+the browser does not compile PmagPy at each visit (Convert loads about a second
+sooner; the page is about 3.5 MB larger). Without it the build says so and the
+page compiles PmagPy as it loads.
+
 To work on the page itself, serve it from Python, with no build:
 `panel serve programs/pmagpy_apps/web.py --show`.
 

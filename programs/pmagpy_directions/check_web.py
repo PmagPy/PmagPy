@@ -84,6 +84,18 @@ FITS_NOTE_JS = """() => {
 }"""
 
 
+# counts what the worker sends: patches to the page (and their size), and when it is idle again
+WATCH_JS = """() => {
+  window.pmagpyWatch = {patches: 0, chars: 0}
+  pyodideWorker.addEventListener('message', (event) => {
+    if (event.data.type === 'patch') {
+      window.pmagpyWatch.patches += 1
+      window.pmagpyWatch.chars += JSON.stringify(event.data.patch).length
+    }
+  })
+}"""
+
+
 def timed(name, action, until, timeout=120):
     """Run `action`, then wait until `until()` is true; record the seconds it took."""
     start = time.perf_counter()
@@ -192,6 +204,23 @@ def main():
                     lambda: bool(highlighted())),
               f"New fit makes a fit on {spec} ({timings['new_fit']} s)")
         page.mouse.click(1100, 600)
+        page.evaluate(WATCH_JS)
+
+        def idle():
+            return not page.evaluate("() => pyodideWorker.busy")
+
+        def settle(key):
+            """Until the worker has finished with the key (the page's 'busy' is cleared): seconds, patches, characters."""
+            page.evaluate("() => { window.pmagpyWatch.patches = 0; window.pmagpyWatch.chars = 0 }")
+            start = time.perf_counter()
+            page.keyboard.press(key)
+            time.sleep(0.02)
+            while not idle() and time.perf_counter() - start < 60:
+                time.sleep(0.02)
+            watched = page.evaluate("() => window.pmagpyWatch")
+            timings.setdefault(f"settled_{key}", []).append(
+                [round(time.perf_counter() - start, 2), watched["patches"], watched["chars"]])
+
         nudges = []
         for _ in range(3):
             now = highlighted()
@@ -202,6 +231,11 @@ def main():
             nudges.append(timings["nudge"] if ok else None)
         timings["nudge"] = nudges
         check(nudges and all(n is not None for n in nudges), f"']' nudges the lower bound ({nudges} s)")
+        time.sleep(1.5)                       # the deferred autosave
+        for _ in range(2):
+            settle("]")
+            settle("[")
+        time.sleep(1.5)
         moves = []
         for _ in range(3):
             before = page.locator("select").first.evaluate("el => el.value")
@@ -209,9 +243,15 @@ def main():
                        lambda: page.locator("select").first.evaluate("el => el.value") != before)
             moves.append(timings["next_specimen"] if ok else None)
         timings["next_specimen"] = moves
+        for _ in range(3):
+            settle("ArrowRight")
         check(all(m is not None for m in moves), f"→ goes to the next specimen, three times ({moves} s)")
         shot("fit")
         fits_after = fits_now()
+        timings["fits_tab"] = None
+        timed("fits_tab", lambda: tab("Fits"), lambda: bool(page.evaluate(FITS_NOTE_JS)))
+        tab("Specimen")
+        page.locator(".step-logger tr[data-i]").first.wait_for(timeout=60_000)
         check(fits_after == fits_before + 1, f"the study has one more fit ({fits_before} → {fits_after})")
 
         # the autosave reaches the folder

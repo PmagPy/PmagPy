@@ -77,6 +77,97 @@ def locked(fn) -> None:
         fn()
 
 
+def in_browser() -> bool:
+    """True when Python runs in the browser (Pyodide; ``setup_scripts/build_web_app.py``)."""
+    return sys.platform == "emscripten"
+
+
+def call_later(seconds: float, fn: Callable[[], None]) -> asyncio.TimerHandle:
+    """Run ``fn`` once after ``seconds`` on the running event loop (the browser's, in Pyodide).
+
+    Returns the handle; ``handle.cancel()`` stops it. In a served session defer on the
+    session's document instead (``doc.add_timeout_callback``), which holds its lock.
+    """
+    return asyncio.get_event_loop().call_later(seconds, fn)
+
+
+def folder_changed(pending: bool = False) -> None:
+    """In the browser: tell the page that Python wrote into the folder it mounted, or is about to.
+
+    The page's worker writes the folder back to the analyst's disk shortly after a
+    change (``pmagpyFolderChanged`` in ``setup_scripts/build_web_app.py``); while a
+    write is ``pending`` (an autosave deferred by a moment), closing the tab asks
+    first. Nothing happens outside the browser or on a page without the folder bridge.
+    """
+    if not in_browser():
+        return
+    try:
+        import js
+        notify = getattr(js, "pmagpyFolderChanged", None)
+    except ImportError:
+        return
+    if notify is not None:
+        notify(bool(pending))
+
+
+def lighten_browser_patches() -> bool:
+    """In the browser: send each change to the page without first listing every model of the page.
+
+    Panel's worker (``panel.io.pyodide._process_document_events``) serializes every
+    change of the Python document on its own, and each time builds the set of all
+    the document's models the page already has (some six hundred in an application)
+    to send them by reference. This serializer asks the document about each model it
+    meets instead; what is sent is the same. Returns True when it was put in place
+    (in Pyodide, with the Panel it was written for).
+    """
+    if not in_browser():
+        return False
+    try:
+        import panel.io.pyodide as panel_pyodide
+        import pyodide
+        from bokeh.core.serialization import Serializer
+        from bokeh.document.json import PatchJson
+        from bokeh.model import Model
+    except ImportError:
+        return False
+    if not all(hasattr(panel_pyodide, name) for name in ("_process_document_events", "_serialize_buffers")):
+        return False
+
+    class DocumentSerializer(Serializer):
+        """A serializer whose references are the document's models that are not new to the page."""
+
+        def __init__(self, models):
+            super().__init__()
+            self._models = models
+
+        def _synced(self, obj) -> bool:
+            models = self._models
+            return (isinstance(obj, Model) and obj.id in models and models[obj.id] is obj
+                    and obj not in models._new_models)
+
+        def has_ref(self, obj) -> bool:
+            return id(obj) in self._references or self._synced(obj)
+
+        def get_ref(self, obj):
+            ref = self._references.get(id(obj))
+            if ref is None and self._synced(obj):
+                ref = self._references[id(obj)] = obj.ref
+            return ref
+
+    def process_document_events(doc, events):
+        serializer = DocumentSerializer(doc.models)
+        patch_json = PatchJson(events=serializer.encode(events))
+        doc.models.flush_synced(lambda model: not serializer.has_ref(model))
+        buffer_map = {}
+        for buffer in serializer.buffers:
+            buffer_map[buffer.id] = pyodide.ffi.to_js(buffer.to_bytes()).buffer
+        patch_json = panel_pyodide._serialize_buffers(patch_json, buffers=buffer_map)
+        return patch_json, buffer_map
+
+    panel_pyodide._process_document_events = process_document_events
+    return True
+
+
 def query_param(name: str, default: str = "") -> str:
     """The value of ``?name=`` on the URL that opened this session, or `default`.
 

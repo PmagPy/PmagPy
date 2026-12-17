@@ -35,7 +35,7 @@ def build_body(session: Session) -> shell.Body:
     corrections = CorrectionsView(session)
     groups = GroupView(session)
     bicep = BicepView(session)
-    export = ExportView(session)
+    export = ExportView(session, active=False)
 
     # the analysis order: interpret a specimen, review every interpretation,
     # understand why each passed or failed, correct, average, and export
@@ -47,7 +47,7 @@ def build_body(session: Session) -> shell.Body:
                            ("BiCEP", bicep.panel()),
                            ("Export", export.panel()),
                            stylesheets=[TABS_CSS])
-    lazy = {1: interps, 2: criteria, 3: corrections, 4: groups, 5: bicep}
+    lazy = {1: interps, 2: criteria, 3: corrections, 4: groups, 5: bicep, 6: export}
     for index, view in lazy.items():
         view.set_active(index == tabs.active)
 

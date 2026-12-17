@@ -44,7 +44,7 @@ from pmagpy import magic_project as mp
 from pmagpy import magic_upload as mu
 from pmagpy import version
 from pmagpy.convert_registry import CONVERSION_LOG, FORMATS, record_conversion
-from pmagpy_panel import AppInfo, shell, text_on
+from pmagpy_panel import AppInfo, runtime, shell, text_on
 from pmagpy_panel.theme import MUTED_STYLE
 from pmagpy_panel.widgets import FileDrop, LayoutHold, LeaveGuard
 from .convert import CHOOSE, ConvertView
@@ -54,6 +54,8 @@ from .inspector import InspectorView
 from .metadata import MetadataView
 from .upload import MAGIC_UPLOAD_URL, size_text
 from .validation import ValidationView, distinct, summary, verdict
+
+runtime.lighten_browser_patches()
 
 APP = AppInfo(name="PmagPy Convert", app_id="pmagpy_apps")
 LOGO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "pmagpy_logo_white.png")

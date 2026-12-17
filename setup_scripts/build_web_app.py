@@ -56,7 +56,18 @@ WORKER_FUNCTIONS = r"""
 let pmagpyFS = null
 let pmagpyMounts = 0
 let pmagpySyncTimer = null
+let pmagpyPending = false          // Python is about to write into the folder (an autosave deferred by a moment)
 const PMAGPY_SYNC_DELAY = 300      // ms after the last change before the folder is written
+
+// called from Python (pmagpy_panel.runtime.folder_changed): a write into the folder is pending, or done
+self.pmagpyFolderChanged = (pending) => {
+  pmagpyPending = !!pending
+  if (pmagpyPending) {
+    if (pmagpyFS) self.postMessage({type: 'pmagpy-dirty'})
+  } else {
+    pmagpyScheduleSync()
+  }
+}
 
 function pmagpyScheduleSync() {
   if (!pmagpyFS) return
@@ -70,7 +81,7 @@ async function pmagpySync() {
   const start = performance.now()
   try {
     await pmagpyFS.syncfs()
-    self.postMessage({type: 'pmagpy-synced', ms: performance.now() - start, at: Date.now()})
+    self.postMessage({type: 'pmagpy-synced', ms: performance.now() - start, at: Date.now(), pending: pmagpyPending})
   } catch (e) {
     console.log(e)
     self.postMessage({type: 'pmagpy-error', msg: `The folder could not be written: ${e}`})
@@ -145,7 +156,7 @@ PAGE_SCRIPT = r"""
     if (msg.type === 'pmagpy-dirty') {
       unsaved = true
     } else if (msg.type === 'pmagpy-synced') {
-      unsaved = false
+      unsaved = !!msg.pending
       window.pmagpyLastSync = msg
     } else if (msg.type === 'pmagpy-status') {
       (window.pmagpyLog = window.pmagpyLog || []).push(msg.msg)

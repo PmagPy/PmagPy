@@ -2,10 +2,6 @@ import os
 import json
 
 import numpy as np
-try:
-    import requests
-except ImportError:
-    requests = None
 import pandas as pd
 from pmag_env import set_env
 
@@ -90,7 +86,9 @@ class DataModel():
         ---------
         result : requests.models.Response, False if unsuccessful
         """
-        if not requests:
+        try:
+            import requests
+        except ImportError:
             return False
         try:
             req = requests.get("https://earthref.org/MagIC/data-models/3.0.json", timeout=3)

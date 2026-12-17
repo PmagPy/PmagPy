@@ -14,8 +14,16 @@ Needs the environment of web_convert_requirements.txt, beside this file: Panel c
 and the packages that come from PyPI are held at the versions in PINNED, so
 that a site built twice is the same site. After changing any of them, run the
 browser test (programs/pmagpy_apps/check_web.py) on the result.
+
+The wheel carries PmagPy compiled for the Python of that Pyodide, so that the
+browser does not compile it at every visit (about half of importing it there).
+That needs the same Python here (python3.14 for Pyodide 314), found on the PATH
+or named by PMAGPY_PYODIDE_PYTHON; without it the wheel holds the sources only,
+which work as well, more slowly.
 """
 import argparse
+import base64
+import hashlib
 import json
 import os
 import shutil
@@ -53,6 +61,68 @@ def commit() -> str:
         return git("rev-parse", "HEAD")
     except (OSError, subprocess.CalledProcessError):
         return ""
+
+
+def pyodide_python() -> str:
+    """The Python of the Pyodide this Panel loads ("3.14" for Pyodide v314.0.7), "" when it cannot be told."""
+    from panel.io.convert import PYODIDE_VERSION
+    major = PYODIDE_VERSION.lstrip("v").split(".")[0]
+    return f"{major[0]}.{major[1:]}" if len(major) >= 3 and major.isdigit() else ""
+
+
+#: the largest compiled module put in the wheel (bytes)
+MAX_BYTECODE = 1_000_000
+#: run by the Python of Pyodide: compiles a folder's modules into __pycache__, unchecked against the sources
+COMPILE = """
+import compileall, py_compile, sys
+ok = compileall.compile_dir(sys.argv[1], quiet=2, workers=0,
+                            invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+"""
+
+
+def add_bytecode(wheel: str) -> int:
+    """Add to `wheel` (in place) the modules compiled by the Python of Pyodide; returns how many.
+
+    The compiled files are of the "unchecked hash" kind: Python in the browser loads
+    them without comparing them with the sources (whose dates a wheel does not keep).
+    Modules that compile to more than MAX_BYTECODE (tables of coefficients) are left
+    as they are: the browser compiles them if they are ever imported. None are added
+    when that Python is not on this computer.
+    """
+    version = pyodide_python()
+    python = os.environ.get("PMAGPY_PYODIDE_PYTHON") or (shutil.which(f"python{version}") if version else None)
+    if not python:
+        print(f"-W- no python{version or ' of Pyodide'} here: the browser will compile PmagPy at every visit")
+        return 0
+    found = subprocess.run([python, "-c", "import sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}')"],
+                           capture_output=True, text=True, check=True).stdout.strip()
+    if version and found != version:
+        sys.exit(f"{python} is Python {found}; Pyodide {version} needs bytecode of Python {version}")
+    with tempfile.TemporaryDirectory() as unpacked:
+        with zipfile.ZipFile(wheel) as archive:
+            archive.extractall(unpacked)
+            members = archive.infolist()
+            record = next(m.filename for m in members if m.filename.endswith(".dist-info/RECORD"))
+        subprocess.run([python, "-c", COMPILE, unpacked], check=True)
+        added = sorted(os.path.relpath(os.path.join(folder, name), unpacked).replace(os.sep, "/")
+                       for folder, _, names in os.walk(unpacked) for name in names if name.endswith(".pyc")
+                       and os.path.getsize(os.path.join(folder, name)) <= MAX_BYTECODE)
+        lines = []
+        for name in added:
+            with open(os.path.join(unpacked, name), "rb") as fh:
+                data = fh.read()
+            digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
+            lines.append(f"{name},sha256={digest},{len(data)}\n")
+        with open(os.path.join(unpacked, record), "a", encoding="utf-8") as fh:
+            fh.writelines(lines)
+        packed = wheel + ".tmp"
+        with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as target:
+            for member in members:
+                target.write(os.path.join(unpacked, member.filename), member.filename)
+            for name in added:
+                target.write(os.path.join(unpacked, name), name)
+        os.replace(packed, wheel)
+    return len(added)
 
 
 def recompress(path: str) -> None:
@@ -95,6 +165,9 @@ def build(out: str, title: str = TITLE, page_code: str = PAGE, example: str = EX
         with zipfile.ZipFile(os.path.join(page, wheel)) as archive:
             if "pmagpy/data_model/data_model.json" not in archive.namelist():
                 sys.exit(f"{wheel} does not hold the MagIC data model")
+        compiled = add_bytecode(os.path.join(page, wheel))
+        if compiled:
+            print(f"{wheel}: {compiled} modules compiled for Pyodide's Python")
         example_dir = os.path.join(page, "example_lab_files")
         os.makedirs(example_dir)
         for name in os.listdir(example):

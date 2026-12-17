@@ -73,11 +73,6 @@ import tempfile
 
 import pandas as pd
 
-try:
-    import requests
-except ImportError:
-    requests = None
-
 from pmag_env import set_env
 
 DATA_MODEL_URL = "https://earthref.org/MagIC/data-models/3.0.json"
@@ -182,8 +177,10 @@ def download_resource(name, timeout=10):
     Download one of the RESOURCES (data_model, method_codes, vocabularies,
     suggested_vocabularies), in the format of its cached file.
     """
-    if requests is None:
-        raise ImportError("downloading the MagIC rules needs the requests package")
+    try:
+        import requests
+    except ImportError:
+        raise ImportError("downloading the MagIC rules needs the requests package") from None
     url, kind, _ = RESOURCES[name]
     response = requests.get(url, timeout=timeout)
     response.raise_for_status()

@@ -32,8 +32,10 @@ from typing import Callable, Optional, Tuple
 import panel as pn
 
 from pmagpy import magic_upload as mu
-from . import shell
+from . import runtime, shell
 from . import AppInfo
+
+runtime.lighten_browser_patches()
 
 OPEN_JS = """
 if (window.pmagpyOpenFolder) { window.pmagpyOpenFolder(); }

@@ -1352,8 +1352,9 @@ def hext_statistics(s6: Sequence[float], sigma: float, nf: int) -> dict:
     return out
 
 
+@functools.lru_cache(maxsize=256)
 def f_critical(d1: int, d2: int, alpha: float = 0.05) -> float:
-    """The upper (1 - alpha) critical value of the F distribution, by bisection."""
+    """The upper (1 - alpha) critical value of the F distribution, by bisection (kept for each d1, d2, alpha)."""
     if d1 <= 0 or d2 <= 0:
         return np.nan
     target = 1.0 - alpha

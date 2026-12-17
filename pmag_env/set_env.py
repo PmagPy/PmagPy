@@ -1,5 +1,4 @@
 import importlib
-import matplotlib
 import sys
 import os
 isServer = False
@@ -23,6 +22,7 @@ except Exception:
 OFFLINE = False
 
 def set_backend(wx=True):
+    import matplotlib
     if wx:
         matplotlib.use('WXAgg')
     else:
@@ -44,6 +44,7 @@ def chosen_backend():
         str or None: the backend name if one has been set or resolved, None
         if matplotlib is still waiting to auto-select one.
     """
+    import matplotlib
     get_backend_or_none = getattr(matplotlib.rcParams, "_get_backend_or_none", None)
     if get_backend_or_none is not None:
         return get_backend_or_none()
@@ -112,6 +113,7 @@ def set_backend_if_unset(preferred="TKAgg"):
         if IN_IPYTHON or not is_inline_backend(chosen):
             return False
         # inline backend inherited from a parent Jupyter kernel: unusable here
+    import matplotlib
     matplotlib.use(preferred)
     return True
 
