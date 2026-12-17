@@ -78,6 +78,9 @@ TABS_CSS = """
 :host .bk-header .bk-tab.bk-active, :host .bk-header .bk-tab.bk-active:hover {
     background-color: #1f4e9c !important; color: #ffffff !important; border-color: #1f4e9c !important; }
 :host .bk-header .bk-tab:focus, :host .bk-header .bk-tab:focus-visible { outline: none !important; }
+@media (max-width: 1100px) {
+    :host .bk-header .bk-tab { padding: 0 9px !important; margin: 0 2px 0 0 !important; letter-spacing: 0; }
+}
 """
 # native checkboxes with the accent colour: the browser then draws a white tick
 CHECKBOX_CSS = """

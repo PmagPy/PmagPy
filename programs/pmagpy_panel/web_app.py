@@ -206,8 +206,12 @@ class WebApp:
         tmpl = self.page["template"]
         self.page["side"][:] = [body.side] if body.side is not None else []
         self.page["main"][:] = [body.main]
-        note = pn.pane.HTML(f'<span style="font-size:0.85rem;opacity:0.85;margin-left:12px">'
-                            f'{html.escape(name)} · {WHERE[kind]}</span>', margin=0)
+        # one line, cut short with an ellipsis in a narrow window (the whole text is its tooltip): left to
+        # wrap, the header squeezed it to a column of single words
+        whole = f"{html.escape(name)} · {WHERE[kind]}"
+        note = pn.pane.HTML(f'<span title="{whole}" style="font-size:0.85rem;opacity:0.85;margin-left:12px;'
+                            f'display:inline-block;max-width:28vw;white-space:nowrap;overflow:hidden;'
+                            f'text-overflow:ellipsis;vertical-align:middle">{whole}</span>', margin=0)
         stem = re.sub(r"[^A-Za-z0-9_-]+", "_", name).strip("_") or "study"
         self.page["header"][:] = ([body.header] if body.header is not None else []) + [
             note, downloads(lambda: getattr(session, "directory", "") or path, stem)]
@@ -221,6 +225,7 @@ class WebApp:
         body.open_modal = body.close_modal = lambda: None
         body.show_side = tmpl.workspace.show_side
         tmpl.workspace.show_side(body.side is not None)
+        tmpl.workspace.adopt(body)
         tmpl.body = body
         timings["build_s"] = round(time.perf_counter() - start, 2)
         self.page["session"] = session

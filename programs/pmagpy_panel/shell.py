@@ -80,6 +80,10 @@ class Body:
         header: the status line shown in the header; see :func:`status_line`.
         modal: the dialog content (the dataset chooser); the host shows it.
         side_width: the side column's starting width; the analyst drags it from there.
+        side_collapse_below: the side column starts folded away when the page first
+            shows in a window narrower than this many pixels (0: never). For an
+            application whose side column only describes the data; the handle's
+            button brings it back.
         open_modal, close_modal, show_side: how the body asks its host to show
             or hide the modal, and to hide the side column for a tab that plots
             nothing. The host fills these in when it wraps or mounts the body,
@@ -93,6 +97,7 @@ class Body:
     header: Optional[pn.viewable.Viewable] = None
     modal: Optional[pn.viewable.Viewable] = None
     side_width: int = SIDE_WIDTH
+    side_collapse_below: int = 0
     open_modal: Callable[[], None] = field(default=_nothing, repr=False)
     close_modal: Callable[[], None] = field(default=_nothing, repr=False)
     show_side: Callable[[bool], None] = field(default=lambda show: None, repr=False)
@@ -215,13 +220,19 @@ class Workspace:
     def __init__(self, body: Body, handle_width: int = HANDLE_WIDTH):
         self.body = body
         width = body.side_width
-        self.side_area = None
+        self.side_area = self.splitter = None
         if body.side is not None:
             side = pn.Column(body.side, width=width, sizing_mode="stretch_height",
                              styles={"overflow-y": "auto", "overflow-x": "hidden",
                                      "max-height": f"calc(100vh - {HEADER_HEIGHT}px)",
                                      "padding-right": "6px"})
-            splitter = Splitter(width=handle_width, sizing_mode="stretch_height", panel_default=width)
+            splitter = Splitter(width=handle_width, sizing_mode="stretch_height", panel_default=width,
+                                width_px=width, collapse_below=body.side_collapse_below)
+            self.splitter = splitter
+            self.side_column, self.handle_width = side, handle_width
+            # the fold is made in the browser at once; here the layout learns of it too, so that what
+            # Bokeh lays out later (a tab opened for the first time) is measured against the real width
+            splitter.param.watch(self._fold, "collapsed")
             # one container: the custom splitter ignores `visible` on its own
             self.side_area = pn.Row(side, splitter, width=width + handle_width,
                                     sizing_mode="stretch_height", margin=0)
@@ -245,6 +256,16 @@ class Workspace:
     def show_side(self, show: bool) -> None:
         if self.side_area is not None:
             self.side_area.visible = show
+
+    def _fold(self, event) -> None:
+        folded = bool(event.new)
+        self.side_column.visible = not folded
+        self.side_area.width = self.handle_width + (0 if folded else self.splitter.width_px)
+
+    def adopt(self, body: Body) -> None:
+        """Take the side column's behaviour from a body mounted into this frame after it was built."""
+        if self.splitter is not None and body.side_collapse_below:
+            self.splitter.collapse_below = body.side_collapse_below
 
 
 def back_link(hub_url: str) -> pn.pane.HTML:
@@ -395,6 +416,7 @@ def deferred_template(info: AppInfo, logo: str, build: Callable[[], Union[Body, 
         modal_holder[:] = [built.modal] if built.modal is not None else []
         built.open_modal, built.close_modal = tmpl.open_modal, tmpl.close_modal
         built.show_side = tmpl.workspace.show_side
+        tmpl.workspace.adopt(built)
         tmpl.body = built
     pn.state.onload(fill)
     return tmpl
