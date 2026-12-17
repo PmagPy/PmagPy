@@ -2368,7 +2368,30 @@ def find_hyst_turning_point(field):
     return int(candidates[np.argmin(np.abs(candidates - extremum_index))])
 
 def build_symmetric_hyst_grid(upper_branch, lower_branch):
-    """Build a symmetric field grid over the overlap shared by the two loop branches."""
+    """Build a symmetric field grid over the overlap shared by the two loop branches.
+
+    The grid is symmetric about zero field, its outermost nodes are the
+    field extremes of the overlap, and its step is the median measured
+    field step, reduced so that the nodes fit that range exactly. Its
+    nodes are either whole multiples of the step, so that zero field is a
+    node, or odd multiples of half the step, whichever lies closer to the
+    measured fields: a loop measured through zero field keeps a node
+    there, and a loop measured at evenly spaced fields that straddle zero
+    is gridded at its measured fields, without interpolation. Mr, Bc and
+    Brh are read from the measured branches
+    (`hyst_measured_branch_parameters`), not from this grid.
+
+    Parameters
+    ----------
+    upper_branch, lower_branch : sequence
+        [field, magnetization] of each branch (`split_hyst_loop`).
+
+    Returns
+    -------
+    upper_grid, lower_grid : numpy.ndarray
+        The grid in the order of the descending upper branch (peak field to
+        minus the peak field) and of the ascending lower branch.
+    """
     upper_field = np.asarray(upper_branch[0], dtype=float)
     lower_field = np.asarray(lower_branch[0], dtype=float)
 
@@ -2397,14 +2420,31 @@ def build_symmetric_hyst_grid(upper_branch, lower_branch):
             'a symmetric field axis; this looks like a first-quadrant curve or '
             'a partial loop rather than a full hysteresis loop')
 
-    positive_field = np.arange(max_field, 0, -field_step, dtype=float)
+    measured = np.abs(np.concatenate([upper_field, lower_field]))
+    measured = measured[measured <= max_field]
+    best = None
+    for phase in (0.0, 0.5):
+        n_steps = int(np.ceil(max_field / field_step - phase - 1e-9))
+        grid_step = max_field / (n_steps + phase)
+        fraction = np.mod(measured / grid_step - phase, 1.0)
+        misfit = np.median(np.minimum(fraction, 1.0 - fraction))
+        if best is None or misfit < best[0] - 1e-6:
+            best = (misfit, phase, n_steps, grid_step)
+    _, phase, n_steps, grid_step = best
+
+    if phase == 0.0:
+        positive_field = grid_step * np.arange(n_steps, 0, -1, dtype=float)
+        center = [0.0]
+    else:
+        positive_field = grid_step * (np.arange(n_steps, -1, -1, dtype=float) + 0.5)
+        center = []
     if positive_field.size < 5:
         raise ValueError(
             f'only {positive_field.size} grid points per branch at the median '
             f'field step of {field_step:g}; at least 5 are needed to process a loop')
 
-    upper_grid = np.concatenate([positive_field, -positive_field[::-1]])
-    lower_grid = upper_grid[::-1]
+    upper_grid = np.concatenate([positive_field, center, -positive_field[::-1]])
+    lower_grid = upper_grid[::-1].copy()
     return upper_grid, lower_grid
 
 def sanitize_hyst_inputs(field, magnetization, drop_nonfinite=True):
@@ -2518,11 +2558,11 @@ def warn_sparse_hyst_grid(grid_field, specimen_name=''):
     `process_hyst_loop` resamples a loop on an even grid whose step is the
     median field step of the measurements (`build_symmetric_hyst_grid`). A
     loop measured at few, widely or unevenly spaced fields, such as one from
-    a variable field translation balance (about 20 points a branch), gives a
-    grid with no points where Mr and Bc are measured, and too few points for
-    the drift correction and the high-field tests; its Mr and Bc can be far
-    off. Dense loops have 70 or more grid points from zero to the peak
-    field.
+    a variable field translation balance (about 20 points a branch), gives
+    too few grid points for the drift correction and the high-field tests,
+    and Mr and Bc, which are interpolated between the measured fields
+    nearest zero field and nearest the zero crossings, can be far off.
+    Dense loops have 70 or more grid points from zero to the peak field.
 
     Parameters
     ----------
@@ -2545,8 +2585,8 @@ def warn_sparse_hyst_grid(grid_field, specimen_name=''):
             f'{specimen_name + ": " if specimen_name else ""}the loop is gridded at a field step of '
             f'{step:.3g} T, {n_points} points between zero and the peak field of {peak:.3g} T (fewer than '
             f'{SPARSE_HYST_GRID_POINTS}); for a loop measured at so few fields (e.g. on a variable field '
-            'translation balance) Mr, Bc and the drift and high-field corrections are unreliable; read '
-            'them from the measured branches instead', stacklevel=3)
+            'translation balance) the drift and high-field corrections are unreliable, and Mr and Bc '
+            'are interpolated across wide field steps', stacklevel=3)
     return n_points
 
 
@@ -3494,7 +3534,12 @@ def hyst_coercivity(H, M):
         coercivity of the ferromagnetic component of the hysteresis loop
     '''
     upper_branch, lower_branch = split_hyst_loop(H, M)
+    return _coercivity_from_branches(upper_branch, lower_branch)
 
+
+def _coercivity_from_branches(upper_branch, lower_branch):
+    """Bc from the zero crossings of the two branches, each given as
+    [field, magnetization] in ascending field order."""
     upper_Bc = _find_y_crossing(upper_branch[0], upper_branch[1])
     lower_Bc = _find_y_crossing(lower_branch[0], lower_branch[1])
     # a branch that never crosses zero within the measured field range (a
@@ -3504,18 +3549,100 @@ def hyst_coercivity(H, M):
         warnings.warn(
             'neither loop branch crosses zero magnetization within the '
             'measured field range, so Bc cannot be determined (NaN)',
-            RuntimeWarning, stacklevel=2)
+            RuntimeWarning, stacklevel=3)
         return np.nan
     if upper_Bc is None or lower_Bc is None:
         found = upper_Bc if upper_Bc is not None else lower_Bc
         warnings.warn(
             'only one loop branch crosses zero magnetization; Bc is taken '
             'from that crossing alone',
-            RuntimeWarning, stacklevel=2)
+            RuntimeWarning, stacklevel=3)
         return float(np.abs(found))
-    Bc = np.abs((upper_Bc - lower_Bc) / 2)
+    return float(np.abs((upper_Bc - lower_Bc) / 2))
 
-    return Bc
+
+def _ascending_branch(field, magnetization):
+    """A branch sorted into ascending field order with repeated fields
+    averaged, so that it can be interpolated."""
+    order = np.argsort(field, kind='stable')
+    return collapse_hyst_field_plateaus(np.asarray(field, dtype=float)[order],
+                                        np.asarray(magnetization, dtype=float)[order])
+
+
+def hyst_measured_branch_parameters(field, magnetization, H_offset=0.0, M_offset=0.0,
+                                    grid_field=None, drift_correction=None, chi_HF=0.0):
+    """Mr, Bc, Brh and the hysteretic energy from the measured branches.
+
+    The gridded loop of `process_hyst_loop` serves the centering, drift
+    and high-field steps, but Mrh has a cusp at zero field and the branches
+    cross zero within a few field steps of it, so reading Mr, Bc and Brh off
+    a grid whose step is the median measured step biases them on soft or
+    coarsely stepped loops. Here the offsets and the drift correction found
+    on the grid are applied to the measurements themselves, and each branch
+    is interpolated linearly between its own measured fields.
+
+    Parameters
+    ----------
+    field, magnetization : array_like
+        The measured loop, in measurement order, in tesla and any
+        consistent magnetization unit.
+    H_offset, M_offset : float, optional
+        Field and magnetization offsets removed by the centering (default 0).
+    grid_field : array_like, optional
+        The centered grid on which the drift correction was found, in
+        canonical order (descending upper branch first).
+    drift_correction : array_like, optional
+        The drift correction on that grid: the centered magnetization minus
+        the drift-corrected magnetization. It is interpolated, branch by
+        branch, to the measured fields and subtracted (default None, no
+        drift correction).
+    chi_HF : float, optional
+        High-field susceptibility (SI, as `hyst_linear_hf_fit` returns it)
+        removed before the zero crossings for Bc are found (default 0).
+
+    Returns
+    -------
+    dict
+        - 'Mr': half the difference of the two branches at zero field
+        - 'Bc': mean of the zero crossings of the slope-corrected branches
+          (NaN, with a warning, when neither branch crosses zero)
+        - 'Brh': field at which Mrh falls to Mr/2 (NaN, with a warning,
+          when it does not within the measured range)
+        - 'E_hyst': integral of Mrh over the field range shared by the
+          two branches
+        - 'H', 'Mrh': the fields (the measured fields of both branches
+          within that range) and Mrh at them
+    """
+    field = np.asarray(field, dtype=float) - H_offset
+    magnetization = np.asarray(magnetization, dtype=float) - M_offset
+    upper, lower = split_hyst_loop(field, magnetization)
+    upper = list(_ascending_branch(*upper))
+    lower = list(_ascending_branch(*lower))
+
+    if drift_correction is not None:
+        if grid_field is None:
+            raise ValueError('grid_field is needed to apply drift_correction')
+        grid_upper, grid_lower = split_hyst_loop(grid_field, drift_correction)
+        grid_upper = _ascending_branch(*grid_upper)
+        grid_lower = _ascending_branch(*grid_lower)
+        upper[1] = upper[1] - np.interp(upper[0], grid_upper[0], grid_upper[1])
+        lower[1] = lower[1] - np.interp(lower[0], grid_lower[0], grid_lower[1])
+
+    Mr = float((np.interp(0.0, upper[0], upper[1])
+                - np.interp(0.0, lower[0], lower[1])) / 2)
+
+    low = max(upper[0][0], lower[0][0])
+    high = min(upper[0][-1], lower[0][-1])
+    H = np.unique(np.concatenate([upper[0], lower[0]]))
+    H = H[(H >= low) & (H <= high)]
+    Mrh = (np.interp(H, upper[0], upper[1]) - np.interp(H, lower[0], lower[1])) / 2
+    Brh = _median_remanent_field(H, Mrh, Mr)
+    E_hyst = float(trapezoid(Mrh, H))
+
+    slope = chi_HF / (4 * np.pi / 1e7)
+    Bc = _coercivity_from_branches([upper[0], upper[1] - slope * upper[0]],
+                                   [lower[0], lower[1] - slope * lower[0]])
+    return {'Mr': Mr, 'Bc': Bc, 'Brh': Brh, 'E_hyst': E_hyst, 'H': H, 'Mrh': Mrh}
 
 def hyst_hf_linearity_stats(field, magnetization, HF_cutoff=0.8, max_field_cutoff=HYST_TIP_CUTOFF,
                           alpha=0.05, pure_error_df_fraction=1.0):
@@ -5322,9 +5449,14 @@ def process_hyst_loop(field, magnetization, specimen_name='', show_results_table
             - 'loop_is_saturated': whether some high-field window is
               statistically linear (None when no window could be tested)
             - 'M_sn', 'Q': quality metrics from centering
-            - 'H', 'Mr', 'Mrh', 'Mih', 'Me': characteristic field (tesla) and
-              moment parameters (in `magn_unit`)
-            - 'Brh': median field of Mrh (where Mrh falls to Mr/2), in tesla
+            - 'H', 'Mrh', 'Mih', 'Me': the gridded field (tesla) and the
+              remanent and induced hysteretic magnetizations and the error
+              curve on it (in `magn_unit`)
+            - 'Mr': remanent magnetization, in `magn_unit`, read from the
+              measured branches after the offset and drift corrections
+              (`hyst_measured_branch_parameters`)
+            - 'Brh': median field of Mrh (where Mrh falls to Mr/2), in
+              tesla, from the measured branches
             - 'sigma': shape parameter (Fabian, 2003), dimensionless
             - 'chi_HF': high-field susceptibility, in the unit implied by
               `magn_unit` (m³/kg for mass-normalized Am²/kg)
@@ -5340,7 +5472,9 @@ def process_hyst_loop(field, magnetization, specimen_name='', show_results_table
             - 'hf_fit_results': the result of that fit, without the
               bootstrap samples (call hyst_approach_to_saturation_fit
               directly for those)
-            - 'Bc': coercive field, in tesla
+            - 'Bc': coercive field, in tesla, from the zero crossings of
+              the measured branches after the offset, drift and high-field
+              corrections
             - 'M_sn_f', 'Qf': quality metrics for ferromagnetic component
             - 'Fnl_lin': F statistic for improvement of the nonlinear over the linear
               high-field fit (None if the loop is saturated and no nonlinear fit is made)
@@ -5452,8 +5586,11 @@ def process_hyst_loop(field, magnetization, specimen_name='', show_results_table
         centered_H, centered_M, descending_first=descending_first,
         return_details=True)
 
-    # calculate Mr, Mrh, Mih, Me, Brh
-    H, Mr, Mrh, Mih, Me, Brh = hyst_loop_components(centered_H, drift_corr_M)
+    # Mrh, Mih and Me on the grid (Mr, Bc and Brh are read from the
+    # measured branches below)
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', RuntimeWarning)
+        H, _, Mrh, Mih, Me, _ = hyst_loop_components(centered_H, drift_corr_M)
 
     # check if the loop is saturated (high-field linearity tests on the
     # centered, drift-corrected loop; the raw field values let the test
@@ -5509,6 +5646,16 @@ def process_hyst_loop(field, magnetization, specimen_name='', show_results_table
         hf_fit_results = {**hf_fit_results, 'bootstrap': None}
         hf_fit = 'inverse_field'
 
+    # Mr, Bc and Brh from the measurements, with the offsets and the drift
+    # correction found on the grid applied to them
+    branch_parameters = hyst_measured_branch_parameters(
+        field, magnetization,
+        H_offset=loop_centering_results['opt_H_offset'],
+        M_offset=loop_centering_results['opt_M_offset'],
+        grid_field=centered_H, drift_correction=centered_M - drift_corr_M,
+        chi_HF=chi_HF)
+    Mr, Brh = branch_parameters['Mr'], branch_parameters['Brh']
+
     # test loop closure at high field and flag the result; processing
     # continues regardless
     # the standard error of the closure statistic comes from propagating
@@ -5551,13 +5698,12 @@ def process_hyst_loop(field, magnetization, specimen_name='', show_results_table
     if low_quality:
         _print_quality_flag(specimen_name, Q, Qf, quality_threshold)
 
-    # calculate the coercivity Bc
-    Bc = hyst_coercivity(centered_H, slope_corr_M)
+    Bc = branch_parameters['Bc']
 
     # calculate the shape parameter of Fabian 2003 (undefined when Ms or Bc
     # could not be determined, e.g. Ms on its bound for a loop far from
     # saturation)
-    E_hyst = trapezoid(Mrh, H)
+    E_hyst = branch_parameters['E_hyst']
     sigma = (float(np.log(E_hyst / 2 / Bc / Ms))
              if np.isfinite(Bc) and Bc > 0 and Ms > 0 and E_hyst > 0 else np.nan)
 
