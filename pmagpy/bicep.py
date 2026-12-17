@@ -26,16 +26,26 @@ whenever a result from this module is published.
 
 Samplers
 --------
-``stan``      the full model in Stan through cmdstanpy -- the fastest and
-              best-diagnosed option, and the only one that reports
-              divergences. Optional: ordinary specimen analysis never needs it.
-``mcmc``      a self-contained blocked Metropolis-within-Gibbs sampler over
-              the same posterior, in numpy: each specimen's circle is a small
-              random-walk block and the site line is drawn from its exact
-              conditional. No extra dependency, deterministic for a given seed.
+``mcmc``      the sampler used by default ('auto'), locally and in the browser
+              alike, so that the two give the same numbers: an adaptive
+              Metropolis-within-Gibbs sampler over the posterior of
+              :func:`log_posterior`, in numpy (see :func:`_run_mcmc`). No extra
+              dependency, deterministic for a given seed.
+``stan``      EXPERIMENTAL, and not the same model: see :data:`STAN_MODEL`. Only
+              run when asked for by name, and only where cmdstanpy is installed.
 ``bootstrap`` not a posterior at all: a weighted straight-line fit of B_j on
               k_j with a bootstrap interval. Instant, useful while choosing
               specimens, and always labelled as an approximation.
+
+Convergence
+-----------
+A run counts as converged when the split R-hat of B_site is below
+:data:`R_HAT_MAX` (1.01) and its effective sample size is at least
+:data:`ESS_MIN` (400), the thresholds of Vehtari et al. (2021, Bayesian
+Analysis 16, 667-718, doi:10.1214/20-BA1221) for four chains; this module uses
+the split (not rank-normalised) R-hat. The reference BiCEP_GUI flags a worst
+R-hat outside 0.9-1.1 or an effective sample size of B_site below 1000
+(``gui.py``); the paper itself was not consulted on this point.
 """
 from __future__ import annotations
 
@@ -64,6 +74,13 @@ B_SITE_RANGE = (0.0, 250.0)
 #: the paper's preferred model: a half-normal prior on the specimen scatter
 SIGMA_B_PRIOR_SD = 5.0
 METHODS = ("stan", "mcmc", "bootstrap")
+#: the default run: four chains of 2000 warm-up and 4000 kept iterations
+DEFAULT_DRAWS = 4000
+DEFAULT_WARMUP = 2000
+DEFAULT_CHAINS = 4
+#: convergence thresholds on B_site (see the module docstring)
+R_HAT_MAX = 1.01
+ESS_MIN = 400
 
 
 # ---------------------------------------------------------------------------
@@ -345,9 +362,24 @@ class BicepResult:
 
     @property
     def converged(self) -> bool:
-        """The usual thresholds: R-hat below 1.05, ESS above 400, no divergences."""
-        return (np.isfinite(self.r_hat) and self.r_hat < 1.05
-                and np.isfinite(self.ess) and self.ess > 400 and self.divergences == 0)
+        """Split R-hat of B_site below R_HAT_MAX, its ESS at least ESS_MIN, no divergences."""
+        return (np.isfinite(self.r_hat) and self.r_hat < R_HAT_MAX
+                and np.isfinite(self.ess) and self.ess >= ESS_MIN and self.divergences == 0)
+
+    def convergence_message(self) -> str:
+        """A plain statement when the run has not converged; "" when it has.
+
+        The bootstrap is not a Markov chain and has no convergence to report.
+        """
+        if self.method == "bootstrap" or self.converged:
+            return ""
+        if not (np.isfinite(self.r_hat) and np.isfinite(self.ess)):
+            return "not converged: too few draws to judge; run longer"
+        message = (f"not converged: R-hat {self.r_hat:.3f} (needs < {R_HAT_MAX}), "
+                   f"ESS {self.ess:.0f} (needs ≥ {ESS_MIN})")
+        if self.divergences:
+            message += f", {self.divergences} divergent transitions"
+        return message + "; run longer"
 
     def summary(self) -> str:
         if not np.isfinite(self.b_site):
@@ -358,8 +390,8 @@ class BicepResult:
 
     def methods_block(self) -> str:
         """A paragraph to paste into a methods section, with the citation."""
-        sampler = {"stan": "Hamiltonian Monte Carlo in Stan (cmdstanpy)",
-                   "mcmc": "a blocked Metropolis-within-Gibbs sampler",
+        sampler = {"stan": "Hamiltonian Monte Carlo in Stan (cmdstanpy; experimental)",
+                   "mcmc": "an adaptive Metropolis-within-Gibbs sampler",
                    "bootstrap": "a weighted linear fit with a bootstrap interval "
                                 "(an approximation, not the BiCEP posterior)"}[self.method]
         return (f"Site {self.site} paleointensity was estimated with the Bias Corrected "
@@ -413,6 +445,8 @@ def stan_status() -> dict:
             "version": getattr(cmdstanpy, "__version__", None)}
 
 
+#: EXPERIMENTAL Stan program: a different model from :func:`log_posterior` (chord
+#: rather than tangent intensity, different priors); see :func:`_run_stan`
 STAN_MODEL = """
 // BiCEP (Cych, Morzfeld & Tauxe, 2021, doi:10.1029/2021GC009755).
 // One circle per specimen fitted to its scaled Arai plot, with the intensity
@@ -468,15 +502,17 @@ model {
 # Samplers
 # ---------------------------------------------------------------------------
 def run(specimens: Sequence[BicepSpecimen], site: str = "", method: str = "auto",
-        draws: int = 2000, warmup: int = 1000, chains: int = 4, seed: int = 20210,
+        draws: int = DEFAULT_DRAWS, warmup: int = DEFAULT_WARMUP, chains: int = DEFAULT_CHAINS,
+        seed: int = 20210,
         sigma_b_prior_sd: float = SIGMA_B_PRIOR_SD, progress: Optional[Callable] = None,
         cancel: Optional[Callable[[], bool]] = None) -> BicepResult:
     """Estimate a site's paleointensity with BiCEP.
 
     Args:
         specimens: from :func:`prepare`; those with ``included`` False are skipped.
-        method: ``'stan'``, ``'mcmc'``, ``'bootstrap'`` or ``'auto'``
-            (Stan when it is installed, otherwise the ensemble sampler).
+        method: ``'auto'`` (the built-in sampler, ``'mcmc'``, everywhere),
+            ``'mcmc'``, ``'bootstrap'``, or ``'stan'`` (experimental, a
+            different model: see :data:`STAN_MODEL`).
         seed: fixes the draws, so a run is reproducible and a test is stable.
         progress: called as ``progress(fraction, message)``.
         cancel: polled during sampling; return True to stop and report partial
@@ -494,7 +530,9 @@ def run(specimens: Sequence[BicepSpecimen], site: str = "", method: str = "auto"
         result.method = method if method != "auto" else "bootstrap"
         return result
     if method == "auto":
-        method = "stan" if stan_status()["available"] else "mcmc"
+        # the built-in sampler everywhere, so that an installation with Stan
+        # and the browser give the same numbers
+        method = "mcmc"
     result.method = method
     started = time.time()
     if method == "stan":
@@ -510,25 +548,6 @@ def run(specimens: Sequence[BicepSpecimen], site: str = "", method: str = "auto"
     return result
 
 
-def _initial_spread(layout: _Packed, start: np.ndarray) -> np.ndarray:
-    """How far to scatter the starting walkers in each parameter.
-
-    An affine-invariant ensemble can only explore the volume its walkers span,
-    so the scatter has to be of the order of the posterior width rather than a
-    token jitter: a few hundredths of a radian in phi, a percent in dist, a few
-    hundredths in curvature, and a few microtesla in the site intensity.
-    """
-    n = layout.n
-    spread = np.empty(layout.size)
-    spread[0:n] = 0.02                                    # phi, radians
-    spread[n:2 * n] = 0.02 * (1.0 + np.abs(start[n:2 * n]))
-    spread[2 * n:3 * n] = 0.03                            # curvature
-    spread[3 * n] = 2.0                                   # B_site, microtesla
-    spread[3 * n + 1] = max(5.0, 0.2 * abs(start[3 * n + 1]))
-    spread[3 * n + 2] = 0.2
-    return spread
-
-
 def _summarise(result: BicepResult, samples: np.ndarray, slope: np.ndarray,
                chains: Optional[np.ndarray] = None) -> None:
     result.samples = samples
@@ -540,28 +559,175 @@ def _summarise(result: BicepResult, samples: np.ndarray, slope: np.ndarray,
     result.ci_low, result.ci_high = [float(v) for v in np.percentile(samples, [2.5, 97.5])]
     result.slope = float(np.median(slope))
     if chains is not None and chains.ndim == 2 and chains.shape[0] > 1:
-        result.r_hat = float(gelman_rubin(chains))
-        result.ess = float(effective_sample_size(chains))
+        result.r_hat = float(split_r_hat(chains))
+        result.ess = float(effective_sample_size(split_chains(chains)))
+
+
+class _StackedArai:
+    """Every specimen's scaled Arai points in one array, so that the circle fit of
+    all of them is evaluated in a single numpy pass rather than one call each."""
+
+    def __init__(self, specimens: Sequence[BicepSpecimen]):
+        self.n = len(specimens)
+        self.x = np.concatenate([s.x for s in specimens])
+        self.y = np.concatenate([s.y for s in specimens])
+        self.index = np.concatenate([np.full(s.n, j) for j, s in enumerate(specimens)])
+        self.n_points = np.array([s.n for s in specimens], dtype=float)
+
+    def residuals(self, phi, dist, k) -> np.ndarray:
+        """Distance of every point to its specimen's circle (see :func:`circle_distances`),
+        with NaN where the circle is undefined."""
+        p, d, kk = phi[self.index], dist[self.index], k[self.index]
+        cos_p, sin_p = np.cos(p), np.sin(p)
+        u = self.x * cos_p + self.y * sin_p - d
+        v = -self.x * sin_p + self.y * cos_p
+        q = u * u + v * v
+        inside = 1.0 - 2.0 * u * kk + q * kk * kk
+        root = np.sqrt(np.where(inside >= 0, inside, np.nan))
+        return (-2.0 * u + q * kk) / (1.0 + root)
+
+    def log_likelihood(self, phi, dist, k) -> np.ndarray:
+        """``-n/2 log(SSE)`` per specimen (equation 8, sigma integrated out); -inf
+        where the circle is undefined."""
+        r = self.residuals(phi, dist, k)
+        bad = np.bincount(self.index, weights=np.isnan(r).astype(float), minlength=self.n) > 0
+        sse = np.bincount(self.index, weights=np.nan_to_num(r) ** 2, minlength=self.n)
+        out = -0.5 * self.n_points * np.log(np.maximum(sse, 1e-30))
+        out[bad] = -np.inf
+        return out
+
+
+#: curvatures at which each specimen's likelihood ridge is tabulated
+_RIDGE_GRID = np.linspace(-K_LIMIT, K_LIMIT, 201)
+
+
+def _likelihood_ridge(arai: _StackedArai, phi0: np.ndarray, dist0: np.ndarray,
+                      dist_max: np.ndarray, iterations: int = 8) -> Tuple[np.ndarray, np.ndarray]:
+    """Each specimen's least-squares (phi, dist) at every curvature of ``_RIDGE_GRID``.
+
+    A specimen whose Arai plot is short or nearly straight constrains its
+    curvature only loosely, and as k changes the best phi and dist change with
+    it along a curved ridge. A random walk in (phi, dist, k) then has to take
+    tiny steps. The sampler instead moves in (phi - phi*(k), dist - dist*(k), k),
+    a shear with a unit Jacobian, so the posterior is the same and any smooth
+    phi*(k), dist*(k) would do; the closer they follow the ridge, the straighter
+    the posterior is in the new coordinates. Gauss-Newton, warm-started from the
+    neighbouring curvature, all specimens at once.
+    """
+    n, grid = arai.n, _RIDGE_GRID
+    phis, dists = np.empty((n, len(grid))), np.empty((n, len(grid)))
+    centre = int(np.argmin(np.abs(grid)))
+    h = 1e-6
+    for g in list(range(centre, len(grid))) + list(range(centre - 1, -1, -1)):
+        if g == centre:
+            phi, dist = phi0.copy(), dist0.copy()
+        else:
+            near = g - 1 if g > centre else g + 1
+            phi, dist = phis[:, near].copy(), dists[:, near].copy()
+        k = np.full(n, grid[g])
+        for _ in range(iterations):
+            r = np.nan_to_num(arai.residuals(phi, dist, k))
+            jp = (np.nan_to_num(arai.residuals(phi + h, dist, k)) - r) / h
+            jd = (np.nan_to_num(arai.residuals(phi, dist + h, k)) - r) / h
+            a11 = np.bincount(arai.index, jp * jp, n)
+            a12 = np.bincount(arai.index, jp * jd, n)
+            a22 = np.bincount(arai.index, jd * jd, n)
+            g1 = np.bincount(arai.index, jp * r, n)
+            g2 = np.bincount(arai.index, jd * r, n)
+            det = a11 * a22 - a12 * a12
+            det = np.where(np.abs(det) > 1e-18, det, np.inf)
+            phi = np.clip(phi + np.clip(-(a22 * g1 - a12 * g2) / det, -0.1, 0.1),
+                          1e-3, math.pi / 2 - 1e-3)
+            dist = np.clip(dist + np.clip(-(a11 * g2 - a12 * g1) / det, -0.1, 0.1), 0.0, dist_max)
+        phis[:, g], dists[:, g] = phi, dist
+    return phis, dists
+
+
+def _on_ridge(phi_table: np.ndarray, dist_table: np.ndarray, k: np.ndarray):
+    """phi*(k) and dist*(k) of every specimen, interpolated linearly in its table."""
+    grid = _RIDGE_GRID
+    step = grid[1] - grid[0]
+    position = np.clip((np.clip(k, grid[0], grid[-1]) - grid[0]) / step, 0.0, len(grid) - 1 - 1e-9)
+    lower = position.astype(int)
+    weight = position - lower
+    rows = np.arange(len(k))
+    return (phi_table[rows, lower] * (1 - weight) + phi_table[rows, lower + 1] * weight,
+            dist_table[rows, lower] * (1 - weight) + dist_table[rows, lower + 1] * weight)
+
+
+def _line_marginal(sums, sigma_b: float) -> float:
+    """log of the site-line likelihood integrated over (B_site, slope).
+
+    ``sums`` = (n, sum k, sum k^2, sum B, sum B k, sum B^2) of the specimens. With a
+    flat prior on the slope and a uniform one on B_site over B_SITE_RANGE, the
+    integral of prod_j Normal(B_j; B_site + c k_j, sigma_B) is, up to factors that do
+    not depend on the specimens, ``|X'X|^-1/2 exp(-RSS / 2 sigma_B^2)`` times the
+    probability that the Gaussian conditional of B_site falls inside its range.
+    """
+    s0, s1, s2, t0, t1, u = sums
+    det = s0 * s2 - s1 * s1
+    if det <= 1e-12:
+        return -math.inf
+    rss = max(u - (s2 * t0 * t0 - 2.0 * s1 * t0 * t1 + s0 * t1 * t1) / det, 0.0)
+    mean = (s2 * t0 - s1 * t1) / det
+    spread = sigma_b * math.sqrt(2.0 * s2 / det)
+    mass = 0.5 * (math.erf((B_SITE_RANGE[1] - mean) / spread) - math.erf((B_SITE_RANGE[0] - mean) / spread))
+    if mass <= 0:
+        return -math.inf
+    return -0.5 * rss / sigma_b ** 2 - 0.5 * math.log(det) + math.log(mass)
+
+
+def _warmup_windows(warmup: int) -> set:
+    """Iterations at which the proposal covariances are re-estimated: doubling windows."""
+    out, width, end = set(), 75, 75
+    while end + width < warmup - 50:
+        out.add(end + width)
+        end += width
+        width *= 2
+    return out
 
 
 def _run_mcmc(specimens, result, draws, warmup, chains, seed, sigma_b_prior_sd,
               progress, cancel) -> None:
-    """Blocked Metropolis-within-Gibbs over the same posterior.
+    """Adaptive Metropolis-within-Gibbs over the BiCEP posterior, in numpy.
 
-    The model separates cleanly: given every specimen's circle, the site line
-    is an ordinary linear regression of ``B_j`` on ``k_j``, which can be drawn
-    from directly; given the site line, each specimen's three parameters are a
-    small random-walk update. Alternating the two mixes far faster than moving
-    all of them together, and needs nothing beyond numpy.
+    Each iteration has five moves, every one of which leaves the posterior of
+    :func:`log_posterior` unchanged:
+
+    1. **Every specimen's circle at once.** Given the site line and sigma_B the
+       specimens are independent, so all of them take a Metropolis step together,
+       in the sheared coordinates of :func:`_likelihood_ridge`, with a 3 x 3
+       proposal covariance per specimen learnt during warm-up.
+    2. **Each specimen's curvature with the site line integrated out**
+       (:func:`_line_marginal`): a step along the specimen's ridge, accepted
+       against the marginal, so that a specimen and the line it helps set can
+       move together. This is what lets a loosely curved specimen change sides.
+    3. **The site line** (B_site, slope) from its exact conditional.
+    4. **sigma_B**, a few one-dimensional Metropolis steps.
+    5. **Non-centred moves** that change sigma_B, B_site or the slope together
+       with every specimen's intensity so that the standardised residuals are
+       kept, with the Jacobian of the change; without them a site whose
+       specimens agree closely sits in the narrow neck of the sigma_B funnel.
+
+    Moves 1, 2 and 5 adapt their step sizes during warm-up only; the draws come
+    from a fixed kernel. Chains differ only by their seeds and starting jitter.
     """
     layout = _Packed(len(specimens))
+    n = layout.n
     dist_max = distance_bounds(specimens)
     start = initial_guess(specimens)
-    n = layout.n
-    chain_means, site_draws, slope_draws, kept = [], [], [], []
+    arai = _StackedArai(specimens)
+    blab = np.array([s.blab for s in specimens], dtype=float)
+    half_pi = math.pi / 2
+    phi_ridge, dist_ridge = _likelihood_ridge(arai, np.clip(start[0:n], 1e-3, half_pi - 1e-3),
+                                              np.clip(start[n:2 * n], 0.0, dist_max), dist_max)
+    windows = _warmup_windows(warmup)
+    n_chains = max(chains, 1)
+    n_iter = warmup + draws
+    site_chains, slope_chains, kept = [], [], []
     accepted_total = attempted_total = 0
 
-    for chain in range(max(chains, 1)):
+    for chain in range(n_chains):
         rng = np.random.default_rng(seed + 1013 * chain)
         theta = start.copy()
         if chain:
@@ -569,97 +735,194 @@ def _run_mcmc(specimens, result, draws, warmup, chains, seed, sigma_b_prior_sd,
             theta[2 * n:3 * n] += rng.normal(0, 0.03, n)
             theta[3 * n] = float(min(max(theta[3 * n] + rng.normal(0, 3.0), 1.0),
                                      B_SITE_RANGE[1] - 1.0))
-        step_size = np.tile(np.array([0.01, 0.01, 0.01]), (n, 1))
-        this_chain = []
-        for it in range(warmup + draws):
+        phi = np.clip(theta[0:n], 1e-3, half_pi - 1e-3)
+        dist = np.clip(theta[n:2 * n], 0.0, dist_max)
+        k = np.clip(theta[2 * n:3 * n], -K_LIMIT, K_LIMIT)
+        b_site, slope, log_sigma_b = theta[3 * n], theta[3 * n + 1], theta[3 * n + 2]
+        like = arai.log_likelihood(phi, dist, k)
+        b_spec = blab / np.tan(phi)
+        chol = np.tile(np.diag([0.01, 0.01, 0.01]), (n, 1, 1))
+        log_scale = np.zeros(n)
+        log_k_step = np.full(n, math.log(0.1))
+        joint_step = {"scale": 0.3, "shift": 1.0, "tilt": 5.0}
+        history = []
+        this_site, this_slope = [], []
+        cancelled = False
+        for it in range(n_iter):
             if cancel is not None and cancel():
                 result.warnings.append(
-                    f"cancelled during chain {chain + 1} after {it} of {warmup + draws} steps")
+                    f"cancelled during chain {chain + 1} after {it} of {n_iter} steps")
+                cancelled = True
                 break
-            # --- each specimen's circle, one block at a time --------------
+            sigma_b = math.exp(log_sigma_b)
+            adapting = it < warmup
+            rate = 1.0 / math.sqrt(it + 10)
+
+            # 1. every specimen's circle, in the sheared coordinates
+            ridge_phi, ridge_dist = _on_ridge(phi_ridge, dist_ridge, k)
+            step = np.exp(log_scale)[:, None] * np.einsum("nij,nj->ni", chol, rng.normal(size=(n, 3)))
+            k_new = k + step[:, 2]
+            new_ridge_phi, new_ridge_dist = _on_ridge(phi_ridge, dist_ridge, k_new)
+            phi_new = new_ridge_phi + (phi - ridge_phi) + step[:, 0]
+            dist_new = new_ridge_dist + (dist - ridge_dist) + step[:, 1]
+            valid = ((phi_new > 0) & (phi_new < half_pi) & (dist_new >= 0) & (dist_new <= dist_max)
+                     & (np.abs(k_new) <= K_LIMIT))
+            phi_try = np.where(valid, phi_new, phi)
+            like_new = arai.log_likelihood(phi_try, np.where(valid, dist_new, dist),
+                                           np.where(valid, k_new, k))
+            b_new = blab / np.tan(phi_try)
+            current = like - 0.5 * ((b_spec - b_site - slope * k) / sigma_b) ** 2
+            trial = like_new - 0.5 * ((b_new - b_site - slope * k_new) / sigma_b) ** 2
+            take = valid & np.isfinite(trial) & (np.log(rng.random(n)) < trial - current)
+            phi = np.where(take, phi_new, phi)
+            dist = np.where(take, dist_new, dist)
+            k = np.where(take, k_new, k)
+            like = np.where(take, like_new, like)
+            b_spec = np.where(take, b_new, b_spec)
+            accepted_total += int(take.sum())
+            attempted_total += n
+            if adapting:
+                log_scale += (take.astype(float) - 0.3) * rate
+
+            # 2. each specimen's curvature along its ridge, the site line integrated out
+            ridge_phi, ridge_dist = _on_ridge(phi_ridge, dist_ridge, k)
+            k_new = k + np.exp(log_k_step) * rng.normal(size=n)
+            new_ridge_phi, new_ridge_dist = _on_ridge(phi_ridge, dist_ridge, k_new)
+            phi_new = new_ridge_phi + (phi - ridge_phi)
+            dist_new = new_ridge_dist + (dist - ridge_dist)
+            valid = ((phi_new > 0) & (phi_new < half_pi) & (dist_new >= 0) & (dist_new <= dist_max)
+                     & (np.abs(k_new) <= K_LIMIT))
+            phi_try = np.where(valid, phi_new, phi)
+            like_new = arai.log_likelihood(phi_try, np.where(valid, dist_new, dist),
+                                           np.where(valid, k_new, k))
+            b_new = blab / np.tan(phi_try)
+            sums = [float(n), float(k.sum()), float(k @ k), float(b_spec.sum()),
+                    float(b_spec @ k), float(b_spec @ b_spec)]
+            marginal = _line_marginal(sums, sigma_b)
+            log_u = np.log(rng.random(n))
             for j in range(n):
-                current = _specimen_logp(theta, j, specimens, layout, sigma_b_prior_sd)
-                proposal = theta.copy()
-                proposal[j] += rng.normal(0, step_size[j, 0])
-                proposal[n + j] += rng.normal(0, step_size[j, 1])
-                proposal[2 * n + j] += rng.normal(0, step_size[j, 2])
-                if not (0 < proposal[j] < math.pi / 2) or proposal[n + j] < 0 or \
-                        proposal[n + j] > dist_max[j] or abs(proposal[2 * n + j]) > K_LIMIT:
-                    attempted_total += 1
-                    continue
-                trial = _specimen_logp(proposal, j, specimens, layout, sigma_b_prior_sd)
-                attempted_total += 1
-                if np.isfinite(trial) and math.log(rng.random()) < trial - current:
-                    theta = proposal
-                    accepted_total += 1
-                    if it < warmup:
-                        step_size[j] *= 1.02
-                elif it < warmup:
-                    step_size[j] *= 0.995
-            # --- the site line, drawn directly ----------------------------
-            phi, _, k, _, _, log_sigma_b = layout.unpack(theta)
-            b_spec = np.array([circle_intensity(phi[j], specimens[j].blab) for j in range(n)])
-            if np.all(np.isfinite(b_spec)):
-                theta[3 * n], theta[3 * n + 1] = _draw_site_line(b_spec, k, math.exp(log_sigma_b), rng)
-                theta[3 * n + 2] = _draw_log_sigma_b(b_spec, k, theta[3 * n], theta[3 * n + 1],
-                                                     theta[3 * n + 2], sigma_b_prior_sd, rng)
-            if it >= warmup:
-                this_chain.append(float(theta[3 * n]))
-                site_draws.append(float(theta[3 * n]))
-                slope_draws.append(float(theta[3 * n + 1]))
+                took = False
+                if valid[j] and np.isfinite(like_new[j]):
+                    k_old, b_old, k_j, b_j = k[j], b_spec[j], k_new[j], b_new[j]
+                    trial_sums = [sums[0], sums[1] - k_old + k_j, sums[2] - k_old * k_old + k_j * k_j,
+                                  sums[3] - b_old + b_j, sums[4] - b_old * k_old + b_j * k_j,
+                                  sums[5] - b_old * b_old + b_j * b_j]
+                    trial_marginal = _line_marginal(trial_sums, sigma_b)
+                    if log_u[j] < like_new[j] - like[j] + trial_marginal - marginal:
+                        phi[j], dist[j], k[j] = phi_new[j], dist_new[j], k_j
+                        like[j], b_spec[j] = like_new[j], b_j
+                        sums, marginal, took = trial_sums, trial_marginal, True
+                if adapting:
+                    log_k_step[j] += ((1.0 if took else 0.0) - 0.4) * rate
+
+            # 3. the site line, and 4. the specimen scatter
+            b_site, slope = _draw_site_line(b_spec, k, sigma_b, rng)
+            for _ in range(5):
+                log_sigma_b = _draw_log_sigma_b(b_spec, k, b_site, slope, log_sigma_b,
+                                                sigma_b_prior_sd, rng)
+
+            # 5. non-centred moves of the site together with the specimens
+            for kind in ("scale", "shift", "tilt"):
+                eps = rng.normal(0, joint_step[kind])
+                line = b_site + slope * k
+                if kind == "scale":
+                    b_try = line + math.exp(eps) * (b_spec - line)
+                elif kind == "shift":
+                    b_try = b_spec + eps
+                else:
+                    b_try = b_spec + eps * k
+                took = False
+                if np.all(b_try > 0) and (kind != "shift" or
+                                          B_SITE_RANGE[0] <= b_site + eps <= B_SITE_RANGE[1]):
+                    phi_try = np.arctan(blab / b_try)
+                    like_try = arai.log_likelihood(phi_try, dist, k)
+                    if np.all(np.isfinite(like_try)):
+                        # the B -> phi Jacobian of every specimen; for "scale" the
+                        # residuals' own factor cancels sigma_B^-n
+                        delta = (float(np.sum(like_try - like))
+                                 + 2.0 * float(np.sum(np.log(np.sin(phi_try) / np.sin(phi)))))
+                        if kind == "scale":
+                            sigma_new = math.exp(log_sigma_b + eps)
+                            delta += (-0.5 * (sigma_new / sigma_b_prior_sd) ** 2
+                                      + 0.5 * (math.exp(log_sigma_b) / sigma_b_prior_sd) ** 2 + eps)
+                        if math.log(rng.random()) < delta:
+                            phi, b_spec, like = phi_try, b_try, like_try
+                            if kind == "scale":
+                                log_sigma_b += eps
+                            elif kind == "shift":
+                                b_site += eps
+                            else:
+                                slope += eps
+                            took = True
+                if adapting:
+                    joint_step[kind] *= math.exp(((1.0 if took else 0.0) - 0.4) * rate)
+
+            if adapting:
+                ridge_phi, ridge_dist = _on_ridge(phi_ridge, dist_ridge, k)
+                history.append(np.stack([phi - ridge_phi, dist - ridge_dist, k], axis=1))
+                if it in windows:
+                    recent = np.array(history[len(history) // 2:])        # (draws, n, 3)
+                    m = len(recent)
+                    if m > 20:
+                        for j in range(n):
+                            cov = np.cov(recent[:, j, :].T)
+                            cov = (m / (m + 5.0)) * cov + 1e-8 * (5.0 / (m + 5.0)) * np.eye(3)
+                            try:
+                                chol[j] = np.linalg.cholesky(cov) * (2.38 / math.sqrt(3))
+                                log_scale[j] = 0.0
+                            except np.linalg.LinAlgError:
+                                pass
+                    history = []
+            else:
+                this_site.append(float(b_site))
+                this_slope.append(float(slope))
                 if len(kept) < 4000:
-                    kept.append(theta.copy())
+                    kept.append(np.concatenate([phi, dist, k, [b_site, slope, log_sigma_b]]))
             if progress is not None and it % 50 == 0:
-                done = (chain * (warmup + draws) + it + 1) / (max(chains, 1) * (warmup + draws))
-                progress(done, f"chain {chain + 1}/{max(chains, 1)}, step {it + 1}/{warmup + draws}")
-        chain_means.append(this_chain)
-        if result.warnings and "cancelled" in result.warnings[-1]:
+                done = (chain * n_iter + it + 1) / (n_chains * n_iter)
+                progress(done, f"chain {chain + 1}/{n_chains}, step {it + 1}/{n_iter}")
+        site_chains.append(this_site)
+        slope_chains.append(this_slope)
+        if cancelled:
             break
 
-    length = min((len(c) for c in chain_means if c), default=0)
-    grouped = np.array([c[:length] for c in chain_means if c]) if length > 8 else None
-    _summarise(result, np.asarray(site_draws), np.asarray(slope_draws), grouped)
+    length = min((len(c) for c in site_chains if c), default=0)
+    grouped = np.array([c[:length] for c in site_chains if c]) if length > 8 else None
+    site_draws = np.concatenate([c for c in site_chains if c]) if length else np.array([])
+    slope_draws = np.concatenate([c for c in slope_chains if c]) if length else np.array([])
+    _summarise(result, site_draws, slope_draws, grouped)
     if attempted_total:
-        rate = accepted_total / attempted_total
-        if rate < 0.05 or rate > 0.9:
-            result.warnings.append(f"the specimen acceptance rate was {rate:.0%}, "
+        acceptance = accepted_total / attempted_total
+        if acceptance < 0.05 or acceptance > 0.9:
+            result.warnings.append(f"the specimen acceptance rate was {acceptance:.0%}, "
                                    f"which suggests the chain did not move freely")
     if kept:
         _finish(result, specimens, kept, layout)
 
 
-def _specimen_logp(theta, j, specimens, layout, sigma_b_prior_sd) -> float:
-    """The part of the log posterior that one specimen's parameters affect."""
-    n = layout.n
-    phi, dist, k = theta[j], theta[n + j], theta[2 * n + j]
-    spec = specimens[j]
-    d = circle_distances(spec.x, spec.y, phi, dist, k)
-    if not np.all(np.isfinite(d)):
-        return -np.inf
-    sse = float(d @ d)
-    if sse <= 0:
-        sse = 1e-30
-    value = circle_intensity(phi, spec.blab)
-    if not np.isfinite(value):
-        return -np.inf
-    sigma_b = math.exp(theta[3 * n + 2])
-    residual = value - (theta[3 * n] + theta[3 * n + 1] * k)
-    return -0.5 * spec.n * math.log(sse) - 0.5 * (residual / sigma_b) ** 2
-
-
 def _draw_site_line(b_spec: np.ndarray, k: np.ndarray, sigma_b: float, rng) -> Tuple[float, float]:
-    """Draw (B_site, slope) from their exact conditional: a linear regression."""
-    design = np.column_stack((np.ones(len(k)), k))
-    xtx = design.T @ design
-    try:
-        cov = np.linalg.inv(xtx) * sigma_b ** 2
-        mean = np.linalg.solve(xtx, design.T @ b_spec)
-    except np.linalg.LinAlgError:
-        return float(np.mean(b_spec)), 0.0
+    """Draw (B_site, slope) from their exact conditional: a linear regression.
+
+    The flat prior on B_site is truncated to B_SITE_RANGE, so the draw is
+    repeated until it falls inside (it almost always does at once).
+    """
+    s0, s1, s2 = float(len(k)), float(k.sum()), float(k @ k)
+    det = s0 * s2 - s1 * s1
+    if det <= 1e-12:
+        mean_b = float(np.mean(b_spec))
+        return float(min(max(mean_b + rng.normal(0, sigma_b / math.sqrt(s0)), B_SITE_RANGE[0]),
+                         B_SITE_RANGE[1])), 0.0
+    t0, t1 = float(b_spec.sum()), float(b_spec @ k)
+    mean = np.array([(s2 * t0 - s1 * t1) / det, (s0 * t1 - s1 * t0) / det])
+    # Cholesky factor of sigma_b^2 (X'X)^-1 = sigma_b^2 / det [[s2, -s1], [-s1, s0]]
+    l11 = math.sqrt(s2 / det)
+    l21 = -s1 / det / l11
+    l22 = math.sqrt(max(s0 / det - l21 * l21, 0.0))
     for _ in range(20):
-        draw = rng.multivariate_normal(mean, cov)
-        if B_SITE_RANGE[0] <= draw[0] <= B_SITE_RANGE[1]:
-            return float(draw[0]), float(draw[1])
+        z1, z2 = rng.normal(size=2)
+        b_site = mean[0] + sigma_b * l11 * z1
+        if B_SITE_RANGE[0] <= b_site <= B_SITE_RANGE[1]:
+            return float(b_site), float(mean[1] + sigma_b * (l21 * z1 + l22 * z2))
     return float(min(max(mean[0], B_SITE_RANGE[0]), B_SITE_RANGE[1])), float(mean[1])
 
 
@@ -678,6 +941,18 @@ def _draw_log_sigma_b(b_spec, k, b_site, slope, log_sigma_b, prior_sd, rng) -> f
 
 
 def _run_stan(specimens, result, draws, warmup, chains, seed, sigma_b_prior_sd, progress) -> None:
+    """EXPERIMENTAL: sample :data:`STAN_MODEL` with cmdstanpy.
+
+    Not the posterior of :func:`log_posterior`, which the built-in sampler and
+    the reference BiCEP_GUI use. Each specimen's intensity is taken from the
+    chord between its circle's axis crossings, ``blab * y0 / x0``, instead of the
+    tangent where the line from the origin to the centre meets the circle
+    (``blab / tan(phi)``); on noise-free synthetic arcs the chord is 10-14 %
+    above the tangent at k' near 0.2 (science review of 12/16/2026, F9). The
+    priors differ too: an explicit noise per specimen with a flat prior, and a
+    flat prior on the slope where BiCEP_GUI uses Cauchy(0, 20). Run only when
+    asked for by name; never by 'auto'.
+    """
     status = stan_status()
     if not status["available"]:
         result.warnings.append(f"Stan is not available: {status['reason']}. {status['hint']}")
@@ -791,7 +1066,7 @@ def _run_bootstrap(specimens, result, draws, seed) -> None:
         slopes.append(float(slope))
     _summarise(result, np.asarray(intercepts), np.asarray(slopes))
     result.warnings.append("the bootstrap option is a fast approximation, not the BiCEP "
-                           "posterior; report a Stan or ensemble run")
+                           "posterior; report a run of the built-in sampler")
     _posterior_predictive(result, specimens)
 
 
@@ -829,6 +1104,18 @@ def _posterior_predictive(result: BicepResult, specimens) -> None:
 # ---------------------------------------------------------------------------
 # Convergence diagnostics
 # ---------------------------------------------------------------------------
+def split_chains(chains: np.ndarray) -> np.ndarray:
+    """Each chain cut in two halves, so that a drift within a chain shows as disagreement."""
+    chains = np.asarray(chains, dtype=float)
+    half = chains.shape[1] // 2
+    return np.vstack([chains[:, :half], chains[:, half:2 * half]])
+
+
+def split_r_hat(chains: np.ndarray) -> float:
+    """Split R-hat: :func:`gelman_rubin` of the half-chains (Vehtari et al., 2021)."""
+    return gelman_rubin(split_chains(chains))
+
+
 def gelman_rubin(chains: np.ndarray) -> float:
     """R-hat (Gelman & Rubin, 1992) for a (chains, draws) array."""
     chains = np.asarray(chains, dtype=float)
