@@ -31,6 +31,7 @@ from __future__ import annotations
 import json
 import math
 import os
+from collections import Counter
 from dataclasses import dataclass, field, asdict, fields as dataclass_fields
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -648,12 +649,24 @@ def _lab_field(steps: pd.DataFrame, warnings: Optional[list] = None,
                         f"cannot be tesla; MagIC records it in T (40 uT is 4e-05), so every "
                         f"intensity of this specimen is wrong by the unit's factor")
     if len(infield):
-        phi = pd.to_numeric(infield["field_phi"], errors="coerce")
-        theta = pd.to_numeric(infield["field_theta"], errors="coerce")
-        known = phi.notna() & theta.notna()
-        if known.any():
-            direction = ps.dir_to_cart(float(phi[known].mode().iloc[0]),
-                                       float(theta[known].mode().iloc[0]), 1.0)
+        # the commonest (phi, theta) pair, not the commonest phi and the
+        # commonest theta taken apart, which can be a direction never applied.
+        # In the original Thellier-Thellier protocol the pTRM is the half
+        # difference first - second of each antiparallel pair, so its field is
+        # the first step's
+        antiparallel = _antiparallel_pairs(steps)
+        if antiparallel:
+            orientations = [(first["field_phi"], first["field_theta"])
+                            for first, _ in antiparallel.values()]
+        else:
+            orientations = list(zip(infield["field_phi"], infield["field_theta"]))
+        known = [(round(float(phi), 6), round(float(theta), 6)) for phi, theta in orientations
+                 if np.isfinite(to_float(phi)) and np.isfinite(to_float(theta))]
+        if known:
+            # Counter keeps first-seen order among equal counts, so a tie goes
+            # to the orientation measured first
+            phi, theta = Counter(known).most_common(1)[0][0]
+            direction = ps.dir_to_cart(phi, theta, 1.0)
         else:
             direction = None
             if warnings is not None:

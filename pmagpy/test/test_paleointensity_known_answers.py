@@ -113,3 +113,41 @@ class TestIzziMd:
         whole = float(ps.arai_statistics(exp, 1, 10)["IZZI_MD"])
         part = float(ps.arai_statistics(exp, 3, 7)["IZZI_MD"])
         assert part == pytest.approx(whole, rel=1e-12)
+
+
+# ---------------------------------------------------------------------------
+# Laboratory-field direction (F7)
+# ---------------------------------------------------------------------------
+
+class TestLabFieldDirection:
+    def test_thellier_thellier_field_is_the_first_step_of_each_pair(self, tmp_path):
+        """Pairs (0, +90) then (180, -90): the pTRM is signed by +z, and gamma is 0.
+
+        Taking the commonest phi and the commonest theta apart gave (0, -90), a
+        field never applied, and wrote gamma = 180 and theta = 140.
+        """
+        spec = synth.Specimen("TTa", 25.0, protocol="TT")
+        data = _open(synth.write_study(tmp_path / "tt", [spec]))
+        assert np.allclose(data.specimens["TTa"].blab_dir, [0, 0, 1], atol=1e-12)
+        stats = _whole_plot(data, "TTa").stats
+        assert float(stats["gamma"]) == pytest.approx(0.0, abs=1e-6)
+        assert float(stats["theta"]) == pytest.approx(40.0, abs=1e-6)   # NRM at inc 50, field +z
+
+    def test_the_commonest_orientation_is_taken_as_a_pair(self, tmp_path):
+        """Orientations (0, 0) x7, (90, 45) x5, (90, 60) x4 give (0, 0).
+
+        The commonest phi (90) and the commonest theta (0) taken apart give
+        (90, 0), which was never applied.
+        """
+        spec = synth.Specimen("Ca", 25.0, protocol="Coe", lab_dir=(0.0, 0.0))
+        path = synth.write_study(tmp_path / "mixed", [spec])
+        meas = pd.read_csv(os.path.join(path, "measurements.txt"), sep="\t", skiprows=1)
+        infield = meas.index[meas.treat_dc_field > 0]
+        assert len(infield) == 16
+        orientations = [(0.0, 0.0)] * 7 + [(90.0, 45.0)] * 5 + [(90.0, 60.0)] * 4
+        for k, (phi, theta) in zip(infield, orientations):
+            meas.loc[k, ["treat_dc_field_phi", "treat_dc_field_theta"]] = [phi, theta]
+        synth.write_table(os.path.join(path, "measurements.txt"), "measurements",
+                          meas.to_dict("records"))
+        data = _open(path)
+        assert np.allclose(data.specimens["Ca"].blab_dir, [1, 0, 0], atol=1e-12)
