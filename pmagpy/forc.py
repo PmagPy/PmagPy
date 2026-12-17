@@ -6203,8 +6203,10 @@ def guess_loess_params(
     """Choose LOESS spans and a minimum-point threshold from the grid geometry.
 
     The choice depends only on the geometry of the measurement -- the field
-    steps and the fraction of the physical half-plane ``Hb >= Ha`` that holds
-    data -- and not on the noise level, so it is a reproducible starting point
+    steps and the fraction of the grid nodes along the curves (from each
+    curve's first reading to its last) that hold data -- and not on the noise
+    level or on the field limits of the protocol, so it is a reproducible
+    starting point
     rather than an optimum. The neighbourhood is a circle in field units whose
     radius is solved for directly, so that its expected number of usable
     points, ``fill_fraction * pi r**2 / (dHa dHb)``, equals ``target_n_eff``;
@@ -6254,13 +6256,19 @@ def guess_loess_params(
     if not np.isfinite(dHa) or dHa <= 0:
         raise ValueError(f"Bad dHa inferred: {dHa}")
 
-    # Fill fraction is measured over the physical half-plane Hb >= Ha only.
-    # Roughly half of the rectangular array is structurally empty, so counting
-    # it would understate the local data density and inflate the window.
-    physical = np.asarray(Hb_vals, float)[np.newaxis, :] >= np.asarray(Ha_vals, float)[:, np.newaxis]
-    n_physical = int(np.count_nonzero(physical))
-    fill_fraction = (float(np.count_nonzero(np.isfinite(M) & physical)) / n_physical
-                     if n_physical else 0.0)
+    # Fill fraction is measured over the region the curves cover: on each
+    # curve, the nodes from its first reading to its last. The half of the
+    # array below Hb = Ha and the region beyond the protocol's field limits are
+    # never measured, so counting them would understate the local data
+    # density and inflate the window.
+    measured = np.isfinite(M)
+    n_covered = 0
+    for row in measured:
+        idx = np.flatnonzero(row)
+        if idx.size:
+            n_covered += int(idx[-1] - idx[0] + 1)
+    fill_fraction = (float(np.count_nonzero(measured)) / n_covered
+                     if n_covered else 0.0)
     fill_fraction = max(1e-6, fill_fraction)
 
     if (span_Hb_T is not None) and (span_Ha_T is not None):
