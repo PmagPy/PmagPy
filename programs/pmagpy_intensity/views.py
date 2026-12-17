@@ -985,14 +985,15 @@ class InterpretationsView(LazyView):
 
     def panel(self):
         return pn.Column(self.summary,
-                         pn.Row(self.goto_btn, self.flag_btn, self.delete_btn,
-                                self.auto_selected, self.auto_btn,
-                                stylesheets=[BUTTON_GROUP_CSS]),
-                         pn.Row(self.replace_existing,
-                                pn.pane.HTML(f'<div style="{MUTED_STYLE}">Without it, auto-interpretation '
-                                             f'leaves every existing interpretation as it is and '
-                                             f'interprets only the specimens that have none.</div>'),
-                                stylesheets=[CHECKBOX_CSS]),
+                         pn.FlexBox(self.goto_btn, self.flag_btn, self.delete_btn,
+                                    self.auto_selected, self.auto_btn,
+                                    stylesheets=[BUTTON_GROUP_CSS]),
+                         pn.FlexBox(self.replace_existing,
+                                    pn.pane.HTML(f'<div style="{MUTED_STYLE}">Without it, auto-interpretation '
+                                                 f'leaves every existing interpretation as it is and '
+                                                 f'interprets only the specimens that have none.</div>',
+                                                 styles={"flex": "1 1 300px", "min-width": "0"}),
+                                    stylesheets=[CHECKBOX_CSS]),
                          self.progress, self.message, self.table,
                          sizing_mode="stretch_width")
 
@@ -2099,7 +2100,7 @@ class BicepView(LazyView):
     def sidebar(self):
         return pn.Column(
             pn.pane.HTML(f'<div style="{SECTION_STYLE}">BiCEP</div>'),
-            self.site, self.method, pn.Row(self.draws, self.warmup),
+            self.site, self.method, pn.FlexBox(self.draws, self.warmup),
             pn.Row(self.chains, self.seed), self.prior, self.only_accepted,
             pn.Row(self.run_btn, self.cancel_btn), self.progress, self.status,
             pn.pane.HTML(f'<div style="{SECTION_STYLE}">Specimens</div>'),
@@ -2147,14 +2148,14 @@ directory copies the original tables to a backup folder.
         self.analysts = pn.widgets.TextInput(name="Analyst(s)", placeholder="written to analysts",
                                              width=280)
         self.levels = pn.widgets.CheckBoxGroup(name="group levels", value=["site"],
-                                               options=["sample", "site"], inline=True)
+                                               options=["sample", "site"], inline=True, width=160)
         self.only_accepted = pn.widgets.Checkbox(name="export accepted specimens only",
-                                                 value=False)
+                                                 value=False, width=230)
         self.only_accepted.param.watch(
             lambda e: setattr(self.quality_note, "object", self._quality_statement()), "value")
-        self.weighted = pn.widgets.Checkbox(name="weighted group means", value=False)
+        self.weighted = pn.widgets.Checkbox(name="weighted group means", value=False, width=180)
         self.measurements = pn.widgets.Checkbox(name="write measurements.txt with the flags",
-                                                value=True)
+                                                value=True, width=280)
         self.export_btn = pn.widgets.Button(name="Write MagIC tables", button_type="success",
                                             width=200)
         self.validate_btn = pn.widgets.Button(name="Validate", button_type="primary", width=130)
@@ -2595,9 +2596,9 @@ directory copies the original tables to a backup folder.
     def panel(self):
         settings = pn.Column(
             pn.pane.HTML(f'<div style="{SECTION_STYLE}">MagIC 3 tables</div>'),
-            pn.Row(self.analysts, self.levels),
-            pn.Row(self.only_accepted, self.weighted, self.measurements,
-                   stylesheets=[CHECKBOX_CSS]),
+            pn.FlexBox(self.analysts, self.levels),
+            pn.FlexBox(self.only_accepted, self.weighted, self.measurements,
+                       stylesheets=[CHECKBOX_CSS]),
             self.quality_note,
             pn.Row(self.export_btn, self.validate_btn), self.message, self.report,
             pn.pane.HTML(f'<div style="{SECTION_STYLE}">Messages</div>'), self.messages,
@@ -2610,7 +2611,7 @@ directory copies the original tables to a backup folder.
             pn.pane.HTML(f'<div style="{SECTION_STYLE}">Session</div>'),
             pn.Row(self.session_path, self.save_session_btn, sizing_mode="stretch_width"),
             pn.Row(self.session_choice, self.load_session_btn, sizing_mode="stretch_width"),
-            pn.Row(self.save_redo_btn, self.load_redo_btn, self.import_btn, stylesheets=[BUTTON_GROUP_CSS]),
+            pn.FlexBox(self.save_redo_btn, self.load_redo_btn, self.import_btn, stylesheets=[BUTTON_GROUP_CSS]),
             pn.pane.HTML(f'<div style="{MUTED_STYLE}">The session is auto-saved to '
                          f'{AUTOSAVE_NAME} after every change and restored the next time this '
                          f'directory is opened. <i>Save session</i> writes a dated copy '
@@ -2619,7 +2620,7 @@ directory copies the original tables to a backup folder.
             sizing_mode="stretch_width")
         figures = pn.Column(
             pn.pane.HTML(f'<div style="{SECTION_STYLE}">Publication figures</div>'),
-            pn.Row(self.figure_kind, self.figure_format, self.figure_btn),
+            pn.FlexBox(self.figure_kind, self.figure_format, self.figure_btn),
             self.figure_preview, sizing_mode="stretch_width")
         return pn.Column(settings, pn.layout.Divider(), preview, pn.layout.Divider(),
                          persistence, pn.layout.Divider(), figures, pn.layout.Divider(),
