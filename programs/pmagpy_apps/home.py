@@ -262,7 +262,7 @@ def _esc(text: str) -> str:
 
 
 def title_html(inv: Inventory) -> str:
-    """The directory's name — this shares a row with the buttons, so it stays short."""
+    """The directory's name, over its path and the buttons."""
     label = "MagIC directory" if inv.is_magic else "Directory"
     return f'<div class="home"><div class="section">{label}</div><h1>{_esc(inv.name)}</h1></div>'
 
@@ -626,20 +626,20 @@ class HomeView:
         self.aside = pn.pane.HTML("", stylesheets=[CSS], width=340)
         self.spacer = pn.Spacer(width=28)
         self.change_btn = pn.widgets.Button(name="Change directory…", button_type="primary", width=170,
-                                            margin=(30, 0, 0, 0))
+                                            margin=(0, 10, 8, 0))
         self.download_btn = pn.widgets.Button(name="Download from MagIC…", button_type="default", width=200,
-                                              margin=(30, 10, 0, 0))
+                                              margin=(0, 10, 8, 0))
         self.convert_btn = pn.widgets.Button(name="Convert files…", button_type="default", width=150,
-                                             margin=(30, 10, 0, 0))
+                                             margin=(0, 10, 8, 0))
         self.metadata_btn = pn.widgets.Button(name="Metadata…", button_type="default", width=120,
-                                              margin=(30, 10, 0, 0))
+                                              margin=(0, 10, 8, 0))
         self.upload_btn = pn.widgets.Button(name="Upload…", button_type="default", width=110,
-                                            margin=(30, 10, 0, 0))
+                                            margin=(0, 10, 8, 0))
         self.validation_btn = pn.widgets.Button(name="Validation…", button_type="default", width=120,
-                                                margin=(30, 10, 0, 0))
+                                                margin=(0, 10, 8, 0))
         self.inspect_btn = pn.widgets.Button(name="Inspect…", button_type="default", width=110,
-                                             margin=(30, 10, 0, 0))
-        self.start_btn = pn.widgets.Button(name="Start page", button_type="light", width=100, margin=(30, 0, 0, 10))
+                                             margin=(0, 10, 8, 0))
+        self.start_btn = pn.widgets.Button(name="Start page", button_type="light", width=100, margin=(0, 10, 8, 0))
         self.start_btn.on_click(lambda e: self.go_start())
         self.fresh_btn = pn.widgets.Button(name="Start a fresh copy", button_type="warning", width=200,
                                            margin=(4, 10, 0, 10), visible=False)
@@ -651,10 +651,12 @@ class HomeView:
         self.start = pn.Column(self.start_heading, pn.GridBox(*shown, ncols=2, sizing_mode="stretch_width"),
                                self.recent_pane, sizing_mode="stretch_width")
         self.work = pn.Column(
-            pn.Row(self.heading, self.convert_btn, self.metadata_btn, self.upload_btn, self.validation_btn,
-                   self.inspect_btn, self.download_btn, self.change_btn,
-                   self.start_btn, sizing_mode="stretch_width"),
-            self.ref, self.fresh_btn, self.bring_btn, self.facts, self.strip,
+            # the buttons in a row under the name and path that wraps in a narrow window: beside the name
+            # they held the page (the start page too, which shares its column) 1160 px wide
+            self.heading, self.ref,
+            pn.FlexBox(self.convert_btn, self.metadata_btn, self.upload_btn, self.validation_btn,
+                       self.inspect_btn, self.download_btn, self.change_btn, self.start_btn, margin=(14, 0, 0, 10)),
+            self.fresh_btn, self.bring_btn, self.facts, self.strip,
             pn.Row(self.bars, self.spacer, self.aside, sizing_mode="stretch_width", margin=(28, 0, 0, 0)),
             sizing_mode="stretch_width")
         session.param.watch(lambda e: self.refresh(), "directory")
@@ -741,7 +743,8 @@ class HomeView:
             self.download_btn.visible = self.edition.has_page("download")
 
     def panel(self) -> pn.Column:
-        return pn.Column(self.start, self.work, sizing_mode="stretch_width", max_width=1100, margin=(18, 40, 40, 40))
+        return pn.Column(self.start, self.work, sizing_mode="stretch_width", max_width=1100, margin=(18, 40, 40, 40),
+                         styles={"min-width": "0"})
 
 
 def _set_url(directory: str) -> None:

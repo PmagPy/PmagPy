@@ -61,9 +61,11 @@ INDEX = """<!DOCTYPE html>
 <style>
   body {{ margin: 0; font-family: "Inter", "Helvetica Neue", Helvetica, Arial, sans-serif; color: #1f2937;
           background: #f6f6f6; }}
-  main {{ max-width: 1000px; padding: 12px 40px 60px; }}
-  .apps {{ display: flex; gap: 24px; flex-wrap: wrap; margin: 18px 0 28px; }}
-  .app {{ position: relative; flex: 1 1 320px; display: flex; flex-direction: column; background: white;
+  /* centred: in a wide window the page had a band of nothing down its right side. The cards are on a grid,
+     so that the last of an odd number is as wide as the others rather than across the page */
+  main {{ max-width: 1100px; margin: 0 auto; padding: 12px 40px 60px; }}
+  .apps {{ display: grid; gap: 24px; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); margin: 18px 0 28px; }}
+  .app {{ position: relative; display: flex; flex-direction: column; background: white;
           border: 1px solid #d1d5db; border-top: 4px solid var(--app); border-radius: 8px; padding: 16px 22px 12px; }}
   .app:hover {{ box-shadow: 0 1px 6px rgba(0,0,0,0.12); }}
   .app h2 {{ margin: 0 0 6px; font-size: 1.2rem; }}

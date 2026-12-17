@@ -452,7 +452,7 @@ class TestDownloadFromMagic:
         assert "Download from MagIC" in downloader[0].object
         shown = []
         body.open_modal = lambda: shown.append(True)
-        heading_row = body.pages["home"][1][0]                  # the directory page's heading row
+        heading_row = body.pages["home"][1][2]                  # the directory page's row of buttons
         by_name = {getattr(b, "name", ""): b for b in heading_row}
         for btn, visible in ((by_name["Download from MagIC…"], (False, True)), (by_name["Change directory…"], (True, False))):
             btn.clicks += 1
@@ -528,7 +528,7 @@ class TestConvert:
         body = app.build_body(session)
         home_page, convert_page = body.pages["home"], body.pages["convert"]
         assert home_page.visible is True and convert_page.visible is False
-        home_page[1][0][1].clicks += 1                                  # "Convert files…"
+        home_page[1][2][0].clicks += 1                                  # "Convert files…"
         assert home_page.visible is False and convert_page.visible is True
         convert_page[0][1].clicks += 1                              # "← Home"
         assert home_page.visible is True and convert_page.visible is False
@@ -1177,8 +1177,8 @@ class TestMetadata:
         session = home.HubSession(small_study(tmp_path))
         body = app.build_body(session)
         home_page, meta_page = body.pages["home"], body.pages["metadata"]
-        assert home_page[1][0][2].name == "Metadata…" and home_page[1][0][2].button_type == "primary"   # gaps to fill
-        home_page[1][0][2].clicks += 1
+        assert home_page[1][2][1].name == "Metadata…" and home_page[1][2][1].button_type == "primary"   # gaps to fill
+        home_page[1][2][1].clicks += 1
         assert home_page.visible is False and meta_page.visible is True
         meta_page[0][1].clicks += 1                                  # "← Home"
         assert home_page.visible is True and meta_page.visible is False
@@ -1497,9 +1497,9 @@ class TestUpload:
         session = home.HubSession(small_study(tmp_path))
         body = app.build_body(session)
         home_page, up_page = body.pages["home"], body.pages["upload"]
-        assert home_page[1][0][3].name == "Upload…" and home_page[1][0][3].button_type == "default"     # gaps first
+        assert home_page[1][2][2].name == "Upload…" and home_page[1][2][2].button_type == "default"     # gaps first
         assert home.stages(session.inventory)[3][1:3] == ("off", "upload file not built yet")
-        home_page[1][0][3].clicks += 1
+        home_page[1][2][2].clicks += 1
         assert home_page.visible is False and up_page.visible is True
         up_page[0][1].clicks += 1                                    # "← Home"
         assert home_page.visible is True and up_page.visible is False
@@ -1608,7 +1608,7 @@ class TestValidation:
         session = home.HubSession(small_study(tmp_path))
         body = app.build_body(session)
         home_page, page = body.pages["home"], body.pages["validation"]
-        button = home_page[1][0][4]
+        button = home_page[1][2][3]
         assert button.name == "Validation…" and button.visible
         button.clicks += 1
         assert page.visible is True and home_page.visible is False
@@ -1667,7 +1667,7 @@ class TestInspect:
         session = home.HubSession(self.converted(tmp_path))
         body = app.build_body(session)
         view = body.tools["inspect"]
-        button = next(b for b in body.pages["home"][1][0] if getattr(b, "name", "") == "Inspect…")
+        button = next(b for b in body.pages["home"][1][2] if getattr(b, "name", "") == "Inspect…")
         assert button.visible and view.keys.keys == []
         button.clicks += 1
         assert body.pages["inspect"].visible and view.specimen.value == "28E1A" and view.keys.keys
