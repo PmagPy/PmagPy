@@ -195,3 +195,118 @@ def test_every_doi_shown_is_a_verified_one_and_matches_its_citation():
         author, year = VERIFIED_DOIS[doi]
         assert author in citation.replace("á", "a").replace("Ö", "O"), (key, doi, citation)
         assert str(year) in citation, (key, doi, citation)
+
+
+# ---------------------------------------------------------------------------
+# Stored anisotropy tensors (F3)
+# ---------------------------------------------------------------------------
+
+#: a strongly anisotropic TRM tensor (trace 1)
+TENSOR = [0.40, 0.33, 0.27, 0.03, -0.02, 0.04]
+
+
+def _stored_tensor_study(tmp_path, name, tensor_isotropic_trm, **row):
+    """One specimen of B = 35 uT with a tensor in specimens.txt and no ATRM block."""
+    spec = synth.Specimen(name, 35.0, tensor=None if tensor_isotropic_trm else TENSOR,
+                          anc_dir=(20., 60.), lab_dir=(0., 90.))
+    stored = {"specimen": name, "sample": name[:-1], "aniso_s": " : ".join(map(str, row.pop("s", TENSOR)))}
+    stored.update(row)
+    data = _open(synth.write_study(tmp_path / name, [spec], specimen_rows=[stored]))
+    return data, _whole_plot(data, name)
+
+
+class TestStoredTensors:
+    def test_an_atrm_tensor_in_specimen_coordinates_corrects_exactly(self, tmp_path):
+        data, res = _stored_tensor_study(tmp_path, "an1a", False, aniso_type="ATRM",
+                                         aniso_tilt_correction=-1, method_codes="LP-AN-TRM")
+        assert res.b_anc == pytest.approx(35.0, rel=1e-9)
+        assert res.corrections["anisotropy"].applied
+
+    def test_a_blank_frame_is_taken_as_specimen_coordinates_and_said(self, tmp_path):
+        data, res = _stored_tensor_study(tmp_path, "an2a", False, aniso_type="ATRM",
+                                         method_codes="LP-AN-TRM")
+        assert res.b_anc == pytest.approx(35.0, rel=1e-9)
+        assert any("taken to be in specimen coordinates" in w for w in data.warnings)
+
+    def test_an_ams_tensor_is_not_applied(self, tmp_path):
+        """An AMS tensor on an isotropic-TRM specimen was applied as ATRM: 31.60 for 35 (-9.7 %)."""
+        data, res = _stored_tensor_study(tmp_path, "an3a", True, aniso_type="AMS",
+                                         aniso_tilt_correction=-1, method_codes="LP-X")
+        assert res.b_anc == pytest.approx(35.0, rel=1e-9)
+        assert "anisotropy" not in res.corrections or not res.corrections["anisotropy"].applied
+        assert any("an3a: the specimens table holds an AMS tensor" in w for w in data.warnings)
+
+    def test_an_untyped_tensor_is_not_applied(self, tmp_path):
+        data, res = _stored_tensor_study(tmp_path, "an4a", True, method_codes="LP-X")
+        assert res.b_anc == pytest.approx(35.0, rel=1e-9)
+        assert any("an4a: the specimens table holds a tensor with no aniso_type" in w
+                   for w in data.warnings)
+
+    def test_a_geographic_tensor_is_not_applied_in_specimen_coordinates(self, tmp_path):
+        """The same ATRM tensor rotated 120 degrees about z and stored with frame 0 gave 38.96 for 35."""
+        angle = np.radians(120.0)
+        rotation = np.array([[np.cos(angle), -np.sin(angle), 0], [np.sin(angle), np.cos(angle), 0],
+                             [0, 0, 1]])
+        geo = rotation @ synth.s6_to_tensor(TENSOR) @ rotation.T
+        s6 = [geo[0, 0], geo[1, 1], geo[2, 2], geo[0, 1], geo[1, 2], geo[0, 2]]
+        data, res = _stored_tensor_study(tmp_path, "an5a", False, s=s6, aniso_type="ATRM",
+                                         aniso_tilt_correction=0, method_codes="LP-AN-TRM")
+        assert "anisotropy" not in res.corrections or not res.corrections["anisotropy"].applied
+        assert res.b_anc == pytest.approx(res.b_anc_uncorrected, rel=1e-12)
+        assert any("geographic coordinates" in w for w in data.warnings)
+
+
+# ---------------------------------------------------------------------------
+# Auxiliary experiments in magn_mass or magn_volume (F4)
+# ---------------------------------------------------------------------------
+
+def _as_mass_normalised(path, column="magn_mass", per=0.01):
+    """Rewrite a study's measurements with moments in ``column`` only (``per`` kg or m3)."""
+    meas = pd.read_csv(os.path.join(path, "measurements.txt"), sep="\t", skiprows=1)
+    meas[column] = meas.pop("magn_moment") / per
+    synth.write_table(os.path.join(path, "measurements.txt"), "measurements", meas.to_dict("records"))
+    return path
+
+
+def _corrections_study(tmp_path, case):
+    lab_rate, ancient_K_per_Myr = 10.0, 1000.0
+    ancient = ancient_K_per_Myr / (1e6 * 365 * 24 * 60)
+    if case == "atrm":
+        spec = synth.Specimen("a1a", 35.0, tensor=TENSOR, anc_dir=(20., 60.))
+        extra, kw, truth = synth.atrm_rows(spec), {}, 35.0
+    elif case == "nlt":
+        spec = synth.Specimen("n1a", 70.0, nlt=(1.0, 1 / 60e-6))
+        extra, kw, truth = synth.nlt_rows(spec), {}, 70.0
+    else:
+        spec = synth.Specimen("c1a", 40.0, cr=(0.05, lab_rate, ancient))
+        extra = synth.cooling_rate_rows(spec, [10.0, 1.0, 0.1])
+        kw, truth = {"sample_cooling": ancient_K_per_Myr}, 40.0
+    path = synth.write_study(tmp_path / case, [spec], extra_rows=extra, **kw)
+    return path, spec.name, truth
+
+
+class TestCorrectionsInAnyIntensityColumn:
+    @pytest.mark.parametrize("case", ["atrm", "nlt", "cr"])
+    def test_the_correction_is_exact_with_magn_moment(self, tmp_path, case):
+        path, name, truth = _corrections_study(tmp_path, case)
+        assert _whole_plot(_open(path), name).b_anc == pytest.approx(truth, rel=1e-9)
+
+    @pytest.mark.parametrize("column", ["magn_mass", "magn_volume"])
+    @pytest.mark.parametrize("case", ["atrm", "nlt", "cr"])
+    def test_the_correction_is_exact_with_only_a_normalised_moment(self, tmp_path, case, column):
+        """With magn_mass only these were skipped silently: +25 % (ATRM), -19 % (NLT), +112 % (CR)."""
+        path, name, truth = _corrections_study(tmp_path, case)
+        data = _open(_as_mass_normalised(path, column))
+        assert data.specimens[name].intensity_column == column
+        res = _whole_plot(data, name)
+        assert res.b_anc == pytest.approx(truth, rel=1e-9)
+        assert any(c.applied for c in res.corrections.values())
+
+    def test_an_experiment_that_cannot_be_read_is_reported(self, tmp_path):
+        spec = synth.Specimen("a1a", 35.0, tensor=TENSOR, anc_dir=(20., 60.))
+        rows = synth.atrm_rows(spec)
+        for row in rows:                     # the field directions lost in conversion
+            row["treat_dc_field_phi"] = row["treat_dc_field_theta"] = 45.0
+        data = _open(synth.write_study(tmp_path / "bad", [spec], extra_rows=rows))
+        assert any("anisotropy experiment in the measurements that could not be read" in w
+                   for w in data.warnings)

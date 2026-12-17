@@ -986,8 +986,18 @@ def parse_aniso_s(text) -> Optional[List[float]]:
 
 
 def anisotropy_from_specimens_table(spec_df: Optional[pd.DataFrame], specimen: str,
-                                    prefer: str = "AARM") -> Optional[dict]:
-    """Read a stored anisotropy tensor (``aniso_s``) from the specimens table.
+                                    prefer: str = "AARM",
+                                    notes: Optional[list] = None) -> Optional[dict]:
+    """Read a stored remanence-anisotropy tensor (``aniso_s``) from the specimens table.
+
+    Only a TRM or ARM anisotropy tensor in specimen coordinates can correct a
+    paleointensity. A row is used when its ``aniso_type`` is ATRM or AARM (or,
+    when the type is blank, its method codes say LP-AN-TRM or LP-AN-ARM), and
+    its ``aniso_tilt_correction`` is -1. A blank frame is taken to be specimen
+    coordinates, which is how the legacy Thellier GUI wrote its tensors, and
+    the tensor is marked ``frame_assumed``. Every other row (AMS, an untyped
+    tensor, a geographic or tilt-corrected frame) is left out, and named in
+    ``notes`` with the reason.
 
     A specimen with both an ATRM and an AARM row gets the ``prefer`` one,
     with the other kept in ``alternatives``, as
@@ -1002,12 +1012,30 @@ def anisotropy_from_specimens_table(spec_df: Optional[pd.DataFrame], specimen: s
         if s6 is None:
             continue
         kind = str(row.get("aniso_type", "") or "").strip().upper()
-        kind = kind if kind in ("ATRM", "AARM") else (kind or "ATRM")
+        if is_null(row.get("aniso_type")):
+            kind = ""
+        if not kind:
+            codes = set(split_codes(row.get("method_codes", "") or ""))
+            kind = "ATRM" if CODE_ANISO_TRM in codes else "AARM" if CODE_ANISO_ARM in codes else ""
+        if kind not in ("ATRM", "AARM"):
+            if notes is not None:
+                what = f"an {kind} tensor" if kind else "a tensor with no aniso_type (and no LP-AN-TRM or LP-AN-ARM code)"
+                notes.append(f"{specimen}: the specimens table holds {what}; only an ATRM or AARM "
+                             f"tensor can correct a paleointensity, so it is not used")
+            continue
+        frame = to_float(row.get("aniso_tilt_correction"))
+        if np.isfinite(frame) and frame != -1:
+            if notes is not None:
+                name = {0.0: "geographic", 100.0: "tilt-corrected"}.get(frame, f"{frame:g}")
+                notes.append(f"{specimen}: the stored {kind} tensor is in {name} coordinates "
+                             f"(aniso_tilt_correction {frame:g}); the correction needs it in specimen "
+                             f"coordinates (-1), so it is not used")
+            continue
         found.setdefault(kind, {"s": s6, "type": kind, "alteration": to_float(row.get("aniso_alt")),
-                                "source": "specimens table"})
+                                "source": "specimens table", "frame_assumed": not np.isfinite(frame)})
     if not found:
         return None
-    order = [prefer] + [k for k in ("AARM", "ATRM") if k != prefer] + sorted(found)
+    order = [prefer] + [k for k in ("AARM", "ATRM") if k != prefer]
     kind = next(k for k in order if k in found)
     chosen = dict(found[kind])
     others = {k: v for k, v in found.items() if k != kind}
@@ -1016,9 +1044,16 @@ def anisotropy_from_specimens_table(spec_df: Optional[pd.DataFrame], specimen: s
     return chosen
 
 
-def _vector(rec) -> Optional[np.ndarray]:
+def _vector(rec, intensity_column: str = "magn_moment") -> Optional[np.ndarray]:
+    """The measurement's vector, its length read from ``intensity_column``.
+
+    The anisotropy, NLT and cooling-rate corrections are all ratios of
+    moments, so any one intensity column serves, as long as it is the one the
+    specimen's measurements record (``magn_mass`` or ``magn_volume`` where
+    there is no ``magn_moment``).
+    """
     dec, inc = to_float(rec.get("dir_dec")), to_float(rec.get("dir_inc"))
-    mom = to_float(rec.get("magn_moment"))
+    mom = to_float(rec.get(intensity_column))
     if np.isnan(dec) or np.isnan(inc) or np.isnan(mom):
         return None
     return ps.dir_to_cart(dec, inc, mom)
@@ -1033,7 +1068,8 @@ def _position_index(phi: float, theta: float, n_pos: int = 6) -> Optional[int]:
 
 
 def atrm_from_measurements(meas: pd.DataFrame, specimen: str,
-                           thellier_steps: Optional[pd.DataFrame] = None) -> Optional[dict]:
+                           thellier_steps: Optional[pd.DataFrame] = None,
+                           intensity_column: str = "magn_moment") -> Optional[dict]:
     """Fit an ATRM tensor from the six-position LP-AN-TRM block.
 
     Each position is measured after a zero-field baseline, which is subtracted
@@ -1060,7 +1096,7 @@ def atrm_from_measurements(meas: pd.DataFrame, specimen: str,
         if field != 0 and temp != KELVIN_OFFSET:
             atrm_temp = temp
         if field == 0 and temp != KELVIN_OFFSET:
-            vec = _vector(rec)
+            vec = _vector(rec, intensity_column)
             if vec is not None:
                 baselines.append(vec)
     if not baselines and thellier_steps is not None and np.isfinite(atrm_temp):
@@ -1074,7 +1110,7 @@ def atrm_from_measurements(meas: pd.DataFrame, specimen: str,
     for _, rec in rows.iterrows():
         if to_float(rec.get("treat_dc_field"), 0.0) == 0:
             continue
-        vec = _vector(rec)
+        vec = _vector(rec, intensity_column)
         if vec is None:
             continue
         vec = vec - baseline
@@ -1107,7 +1143,8 @@ def atrm_from_measurements(meas: pd.DataFrame, specimen: str,
             "n_positions": 6, "baseline_subtracted": bool(baselines), "source": "measurements"}
 
 
-def aarm_from_measurements(meas: pd.DataFrame, specimen: str) -> Optional[dict]:
+def aarm_from_measurements(meas: pd.DataFrame, specimen: str,
+                           intensity_column: str = "magn_moment") -> Optional[dict]:
     """Fit an AARM tensor from a 6-, 9- or 15-position LP-AN-ARM block.
 
     Each position is a pair of measurements: an AF demagnetisation (the
@@ -1126,9 +1163,9 @@ def aarm_from_measurements(meas: pd.DataFrame, specimen: str) -> Optional[dict]:
     step_num = (pd.to_numeric(rows["treat_step_num"], errors="coerce")
                 if "treat_step_num" in rows.columns else pd.Series(np.nan, index=rows.index))
     if step_num.notna().all():
-        moments = _aarm_moments_by_step_number(rows.assign(_n=step_num))
+        moments = _aarm_moments_by_step_number(rows.assign(_n=step_num), intensity_column)
     else:
-        moments = _aarm_moments_by_order(rows)
+        moments = _aarm_moments_by_order(rows, intensity_column)
     if moments is None:
         return None
     n_pos = len(moments)
@@ -1144,7 +1181,8 @@ def aarm_from_measurements(meas: pd.DataFrame, specimen: str) -> Optional[dict]:
             "n_positions": n_pos, "baseline_subtracted": True, "source": "measurements"}
 
 
-def _aarm_moments_by_step_number(rows: pd.DataFrame) -> Optional[List[np.ndarray]]:
+def _aarm_moments_by_step_number(rows: pd.DataFrame,
+                                 intensity_column: str = "magn_moment") -> Optional[List[np.ndarray]]:
     """AARM position moments (ARM minus baseline) paired by ``treat_step_num``: 1-2, 3-4, ..."""
     rows = rows.sort_values("_n", kind="stable")
     n_pos = {12: 6, 18: 9, 30: 15}.get(len(rows))
@@ -1156,21 +1194,22 @@ def _aarm_moments_by_step_number(rows: pd.DataFrame) -> Optional[List[np.ndarray
         arm = rows[rows["_n"] == i * 2 + 2]
         if len(base) == 0 or len(arm) == 0:
             return None
-        b, a = _vector(base.iloc[0]), _vector(arm.iloc[0])
+        b, a = _vector(base.iloc[0], intensity_column), _vector(arm.iloc[0], intensity_column)
         if b is None or a is None:
             return None
         moments.append(a - b)
     return moments
 
 
-def _aarm_moments_by_order(rows: pd.DataFrame) -> Optional[List[np.ndarray]]:
+def _aarm_moments_by_order(rows: pd.DataFrame,
+                           intensity_column: str = "magn_moment") -> Optional[List[np.ndarray]]:
     """AARM position moments read in measurement order, each ARM less the zero-field step before it."""
     if "sequence" in rows.columns and pd.to_numeric(rows["sequence"], errors="coerce").notna().all():
         rows = rows.assign(_order=pd.to_numeric(rows["sequence"], errors="coerce")).sort_values(
             "_order", kind="stable")
     pairs, baseline = [], None
     for _, rec in rows.iterrows():
-        vec = _vector(rec)
+        vec = _vector(rec, intensity_column)
         if vec is None:
             return None
         if to_float(rec.get("treat_dc_field"), 0.0) == 0:
@@ -1206,7 +1245,8 @@ def _normalised(s6) -> List[float]:
 
 def anisotropy_from_measurements(meas: pd.DataFrame, specimen: str,
                                  thellier_steps: Optional[pd.DataFrame] = None,
-                                 prefer: str = "AARM") -> Optional[dict]:
+                                 prefer: str = "AARM",
+                                 intensity_column: str = "magn_moment") -> Optional[dict]:
     """The specimen's anisotropy tensor, with the alternatives kept alongside.
 
     When a specimen has both an ATRM and an AARM experiment the AARM tensor is
@@ -1214,10 +1254,10 @@ def anisotropy_from_measurements(meas: pd.DataFrame, specimen: str,
     ``alternatives`` so that the Corrections pane can offer it.
     """
     found = {}
-    atrm = atrm_from_measurements(meas, specimen, thellier_steps)
+    atrm = atrm_from_measurements(meas, specimen, thellier_steps, intensity_column)
     if atrm:
         found["ATRM"] = atrm
-    aarm = aarm_from_measurements(meas, specimen)
+    aarm = aarm_from_measurements(meas, specimen, intensity_column)
     if aarm:
         found["AARM"] = aarm
     if not found:
@@ -1230,7 +1270,8 @@ def anisotropy_from_measurements(meas: pd.DataFrame, specimen: str,
 
 
 def cooling_rate_from_measurements(meas: pd.DataFrame, specimen: str,
-                                   ancient_rate_k_per_myr: float) -> Optional[dict]:
+                                   ancient_rate_k_per_myr: float,
+                                   intensity_column: str = "magn_moment") -> Optional[dict]:
     """Cooling-rate correction from the LP-CR-TRM block of one specimen.
 
     The laboratory cooling rate of each step is recorded in the measurement
@@ -1250,7 +1291,7 @@ def cooling_rate_from_measurements(meas: pd.DataFrame, specimen: str,
         for k, token in enumerate(desc):
             if token == "K/min" and k:
                 rate = to_float(desc[k - 1])
-        mom = to_float(rec.get("magn_moment"))
+        mom = to_float(rec.get(intensity_column))
         if np.isnan(mom):
             continue
         if "LT-T-Z" in codes:
@@ -1271,7 +1312,8 @@ def cooling_rate_from_measurements(meas: pd.DataFrame, specimen: str,
     return result
 
 
-def nlt_from_measurements(meas: pd.DataFrame, specimen: str) -> Optional[dict]:
+def nlt_from_measurements(meas: pd.DataFrame, specimen: str,
+                          intensity_column: str = "magn_moment") -> Optional[dict]:
     """Fit the non-linear TRM coefficients from the LP-TRM acquisition block."""
     rows = meas[(meas["specimen"].astype(str) == str(specimen)) &
                 meas["method_codes"].fillna("").astype(str).str.contains(CODE_TRM_ACQUISITION, regex=False)]
@@ -1283,7 +1325,7 @@ def nlt_from_measurements(meas: pd.DataFrame, specimen: str) -> Optional[dict]:
         if not (codes & set(CODES_I)):
             continue
         b = to_float(rec.get("treat_dc_field"))
-        m = to_float(rec.get("magn_moment"))
+        m = to_float(rec.get(intensity_column))
         if np.isnan(b) or np.isnan(m) or b <= 0:
             continue
         fields.append(b)
@@ -1503,10 +1545,20 @@ class PintData:
         # rows (grouped once) instead of the whole table is what makes a large study open quickly
         by_specimen = {name: rows for name, rows in self.measurements.groupby("specimen", sort=False)}
         empty = self.measurements.iloc[0:0]
+        tensor_notes: List[str] = []
+        frame_assumed: List[str] = []
+        unread: Dict[str, List[str]] = {"anisotropy": [], "NLT": [], "cooling-rate": []}
         for name, spec in self.specimens.items():
             own = by_specimen.get(name, empty)
-            aniso = anisotropy_from_measurements(own, name, spec.steps)
-            stored = anisotropy_from_specimens_table(spec_df, name)
+            column = spec.intensity_column
+            codes = set(c for v in own["method_codes"].fillna("").astype(str) for c in split_codes(v)) \
+                if len(own) else set()
+            aniso = anisotropy_from_measurements(own, name, spec.steps, intensity_column=column)
+            if aniso is None and codes & {CODE_ANISO_TRM, CODE_ANISO_ARM}:
+                unread["anisotropy"].append(name)
+            stored = anisotropy_from_specimens_table(spec_df, name, notes=tensor_notes)
+            if stored is not None and stored.get("frame_assumed"):
+                frame_assumed.append(name)
             if aniso is None:
                 aniso = stored
             elif stored is not None:
@@ -1518,14 +1570,33 @@ class PintData:
                         aniso.setdefault("alternatives", {})[tensor["type"]] = extra
             if aniso is not None:
                 self.anisotropy[name] = aniso
-            nlt = nlt_from_measurements(own, name)
+            nlt = nlt_from_measurements(own, name, intensity_column=column)
             if nlt is not None:
                 self.nlt[name] = nlt
+            elif CODE_TRM_ACQUISITION in codes:
+                unread["NLT"].append(name)
             rate = self.sample_cooling_rate.get(spec.sample)
             if rate:
-                cr = cooling_rate_from_measurements(own, name, rate)
+                cr = cooling_rate_from_measurements(own, name, rate, intensity_column=column)
                 if cr is not None:
                     self.cooling_rate[name] = cr
+                elif CODE_COOLING_RATE in codes:
+                    unread["cooling-rate"].append(name)
+        for kind, names in unread.items():
+            if names:
+                self.warnings.append(
+                    f"{len(names)} specimens have a {kind} experiment in the measurements that could "
+                    f"not be read, e.g. {', '.join(names[:3])}, so that correction is not applied to "
+                    f"them; check the experiment's steps, field directions and intensity column")
+        if tensor_notes:
+            more = f"; and {len(tensor_notes) - 5} more" if len(tensor_notes) > 5 else ""
+            self.warnings.append(f"{len(tensor_notes)} stored anisotropy tensors are not used: "
+                                 + "; ".join(tensor_notes[:5]) + more)
+        if frame_assumed:
+            self.warnings.append(
+                f"{len(frame_assumed)} stored anisotropy tensors do not record their coordinate "
+                f"system (aniso_tilt_correction), e.g. {', '.join(frame_assumed[:3])}; they are taken "
+                f"to be in specimen coordinates, as the legacy Thellier GUI wrote them")
         # a specimen without its own cooling-rate experiment inherits its
         # sample's mean, flagged as inferred (as the legacy GUI did)
         by_sample: Dict[str, List[float]] = {}
