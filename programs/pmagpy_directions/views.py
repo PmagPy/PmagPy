@@ -23,7 +23,7 @@ from pmagpy_panel import tiling
 from pmagpy_panel.widgets import HeightSplitter, Hotkeys, LayoutHold, TileCanvas
 from .plots import DirectionsPlot, PoleMapPlot
 from .session import REDO_NAME, AUTOSAVE_NAME, LAYOUT_FILE, RECENT_FILE, Session, env
-from pmagpy_panel import runtime
+from pmagpy_panel import runtime, shell
 from pmagpy_panel.chooser import DirectoryChooser
 from pmagpy_panel.theme import (BUTTON_GROUP_CSS, CHECKBOX_CSS, INPUT_CSS, KPI_ITEM, MUTED_STYLE, SECTION_STYLE,
                     STATS_TABLE_CSS, TABLE_ROW_CSS, kpi, lighten)
@@ -66,8 +66,10 @@ COMPACT_BUTTON_CSS = """
 
 def heading_item(html_text: str, margin=(0, 0, 0, 0)):
     """Text for the fits' heading row: no margin of its own above or below, centred on the row."""
+    # as wide as the text: without a width the row gave each item a share, and the words of one
+    # were drawn over the next
     return pn.pane.HTML(f'<div style="line-height:{HEADING_ROW_HEIGHT}px;white-space:nowrap">{html_text}</div>',
-                        margin=margin, align="center")
+                        margin=margin, align="center", stylesheets=[shell.FIT_CONTENT])
 
 
 def coord_selector(session):
@@ -94,6 +96,25 @@ def coord_selector(session):
 def plot_box(fig, size):
     """Fixed-width wrapper so that wide tables next to a plot never squeeze it."""
     return pn.Column(fig, width=size + 12, height=size + 40, sizing_mode="fixed")
+
+
+#: the Specimen tab's plots keep at least this width; the pane scrolls sideways below it
+PLOTS_MIN_WIDTH = 560
+#: the narrowest the numbers beside a plot are set; in a narrower pane they go under the plot
+BESIDE_MIN_WIDTH = 300
+
+
+#: an item of a wrapping row that takes the room left over, down to BESIDE_MIN_WIDTH
+FILLS_ROW = (f":host {{ flex: 1 1 {BESIDE_MIN_WIDTH}px !important; min-width: {BESIDE_MIN_WIDTH}px !important; "
+             "width: auto !important; }")
+#: an item of a wrapping row as wide as its text, which wraps when the row has less room than that
+SHRINKS = ":host { width: max-content !important; max-width: 100%; flex: 0 1 auto !important; min-width: 0 !important; }"
+
+
+def plot_and_numbers(plot, *numbers) -> pn.FlexBox:
+    """A plot with its numbers beside it, or under it when the pane has no room for both."""
+    beside = pn.Column(*numbers, margin=(0, 0, 0, 8), stylesheets=[FILLS_ROW])
+    return pn.FlexBox(plot, beside, flex_wrap="wrap", align_items="flex-start")
 
 
 class LazyView:
@@ -471,8 +492,12 @@ class SpecimenView:
         self._height_chosen = saved["height"] is not None
         self._fitting = False
         # no title bars: the plots need no naming, and the height is the plots'
+        # never narrower than PLOTS_MIN_WIDTH: in a narrow window the pane scrolls sideways rather than
+        # squeezing the equal-area plot and the M/M0 curve to slivers. Set in CSS, not as min_width: Panel
+        # passes that up to the tabs, and every tab was then laid out that wide
         self.canvas = TileCanvas(self.cards, tree=saved["tree"], height=saved["height"] or self.HEIGHT,
-                                 show_titles=False, sizing_mode="stretch_width", margin=(0, 0, 0, 0))
+                                 show_titles=False, sizing_mode="stretch_width", margin=(0, 0, 0, 0),
+                                 stylesheets=[f":host {{ min-width: {PLOTS_MIN_WIDTH}px; }}"])
         self.canvas.param.watch(self._on_card_sizes, "sizes")
         # the handle under the canvas shares the window's height between the plots and the fits
         self.plot_size = HeightSplitter(value=self.canvas.height, default_value=self.HEIGHT, minimum=300,
@@ -879,8 +904,9 @@ class SpecimenView:
     # --- layout -----------------------------------------------------------------
     def sidebar(self):
         return pn.Column(
-            self.specimen_sel, pn.Row(self.prev_btn, self.next_btn,
-                                      pn.pane.HTML(f'<span style="{MUTED_STYLE}">← → keys</span>', margin=(12, 0, 0, 4))),
+            self.specimen_sel, pn.FlexBox(self.prev_btn, self.next_btn,
+                                          pn.pane.HTML(f'<span style="{MUTED_STYLE}">← → keys</span>',
+                                                       margin=(12, 0, 0, 4), stylesheets=[shell.FIT_CONTENT])),
             self.info,
             section("Sample orientation"), self.orientation,
             section("Coordinates"), self.coord_sel,
@@ -903,13 +929,20 @@ class SpecimenView:
             self.canvas,
             self.plot_size,
             # left margin as the table below: the heading lines up with what it labels
-            pn.Row(self.hint, pn.layout.HSpacer(), labels_note, self.label_sel, layout_help, self.reset_layout_btn,
-                   height=HEADING_ROW_HEIGHT, margin=(2, 0, 2, 5)),
-            pn.Row(self.comp_name, self.color_pick, self.fit_type_sel, self.tmin_sel, self.tmax_sel,
-                   self.add_btn, self.del_btn),
+            # rows that wrap in a narrow pane instead of running past its edge
+            pn.FlexBox(self.hint, pn.FlexBox(labels_note, self.label_sel, layout_help, self.reset_layout_btn,
+                                             flex_wrap="nowrap", align_items="center", margin=0,
+                                             stylesheets=[shell.FIT_CONTENT]),
+                       justify_content="space-between", align_items="center", margin=(2, 0, 2, 5),
+                       sizing_mode="stretch_width", styles={"min-height": f"{HEADING_ROW_HEIGHT}px"}),
+            pn.FlexBox(self.comp_name, self.color_pick, self.fit_type_sel, self.tmin_sel, self.tmax_sel,
+                       self.add_btn, self.del_btn),
             self.comp_table,
             # the current specimen among its sample, site or location, the page's width under the fits
             self.levels.panel(self.LEVELS),
+            # min-width 0: the plots' minimum width would otherwise be every tab's (the tabs share one
+            # box), and the other tabs could not wrap their rows in a narrow window
+            styles={"min-width": "0"},
         )
 
 
@@ -1347,13 +1380,16 @@ class MeansView(LazyView):
 
     def sidebar(self):
         return pn.Column(section("Coordinates"), self.coord,
-                         section("Level"), self.level, self.name, pn.Row(self.comp, pn.Column(section("Show"), self.show)),
+                         section("Level"), self.level, self.name,
+                         pn.FlexBox(self.comp, pn.Column(section("Show"), self.show, margin=(5, 10, 0, 10))),
                          section("Statistic"), self.stat,
-                         self.table_head, pn.Row(self.goto_btn, self.flag_btn), self.table, self.planes_box)
+                         self.table_head, pn.FlexBox(self.goto_btn, self.flag_btn), self.table, self.planes_box)
 
     def panel(self):
-        return pn.Column(pn.Row(plot_box(self.plot.fig, 460), pn.Column(section("Mean"), self.stats, self.stats_note,
-                                                                        self.download, scroll=True)))
+        # min-width 0: the tab is otherwise held as wide as the plot and its numbers side by side, and they
+        # never wrap
+        return pn.Column(plot_and_numbers(plot_box(self.plot.fig, 460), section("Mean"), self.stats, self.stats_note,
+                                          self.download), styles={"min-width": "0"})
 
 
 # ===========================================================================
@@ -1611,7 +1647,8 @@ class PolesView(LazyView):
 
     def sidebar(self):
         return pn.Column(section("Coordinates"), self.coord,
-                         pn.Row(self.comp, pn.Column(section("Level"), self.level)), self.unify, self.invert,
+                         pn.FlexBox(self.comp, pn.Column(section("Level"), self.level, margin=(5, 10, 0, 10))),
+                         self.unify, self.invert,
                          section("Globe centre · click the globe to move it"), self.centre, self.lon0, self.lat0,
                          self.table_head,
                          pn.pane.HTML(f'<span style="{MUTED_STYLE}">plat/plon = VGP, dec/inc = mean direction. '
@@ -1620,7 +1657,8 @@ class PolesView(LazyView):
                          self.table)
 
     def panel(self):
-        return pn.Column(pn.Row(plot_box(self.plot.fig, 460), pn.Column(self.pole, self.notes, self.download)))
+        return pn.Column(plot_and_numbers(plot_box(self.plot.fig, 460), self.pole, self.notes, self.download),
+                         styles={"min-width": "0"})
 
 
 # ===========================================================================
@@ -1658,13 +1696,13 @@ class InterpretationsView(LazyView):
         self.flag_btn.on_click(self._flag)
         self.copy_site_btn.on_click(lambda e: self._copy(site_only=True))
         self.copy_all_btn.on_click(lambda e: self._copy(site_only=False))
-        self.summary = pn.pane.HTML("", sizing_mode="stretch_width")
+        self.summary = pn.pane.HTML("", stylesheets=[SHRINKS])
         # one colour picker per fit name: the same name has the same colour on every
         # specimen, in every view and in every exported figure
         self.pickers = {}
         self._syncing = False
         self.colors_row = pn.Row(pn.pane.HTML(f'<span style="{MUTED_STYLE}">color of fit in plots</span>',
-                                              margin=(14, 8, 0, 0)))
+                                              margin=(14, 8, 0, 0)), stylesheets=[shell.FIT_CONTENT])
         # the side column plots what the table shows: the ticked rows, or — with none
         # ticked — every fit the header filters leave listed
         self.plot = DirectionsPlot("Fits", size=SIDE_PLOT)
@@ -1908,16 +1946,17 @@ class InterpretationsView(LazyView):
 
     def panel(self):
         batch = pn.Column(
-            pn.Row(section("Batch edit · the checked fits"),
-                   pn.pane.HTML(f'<span style="{MUTED_STYLE}">fields left at "keep" are not changed · each '
-                                "specimen uses the step of the chosen treatment, or the nearest step</span>",
-                                margin=(4, 0, 0, 10)), margin=(4, 0, 0, 5)),
-            pn.Row(self.batch_name, self.batch_type, self.batch_lower, self.batch_upper, self.apply_btn,
-                   self.add_to_btn),
+            pn.FlexBox(pn.Column(section("Batch edit · the checked fits"), margin=0, stylesheets=[shell.FIT_CONTENT]),
+                       pn.pane.HTML(f'<span style="{MUTED_STYLE}">fields left at "keep" are not changed · each '
+                                    "specimen uses the step of the chosen treatment, or the nearest step</span>",
+                                    margin=(4, 0, 0, 10), styles={"flex": "1 1 320px"}),
+                       margin=(4, 0, 0, 5)),
+            pn.FlexBox(self.batch_name, self.batch_type, self.batch_lower, self.batch_upper, self.apply_btn,
+                       self.add_to_btn),
             self.batch_note, margin=0)
-        return pn.Column(pn.Row(self.summary, self.colors_row),
-                         pn.Row(self.goto_btn, self.delete_btn, self.flag_btn, self.copy_site_btn, self.copy_all_btn),
-                         batch, self.table)
+        return pn.Column(pn.FlexBox(self.summary, self.colors_row),
+                         pn.FlexBox(self.goto_btn, self.delete_btn, self.flag_btn, self.copy_site_btn, self.copy_all_btn),
+                         batch, self.table, styles={"min-width": "0"})
 
 
 # ===========================================================================
@@ -2006,7 +2045,8 @@ class ExportView:
         self.fig_all_btn.on_click(self._save_all_figures)
         self.overview_btn.on_click(self._save_overview)
         self.vgp_btn.on_click(self._save_vgp_maps)
-        self.preview = pn.pane.Matplotlib(None, dpi=100, tight=True, sizing_mode="fixed", width=900, height=600)
+        # as wide as the pane, up to its drawn size: a fixed 900 px held the whole tab that wide in a narrow window
+        self.preview = pn.pane.Matplotlib(None, dpi=100, tight=True, sizing_mode="scale_width", max_width=900)
         self.preview_btn = pn.widgets.Button(name="Preview current specimen", width=200)
         self.preview_btn.on_click(lambda e: self._preview())
         self.status = pn.pane.Markdown("", sizing_mode="stretch_width")        # export messages only
@@ -2284,22 +2324,22 @@ class ExportView:
         tables = pn.Column(
             section("MagIC tables"),
             pn.pane.HTML(f'<div style="{MUTED_STYLE}">{self.POLICY}</div>', sizing_mode="stretch_width"),
-            pn.Row(pn.Column(pn.pane.HTML("specimen rows in"), self.coords),
-                   pn.Column(pn.pane.HTML("means and poles in"), self.mean_coords),
-                   pn.Column(pn.pane.HTML("means for"), self.levels),
-                   pn.Column(pn.pane.HTML("site means over"), self.site_over)),
-            pn.Row(self.analysts, pn.Column(self.write_meas, self.criteria, margin=(28, 10, 0, 10))),
+            pn.FlexBox(pn.Column(pn.pane.HTML("specimen rows in"), self.coords),
+                       pn.Column(pn.pane.HTML("means and poles in"), self.mean_coords),
+                       pn.Column(pn.pane.HTML("means for"), self.levels),
+                       pn.Column(pn.pane.HTML("site means over"), self.site_over)),
+            pn.FlexBox(self.analysts, pn.Column(self.write_meas, self.criteria, margin=(28, 10, 0, 10))),
             self.criteria_note,
-            pn.Row(self.assign_polarity, self.polarity_reference, self.pole_lat, self.pole_lon),
+            pn.FlexBox(self.assign_polarity, self.polarity_reference, self.pole_lat, self.pole_lon),
             self.polarity_note,
-            pn.Row(self.write_btn, self.validate_btn),
+            pn.FlexBox(self.write_btn, self.validate_btn),
             self.status, self.report,
             section("Fits (.redo)"),
             pn.pane.HTML(f'<div style="{MUTED_STYLE}">Fits and step flags are saved automatically to '
                          f'<code>{AUTOSAVE_NAME}</code> in the dataset folder after every change and restored the next '
                          'time the dataset is opened. <i>Save .redo</i> writes the legacy Demag GUI format; <i>Load '
                          '.redo</i> replaces the fits only when the file contains fits for this study.</div>'),
-            self.redo_path, pn.Row(self.save_redo_btn, self.load_redo_btn, self.import_btn),
+            self.redo_path, pn.FlexBox(self.save_redo_btn, self.load_redo_btn, self.import_btn),
             section("Messages"),
             pn.pane.HTML(f'<div style="{MUTED_STYLE}">Messages from reading the data and from the last export: '
                          'skipped steps, tables not read, orientations chosen, rows kept.</div>'),
@@ -2307,13 +2347,13 @@ class ExportView:
         )
         figures = pn.Column(
             section("Publication figures"),
-            pn.Row(self.fig_proj, self.fig_coord, pn.Column(section("format"), self.fig_format),
-                   pn.Column(section("layout"), self.fig_layout)),
-            pn.Row(self.preview_btn, self.fig_current_btn, self.fig_all_btn),
-            pn.Row(self.overview_btn, self.vgp_btn),
+            pn.FlexBox(self.fig_proj, self.fig_coord, pn.Column(section("format"), self.fig_format),
+                       pn.Column(section("layout"), self.fig_layout)),
+            pn.FlexBox(self.preview_btn, self.fig_current_btn, self.fig_all_btn),
+            pn.FlexBox(self.overview_btn, self.vgp_btn),
             self.preview,
         )
-        return pn.Column(self.output_dir, tables, pn.layout.Divider(), figures)
+        return pn.Column(self.output_dir, tables, pn.layout.Divider(), figures, styles={"min-width": "0"})
 
 
 # ===========================================================================

@@ -65,10 +65,13 @@ KPI_ITEM = "white-space:nowrap"
 SECTION_STYLE = ("font-weight:600;font-size:0.78rem;letter-spacing:.04em;text-transform:uppercase;"
                  "color:#5b6470;margin:4px 0 2px 0")
 MUTED_STYLE = "color:#6b7280;font-size:0.85rem"
-# the main tabs: unmistakably tabs, in the same small bold capitals as the side-panel headings
+# the main tabs: unmistakably tabs, in the same small bold capitals as the side-panel headings. A pane too
+# narrow for all of them takes them on two lines: on one, the last tabs were cut off at the pane's edge
 TABS_CSS = """
 :host .bk-header { border-bottom: 2px solid #1f4e9c !important; margin-bottom: 1px; gap: 0;
-    height: 30px !important; min-height: 0 !important; }
+    height: auto !important; min-height: 30px !important; min-width: 0 !important; }
+:host .bk-header .bk-headers-wrapper { flex-wrap: wrap !important; row-gap: 2px; height: auto !important;
+    overflow: visible !important; min-width: 0 !important; }
 :host .bk-header .bk-tab { font-weight: 600 !important; font-size: 0.78rem !important; letter-spacing: .04em;
     text-transform: uppercase; color: #5b6470 !important; background-color: #e9edf3 !important;
     border: 1px solid #d0d4da !important; border-bottom: none !important; border-radius: 6px 6px 0 0 !important;
