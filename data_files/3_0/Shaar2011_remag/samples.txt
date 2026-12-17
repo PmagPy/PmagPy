@@ -1,0 +1,6 @@
+tab 	samples
+citations	geologic_classes	geologic_types	lat	lithologies	lon	method_codes	sample	site
+10.1016/j.epsl.2011.08.024:This study	Synthetic	Slag	31.7811	Not Specified	35.2	LP-PI-TRM	remag-rs61	remag-rs61
+10.1016/j.epsl.2011.08.024:This study	Synthetic	Slag	31.7811	Not Specified	35.2	LP-PI-TRM	remag-rs62	remag-rs62
+10.1016/j.epsl.2011.08.024:This study	Synthetic	Slag	31.7811	Not Specified	35.2	LP-PI-TRM	remag-rs63	remag-rs63
+10.1016/j.epsl.2011.08.024:This study	Synthetic	Slag	31.7811	Not Specified	35.2	LP-PI-TRM	remag-rs78	remag-rs78

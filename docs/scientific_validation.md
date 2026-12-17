@@ -114,7 +114,11 @@ application reports it as *not applicable* for a Coe-protocol experiment: it
 measures IZ/ZI alternation, and there is none. The bare
 `pint_stats.izzi_md()` function does compute the SPD-compatible value for all
 17 non-IZZI specimens as well, and matches; the gate is a presentation choice,
-recorded here so a reader is not surprised.
+recorded here so a reader is not surprised. Since 12/17/2026 the application
+signs IZZI_MD as Shaar et al. (2011) define it (positive where IZ lies above
+ZI), as the legacy Thellier GUI and MagIC's `int_z_md` values do; the SPD table
+uses the opposite sign, so the three IZZI specimens agree in magnitude and
+differ in sign (`test_izzi_md_is_the_spd_table_with_shaars_sign`).
 
 ### 1.1 The corrections
 

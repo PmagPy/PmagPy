@@ -161,9 +161,17 @@ class TestSamplers:
         with pytest.raises(ValueError, match="unknown BiCEP method"):
             bicep.run(curved_site(), method="wishful")
 
-    def test_auto_falls_back_when_stan_is_missing(self):
+    def test_auto_is_the_builtin_sampler_even_where_stan_is_installed(self, monkeypatch):
+        """Local and browser runs must give the same numbers, and Stan is a different model."""
+        monkeypatch.setattr(bicep, "stan_status", lambda: {"available": True, "reason": "", "hint": "",
+                                                          "cmdstan": "/nowhere", "version": "x"})
+        monkeypatch.setattr(bicep, "_run_stan", lambda *a, **k: pytest.fail("Stan was run by 'auto'"))
         result = bicep.run(curved_site(), method="auto", seed=1, draws=200, warmup=200)
-        assert result.method in ("stan", "mcmc")
+        assert result.method == "mcmc"
+
+    def test_the_default_run_length_is_the_documented_one(self):
+        result = bicep.run(curved_site(), seed=1)
+        assert result.n_draws == bicep.DEFAULT_CHAINS * bicep.DEFAULT_DRAWS
 
 
 class TestDiagnostics:
@@ -192,6 +200,83 @@ class TestDiagnostics:
     def test_a_short_run_is_reported_as_not_converged(self):
         result = bicep.run(curved_site(), method="mcmc", seed=1, draws=20, warmup=5, chains=2)
         assert not result.converged
+        message = result.convergence_message()
+        assert message.startswith("not converged:") and message.endswith("run longer")
+
+    def test_a_converged_run_has_no_message(self):
+        result = bicep.run(curved_site(), method="mcmc", seed=1)
+        assert result.converged and result.convergence_message() == ""
+        assert result.r_hat < bicep.R_HAT_MAX and result.ess >= bicep.ESS_MIN
+
+    def test_the_message_names_r_hat_and_ess(self):
+        result = bicep.BicepResult(site="s", method="mcmc", r_hat=1.042, ess=87.0)
+        assert result.convergence_message() == (
+            "not converged: R-hat 1.042 (needs < 1.01), ESS 87 (needs ≥ 400); run longer")
+
+    def test_split_r_hat_sees_a_drift_that_plain_r_hat_misses(self):
+        """Four identical chains that each drift: the halves disagree."""
+        drift = np.tile(np.linspace(0, 1, 1000), (4, 1))
+        assert bicep.gelman_rubin(drift) < 1.01
+        assert bicep.split_r_hat(drift) > 1.5
+
+
+def hard_site(seed=2):
+    """Six short, loosely curved Arai plots, two of them low: like Megiddo hz09.
+
+    The sampler before 12/2026 gave R-hat 1.10 and ESS 21 on this site at its
+    defaults; its specimen curvatures and the site slope move together along a
+    narrow ridge.
+    """
+    rng = np.random.default_rng(seed)
+    rows = []
+    for j, (k, offset) in enumerate(zip((0.08, 0.15, -0.02, 0.13, 0.11, -0.03),
+                                        (0, 0, 0, 0, -12, -10))):
+        slope = (66.0 + offset - 30.0 * k) / 57.0
+        x = np.linspace(0.0, 1.0, 10)
+        y = (1.0 - x) * slope + k * 2.0 * x * (1.0 - x) + 0.02 * rng.normal(size=10)
+        rows.append((f"s{j}", x, y, 57.0))
+    return bicep.prepare(rows)
+
+
+class TestMixing:
+    def test_a_hard_site_converges_at_the_defaults(self):
+        result = bicep.run(hard_site(), seed=1)
+        assert result.r_hat < bicep.R_HAT_MAX, result.r_hat
+        assert result.ess >= bicep.ESS_MIN, result.ess
+        assert result.converged
+
+    def test_the_stacked_likelihood_is_the_per_specimen_one(self):
+        site = hard_site()
+        arai = bicep._StackedArai(site)
+        rng = np.random.default_rng(0)
+        phi = rng.uniform(0.5, 1.0, len(site))
+        dist = rng.uniform(0.2, 0.8, len(site))
+        k = rng.uniform(-0.3, 0.3, len(site))
+        stacked = arai.log_likelihood(phi, dist, k)
+        for j, spec in enumerate(site):
+            d = bicep.circle_distances(spec.x, spec.y, phi[j], dist[j], k[j])
+            assert stacked[j] == pytest.approx(-0.5 * spec.n * math.log(d @ d), rel=1e-12)
+
+    def test_the_line_marginal_is_the_integral_over_the_line(self):
+        """Compare with a brute-force integral over (B_site, slope) on a grid."""
+        k = np.array([0.0, 0.1, 0.25, -0.05, 0.3])
+        sigma = 2.0
+
+        def brute(b_spec):
+            b_grid = np.linspace(20, 80, 601)
+            c_grid = np.linspace(-150, 150, 601)
+            bb, cc = np.meshgrid(b_grid, c_grid, indexing="ij")
+            resid = b_spec[None, None, :] - (bb[..., None] + cc[..., None] * k[None, None, :])
+            log_l = -0.5 * np.sum(resid ** 2, axis=-1) / sigma ** 2
+            peak = log_l.max()
+            return peak + math.log(np.exp(log_l - peak).sum() * (b_grid[1] - b_grid[0]) * (c_grid[1] - c_grid[0]))
+
+        def sums(b_spec):
+            return [len(k), k.sum(), k @ k, b_spec.sum(), b_spec @ k, b_spec @ b_spec]
+        first = np.array([50.0, 47.0, 44.5, 51.0, 42.0])
+        second = np.array([50.0, 49.0, 41.0, 53.0, 45.0])
+        exact = bicep._line_marginal(sums(second), sigma) - bicep._line_marginal(sums(first), sigma)
+        assert exact == pytest.approx(brute(second) - brute(first), abs=1e-6)
 
     def test_the_posterior_predictive_check_is_reported(self):
         result = bicep.run(curved_site(), method="mcmc", seed=1)
@@ -264,8 +349,58 @@ class TestStanAvailability:
         assert "x_mid" in text and "y_mid" in text
 
     @pytest.mark.skipif(not bicep.stan_status()["available"], reason="CmdStan is not installed")
+    @pytest.mark.xfail(reason="the experimental Stan program takes each specimen's intensity from "
+                              "the chord, not the tangent, so it is a different model (see _run_stan)",
+                       strict=False)
     def test_stan_and_the_builtin_sampler_agree(self):
         site = curved_site()
         stan = bicep.run(site, method="stan", seed=1, draws=1000, warmup=1000)
         mine = bicep.run(site, method="mcmc", seed=1)
         assert stan.b_site == pytest.approx(mine.b_site, abs=1.5)
+
+
+class TestCorrections:
+    """Each specimen's corrections enter BiCEP as its corrected/uncorrected factor (review F1).
+
+    The reference BiCEP_GUI divides every pTRM by the specimen's total correction
+    (``BiCEP_prep``); without it the site estimate left out the anisotropy,
+    cooling-rate and NLT corrections that the specimen table applies.
+    """
+    FACTORS = (1.25, 1.2, 1.3, 1.15, 1.25)   # pTRMs inflated, as by an oblate TRM fabric
+
+    @staticmethod
+    def _rows(truth=45.0, blab=40.0, curvatures=(0.0, 0.05, 0.1, 0.2, 0.3), seed=0, factors=None,
+              tell=True):
+        """curved_site with each pTRM inflated by an anisotropy factor a_j: B_uncorrected = B / a_j."""
+        rng = np.random.default_rng(seed)
+        rows = []
+        for j, k in enumerate(curvatures):
+            slope = (truth - 60.0 * k) / blab
+            x = np.linspace(0.0, 1.0, 12)
+            y = (1.0 - x) * slope + k * 2.0 * x * (1.0 - x) + 1e-3 * rng.normal(size=12)
+            a = factors[j]
+            rows.append((f"s{j}", x * a, y, blab) + ((a,) if tell else ()))
+        return rows
+
+    def test_the_straight_line_intensity_carries_the_factor(self):
+        plain = bicep.prepare(self._rows(factors=(1.0,) * 5, tell=False))
+        corrected = bicep.prepare(self._rows(factors=self.FACTORS))
+        for p, c in zip(plain, corrected):
+            assert c.b_anc == pytest.approx(p.b_anc, rel=1e-9)
+            assert c.correction in self.FACTORS
+
+    def test_a_correction_factor_must_be_positive(self):
+        with pytest.raises(ValueError):
+            bicep.prepare([("s0", np.linspace(0, 1, 5), np.linspace(1, 0, 5), 40.0, 0.0)])
+
+    def test_the_site_field_is_recovered_with_the_corrections(self):
+        corrected = bicep.run(bicep.prepare(self._rows(factors=self.FACTORS)), method="mcmc", seed=1)
+        assert corrected.b_site == pytest.approx(45.0, abs=1.5)
+        assert corrected.ci_low < 45.0 < corrected.ci_high
+        assert "corrections of 5 of the 5 specimens were included" in corrected.methods_block()
+
+    def test_without_the_factors_the_site_field_is_wrong(self):
+        """The check that the test above can fail: the same data, uncorrected, miss 45 uT."""
+        uncorrected = bicep.run(bicep.prepare(self._rows(factors=self.FACTORS, tell=False)),
+                                method="mcmc", seed=1)
+        assert not (uncorrected.ci_low < 45.0 < uncorrected.ci_high)

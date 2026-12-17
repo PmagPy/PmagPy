@@ -63,11 +63,11 @@ def small(tmp_path):
 # ---------------------------------------------------------------------------
 class TestCurvatureMagnitude:
     def test_a_strongly_curved_negative_k_prime_fails_ccrit(self):
-        crit = next(c for c in pi.CRITERIA_SETS["CCRIT"].specimen if c.key == "k_prime")
+        crit = next(c for c in pi.CRITERIA_SETS["Cromwell et al. (2015) Table 1"].specimen if c.key == "k_prime")
         assert crit.test(ps.ok("k_prime", -0.546)) is False
         assert crit.test(ps.ok("k_prime", 0.546)) is False
         assert crit.test(ps.ok("k_prime", -0.1)) is True
-        verdict = pi.CRITERIA_SETS["CCRIT"].evaluate({"k_prime": ps.ok("k_prime", -0.546)})
+        verdict = pi.CRITERIA_SETS["Cromwell et al. (2015) Table 1"].evaluate({"k_prime": ps.ok("k_prime", -0.546)})
         assert any("|k'|" in f for f in verdict["failures"])
 
     def test_k_is_tested_on_its_magnitude_too(self):
@@ -479,21 +479,23 @@ class TestCriteriaTable:
 
     def test_an_export_keeps_every_criterion_it_does_not_own(self, mcmurdo, tmp_path):
         before = read_table(os.path.join(MCMURDO, "criteria.txt"))
-        mcmurdo.set_criteria("CCRIT")
+        mcmurdo.set_criteria("Cromwell et al. (2015) Table 1")
         try:
             path = mcmurdo.write_criteria(str(tmp_path))
         finally:
             mcmurdo.set_criteria(pi.CRITERIA_SETS["This study"])
         after = read_table(path)
-        foreign = before[~before["criterion"].isin(["IE-SPEC", "IE-SITE"])]
+        # the paleointensity rows (specimen, sample and site) are the app's; the rest are kept
+        foreign = before[~before["criterion"].isin(["IE-SPEC", "IE-SAMP", "IE-SITE"])]
         kept = after.merge(foreign, on=["criterion", "table_column", "criterion_operation",
                                         "criterion_value"])
-        assert len(kept) == len(foreign) == 13          # DE-*, IE-SAMP, NPOLE, RPOLE
+        assert len(kept) == len(foreign) == 10          # DE-*, NPOLE, RPOLE
+        assert not (after["criterion"] == "IE-SAMP").any()      # Cromwell et al. set no sample limits
         spec = after[after["criterion"] == "IE-SPEC"]
         assert set(spec["table_column"]) == {f"specimens.{ps.describe(c.key).magic_column}"
-                                             for c in pi.CRITERIA_SETS["CCRIT"].specimen}
+                                             for c in pi.CRITERIA_SETS["Cromwell et al. (2015) Table 1"].specimen}
         site = after[after["criterion"] == "IE-SITE"].set_index("table_column")
-        assert float(site.loc["sites.int_abs_sigma", "criterion_value"]) == pytest.approx(6e-6)
+        assert float(site.loc["sites.int_abs_sigma", "criterion_value"]) == pytest.approx(4e-6)
 
     def test_the_legacy_either_or_on_the_scatter(self):
         cs = pi.CriteriaSet("t", site=(pi.Criterion("sd", "<=", -1e6), pi.Criterion("dB_percent", "<=", 15)))
@@ -505,7 +507,7 @@ class TestCriteriaTable:
 
 class TestSiteMeans:
     def test_every_interpreted_site_is_written(self, mcmurdo):
-        mcmurdo.set_criteria("CCRIT")
+        mcmurdo.set_criteria("Cromwell et al. (2015) Table 1")
         try:
             table = mcmurdo.sites_table()
         finally:

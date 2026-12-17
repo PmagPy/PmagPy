@@ -573,6 +573,19 @@ def izzi_md(x, y, steps: Sequence[str]) -> float:
     the line through its neighbours, and the sum is normalised by the length
     of the polyline through the ZI steps.
 
+    The sign is that of the original definition, Shaar et al. (2011, EPSL 310,
+    p. 219 and Fig. 7): **positive where IZ lies above ZI**, negative where ZI
+    lies above IZ; their Table 1 has positive values for theta < 90 degrees and
+    negative ones for theta > 90. The legacy Thellier GUI (``SPD/lib/
+    lib_IZZI_MD.py``) uses this sign, so the ``int_z_md`` values already in
+    MagIC do too. The SPD document (v1.1 p. 12; v1.2.0) and its calibration
+    table give the opposite sign without saying so, the same kind of split
+    between text and code as PmagPy/PmagPy#246.
+
+    The scope is SPD's and Shaar et al.'s: every Arai point but the first,
+    not the selected segment (Shaar et al. give one value per specimen). The
+    legacy GUI computes it over the selected segment instead.
+
     For a sequence that is not IZZI every area is taken as positive and every
     point counts toward the normalising length, as the SPD reference
     implementation does; the value is then a plain measure of scatter rather
@@ -600,12 +613,13 @@ def izzi_md(x, y, steps: Sequence[str]) -> float:
         a1 = y3[0] - slope * x3[0] if np.isfinite(slope) else np.nan
         a2 = y3[1] - slope * x3[1] if np.isfinite(slope) else np.nan
         mid = lab[j + 1]
+        # a1 < a2: the mid-point lies above the line through its neighbours
         if mid == "IZ":
             zi_flag[j] = zi_flag[j + 2] = True
-            sign = -1.0 if a1 < a2 else 1.0
+            sign = 1.0 if a1 < a2 else -1.0       # IZ above ZI: positive (Shaar et al., 2011)
         elif mid == "ZI":
             zi_flag[j + 1] = True
-            sign = 1.0 if a1 < a2 else -1.0
+            sign = -1.0 if a1 < a2 else 1.0
         else:                       # not an IZZI sequence: unsigned scatter
             zi_flag[j] = True
             sign = 1.0
@@ -1069,22 +1083,23 @@ def _delta_pal(exp: Experiment, start: int, end: int, fit: dict) -> Stat:
     |(b - b*)/b| x 100. Needs the pTRM *vectors*; with scalar checks only, it
     cannot be computed.
 
-    The sign is that of the SPD v1.2.0 text (section 5.3, and the SPD website),
-    of paleointensity.org and of ThellierTool: a check that has gained on its
-    pTRM (alteration increasing the pTRM capacity) *reduces* the later pTRMs.
+    This is the definition of Leonhardt et al. (2004a, G-cubed 5, Q12016,
+    paras. 24-25): "the cumulative sum of the individual differences between
+    checks and associated pTRM* values up to heating step i-1 is subtracted
+    from the measured pTRM* value at step i". The sign is therefore the one
+    that undoes the alteration -- a check that has gained on its pTRM
+    (alteration increasing the pTRM capacity) *reduces* the later pTRMs -- as
+    in the SPD v1.2.0 text (section 5.3), paleointensity.org and ThellierTool.
     The SPD example code (``SPD.m``) and the published calibration table, which
     the legacy SPD module of Thellier GUI followed, add the difference the other
-    way round -- the source of the difference from ThellierTool reported in
-    PmagPy/PmagPy#246.
+    way round (PmagPy/PmagPy#246).
 
-    The correction of step i uses the checks at *lower* temperatures only
-    (``C_(i-1)``), as ThellierTool and ``SPD.m`` do: the check at T_i is
-    measured after a higher heating, so the alteration it shows happened after
-    TRM_i was acquired. (The SPD text and paleointensity.org write ``C_i``,
-    which includes it; that is asked in #246.) Where a step has several checks
-    the first is used, as ThellierTool and the legacy module do. With these
-    choices ThellierTool's delta_pal is reproduced for the SPD calibration
-    specimens.
+    The correction of step i uses the checks up to step i-1 (``C_(i-1)``),
+    as Leonhardt et al. (2004a) state: the check at T_i is measured after a
+    higher heating, so the alteration it shows happened after TRM_i was
+    acquired. Where a step has several checks the first is used, as
+    ThellierTool and the legacy module do. With these choices ThellierTool's
+    delta_pal is reproduced for the SPD calibration specimens.
 
     The first Arai point is left as it is, ``TRM*_1 = TRM_1`` (SPD v1.2.0,
     section 5.3): no check precedes it. That matters only when the first
@@ -1426,6 +1441,52 @@ def nlt_correction(b: float, blab: float, a2: float, c: float = 1.0) -> float:
     return math.atanh(arg) / a2
 
 
+def nlt_sensitivity(b: float, blab: float, a2: float, c: float = 1.0) -> float:
+    """dB_anc / dB_uncorrected of the non-linear TRM correction.
+
+    With ``u = c |b| tanh(A2 B_lab)`` and ``B_anc = atanh(u) / A2`` (SPD
+    section 9), ``dB_anc / d|b| = c tanh(A2 B_lab) / (A2 (1 - u^2))``; dividing
+    by ``dB_uncorrected / d|b| = B_lab`` gives the factor by which the
+    uncertainty of the uncorrected estimate (``sigma_b B_lab``) carries into
+    the corrected one. Its ratio to ``B_anc / B_uncorrected`` is
+    ``u / ((1 - u^2) atanh(u))``, which is 1 in the linear limit and grows as
+    the TRM saturates; scaling sigma by ``B_anc / B_uncorrected`` instead
+    understates it by that ratio. Linear (``c``) when A2 is zero; NaN outside
+    the domain of atanh.
+    """
+    if not a2:
+        return c
+    arg = c * abs(b) * math.tanh(a2 * blab)
+    if not -1.0 < arg < 1.0:
+        return np.nan
+    return c * math.tanh(a2 * blab) / (a2 * blab * (1.0 - arg * arg))
+
+
+def nlt_plot_geometry(fields_T: Sequence[float], moments: Sequence[float], a1: float, a2: float,
+                      blab_T: float, n_curve: int = 100) -> dict:
+    """The non-linear TRM check as the legacy Thellier GUI plots it.
+
+    The TRM measured at each field, normalised by the fitted TRM at the
+    laboratory field, ``A1 tanh(A2 B_lab)``; the tanh fit on the same scale;
+    and the straight line through the origin and the fit at B_lab, which is
+    what a linear TRM would give. Fields are returned in microtesla.
+
+    Returns:
+        dict with ``field_uT`` and ``m_norm`` (the measurements), ``curve_uT``,
+        ``tanh`` and ``linear`` (the curves), all lists.
+    """
+    reference = a1 * math.tanh(a2 * blab_T)
+    fields = np.asarray(fields_T, dtype=float)
+    m = np.asarray(moments, dtype=float)
+    top = max(float(np.max(fields)) if len(fields) else blab_T, blab_T) * 1.1
+    curve = np.linspace(0.0, top, n_curve)
+    if not reference:
+        return {"field_uT": [], "m_norm": [], "curve_uT": [], "tanh": [], "linear": []}
+    return {"field_uT": list(fields * 1e6), "m_norm": list(m / reference),
+            "curve_uT": list(curve * 1e6), "tanh": list(a1 * np.tanh(a2 * curve) / reference),
+            "linear": list(curve / blab_T)}
+
+
 def fit_nlt_coefficients(fields: Sequence[float], moments: Sequence[float]) -> Tuple[float, float]:
     """Fit ``TRM = A1 tanh(A2 B)`` to a TRM acquisition series.
 
@@ -1509,6 +1570,11 @@ def cooling_rate_factor(rates: Sequence[float], moments: Sequence[float],
     slope, intercept = np.polyfit(x, norm, 1)
     x0 = math.log(lab_rate / ancient_rate)
     y0 = slope * x0 + intercept
+    # what the legacy GUI's cooling-rate plot draws: TRM / TRM[oven] against ln(CR[oven] / CR),
+    # the fitted line and the extrapolation to the ancient rate
+    out["ln_rate_ratio"] = [float(v) for v in x]
+    out["trm_norm"] = [float(v) for v in norm]
+    out["x_ancient"], out["y_ancient"] = float(x0), float(y0)
     hi, lo = float(np.max(fast)), float(np.min(fast))
     mid = (hi + lo) / 2.0
     alteration = 0.0 if mid == 0 else 100.0 * abs((hi - lo) / mid)
@@ -1794,7 +1860,12 @@ CATALOG: Dict[str, StatSpec] = dict([
     _spec("p_chi2", "p chi2", "Arai fit",
           "Probability that the linear model fits; reject the line at p <= 0.05.",
           "p = 1 - F_chi2(S; n-2)", "", SPD14, SPD14_DOI, "", "high", 3),
-    _spec("IZZI_MD", "IZZI_MD", "Arai fit", "Signed zig-zag area of the Arai plot.",
+    _spec("IZZI_MD", "IZZI_MD", "Arai fit",
+          "Signed zig-zag area of the whole Arai plot (every point but the first), normalised by the "
+          "length of the ZI curve: positive where IZ lies above ZI, as Shaar et al. (2011) define it "
+          "and the legacy Thellier GUI and MagIC's int_z_md values use. The SPD document and its "
+          "calibration table give the opposite sign. The legacy GUI computes it over the selected "
+          "steps only.",
           "sum of signed triangle areas / ZI polyline length", "", "Shaar et al. (2011)",
           "10.1016/j.epsl.2011.08.024", "int_z_md", "low", 3),
     # --- directional -------------------------------------------------------
@@ -1814,7 +1885,7 @@ CATALOG: Dict[str, StatSpec] = dict([
           "", "deg", SPD14, SPD14_DOI, "int_alpha", "low", 1),
     _spec("alpha_prime", "alpha'", "Direction",
           "Angle between the anchored direction and an independent measure of the direction.",
-          "", "deg", "Kissel & Laj (2004)", "10.1016/j.pepi.2003.11.006", "int_alpha_prime", "low", 1),
+          "", "deg", "Kissel & Laj (2004)", "10.1016/j.pepi.2004.06.010", "int_alpha_prime", "low", 1),
     _spec("theta", "theta", "Direction", "Angle between the applied field and the NRM direction.",
           "", "deg", SPD14, SPD14_DOI, "int_theta", "", 1),
     _spec("DANG", "DANG", "Direction",
@@ -1847,10 +1918,10 @@ CATALOG: Dict[str, StatSpec] = dict([
           "Blanco et al. (2012)", "", "int_maxdev", "low", 1),
     _spec("Pck", "Pck", "pTRM check",
           "Largest pTRM check difference relative to the pTRM gained at Tmax.",
-          "Pck = 100 max|dpTRM| / x_end", "%", "Carvallo et al. (2004); added in SPD v1.2",
-          "10.1029/2003GC000638", "", "low", 1),
+          "Pck = 100 max|dpTRM| / x_end", "%", "Carvallo, Ozdemir & Dunlop (2004); added in SPD v1.2",
+          "10.1111/j.1365-246X.2004.02110.x", "", "low", 1),
     _spec("CDRAT", "CDRAT", "pTRM check", "Cumulative DRAT (signed sum).", "", "%",
-          "Kissel & Laj (2004)", "10.1016/j.pepi.2003.11.006", "int_cdrat", "low", 1),
+          "Kissel & Laj (2004)", "10.1016/j.pepi.2004.06.010", "int_cdrat", "low", 1),
     _spec("CDRAT_prime", "CDRAT'", "pTRM check", "Cumulative DRAT of absolute differences.", "", "%",
           SPD14, SPD14_DOI, "", "low", 1),
     _spec("DRATS", "DRATS", "pTRM check",
@@ -1867,7 +1938,11 @@ CATALOG: Dict[str, StatSpec] = dict([
     _spec("mean_DEV_prime", "mean DEV'", "pTRM check", "Mean absolute pTRM check deviation.", "", "%",
           SPD14, SPD14_DOI, "", "low", 1),
     _spec("delta_pal", "dpal", "pTRM check",
-          "Change in slope after correcting the pTRMs for cumulative alteration.",
+          "Change in slope after correcting the pTRMs for cumulative alteration: the summed differences "
+          "between checks and pTRMs up to step i-1 are subtracted from the pTRM at step i (Leonhardt "
+          "et al., 2004a). For very low intensities Leonhardt et al. (2004a, para. 30) evaluate the "
+          "absolute difference between the corrected and uncorrected intensity instead, with a lower "
+          "limit of 1 uT; that limit is not applied here.",
           "dpal = 100 |b - b*| / |b|, b* from TRM*_i = TRM_i + sum_(l<i) (TRM_l - check_l)", "%",
           "Leonhardt et al. (2004a); Valet et al. (1996)",
           "10.1029/2004GC000807", "int_dpal", "low", 1),
@@ -1893,7 +1968,7 @@ CATALOG: Dict[str, StatSpec] = dict([
     _spec("dAC", "dAC", "Additivity check",
           "Largest additivity check difference relative to the total TRM.",
           "dAC = 100 max|AC| / |X_int|", "%", "Krasa et al. (2003); Leonhardt et al. (2004a)",
-          "10.1016/S0031-9201(03)00060-7", "int_dac", "low", 1),
+          "10.1016/S1474-7065(03)00122-0", "int_dac", "low", 1),
     # --- corrections -------------------------------------------------------
     _spec("c", "c", "Correction", "Anisotropy correction factor.",
           "c = |chi B_lab_hat| / |chi B_anc_hat|", "", "Veitch et al. (1984); SPD section 8", "",
@@ -1902,9 +1977,9 @@ CATALOG: Dict[str, StatSpec] = dict([
           "Alteration during the anisotropy experiment (repeat of position 1).", "", "%",
           SPD14, SPD14_DOI, "aniso_alt", "low", 1),
     _spec("A1", "A1", "Correction", "Non-linear TRM scaling coefficient.", "TRM = A1 tanh(A2 B)", "",
-          "Selkin et al. (2007)", "10.1016/j.epsl.2007.01.026", "", "", 3),
+          "Selkin et al. (2007)", "10.1016/j.epsl.2007.01.017", "", "", 3),
     _spec("A2", "A2", "Correction", "Non-linear TRM curvature coefficient.", "TRM = A1 tanh(A2 B)", "1/T",
-          "Selkin et al. (2007)", "10.1016/j.epsl.2007.01.026", "", "", 5),
+          "Selkin et al. (2007)", "10.1016/j.epsl.2007.01.017", "", "", 5),
     _spec("delta_TRM_NLT", "dTRM NLT", "Correction",
           "Alteration during the TRM acquisition experiment (repeat in B_lab).", "", "%",
           SPD14, SPD14_DOI, "", "low", 1),

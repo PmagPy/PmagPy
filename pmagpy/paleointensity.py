@@ -31,6 +31,7 @@ from __future__ import annotations
 import json
 import math
 import os
+from collections import Counter
 from dataclasses import dataclass, field, asdict, fields as dataclass_fields
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -238,8 +239,8 @@ class PintResult:
 #: statistics that carry a sign but are judged by their magnitude. The Arai
 #: curvature k (and k' over the selected segment) is signed by the side of the
 #: data its best-fit circle's centre lies on, i.e. by which way the plot bends
-#: (Paterson, 2011); the published thresholds -- |k'| <= 0.164 (CCRIT), 0.300
-#: (RCRIT), 0.270 (the modified sets of Paterson et al., 2014) -- are on the
+#: (Paterson, 2011); the published thresholds -- |k'| <= 0.164 (Cromwell et al.,
+#: 2015), 0.270 (the curvature variant Paterson et al., 2014 tested) -- are on the
 #: magnitude, and the legacy Thellier GUI tested abs(k) and abs(k') too
 #: (dialogs/thellier_gui_lib.py). Testing the signed value let every strongly
 #: curved plot of negative k' pass (PmagPy/PmagPy#246).
@@ -291,24 +292,44 @@ class Criterion:
 
 @dataclass
 class CriteriaSet:
-    """A named set of specimen- and site-level acceptance criteria."""
+    """A named set of specimen-, sample- and site-level acceptance criteria.
+
+    The sample and site criteria test the statistics of a group mean (N, N
+    samples, the standard deviation in microtesla and in percent). A level
+    with no criteria gives no verdict (``passed`` None), which is not a
+    failure.
+    """
     name: str
     citation: str = ""
     doi: str = ""
     description: str = ""
     specimen: Tuple[Criterion, ...] = ()
     site: Tuple[Criterion, ...] = ()
+    sample: Tuple[Criterion, ...] = ()
 
-    #: site criteria of which passing either one is enough: the scatter of a
+    #: group criteria of which passing either one is enough: the scatter of a
     #: mean may be small in microtesla *or* as a percentage, as the legacy
     #: Thellier GUI applies ``int_abs_sigma`` and ``int_abs_sigma_perc``
-    #: (a mean fails only when it fails both that are set)
+    #: (a mean fails only when it fails both that are set), and as Cromwell et
+    #: al. (2015) and Tauxe et al. (2016) state their site limits
     EITHER = ("sd", "dB_percent")
+
+    def at(self, level: str) -> Tuple[Criterion, ...]:
+        """The criteria of one level: 'specimen', 'sample' or 'site' (a location mean uses 'site')."""
+        if level == "specimen":
+            return self.specimen
+        if level == "sample":
+            return self.sample
+        return self.site
+
+    @property
+    def is_empty(self) -> bool:
+        return not (self.specimen or self.sample or self.site)
 
     def evaluate(self, stats: Dict[str, ps.Stat], level: str = "specimen") -> dict:
         """Test every criterion; report pass / fail / not applicable with reasons."""
         rows, failures, not_applicable = [], [], []
-        for crit in (self.specimen if level == "specimen" else self.site):
+        for crit in self.at(level):
             stat = stats.get(crit.key, ps.Stat(crit.key, None, ps.State.UNDEFINED, "not computed"))
             verdict = crit.test(stat)
             rows.append({"key": crit.key, "criterion": crit.describe(), "value": stat,
@@ -330,21 +351,79 @@ class CriteriaSet:
                 "not_applicable": not_applicable}
 
     def with_criterion(self, key: str, operation: str, value) -> "CriteriaSet":
-        """A copy with one criterion added or replaced (used for the Ziggie option)."""
+        """A copy with one specimen criterion added or replaced (used for the Ziggie option)."""
         kept = tuple(c for c in self.specimen if c.key != key)
         return CriteriaSet(self.name, self.citation, self.doi, self.description,
-                           kept + (Criterion(key, operation, value),), self.site)
+                           kept + (Criterion(key, operation, value),), self.site, self.sample)
+
+    def edited(self, name: str = "Edited", specimen=None, sample=None, site=None,
+               description: str = "") -> "CriteriaSet":
+        """A copy with any of the three levels replaced, as the criteria editor makes it.
+
+        The copy keeps the source's citation only when nothing was changed;
+        once a threshold is edited it is the analyst's set, and its description
+        says what it started from.
+        """
+        spec = tuple(self.specimen if specimen is None else specimen)
+        samp = tuple(self.sample if sample is None else sample)
+        site_ = tuple(self.site if site is None else site)
+        if (spec, samp, site_) == (self.specimen, self.sample, self.site):
+            return self
+        start = f"edited from {self.name}" if not self.is_empty else "set by the analyst"
+        return CriteriaSet(name, "This study", "", description or f"Criteria {start}.",
+                           spec, site_, samp)
 
 
 def _crit(pairs) -> Tuple[Criterion, ...]:
     return tuple(Criterion(k, op, v) for k, op, v in pairs)
 
 
-#: Named criteria sets, each sourced from its publication. Thresholds for
-#: PICRIT03, SELCRIT2, TTA and TTB (and their modified forms) are Table 2 of
-#: Paterson et al. (2014); CCRIT/RCRIT and the site-level limits follow
-#: Cromwell et al. (2015) as tabulated by Sanchez-Moreno et al. (2025).
+#: Named criteria sets, each transcribed from its publication. None is applied
+#: by default: a study is shown without verdicts until the analyst chooses a set
+#: (or the study's own criteria.txt is read). Thresholds for PICRIT03, SELCRIT2,
+#: TTA and TTB and their modified forms are Table 2 of Paterson et al. (2014),
+#: which has no group-level criteria; Leonhardt et al. (2004a, para. 31) state
+#: that ThellierTool supports no criteria on within-site variation, so TTA and
+#: TTB have none here either. Site limits can be added in the criteria editor.
 CRITERIA_SETS: Dict[str, CriteriaSet] = {}
+
+#: the name of the empty set, the one a study starts with
+NO_CRITERIA = "No criteria"
+
+#: the name of the set the criteria editor makes (each study has its own)
+EDITED_CRITERIA = "Edited"
+
+#: names an earlier session may carry, and the set each now means
+CRITERIA_ALIASES = {"None": NO_CRITERIA, "CCRIT": "Cromwell et al. (2015) Table 1"}
+
+
+#: the statistics a group-level (sample or site) criterion can test
+GROUP_CRITERION_KEYS = ("N", "N_samples", "sd", "dB_percent")
+
+
+def criterion_from_text(key: str, operation: str, value) -> Criterion:
+    """A criterion from an edited row: SCAT takes true/false, every other statistic a number.
+
+    Raises:
+        ValueError: an unknown statistic or operation, or a value that is not a number
+            (or, for a Boolean statistic, not true/false).
+    """
+    if key not in ps.CATALOG:
+        raise ValueError(f"{key!r} is not a statistic")
+    if operation not in ("<=", ">=", "<", ">", "="):
+        raise ValueError(f"{operation!r} is not one of <=, >=, <, >, =")
+    if key == "SCAT":
+        text = str(value).strip().lower()
+        if text not in ("true", "false", "t", "f", "1", "0"):
+            raise ValueError(f"SCAT takes true or false, not {value!r}")
+        return Criterion(key, "=", text in ("true", "t", "1"))
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{ps.describe(key).label}: {value!r} is not a number") from None
+    if not np.isfinite(number):
+        raise ValueError(f"{ps.describe(key).label}: {value!r} is not a finite number")
+    return Criterion(key, operation, number)
 
 
 def _register(cs: CriteriaSet) -> CriteriaSet:
@@ -353,57 +432,64 @@ def _register(cs: CriteriaSet) -> CriteriaSet:
 
 
 _register(CriteriaSet(
-    "CCRIT", "Cromwell, Tauxe, Staudigel & Ron (2015)", "10.1016/j.pepi.2014.12.007",
-    "Strict criteria calibrated on historic Hawaiian lavas with known field strength.",
-    _crit([("n", ">=", 4), ("FRAC", ">=", 0.78), ("beta", "<=", 0.1), ("k_prime", "<=", 0.164),
-           ("MAD_Free", "<=", 5), ("DANG", "<=", 10), ("n_pTRM", ">=", 2), ("SCAT", "=", True)]),
-    _crit([("N", ">=", 3), ("sd", "<=", 6.0), ("dB_percent", "<=", 15.0)])))
+    NO_CRITERIA, "", "", "No acceptance criteria: interpretations are listed without verdicts.", (), ()))
 
 _register(CriteriaSet(
-    "RCRIT", "Cromwell, Tauxe, Staudigel & Ron (2015), relaxed variant",
+    "Cromwell et al. (2015) Table 1", "Cromwell, Tauxe, Staudigel & Ron (2015), Table 1",
     "10.1016/j.pepi.2014.12.007",
-    "The relaxed companion to CCRIT, for material that cannot meet the strict thresholds.",
-    _crit([("n", ">=", 4), ("FRAC", ">=", 0.60), ("beta", "<=", 0.1), ("GAP_MAX", "<=", 0.6),
-           ("k_prime", "<=", 0.300), ("MAD_Free", "<=", 12), ("DANG", "<=", 10),
-           ("n_pTRM", ">=", 2), ("SCAT", "=", True)]),
+    "Calibrated on historic Hawaiian lava flows of known field strength. Gap Max is printed "
+    "'>= 0.60' in Table 1; the text gives it as an upper limit of 0.6.",
+    _crit([("SCAT", "=", True), ("FRAC", ">=", 0.78), ("GAP_MAX", "<=", 0.6), ("beta", "<=", 0.1),
+           ("MAD_Free", "<=", 5), ("DANG", "<=", 10), ("k_prime", "<=", 0.164)]),
+    _crit([("N", ">=", 3), ("sd", "<=", 4.0), ("dB_percent", "<=", 10.0)])))
+
+_register(CriteriaSet(
+    "CCRIT (Tauxe et al., 2016)", "Tauxe, Shaar, Jonestrask, Swanson-Hysell, Minnett, Koppers, "
+    "Constable, Jarboe, Gaastra & Fairchild (2016), Table 2", "10.1002/2016GC006307",
+    "CCRIT as tabulated in Table 2; site: at least three results within 6 uT or 15 % (text "
+    "under Table 2).",
+    _crit([("n", ">=", 4), ("FRAC", ">=", 0.78), ("beta", "<=", 0.1), ("MAD_Free", "<=", 5),
+           ("DANG", "<=", 10), ("n_pTRM", ">=", 2), ("SCAT", "=", True)]),
     _crit([("N", ">=", 3), ("sd", "<=", 6.0), ("dB_percent", "<=", 15.0)])))
 
 _register(CriteriaSet(
-    "TTA", "Leonhardt, Heunemann & Krasa (2004), ThellierTool v4.22 class A",
-    "10.1029/2004GC000807", "The ThellierTool class A defaults.",
+    "TTA", "Leonhardt, Heunemann & Krasa (2004a), ThellierTool v4.22 class A, as tabulated in "
+    "Paterson et al. (2014) Table 2", "10.1029/2004GC000807",
+    "The ThellierTool class A defaults. No site criteria: ThellierTool has none.",
     _crit([("n", ">=", 5), ("f", ">=", 0.5), ("beta", "<=", 0.1), ("q", ">=", 5),
            ("MAD_Anc", "<=", 6), ("alpha", "<=", 15), ("dCK", "<=", 5), ("delta_pal", "<=", 5),
-           ("dTR", "<=", 10), ("delta_t_star", "<=", 3)]),
-    _crit([("N", ">=", 3), ("sd", "<=", 8.0), ("dB_percent", "<=", 25.0)])))
+           ("dTR", "<=", 10), ("delta_t_star", "<=", 3)]), ()))
 
 _register(CriteriaSet(
-    "TTB", "Leonhardt, Heunemann & Krasa (2004), ThellierTool v4.22 class B",
-    "10.1029/2004GC000807", "The ThellierTool class B defaults.",
-    _crit([("n", ">=", 5), ("f", ">=", 0.3), ("beta", "<=", 0.15), ("MAD_Anc", "<=", 15),
-           ("alpha", "<=", 15), ("dCK", "<=", 7), ("delta_pal", "<=", 10), ("dTR", "<=", 20),
-           ("delta_t_star", "<=", 99)]),
-    _crit([("N", ">=", 3), ("sd", "<=", 8.0), ("dB_percent", "<=", 25.0)])))
+    "TTB", "Leonhardt, Heunemann & Krasa (2004a), ThellierTool v4.22 class B, as tabulated in "
+    "Paterson et al. (2014) Table 2", "10.1029/2004GC000807",
+    "The ThellierTool class B defaults. No site criteria: ThellierTool has none.",
+    _crit([("n", ">=", 5), ("f", ">=", 0.3), ("beta", "<=", 0.15), ("q", ">=", 0),
+           ("MAD_Anc", "<=", 15), ("alpha", "<=", 15), ("dCK", "<=", 7), ("delta_pal", "<=", 10),
+           ("dTR", "<=", 20), ("delta_t_star", "<=", 99)]), ()))
 
 _register(CriteriaSet(
     "TTA (modified)", "Paterson, Tauxe, Biggin, Shaar & Jonestrask (2014), Table 2",
     "10.1002/2013GC005135",
-    "TTA with thresholds relaxed to the 95th percentile of ideal single-domain behaviour.",
+    "TTA with thresholds relaxed to the 95th percentile of ideal single-domain behaviour. "
+    "Paterson et al. also tested adding |k'| <= 0.270, which can be added in the editor.",
     _crit([("n", ">=", 5), ("f", ">=", 0.35), ("beta", "<=", 0.1), ("q", ">=", 5),
            ("MAD_Anc", "<=", 6), ("alpha", "<=", 15), ("dCK", "<=", 7), ("delta_pal", "<=", 10),
-           ("dTR", "<=", 10), ("delta_t_star", "<=", 9), ("k_prime", "<=", 0.270)]),
-    _crit([("N", ">=", 3), ("sd", "<=", 8.0), ("dB_percent", "<=", 25.0)])))
+           ("dTR", "<=", 10), ("delta_t_star", "<=", 9)]), ()))
 
 _register(CriteriaSet(
     "TTB (modified)", "Paterson et al. (2014), Table 2", "10.1002/2013GC005135",
-    "TTB with thresholds relaxed to the 99th percentile of ideal single-domain behaviour.",
-    _crit([("n", ">=", 5), ("f", ">=", 0.35), ("beta", "<=", 0.15), ("MAD_Anc", "<=", 15),
-           ("alpha", "<=", 15), ("dCK", "<=", 9), ("delta_pal", "<=", 18), ("dTR", "<=", 20),
-           ("delta_t_star", "<=", 99), ("k_prime", "<=", 0.270)]),
-    _crit([("N", ">=", 3), ("sd", "<=", 8.0), ("dB_percent", "<=", 25.0)])))
+    "TTB with thresholds relaxed to the 99th percentile of ideal single-domain behaviour. "
+    "Paterson et al. also tested adding |k'| <= 0.270, which can be added in the editor.",
+    _crit([("n", ">=", 5), ("f", ">=", 0.35), ("beta", "<=", 0.15), ("q", ">=", 0),
+           ("MAD_Anc", "<=", 15), ("alpha", "<=", 15), ("dCK", "<=", 9), ("delta_pal", "<=", 18),
+           ("dTR", "<=", 20), ("delta_t_star", "<=", 99)]), ()))
 
 _register(CriteriaSet(
-    "PICRIT03", "Kissel & Laj (2004)", "10.1016/j.pepi.2003.11.006",
-    "PICRIT-03, without the alpha' criterion (which needs an independent direction).",
+    "PICRIT03", "Kissel & Laj (2004), as tabulated in Paterson et al. (2014) Table 2",
+    "10.1016/j.pepi.2004.06.010",
+    "PICRIT-03, without the alpha' criterion (which needs an independent direction), as "
+    "Paterson et al. (2014) applied it.",
     _crit([("n", ">=", 4), ("f", ">=", 0.35), ("beta", "<=", 0.1), ("q", ">=", 2),
            ("MAD_Anc", "<=", 7), ("n_pTRM", ">=", 3), ("DRAT", "<=", 7), ("CDRAT", "<=", 10)]),
     ()))
@@ -412,12 +498,12 @@ _register(CriteriaSet(
     "PICRIT03 (modified)", "Paterson et al. (2014), Table 2", "10.1002/2013GC005135",
     "PICRIT-03 with DRAT and CDRAT relaxed to ideal single-domain behaviour.",
     _crit([("n", ">=", 4), ("f", ">=", 0.35), ("beta", "<=", 0.1), ("q", ">=", 2),
-           ("MAD_Anc", "<=", 7), ("n_pTRM", ">=", 3), ("DRAT", "<=", 10), ("CDRAT", "<=", 11),
-           ("k_prime", "<=", 0.270)]), ()))
+           ("MAD_Anc", "<=", 7), ("n_pTRM", ">=", 3), ("DRAT", "<=", 10), ("CDRAT", "<=", 11)]),
+    ()))
 
 _register(CriteriaSet(
-    "SELCRIT2", "Biggin, Perrin & Dekkers (2007)", "10.1016/j.epsl.2007.05.016",
-    "SELCRIT2 as used for the Thellier database compilations.",
+    "SELCRIT2", "Biggin, Perrin & Dekkers (2007), as tabulated in Paterson et al. (2014) Table 2",
+    "10.1016/j.epsl.2007.03.017", "SELCRIT2 as used for the Thellier database compilations.",
     _crit([("n", ">=", 4), ("f", ">=", 0.15), ("beta", "<=", 0.1), ("q", ">=", 1),
            ("MAD_Anc", "<=", 15), ("alpha", "<=", 15), ("DRAT", "<=", 10),
            ("DRAT_tail", "<=", 10)]), ()))
@@ -427,13 +513,10 @@ _register(CriteriaSet(
     "SELCRIT2 with the minimum NRM fraction raised to 0.35.",
     _crit([("n", ">=", 4), ("f", ">=", 0.35), ("beta", "<=", 0.1), ("q", ">=", 1),
            ("MAD_Anc", "<=", 15), ("alpha", "<=", 15), ("DRAT", "<=", 10),
-           ("DRAT_tail", "<=", 10), ("k_prime", "<=", 0.270)]), ()))
+           ("DRAT_tail", "<=", 10)]), ()))
 
-_register(CriteriaSet(
-    "None", "", "", "No acceptance criteria: every interpretation is listed as it is.", (), ()))
-
-#: the criteria set the application starts with
-DEFAULT_CRITERIA = "CCRIT"
+#: the criteria set a study starts with when it has no criteria table of its own
+DEFAULT_CRITERIA = NO_CRITERIA
 
 #: how far a .redo's temperature may be from a real step before it is reported (K)
 REDO_STEP_TOLERANCE = 1.0
@@ -445,9 +528,9 @@ ZIGGIE_CRITERION = Criterion("Ziggie", "<=", ps.ZIGGIE_CRITERION)
 #: each with the material and protocol it was calibrated on
 CURVATURE_PRESETS = {
     "strict (|k| <= 0.164)": (0.164, "Paterson (2011), from 38 specimens of known grain size; "
-                                     "adopted by CCRIT for glassy basalt", "10.1029/2011JB008369"),
-    "relaxed (|k| <= 0.270)": (0.270, "Paterson (2011) relaxed threshold; used by RCRIT and by the "
-                                      "modified criteria sets of Paterson et al. (2014)",
+                                     "adopted by Cromwell et al. (2015)", "10.1029/2011JB008369"),
+    "relaxed (|k| <= 0.270)": (0.270, "Paterson (2011) relaxed threshold; tested with the "
+                                      "modified criteria sets by Paterson et al. (2014)",
                                "10.1029/2011JB008369"),
     "none": (None, "no curvature criterion", ""),
 }
@@ -648,12 +731,24 @@ def _lab_field(steps: pd.DataFrame, warnings: Optional[list] = None,
                         f"cannot be tesla; MagIC records it in T (40 uT is 4e-05), so every "
                         f"intensity of this specimen is wrong by the unit's factor")
     if len(infield):
-        phi = pd.to_numeric(infield["field_phi"], errors="coerce")
-        theta = pd.to_numeric(infield["field_theta"], errors="coerce")
-        known = phi.notna() & theta.notna()
-        if known.any():
-            direction = ps.dir_to_cart(float(phi[known].mode().iloc[0]),
-                                       float(theta[known].mode().iloc[0]), 1.0)
+        # the commonest (phi, theta) pair, not the commonest phi and the
+        # commonest theta taken apart, which can be a direction never applied.
+        # In the original Thellier-Thellier protocol the pTRM is the half
+        # difference first - second of each antiparallel pair, so its field is
+        # the first step's
+        antiparallel = _antiparallel_pairs(steps)
+        if antiparallel:
+            orientations = [(first["field_phi"], first["field_theta"])
+                            for first, _ in antiparallel.values()]
+        else:
+            orientations = list(zip(infield["field_phi"], infield["field_theta"]))
+        known = [(round(float(phi), 6), round(float(theta), 6)) for phi, theta in orientations
+                 if np.isfinite(to_float(phi)) and np.isfinite(to_float(theta))]
+        if known:
+            # Counter keeps first-seen order among equal counts, so a tie goes
+            # to the orientation measured first
+            phi, theta = Counter(known).most_common(1)[0][0]
+            direction = ps.dir_to_cart(phi, theta, 1.0)
         else:
             direction = None
             if warnings is not None:
@@ -808,17 +903,59 @@ def build_arai(steps: pd.DataFrame, warnings: Optional[list] = None) -> Optional
             return default
         below = [k for k, t in enumerate(temps) if t <= peak]
         return below[-1] if below else default
+    # The state a check is compared with is the specimen's state just before it,
+    # which a quality flag does not change: a flag takes a measurement out of the
+    # fit, but the heating happened and the vector is still the best estimate of
+    # the remanence the specimen carried. Falling back to an earlier zero-field
+    # step instead would difference the check against a step holding more NRM
+    # and make an unaltered specimen look altered.
+    last_zero_flagged = False
+    last_main_kind = None        # the kind of the last NRM, Z, tail or I step
+    previous = None              # the row measured immediately before, of any kind
+
+    def field_direction(row: dict) -> Optional[np.ndarray]:
+        phi, theta = row.get("field_phi"), row.get("field_theta")
+        if phi is None or theta is None or not (np.isfinite(phi) and np.isfinite(theta)):
+            return None
+        return ps.dir_to_cart(float(phi), float(theta), 1.0)
+
     for row in sorted(records, key=lambda r: r["sequence"]):
         vec = np.array([row["x"], row["y"], row["z"]], dtype=float)
         kind, temp, bad = row["kind"], float(row["treat_temp"]), row["quality"] == "b"
         if kind == STEP_PTRM and temp in index_of:
+            here = field_direction(row)
+            before = None if previous is None else field_direction(previous)
+            antiparallel_previous = (previous is not None and previous["kind"] in (STEP_I, STEP_PTRM)
+                                     and here is not None and before is not None
+                                     and float(np.dot(here, before)) < -0.9)
             if bad:
                 notes.append(f"{temp - KELVIN_OFFSET:.0f}°C pTRM check: flagged bad, left out")
+            elif antiparallel_previous:
+                # Thellier-Thellier: the check is made in the field antiparallel to
+                # the step before it, so it reverses the pTRM below its temperature
+                # and the half difference is the pTRM regained
+                prev_vec = np.array([previous["x"], previous["y"], previous["z"]], dtype=float)
+                diff = (vec - prev_vec) / 2.0
+                ptrm.append(ps.PtrmCheck(i=index_of[temp], j=peak_index(index_of[temp]),
+                                         x=float(np.linalg.norm(diff)), vector=diff))
+                check_rows[STEP_PTRM].append(int(row["sequence"]))
+            elif last_main_kind == STEP_I:
+                # after an in-field step the blocking range below the check
+                # temperature already holds a pTRM in the same field, so the check
+                # re-acquires it and the difference from a zero-field state is
+                # not the check's pTRM; Intensity does not compute it
+                notes.append(f"{temp - KELVIN_OFFSET:.0f}°C pTRM check: measured after an in-field "
+                             f"step in the same field, with no zero-field step between, so it "
+                             f"cannot be compared with the pTRM of the Arai plot; left out")
             elif last_zero_vec is not None:
                 diff = vec - last_zero_vec
                 ptrm.append(ps.PtrmCheck(i=index_of[temp], j=peak_index(index_of[temp]),
                                          x=float(np.linalg.norm(diff)), vector=diff))
                 check_rows[STEP_PTRM].append(int(row["sequence"]))
+                if last_zero_flagged:
+                    notes.append(f"{temp - KELVIN_OFFSET:.0f}°C pTRM check: compared with the "
+                                 f"zero-field step before it, which is flagged bad; the flag "
+                                 f"leaves that step out of the fit, not out of the check")
         elif kind == STEP_TAIL and temp in index_of:
             if bad:
                 notes.append(f"{temp - KELVIN_OFFSET:.0f}°C tail check: flagged bad, left out")
@@ -834,12 +971,17 @@ def build_arai(steps: pd.DataFrame, warnings: Optional[list] = None) -> Optional
                 add.append(ps.AdditivityCheck(i=index_of[temp], j=peak_index(index_of[temp]),
                                               x=float(np.linalg.norm(star)), vector=star))
                 check_rows[STEP_ADD].append(int(row["sequence"]))
-        if kind in (STEP_NRM, STEP_Z, STEP_I) and not bad:
+        # flagged steps update the state too (see above): the specimen was heated
+        if kind in (STEP_NRM, STEP_Z, STEP_I):
             peak = temp if peak is None else max(peak, temp)
-        if kind in (STEP_NRM, STEP_Z, STEP_TAIL) and not bad:
+        if kind in (STEP_NRM, STEP_Z, STEP_TAIL):
             last_zero_vec = vec
-        if kind == STEP_I and not bad:
+            last_zero_flagged = bad
+            last_main_kind = kind
+        if kind == STEP_I:
             last_infield_vec[temp] = vec
+            last_main_kind = kind
+        previous = row
 
     protocol = _protocol_of(labels, tail, add)
     if warnings is not None:
@@ -849,6 +991,21 @@ def build_arai(steps: pd.DataFrame, warnings: Optional[list] = None) -> Optional
                     steps=labels, rows=rows, ptrm_checks=ptrm, tail_checks=tail,
                     additivity_checks=add, check_rows=check_rows, dropped=notes,
                     protocol=protocol)
+
+
+def pTRM_opposes_field(arai: AraiData, direction: np.ndarray) -> bool:
+    """Whether the pTRM gained points away from the recorded laboratory field (more than 90 degrees).
+
+    A pTRM is acquired along the applied field, deflected only by anisotropy, so
+    the sum of the pTRM vectors makes an obtuse angle with the field only when
+    the recorded direction (or the sign of the moments) is wrong.
+    """
+    if arai.trm_vectors is None or len(arai.trm_vectors) < 2:
+        return False
+    total = np.sum(np.asarray(arai.trm_vectors, dtype=float), axis=0)
+    if not np.all(np.isfinite(total)) or not np.linalg.norm(total):
+        return False
+    return float(np.dot(total, direction)) < 0
 
 
 def _antiparallel_pairs(steps: pd.DataFrame) -> Dict[float, Tuple[pd.Series, pd.Series]]:
@@ -926,8 +1083,18 @@ def parse_aniso_s(text) -> Optional[List[float]]:
 
 
 def anisotropy_from_specimens_table(spec_df: Optional[pd.DataFrame], specimen: str,
-                                    prefer: str = "AARM") -> Optional[dict]:
-    """Read a stored anisotropy tensor (``aniso_s``) from the specimens table.
+                                    prefer: str = "AARM",
+                                    notes: Optional[list] = None) -> Optional[dict]:
+    """Read a stored remanence-anisotropy tensor (``aniso_s``) from the specimens table.
+
+    Only a TRM or ARM anisotropy tensor in specimen coordinates can correct a
+    paleointensity. A row is used when its ``aniso_type`` is ATRM or AARM (or,
+    when the type is blank, its method codes say LP-AN-TRM or LP-AN-ARM), and
+    its ``aniso_tilt_correction`` is -1. A blank frame is taken to be specimen
+    coordinates, which is how the legacy Thellier GUI wrote its tensors, and
+    the tensor is marked ``frame_assumed``. Every other row (AMS, an untyped
+    tensor, a geographic or tilt-corrected frame) is left out, and named in
+    ``notes`` with the reason.
 
     A specimen with both an ATRM and an AARM row gets the ``prefer`` one,
     with the other kept in ``alternatives``, as
@@ -942,12 +1109,30 @@ def anisotropy_from_specimens_table(spec_df: Optional[pd.DataFrame], specimen: s
         if s6 is None:
             continue
         kind = str(row.get("aniso_type", "") or "").strip().upper()
-        kind = kind if kind in ("ATRM", "AARM") else (kind or "ATRM")
+        if is_null(row.get("aniso_type")):
+            kind = ""
+        if not kind:
+            codes = set(split_codes(row.get("method_codes", "") or ""))
+            kind = "ATRM" if CODE_ANISO_TRM in codes else "AARM" if CODE_ANISO_ARM in codes else ""
+        if kind not in ("ATRM", "AARM"):
+            if notes is not None:
+                what = f"an {kind} tensor" if kind else "a tensor with no aniso_type (and no LP-AN-TRM or LP-AN-ARM code)"
+                notes.append(f"{specimen}: the specimens table holds {what}; only an ATRM or AARM "
+                             f"tensor can correct a paleointensity, so it is not used")
+            continue
+        frame = to_float(row.get("aniso_tilt_correction"))
+        if np.isfinite(frame) and frame != -1:
+            if notes is not None:
+                name = {0.0: "geographic", 100.0: "tilt-corrected"}.get(frame, f"{frame:g}")
+                notes.append(f"{specimen}: the stored {kind} tensor is in {name} coordinates "
+                             f"(aniso_tilt_correction {frame:g}); the correction needs it in specimen "
+                             f"coordinates (-1), so it is not used")
+            continue
         found.setdefault(kind, {"s": s6, "type": kind, "alteration": to_float(row.get("aniso_alt")),
-                                "source": "specimens table"})
+                                "source": "specimens table", "frame_assumed": not np.isfinite(frame)})
     if not found:
         return None
-    order = [prefer] + [k for k in ("AARM", "ATRM") if k != prefer] + sorted(found)
+    order = [prefer] + [k for k in ("AARM", "ATRM") if k != prefer]
     kind = next(k for k in order if k in found)
     chosen = dict(found[kind])
     others = {k: v for k, v in found.items() if k != kind}
@@ -956,9 +1141,16 @@ def anisotropy_from_specimens_table(spec_df: Optional[pd.DataFrame], specimen: s
     return chosen
 
 
-def _vector(rec) -> Optional[np.ndarray]:
+def _vector(rec, intensity_column: str = "magn_moment") -> Optional[np.ndarray]:
+    """The measurement's vector, its length read from ``intensity_column``.
+
+    The anisotropy, NLT and cooling-rate corrections are all ratios of
+    moments, so any one intensity column serves, as long as it is the one the
+    specimen's measurements record (``magn_mass`` or ``magn_volume`` where
+    there is no ``magn_moment``).
+    """
     dec, inc = to_float(rec.get("dir_dec")), to_float(rec.get("dir_inc"))
-    mom = to_float(rec.get("magn_moment"))
+    mom = to_float(rec.get(intensity_column))
     if np.isnan(dec) or np.isnan(inc) or np.isnan(mom):
         return None
     return ps.dir_to_cart(dec, inc, mom)
@@ -973,7 +1165,8 @@ def _position_index(phi: float, theta: float, n_pos: int = 6) -> Optional[int]:
 
 
 def atrm_from_measurements(meas: pd.DataFrame, specimen: str,
-                           thellier_steps: Optional[pd.DataFrame] = None) -> Optional[dict]:
+                           thellier_steps: Optional[pd.DataFrame] = None,
+                           intensity_column: str = "magn_moment") -> Optional[dict]:
     """Fit an ATRM tensor from the six-position LP-AN-TRM block.
 
     Each position is measured after a zero-field baseline, which is subtracted
@@ -1000,7 +1193,7 @@ def atrm_from_measurements(meas: pd.DataFrame, specimen: str,
         if field != 0 and temp != KELVIN_OFFSET:
             atrm_temp = temp
         if field == 0 and temp != KELVIN_OFFSET:
-            vec = _vector(rec)
+            vec = _vector(rec, intensity_column)
             if vec is not None:
                 baselines.append(vec)
     if not baselines and thellier_steps is not None and np.isfinite(atrm_temp):
@@ -1014,7 +1207,7 @@ def atrm_from_measurements(meas: pd.DataFrame, specimen: str,
     for _, rec in rows.iterrows():
         if to_float(rec.get("treat_dc_field"), 0.0) == 0:
             continue
-        vec = _vector(rec)
+        vec = _vector(rec, intensity_column)
         if vec is None:
             continue
         vec = vec - baseline
@@ -1047,7 +1240,8 @@ def atrm_from_measurements(meas: pd.DataFrame, specimen: str,
             "n_positions": 6, "baseline_subtracted": bool(baselines), "source": "measurements"}
 
 
-def aarm_from_measurements(meas: pd.DataFrame, specimen: str) -> Optional[dict]:
+def aarm_from_measurements(meas: pd.DataFrame, specimen: str,
+                           intensity_column: str = "magn_moment") -> Optional[dict]:
     """Fit an AARM tensor from a 6-, 9- or 15-position LP-AN-ARM block.
 
     Each position is a pair of measurements: an AF demagnetisation (the
@@ -1066,9 +1260,9 @@ def aarm_from_measurements(meas: pd.DataFrame, specimen: str) -> Optional[dict]:
     step_num = (pd.to_numeric(rows["treat_step_num"], errors="coerce")
                 if "treat_step_num" in rows.columns else pd.Series(np.nan, index=rows.index))
     if step_num.notna().all():
-        moments = _aarm_moments_by_step_number(rows.assign(_n=step_num))
+        moments = _aarm_moments_by_step_number(rows.assign(_n=step_num), intensity_column)
     else:
-        moments = _aarm_moments_by_order(rows)
+        moments = _aarm_moments_by_order(rows, intensity_column)
     if moments is None:
         return None
     n_pos = len(moments)
@@ -1084,7 +1278,8 @@ def aarm_from_measurements(meas: pd.DataFrame, specimen: str) -> Optional[dict]:
             "n_positions": n_pos, "baseline_subtracted": True, "source": "measurements"}
 
 
-def _aarm_moments_by_step_number(rows: pd.DataFrame) -> Optional[List[np.ndarray]]:
+def _aarm_moments_by_step_number(rows: pd.DataFrame,
+                                 intensity_column: str = "magn_moment") -> Optional[List[np.ndarray]]:
     """AARM position moments (ARM minus baseline) paired by ``treat_step_num``: 1-2, 3-4, ..."""
     rows = rows.sort_values("_n", kind="stable")
     n_pos = {12: 6, 18: 9, 30: 15}.get(len(rows))
@@ -1096,21 +1291,22 @@ def _aarm_moments_by_step_number(rows: pd.DataFrame) -> Optional[List[np.ndarray
         arm = rows[rows["_n"] == i * 2 + 2]
         if len(base) == 0 or len(arm) == 0:
             return None
-        b, a = _vector(base.iloc[0]), _vector(arm.iloc[0])
+        b, a = _vector(base.iloc[0], intensity_column), _vector(arm.iloc[0], intensity_column)
         if b is None or a is None:
             return None
         moments.append(a - b)
     return moments
 
 
-def _aarm_moments_by_order(rows: pd.DataFrame) -> Optional[List[np.ndarray]]:
+def _aarm_moments_by_order(rows: pd.DataFrame,
+                           intensity_column: str = "magn_moment") -> Optional[List[np.ndarray]]:
     """AARM position moments read in measurement order, each ARM less the zero-field step before it."""
     if "sequence" in rows.columns and pd.to_numeric(rows["sequence"], errors="coerce").notna().all():
         rows = rows.assign(_order=pd.to_numeric(rows["sequence"], errors="coerce")).sort_values(
             "_order", kind="stable")
     pairs, baseline = [], None
     for _, rec in rows.iterrows():
-        vec = _vector(rec)
+        vec = _vector(rec, intensity_column)
         if vec is None:
             return None
         if to_float(rec.get("treat_dc_field"), 0.0) == 0:
@@ -1146,7 +1342,8 @@ def _normalised(s6) -> List[float]:
 
 def anisotropy_from_measurements(meas: pd.DataFrame, specimen: str,
                                  thellier_steps: Optional[pd.DataFrame] = None,
-                                 prefer: str = "AARM") -> Optional[dict]:
+                                 prefer: str = "AARM",
+                                 intensity_column: str = "magn_moment") -> Optional[dict]:
     """The specimen's anisotropy tensor, with the alternatives kept alongside.
 
     When a specimen has both an ATRM and an AARM experiment the AARM tensor is
@@ -1154,10 +1351,10 @@ def anisotropy_from_measurements(meas: pd.DataFrame, specimen: str,
     ``alternatives`` so that the Corrections pane can offer it.
     """
     found = {}
-    atrm = atrm_from_measurements(meas, specimen, thellier_steps)
+    atrm = atrm_from_measurements(meas, specimen, thellier_steps, intensity_column)
     if atrm:
         found["ATRM"] = atrm
-    aarm = aarm_from_measurements(meas, specimen)
+    aarm = aarm_from_measurements(meas, specimen, intensity_column)
     if aarm:
         found["AARM"] = aarm
     if not found:
@@ -1170,7 +1367,8 @@ def anisotropy_from_measurements(meas: pd.DataFrame, specimen: str,
 
 
 def cooling_rate_from_measurements(meas: pd.DataFrame, specimen: str,
-                                   ancient_rate_k_per_myr: float) -> Optional[dict]:
+                                   ancient_rate_k_per_myr: float,
+                                   intensity_column: str = "magn_moment") -> Optional[dict]:
     """Cooling-rate correction from the LP-CR-TRM block of one specimen.
 
     The laboratory cooling rate of each step is recorded in the measurement
@@ -1190,7 +1388,7 @@ def cooling_rate_from_measurements(meas: pd.DataFrame, specimen: str,
         for k, token in enumerate(desc):
             if token == "K/min" and k:
                 rate = to_float(desc[k - 1])
-        mom = to_float(rec.get("magn_moment"))
+        mom = to_float(rec.get(intensity_column))
         if np.isnan(mom):
             continue
         if "LT-T-Z" in codes:
@@ -1211,7 +1409,8 @@ def cooling_rate_from_measurements(meas: pd.DataFrame, specimen: str,
     return result
 
 
-def nlt_from_measurements(meas: pd.DataFrame, specimen: str) -> Optional[dict]:
+def nlt_from_measurements(meas: pd.DataFrame, specimen: str,
+                          intensity_column: str = "magn_moment") -> Optional[dict]:
     """Fit the non-linear TRM coefficients from the LP-TRM acquisition block."""
     rows = meas[(meas["specimen"].astype(str) == str(specimen)) &
                 meas["method_codes"].fillna("").astype(str).str.contains(CODE_TRM_ACQUISITION, regex=False)]
@@ -1223,7 +1422,7 @@ def nlt_from_measurements(meas: pd.DataFrame, specimen: str) -> Optional[dict]:
         if not (codes & set(CODES_I)):
             continue
         b = to_float(rec.get("treat_dc_field"))
-        m = to_float(rec.get("magn_moment"))
+        m = to_float(rec.get(intensity_column))
         if np.isnan(b) or np.isnan(m) or b <= 0:
             continue
         fields.append(b)
@@ -1265,11 +1464,100 @@ def criteria_columns() -> Dict[str, Tuple[str, str]]:
             continue
         if spec.category == "Group":
             out.setdefault("sites." + spec.magic_column, ("site", key))
+            out.setdefault("samples." + spec.magic_column, ("sample", key))
         else:
             out.setdefault("specimens." + spec.magic_column, ("specimen", key))
     out.setdefault("specimens.int_mad", ("specimen", "MAD_Free"))
     out.setdefault("specimens.int_scat", ("specimen", "SCAT"))
     return out
+
+
+#: the MagIC criterion code of each level, as the legacy Thellier GUI writes them
+CRITERION_CODES = {"specimen": "IE-SPEC", "sample": "IE-SAMP", "site": "IE-SITE"}
+LEVEL_TABLES = {"specimen": "specimens", "sample": "samples", "site": "sites"}
+
+
+def criteria_from_table(table: Optional[pd.DataFrame], name: str = "This study"
+                        ) -> Tuple[Optional[CriteriaSet], List[str]]:
+    """A criteria set from MagIC 3 ``criteria`` rows, and the intensity columns it could not use.
+
+    Specimen (``specimens.*``), sample (``samples.*``) and site (``sites.*``)
+    paleointensity criteria are read: ``table_column``, ``criterion_operation``
+    and ``criterion_value``, as the legacy Thellier GUI writes them
+    (``pmag.write_criteria_to_file``). A value of -999, the legacy "not set",
+    is passed over; values in tesla are converted to the microtesla the
+    statistics are in; a Boolean value is tested with '='. Returns
+    ``(None, unread)`` when no criterion can be read.
+    """
+    if table is None or "table_column" not in table.columns:
+        return None, []
+    column_to_key = criteria_columns()
+    levels: Dict[str, List[Criterion]] = {"specimen": [], "sample": [], "site": []}
+    unread: List[str] = []
+    for _, row in table.iterrows():
+        column = str(row.get("table_column", "")).strip()
+        level_key = column_to_key.get(column)
+        if level_key is None:
+            # an intensity criterion this core does not test is reported, not dropped without a word
+            if ".int_" in column and str(row.get("criterion_value", "")).strip() not in ("-999", ""):
+                unread.append(column)
+            continue
+        level, key = level_key
+        op = str(row.get("criterion_operation", "")).strip() or "<="
+        raw = str(row.get("criterion_value", "")).strip()
+        value: float | bool
+        if raw.lower() in ("true", "false", "t", "f"):
+            value = raw.lower() in ("true", "t")
+            op = "="
+        else:
+            try:
+                value = float(raw)
+            except ValueError:
+                unread.append(column)
+                continue
+            if value == -999:
+                continue
+            value = value / MAGIC_UNIT_SCALE.get(key, 1.0)
+        levels[level].append(Criterion(key, op, value))
+    if not any(levels.values()):
+        return None, unread
+    citation = "This study"
+    if "citations" in table.columns and table["citations"].notna().any():
+        citation = str(table["citations"].dropna().iloc[0])
+    cs = CriteriaSet(name, citation, "", "Applied from this study's criteria.txt.",
+                     tuple(levels["specimen"]), tuple(levels["site"]),
+                     tuple(levels["sample"]))
+    return cs, unread
+
+
+def criteria_to_table(criteria: CriteriaSet) -> pd.DataFrame:
+    """MagIC 3 ``criteria`` rows of a set, in the legacy Thellier GUI's format.
+
+    One row per criterion: ``criterion`` IE-SPEC, IE-SAMP or IE-SITE,
+    ``table_column`` (e.g. ``specimens.int_b_beta``), ``criterion_operation``,
+    ``criterion_value`` (tesla for intensities; 'True'/'False' for SCAT),
+    ``description`` and ``citations``. :func:`criteria_from_table` reads it back.
+    """
+    rows = []
+    for level in ("specimen", "sample", "site"):
+        for crit in criteria.at(level):
+            spec = ps.describe(crit.key)
+            if not spec.magic_column:
+                continue
+            if isinstance(crit.value, bool):
+                value = "True" if crit.value else "False"
+            else:
+                value = f"{crit.value * MAGIC_UNIT_SCALE.get(crit.key, 1.0):g}"
+            rows.append({"criterion": CRITERION_CODES[level],
+                         "table_column": f"{LEVEL_TABLES[level]}.{spec.magic_column}",
+                         "criterion_operation": crit.operation,
+                         "criterion_value": value,
+                         "description": f"{criteria.name}: {spec.definition}"
+                                        + (" Tested on the magnitude." if crit.key in MAGNITUDE_CRITERIA
+                                           else ""),
+                         "citations": criteria.citation or "This study"})
+    return pd.DataFrame(rows, columns=["criterion", "table_column", "criterion_operation",
+                                       "criterion_value", "description", "citations"])
 
 
 # ---------------------------------------------------------------------------
@@ -1292,6 +1580,10 @@ class PintData:
         self.criteria: CriteriaSet = CRITERIA_SETS[DEFAULT_CRITERIA]
         #: this study's own criteria table as a set ("This study"), when it has one that is not a preset
         self.study_criteria: Optional[CriteriaSet] = None
+        #: True when the criteria applied on opening came from the study's own criteria.txt
+        self.criteria_from_study_table = False
+        #: the analyst's own criteria, made in the criteria editor (:meth:`edit_criteria`)
+        self.edited_criteria: Optional[CriteriaSet] = None
         self.warnings: List[str] = []
         self.anisotropy: Dict[str, dict] = {}
         self.nlt: Dict[str, dict] = {}
@@ -1304,6 +1596,10 @@ class PintData:
         #: specimens' choices differ and none has been chosen for the whole study (a new
         #: interpretation then gets "use if available")
         self.correction_settings: Dict[str, object] = {kind: None for kind in CORRECTION_KINDS}
+        #: with criteria active, write result_quality 'b' for an interpretation that fails
+        #: them (as the legacy Thellier GUI does), naming the failures in its description;
+        #: with no criteria, or with this off, only the analyst's flag decides
+        self.criteria_set_quality: bool = True
         self._build()
 
     # ----- construction ----------------------------------------------------
@@ -1353,6 +1649,7 @@ class PintData:
         site_df = self._table("sites")
         self.hierarchy = mp.build_hierarchy(meas, spec_df, samp_df, site_df)
         self.site_coords = mp.build_site_coords(site_df, samp_df, self.warnings)
+        self.sample_coords = self._sample_coords(samp_df)
         self.sample_cooling_rate = self._sample_cooling_rates(samp_df)
 
         # each sample's rows, grouped once; its orientation is worked out once, however many
@@ -1365,7 +1662,7 @@ class PintData:
 
         pi_rows = paleointensity_rows(meas)
         microwave_only = []
-        no_direction, bad_unit = [], []
+        no_direction, bad_unit, reversed_field = [], [], []
         for name, spec_meas in pi_rows.groupby("specimen", sort=False):
             if _is_microwave(spec_meas):
                 microwave_only.append(name)
@@ -1386,6 +1683,8 @@ class PintData:
             if arai is None or arai.n < 2:
                 self.warnings.append(f"{name}: no usable Arai points")
                 continue
+            if direction is not None and pTRM_opposes_field(arai, direction):
+                reversed_field.append(name)
             if sample and str(sample) not in orientations:
                 own = sample_rows.get(str(sample))
                 orientations[str(sample)] = mp.orientation_from_rows(own, sample, None, self.warnings) \
@@ -1406,6 +1705,13 @@ class PintData:
                 f"{len(bad_unit)} specimens record a laboratory field (treat_dc_field) that cannot be in "
                 f"tesla, e.g. {', '.join(bad_unit[:3])}: MagIC records it in T (40 uT is 4e-05), so "
                 f"their intensities are wrong by the unit's factor")
+        if reversed_field:
+            self.warnings.append(
+                f"{len(reversed_field)} specimens acquired their pTRM against the laboratory field "
+                f"their measurements record (treat_dc_field_phi/theta), e.g. "
+                f"{', '.join(reversed_field[:3])}: the recorded direction is probably reversed, so "
+                f"theta, gamma, delta_t* and CRM% are computed against the wrong direction for them "
+                f"(the intensity and the anisotropy correction are not affected)")
         if no_direction:
             self.warnings.append(
                 f"{len(no_direction)} specimens do not record the laboratory field direction "
@@ -1427,6 +1733,19 @@ class PintData:
         self.load_criteria_from_table()
 
     @staticmethod
+    def _sample_coords(samp_df) -> Dict[str, Tuple[float, float]]:
+        """sample -> (lat, lon) where the samples table gives the sample its own position."""
+        out: Dict[str, Tuple[float, float]] = {}
+        if samp_df is None or not {"sample", "lat", "lon"} <= set(samp_df.columns):
+            return out
+        lat = pd.to_numeric(samp_df["lat"], errors="coerce")
+        lon = pd.to_numeric(samp_df["lon"], errors="coerce")
+        for sample, la, lo in zip(samp_df["sample"].astype(str), lat, lon):
+            if np.isfinite(la) and np.isfinite(lo):
+                out.setdefault(sample, (float(la), float(lo)))
+        return out
+
+    @staticmethod
     def _sample_cooling_rates(samp_df) -> Dict[str, float]:
         out: Dict[str, float] = {}
         if samp_df is None or "cooling_rate" not in samp_df.columns:
@@ -1443,10 +1762,19 @@ class PintData:
         # rows (grouped once) instead of the whole table is what makes a large study open quickly
         by_specimen = {name: rows for name, rows in self.measurements.groupby("specimen", sort=False)}
         empty = self.measurements.iloc[0:0]
+        tensor_notes: List[str] = []
+        frame_assumed: List[str] = []
+        unread: Dict[str, List[str]] = {"anisotropy": [], "NLT": [], "cooling-rate": []}
         for name, spec in self.specimens.items():
             own = by_specimen.get(name, empty)
-            aniso = anisotropy_from_measurements(own, name, spec.steps)
-            stored = anisotropy_from_specimens_table(spec_df, name)
+            column = spec.intensity_column
+            codes = set(c for v in own["method_codes"].fillna("").astype(str) for c in split_codes(v)) \
+                if len(own) else set()
+            aniso = anisotropy_from_measurements(own, name, spec.steps, intensity_column=column)
+            measured_but_unread = aniso is None and bool(codes & {CODE_ANISO_TRM, CODE_ANISO_ARM})
+            stored = anisotropy_from_specimens_table(spec_df, name, notes=tensor_notes)
+            if stored is not None and stored.get("frame_assumed"):
+                frame_assumed.append(name)
             if aniso is None:
                 aniso = stored
             elif stored is not None:
@@ -1458,14 +1786,40 @@ class PintData:
                         aniso.setdefault("alternatives", {})[tensor["type"]] = extra
             if aniso is not None:
                 self.anisotropy[name] = aniso
-            nlt = nlt_from_measurements(own, name)
+            elif measured_but_unread:
+                unread["anisotropy"].append(name)
+            nlt = nlt_from_measurements(own, name, intensity_column=column)
             if nlt is not None:
                 self.nlt[name] = nlt
+            elif CODE_TRM_ACQUISITION in codes:
+                unread["NLT"].append(name)
             rate = self.sample_cooling_rate.get(spec.sample)
             if rate:
-                cr = cooling_rate_from_measurements(own, name, rate)
+                cr = cooling_rate_from_measurements(own, name, rate, intensity_column=column)
                 if cr is not None:
                     self.cooling_rate[name] = cr
+                elif CODE_COOLING_RATE in codes:
+                    unread["cooling-rate"].append(name)
+        consequence = {"anisotropy": "so no anisotropy correction is applied to them",
+                       "NLT": "so no NLT correction is applied to them",
+                       "cooling-rate": "so their own experiment is not used (the sample's mean "
+                                       "factor is, where the sample has one)"}
+        for kind, names in unread.items():
+            if names:
+                article = "an" if kind[0] in "aeiou" else "a"
+                self.warnings.append(
+                    f"{len(names)} specimens have {article} {kind} experiment in the measurements that "
+                    f"could not be read, e.g. {', '.join(names[:3])}, {consequence[kind]}; check the "
+                    f"experiment's steps, field directions and intensity column")
+        if tensor_notes:
+            more = f"; and {len(tensor_notes) - 5} more" if len(tensor_notes) > 5 else ""
+            self.warnings.append(f"{len(tensor_notes)} stored anisotropy tensors are not used: "
+                                 + "; ".join(tensor_notes[:5]) + more)
+        if frame_assumed:
+            self.warnings.append(
+                f"{len(frame_assumed)} stored anisotropy tensors do not record their coordinate "
+                f"system (aniso_tilt_correction), e.g. {', '.join(frame_assumed[:3])}; they are taken "
+                f"to be in specimen coordinates, as the legacy Thellier GUI wrote them")
         # a specimen without its own cooling-rate experiment inherits its
         # sample's mean, flagged as inferred (as the legacy GUI did)
         by_sample: Dict[str, List[float]] = {}
@@ -1502,6 +1856,32 @@ class PintData:
             key = spec.arai.protocol if spec.arai else "unknown"
             out[key] = out.get(key, 0) + 1
         return out
+
+    # ----- BiCEP -------------------------------------------------------------
+    def bicep_rows(self, site: str, accepted_only: bool = False) -> List[tuple]:
+        """The ``(name, x, y, blab_uT, correction)`` rows of a site, for :func:`pmagpy.bicep.prepare`.
+
+        Each specimen gives the selected part of its Arai plot and its total
+        correction factor, the ratio of its corrected to its uncorrected
+        intensity (anisotropy, cooling rate and non-linear TRM). The reference
+        BiCEP_GUI divides the pTRMs by the same factor; without it the site
+        estimate leaves out every correction the specimen table applies.
+        """
+        rows = []
+        for name in self.specimens_in("site", site):
+            res = self.result(name)
+            if res is None:
+                continue
+            if accepted_only and not self.is_accepted(res):
+                continue
+            spec = self.specimens[name]
+            arai = spec.arai
+            uncorrected = res.b_anc_uncorrected
+            if not (np.isfinite(res.b_anc) and np.isfinite(uncorrected) and uncorrected > 0):
+                continue
+            rows.append((name, arai.x[res.imin:res.imax + 1], arai.y[res.imin:res.imax + 1],
+                         spec.blab_uT, float(res.b_anc / uncorrected)))
+        return rows
 
     # ----- measurement quality ---------------------------------------------
     def set_step_quality(self, specimen: str, sequence: int, quality: str) -> List[str]:
@@ -1808,6 +2188,9 @@ class PintData:
         res.b_anc_uncorrected = uncorrected
         value = uncorrected
         sigma = float(stats["sigma_B"]) if stats.get("sigma_B") else np.nan
+        # dB_anc / dB_uncorrected, through which the uncertainty of the fit is
+        # carried; None while every correction applied is a plain factor
+        sensitivity = None
 
         # --- anisotropy ---------------------------------------------------
         aniso = self.anisotropy.get(spec.name)
@@ -1871,6 +2254,7 @@ class PintData:
             corrected = ps.nlt_correction(b, spec.blab, nlt["A2"], applied_c)
             if np.isfinite(corrected):
                 value = corrected * 1e6
+                sensitivity = ps.nlt_sensitivity(b, spec.blab, nlt["A2"], applied_c)
                 res.corrections["nlt"] = Correction(
                     "nlt", value / uncorrected if uncorrected else np.nan, True,
                     CORRECTION_CODES["nlt"], "measurements",
@@ -1897,6 +2281,8 @@ class PintData:
             factor = cr.get("factor", np.nan)
             if np.isfinite(factor):
                 value = value * factor
+                if sensitivity is not None:
+                    sensitivity = sensitivity * factor
                 res.corrections["cooling_rate"] = Correction(
                     "cooling_rate", float(factor), True, CORRECTION_CODES["cooling_rate"],
                     cr.get("flag", ""), {k: cr.get(k) for k in ("alteration", "n", "ancient_rate",
@@ -1914,8 +2300,12 @@ class PintData:
 
         res.b_anc = value
         # the relative error is a property of the fit, so it scales with the
-        # corrections that scale the estimate
-        res.sigma = sigma * (value / uncorrected) if (np.isfinite(sigma) and uncorrected) else sigma
+        # corrections that scale the estimate; the NLT correction is not a
+        # scale factor, so the error is carried through its derivative
+        if sensitivity is not None:
+            res.sigma = sigma * sensitivity if np.isfinite(sigma) else sigma
+        else:
+            res.sigma = sigma * (value / uncorrected) if (np.isfinite(sigma) and uncorrected) else sigma
 
         # --- criteria --------------------------------------------------------
         verdict = self.criteria.evaluate(stats, "specimen")
@@ -2044,7 +2434,29 @@ class PintData:
         """
         if name == "This study":
             return self.study_criteria
-        return CRITERIA_SETS[name]
+        if name == EDITED_CRITERIA:
+            return self.edited_criteria
+        return CRITERIA_SETS[CRITERIA_ALIASES.get(name, name)]
+
+    def edit_criteria(self, specimen=None, sample=None, site=None) -> CriteriaSet:
+        """Make and apply the analyst's own criteria, starting from the active set.
+
+        Each level given replaces that level (a sequence of :class:`Criterion`);
+        a level left None is kept. The result is this study's "Edited" set; its
+        description says which set it started from.
+        """
+        base = self.criteria
+        start = base.name if base.name != EDITED_CRITERIA else \
+            (base.description.split("edited from ")[-1].rstrip(".") if "edited from" in base.description
+             else "")
+        description = (f"Criteria edited from {start}." if start and start != NO_CRITERIA
+                       else "Criteria set by the analyst.")
+        edited = CriteriaSet(EDITED_CRITERIA, "This study", "", description,
+                             tuple(base.specimen if specimen is None else specimen),
+                             tuple(base.site if site is None else site),
+                             tuple(base.sample if sample is None else sample))
+        self.edited_criteria = edited
+        return self.set_criteria(edited)
 
     def set_criteria(self, name_or_set) -> CriteriaSet:
         if isinstance(name_or_set, str):
@@ -2057,80 +2469,41 @@ class PintData:
         return self.criteria
 
     def load_criteria_from_table(self) -> Optional[CriteriaSet]:
-        """Read the study's own ``criteria.txt`` as the 'This study' preset.
+        """Read the study's own ``criteria.txt`` and apply it, as 'This study'.
 
-        Specimen criteria (``specimens.*``) and site criteria (``sites.*``:
-        N specimens, N samples, the scatter in T and in percent) are read; a
-        value of -999, the legacy Thellier GUI's "not set", is passed over.
-        Values in tesla are converted to the microtesla the statistics are in.
+        A study's criteria table is the study's own choice, so it is applied
+        when present (no criteria are applied otherwise). See
+        :func:`criteria_from_table` for what is read.
         """
         table = self._table("criteria")
-        if table is None or "table_column" not in table.columns:
+        cs, unread = criteria_from_table(table)
+        if unread:
+            names = sorted(set(unread))
+            self.warnings.append(
+                f"criteria.txt has {len(unread)} intensity criteria that are not applied: "
+                f"{', '.join(names)}")
+        if cs is None:
             return None
-        column_to_key = criteria_columns()
-        specimen, site = [], []
-        for _, row in table.iterrows():
-            column = str(row.get("table_column", "")).strip()
-            level_key = column_to_key.get(column)
-            if level_key is None:
-                continue
-            level, key = level_key
-            op = str(row.get("criterion_operation", "")).strip() or "<="
-            raw = str(row.get("criterion_value", "")).strip()
-            value: float | bool
-            if raw.lower() in ("true", "false", "t", "f"):
-                value = raw.lower() in ("true", "t")
-                op = "="
-            else:
-                try:
-                    value = float(raw)
-                except ValueError:
-                    continue
-                if value == -999:
-                    continue
-                value = value / MAGIC_UNIT_SCALE.get(key, 1.0)
-            (site if level == "site" else specimen).append(Criterion(key, op, value))
-        if not specimen and not site:
-            return None
-        # a table that is a preset (the one an earlier export wrote, say) keeps the preset's name,
-        # so the descriptions and the criteria selector still say CCRIT rather than "This study"
+        CRITERIA_SETS[cs.name] = cs
+        self.study_criteria = cs
+        self.criteria_from_study_table = True
+        # a table that is a preset (the one an earlier export wrote, say) is applied under the
+        # preset's name, so the descriptions still say which published set it is
         def signature(criteria):
             return {(c.key, c.operation, c.value if isinstance(c.value, bool) else round(float(c.value), 6))
                     for c in criteria}
         for name, preset in CRITERIA_SETS.items():
-            if name != "This study" and signature(preset.specimen) == signature(specimen) \
-                    and signature(preset.site) == signature(site):
+            if name not in ("This study", NO_CRITERIA) and all(
+                    signature(preset.at(level)) == signature(cs.at(level))
+                    for level in ("specimen", "sample", "site")):
                 self.criteria = preset
                 return preset
-        citation = str(table.get("citations", pd.Series(["This study"])).iloc[0])
-        cs = CriteriaSet("This study", citation, "", "The criteria table of the loaded contribution.",
-                         tuple(specimen), tuple(site))
-        CRITERIA_SETS[cs.name] = cs
-        self.study_criteria = cs
         self.criteria = cs
         return cs
 
     def criteria_table(self) -> pd.DataFrame:
-        """The active criteria as MagIC 3 criteria rows (IE-SPEC and IE-SITE)."""
-        rows = []
-        for level, crits in (("specimens", self.criteria.specimen), ("sites", self.criteria.site)):
-            for crit in crits:
-                spec = ps.describe(crit.key)
-                if not spec.magic_column:
-                    continue
-                if isinstance(crit.value, bool):
-                    value = "True" if crit.value else "False"
-                else:
-                    value = f"{crit.value * MAGIC_UNIT_SCALE.get(crit.key, 1.0):g}"
-                rows.append({"criterion": "IE-SPEC" if level == "specimens" else "IE-SITE",
-                             "table_column": f"{level}.{spec.magic_column}",
-                             "criterion_operation": crit.operation,
-                             "criterion_value": value,
-                             "description": f"{self.criteria.name}: {spec.definition}"
-                                            + (" Tested on the magnitude." if crit.key in MAGNITUDE_CRITERIA
-                                               else ""),
-                             "citations": self.criteria.citation or "This study"})
-        return pd.DataFrame(rows)
+        """The active criteria as MagIC 3 criteria rows (IE-SPEC, IE-SAMP and IE-SITE)."""
+        return criteria_to_table(self.criteria)
 
     def merged_criteria_table(self) -> pd.DataFrame:
         """The contribution's criteria with this application's rows replaced and every other kept.
@@ -2207,7 +2580,8 @@ class PintData:
                     if stats.get("weighted_sd") else np.nan
             verdict = self.criteria.evaluate(
                 {"N": ps.ok("N", len(members)), "N_samples": ps.ok("N_samples", n_samples),
-                 "sd": stats["sd"], "dB_percent": stats["dB_percent"]}, "site")
+                 "sd": stats["sd"], "dB_percent": stats["dB_percent"]},
+                "sample" if level == "sample" else "site")
             if rejected:
                 row["passed"] = False
                 row["failures"] = "; ".join(
@@ -2216,7 +2590,9 @@ class PintData:
                 row["passed"] = verdict["passed"]
                 row["failures"] = "; ".join(verdict["failures"])
             if level in ("site", "sample"):
-                coords = self.site_coords.get(name if level == "site" else "")
+                # a sample's VADM uses its own position in the samples table, else its site's
+                coords = self.site_coords.get(name) if level == "site" else \
+                    (self.sample_coords.get(name) or self.site_coords.get(self._site_of_sample(name)))
                 if coords and np.isfinite(row["int_abs"]):
                     row["lat"], row["lon"] = coords
                     row["vadm"] = vadm(row["int_abs"], coords[0])
@@ -2230,6 +2606,13 @@ class PintData:
                 row["vdm_sigma"] = vdm(row["int_abs_sigma"], inc)
             rows.append(row)
         return pd.DataFrame(rows)
+
+    def _site_of_sample(self, sample: str) -> str:
+        """The site a sample belongs to, from its specimens ('' when it has none)."""
+        for spec in self.specimens.values():
+            if spec.sample == sample and spec.site:
+                return str(spec.site)
+        return ""
 
     def _site_inclinations(self) -> Dict[str, float]:
         """site -> the inclination of its directional mean in the sites table, for a VDM.
@@ -2252,9 +2635,34 @@ class PintData:
         return out
 
     # ----- export -----------------------------------------------------------
+    def criteria_rejections(self, only_accepted: bool = False) -> List[Tuple[str, List[str]]]:
+        """(specimen, failed criteria) of the interpretations written 'b' because they fail the criteria.
+
+        Empty when no criteria are active or :attr:`criteria_set_quality` is
+        off; a specimen the analyst already flagged 'b' is not counted, since
+        its flag says so already.
+        """
+        if not self.criteria_set_quality or self.criteria.is_empty:
+            return []
+        return [(res.specimen, list(res.failures)) for res in self.results(only_accepted=only_accepted)
+                if res.passed is False and res.quality != "b"]
+
+    def result_quality(self, res: PintResult) -> Tuple[str, str]:
+        """The ``result_quality`` written for a result, and the note that goes with a 'b' from the criteria."""
+        if res.quality == "b":
+            return "b", ""
+        if self.criteria_set_quality and not self.criteria.is_empty and res.passed is False:
+            return "b", f"fails {self.criteria.name}: {'; '.join(res.failures)}"
+        return res.quality or "g", ""
+
     def specimens_table(self, analysts: Optional[str] = None,
                         only_accepted: bool = False) -> pd.DataFrame:
-        """MagIC 3 specimens rows for every interpretation."""
+        """MagIC 3 specimens rows for every interpretation.
+
+        ``result_quality`` is the analyst's flag, and 'b' as well for an
+        interpretation that fails the active criteria when
+        :attr:`criteria_set_quality` is on (see :meth:`result_quality`).
+        """
         rows = []
         for res in self.results(only_accepted=only_accepted):
             spec = self.specimens[res.specimen]
@@ -2266,7 +2674,7 @@ class PintData:
                    "int_abs_sigma": res.sigma * 1e-6 if np.isfinite(res.sigma) else None,
                    "int_treat_dc_field": spec.blab,
                    "int_corr": "c" if res.corrected else "u",
-                   "result_quality": res.quality,
+                   "result_quality": self.result_quality(res)[0],
                    "dir_tilt_correction": COORD_SPECIMEN,
                    }
             for key, stat in res.stats.items():
@@ -2296,6 +2704,9 @@ class PintData:
             row["method_codes"] = join_codes(codes)
             row["description"] = res.stats.get("n") and \
                 f"paleointensity from {int(float(res.stats['n']))} Arai points" or ""
+            criteria_note = self.result_quality(res)[1]
+            if criteria_note:
+                row["description"] = "; ".join(p for p in (row["description"], criteria_note) if p)
             rows.append(row)
         df = pd.DataFrame(rows)
         if len(df) == 0:
@@ -2559,7 +2970,9 @@ class PintData:
             "criteria_set": {"name": self.criteria.name, "citation": self.criteria.citation,
                              "doi": self.criteria.doi, "description": self.criteria.description,
                              "specimen": [[c.key, c.operation, c.value] for c in self.criteria.specimen],
-                             "site": [[c.key, c.operation, c.value] for c in self.criteria.site]},
+                             "site": [[c.key, c.operation, c.value] for c in self.criteria.site],
+                             "sample": [[c.key, c.operation, c.value] for c in self.criteria.sample]},
+            "criteria_set_quality": bool(self.criteria_set_quality),
             "anisotropy_policy": {"alteration_limit": self.anisotropy_alteration_limit,
                                   "require_ftest": bool(self.anisotropy_require_ftest)},
             # version 4: the study-wide correction choices (null: use if available, true: always,
@@ -2610,6 +3023,8 @@ class PintData:
                              if isinstance(i, dict)):
             raise ValueError("the session holds no interpretations of specimens in this study")
         criteria = self._criteria_from_json(payload)
+        if isinstance(payload.get("criteria_set_quality"), bool):
+            self.criteria_set_quality = payload["criteria_set_quality"]
         if "step_flag_changes" in payload:
             # version 3: apply the session's changes onto the flags the file has now
             flagged = {}
@@ -2687,6 +3102,8 @@ class PintData:
             self._settle_correction_settings()
         if criteria is not None:
             self.criteria = criteria
+            if criteria.name == EDITED_CRITERIA:
+                self.edited_criteria = criteria
         policy = payload.get("anisotropy_policy")
         if isinstance(policy, dict):
             limit = policy.get("alteration_limit")
@@ -2721,15 +3138,20 @@ class PintData:
                                  for k, op, v in rows)
                 cs = CriteriaSet(str(stored.get("name", name or "session")), stored.get("citation", ""),
                                  stored.get("doi", ""), stored.get("description", ""),
-                                 crits(stored.get("specimen", [])), crits(stored.get("site", [])))
+                                 crits(stored.get("specimen", [])), crits(stored.get("site", [])),
+                                 crits(stored.get("sample", [])))
             except (TypeError, ValueError) as exc:
                 raise ValueError(f"the session's criteria cannot be read ({exc})") from exc
+            if cs.name in (EDITED_CRITERIA, "This study"):
+                return cs                   # a study's own sets are not registered for every study
             registered = CRITERIA_SETS.get(cs.name)
-            if registered is not None and registered.specimen == cs.specimen and registered.site == cs.site:
+            if registered is not None and (registered.specimen, registered.site, registered.sample) == \
+                    (cs.specimen, cs.site, cs.sample):
                 return registered
             if registered is None:
                 CRITERIA_SETS[cs.name] = cs
             return cs
+        name = CRITERIA_ALIASES.get(name, name)
         if name in CRITERIA_SETS:
             return CRITERIA_SETS[name]
         return None
