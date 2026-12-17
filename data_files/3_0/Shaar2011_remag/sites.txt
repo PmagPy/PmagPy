@@ -1,0 +1,6 @@
+tab 	sites
+age	age_unit	citations	geologic_classes	geologic_types	lat	lithologies	location	lon	method_codes	site
+2011	Years AD (+/-)	10.1016/j.epsl.2011.08.024:This study	Synthetic	Slag	31.7811	Not Specified	HUJI	35.2	LP-PI-TRM	remag-rs61
+2011	Years AD (+/-)	10.1016/j.epsl.2011.08.024:This study	Synthetic	Slag	31.7811	Not Specified	HUJI	35.2	LP-PI-TRM	remag-rs62
+2011	Years AD (+/-)	10.1016/j.epsl.2011.08.024:This study	Synthetic	Slag	31.7811	Not Specified	HUJI	35.2	LP-PI-TRM	remag-rs63
+2011	Years AD (+/-)	10.1016/j.epsl.2011.08.024:This study	Synthetic	Slag	31.7811	Not Specified	HUJI	35.2	LP-PI-TRM	remag-rs78

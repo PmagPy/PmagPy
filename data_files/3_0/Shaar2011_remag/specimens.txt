@@ -1,0 +1,24 @@
+tab 	specimens
+citations	geologic_classes	geologic_types	lithologies	method_codes	sample	specimen
+10.1016/j.epsl.2011.08.024:This study	Synthetic	Slag	Not Specified	LP-PI-TRM	remag-rs61	remag-rs61a
+10.1016/j.epsl.2011.08.024:This study	Synthetic	Slag	Not Specified	LP-PI-TRM	remag-rs61	remag-rs61c
+10.1016/j.epsl.2011.08.024:This study	Synthetic	Slag	Not Specified	LP-PI-TRM	remag-rs61	remag-rs61e
+10.1016/j.epsl.2011.08.024:This study	Synthetic	Slag	Not Specified	LP-PI-TRM	remag-rs61	remag-rs61f
+10.1016/j.epsl.2011.08.024:This study	Synthetic	Slag	Not Specified	LP-PI-TRM	remag-rs61	remag-rs61h
+10.1016/j.epsl.2011.08.024:This study	Synthetic	Slag	Not Specified	LP-PI-TRM	remag-rs61	remag-rs61i
+10.1016/j.epsl.2011.08.024:This study	Synthetic	Slag	Not Specified	LP-PI-TRM	remag-rs62	remag-rs62a
+10.1016/j.epsl.2011.08.024:This study	Synthetic	Slag	Not Specified	LP-PI-TRM	remag-rs62	remag-rs62b
+10.1016/j.epsl.2011.08.024:This study	Synthetic	Slag	Not Specified	LP-PI-TRM	remag-rs62	remag-rs62e
+10.1016/j.epsl.2011.08.024:This study	Synthetic	Slag	Not Specified	LP-PI-TRM	remag-rs62	remag-rs62f
+10.1016/j.epsl.2011.08.024:This study	Synthetic	Slag	Not Specified	LP-PI-TRM	remag-rs62	remag-rs62g
+10.1016/j.epsl.2011.08.024:This study	Synthetic	Slag	Not Specified	LP-PI-TRM	remag-rs62	remag-rs62h
+10.1016/j.epsl.2011.08.024:This study	Synthetic	Slag	Not Specified	LP-PI-TRM	remag-rs63	remag-rs63a
+10.1016/j.epsl.2011.08.024:This study	Synthetic	Slag	Not Specified	LP-PI-TRM	remag-rs63	remag-rs63f
+10.1016/j.epsl.2011.08.024:This study	Synthetic	Slag	Not Specified	LP-PI-TRM	remag-rs63	remag-rs63g
+10.1016/j.epsl.2011.08.024:This study	Synthetic	Slag	Not Specified	LP-PI-TRM	remag-rs63	remag-rs63i
+10.1016/j.epsl.2011.08.024:This study	Synthetic	Slag	Not Specified	LP-PI-TRM	remag-rs63	remag-rs63j
+10.1016/j.epsl.2011.08.024:This study	Synthetic	Slag	Not Specified	LP-PI-TRM	remag-rs78	remag-rs78a
+10.1016/j.epsl.2011.08.024:This study	Synthetic	Slag	Not Specified	LP-PI-TRM	remag-rs78	remag-rs78e
+10.1016/j.epsl.2011.08.024:This study	Synthetic	Slag	Not Specified	LP-PI-TRM	remag-rs78	remag-rs78f
+10.1016/j.epsl.2011.08.024:This study	Synthetic	Slag	Not Specified	LP-PI-TRM	remag-rs78	remag-rs78g
+10.1016/j.epsl.2011.08.024:This study	Synthetic	Slag	Not Specified	LP-PI-TRM	remag-rs78	remag-rs78i
