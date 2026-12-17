@@ -753,6 +753,13 @@ CURIE_DEFAULTS = {"susceptibility": ("inflection", "max_curvature", "inverse_sus
                   "magnetization": ("inflection", "max_curvature", "two_tangent", "landau")}
 """The function's own default method sets per data type; Ms² extrapolation is magnetization-only."""
 BRANCHES = ("heating", "cooling")
+CURIE_WINDOWS = {"derivative": ("derivative range", ("inflection", "max_curvature"), "t_range", (0.0, 1.0)),
+                 "inverse_susceptibility": ("Curie–Weiss fit range", ("inverse_susceptibility",), "fit_range", (0.8, 1.0)),
+                 "ms_squared_extrapolation": ("Ms² fit range", ("ms_squared_extrapolation",), "fit_range", (0.6, 1.0)),
+                 "landau": ("Landau fit range", ("landau",), "fit_range", (0.0, 1.0))}
+"""The temperature windows the view exposes, keyed as ``method_kwargs``: the label, the methods that use the window,
+the argument it sets, and the function's default as fractions of the temperature span (left out of the call while
+the slider stays there)."""
 
 
 class CurieView(ThermomagView):
@@ -772,8 +779,16 @@ class CurieView(ThermomagView):
         self.data_type = None
         self.chosen = pn.widgets.Select(name="Estimate to save", options={}, width=300, margin=(0, 5, 5, 10))
         self.save = SpecimenSave(self.s, self.code, "Curie temperature")
+        self.windows = {key: pn.widgets.RangeSlider(name=label, start=0, end=1, step=1, value=(0, 1), width=230)
+                        for key, (label, _, _, _) in CURIE_WINDOWS.items()}
+        self.min_chi = pn.widgets.FloatInput(name="Curie–Weiss: min χ", value=0.0, start=0.0, width=150)
+        self._window_defaults = {}
+        self._window_key = None
         self.methods.param.watch(self._changed, "value")
         self.branches.param.watch(self._changed, "value")
+        for slider in self.windows.values():
+            slider.param.watch(self._changed, "value_throttled")
+        self.min_chi.param.watch(self._changed, "value")
         self.chosen.param.watch(lambda e: self._quiet or self.offer_save(), "value")
         self.reset()
 
@@ -791,11 +806,61 @@ class CurieView(ThermomagView):
     def set_methods(self, methods) -> None:
         self.methods.value = list(methods)
 
+    # ----- fitting windows ----------------------------------------------------
+    def _configure_windows(self, experiment, column) -> None:
+        """Bound the window sliders by the run's temperatures, in the unit shown, and put each at the function's
+        default window (which is then left out of the call)."""
+        key = (self.experiment.value, self.temp_unit.value, column)
+        if key == self._window_key:
+            return
+        self._window_key = key
+        branch_data = rockmag.prepare_thermomag_branches(experiment, magnetic_column=column,
+                                                         temp_unit=self.temp_unit.value, remove_holder=False)
+        temps = np.concatenate([b["raw_T"] for b in branch_data.values() if b is not None])
+        low, high = float(np.floor(temps.min())), float(np.ceil(temps.max()))
+        unit = "°C" if self.temp_unit.value == "C" else "K"
+        self._quiet = True
+        try:
+            for key, (label, _, _, (f0, f1)) in CURIE_WINDOWS.items():
+                slider = self.windows[key]
+                slider.name = f"{label} ({unit})"
+                slider.start, slider.end = low, high
+                default = (float(round(low + f0 * (high - low))), float(round(low + f1 * (high - low))))
+                slider.value = default
+                self._window_defaults[key] = default
+        finally:
+            self._quiet = False
+
+    def set_windows(self, min_chi=None, **windows) -> None:
+        """Set fitting windows from code (a notebook, a test) and refresh: ``derivative=(lo, hi)``,
+        ``inverse_susceptibility=``, ``ms_squared_extrapolation=``, ``landau=``, in the unit shown, and ``min_chi``."""
+        for key, value in windows.items():
+            self.windows[key].value = tuple(float(v) for v in value)
+        if min_chi is not None:
+            self.min_chi.value = float(min_chi)
+        self.refresh()
+
+    def method_kwargs(self, methods) -> dict:
+        """The windows moved off the function's defaults, for the methods picked, as ``method_kwargs``."""
+        kwargs = {}
+        for key, (_, users, argument, _) in CURIE_WINDOWS.items():
+            value = tuple(float(v) for v in self.windows[key].value)
+            if set(users) & set(methods) and key in self._window_defaults and value != self._window_defaults[key]:
+                kwargs.setdefault(key, {})[argument] = value
+        if "inverse_susceptibility" in methods and self.min_chi.value:
+            kwargs.setdefault("inverse_susceptibility", {})["min_chi"] = float(self.min_chi.value)
+        return kwargs
+
     def refresh(self) -> None:
         experiment = self.data()
         column = thermomag_column(experiment) if experiment is not None else None
         methods, branches = list(self.methods.value), list(self.branches.value)
         self.save.reset()
+        if column is not None:
+            self._configure_windows(experiment, column)
+        for key, (_, users, _, _) in CURIE_WINDOWS.items():
+            self.windows[key].visible = bool(set(users) & set(methods))
+        self.min_chi.visible = "inverse_susceptibility" in methods
         if column is None or not methods or not branches:
             self.estimates = None
             self.figure = None
@@ -805,6 +870,9 @@ class CurieView(ThermomagView):
             self._offer_estimates()
             return
         kwargs = dict(methods=methods, **self.preprocessing(column), branches=branches)
+        method_kwargs = self.method_kwargs(methods)
+        if method_kwargs:
+            kwargs["method_kwargs"] = method_kwargs
         try:
             self.estimates = rockmag.curie_temperature_estimates(experiment, **kwargs)
             self.figure, _ = rockmag.plot_curie_estimates(experiment, **kwargs, figsize=(9, 3.2 * self._panels(methods)),
@@ -891,6 +959,7 @@ class CurieView(ThermomagView):
     def panel(self) -> pn.Column:
         label = lambda text: pn.pane.HTML(f'<div style="{SECTION_STYLE}">{text}</div>', width=80, margin=(12, 0, 0, 0))
         return pn.Column(self.controls(), pn.Row(label("Methods"), self.methods), pn.Row(label("Branches"), self.branches),
+                         pn.Row(label("Windows"), *self.windows.values(), self.min_chi),
                          self.table, self.plot, pn.Row(self.chosen, self.save.panel(), align="end"), self.code.panel(),
                          sizing_mode="stretch_width")
 

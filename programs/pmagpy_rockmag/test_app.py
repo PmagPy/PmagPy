@@ -344,6 +344,24 @@ class TestCurieView:
         assert view.methods.value == ["inflection", "max_curvature", "two_tangent", "landau"]
         assert "T<sub>C</sub> (K)" in view.table.object and "temp_unit='K'," in view.code.text
 
+    def test_the_fitting_windows_are_the_functions_arguments(self, session):
+        session.specimen = "ferroxyhyte_Princeton-1985-M1-2"
+        view = CurieView(session)
+        assert view.experiment.value == CHI_T
+        assert "method_kwargs" not in view.code.text                            # the sliders start at the defaults
+        assert view.windows["inverse_susceptibility"].visible and not view.windows["landau"].visible
+        view.set_windows(inverse_susceptibility=(600, 700), derivative=(300, 650), min_chi=1e-8)
+        heating = view.estimates[view.estimates["branch"] == "heating"].set_index("method")
+        assert heating.loc["inverse_susceptibility", "params"]["fit_range"] == (600.0, 700.0)
+        assert heating.loc["inflection", "params"]["t_range"] == (300.0, 650.0)
+        text = view.code.text
+        assert "method_kwargs={" in text and "'fit_range': (600.0, 700.0)" in text and "'min_chi': 1e-08" in text
+        namespace = {"rmag": rockmag, "measurements": session.measurements}
+        lines = text.splitlines()
+        exec("\n".join(lines[lines.index("experiment = rmag.experiment_selection(measurements, "
+                                          f"'{CHI_T}')"):lines.index("rmag.plot_curie_estimates(")]), namespace)
+        assert namespace["estimates"]["curie_temp"].equals(view.estimates["curie_temp"])
+
     def test_nothing_selected_says_so_and_a_failure_is_reported(self):
         view = CurieView(ms_curve())
         view.branches.value = []

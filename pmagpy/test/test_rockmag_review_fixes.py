@@ -276,3 +276,29 @@ class TestUnreliableCurieEstimates:
         result = rmag.curie_two_tangent(T, M)
         assert np.isnan(result['curie_temp']) and result['params']['reliable'] is False
         assert np.isfinite(result['params']['intersection_temp'])
+
+
+class TestCurieFitsOnRawBranch:
+    def test_curie_weiss_theta_does_not_depend_on_smoothing(self):
+        # chi = C / (T - theta) exactly; smoothing a convex 1/(T - theta) would bias the fit
+        T = np.arange(590.0, 700.1, 2.0)
+        theta = 580.0
+        experiment = pd.DataFrame({'meas_temp': T + 273.15, 'susc_chi_mass': 1e-3 / (T - theta),
+                                   'specimen': 'sp1', 'experiment': 'sp1-LP-X-T-1'})
+        for smooth_window in (0, 20):
+            estimates = _quiet(rmag.curie_temperature_estimates, experiment, methods=('inverse_susceptibility',),
+                               branches=('heating',), remove_holder=False, smooth_window=smooth_window,
+                               method_kwargs={'inverse_susceptibility': {'fit_range': (590, 700)}})
+            assert estimates['curie_temp'].iloc[0] == pytest.approx(theta, abs=1e-6)
+
+    def test_repeated_values_warning_reaches_the_notes_with_smoothing_on(self):
+        # a resolution-limited tail: chi quantized to steps of 1e-6
+        T = np.arange(590.0, 700.1, 1.0)
+        chi = np.round(2e-3 / (T - 580.0), 6)
+        experiment = pd.DataFrame({'meas_temp': T + 273.15, 'susc_chi_mass': chi,
+                                   'specimen': 'sp1', 'experiment': 'sp1-LP-X-T-1'})
+        estimates = _quiet(rmag.curie_temperature_estimates, experiment, methods=('inverse_susceptibility',),
+                           branches=('heating',), remove_holder=False, smooth_window=10,
+                           method_kwargs={'inverse_susceptibility': {'fit_range': (600, 700)}})
+        assert 'repeat identical' in estimates['warning'].iloc[0]
+        assert 'repeat identical' in estimates['notes'].iloc[0]

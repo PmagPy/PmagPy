@@ -7838,7 +7838,9 @@ def curie_temperature_estimates(
     smooth_window : float, optional
         Smoothing window width in ``temp_unit`` (default 0, no smoothing),
         applied to the signal by ``prepare_thermomag_branches``; the
-        derivatives of the smoothed signal are not smoothed again.
+        derivatives of the smoothed signal are not smoothed again, and the
+        Curie-Weiss and Ms^2 fits use the unsmoothed (de-duplicated)
+        branch.
         Derivative-based methods generally require smoothing of noisy data;
         see ``optimize_moving_average_window``.
     remove_holder : bool, optional
@@ -7956,6 +7958,10 @@ def curie_temperature_estimates(
         if data is None:
             continue
         T, y = data["T"], data["y"]
+        # the least-squares fits (Curie-Weiss, Ms^2) take the unsmoothed,
+        # de-duplicated branch: smoothing correlates the residuals and hides
+        # the repeated, resolution-limited values their warnings look for
+        raw_T, raw_y = _dedupe_temperatures(data["raw_T"], data["raw_y"])
 
         derivative_result = None
         if "inflection" in methods or "max_curvature" in methods:
@@ -7985,7 +7991,7 @@ def curie_temperature_estimates(
                 method_results[(branch, method)] = r
             elif method == "inverse_susceptibility":
                 r = curie_inverse_susceptibility(
-                    T, y, **method_kwargs.get("inverse_susceptibility", {})
+                    raw_T, raw_y, **method_kwargs.get("inverse_susceptibility", {})
                 )
                 curie_temp, stderr, params = (r["curie_temp"],
                                               r["curie_temp_stderr"],
@@ -8001,7 +8007,7 @@ def curie_temperature_estimates(
                 method_results[(branch, method)] = r
             elif method == "ms_squared_extrapolation":
                 r = curie_Ms_squared_extrapolation(
-                    T, y, **method_kwargs.get("ms_squared_extrapolation", {})
+                    raw_T, raw_y, **method_kwargs.get("ms_squared_extrapolation", {})
                 )
                 curie_temp, stderr, params = (r["curie_temp"],
                                               r["curie_temp_stderr"],
@@ -8014,6 +8020,8 @@ def curie_temperature_estimates(
 
             if method in ("inflection", "max_curvature"):
                 T_used = derivative_result["diagnostics"]["T"]
+            elif method in ("inverse_susceptibility", "ms_squared_extrapolation"):
+                T_used = raw_T
             else:
                 T_used = T
             raw_temp = curie_temp
