@@ -121,9 +121,9 @@ class MpmsDcView:
     def __init__(self, session):
         self.s = as_session(session)
         self.specimen = pn.widgets.Select(name="Specimen", options=[], width=320)
-        self.derivative = pn.widgets.Checkbox(name="dM/dT panels", value=True, margin=(26, 5, 0, 10))
-        self.drop_first = pn.widgets.Checkbox(name="drop first point", value=False, margin=(26, 5, 0, 10))
-        self.drop_last = pn.widgets.Checkbox(name="drop last point", value=False, margin=(26, 5, 0, 10))
+        self.derivative = pn.widgets.Checkbox(name="dM/dT panels", value=True, width=120, margin=(26, 5, 0, 10))
+        self.drop_first = pn.widgets.Checkbox(name="drop first point", value=False, width=135, margin=(26, 5, 0, 10))
+        self.drop_last = pn.widgets.Checkbox(name="drop last point", value=False, width=135, margin=(26, 5, 0, 10))
         self.series = pn.pane.HTML("", sizing_mode="stretch_width")
         self.plot = pn.pane.Bokeh(sizing_mode="stretch_width", min_width=PLOT_MIN_WIDTH)
         self.code = code.CodePane()

@@ -51,8 +51,19 @@ EXAMPLE_FOLDER = "example_study"
 TABLE_FILES = {f"{t}.txt" for t in mu.UPLOAD_TABLES + ("contribution",)}
 WHERE = {"folder": "the folder itself", "browser": "a copy in this browser's storage",
          "example": "saved in this browser's storage", "memory": "not saved: this browser window does not store files"}
+#: below this window width the header leaves out the study's name and where it is kept (the side
+#: column says both), so that the status line keeps room beside the download buttons
+NOTE_MIN_WINDOW = 1250
+#: a header item as wide as its text while there is room, cut with an ellipsis when there is not
+SHRINKS = (":host { width: max-content !important; flex: 0 1 auto !important; min-width: 0 !important; "
+           "align-self: center; }")
 FAIL = "#c0392b"
 MUTED = "#6b7280"
+
+
+def hide_below(width: int) -> str:
+    """A stylesheet that hides a header item in a window narrower than `width` pixels."""
+    return f"@media (max-width: {width - 1}px) {{ :host {{ display: none !important; }} }}"
 
 
 def upload_file(directory: str) -> io.BytesIO:
@@ -81,13 +92,13 @@ def study_zip(directory: str) -> io.BytesIO:
 def downloads(directory: Callable[[], str], name: str) -> pn.Row:
     """Buttons that download the study: the upload file of its tables, and the whole folder."""
     upload = pn.widgets.FileDownload(callback=lambda: upload_file(directory()), filename=f"{name}_MagIC.txt",
-                                     label="MagIC upload file", button_type="default", width=170,
+                                     label="MagIC upload file", button_type="default", width=140,
                                      description="The tables as they are now (after the last export), in one file "
                                                  "for MagIC's upload page.")
     archive = pn.widgets.FileDownload(callback=lambda: study_zip(directory()), filename=f"{name}.zip",
-                                      label="Study (.zip)", button_type="default", width=130,
+                                      label="Study (.zip)", button_type="default", width=100,
                                       description="All files in the study folder, including the session files.")
-    return pn.Row(upload, archive, margin=(0, 0, 0, 12))
+    return pn.Row(upload, archive, margin=(0, 0, 0, 12), stylesheets=[shell.FIT_CONTENT])
 
 
 def example_folder() -> str:
@@ -210,8 +221,9 @@ class WebApp:
         # wrap, the header squeezed it to a column of single words
         whole = f"{html.escape(name)} · {WHERE[kind]}"
         note = pn.pane.HTML(f'<span title="{whole}" style="font-size:0.85rem;opacity:0.85;margin-left:12px;'
-                            f'display:inline-block;max-width:28vw;white-space:nowrap;overflow:hidden;'
-                            f'text-overflow:ellipsis;vertical-align:middle">{whole}</span>', margin=0)
+                            f'display:inline-block;max-width:100%;white-space:nowrap;overflow:hidden;'
+                            f'text-overflow:ellipsis;vertical-align:middle">{whole}</span>', margin=0,
+                            stylesheets=[hide_below(NOTE_MIN_WINDOW), SHRINKS])
         stem = re.sub(r"[^A-Za-z0-9_-]+", "_", name).strip("_") or "study"
         self.page["header"][:] = ([body.header] if body.header is not None else []) + [
             note, downloads(lambda: getattr(session, "directory", "") or path, stem)]

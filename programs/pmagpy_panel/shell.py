@@ -52,6 +52,8 @@ STATUS_STYLE = "color:inherit;opacity:.88;font-size:0.85rem"   # follows the hea
 STATUS_CLAMP = "display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden"
 #: the applications are a beta version: every page says so in its header, on the desktop as in the browser
 BETA = True
+#: a header item as wide as its content, neither stretched nor squeezed
+FIT_CONTENT = ":host { width: max-content !important; flex: 0 0 auto !important; }"
 BETA_STYLE = ("display:inline-block;border:1px solid currentColor;border-radius:999px;padding:1px 10px;"
               "font-size:.8rem;letter-spacing:.06em;text-transform:uppercase;white-space:nowrap;margin-right:14px")
 
@@ -279,7 +281,7 @@ def back_link(hub_url: str) -> pn.pane.HTML:
         f'<a href="{hub_url}" onclick="this.href=\'{hub_url}\' + (window.location.search || \'\')" '
         f'style="{STATUS_STYLE};text-decoration:none;white-space:nowrap;'
         f'padding-right:14px;border-right:1px solid currentColor;margin-right:4px">'
-        f'&larr; PmagPy Apps</a>', margin=(0, 0, 0, 0))
+        f'&larr; PmagPy Apps</a>', margin=(0, 0, 0, 0), stylesheets=[FIT_CONTENT])
 
 
 def beta_tag(color: str = FAMILY_COLOR) -> pn.pane.HTML:
@@ -287,7 +289,10 @@ def beta_tag(color: str = FAMILY_COLOR) -> pn.pane.HTML:
 
     The colour is set, not inherited: an HTML pane does not take the header's text colour.
     """
-    return pn.pane.HTML(f'<span style="color:{text_on(color)};{BETA_STYLE}">Beta</span>', margin=(0, 0, 0, 0))
+    # as wide as the label: an HTML pane without a width took 240 px of the header, which the
+    # status line and the download buttons beside it then lacked
+    return pn.pane.HTML(f'<span style="color:{text_on(color)};{BETA_STYLE}">Beta</span>', margin=(0, 0, 0, 0),
+                        stylesheets=[FIT_CONTENT])
 
 
 def static_header(title: str, logo: str, color: str = FAMILY_COLOR) -> str:
