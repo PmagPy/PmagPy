@@ -19,8 +19,8 @@ APPLICATION = WebApp(
     example_name="Megiddo (example)",
     example_note="The example study is PmagPy's Megiddo data set: paleointensity experiments on samples from Tel "
                  "Megiddo and Tel Hazor, Israel, kept in this browser with the interpretations made in it.",
-    limits="BiCEP runs with its built-in sampler here; Stan runs in a local installation of PmagPy. Long runs (BiCEP, interpreting every specimen at once) hold "
-           "the page until they finish.")
+    limits="BiCEP runs with its built-in sampler here; Stan runs in a local installation of PmagPy. Long "
+           "runs (BiCEP, interpreting every specimen at once) hold the page until they finish.")
 PAGE = APPLICATION.page
 
 
