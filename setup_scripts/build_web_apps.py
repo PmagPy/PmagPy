@@ -82,10 +82,10 @@ INDEX = """<!DOCTYPE html>
 <div class="apps">
 {cards}
 </div>
-<p class="muted">The applications run in the browser: Python is loaded into this page and runs on this computer, and
-files are not sent to a server. The first visit takes about a minute to load. The applications save into the folder
-they open in Chrome and Edge; in Firefox and Safari they work on a copy kept in the browser. What needs a local
-installation of PmagPy is said on each application's first page.</p>
+<p class="muted">The applications run in your browser: Python is loaded into this page and runs on your computer,
+and files are not sent to a server. The first visit takes about a minute to load. In Chrome and Edge, the applications
+save to the folder you open. In Firefox and Safari, they work on a copy saved in this browser's storage. Each
+application's first page lists the features that require a local installation of PmagPy.</p>
 <p class="muted">Please cite PmagPy when you use these applications: Tauxe, L., Shaar, R., Jonestrask, L.,
 Swanson-Hysell, N. L., Minnett, R., Koppers, A. A. P., Constable, C. G., Jarboe, N., Gaastra, K., and Fairchild, L.
 (2016). PmagPy: Software package for paleomagnetic data analysis and a bridge to the Magnetics Information Consortium
