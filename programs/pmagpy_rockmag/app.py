@@ -15,9 +15,10 @@ shell.setup()
 ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
 LOGO = os.path.join(ASSETS, "pmagpy_logo_white.png")
 DEFAULT_EXAMPLE = "ECMB_rockmag"
-#: the side column only describes the data, so a window narrower than this starts with it folded away:
-#: the plots need about 800 px for two columns
-SIDE_FOLD_BELOW = 1200
+#: the side column only describes the data: narrow, and in a window narrower than SIDE_FOLD_BELOW it
+#: starts folded away (the plots need about 800 px for two columns)
+SIDE_WIDTH = 280
+SIDE_FOLD_BELOW = 1100
 
 
 #: a tab whose experiments are not in the data: greyed out, and not opened by a click
@@ -53,7 +54,7 @@ def build_body(session: Session) -> shell.Body:
 
     body = shell.Body(info=APP, main=holder,
                       side=pn.Column(dataview.sidebar(), index.panel(), sizing_mode="stretch_width"),
-                      header=shell.status_line(session), modal=dataview.modal(), side_width=380,
+                      header=shell.status_line(session), modal=dataview.modal(), side_width=SIDE_WIDTH,
                       side_collapse_below=SIDE_FOLD_BELOW)
     # handy for tests: every view, those of the MPMS DC tab's choices included
     body.views = {key: view for key, view in views.items()}

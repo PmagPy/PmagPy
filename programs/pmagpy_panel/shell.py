@@ -229,6 +229,7 @@ class Workspace:
                                      "max-height": f"calc(100vh - {HEADER_HEIGHT}px)",
                                      "padding-right": "6px"})
             splitter = Splitter(width=handle_width, sizing_mode="stretch_height", panel_default=width,
+                                panel_min=min(Splitter.param.panel_min.default, width),
                                 width_px=width, collapse_below=body.side_collapse_below)
             self.splitter = splitter
             self.side_column, self.handle_width = side, handle_width
@@ -282,6 +283,16 @@ def back_link(hub_url: str) -> pn.pane.HTML:
         f'style="{STATUS_STYLE};text-decoration:none;white-space:nowrap;'
         f'padding-right:14px;border-right:1px solid currentColor;margin-right:4px">'
         f'&larr; PmagPy Apps</a>', margin=(0, 0, 0, 0), stylesheets=[FIT_CONTENT])
+
+
+def on_header(item: pn.viewable.Viewable, color: str) -> pn.viewable.Viewable:
+    """Give a header item the text colour of a header of this colour, and return it.
+
+    A pane does not take the header's text colour (``color: inherit`` stops at it), so the
+    status line came out dark on the darker application colours.
+    """
+    item.stylesheets = list(item.stylesheets) + [f":host {{ color: {text_on(color)} !important; }}"]
+    return item
 
 
 def beta_tag(color: str = FAMILY_COLOR) -> pn.pane.HTML:
@@ -351,7 +362,7 @@ def template(body: Body, logo: str, hub_url: str = "") -> pn.template.FastListTe
     if hub_url:
         header.append(back_link(hub_url))
     if body.header is not None:
-        header.append(body.header)
+        header.append(on_header(body.header, body.info.color))
     warnings.filterwarnings("ignore", message=BUSY_WARNING)
     tmpl = pn.template.FastListTemplate(
         title=body.info.name, logo=asset_data_uri(logo), favicon=asset_url(body.info, "favicon.png"),
@@ -417,7 +428,7 @@ def deferred_template(info: AppInfo, logo: str, build: Callable[[], Union[Body, 
         else:
             tmpl.workspace.show_side(False)
         main_holder[:] = [built.main]
-        header_holder[:] = [built.header] if built.header is not None else []
+        header_holder[:] = [on_header(built.header, info.color)] if built.header is not None else []
         modal_holder[:] = [built.modal] if built.modal is not None else []
         built.open_modal, built.close_modal = tmpl.open_modal, tmpl.close_modal
         built.show_side = tmpl.workspace.show_side

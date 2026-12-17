@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from pmagpy_panel.web_app import WebApp
-from .app import LOGO, build_body
+from .app import LOGO, SIDE_WIDTH, build_body
 from .session import APP, Session
 
 
@@ -12,7 +12,7 @@ def open_study(path: str):
 
 
 APPLICATION = WebApp(
-    info=APP, open_study=open_study, build_body=build_body, logo=LOGO,
+    info=APP, open_study=open_study, build_body=build_body, logo=LOGO, side_width=SIDE_WIDTH,
     what="A folder with MagIC tables holding rock magnetic experiments (measurements.txt: hysteresis, backfield, "
          "IRM acquisition, thermomagnetic, low-temperature and other experiments). Results are written to the "
          "specimens table in the folder.",

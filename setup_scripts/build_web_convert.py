@@ -149,6 +149,31 @@ def add_bytecode(wheel: str) -> int:
     return len(added)
 
 
+def stamp_versions(site: str) -> None:
+    """Put a hash of their content on the URLs of the page's code, so a browser never runs an old copy.
+
+    The page starts a worker from ``./index.js``, which fetches ``index.resources.zip`` (the
+    packed PmagPy wheel and the example). Their names are the same in every build, so a browser
+    that had cached them ran the previous build's code after an update. With ``?v=<hash>`` the
+    URL changes exactly when the content does.
+    """
+    def digest(path):
+        with open(path, "rb") as fh:
+            return hashlib.sha256(fh.read()).hexdigest()[:12]
+
+    def stamp(path, old, new):
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        if old not in text:
+            sys.exit(f"{os.path.basename(path)} no longer holds {old!r}: look at what this Panel writes")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text.replace(old, new))
+
+    script, page = os.path.join(site, "index.js"), os.path.join(site, "index.html")
+    stamp(script, "'index.resources.zip'", f"'index.resources.zip?v={digest(os.path.join(site, 'index.resources.zip'))}'")
+    stamp(page, 'new Worker("./index.js"', f'new Worker("./index.js?v={digest(script)}"')
+
+
 def recompress(path: str) -> None:
     """Rewrite a zip archive with every member compressed (deflate), in place."""
     if not os.path.isfile(path):
@@ -230,6 +255,7 @@ def build(out: str, title: str = TITLE, page_code: str = PAGE, example: str = EX
         open(os.path.join(site, ".nojekyll"), "w").close()
         if after is not None:
             after(site)
+        stamp_versions(site)
         if os.path.isdir(out):
             shutil.rmtree(out)
         shutil.copytree(site, out)
