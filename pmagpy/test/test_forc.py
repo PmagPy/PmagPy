@@ -652,6 +652,21 @@ def test_loess_guess_measures_fill_over_the_physical_half_plane():
     assert guess["min_pts_suggested"] >= 6
 
 
+def test_loess_guess_ignores_the_protocol_field_limit():
+    """A Bu limit leaves nodes unmeasured but must not enlarge the window."""
+    step = 0.002
+    Ha = np.arange(-0.2, 0.00001, step)
+    Hb = np.arange(-0.2, 0.20001, step)
+    A, B = np.meshgrid(Ha, Hb, indexing="ij")
+    M = np.tanh((B + 0.05) / 0.05)
+    M[(B < A - 1e-12) | ((A + B) / 2 > 0.04)] = np.nan
+    guess = forc.guess_loess_params(Ha, Hb, M)
+    assert guess["fill_fraction"] == pytest.approx(1.0)
+    assert guess["span_Hb_T"] == pytest.approx(np.sqrt(60 * step ** 2 / np.pi))
+    M[5, 20] = np.nan
+    assert forc.guess_loess_params(Ha, Hb, M)["fill_fraction"] < 1.0
+
+
 def test_gaussian_smoothing_preserves_nan_gaps_and_area():
     """Smoothing spans gaps without inventing values where there are none."""
     y = np.ones(101)
