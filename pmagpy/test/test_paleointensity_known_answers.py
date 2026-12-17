@@ -638,3 +638,37 @@ class TestResultQuality:
         fresh = _open(tmp_path / "q")
         fresh.from_json(payload)
         assert fresh.criteria_set_quality is False
+
+
+# ---------------------------------------------------------------------------
+# What the NLT and cooling-rate plots draw
+# ---------------------------------------------------------------------------
+
+def test_the_nlt_plot_puts_tanh_measurements_on_the_fit(tmp_path):
+    spec = synth.Specimen("n1a", 70.0, nlt=(1.0, 1 / 60e-6))
+    data = _open(synth.write_study(tmp_path / "nlt", [spec], extra_rows=synth.nlt_rows(spec)))
+    nlt = data.nlt["n1a"]
+    geometry = ps.nlt_plot_geometry(nlt["fields"], nlt["moments"], nlt["A1"], nlt["A2"], spec.blab)
+    a2 = 1 / 60e-6
+    expected = [np.tanh(a2 * b * 1e-6) / np.tanh(a2 * spec.blab) for b in geometry["field_uT"]]
+    assert geometry["m_norm"] == pytest.approx(expected, rel=1e-9)
+    assert geometry["field_uT"] == pytest.approx([10, 20, 40, 60, 80, 100])
+    # at the laboratory field the tanh fit and the linear line both read 1
+    curve = np.asarray(geometry["curve_uT"])
+    assert np.interp(40.0, curve, geometry["tanh"]) == pytest.approx(1.0, abs=2e-3)
+    assert np.interp(40.0, curve, geometry["linear"]) == pytest.approx(1.0, abs=1e-12)
+
+
+def test_the_cooling_rate_plot_extrapolates_to_one_over_the_factor(tmp_path):
+    lab_rate, ancient_K_per_Myr = 10.0, 1000.0
+    ancient = ancient_K_per_Myr / (1e6 * 365 * 24 * 60)
+    spec = synth.Specimen("c1a", 40.0, cr=(0.05, lab_rate, ancient))
+    data = _open(synth.write_study(tmp_path / "cr", [spec],
+                                   extra_rows=synth.cooling_rate_rows(spec, [10.0, 1.0, 0.1]),
+                                   sample_cooling=ancient_K_per_Myr))
+    cooling = data.cooling_rate["c1a"]
+    assert cooling["x_ancient"] == pytest.approx(np.log(lab_rate / ancient), rel=1e-12)
+    assert cooling["y_ancient"] == pytest.approx(1 / cooling["factor"], rel=1e-12)
+    # TRM / TRM(oven) = 1 + 0.05 ln(10 / rate), exactly on the line
+    for x, y in zip(cooling["ln_rate_ratio"], cooling["trm_norm"]):
+        assert y == pytest.approx(1 + 0.05 * x, rel=1e-9)
