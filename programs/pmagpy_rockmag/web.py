@@ -19,9 +19,9 @@ APPLICATION = WebApp(
     example_name="ECMB (example)",
     example_note="The example study is the rock magnetic part of the East-Central Minnesota Batholith study "
                  "(Swanson-Hysell et al., 2021, doi:10.1029/2021TC006751; MagIC contribution 20213): hysteresis, "
-                 "backfield and low-temperature experiments on five specimens, kept in this browser.",
-    limits="LOWESS smoothing (statsmodels) and Bayesian coercivity unmixing (dynesty) need a local installation of "
-           "PmagPy; the other smoothing and unmixing methods run here.")
+                 "backfield and low-temperature experiments on five specimens. It is saved in this browser's storage.",
+    limits="LOWESS smoothing (statsmodels) and Bayesian coercivity unmixing (dynesty) require a local installation "
+           "of PmagPy. The other smoothing and unmixing methods work in the browser.")
 PAGE = APPLICATION.page
 
 

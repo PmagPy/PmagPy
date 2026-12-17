@@ -229,7 +229,7 @@ def visit(page, url: str, shots: str, work: str) -> None:
     page.wait_for_timeout(800)
     check(page.get_by_label("Specimen", exact=True).input_value() == "PI47-2a", "the arrow keys go to the next specimen")
     button("All specimens").click()
-    check(seen("Click one to open that specimen"), "every specimen is drawn together")
+    check(seen("Click a specimen to open it"), "every specimen is drawn together")
     page.wait_for_timeout(800)
     check(plotted(page, "first_moments") == 9, "all nine of them")
     shot("3_plot_all")

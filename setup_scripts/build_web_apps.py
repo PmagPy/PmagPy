@@ -82,9 +82,9 @@ INDEX = """<!DOCTYPE html>
 <div class="apps">
 {cards}
 </div>
-<p class="muted">The applications run in the browser: Python is loaded into this page and runs on this computer, and
-files are not sent to a server. The first visit takes about a minute to load. The applications save into the folder
-they open in Chrome and Edge; in Firefox and Safari they work on a copy kept in the browser.</p>
+<p class="muted">The applications run in your browser: Python is loaded into this page and runs on your computer,
+and files are not sent to a server. The first visit takes about a minute to load. In Chrome and Edge, the applications
+save to the folder you open. In Firefox and Safari, they work on a copy saved in this browser's storage.</p>
 <p class="muted">The applications can also be run on your computer from a Python installation of PmagPy. They run
 faster that way, and a few analyses are only available there (each application's first page lists them). See
 <a href="https://pmagpy.github.io/PmagPy-docs/installation/pmagpy_apps_install.html">Installing PmagPy Apps

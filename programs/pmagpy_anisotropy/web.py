@@ -18,7 +18,7 @@ APPLICATION = WebApp(
          "folder.",
     example_name="McMurdo (example)",
     example_note="The example study is PmagPy's McMurdo data set (volcanic rocks of the McMurdo region, "
-                 "Antarctica; Lawrence et al., 2009, doi:10.1029/2008GC002072), kept in this browser.")
+                 "Antarctica; Lawrence et al., 2009, doi:10.1029/2008GC002072). It is saved in this browser's storage.")
 PAGE = APPLICATION.page
 
 

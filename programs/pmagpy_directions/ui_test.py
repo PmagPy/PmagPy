@@ -533,7 +533,7 @@ with sync_playwright() as p:
     check(not pol_box.is_checked(), "dir_polarity is not asked for by default")
     page.get_by_role("button", name="Write MagIC tables").click()
     if wc_base:
-        check(wait_text("Wrote into the working copy of") and wait_text(re.escape(spec_path)),
+        check(wait_text("Wrote to the working copy of") and wait_text(re.escape(spec_path)),
               "export into the working copy: one click writes the tables, and says where")
     else:
         confirm = page.get_by_role("button", name="Confirm: replace the tables")

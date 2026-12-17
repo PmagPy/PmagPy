@@ -148,13 +148,13 @@ def orientation_html(orient) -> str:
            if orient is not None and orient.has_geographic else none)
     bed = (f"dip direction <b>{orient.bed_dip_direction:g}°</b> · dip <b>{orient.bed_dip:g}°</b>"
            if orient is not None and orient.has_tilt else none)
-    return (row.format("the line marked on the sample (the specimen x-axis): turns specimen into geographic "
-                       "coordinates", "lab arrow", lab)
-            + row.format("turns geographic into tilt-corrected coordinates", "bedding", bed))
+    return (row.format("the line marked on the sample (the specimen x-axis), used to rotate specimen "
+                       "coordinates into geographic coordinates", "lab arrow", lab)
+            + row.format("used to rotate geographic coordinates into tilt-corrected coordinates", "bedding", bed))
 
 
 PLANE_FITS = ("plane fit", "plane fits")
-STORED_NOTE = "stored, no measurements here; as published, criteria not applied"
+STORED_NOTE = "stored without measurements here; used as published, without criteria"
 
 
 def stored_records(session, level, name, coord, comp=None):
@@ -651,7 +651,7 @@ class SpecimenView:
         if self._pending_bound is None:
             self._pending_bound = row
             self.logger.marks = {"imin": row}
-            self.s.status = f"lower bound {self._labels()[row]} — now click the upper bound"
+            self.s.status = f"lower bound {self._labels()[row]}; now click the upper bound"
         else:
             lo, hi = sorted((self._pending_bound, row))
             self._pending_bound = None
@@ -660,7 +660,7 @@ class SpecimenView:
                 comp = self.s.add_component(self.comp_name.value or self.s.next_fit_name(), lo, hi,
                                             self.fit_type_sel.value)
                 labels = self._labels()
-                self.s.status = f"fit {comp.name}: {labels[comp.imin]} – {labels[comp.imax]} — auto-saved"
+                self.s.status = f"fit {comp.name}: {labels[comp.imin]} – {labels[comp.imax]} · auto-saved"
 
     def _reset_pending(self, *events):
         """A new specimen: forget a half-built fit and the selected step."""
@@ -686,8 +686,8 @@ class SpecimenView:
         if comps and max(c.imax for c in comps) < hi:
             lo = max(c.imax for c in comps)
         comp = self.s.add_component(self.s.next_fit_name(), lo, hi, self.fit_type_sel.value)
-        self.s.status = (f"fit {comp.name}: {labels[comp.imin]} – {labels[comp.imax]} — "
-                         "click a point on a plot to move its nearest bound")
+        self.s.status = (f"fit {comp.name}: {labels[comp.imin]} – {labels[comp.imax]}. "
+                         "Click a point on a plot to move the nearest bound.")
 
     def _on_bound_widget(self, event):
         if self._syncing or self.s.current is None:
@@ -895,9 +895,10 @@ class SpecimenView:
         # with the step-label density (a setting of the plots, not of the data)
         labels_note = heading_item(f'<span style="{MUTED_STYLE}">step labels</span>')
         layout_help = heading_item(
-            f'<span style="{MUTED_STYLE};cursor:help" title="Drag a plot by its ⠿ grip (top left) onto another plot: its middle '
-            'swaps the two, its edge puts the panel on that side. Drag the gaps between panels to resize them, '
-            'and the bar below the plots for their height. The layout is remembered.">arrange the plots ⓘ</span>')
+            f'<span style="{MUTED_STYLE};cursor:help" title="Drag a plot by its ⠿ grip (top left) onto another plot. Dropping it in '
+            'the middle swaps the two plots; dropping it at an edge places the plot on that side. Drag the gaps '
+            'between panels to resize them, and drag the bar below the plots to change their height. The layout '
+            'is saved.">arrange the plots ⓘ</span>')
         return pn.Column(
             self.canvas,
             self.plot_size,
@@ -1088,8 +1089,8 @@ class MeansView(LazyView):
                 if stored:
                     stored_items.append((comp_name, lone, stored))
         self._stored_items = stored_items
-        self._plane_unit = PLANE_FITS if over == "specimens" else (f"{over[:-1]} mean resting on a single plane",
-                                                                    f"{over[:-1]} means resting on a single plane")
+        self._plane_unit = PLANE_FITS if over == "specimens" else (f"{over[:-1]} mean based on a single plane",
+                                                                    f"{over[:-1]} means based on a single plane")
         # only the group on show is averaged (the polarity axis of a location's mean
         # is still the whole study's, so the row is the one the full table would hold)
         means = s.data.mean_directions(level, coord, comp, over=over, common_polarity=s.unify_polarity,
@@ -1171,8 +1172,9 @@ class MeansView(LazyView):
         for comp_name, names in by_comp.items():
             names = list(dict.fromkeys(names))
             if names:
-                notes.append(f"{comp_name}: {len(names)} stored interpretation{'s' if len(names) != 1 else ''}, "
-                             f"no measurements here (as published in specimens.txt: not re-fitted, criteria not applied): "
+                notes.append(f"{comp_name}: {len(names)} stored interpretation{'s' if len(names) != 1 else ''} "
+                             f"without measurements here (used as published in specimens.txt, not refitted and without "
+                             f"criteria): "
                              + ", ".join(names[:20]) + (" ..." if len(names) > 20 else ""))
         return notes
 
@@ -1194,9 +1196,10 @@ class MeansView(LazyView):
             notes += [f"{comp_name}: no Bingham mean, which needs at least two directions ({n} here)"
                       for comp_name, n in n_lines.items() if n < 2]
         if planes:
-            what = "means by polarity average" if polarity else "a Bingham mean averages"
-            fits = f"1 {plane_unit[0]} takes" if len(planes) == 1 else f"{len(planes)} {plane_unit[1]} take"
-            notes.append(f"{fits} no part: {what} directions; only the Fisher mean combines lines and planes")
+            what = "means by polarity use" if polarity else "a Bingham mean uses"
+            fits = f"1 {plane_unit[0]} is" if len(planes) == 1 else f"{len(planes)} {plane_unit[1]} are"
+            notes.append(f"{fits} not included: {what} directions only, and only the Fisher mean combines lines "
+                         "and planes")
             if not dirs:
                 missing = "no means by polarity" if polarity else "no Bingham mean"
                 notes.append(f"{missing}: there are no directions to average, only planes")
@@ -1410,7 +1413,7 @@ class PolesView(LazyView):
                                           configuration={"headerSort": False}, layout="fit_columns",
                                           text_align="right", stylesheets=[POLE_TABLE_CSS])
         self.table.param.watch(self._on_pole_choice, "selection")
-        self.table_head = section("Sites in the pole · untick to leave one out")
+        self.table_head = section("Sites in the pole · uncheck to exclude a site")
         self._candidates: list = []          # the table's sites (or samples), in its order
         self.download = pn.widgets.FileDownload(callback=self._figure_bytes, filename="vgps.pdf",
                                                 label="Download figure (PDF)", button_type="primary", width=220)
@@ -1565,8 +1568,8 @@ class PolesView(LazyView):
         try:
             self._candidates = names if key == "site" else []
             self.table_head.object = section(
-                "Sites in the pole · untick to leave one out" if key == "site"
-                else "Samples · in the pole when their site is (sites are chosen at site level)").object
+                "Sites in the pole · uncheck to exclude a site" if key == "site"
+                else "Samples · included in the pole when their site is (choose sites at site level)").object
             # the sites are ticked in and out; at sample level the rows follow their site's tick
             self.table.selectable = "checkbox" if key == "site" else False
             # the names whole; the counts and the flip mark need little
@@ -1587,7 +1590,7 @@ class PolesView(LazyView):
         self.download.filename = f"vgps_{self.comp.value}_{dc.COORD_NAMES[self.s.coord]}.pdf"
 
     def _notes(self, hidden):
-        parts = [f'<span style="{MUTED_STYLE}">click a point on the globe to centre it there · open symbols: antipode taken</span>']
+        parts = [f'<span style="{MUTED_STYLE}">click a point on the globe to centre it there · open symbols: antipode used</span>']
         if hidden:
             parts.append(f'<span style="color:#b45309">{hidden} VGP(s) on the far hemisphere</span>')
         self.notes.object = " · ".join(parts)
@@ -1611,9 +1614,9 @@ class PolesView(LazyView):
                          pn.Row(self.comp, pn.Column(section("Level"), self.level)), self.unify, self.invert,
                          section("Globe centre · click the globe to move it"), self.centre, self.lon0, self.lat0,
                          self.table_head,
-                         pn.pane.HTML(f'<span style="{MUTED_STYLE}">plat/plon = VGP, dec/inc = mean direction; '
-                                      'the choice is the component\'s, and the exported location lists its '
-                                      'sites</span>', margin=(0, 5, 4, 5)),
+                         pn.pane.HTML(f'<span style="{MUTED_STYLE}">plat/plon = VGP, dec/inc = mean direction. '
+                                      'The choice of sites applies to this component, and the exported '
+                                      'location lists the chosen sites.</span>', margin=(0, 5, 4, 5)),
                          self.table)
 
     def panel(self):
@@ -1906,8 +1909,8 @@ class InterpretationsView(LazyView):
     def panel(self):
         batch = pn.Column(
             pn.Row(section("Batch edit · the ticked fits"),
-                   pn.pane.HTML(f'<span style="{MUTED_STYLE}">a field left at "keep" is not changed · each '
-                                "specimen takes the step of the chosen treatment, or the nearest one</span>",
+                   pn.pane.HTML(f'<span style="{MUTED_STYLE}">fields left at "keep" are not changed · each '
+                                "specimen uses the step of the chosen treatment, or the nearest step</span>",
                                 margin=(4, 0, 0, 10)), margin=(4, 0, 0, 5)),
             pn.Row(self.batch_name, self.batch_type, self.batch_lower, self.batch_upper, self.apply_btn,
                    self.add_to_btn),
@@ -1924,10 +1927,10 @@ class ExportView:
     POLICY = ('Writes <code>specimens</code>, <code>samples</code>, <code>sites</code>, <code>locations</code> and '
               '<code>measurements</code> tables into the output directory. The directional results of the '
               'specimens, samples, sites and locations of this dataset are replaced by the current '
-              'interpretations (a fit deleted here disappears from the tables); every other row — intensity '
-              'results, entities without demag data — and all descriptive metadata (coordinates, ages, '
-              'lithologies …) are kept. Means, VGPs and poles are written for every coordinate system ticked '
-              'below, in the polarity chosen on the Poles tab (one polarity axis for the whole study). Only MagIC 3 '
+              'interpretations (a fit deleted here is removed from the tables). All other rows (intensity '
+              'results, specimens and sites without demagnetization data) and all descriptive metadata '
+              '(coordinates, ages, lithologies …) are kept. Means, VGPs and poles are written for every '
+              'coordinate system checked below, in the polarity chosen on the Poles tab (one polarity axis for the whole study). Only MagIC 3 '
               'columns are written, and the result is checked with the MagIC validator. Rows in a coordinate system '
               'this export does not recompute are kept. The tables are written all or nothing, as UTF-8; each '
               'table replaced is kept in <code>backup_before_pmagpy_directions/previous/</code>, and when the '
@@ -2026,15 +2029,15 @@ class ExportView:
         self.criteria.name = f"apply the {n} directional criteria in criteria.txt" if n else "apply criteria.txt"
         if n == 0:
             text = ("no <code>criteria.txt</code> with DE-SPEC / DE-SAMP / DE-SITE rows in this directory "
-                    "(the hub's Metadata page writes one) - every fit and mean is written as it is")
+                    "(the Metadata page of PmagPy Apps can create one). Every fit and mean is written as it is.")
         elif self.s.apply_criteria:
             failing = len(self.s.data.failing_components())
             text = (f"{failing} fits fail DE-SPEC and are written <code>result_quality</code> 'b' and left out "
                     "of the means; a sample or site mean failing its criterion is written 'b' and left out of "
                     "the level above (location means, poles). Blank statistics do not fail a criterion.")
             if len(self.s.data.stored_only_interpretations()):
-                text += (" Interpretations stored for specimens without measurements here enter the means as "
-                         "published: their <code>result_quality</code> decides, and DE-SPEC is not applied to them.")
+                text += (" Interpretations stored for specimens without measurements here are included in the means "
+                         "as published: their <code>result_quality</code> decides, and DE-SPEC is not applied to them.")
         else:
             text = "the criteria are not applied: every fit and mean is written as it is"
         self.criteria_note.object = f'<div style="{MUTED_STYLE}">{text}</div>'
@@ -2061,8 +2064,8 @@ class ExportView:
         given = on and self.polarity_reference.value == "given"
         self.pole_lat.visible = self.pole_lon.visible = given
         if not on:
-            text = ("<code>dir_polarity</code> is not written: which polarity a direction is depends on the "
-                    "north pole of its time, which is the analyst's to give")
+            text = ("<code>dir_polarity</code> is not written: the polarity of a direction depends on the "
+                    "position of the north pole at that time, which you need to specify")
         else:
             lat, lon = self.polarity_pole()
             where = "the present geographic north pole" if not given else f"the pole at {lat:g}°, {lon:g}°E"
@@ -2090,11 +2093,11 @@ class ExportView:
                        if os.path.exists(os.path.join(target, n))]
             self._confirm_in_place = True
             self.write_btn.name, self.write_btn.button_type = "Confirm: replace the tables", "danger"
-            where = "**This writes into the data directory itself** and replaces "
+            where = "**This writes to the data directory itself** and replaces "
             self.status.object = (where +
-                                  f"{', '.join(f'`{n}`' for n in present) or 'its tables'}. Each is kept in "
-                                  f"`{self.s.BACKUP_DIR}/previous/` (and the originals, once, in "
-                                  f"`{self.s.BACKUP_DIR}/`). Click again to write, or type another output "
+                                  f"{', '.join(f'`{n}`' for n in present) or 'its tables'}. Each table is backed up in "
+                                  f"`{self.s.BACKUP_DIR}/previous/` (and the originals are kept once in "
+                                  f"`{self.s.BACKUP_DIR}/`). Click again to write, or enter another output "
                                   "directory above.")
             return
         self._reset_confirmation()
@@ -2119,7 +2122,7 @@ class ExportView:
         news = self.s.data.warnings[n_before:]
         for text in dict.fromkeys(news):
             lines.append(f"- {text}")
-        head = (f"Wrote into the working copy of `{source}` that every application shares (the study itself "
+        head = (f"Wrote to the working copy of `{source}` that all applications share (the study itself "
                 "is not changed):" if in_copy else "Wrote:")
         self.status.object = head + "\n" + "\n".join(lines)
         self._show_messages()
@@ -2292,14 +2295,14 @@ class ExportView:
             pn.Row(self.write_btn, self.validate_btn),
             self.status, self.report,
             section("Fits (.redo)"),
-            pn.pane.HTML(f'<div style="{MUTED_STYLE}">Fits and step flags are auto-saved to '
-                         f'<code>{AUTOSAVE_NAME}</code> beside the dataset after every change and restored on the next '
-                         'load. <i>Save .redo</i> writes the legacy Demag GUI format; <i>Load .redo</i> replaces the '
-                         'fits only when the file holds fits of this study.</div>'),
+            pn.pane.HTML(f'<div style="{MUTED_STYLE}">Fits and step flags are saved automatically to '
+                         f'<code>{AUTOSAVE_NAME}</code> in the dataset folder after every change and restored the next '
+                         'time the dataset is opened. <i>Save .redo</i> writes the legacy Demag GUI format; <i>Load '
+                         '.redo</i> replaces the fits only when the file contains fits for this study.</div>'),
             self.redo_path, pn.Row(self.save_redo_btn, self.load_redo_btn, self.import_btn),
             section("Messages"),
-            pn.pane.HTML(f'<div style="{MUTED_STYLE}">What reading the data and the last export reported: steps '
-                         'skipped, tables not read, orientations chosen, rows kept.</div>'),
+            pn.pane.HTML(f'<div style="{MUTED_STYLE}">Messages from reading the data and from the last export: '
+                         'skipped steps, tables not read, orientations chosen, rows kept.</div>'),
             self.messages,
         )
         figures = pn.Column(
@@ -2327,7 +2330,7 @@ class DataView(DirectoryChooser):
             session, recent_file=RECENT_FILE, chooser=chooser, chooser_available=chooser_available,
             chooser_stub=env("CHOOSER_STUB"),
             count=lambda s: f"{len(s.data.specimens) if s.data else 0} specimens",
-            note="Fits are auto-saved per dataset; switching datasets restores what you had there.")
+            note="Fits are saved automatically for each dataset; switching datasets restores your earlier work on it.")
 
 
 
@@ -2367,7 +2370,7 @@ class AnchoredLinesNotice:
         self.text.object = (
             f"**{n} anchored line{'s' if n > 1 else ''} (DE-BFL-A) in specimens.txt "
             f"store{'' if n > 1 else 's'} the vector mean of {'their' if n > 1 else 'its'} steps.** "
-            f"Earlier versions of PmagPy computed anchored lines as vector means. Fit as anchored lines, "
+            f"Earlier versions of PmagPy computed anchored lines as vector means. When refit as anchored lines, "
             f"{'they move by a median of %.1f° and up to %.1f°' % (np.median(shifts), max(shifts)) if n > 1 else 'it moves by %.1f°' % shifts[0]}, "
             f"and an export replaces the stored direction{'s' if n > 1 else ''}. Relabelling as vector means "
             f"(DE-VM) keeps {'them' if n > 1 else 'it'}.")

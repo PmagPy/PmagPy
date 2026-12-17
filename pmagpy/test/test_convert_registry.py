@@ -977,7 +977,7 @@ class TestConvertAgain:
         assert len(fit) == 1 and float(fit["volume"].iloc[0]) == pytest.approx(1.2e-5)       # the fit is kept as it was
         # ST38B was measured in both files: its earlier rows are kept beside the new one, and said so
         assert len(specimens) == n_specimens + 1 and (specimens["specimen"] == "ST38B").sum() == 3
-        assert "specimens: 1 name(s) other files gave too keep their earlier rows beside the new ones" in result.log
+        assert "specimens: 1 name(s) also given by other files keep their earlier rows alongside the new rows" in result.log
         assert (read_table(tmp_path / "samples.txt")["lithologies"] == "Basalt").all()
 
     def test_a_log_without_experiments_replaces_those_the_file_writes_now(self, tmp_path):

@@ -79,7 +79,7 @@ class TestDamagedAutosave:
         s.data.clear_components()
         s.autosave()
         s2 = Session(src)
-        assert len(s2.data.components) > 100 and "passed over" in s2.status
+        assert len(s2.data.components) > 100 and "was skipped" in s2.status
 
 
 class TestRedoOfAnotherStudy:
@@ -302,7 +302,7 @@ class TestExportPane:
         before = digest(src)
         view = ExportView(Session(src))
         view._write()
-        assert "writes into the data directory itself" in view.status.object
+        assert "writes to the data directory itself" in view.status.object
         assert digest(src) == before                                   # nothing written yet
         view._write()
         assert "Wrote:" in view.status.object
@@ -322,7 +322,7 @@ class TestExportPane:
         view = ExportView(s)
         before_copy = digest(s.directory)
         view._write()
-        assert "Wrote into the working copy of" in view.status.object and src in view.status.object
+        assert "Wrote to the working copy of" in view.status.object and src in view.status.object
         assert "Confirm" not in view.write_btn.name and "data directory itself" not in view.status.object
         assert os.path.exists(os.path.join(s.directory, "specimens.txt"))
         previous = os.path.join(s.directory, Session.BACKUP_DIR, "previous")

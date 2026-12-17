@@ -237,8 +237,8 @@ def working_copy_note(directory: str) -> str:
     source = _marked_source(directory)
     if not source or os.path.isdir(source):
         return ""
-    return (f"This working copy was made from {source}, which is not there any more; "
-            "it is opened as a study of its own.")
+    return (f"This working copy was made from {source}, which no longer exists. "
+            "It is opened as a separate study.")
 
 
 def study_name(directory: str) -> str:
@@ -435,8 +435,8 @@ def stale_copy_note(directory: str) -> str:
         return ""
     names = ", ".join(changed[:4]) + (f" and {len(changed) - 4} more" if len(changed) > 4 else "")
     when = str(_read_marker(directory).get("copied", ""))[:10]
-    return (f"The study has changed since this working copy was made{' on ' + when if when else ''} ({names}): "
-            "the applications show it as it was then.")
+    return (f"The study has changed since this working copy was made{' on ' + when if when else ''} ({names}). "
+            "The applications show the study as it was when the copy was made.")
 
 
 def can_start_fresh(directory: str) -> bool:
@@ -482,8 +482,8 @@ def is_superseded_copy(directory: str) -> bool:
 
 def copy_remedy(directory: str) -> str:
     """What Home offers for a working copy that lacks tables written into its study since."""
-    return ("Home offers to bring the copy's work into the study" if is_superseded_copy(directory)
-            else "Home offers to start afresh")
+    return ("the Home page has a button to bring the copy's work into the study" if is_superseded_copy(directory)
+            else "the Home page has a button to start a fresh copy")
 
 
 def earlier_copy(directory: str) -> str:
@@ -529,20 +529,20 @@ def earlier_copy_note(directory: str) -> str:
     when = str(_read_marker(copy).get("copied", ""))[:10]
     work = _work_in(copy)
     if os.path.realpath(directory) == copy:
-        where = (f"This is a working copy an earlier PmagPy made{' on ' + when if when else ''}; the applications "
-                 f"now work in the study itself, {shorten_home(source)}.")
+        where = (f"This is a working copy made by an earlier version of PmagPy{' on ' + when if when else ''}. The "
+                 f"applications now work in the study folder itself, {shorten_home(source)}.")
     else:
-        where = (f"An earlier PmagPy worked on this study in a copy, {shorten_home(copy)}"
+        where = (f"An earlier version of PmagPy worked on this study in a copy, {shorten_home(copy)}"
                  f"{' (made ' + when + ')' if when else ''}.")
     if not work:
-        return where + " It holds nothing the study does not."
+        return where + " The copy has nothing that is not already in the study."
     names = ", ".join(work[:4]) + (f" and {len(work) - 4} more" if len(work) > 4 else "")
-    note = (where + f" Its {names} differ from the study's: bring them into the study to carry on with that work "
-            "(the study's own are backed up first).")
+    note = (where + f" Its {names} differ from the study's files. Bring them into the study to continue that work "
+            "(the study's files are backed up first).")
     changed = [name for name in (copy_changes(copy) or []) if name in work]
     if changed:
-        note += (f" The study's {', '.join(changed[:4])} changed after the copy was made: bringing the copy's "
-                 "over replaces those changes, which stay in the backup.")
+        note += (f" The study's {', '.join(changed[:4])} changed after the copy was made. Bringing over the copy's "
+                 "files replaces those changes, which are kept in the backup.")
     return note
 
 

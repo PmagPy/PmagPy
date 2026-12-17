@@ -141,7 +141,8 @@ class DirectoryChooser:
         name = html.escape(datasets.study_name(directory)) if directory else "(none)"
         if directory and os.path.realpath(source) != os.path.realpath(directory):
             superseded = datasets.is_superseded_copy(directory)
-            tip = (f"an earlier PmagPy worked on {source} in this copy; the applications now work in the study itself"
+            tip = (f"an earlier version of PmagPy worked on {source} in this copy; the applications now work in the "
+                   f"study folder itself"
                    if superseded else
                    f"{source} ships with PmagPy or cannot be written, so every application reads and writes this "
                    f"copy of it, {directory}")
@@ -150,7 +151,7 @@ class DirectoryChooser:
                      f'{html.escape(shorten(datasets.shorten_home(directory)))}</span>')
         elif directory and datasets.working_copy_note(directory):
             where = (f'<span style="{MUTED_STYLE}" title="{html.escape(datasets.working_copy_note(directory))}">'
-                     f'working copy, its study moved · {html.escape(shorten(datasets.shorten_home(directory)))}</span>')
+                     f'working copy (study folder moved) · {html.escape(shorten(datasets.shorten_home(directory)))}</span>')
         else:
             where = (f'<span style="{MUTED_STYLE}" title="{html.escape(directory)}">'
                      f'{html.escape(shorten(datasets.shorten_home(directory)))}</span>')
@@ -287,7 +288,7 @@ class DirectoryChooser:
         if ok:
             self.s.status = (f"brought {len(names)} file{'s' if len(names) != 1 else ''} from the earlier working copy "
                              f"into {datasets.shorten_home(source)}" if names else
-                             f"the earlier working copy held nothing new; working in {datasets.shorten_home(source)}")
+                             f"the earlier working copy had nothing new; now working in {datasets.shorten_home(source)}")
         self.refresh()
         return ok
 

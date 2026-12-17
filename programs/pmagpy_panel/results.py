@@ -154,8 +154,8 @@ class TableSave:
     def problem(self) -> Optional[str]:
         """Why a save cannot happen here, or None when it can."""
         if self.project is None:
-            return (f"in a notebook, run the writer on your {self.table} table (see the code) — "
-                    "the app saves into a directory")
+            return (f"in a notebook, run the writer on your {self.table} table (see the code); "
+                    "the app saves to a directory")
         if self.missing is not None and self.project.table(self.table) is None:
             return self.missing(self.project.directory)
         return None

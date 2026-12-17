@@ -600,7 +600,7 @@ class EnrichView:
                 self.worksheet.visible = len(names) > 1
             sheet = mm.read_sheet(self.upload.value, name, TABLE, worksheet)
         except ImportError:
-            say(self.sheet_msg, "Excel files cannot be read here: save it as .csv.", FAIL_COLOR)
+            say(self.sheet_msg, "Excel files cannot be read here. Save the file as .csv.", FAIL_COLOR)
             return False
         except Exception as err:                      # pandas, zipfile and openpyxl each raise their own for a bad file
             say(self.sheet_msg, f"Could not read {html.escape(name)}: {html.escape(str(err))}", FAIL_COLOR)

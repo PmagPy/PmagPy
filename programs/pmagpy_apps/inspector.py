@@ -151,7 +151,7 @@ def notes(study: Study, measurements: Optional[pd.DataFrame]) -> List[str]:
         out.append(f"the same direction at every step: {_some(still)}.")
     coverage = study.demag.coord_coverage()
     if not coverage[dc.COORD_GEOGRAPHIC]:
-        out.append("no sample orientations, so only specimen coordinates can be drawn.")
+        out.append("no sample orientations, so only specimen coordinates can be plotted.")
     elif coverage[dc.COORD_GEOGRAPHIC] < 1:
         bare = [n for n, s in specimens.items() if not s.has_coord(dc.COORD_GEOGRAPHIC)]
         out.append(f"no orientation for {_some(bare)}.")
@@ -159,7 +159,7 @@ def notes(study: Study, measurements: Optional[pd.DataFrame]) -> List[str]:
         shown = set(specimens) | {c.specimen for c in study.curves}
         single = [n for n in dict.fromkeys(measurements["specimen"].astype(str)) if n not in shown]
         if single:
-            out.append(f"too few measurements to draw: {_some(single)}.")
+            out.append(f"too few measurements to plot: {_some(single)}.")
     return out + list(dict.fromkeys(study.demag.warnings + (study.pint.warnings if study.pint else [])))
 
 
@@ -244,8 +244,8 @@ class InspectorView:
         self.overview = pn.FlexBox(gap="10px 24px")
         self.units_note = pn.pane.HTML("", sizing_mode="stretch_width")
         self.all = pn.Column(
-            _note("Each specimen's first good step, usually its NRM (filled down, open up), its decay curve and its starting "
-                  "moment. Click one to open that specimen."), self.overview, self.units_note)
+            _note("For each specimen: the first good step, usually the NRM (filled symbols down, open symbols up), the decay "
+                  "curve and the starting moment. Click a specimen to open it."), self.overview, self.units_note)
         self.curve = pn.widgets.Select(name="Experiment", width=380)
         self.curve_box = pn.Column()
         self.curve_page = pn.Column(self.curve, self.curve_box)
@@ -285,7 +285,7 @@ class InspectorView:
             self.banner.visible = preview
             self.home_btn.name = "← Convert" if preview else "← Home"
             self.banner.object = (f'<div style="background:#fff7db;border:1px solid #f0d78c;border-radius:6px;'
-                                  f'padding:8px 12px">What the conversion would write: nothing is in the study yet. '
+                                  f'padding:8px 12px">Preview of the tables the conversion would write. Nothing has been written to the study yet. '
                                   f'{html.escape(note)}</div>')
             self.notes_pane.object = self._notes_html(modes)
             self.mode.visible = len(modes) > 1
@@ -382,7 +382,7 @@ class InspectorView:
                 unit = mp.INTENSITY_UNITS[column]
                 alike = {name: spec for name, spec in specimens.items() if spec.intensity_column == column}
                 others = sorted({mp.INTENSITY_UNITS[s.intensity_column] for s in specimens.values()} - {unit})
-                self.units_note.object = (f'<div style="{MUTED_STYLE}">First steps of the {len(alike):,} specimens in {unit}; '
+                self.units_note.object = (f'<div style="{MUTED_STYLE}">First steps of the {len(alike):,} specimens measured in {unit}. The '
                                           f'{len(specimens) - len(alike):,} in {", ".join(others)} are not included in that plot.</div>'
                                           if others else "")
                 figures = [first_directions(specimens, coord, self.open_specimen), *decay_curves(specimens, self.open_specimen),
@@ -394,8 +394,8 @@ class InspectorView:
                 tensors = self._tensors(COORDS[self.coord.value])
                 negative = list(tensors.loc[tensors["tau3"] <= 0, "specimen"])
                 self.tensor_box.objects = [
-                    _note(f"The eigenvectors of {len(tensors)} specimens, {self.coord.value} coordinates."
-                          + (f" With a susceptibility that is not positive in some direction: {html.escape(_some(negative))}."
+                    _note(f"Eigenvectors of {len(tensors)} specimens in {self.coord.value} coordinates."
+                          + (f" Specimens with a susceptibility that is not positive in some direction: {html.escape(_some(negative))}."
                              if negative else "")),
                     pn.pane.Bokeh(eigenvector_net(tensors, size=440, title=None))]
 

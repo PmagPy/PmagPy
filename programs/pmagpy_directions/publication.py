@@ -694,7 +694,7 @@ def vgp_map_figure(vgps, pole: Optional[dict] = None, sites=(), centre=None, tit
         keep = vis & flipped
         if keep.any():
             ax.scatter(x[keep], y[keep], s=24, facecolors="white", edgecolors=color, linewidths=0.9, zorder=5,
-                       label="VGPs (antipode taken)")
+                       label="VGPs (antipode used)")
     if sites:
         x, y, vis = geo.orthographic_xy([s[0] for s in sites], [s[1] for s in sites], lon0, lat0)
         ax.scatter(x[vis], y[vis], marker="*", s=170, c=SITE_COLOR, edgecolors="#1b3d1b", linewidths=0.5, zorder=6,
