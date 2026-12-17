@@ -8387,6 +8387,11 @@ def process_forc(
                 unchanged. When a correction is applied, the first point
                 is not also replaced (``endpoint_replace_n``).
                 ``out['first_point_correction']`` records what was done.
+                The test detects a smooth trend of the first-point departure
+                with the reversal field, not its cause: a genuine population
+                at Bc near 0 (a viscous or superparamagnetic vertical ridge)
+                can also trigger it and is then largely removed. For such
+                samples, compare with ``correct_first_point=False``.
             blank_sep, jump_T, cal_drop_T: Segmentation thresholds for
                 splitting the numeric block into calibration points and
                 curves; the defaults suit MicroMag exports.
@@ -8563,6 +8568,51 @@ def process_forc(
         )
         outs.append(one_out)
     return outs
+
+
+def process_forc_dataframe(
+    measurements,
+    sample_title: Optional[str] = None,
+    stack_method: str = "mean",
+    **kwargs,
+):
+    """
+    Process the LP-FORC measurements of a MagIC table already read into pandas.
+
+    The DataFrame counterpart of ``process_forc(mode='m')``, for a notebook or
+    application that has a contribution's measurements table in memory (one
+    experiment picked with ``rockmag.experiment_selection``, for example). The
+    rows are written to a temporary MagIC table and dispatched exactly as a
+    file would be, so a table holding several specimens returns a list, and
+    repeated runs of one specimen are stacked. Nothing is written beside the
+    data: ``export_magic`` is ignored.
+
+    Args:
+        measurements: MagIC measurements rows (a pandas DataFrame) with
+            ``specimen``, ``meas_field_dc`` and a moment column; ``sequence``
+            and ``experiment`` are used when present, and the ``measurement``
+            names carry the calibration/curve block structure when they come
+            from :func:`export_magic_measurements_from_raw`.
+        sample_title: Title on the figures; the specimen name when None.
+        stack_method: ``"mean"`` or ``"median"`` for repeated runs.
+        **kwargs: The processing and plotting options of :func:`process_forc`.
+
+    Returns:
+        The dict :func:`process_forc` returns, or a list of them for several
+        specimens.
+    """
+    kwargs = dict(kwargs)
+    kwargs.pop("export_magic", None)
+    with tempfile.TemporaryDirectory(prefix="forc_frame_") as temp_name:
+        table = Path(temp_name) / "measurements.txt"
+        with table.open("w", encoding="utf-8", newline="") as fh:
+            fh.write("tab delimited\tmeasurements\n")
+            measurements.to_csv(fh, sep="\t", index=False)
+        out = _process_forc_magic(table, sample_title=sample_title, stack_method=stack_method, kwargs=kwargs)
+    for one in out if isinstance(out, list) else [out]:
+        one["input_path"] = "<DataFrame>"
+        one["input_files"] = []
+    return out
 
 def _export_current_figure_single(
     out: Dict[str, object],
