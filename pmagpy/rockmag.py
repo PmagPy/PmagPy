@@ -10350,8 +10350,10 @@ def unmix_coercivity_spectrum(x, spectrum, n_components=None,
         the remanence and should be halved.
     curve : tuple of array-like, optional
         (x, magnetization) of the remanence curve the spectrum was derived
-        from, used for the automatic starting points; when None the curve
-        is rebuilt by integrating the spectrum.
+        from, used for the automatic starting points (when None the curve
+        is rebuilt by integrating the spectrum) and kept in the result as
+        'curve', so that unmixing_bootstrap can resample the measurements
+        before differencing.
 
     Returns
     -------
@@ -10387,11 +10389,16 @@ def unmix_coercivity_spectrum(x, spectrum, n_components=None,
                                                    curve_type=curve_type)
         candidates.append(estimate_coercivity_components(
             x, spectrum, n_components, curve_type=curve_type))
-        return _fit_from_candidates(fit, candidates)
-    if n_components is not None and len(initial_parameters) != n_components:
-        raise ValueError('n_components does not match the number of rows in '
-                         'initial_parameters')
-    return fit(initial_parameters)
+        result = _fit_from_candidates(fit, candidates)
+    else:
+        if n_components is not None and len(initial_parameters) != n_components:
+            raise ValueError('n_components does not match the number of rows in '
+                             'initial_parameters')
+        result = fit(initial_parameters)
+    if curve is not None:
+        result['curve'] = {'x': np.asarray(curve[0], dtype=float),
+                           'y': np.asarray(curve[1], dtype=float)}
+    return result
 
 
 def unmix_backfield_curve(x, magnetization, n_components=None,
@@ -11128,6 +11135,25 @@ def unmixing_bootstrap(result, n_boot=500, resample='cases', proportion=1.0,
     are generally more trustworthy than the linearized standard errors in
     the 'params' table, especially for strongly overlapping components.
 
+    Resampling applies to the measurements. For a fit in spectrum space
+    the finite-difference spectrum is not the measurement: differencing
+    makes the errors of neighbouring spectrum values anti-correlated, and
+    resampling spectrum values (or spectrum residuals) as if independent
+    gives intervals that are several times too wide (coverage of a nominal
+    95 % interval near 100 %, widths 1-15 times the true spread). When the
+    result carries the curve it was derived from ('curve', which
+    unmix_coercivity(method='spectrum') stores), the curve is resampled
+    instead -- its points ('cases', with repeated fields averaged) or its
+    residuals about the integrated model ('residuals') -- and each replicate
+    is differenced into a spectrum before it is refit. 'residuals' then
+    reproduces the sampling spread of the spectrum fit; 'cases' remains
+    too wide in spectrum space (about four times the sampling spread in a
+    synthetic test), because resampling with replacement thins the curve
+    that is differenced. A spectrum result without its curve is resampled
+    in spectrum space with a warning. Curve-space fits (method='curve')
+    resample the measurements directly and are the better-founded choice
+    for uncertainties.
+
     Parameters
     ----------
     result : dict
@@ -11182,6 +11208,23 @@ def unmixing_bootstrap(result, n_boot=500, resample='cases', proportion=1.0,
     best = result['params'][UNMIX_PARAM_COLUMNS].copy().reset_index(drop=True)
     n = len(x)
     n_sample = max(int(n * proportion), 3 * K + 2)
+    curve = result.get('curve') if fits_spectrum else None
+    if fits_spectrum and curve is None:
+        warnings.warn(
+            'this spectrum-space result does not carry the curve it was derived from, so the '
+            'finite-difference spectrum is resampled as if its values were independent, which '
+            'overstates the uncertainty; refit with unmix_coercivity(method=\'spectrum\') or '
+            'bootstrap a curve-space fit', RuntimeWarning, stacklevel=2)
+    if curve is not None:
+        order = np.argsort(curve['x'], kind='stable')
+        x_curve = np.asarray(curve['x'], dtype=float)[order]
+        y_curve = np.asarray(curve['y'], dtype=float)[order]
+        model_curve = coercivity_curve_model(
+            x_curve, best[UNMIX_PARAM_COLUMNS].to_numpy(), curve_type=curve_type)
+        curve_offset = float(np.mean(y_curve - model_curve))
+        curve_residuals = y_curve - model_curve - curve_offset
+        n_curve = len(x_curve)
+        n_curve_sample = max(int(n_curve * proportion), 3 * K + 3)
 
     x_grid = np.linspace(x.min(), x.max(), n_grid)
     tracked = ['contribution', 'proportion', 'location', 'dp', 'skew',
@@ -11192,14 +11235,25 @@ def unmixing_bootstrap(result, n_boot=500, resample='cases', proportion=1.0,
     n_success = 0
 
     for _ in range(n_boot):
-        if resample == 'cases':
+        if curve is not None:
+            if resample == 'cases':
+                idx = rng.choice(n_curve, size=n_curve_sample, replace=True)
+                xc, yc = _dedupe_temperatures(x_curve[idx], y_curve[idx])
+            else:
+                xc = x_curve
+                yc = model_curve + curve_offset + rng.choice(curve_residuals, size=n_curve,
+                                                             replace=True)
+            if noise_level is not None:
+                yc = yc * (1.0 + rng.normal(0.0, noise_level, size=len(yc)))
+            xb, yb = coercivity_spectrum_from_curve(xc, yc, curve_type)
+        elif resample == 'cases':
             idx = rng.choice(n, size=n_sample, replace=True)
             xb, yb = x[idx], y[idx]
         else:
             perturbation = rng.choice(result['residuals'], size=n,
                                       replace=True)
             xb, yb = x, result['y_fit'] + perturbation
-        if noise_level is not None:
+        if noise_level is not None and curve is None:
             yb = yb * (1.0 + rng.normal(0.0, noise_level, size=len(yb)))
         try:
             if fits_spectrum:
@@ -11249,6 +11303,7 @@ def unmixing_bootstrap(result, n_boot=500, resample='cases', proportion=1.0,
         'n_boot': n_boot,
         'n_success': n_success,
         'resample': resample,
+        'resampled_space': 'curve' if (curve is not None or not fits_spectrum) else 'spectrum',
         'proportion': proportion,
         'noise_level': noise_level,
         'param_summary': param_summary,
@@ -11264,7 +11319,8 @@ def unmixing_multistart(x, magnetization, method=DEFAULT_UNMIX_METHOD,
                         vary_skew=DEFAULT_UNMIX_VARY_SKEW,
                         curve_type='backfield',
                         random_seed=None, location_tolerance=0.1,
-                        proportion_tolerance=0.05, verbose=False, **kwargs):
+                        proportion_tolerance=0.05, verbose=False,
+                        min_proportion=0.01, noise_level=None, **kwargs):
     """
     Map the distinct unmixing solutions reachable from many initializations.
 
@@ -11274,10 +11330,24 @@ def unmixing_multistart(x, magnetization, method=DEFAULT_UNMIX_METHOD,
     bootstrap of it, which restarts every replicate from the best-fit
     values) is conditioned on one solution basin and therefore hides this
     non-uniqueness. This function launches the fit from n_starts dispersed
-    random initializations (plus the automatic peak-detection estimate),
-    clusters the converged solutions, and reports each distinct solution
-    with its fit statistics and Akaike weight, making the degeneracy of
-    the decomposition explicit.
+    random initializations (plus the automatic estimate), clusters the
+    converged solutions, and reports each distinct solution with its fit
+    statistics, making the degeneracy of the decomposition explicit.
+
+    Fits that are not K-component solutions -- with a component whose mean
+    coercivity lies outside the measured field range or whose proportion is
+    below `min_proportion` -- are dropped before clustering and counted in
+    'n_dropped'. Each solution is reported with its share of the retained
+    fits ('hit_share') and with its excess residual over the best solution
+    in units of the measurement noise variance ('delta_chi2', the residual
+    sum of squares difference divided by the squared noise estimated with
+    estimate_measurement_noise in the fitting space). A delta_chi2 of a few
+    marks solutions the data cannot tell apart. Akaike weights are also
+    reported, but they measure each misfit against the best fit's own
+    residual, so when that residual is systematic -- the best fit's rms
+    residual well above the noise, 'best_rms_to_noise' >> 1, as on
+    real high-resolution curves -- they collapse to 1 for the best solution
+    and are not a share of support.
 
     Parameters
     ----------
@@ -11307,6 +11377,12 @@ def unmixing_multistart(x, magnetization, method=DEFAULT_UNMIX_METHOD,
         Proportion agreement tolerance (default 0.05).
     verbose : bool
         Print a summary of the distinct solutions.
+    min_proportion : float
+        Fits with a component below this proportion are dropped (default
+        0.01).
+    noise_level : float, optional
+        Measurement noise in the fitting space for 'delta_chi2'; estimated
+        from the data if not given.
     **kwargs
         Passed through to the unmixing method.
 
@@ -11315,11 +11391,12 @@ def unmixing_multistart(x, magnetization, method=DEFAULT_UNMIX_METHOD,
     dict
         The best (lowest RSS) result dictionary, augmented with a
         'multistart' entry containing 'solutions' (a DataFrame with one
-        row per distinct solution: n_hits, rss, r_squared, aic,
-        delta_aic, akaike_weight, and per-component B_mean_mT / sd_log /
-        proportion columns), 'results' (the representative result
-        dictionary for each solution, in the same order), 'n_starts', and
-        'n_converged'.
+        row per distinct solution: n_hits, hit_share, rss, delta_chi2,
+        r_squared, aic, delta_aic, akaike_weight, and per-component
+        B_mean_mT / sd_log / proportion columns), 'results' (the
+        representative result dictionary for each solution, in the same
+        order), 'n_starts', 'n_converged', 'n_dropped', 'noise_level' and
+        'best_rms_to_noise'.
     """
     if method not in UNMIXING_METHODS:
         raise ValueError(f"unknown unmixing method '{method}'; available: "
@@ -11371,6 +11448,26 @@ def unmixing_multistart(x, magnetization, method=DEFAULT_UNMIX_METHOD,
             fits.append(fit)
     if not fits:
         raise RuntimeError('no multistart fits converged')
+    n_converged = len(fits)
+
+    # a fit with a component outside the measured field range or with a
+    # negligible proportion is not a K-component solution
+    def is_solution(fit):
+        log_means = np.log10(fit['params']['B_mean_mT'].to_numpy())
+        return (np.all((log_means >= x.min()) & (log_means <= x.max()))
+                and np.all(fit['params']['proportion'].to_numpy() >= min_proportion))
+    solutions_only = [fit for fit in fits if is_solution(fit)]
+    if not solutions_only:
+        raise RuntimeError(f'none of the {n_converged} converged fits has {K} components '
+                           'within the measured field range')
+    n_dropped = n_converged - len(solutions_only)
+    fits = solutions_only
+
+    fits_spectrum = _result_is_spectrum(fits[0])
+    if noise_level is None:
+        noise_x, noise_y = (coercivity_spectrum_from_curve(x, M, curve_type)
+                            if fits_spectrum else (x, M))
+        noise_level = estimate_measurement_noise(noise_x, noise_y, curve_type)
 
     # cluster converged fits into distinct solutions (best fit first)
     fits.sort(key=lambda f: f['stats']['rss'])
@@ -11403,7 +11500,10 @@ def unmixing_multistart(x, magnetization, method=DEFAULT_UNMIX_METHOD,
         row = {
             'solution': i + 1,
             'n_hits': cluster['n_hits'],
+            'hit_share': cluster['n_hits'] / len(fits),
             'rss': fit['stats']['rss'],
+            'delta_chi2': ((fit['stats']['rss'] - clusters[0]['representative']['stats']['rss'])
+                           / noise_level ** 2 if noise_level > 0 else np.nan),
             'r_squared': fit['stats']['r_squared'],
             'aic': fit['stats']['aic'],
             'delta_aic': delta_aic[i],
@@ -11416,9 +11516,13 @@ def unmixing_multistart(x, magnetization, method=DEFAULT_UNMIX_METHOD,
         rows.append(row)
     solutions = pd.DataFrame(rows).set_index('solution')
 
+    best_rms = float(np.sqrt(np.mean(np.asarray(clusters[0]['representative']['residuals']) ** 2)))
+    best_rms_to_noise = best_rms / noise_level if noise_level > 0 else np.nan
     if verbose:
-        print(f'{len(fits)}/{len(starting_tables)} fits converged; '
-              f'{len(clusters)} distinct solution(s)')
+        print(f'{n_converged}/{len(starting_tables)} fits converged; {n_dropped} '
+              f'dropped (component outside the field range or below '
+              f'{min_proportion:g}); {len(clusters)} distinct solution(s); best rms '
+              f'residual {best_rms_to_noise:.2g} times the noise')
 
     best = copy.deepcopy(clusters[0]['representative'])
     if method == 'maxunmix' and kwargs.get('n_boot', 100) != 0:
@@ -11432,7 +11536,10 @@ def unmixing_multistart(x, magnetization, method=DEFAULT_UNMIX_METHOD,
         'solutions': solutions,
         'results': [c['representative'] for c in clusters],
         'n_starts': len(starting_tables),
-        'n_converged': len(fits),
+        'n_converged': n_converged,
+        'n_dropped': n_dropped,
+        'noise_level': noise_level,
+        'best_rms_to_noise': best_rms_to_noise,
         'method': method,
     }
     return best

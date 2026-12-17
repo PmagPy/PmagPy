@@ -414,3 +414,34 @@ class TestAggregateByClass:
         for table in (one, two):
             out = rmag.aggregate_by_class(table, 100.0)
             assert out['class_1_fraction'].iloc[0] == pytest.approx(0.5)
+
+
+class TestMultistartAndBootstrap:
+    B = np.logspace(np.log10(3.35), np.log10(1800), 90)
+
+    def test_spectrum_bootstrap_resamples_the_curve(self):
+        x, M = _backfield(self.B, [(0.6, 35.0, 0.30), (0.4, 600.0, 0.20)], noise=1e-3, seed=4)
+        spreads = {}
+        for method in ('curve', 'spectrum'):
+            result = _quiet(rmag.unmix_coercivity, x, M, method=method, n_components=2, vary_skew=False)
+            boot = rmag.unmixing_bootstrap(result, n_boot=60, resample='residuals', random_seed=1)
+            assert boot['bootstrap']['resampled_space'] == 'curve'
+            spreads[method] = np.std(np.log10(boot['bootstrap']['param_samples']['B_mean_mT'][:, 0]))
+        assert spreads['spectrum'] < 2.5 * spreads['curve']
+        without_curve = {key: value for key, value in result.items() if key != 'curve'}
+        with pytest.warns(RuntimeWarning, match='overstates the uncertainty'):
+            rmag.unmixing_bootstrap(without_curve, n_boot=12, resample='residuals', random_seed=1)
+
+    def test_multistart_reports_hit_share_and_noise_scaled_misfit(self):
+        x, M = _backfield(self.B, [(0.6, 35.0, 0.30), (0.4, 600.0, 0.20)], noise=1e-3, seed=5)
+        best = _quiet(rmag.unmixing_multistart, x, M, method='curve', n_components=2, n_starts=15,
+                      vary_skew=False, random_seed=2)
+        multistart = best['multistart']
+        solutions = multistart['solutions']
+        assert solutions['hit_share'].sum() == pytest.approx(1.0)
+        assert solutions['delta_chi2'].iloc[0] == 0.0
+        # the right model fits to the noise level
+        assert 0.7 < multistart['best_rms_to_noise'] < 1.4
+        for result in multistart['results']:
+            log_means = np.log10(result['params']['B_mean_mT'])
+            assert ((log_means >= x.min()) & (log_means <= x.max())).all()

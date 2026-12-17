@@ -1149,7 +1149,8 @@ class TestMultistart:
         # solutions are ranked: the first row is the best fit
         assert solutions['delta_aic'].iloc[0] == 0
         assert solutions['akaike_weight'].sum() == pytest.approx(1.0)
-        assert solutions['n_hits'].sum() == multistart['n_converged']
+        assert solutions['n_hits'].sum() == multistart['n_converged'] - multistart['n_dropped']
+        assert solutions['hit_share'].sum() == pytest.approx(1.0)
         # per-component columns exist
         assert 'B_mean_mT_c1' in solutions.columns
         assert 'proportion_c2' in solutions.columns
