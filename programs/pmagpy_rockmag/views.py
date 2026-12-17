@@ -1765,7 +1765,7 @@ class ForcView:
                 items.append(("LOESS span", f"{1e3 * lp['span_Hb_T_used']:.1f} × {1e3 * lp['span_Ha_T_used']:.1f} mT"))
         Bc = forc.find_coercive_field(out["Ha_vals_used"], out["Hb_vals_used"], out["M_grid_used"])
         if np.isfinite(Bc):
-            items.append(("B<sub>c</sub>", f"{1e3 * Bc:.2f} mT"))
+            items.append(("field of steepest mean slope", f"{1e3 * Bc:.2f} mT"))
         return kpi(items)
 
     def panel(self) -> pn.Column:

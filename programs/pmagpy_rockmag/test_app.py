@@ -620,7 +620,7 @@ class TestForcView:
         assert len(view.out["forcs_display"]) == 119 and view.out["rho"].shape == (119, 162)
         assert view.out["drift_corrected"] and view.out["n_calibration_points"] == 120
         for text in ("curves <b>119</b>", "field step <b>2.83 mT</b>", "drift <b>120 calibration points</b>",
-                     "LOESS span <b>14.1 × 16.9 mT</b>", "B<sub>c</sub> <b>2.49 mT</b>"):
+                     "LOESS span <b>14.1 × 16.9 mT</b>", "field of steepest mean slope <b>2.49 mT</b>"):
             assert text in view.result.object
         assert view.plot.object is view.figure is view.out["fig_rho"] and len(view.curves.object.renderers) == 2
         # the header window a MagIC table gives is the run's field range; the view frames the distribution instead
