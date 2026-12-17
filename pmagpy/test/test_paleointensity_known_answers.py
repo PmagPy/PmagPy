@@ -87,3 +87,29 @@ class TestCheckBaselines:
         arai = data.specimens["TTa"].arai
         for check in arai.ptrm_checks:
             assert check.x == pytest.approx(1.1 * arai.x[check.i], rel=1e-9)
+
+
+# ---------------------------------------------------------------------------
+# IZZI_MD convention (F6: kept as SPD v1.2.0 defines it; see the decision memo)
+# ---------------------------------------------------------------------------
+
+class TestIzziMd:
+    @staticmethod
+    def _zigzag(raise_iz=0.03):
+        x = np.linspace(0, 1, 11)
+        steps = ["NRM"] + ["ZI" if k % 2 else "IZ" for k in range(1, 11)]
+        y = 1 - x + np.array([raise_iz if s == "IZ" else 0.0 for s in steps])
+        return x, y, steps
+
+    def test_iz_above_zi_is_negative_as_spd_defines_it(self):
+        """Eight triangles of area 0.5 x 0.2 x 0.03, all IZ above ZI, over a ZI polyline 0.8 sqrt 2 long."""
+        x, y, steps = self._zigzag()
+        assert ps.izzi_md(x, y, steps) == pytest.approx(-8 * 0.003 / (0.8 * np.sqrt(2)), rel=1e-9)
+
+    def test_it_uses_the_whole_plot_not_the_selected_steps(self):
+        x, y, steps = self._zigzag()
+        exp = ps.Experiment(x=x, y=y, temps=np.arange(len(x)) + 273.0,
+                            nrm_vectors=np.outer(y, [1.0, 0.0, 0.0]), steps=steps)
+        whole = float(ps.arai_statistics(exp, 1, 10)["IZZI_MD"])
+        part = float(ps.arai_statistics(exp, 3, 7)["IZZI_MD"])
+        assert part == pytest.approx(whole, rel=1e-12)

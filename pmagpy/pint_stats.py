@@ -573,6 +573,13 @@ def izzi_md(x, y, steps: Sequence[str]) -> float:
     the line through its neighbours, and the sum is normalised by the length
     of the polyline through the ZI steps.
 
+    This is the SPD v1.2.0 definition (Paterson et al., 2014), which the SPD
+    calibration table reproduces: it uses every Arai point but the first, not
+    the selected segment, and an area is positive where ZI lies above IZ.
+    Shaar et al. (2011, p. 219) and the legacy Thellier GUI (``SPD/lib/
+    lib_IZZI_MD.py``) give the opposite sign (positive for IZ above ZI), and
+    the legacy GUI computes it over the selected segment only.
+
     For a sequence that is not IZZI every area is taken as positive and every
     point counts toward the normalising length, as the SPD reference
     implementation does; the value is then a plain measure of scatter rather
@@ -1794,7 +1801,10 @@ CATALOG: Dict[str, StatSpec] = dict([
     _spec("p_chi2", "p chi2", "Arai fit",
           "Probability that the linear model fits; reject the line at p <= 0.05.",
           "p = 1 - F_chi2(S; n-2)", "", SPD14, SPD14_DOI, "", "high", 3),
-    _spec("IZZI_MD", "IZZI_MD", "Arai fit", "Signed zig-zag area of the Arai plot.",
+    _spec("IZZI_MD", "IZZI_MD", "Arai fit",
+          "Signed zig-zag area of the whole Arai plot, as SPD v1.2.0 defines it: positive where ZI "
+          "lies above IZ. Shaar et al. (2011) and the legacy Thellier GUI use the opposite sign, and "
+          "the legacy GUI computes it over the selected steps only.",
           "sum of signed triangle areas / ZI polyline length", "", "Shaar et al. (2011)",
           "10.1016/j.epsl.2011.08.024", "int_z_md", "low", 3),
     # --- directional -------------------------------------------------------

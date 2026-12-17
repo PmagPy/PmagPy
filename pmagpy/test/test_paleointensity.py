@@ -538,6 +538,16 @@ class TestSpdCalibration:
         assert float(reference["dpal"]) == pytest.approx(82.7, abs=0.05)
         assert float(data.statistics(specimen)["delta_pal"]) == pytest.approx(32.64, abs=0.1)
 
+    #: IZZI_MD of the three IZZI calibration specimens in the published table, which SPD
+    #: computes over the whole Arai plot and signs positive for ZI above IZ (SPD v1.2.0); the
+    #: legacy Thellier GUI's lib_IZZI_MD gives the opposite sign over the selected steps
+    SPD_IZZI_MD = {"RS25b": 0.050, "RS26a": 0.009, "RS26e": -0.005}
+
+    def test_izzi_md_is_the_spd_definition(self, spd_results):
+        for name, want in self.SPD_IZZI_MD.items():
+            data, specimen, _ = spd_results[name]
+            assert float(data.statistics(specimen)["IZZI_MD"]) == pytest.approx(want, abs=6e-4), name
+
     def test_the_intensity_matches_where_no_correction_is_needed(self, spd_results):
         corrected = {"m428b1", "RS25b", "RS26a", "RS26e"}
         for name, (data, specimen, reference) in spd_results.items():
