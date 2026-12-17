@@ -323,9 +323,32 @@ COLUMN_GROUPS = (("age", "age_unit", "age_sigma", "age_low", "age_high"),
 ANNOTATION_COLUMNS = ("description", "dir_nrm_origin", "experiments", "analysts", "external_database_ids")
 
 
+#: field tests run on a mean (MagIC sites and locations): results of the directions they were run on, so a
+#: new mean never inherits them -- a reversal test '+' carried onto a different mean asserted a test nobody ran
+FIELD_TEST_COLUMNS = ("conglomerate_test", "contact_test", "fold_test", "fold_test_significance",
+                      "reversal_test", "rock_magnetic_test")
+
+
 def is_metadata_column(column: str) -> bool:
     """True for descriptive columns that a new result row should inherit."""
-    return not (column.startswith(_RESULT_PREFIXES) or column in _RESULT_COLUMNS or column in LIST_COLUMNS)
+    return not (column.startswith(_RESULT_PREFIXES) or column in _RESULT_COLUMNS or column in LIST_COLUMNS
+                or column in FIELD_TEST_COLUMNS)
+
+
+def _report_field_tests(replaced: pd.DataFrame, key: str, warnings: Optional[list]) -> None:
+    """Say which field-test results the rows being replaced held: they are not carried to the new means."""
+    if warnings is None or len(replaced) == 0:
+        return
+    cols = [c for c in FIELD_TEST_COLUMNS if c in replaced.columns]
+    for name, rows in replaced.groupby(replaced[key].astype(str), sort=True):
+        held = []
+        for c in cols:
+            values = sorted({str(v).strip() for v in rows[c] if pd.notna(v) and str(v).strip() not in ("", "nan", "None")})
+            if values:
+                held.append(f"{c} {' / '.join(repr(v) for v in values)}")
+        if held:
+            warnings.append(f"{key}s {name}: {', '.join(held)} of the replaced row{'s' if len(rows) > 1 else ''} not "
+                            "carried to the new mean; run the test on the new mean")
 
 
 def _blank_to_nan(frame: pd.DataFrame, cols) -> pd.DataFrame:
@@ -538,6 +561,7 @@ def merge_results(existing: Optional[pd.DataFrame], new: pd.DataFrame, key: str,
             warnings.append(f"{key}s: kept {int(kept.sum())} existing {' and '.join(systems)} result rows of "
                             f"{names[kept].nunique()} {key}s that this export did not recompute")
         mine &= wrote
+    _report_field_tests(existing[mine], key, warnings)
     keep = existing[~mine]
     new_names = set(new[key].astype(str)) if len(new) and key in new.columns else set()
     gone = (owned & set(names)) - set(keep[key].astype(str)) - new_names

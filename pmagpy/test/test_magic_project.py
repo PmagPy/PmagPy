@@ -208,3 +208,51 @@ def test_the_offline_data_model_is_the_bundled_one_whatever_was_loaded_first(mon
     model = mp.data_model(True)
     assert list(model.dm["criteria"].index) == list(bundled.dm["criteria"].index)
     assert data_model3.DM is other                                                  # the shared one is left alone
+
+
+# --------------------------------------------------------------------------
+# field tests are results of the mean they were run on
+# --------------------------------------------------------------------------
+class TestFieldTests:
+    @staticmethod
+    def _existing():
+        return pd.DataFrame([{"location": "L", "dir_tilt_correction": 0, "dir_dec": 10.0, "dir_inc": 50.0,
+                              "dir_n_sites": 12, "method_codes": "DE-FM", "reversal_test": "+",
+                              "fold_test": "F+", "lithologies": "Basalt"}])
+
+    @staticmethod
+    def _new():
+        return pd.DataFrame([{"location": "L", "dir_tilt_correction": 0, "dir_dec": 12.0, "dir_inc": 51.0,
+                              "dir_n_sites": 15, "method_codes": "DE-FM"}])
+
+    def test_field_test_columns_are_not_metadata(self):
+        for column in mp.FIELD_TEST_COLUMNS:
+            assert not mp.is_metadata_column(column)
+        assert mp.is_metadata_column("lithologies")
+
+    def test_a_new_mean_does_not_inherit_a_test_result(self):
+        new = mp.carry_metadata(self._new(), self._existing(), "location")
+        assert new.loc[0, "lithologies"] == "Basalt"
+        assert "reversal_test" not in new.columns or pd.isna(new.loc[0, "reversal_test"])
+        assert "fold_test" not in new.columns or pd.isna(new.loc[0, "fold_test"])
+
+    def test_replacing_a_mean_that_held_a_test_says_so(self):
+        warnings = []
+        new = mp.carry_metadata(self._new(), self._existing(), "location")
+        merged = mp.merge_results(self._existing(), new, "location", owned=["L"], warnings=warnings)
+        assert len(merged) == 1 and merged.loc[0, "dir_n_sites"] == 15
+        assert "reversal_test" not in merged.columns or merged["reversal_test"].isna().all()
+        said = [w for w in warnings if "not carried" in w]
+        assert said == ["locations L: fold_test 'F+', reversal_test '+' of the replaced row not carried to "
+                        "the new mean; run the test on the new mean"]
+
+    def test_a_kept_mean_keeps_its_test(self):
+        """A row the export does not recompute (another coordinate system) still describes its mean."""
+        existing = pd.concat([self._existing(), self._existing().assign(dir_tilt_correction=100)],
+                             ignore_index=True)
+        warnings = []
+        merged = mp.merge_results(existing, mp.carry_metadata(self._new(), existing, "location"), "location",
+                                  owned=["L"], produced={"L": {0}}, warnings=warnings)
+        kept = merged[pd.to_numeric(merged["dir_tilt_correction"]) == 100]
+        assert list(kept["reversal_test"]) == ["+"]
+        assert len([w for w in warnings if "not carried" in w]) == 1      # the replaced geographic row
