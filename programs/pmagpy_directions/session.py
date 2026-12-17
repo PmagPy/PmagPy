@@ -257,20 +257,20 @@ class Session(param.Parameterized):
                              f"{os.path.basename(moved)}")
                 continue
             if n == 0:
-                notes.append(f"the autosave {name} held no fits and was passed over")
+                notes.append(f"the autosave {name} had no fits and was skipped")
                 continue
             message = f"restored {n} fits from the autosave"
             if stored and stored != n:
                 newer = os.path.exists(spec_file) and os.path.getmtime(spec_file) > os.path.getmtime(path)
-                notes.append(f"specimens.txt holds {stored} interpretations{' and is newer' if newer else ''} "
+                notes.append(f"specimens.txt has {stored} interpretations{' and is newer' if newer else ''} "
                              "(Export → Import from specimens.txt replaces the restored fits with them)")
             return current, "; ".join([message] + notes)
         if stored:
             n = data.load_components_from_specimens_table()
             message = f"imported {n} fits from specimens.txt"
             if os.path.exists(legacy):
-                notes.append(f"demag_gui.redo ({_count_lines(legacy)} fits) was not read, as the legacy Demag GUI "
-                             "does not read it on opening (Export → Load .redo reads it)")
+                notes.append(f"demag_gui.redo ({_count_lines(legacy)} fits) was not read, because the legacy Demag GUI "
+                             "does not read it on opening (use Export → Load .redo to read it)")
             return None, "; ".join([message] + notes)
         if os.path.exists(legacy):
             try:
@@ -413,7 +413,7 @@ class Session(param.Parameterized):
         if not self.update_component(comp, name=known):
             return False
         same = sum(c.name == known for c in self.data.components) - 1
-        self.status = (f"fit {known}: coloured as the {same} other {known} fit{'s' if same != 1 else ''} of the study"
+        self.status = (f"fit {known}: given the colour of the {same} other {known} fit{'s' if same != 1 else ''} in the study"
                        if same else f"fit {known}: a new component, coloured {self.color_of(known)}")
         return True
 

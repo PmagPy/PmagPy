@@ -217,7 +217,7 @@ class PoleMapPlot:
         self.fig.add_tools(HoverTool(renderers=[pts], tooltips=[("", "@label"), ("", "@note")]))
         self.fig.add_tools(HoverTool(renderers=[site_r], tooltips=[("sites", "@label")]))
         self.fig.add_tools(HoverTool(renderers=[mean_r], tooltips=[("", "mean pole")]))
-        legend = Legend(items=[LegendItem(label="VGP (open: antipode taken)", renderers=[pts]),
+        legend = Legend(items=[LegendItem(label="VGP (open: antipode used)", renderers=[pts]),
                                LegendItem(label="mean pole + A95", renderers=[mean_r]),
                                LegendItem(label="sampling sites", renderers=[site_r])],
                         orientation="horizontal", location="center", border_line_color=None,
@@ -279,7 +279,7 @@ class PoleMapPlot:
             self.hidden = int((~vis).sum())
             self.src.data = dict(x=x[vis], y=y[vis], fill=["white" if f else color for f in flipped[vis]],
                                  line=[color] * int(vis.sum()), label=[v[2] for v, ok in zip(vg, vis) if ok],
-                                 note=["antipode taken" if f else "" for f in flipped[vis]])
+                                 note=["antipode used" if f else "" for f in flipped[vis]])
         else:
             self.hidden = 0
             self.src.data = dict(x=[], y=[], fill=[], line=[], label=[], note=[])
