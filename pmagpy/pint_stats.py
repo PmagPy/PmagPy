@@ -1462,6 +1462,31 @@ def nlt_sensitivity(b: float, blab: float, a2: float, c: float = 1.0) -> float:
     return c * math.tanh(a2 * blab) / (a2 * blab * (1.0 - arg * arg))
 
 
+def nlt_plot_geometry(fields_T: Sequence[float], moments: Sequence[float], a1: float, a2: float,
+                      blab_T: float, n_curve: int = 100) -> dict:
+    """The non-linear TRM check as the legacy Thellier GUI plots it.
+
+    The TRM measured at each field, normalised by the fitted TRM at the
+    laboratory field, ``A1 tanh(A2 B_lab)``; the tanh fit on the same scale;
+    and the straight line through the origin and the fit at B_lab, which is
+    what a linear TRM would give. Fields are returned in microtesla.
+
+    Returns:
+        dict with ``field_uT`` and ``m_norm`` (the measurements), ``curve_uT``,
+        ``tanh`` and ``linear`` (the curves), all lists.
+    """
+    reference = a1 * math.tanh(a2 * blab_T)
+    fields = np.asarray(fields_T, dtype=float)
+    m = np.asarray(moments, dtype=float)
+    top = max(float(np.max(fields)) if len(fields) else blab_T, blab_T) * 1.1
+    curve = np.linspace(0.0, top, n_curve)
+    if not reference:
+        return {"field_uT": [], "m_norm": [], "curve_uT": [], "tanh": [], "linear": []}
+    return {"field_uT": list(fields * 1e6), "m_norm": list(m / reference),
+            "curve_uT": list(curve * 1e6), "tanh": list(a1 * np.tanh(a2 * curve) / reference),
+            "linear": list(curve / blab_T)}
+
+
 def fit_nlt_coefficients(fields: Sequence[float], moments: Sequence[float]) -> Tuple[float, float]:
     """Fit ``TRM = A1 tanh(A2 B)`` to a TRM acquisition series.
 
@@ -1545,6 +1570,11 @@ def cooling_rate_factor(rates: Sequence[float], moments: Sequence[float],
     slope, intercept = np.polyfit(x, norm, 1)
     x0 = math.log(lab_rate / ancient_rate)
     y0 = slope * x0 + intercept
+    # what the legacy GUI's cooling-rate plot draws: TRM / TRM[oven] against ln(CR[oven] / CR),
+    # the fitted line and the extrapolation to the ancient rate
+    out["ln_rate_ratio"] = [float(v) for v in x]
+    out["trm_norm"] = [float(v) for v in norm]
+    out["x_ancient"], out["y_ancient"] = float(x0), float(y0)
     hi, lo = float(np.max(fast)), float(np.min(fast))
     mid = (hi + lo) / 2.0
     alteration = 0.0 if mid == 0 else 100.0 * abs((hi - lo) / mid)

@@ -711,6 +711,11 @@ def first_moments(specimens: Dict[str, dc.SpecimenData], pick: Callable[[str], N
 SEGMENT_COLOR = "#1f4e9c"
 EXCLUDED_COLOR = "#9aa3ad"
 PTRM_COLOR = "#2a9d8f"
+#: Arai points by the order of their pair, as the legacy Thellier GUI colours them
+#: (ZI red, IZ blue); the NRM and Thellier-Thellier points in grey and purple
+ARAI_STEP_COLORS = {"ZI": "#c8102e", "IZ": "#1f4e9c", "NRM": "#4b5563", "II": "#7b3294"}
+#: the fill opacity of a point outside the selected segment
+OUTSIDE_ALPHA = 0.3
 TAIL_COLOR = "#e76f51"
 ADD_COLOR = "#7b5ea7"
 ZI_COLOR = "#1f4e9c"
@@ -749,14 +754,17 @@ class AraiPlot:
         self.line = ColumnDataSource(dict(x=[], y=[]))
         self.fig.line("x", "y", source=self.line, color=SEGMENT_COLOR, line_width=2)
 
-        self.src = ColumnDataSource(dict(x=[], y=[], label=[], text=[], seq=[], step=[], color=[]))
+        self.src = ColumnDataSource(dict(x=[], y=[], label=[], text=[], seq=[], step=[], color=[],
+                                         alpha=[]))
         self.sel = ColumnDataSource(dict(x=[], y=[], label=[]))
         self.bad = ColumnDataSource(dict(x=[], y=[], label=[]))
         solid = dict(nonselection_fill_alpha=1.0, nonselection_line_alpha=1.0,
                      selection_fill_alpha=1.0, selection_line_alpha=1.0)
         self.fig.line("x", "y", source=self.src, color=EXCLUDED_COLOR, line_width=1, line_alpha=0.5)
         points = self.fig.scatter("x", "y", source=self.src, marker="circle", size=9,
-                                  fill_color="color", line_color=POINT_EDGE, **solid)
+                                  fill_color="color", fill_alpha="alpha", line_color=POINT_EDGE,
+                                  nonselection_fill_alpha="alpha", selection_fill_alpha="alpha",
+                                  nonselection_line_alpha=1.0, selection_line_alpha=1.0)
         chosen = self.fig.scatter("x", "y", source=self.sel, marker="circle", size=13,
                                   fill_color=None, line_color=SEGMENT_COLOR, line_width=2, **solid)
         flagged = self.fig.scatter("x", "y", source=self.bad, marker="x", size=12,
@@ -782,7 +790,10 @@ class AraiPlot:
         # short labels and tight spacing: a legend that runs off the end of the
         # frame is worse than no legend, and these four have to fit the frame at
         # its smallest
-        legend = Legend(items=[LegendItem(label="ZI / IZ", renderers=[points]),
+        # one entry per step order present, each showing that colour (index is set in update)
+        self.legend_zi = LegendItem(label="ZI", renderers=[points], index=0, visible=False)
+        self.legend_iz = LegendItem(label="IZ", renderers=[points], index=0, visible=False)
+        legend = Legend(items=[self.legend_zi, self.legend_iz,
                                LegendItem(label="pTRM", renderers=[p]),
                                LegendItem(label="tail", renderers=[t]),
                                LegendItem(label="additivity", renderers=[a])],
@@ -833,10 +844,18 @@ class AraiPlot:
         labels = [f"{t - pint.KELVIN_OFFSET:.0f}" for t in arai.temps]
         labels[0] = "NRM"
         inside = set(range(bounds[0], bounds[1] + 1)) if bounds else set()
-        colors = [SEGMENT_COLOR if i in inside else EXCLUDED_COLOR for i in range(arai.n)]
+        steps = list(arai.steps)
+        colors = [ARAI_STEP_COLORS.get(step, EXCLUDED_COLOR) for step in steps]
+        alphas = [1.0 if (i in inside or not bounds) else OUTSIDE_ALPHA for i in range(arai.n)]
         text = self._thin_labels(x, y, labels, label_every)
-        self.src.data = dict(x=list(x), y=list(y), label=[f"{l}°C" for l in labels], text=text,
-                             seq=list(range(arai.n)), step=list(arai.steps), color=colors)
+        self.src.data = dict(x=list(x), y=list(y), label=[f"{l}°C {s}" if s in ("ZI", "IZ") else
+                                                        f"{l}°C" for l, s in zip(labels, steps)],
+                             text=text, seq=list(range(arai.n)), step=steps, color=colors,
+                             alpha=alphas)
+        for item, kind in ((self.legend_zi, "ZI"), (self.legend_iz, "IZ")):
+            where = [i for i, step in enumerate(steps) if step == kind]
+            item.visible = bool(where)
+            item.index = where[0] if where else 0
         if bounds:
             self.sel.data = dict(x=[x[bounds[0]], x[bounds[1]]], y=[y[bounds[0]], y[bounds[1]]],
                                  label=[f"{labels[bounds[0]]}°C", f"{labels[bounds[1]]}°C"])

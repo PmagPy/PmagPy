@@ -354,3 +354,89 @@ class GroupPlot:
                 self.band.visible = False
         else:
             self.band.visible = False
+
+
+class _SmallPlot:
+    """A small fixed-size figure with no toolbar, for the corrections tab."""
+
+    CHROME_W, CHROME_H = 70, 60
+
+    def __init__(self, name: str, frame_w: int = 220, frame_h: int = 160):
+        self.fig = figure(frame_width=frame_w, frame_height=frame_h, width=frame_w + self.CHROME_W,
+                          height=frame_h + self.CHROME_H, tools="", toolbar_location=None,
+                          sizing_mode="fixed", min_border_left=54, min_border_bottom=4,
+                          frame_align=False, name=name)
+        style_figure(self.fig)
+
+
+class NltPlot(_SmallPlot):
+    """The non-linear TRM check, as the legacy Thellier GUI draws it.
+
+    TRM against the field, normalised by the fitted TRM at the laboratory
+    field: the measurements, the tanh fit (green) and the straight line a
+    linear TRM would follow (dashed). Geometry from
+    :func:`pmagpy.pint_stats.nlt_plot_geometry`.
+    """
+
+    def __init__(self):
+        super().__init__("nlt")
+        self.fig.xaxis.axis_label = "field (µT)"
+        self.fig.yaxis.axis_label = "M / M(B_lab)"
+        self.points = ColumnDataSource(dict(x=[], y=[]))
+        self.tanh = ColumnDataSource(dict(x=[], y=[]))
+        self.linear = ColumnDataSource(dict(x=[], y=[]))
+        self.fig.line("x", "y", source=self.linear, color="#2b2b2b", line_dash="dashed", line_width=1)
+        self.fig.line("x", "y", source=self.tanh, color="#2e8b57", line_width=2)
+        self.fig.scatter("x", "y", source=self.points, marker="circle", size=7,
+                         fill_color=VERTICAL_COLOR, line_color=POINT_EDGE)
+        self.lab = Span(location=0, dimension="height", line_color="#9aa3ad", line_dash="dotted",
+                        visible=False)
+        self.fig.add_layout(self.lab)
+
+    def update(self, nlt, blab_T) -> bool:
+        """Draw a specimen's NLT experiment; False (and nothing drawn) when it has none."""
+        if not nlt or not np.isfinite(blab_T):
+            for src in (self.points, self.tanh, self.linear):
+                src.data = dict(x=[], y=[])
+            self.lab.visible = False
+            return False
+        geometry = ps.nlt_plot_geometry(nlt["fields"], nlt["moments"], nlt["A1"], nlt["A2"], blab_T)
+        self.points.data = dict(x=geometry["field_uT"], y=geometry["m_norm"])
+        self.tanh.data = dict(x=geometry["curve_uT"], y=geometry["tanh"])
+        self.linear.data = dict(x=geometry["curve_uT"], y=geometry["linear"])
+        self.lab.location, self.lab.visible = blab_T * 1e6, True
+        return bool(geometry["field_uT"])
+
+
+class CoolingRatePlot(_SmallPlot):
+    """The cooling-rate experiment, as the legacy Thellier GUI draws it.
+
+    TRM / TRM at the oven rate against ln(oven rate / rate), the fitted line
+    (dashed) extrapolated to the ancient rate (square), from
+    :func:`pmagpy.pint_stats.cooling_rate_factor`.
+    """
+
+    def __init__(self):
+        super().__init__("cooling_rate")
+        self.fig.xaxis.axis_label = "ln(CR oven / CR)"
+        self.fig.yaxis.axis_label = "TRM / TRM oven"
+        self.points = ColumnDataSource(dict(x=[], y=[]))
+        self.line = ColumnDataSource(dict(x=[], y=[]))
+        self.ancient = ColumnDataSource(dict(x=[], y=[]))
+        self.fig.line("x", "y", source=self.line, color="#2b2b2b", line_dash="dashed", line_width=1)
+        self.fig.scatter("x", "y", source=self.points, marker="circle", size=7,
+                         fill_color=VERTICAL_COLOR, line_color=POINT_EDGE)
+        self.fig.scatter("x", "y", source=self.ancient, marker="square", size=8,
+                         fill_color=HORIZONTAL_COLOR, line_color=POINT_EDGE)
+
+    def update(self, cooling) -> bool:
+        """Draw a specimen's cooling-rate experiment; False when it has none of its own."""
+        if not cooling or "ln_rate_ratio" not in cooling:
+            for src in (self.points, self.line, self.ancient):
+                src.data = dict(x=[], y=[])
+            return False
+        x0 = cooling["x_ancient"]
+        self.points.data = dict(x=cooling["ln_rate_ratio"], y=cooling["trm_norm"])
+        self.line.data = dict(x=[0.0, x0], y=[cooling["intercept"], cooling["slope"] * x0 + cooling["intercept"]])
+        self.ancient.data = dict(x=[x0], y=[cooling["y_ancient"]])
+        return True
