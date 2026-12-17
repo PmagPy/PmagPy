@@ -497,7 +497,7 @@ class SpecimenView:
         # passes that up to the tabs, and every tab was then laid out that wide
         self.canvas = TileCanvas(self.cards, tree=saved["tree"], height=saved["height"] or self.HEIGHT,
                                  show_titles=False, sizing_mode="stretch_width", margin=(0, 0, 0, 0),
-                                 stylesheets=[f":host {{ min-width: {PLOTS_MIN_WIDTH}px; }}"])
+                                 stylesheets=[f":host {{ min-width: {PLOTS_MIN_WIDTH}px !important; }}"])
         self.canvas.param.watch(self._on_card_sizes, "sizes")
         # the handle under the canvas shares the window's height between the plots and the fits
         self.plot_size = HeightSplitter(value=self.canvas.height, default_value=self.HEIGHT, minimum=300,

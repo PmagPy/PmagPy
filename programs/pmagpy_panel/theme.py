@@ -164,6 +164,9 @@ RAW_CSS = """
 /* the template sizes #main for its default 64px header; reclaim the difference */
 #main { height: calc(100vh - 50px) !important; }
 #header .title { font-size: 1.15rem; }
+/* the header's items share what the logo, the title and the busy indicator leave: as wide as their content,
+   they pushed the indicator past the right edge of a narrow window and the page scrolled sideways */
+#header-items { flex: 1 1 auto !important; min-width: 0 !important; }
 #header .app-header img, #header img.app-logo, .app-header img { height: 28px; width: auto; margin-right: 6px; }
 .card-margin > fast-card.pn-wrapper { padding: 2px 14px !important; }
 .card-margin { margin: 2px 0 !important; }

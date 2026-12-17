@@ -403,7 +403,9 @@ def deferred_template(info: AppInfo, logo: str, build: Callable[[], Union[Body, 
         is built) and ``workspace`` set on it.
     """
     side_holder = pn.Column(sizing_mode="stretch_width")
-    main_holder = pn.Column(sizing_mode="stretch_both", loading=True, min_height=300)
+    # min-width 0: not as wide as the widest thing the body holds (Panel passes that up), so that the
+    # body's own rows can wrap in a narrow window
+    main_holder = pn.Column(sizing_mode="stretch_both", loading=True, min_height=300, styles={"min-width": "0"})
     header_holder = pn.Row(pn.pane.HTML(f'<span style="{STATUS_STYLE}">{loading}</span>', margin=(0, 0, 0, 0)),
                            sizing_mode="stretch_width")
     modal_holder = pn.Column()

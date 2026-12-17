@@ -50,7 +50,9 @@ def build_body(session: Session) -> shell.Body:
     # the hotkeys listener lives beside the tabs, never in a side panel: the side
     # column is swapped per tab, and a component that is off the page cannot report
     notice = AnchoredLinesNotice(session)
-    main = pn.Column(specimen.hotkeys, notice.panel(), tabs, margin=0, sizing_mode="stretch_both")
+    # min-width 0: not as wide as the notice's two buttons, hidden or not, in a narrow window
+    main = pn.Column(specimen.hotkeys, notice.panel(), tabs, margin=0, sizing_mode="stretch_both",
+                     styles={"min-width": "0"})
     body = shell.Body(info=APP, main=main, side=pn.Column(dataview.sidebar(), side.column, sizing_mode="stretch_width"),
                       header=shell.status_line(session), modal=dataview.modal(), side_width=SIDE_WIDTH)
 
