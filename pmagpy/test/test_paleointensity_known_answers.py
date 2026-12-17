@@ -310,3 +310,25 @@ class TestCorrectionsInAnyIntensityColumn:
         data = _open(synth.write_study(tmp_path / "bad", [spec], extra_rows=rows))
         assert any("anisotropy experiment in the measurements that could not be read" in w
                    for w in data.warnings)
+
+
+# ---------------------------------------------------------------------------
+# BiCEP is fed the corrected intensities (F1)
+# ---------------------------------------------------------------------------
+
+def test_bicep_rows_carry_each_specimens_correction(tmp_path):
+    """Four ATRM-anisotropic specimens of B = 35 uT whose uncorrected B differ."""
+    specs = [synth.Specimen(f"a{j}a", 35.0, tensor=TENSOR, anc_dir=anc)
+             for j, anc in enumerate([(20., 60.), (200., -30.), (90., 10.), (300., 45.)])]
+    extra = [row for s in specs for row in synth.atrm_rows(s)]
+    data = _open(synth.write_study(tmp_path / "site", specs, extra_rows=extra))
+    for s in specs:
+        _whole_plot(data, s.name)
+    rows = data.bicep_rows("site1")
+    assert len(rows) == 4
+    from pmagpy import bicep
+    prepared = bicep.prepare(rows)
+    uncorrected = [data.result(s.name).b_anc_uncorrected for s in specs]
+    assert max(uncorrected) - min(uncorrected) > 1.0
+    for item in prepared:
+        assert item.b_anc == pytest.approx(35.0, rel=1e-6)

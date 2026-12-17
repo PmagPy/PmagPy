@@ -269,3 +269,50 @@ class TestStanAvailability:
         stan = bicep.run(site, method="stan", seed=1, draws=1000, warmup=1000)
         mine = bicep.run(site, method="mcmc", seed=1)
         assert stan.b_site == pytest.approx(mine.b_site, abs=1.5)
+
+
+class TestCorrections:
+    """Each specimen's corrections enter BiCEP as its corrected/uncorrected factor (review F1).
+
+    The reference BiCEP_GUI divides every pTRM by the specimen's total correction
+    (``BiCEP_prep``); without it the site estimate left out the anisotropy,
+    cooling-rate and NLT corrections that the specimen table applies.
+    """
+    FACTORS = (1.25, 1.2, 1.3, 1.15, 1.25)   # pTRMs inflated, as by an oblate TRM fabric
+
+    @staticmethod
+    def _rows(truth=45.0, blab=40.0, curvatures=(0.0, 0.05, 0.1, 0.2, 0.3), seed=0, factors=None,
+              tell=True):
+        """curved_site with each pTRM inflated by an anisotropy factor a_j: B_uncorrected = B / a_j."""
+        rng = np.random.default_rng(seed)
+        rows = []
+        for j, k in enumerate(curvatures):
+            slope = (truth - 60.0 * k) / blab
+            x = np.linspace(0.0, 1.0, 12)
+            y = (1.0 - x) * slope + k * 2.0 * x * (1.0 - x) + 1e-3 * rng.normal(size=12)
+            a = factors[j]
+            rows.append((f"s{j}", x * a, y, blab) + ((a,) if tell else ()))
+        return rows
+
+    def test_the_straight_line_intensity_carries_the_factor(self):
+        plain = bicep.prepare(self._rows(factors=(1.0,) * 5, tell=False))
+        corrected = bicep.prepare(self._rows(factors=self.FACTORS))
+        for p, c in zip(plain, corrected):
+            assert c.b_anc == pytest.approx(p.b_anc, rel=1e-9)
+            assert c.correction in self.FACTORS
+
+    def test_a_correction_factor_must_be_positive(self):
+        with pytest.raises(ValueError):
+            bicep.prepare([("s0", np.linspace(0, 1, 5), np.linspace(1, 0, 5), 40.0, 0.0)])
+
+    def test_the_site_field_is_recovered_with_the_corrections(self):
+        corrected = bicep.run(bicep.prepare(self._rows(factors=self.FACTORS)), method="mcmc", seed=1)
+        assert corrected.b_site == pytest.approx(45.0, abs=1.5)
+        assert corrected.ci_low < 45.0 < corrected.ci_high
+        assert "corrections of 5 of the 5 specimens were included" in corrected.methods_block()
+
+    def test_without_the_factors_the_site_field_is_wrong(self):
+        """The check that the test above can fail: the same data, uncorrected, miss 45 uT."""
+        uncorrected = bicep.run(bicep.prepare(self._rows(factors=self.FACTORS, tell=False)),
+                                method="mcmc", seed=1)
+        assert not (uncorrected.ci_low < 45.0 < uncorrected.ci_high)

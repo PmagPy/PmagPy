@@ -1760,17 +1760,7 @@ class BicepView(LazyView):
         site = self.site.value
         if not site or self.s.data is None:
             return []
-        rows = []
-        for name in self.s.data.specimens_in("site", site):
-            res = self.s.data.result(name)
-            if res is None:
-                continue
-            if self.only_accepted.value and not self.s.data.is_accepted(res):
-                continue
-            spec = self.s.data.specimens[name]
-            arai = spec.arai
-            rows.append((name, arai.x[res.imin:res.imax + 1], arai.y[res.imin:res.imax + 1],
-                         spec.blab_uT))
+        rows = self.s.data.bicep_rows(site, accepted_only=self.only_accepted.value)
         prepared = bicep_core.prepare(rows)
         for item in prepared:
             if self._excluded.get((site, item.name)):
@@ -1863,15 +1853,22 @@ class BicepView(LazyView):
         self.specimens.value = pd.DataFrame([
             {"specimen": p.name, "n": p.n, "k′": round(p.k_prime, 3) if np.isfinite(p.k_prime)
              else None, "B (µT)": round(p.b_anc, 1) if np.isfinite(p.b_anc) else None,
+             "correction": round(p.correction, 3),
              "used": "yes" if p.included else "no", "note": p.note} for p in prepared])
         result = self.s.bicep_results.get(self.site.value)
+        corrected = sum(1 for p in prepared if abs(p.correction - 1.0) > 1e-12)
+        corrections_note = (
+            f'<div style="{MUTED_STYLE}">Corrections: each specimen enters with its anisotropy, '
+            f'cooling-rate and non-linear TRM corrections, as the factor between its corrected and '
+            f'uncorrected intensity (the correction column; {corrected} of {len(prepared)} '
+            f'corrected). B is the straight-line estimate with that factor.</div>')
         if result is None:
             self.result_pane.object = (f'<div style="{MUTED_STYLE}">No BiCEP result for this '
-                                       f'site yet. Press Run.</div>')
+                                       f'site yet. Press Run.</div>' + corrections_note)
             self.methods.object = ""
             self.plot.object = None
         else:
-            self.result_pane.object = self._result_html(result)
+            self.result_pane.object = self._result_html(result) + corrections_note
             self.methods.object = (f'<div style="{SECTION_STYLE}">Methods and citation</div>'
                                    f'<pre style="white-space:pre-wrap;font-size:0.82rem">'
                                    f'{result.methods_block()}</pre>')
@@ -1890,11 +1887,10 @@ class BicepView(LazyView):
                                  "the segments this site's specimens were interpreted over: the session "
                                  "as it is now (saved after every change)", where) + [
             "from pmagpy import bicep", "",
-            "# BiCEP is fed the selected part of each Arai plot, and the lab field",
-            f"rows = [(name, spec.arai.x[r.imin:r.imax + 1], spec.arai.y[r.imin:r.imax + 1],",
-            "         spec.blab_uT)",
-            f"        for name in data.specimens_in('site', {site!r})",
-            "        for spec, r in [(data.specimens[name], data.result(name))] if r]",
+            "# BiCEP is fed the selected part of each Arai plot, the lab field and the",
+            "# specimen's correction factor (corrected / uncorrected intensity)",
+            code.assign("rows", code.call("data.bicep_rows", site,
+                                          accepted_only=bool(self.only_accepted.value))),
             code.assign("specimens", code.call("bicep.prepare", code.Name("rows")))]
         if excluded:
             lines += ["", "# the specimens excluded on this panel",

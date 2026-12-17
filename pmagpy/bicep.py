@@ -75,12 +75,13 @@ class BicepSpecimen:
     name: str
     x: np.ndarray               # pTRM gained, scaled (see scale_arai)
     y: np.ndarray               # NRM remaining, scaled the same way
-    blab: float                 # microtesla
+    blab: float                 # microtesla, times the specimen's correction factor
     k_prime: float = np.nan     # the curvature of the scaled data (starting value)
     b: float = np.nan           # the straight-line slope over the same points
-    b_anc: float = np.nan       # |b| * blab, the uncorrected estimate
+    b_anc: float = np.nan       # |b| * blab, the straight-line estimate with the corrections
     included: bool = True
     note: str = ""
+    correction: float = 1.0     # corrected / uncorrected straight-line intensity
 
     @property
     def n(self) -> int:
@@ -113,19 +114,31 @@ def scale_arai(x: Sequence[float], y: Sequence[float]) -> Tuple[np.ndarray, np.n
     return xs, ys, ""
 
 
-def prepare(specimens: Sequence[Tuple[str, Sequence[float], Sequence[float], float]]
-            ) -> List[BicepSpecimen]:
-    """Build the site's specimen list from ``(name, x, y, blab_uT)`` tuples."""
+def prepare(specimens: Sequence[tuple]) -> List[BicepSpecimen]:
+    """Build the site's specimen list from ``(name, x, y, blab_uT[, correction])`` tuples.
+
+    ``correction`` is the specimen's total correction factor, the ratio of its
+    corrected to its uncorrected intensity (anisotropy, cooling rate and
+    non-linear TRM together; 1 when none applies). It scales the laboratory
+    field, which is the same as dividing every pTRM by it, as the reference
+    BiCEP_GUI does (``BiCEP_prep``: ``PTRM / NRM0 / total_correction``, with
+    the NLT factor evaluated at the specimen's straight-line slope).
+    """
     out = []
-    for name, x, y, blab in specimens:
+    for row in specimens:
+        name, x, y, blab = row[:4]
+        correction = float(row[4]) if len(row) > 4 else 1.0
+        if not (np.isfinite(correction) and correction > 0):
+            raise ValueError(f"{name}: the correction factor must be positive, not {correction}")
         xs, ys, problem = scale_arai(x, y)
         fit = ps.york_regression(xs, ys) if not problem else {}
         curv = ps.arai_curvature(xs, ys) if not problem else {"k": np.nan}
         b = fit.get("b", np.nan)
-        out.append(BicepSpecimen(name=name, x=xs, y=ys, blab=float(blab),
+        field = float(blab) * correction
+        out.append(BicepSpecimen(name=name, x=xs, y=ys, blab=field,
                                  k_prime=curv.get("k", np.nan), b=b,
-                                 b_anc=abs(b) * float(blab) if np.isfinite(b) else np.nan,
-                                 included=not problem, note=problem))
+                                 b_anc=abs(b) * field if np.isfinite(b) else np.nan,
+                                 included=not problem, note=problem, correction=correction))
     return out
 
 
@@ -328,6 +341,7 @@ class BicepResult:
     seconds: float = 0.0
     warnings: List[str] = field(default_factory=list)
     ppc: Dict[str, float] = field(default_factory=dict)
+    corrections: Dict[str, float] = field(default_factory=dict)   # specimen -> factor applied
 
     @property
     def converged(self) -> bool:
@@ -352,12 +366,23 @@ class BicepResult:
                 f"Estimation of Paleointensity (BiCEP) method of Cych et al. (2021), as "
                 f"implemented in PmagPy Intensity, using {len(self.specimens)} specimens and "
                 f"{sampler} ({self.n_draws} posterior draws, seed {self.seed}). "
+                + self.corrections_sentence() +
                 f"The site estimate is {self.b_site:.1f} µT with a 95% credible interval of "
                 f"{self.ci_low:.1f}–{self.ci_high:.1f} µT"
                 + (f" (R-hat {self.r_hat:.3f}, effective sample size {self.ess:.0f}, "
                    f"{self.divergences} divergent transitions)." if self.method != "bootstrap"
                    else ".")
                 + f"\n\n{CITATION} https://doi.org/{DOI}")
+
+    def corrections_sentence(self) -> str:
+        """What the estimate includes of the specimens' corrections, for the methods paragraph."""
+        corrected = [v for v in self.corrections.values() if abs(v - 1.0) > 1e-12]
+        if not corrected:
+            return "No specimen needed an anisotropy, cooling-rate or non-linear TRM correction. "
+        return (f"The anisotropy, cooling-rate and non-linear TRM corrections of {len(corrected)} of "
+                f"the {len(self.corrections)} specimens were included by dividing each pTRM by the "
+                f"specimen's total correction factor (its corrected over its uncorrected intensity; "
+                f"{min(corrected):.3f}–{max(corrected):.3f}), as in BiCEP_GUI. ")
 
     def to_dict(self) -> dict:
         out = {k: v for k, v in asdict(self).items() if k not in ("samples", "slope_samples")}
@@ -461,7 +486,8 @@ def run(specimens: Sequence[BicepSpecimen], site: str = "", method: str = "auto"
     excluded = {s.name: (s.note or "excluded by the analyst")
                 for s in specimens if s not in used}
     result = BicepResult(site=site, method=method, specimens=[s.name for s in used],
-                         excluded=excluded, seed=seed)
+                         excluded=excluded, seed=seed,
+                         corrections={s.name: float(s.correction) for s in used})
     if len(used) < 2:
         result.warnings.append("BiCEP needs at least two specimens; "
                                f"{len(used)} are available")
