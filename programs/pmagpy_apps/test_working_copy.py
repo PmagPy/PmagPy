@@ -220,7 +220,7 @@ class TestEveryApplicationWorksThere:
         os.rename(study, gone)
         recorded = os.path.realpath(study)
         assert datasets.working_copy_source(moved) == ""
-        assert recorded in datasets.working_copy_note(moved) and "not there any more" in datasets.working_copy_note(moved)
+        assert recorded in datasets.working_copy_note(moved) and "no longer exists" in datasets.working_copy_note(moved)
         assert datasets.working_copy_note(datasets.working_directory(gone)) == ""
         assert datasets.study_name(moved) == "McMurdo"
         recent = str(tmp_path / "recent_list.json")
@@ -234,9 +234,9 @@ class TestEveryApplicationWorksThere:
             sess.RECENT_FILE = old
         # the copy is shown as itself, and says once, quietly, where its study used to be
         block = DirectoryChooser(d, recent_file=recent, count=lambda s: "").summary.object
-        assert "working copy, its study moved · " in block and block.count(recorded) == 1
+        assert "working copy (study folder moved) · " in block and block.count(recorded) == 1
         ref = ref_html(take_inventory(moved))
-        assert ref.index(os.path.basename(moved)) < ref.index("not there any more") and ref.count(recorded) == 1
+        assert ref.index(os.path.basename(moved)) < ref.index("no longer exists") and ref.count(recorded) == 1
 
 
 def converted(directory, name="lab.dat"):
@@ -791,7 +791,7 @@ class TestAnEarlierCopy:
 
     def test_a_copy_with_nothing_new_says_so(self, study, base):
         copy = copied_by_an_earlier_build(study)
-        assert "holds nothing the study does not" in datasets.earlier_copy_note(study)
+        assert "nothing that is not already in the study" in datasets.earlier_copy_note(study)
         assert datasets.bring_over(copy)[1] == [] and datasets.earlier_copy(study) == ""
 
     def test_a_study_that_changed_since_is_warned_about(self, study, base):

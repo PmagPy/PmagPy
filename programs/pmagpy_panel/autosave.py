@@ -32,11 +32,11 @@ from typing import Optional
 from . import datasets
 
 #: what the header says when another window has written the autosave since this one read it
-ANOTHER_WINDOW = ("another window is editing this study — reload to see its changes (this window's edits are "
-                  "not auto-saved; an export still writes them)")
+ANOTHER_WINDOW = ("another window is editing this study; reload to see its changes (edits in this window are "
+                  "not saved automatically, but an export still writes them)")
 #: what the header says when the working copy this window opened was set aside and a new one made in its place
-COPY_REPLACED = ("this window's working copy was set aside and a new copy of the study made in its place "
-                 "(Start a fresh copy) — reload to work on the new copy; this window writes nothing into it")
+COPY_REPLACED = ("this window's working copy was set aside and replaced by a new copy of the study "
+                 "(Start a fresh copy); reload to work on the new copy. This window does not write to it.")
 
 
 class WorkingCopyReplaced(OSError):
