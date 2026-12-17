@@ -137,7 +137,7 @@ where they came from (published, i.e. imported from `specimens.txt`, made by
 hand, or by an earlier auto-interpretation), and a second click replaces them.
 The same holds for *Auto-interpret selected*.
 
-### Criteria & statistics
+### Criteria
 
 Every statistic the current specimen has, as **one sortable table** — statistic,
 value, units, the criterion that tests it, the verdict, and the MagIC column it
@@ -210,7 +210,7 @@ note naming theirs (McMurdo: "the 319 imported specimens keep *never*" for
 non-linear TRM and cooling rate). The anisotropy alteration limit defaults to
 5%, and Hext's F-test can be required.
 
-### Group results
+### Groups
 
 Sample, site and location means of the accepted specimens, with the number
 averaged, the scatter in µT and per cent, δB_N, and a VADM where there are
@@ -290,7 +290,7 @@ copy that every application shares, made once under the PmagPy folder
 | file | when | what |
 |---|---|---|
 | `pmagpy_intensity_autosave.json` | after every change | the interpretations and the step flags, so a reload or a crash loses nothing |
-| `pmagpy_intensity_code_session.json` | when Show code is opened and the autosave does not hold the session as it is now | the session the Group results and BiCEP code load (see *Show code*); not offered by *Load session* |
+| `pmagpy_intensity_code_session.json` | when Show code is opened and the autosave does not hold the session as it is now | the session the Groups and BiCEP code load (see *Show code*); not offered by *Load session* |
 | `pmagpy_intensity_session.json` | on export, and only then | the whole session the tables were written from: interpretations, flags, criteria, correction switches (per specimen and study-wide) — human-readable JSON |
 | `specimens_export.py` | on export | a script that restores that session file and writes the same tables again, into a folder of its own; since nothing else writes that file, it always reproduces the last export |
 | `pmagpy_intensity_session_<YYYY-MM-DD>.json` | on *Save session* | the same, saved by hand: dated, with `-2`, `-3` … added when the name is taken, or under the name given (not the export's). *Load session* offers these and the export's session |
@@ -431,7 +431,7 @@ file operations live in the Export tab and the data dialog.
   it is showing, from the core functions, with your specimen and your
   parameters in it. Paste it into a notebook and it runs. A specimen's code sets
   its flags, correction switches and bounds; the views of the whole study
-  (Group results, BiCEP) start from the session as it is now — the autosave —
+  (Groups, BiCEP) start from the session as it is now — the autosave —
   rather than re-interpreting anything. Where the autosave does not hold the
   session as it is now (a read-only study, where it cannot be written; autosaving
   off; another window wrote it), opening Show code writes the session to

@@ -304,7 +304,7 @@ class TestExport:
 class TestSpecimenView:
     def test_the_checks_plot_always_has_ranges(self, study):
         # with no checks to draw (a fit set aside, a specimen with no interpretation) the figure
-        # had no data and no ranges, and together with a drawn Group results tab that froze the page
+        # had no data and no ranges, and together with a drawn Groups tab that froze the page
         from pmagpy_intensity.plots import ChecksPlot
         plot = ChecksPlot()
         spec = study.data.specimens["hz05a1"]
@@ -1635,7 +1635,7 @@ class TestApp:
         template = create_app(src, out)
         tabs = template.main[0][1][0]
         names = list(tabs._names)
-        assert names[:3] == ["Specimen", "Interpretations", "Criteria & statistics"]
+        assert names[:3] == ["Specimen", "Interpretations", "Criteria"]
         assert names[-1] == "Export"
 
 

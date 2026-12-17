@@ -279,7 +279,7 @@ class ChecksPlot:
         """Hold the axes with an invisible pair of points while there are no checks to show.
 
         A figure with no data gets no ranges, and the browser keeps re-laying it out
-        ("could not set initial ranges"); with the Group results tab drawn as well
+        ("could not set initial ranges"); with the Groups tab drawn as well
         that froze the page (flag the step a fit starts at, then open another tab).
         """
         self.anchor.data = dict(x=[], y=[]) if shown else dict(x=[0.0, 600.0], y=[-1.0, 1.0])

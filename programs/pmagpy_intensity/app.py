@@ -41,9 +41,9 @@ def build_body(session: Session) -> shell.Body:
     # understand why each passed or failed, correct, average, and export
     tabs = shell.lazy_tabs(("Specimen", specimen.main()),
                            ("Interpretations", interps.panel()),
-                           ("Criteria & statistics", criteria.panel()),
+                           ("Criteria", criteria.panel()),
                            ("Corrections", corrections.panel()),
-                           ("Group results", groups.panel()),
+                           ("Groups", groups.panel()),
                            ("BiCEP", bicep.panel()),
                            ("Export", export.panel()),
                            stylesheets=[TABS_CSS])

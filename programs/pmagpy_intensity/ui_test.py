@@ -425,8 +425,8 @@ with sync_playwright() as playwright:
     # ---- the shell -------------------------------------------------------
     check("PmagPy Intensity" in page.title(), f"window title is {page.title()!r}")
     tabs = page.evaluate(TABS_JS)
-    expected = ["Specimen", "Interpretations", "Criteria & statistics", "Corrections",
-                "Group results", "BiCEP", "Export"]
+    expected = ["Specimen", "Interpretations", "Criteria", "Corrections",
+                "Groups", "BiCEP", "Export"]
     check(tabs == expected, f"the seven tabs are present (got {tabs})")
 
     # ---- the specimen pane ----------------------------------------------
@@ -501,16 +501,16 @@ with sync_playwright() as playwright:
 
     # ---- the other tabs render -------------------------------------------
     for label, marker in (("Interpretations", "specimen"),
-                          ("Criteria & statistics", "Arai fit"),
+                          ("Criteria", "Arai fit"),
                           ("Corrections", "uncorrected"),
-                          ("Group results", "intensity"),
+                          ("Groups", "intensity"),
                           ("BiCEP", "BiCEP"),
                           ("Export", "Merge policy")):
         check(page.evaluate(CLICK_TAB_JS, label), f"the {label} tab can be selected")
         time.sleep(4)
         text = page.evaluate(TEXT_JS)
         check(marker.lower() in text.lower(), f"the {label} tab shows its content")
-        if label == "Group results":
+        if label == "Groups":
             # no net here -- it is a dot plot of every specimen against the mean,
             # on a categorical axis, and the regression worth guarding is that it
             # renders at all with the groups on it
@@ -538,7 +538,7 @@ with sync_playwright() as playwright:
     time.sleep(1)
 
     # ---- criteria: every statistic is a row, and a row explains itself ----
-    page.evaluate(CLICK_TAB_JS, "Criteria & statistics")
+    page.evaluate(CLICK_TAB_JS, "Criteria")
     time.sleep(4)
     # the table virtualises its rows, so only the visible ones are in the DOM:
     # the statistics have to be read from the model rather than from the page
@@ -683,11 +683,11 @@ with sync_playwright() as playwright:
     open_tab(page, "Interpretations", "Auto-interpret all")
     summary = wait_for_text(page, r"(\d+) accepted under ([^\n]+)")
     accepted, criteria = summary.group(1), summary.group(2).strip()
-    open_tab(page, "Criteria & statistics", "Search statistics")
+    open_tab(page, "Criteria", "Search statistics")
     choose(page, "Criteria set", "Cromwell et al. (2015) Table 1")
     open_tab(page, "Interpretations", "Auto-interpret all")
     check(wait_for_text(page, r"\d+ accepted under Cromwell et al. \(2015\) Table 1") is not None, "switching the criteria set re-judges")
-    open_tab(page, "Criteria & statistics", "Search statistics")
+    open_tab(page, "Criteria", "Search statistics")
     choose(page, "Criteria set", criteria)
     open_tab(page, "Interpretations", "Auto-interpret all")
     back = wait_for_text(page, r"(\d+) accepted under " + re.escape(criteria))
@@ -771,7 +771,7 @@ with sync_playwright() as playwright:
         check(bool(flags) and all(measurements["quality"].iloc[p] == "b" for p in flags),
               "the flagged step is 'b' in measurements.txt")
         # group results as shown vs sites.txt
-        open_tab(page, "Group results", "accepted specimens only")
+        open_tab(page, "Groups", "accepted specimens only")
         wait_for_text(page, r"\d+ specimens averaged")
         sites = read_table(output_dir, "sites.txt")
         sites = sites[sites.get("int_abs", "") != ""].drop_duplicates("site", keep="last").set_index("site")

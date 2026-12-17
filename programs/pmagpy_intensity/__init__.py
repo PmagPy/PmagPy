@@ -13,8 +13,8 @@ Modules
 plots        Bokeh figure builders: Arai, Zijderveld, equal-area, decay, checks
 publication  matplotlib figures for publication-quality export
 session      the analysis state shared by all views (wraps pmagpy.paleointensity)
-views        the panes: Specimen, Interpretations, Criteria & statistics,
-             Corrections, Group results, BiCEP, Export
+views        the panes: Specimen, Interpretations, Criteria,
+             Corrections, Groups, BiCEP, Export
 app          assembles the template; ``create_app()`` is the entry point
 launch       thin wrapper over ``pmagpy_panel.launch``
 """
