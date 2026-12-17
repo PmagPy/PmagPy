@@ -834,10 +834,14 @@ class CurieView(ThermomagView):
     def set_windows(self, min_chi=None, **windows) -> None:
         """Set fitting windows from code (a notebook, a test) and refresh: ``derivative=(lo, hi)``,
         ``inverse_susceptibility=``, ``ms_squared_extrapolation=``, ``landau=``, in the unit shown, and ``min_chi``."""
-        for key, value in windows.items():
-            self.windows[key].value = tuple(float(v) for v in value)
-        if min_chi is not None:
-            self.min_chi.value = float(min_chi)
+        self._quiet = True
+        try:
+            for key, value in windows.items():
+                self.windows[key].value = tuple(float(v) for v in value)
+            if min_chi is not None:
+                self.min_chi.value = float(min_chi)
+        finally:
+            self._quiet = False
         self.refresh()
 
     def method_kwargs(self, methods) -> dict:
