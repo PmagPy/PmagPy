@@ -13505,19 +13505,25 @@ def aggregate_by_class(components, boundaries_mT, class_names=None,
                        proportion_column='proportion',
                        contribution_column='contribution',
                        group_column='experiment',
-                       passthrough=('specimen', 'Bcr_mT', 'r_squared')):
+                       passthrough=('specimen', 'Bcr_mT', 'r_squared'),
+                       mode='integrate'):
     """
     Aggregate fitted unmixing components into coercivity classes.
 
-    Sums each component's remanence proportion (and, if available, its
-    contribution) into classes defined by one or more coercivity cut points,
-    per experiment. This is the robust way to quantify a mineral assemblage
-    from an unmixing fit: because it integrates the fitted distribution
-    within coercivity bands, the result is insensitive to how many
-    components the optimizer used or how it split a single mineral, so long
-    as the mineral populations are separated by the cut points. Typical use
-    is a magnetite/hematite split at a single boundary, but any number of
-    classes is supported.
+    Divides the fitted remanence among classes defined by one or more
+    coercivity cut points, per experiment. With mode='integrate' (default)
+    each component's distribution is integrated across the classes: class
+    k receives sum_i p_i [F_i(b_k+1) - F_i(b_k)], where p_i is the
+    component's proportion (or contribution) and F_i its skew-normal CDF in
+    log10(B/mT), so a component that straddles a cut point is divided
+    between the classes. The class fractions are then those of the fitted
+    distribution as a whole, which does not depend on how many components
+    the optimizer used or how it split one mineral's distribution. With
+    mode='assign' (the behavior of earlier versions) each component is
+    placed whole in the class that holds its `coercivity_column` value,
+    which agrees with integration only when the components lie well inside
+    the classes. Typical use is a magnetite/hematite split at a single
+    boundary, but any number of classes is supported.
 
     Parameters
     ----------
@@ -13526,16 +13532,18 @@ def aggregate_by_class(components, boundaries_mT, class_names=None,
         per experiment and component).
     boundaries_mT : float or sequence of float
         Coercivity cut point(s) in mT. A single value gives two classes; a
-        sequence of k values gives k+1 classes. A component is placed in the
-        class between the cut points that bracket its coercivity; a component
-        exactly on a boundary goes to the lower class.
+        sequence of k values gives k+1 classes. With mode='assign' a
+        component is placed in the class between the cut points that bracket
+        its coercivity, and one exactly on a boundary goes to the lower
+        class.
     class_names : sequence of str, optional
         Names for the classes, in order of increasing coercivity (length =
         number of boundaries + 1). Defaults to 'class_1', 'class_2', ...;
         for a two-class split you would typically pass e.g.
         ['magnetite', 'hematite'].
     coercivity_column : str
-        Column used to classify each component (default 'B_mean_mT').
+        With mode='assign', the column used to classify each component
+        (default 'B_mean_mT').
     proportion_column : str
         Column summed to give each class's remanence fraction (default
         'proportion').
@@ -13549,6 +13557,11 @@ def aggregate_by_class(components, boundaries_mT, class_names=None,
     passthrough : sequence of str
         Columns copied through unchanged (first value per group), e.g.
         specimen name and fit statistics. Missing columns are ignored.
+    mode : {'integrate', 'assign'}
+        'integrate' (default) needs the components' 'location', 'dp' and
+        'skew' columns (as unmix_backfield_experiments and
+        coercivity_components_table give them); 'assign' needs only
+        `coercivity_column`.
 
     Returns
     -------
@@ -13557,7 +13570,15 @@ def aggregate_by_class(components, boundaries_mT, class_names=None,
         a '{name}_fraction' column and (when contributions are present) a
         '{name}_remanence' column.
     """
-    if coercivity_column not in components.columns:
+    if mode not in ('integrate', 'assign'):
+        raise ValueError("mode must be 'integrate' or 'assign'")
+    if mode == 'integrate':
+        missing = [col for col in ('location', 'dp', 'skew') if col not in components.columns]
+        if missing:
+            raise KeyError(f"mode='integrate' needs the component parameters {missing}; "
+                           "pass mode='assign' to classify whole components by "
+                           f"'{coercivity_column}'")
+    elif coercivity_column not in components.columns:
         raise KeyError(f"components has no '{coercivity_column}' column")
     boundaries = np.sort(np.atleast_1d(boundaries_mT).astype(float))
     edges = np.concatenate([[-np.inf], boundaries, [np.inf]])
@@ -13575,14 +13596,24 @@ def aggregate_by_class(components, boundaries_mT, class_names=None,
         for col in passthrough:
             if col in group.columns:
                 row[col] = group[col].iloc[0]
-        b = group[coercivity_column].to_numpy()
+        if mode == 'integrate':
+            # share of each component's distribution in each class
+            with np.errstate(divide='ignore'):
+                log_edges = np.log10(np.clip(edges, 0, None))
+            cdf = np.array([[skewnormal_cdf(edge, loc, dp, skew) if np.isfinite(edge)
+                             else (0.0 if edge < 0 else 1.0) for edge in log_edges]
+                            for loc, dp, skew in group[['location', 'dp', 'skew']].to_numpy(dtype=float)])
+            shares = np.diff(cdf, axis=1)
+        else:
+            b = group[coercivity_column].to_numpy()
+            shares = np.column_stack([(b > edges[k]) & (b <= edges[k + 1])
+                                      for k in range(n_classes)]).astype(float)
         for k, name in enumerate(class_names):
-            in_class = (b > edges[k]) & (b <= edges[k + 1])
-            row[f'{name}_fraction'] = \
-                group.loc[in_class, proportion_column].sum()
+            row[f'{name}_fraction'] = float(
+                np.sum(group[proportion_column].to_numpy(dtype=float) * shares[:, k]))
             if has_contribution:
-                row[f'{name}_remanence'] = \
-                    group.loc[in_class, contribution_column].sum()
+                row[f'{name}_remanence'] = float(
+                    np.sum(group[contribution_column].to_numpy(dtype=float) * shares[:, k]))
         rows.append(row)
     return pd.DataFrame(rows)
 

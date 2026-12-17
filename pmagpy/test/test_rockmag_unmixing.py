@@ -743,7 +743,7 @@ class TestBatchProcessing:
                 vary_skew=False, verbose=False)
             classes = rmag.aggregate_by_class(
                 components_df, boundaries_mT=500.0,
-                class_names=['soft', 'hard']).iloc[0]
+                class_names=['soft', 'hard'], mode='assign').iloc[0]
             assert [classes['soft_remanence'], classes['hard_remanence']] == \
                 pytest.approx(TWO_COMPONENT_TRUTH['contribution'].tolist(),
                               rel=0.1)
@@ -835,7 +835,7 @@ class TestAggregateByClass:
 
     def test_split_component_is_robust(self):
         out = rmag.aggregate_by_class(
-            self._components(), boundaries_mT=200.0,
+            self._components(), boundaries_mT=200.0, mode='assign',
             class_names=['magnetite', 'hematite'])
         row_a = out[out['experiment'] == 'A'].iloc[0]
         # the spurious two-way split of one mineral is summed back to 1.0
@@ -847,7 +847,7 @@ class TestAggregateByClass:
 
     def test_passthrough_columns_carried(self):
         out = rmag.aggregate_by_class(
-            self._components(), boundaries_mT=200.0,
+            self._components(), boundaries_mT=200.0, mode='assign',
             class_names=['magnetite', 'hematite'])
         assert set(['specimen', 'r_squared']).issubset(out.columns)
         assert out[out['experiment'] == 'A'].iloc[0]['specimen'] == 'sA'
@@ -856,7 +856,7 @@ class TestAggregateByClass:
         """Fitted contributions are component remanences for backfield and
         acquisition curves alike, so they are summed without a divisor."""
         out = rmag.aggregate_by_class(
-            self._components(), boundaries_mT=200.0,
+            self._components(), boundaries_mT=200.0, mode='assign',
             class_names=['magnetite', 'hematite'])
         row_a = out[out['experiment'] == 'A'].iloc[0]
         assert row_a['magnetite_remanence'] == pytest.approx(1.0)
@@ -865,7 +865,7 @@ class TestAggregateByClass:
 
     def test_three_classes_from_two_boundaries(self):
         out = rmag.aggregate_by_class(
-            self._components(), boundaries_mT=[45.0, 200.0],
+            self._components(), boundaries_mT=[45.0, 200.0], mode='assign',
             class_names=['soft', 'mid', 'hard'])
         row_a = out[out['experiment'] == 'A'].iloc[0]
         # 40 mT -> soft, 60 mT -> mid
@@ -874,18 +874,18 @@ class TestAggregateByClass:
         assert row_a['hard_fraction'] == pytest.approx(0.0)
 
     def test_default_class_names(self):
-        out = rmag.aggregate_by_class(self._components(), boundaries_mT=200.0)
+        out = rmag.aggregate_by_class(self._components(), boundaries_mT=200.0, mode='assign')
         assert 'class_1_fraction' in out.columns
         assert 'class_2_fraction' in out.columns
 
     def test_wrong_class_name_count_raises(self):
         with pytest.raises(ValueError):
-            rmag.aggregate_by_class(self._components(), boundaries_mT=200.0,
+            rmag.aggregate_by_class(self._components(), boundaries_mT=200.0, mode='assign',
                                     class_names=['only_one'])
 
     def test_missing_coercivity_column_raises(self):
         with pytest.raises(KeyError):
-            rmag.aggregate_by_class(self._components(), boundaries_mT=200.0,
+            rmag.aggregate_by_class(self._components(), boundaries_mT=200.0, mode='assign',
                                     coercivity_column='nope')
 
     def test_end_to_end_from_batch(self):

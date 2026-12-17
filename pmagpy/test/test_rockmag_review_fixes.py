@@ -389,3 +389,28 @@ class TestSelectNComponents:
         selected, _, _ = _quiet(rmag.select_n_components, x, M, method='curve', max_components=3,
                                 vary_skew=False, criterion='chi2', noise_level=1e-3)
         assert selected == 2
+
+
+class TestAggregateByClass:
+    def test_integration_across_the_cut(self):
+        from scipy.stats import norm
+        components = pd.DataFrame({
+            'experiment': ['e', 'e'], 'proportion': [0.4, 0.6], 'contribution': [0.8, 1.2],
+            'location': [np.log10(250.0), np.log10(750.0)], 'dp': [0.5, 0.12], 'skew': [0.0, 0.0],
+            'B_mean_mT': [250.0, 750.0]})
+        out = rmag.aggregate_by_class(components, 500.0, class_names=['soft', 'hard'])
+        soft = (0.4 * norm.cdf(np.log10(500 / 250) / 0.5) + 0.6 * norm.cdf(np.log10(500 / 750) / 0.12))
+        assert out['soft_fraction'].iloc[0] == pytest.approx(soft, abs=1e-9)
+        assert out['soft_remanence'].iloc[0] == pytest.approx(2 * soft, abs=1e-9)
+        assert out['soft_fraction'].iloc[0] + out['hard_fraction'].iloc[0] == pytest.approx(1.0)
+        assigned = rmag.aggregate_by_class(components, 500.0, class_names=['soft', 'hard'], mode='assign')
+        assert assigned['soft_fraction'].iloc[0] == pytest.approx(0.4)
+
+    def test_splitting_a_component_does_not_change_the_classes(self):
+        one = pd.DataFrame({'experiment': ['e'], 'proportion': [1.0], 'location': [2.0],
+                            'dp': [0.4], 'skew': [0.0], 'B_mean_mT': [100.0]})
+        two = pd.DataFrame({'experiment': ['e', 'e'], 'proportion': [0.5, 0.5], 'location': [2.0, 2.0],
+                            'dp': [0.4, 0.4], 'skew': [0.0, 0.0], 'B_mean_mT': [99.0, 101.0]})
+        for table in (one, two):
+            out = rmag.aggregate_by_class(table, 100.0)
+            assert out['class_1_fraction'].iloc[0] == pytest.approx(0.5)
