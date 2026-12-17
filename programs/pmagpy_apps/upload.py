@@ -258,7 +258,7 @@ class UploadView:
             return mu.OnlineReport(reached=False, trouble="no upload file")
         path = os.path.join(self.s.directory, name)
         self.validate_btn.disabled = True
-        _say(self.validate_msg, "MagIC is validating the file — around a minute for a large study …")
+        _say(self.validate_msg, "MagIC is validating the file (about a minute for a large study) …")
         try:
             report = await asyncio.get_running_loop().run_in_executor(None, lambda: mu.validate_online(path))
         finally:
@@ -303,11 +303,11 @@ class UploadView:
             step("1 · Check", "PmagPy's offline check of every table against the MagIC data model."),
             pn.Row(self.check_btn, self.check_msg, sizing_mode="stretch_width"),
             self.check_pane,
-            step("2 · Build", "One file with every table, written into this directory as "
-                              "<i>&lt;location&gt;_&lt;date&gt;.txt</i>; columns MagIC does not take are dropped."),
+            step("2 · Build", "A single file with all the tables, written to this directory as "
+                              "<i>&lt;location&gt;_&lt;date&gt;.txt</i>. Columns that MagIC does not accept are dropped."),
             pn.Row(self.build_btn, self.build_msg, sizing_mode="stretch_width"),
             self.files_pane,
-            step("3 · Validate", "MagIC's own validator, with the current data model, over the built file."),
+            step("3 · Validate", "Runs MagIC's validator, with the current data model, on the built file."),
             pn.Row(self.file, self.validate_btn, self.validate_msg, sizing_mode="stretch_width"),
             self.validate_pane,
             self.link,

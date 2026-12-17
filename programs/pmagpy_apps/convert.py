@@ -130,7 +130,7 @@ class ConvertView:
         self.home_btn = pn.widgets.Button(name="← Home", button_type="default", width=110, margin=(30, 0, 0, 0))
         self.format = pn.widgets.Select(name="Format", options=format_options(), width=300)
         self.files = pn.widgets.MultiSelect(name="Files to convert", size=8, sizing_mode="stretch_width",
-                                            description="Every file chosen goes through the converter; the tables are combined.")
+                                            description="Each selected file is converted, and the resulting tables are combined.")
         self.notes = pn.pane.HTML("", sizing_mode="stretch_width")
         self.form = Form()
         # how the naming fields were filled in from the specimen names, under the form
@@ -140,7 +140,7 @@ class ConvertView:
         self.run_btn = pn.widgets.Button(name="Convert", button_type="success", width=130, margin=(5, 10, 5, 10))
         # files the log says are in the tables already: left out of an "add", unless asked for again
         self.done_note = pn.pane.HTML("", sizing_mode="stretch_width", visible=False, margin=(0, 10, 0, 10))
-        self.again = pn.widgets.Checkbox(name="Convert again, replacing what they gave before", value=False, visible=False,
+        self.again = pn.widgets.Checkbox(name="Convert again, replacing the earlier results from these files", value=False, visible=False,
                                          margin=(0, 10, 5, 10))
         # a fresh conversion into a folder that has tables: where the new ones go, asked before anything is written
         self.where = pn.widgets.RadioBoxGroup(options={}, inline=False, visible=False, margin=(0, 10, 5, 10))
@@ -158,8 +158,8 @@ class ConvertView:
         # what a conversion would make, converted into a scratch folder and shown on the Inspect page
         self.on_preview: Optional[Callable[[str, str], None]] = None
         self.preview_btn = pn.widgets.Button(name="Preview", button_type="default", width=110, margin=(5, 10, 5, 0),
-                                             description="Convert into a scratch folder and look at the result "
-                                                         "first; nothing is written into the study.")
+                                             description="Convert into a temporary folder to check the result "
+                                                         "first. Nothing is written to the study.")
         self.preview_btn.on_click(self._preview)
         self.new_folders = True                 # a fresh conversion may go into a dated folder of its own
         self._confirming = False
@@ -199,11 +199,12 @@ class ConvertView:
             self.tables_inv = self.s.inventory if not tables or same(tables, self.s.directory) else take_inventory(tables)
             lines = f'<div class="path">{html.escape(shorten_home(inv.directory))}</div>'
             if folder and not same(folder, tables):
-                lines += (f'<div class="path">The lab files are here; the tables are written into '
-                          f'{html.escape(os.path.basename(tables.rstrip(os.sep)))}/ inside it, which Convert made.</div>')
+                lines += (f'<div class="path">The lab files are in this folder. The tables are written to '
+                          f'{html.escape(os.path.basename(tables.rstrip(os.sep)))}/, a folder inside it created by '
+                          f'Convert.</div>')
             if tables and not same(tables, self.s.directory):
-                lines += (f'<div class="path">The tables are written {"here" if same(folder, tables) else "there"}; '
-                          f'the applications work on the copy {html.escape(shorten_home(self.s.directory))}.</div>')
+                lines += (f'<div class="path">The tables are written {"here" if same(folder, tables) else "there"}. '
+                          f'The applications use the working copy in {html.escape(shorten_home(self.s.directory))}.</div>')
             self.heading.object = (f'<div class="home"><div class="section">Convert</div><h1>{html.escape(inv.name)}</h1>'
                                    f'{lines}</div>')
             # a new folder starts with the format its files are recognised as, when there is no doubt about it,
@@ -253,8 +254,9 @@ class ConvertView:
                         [f.name for f in inv.files if f.role == "MagIC contribution file"])
             self.files.disabled = False
             self.form.set_fields(())
-            self._note("One text file with every table in it, as MagIC serves a contribution. It unpacks into "
-                       "the tables here; where there are tables already, the page asks first.")
+            self._note("A single text file with all the tables, as downloaded from MagIC. It is unpacked into "
+                       "separate tables in this folder. If the folder already has tables, you are asked first where "
+                       "the new ones go.")
             self._say_detected()
             return
         self.append.visible = self._held
@@ -285,7 +287,7 @@ class ConvertView:
         if not inv.format_certain or inv.format_key != self.format.value:
             return
         self.notes.object = (f'<div style="{MUTED_STYLE};margin:2px 0 6px">Detected format: {html.escape(inv.format_guess)}, '
-                             'from the content of the files. Another format can be chosen.</div>') + self.notes.object
+                             'from the content of the files. You can choose a different format.</div>') + self.notes.object
 
     def _offer(self, options, chosen) -> None:
         """The file list: the files this format takes, sized to them, the likely ones chosen."""
@@ -317,14 +319,14 @@ class ConvertView:
             specname = next((f.label for f in fmt.fields if f.name == "specname"), "")
             lines.append(self._check_list(
                 "Check specimen names.", f"{len(result.joined)} specimen name{'s are' if len(result.joined) > 1 else ' is'} "
-                "the start of several file names: the measurements of those files were joined into one specimen."
+                "the beginning of several file names, and the measurements in those files were combined into one specimen."
                 + (f" Select “{specname}” and convert again." if specname else ""),
                 result.joined))
         if result.orientations:
             lines.append(self._check_list(
                 "Check sample orientations.", f"{len(result.orientations)} sample{'s have' if len(result.orientations) > 1 else ' has'} "
-                "more than one orientation, from different files; the samples table keeps every row. Correct the "
-                "files, or leave one out, and convert again.", result.orientations))
+                "more than one orientation from different files, and the samples table keeps every row. Correct the "
+                "files or leave one out, and convert again.", result.orientations))
         said = printed_warnings(in_folder(result.log, self.folder))
         if said:
             items = [html.escape(text) + (f" <b>(+{count - 1:,} similar)</b>" if count > 1 else "") for text, count in said[:MAX_WARNINGS]]
@@ -375,7 +377,7 @@ class ConvertView:
                     f'<b>{html.escape(", ".join(done))}</b>')
             if self.fmt.takes_directory:
                 new = [os.path.basename(p) for p in self._chosen_paths() if log_name(p, self.tables_dir) not in done]
-                text += (f' · new, to convert: <b>{html.escape(", ".join(new))}</b>' if new else ' · nothing new here')
+                text += (f' · new files to convert: <b>{html.escape(", ".join(new))}</b>' if new else ' · no new files')
             self.done_note.object = f'<div style="{MUTED_STYLE}">{text}</div>'
         else:
             self.again.value = False
@@ -434,8 +436,8 @@ class ConvertView:
         present = [f"{t}.txt" for t in ("contribution",) + MAGIC_TABLES if os.path.isfile(os.path.join(tables, f"{t}.txt"))]
         which = ("This folder" if os.path.realpath(tables) == os.path.realpath(self.folder)
                  else f"{html.escape(os.path.basename(tables.rstrip(os.sep)))}/")
-        self._say(f"{which} has MagIC tables already ({html.escape(', '.join(present))}). Choose where the new "
-                  "tables go and click again" + (", or select “Add to existing tables”." if can_add else "."),
+        self._say(f"{which} already has MagIC tables ({html.escape(', '.join(present))}). Choose where to write "
+                  "the new tables and click again" + (", or select “Add to existing tables”." if can_add else "."),
                   WARN_COLOR)
 
     def _label_confirm(self) -> None:
@@ -470,7 +472,7 @@ class ConvertView:
         target, extra, left_out = tables, {}, []
         if append and not self.again.value:
             left_out = self._already_in()
-            again = "Select “Convert again” to replace what they gave before."
+            again = "Select “Convert again” to replace their earlier results."
             if fmt.takes_directory:
                 new = [os.path.basename(p) for p in self._chosen_paths() if log_name(p, tables) not in left_out]
                 if left_out and new:
@@ -480,7 +482,7 @@ class ConvertView:
                 inputs = [p for p in inputs if log_name(p, tables) not in left_out]
             if not inputs:
                 self._say(f"Nothing new to convert: <b>{html.escape(', '.join(left_out))}</b> "
-                          f"{'is' if len(left_out) == 1 else 'are'} in these tables already. {again}", FAIL_COLOR)
+                          f"{'is' if len(left_out) == 1 else 'are'} already in these tables. {again}", FAIL_COLOR)
                 return False
         elif append:
             # converted again: what the files the tables hold already gave before is replaced
@@ -538,13 +540,13 @@ class ConvertView:
             if result.removed:
                 lines.append(html.escape(mp.removed_note(result.removed, BACKUP_DIR)))
         if left_out:
-            lines.append(f"left out, in these tables already: {html.escape(', '.join(left_out))}")
+            lines.append(f"skipped, already in these tables: {html.escape(', '.join(left_out))}")
         lines.extend(html.escape(note) for note in result.replaced)
         copy = self.s.directory if datasets.working_copy_source(self.s.directory) else ""
         if copy:
-            lines.append(f"the tables are in {html.escape(shorten_home(target))}; the working copy the applications "
-                         f"use, {html.escape(shorten_home(copy))}, was made before and does not have them "
-                         f"({datasets.copy_remedy(copy)})")
+            lines.append(f"the tables are in {html.escape(shorten_home(target))}, but the working copy that the "
+                         f"applications use ({html.escape(shorten_home(copy))}) was made earlier and does not include "
+                         f"them ({datasets.copy_remedy(copy)})")
         not_converted = (f'<div style="margin-top:4px"><b>Not converted</b> ({len(result.failed):,} '
                          f'file{"s" if len(result.failed) != 1 else ""}){reason_list(reasons(result.failed, fmt, folder))}'
                          '</div>' if result.failed else "")
@@ -605,7 +607,7 @@ class ConvertView:
         if not result.ok:
             self._say(html.escape(result.message), FAIL_COLOR)
             return False
-        self._say(f"Preview: {html.escape(result.message)} · nothing written into the study yet", OK_COLOR)
+        self._say(f"Preview: {html.escape(result.message)} · nothing written to the study yet", OK_COLOR)
         self._advise(fmt, result, values, given)
         await self._validate(scratch)
         self.on_preview(scratch, result.message)
@@ -628,7 +630,7 @@ class ConvertView:
         """
         chosen = list(self.files.value)
         if len(chosen) != 1:
-            self._say("Choose the one contribution file to unpack.", FAIL_COLOR)
+            self._say("Choose a single contribution file to unpack.", FAIL_COLOR)
             return False
         target, backup = directory, None
         if has_tables(directory) or os.path.isfile(os.path.join(directory, "contribution.txt")):

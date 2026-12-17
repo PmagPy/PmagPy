@@ -115,9 +115,9 @@ class DownloadDialog:
         self.where.visible = self._confirming = True
         self._asked = folder
         self._label_confirm()
-        self._say(f"<b>{html.escape(os.path.basename(folder.rstrip(os.sep)))}</b> has MagIC tables already "
-                  f"({html.escape(', '.join(present_tables(folder)))}). Choose where the contribution's tables go "
-                  "and click again.", WARN_COLOR)
+        self._say(f"<b>{html.escape(os.path.basename(folder.rstrip(os.sep)))}</b> already has MagIC tables "
+                  f"({html.escape(', '.join(present_tables(folder)))}). Choose where to write the contribution's "
+                  "tables and click again.", WARN_COLOR)
 
     def _label_confirm(self) -> None:
         if not self._confirming:
@@ -169,7 +169,7 @@ class DownloadDialog:
                     self._say(f"MagIC has no public contribution with reference DOI {html.escape(value)}.", FAIL_COLOR)
                     return False
                 ref, magic_id = found[0], found[0].id
-                versions = f" — {len(found)} versions, taking the latest" if len(found) > 1 else ""
+                versions = f" ({len(found)} versions; the latest is used)" if len(found) > 1 else ""
                 self._say(f"Found {ref.label}{versions}. Downloading …")
             else:
                 magic_id = int(value)
@@ -177,8 +177,8 @@ class DownloadDialog:
             folder = self._folder(magic_id)
             if ships_with_pmagpy(folder):
                 self._cancel_confirm()
-                self._say(f"<b>{html.escape(datasets.shorten_home(folder))}</b> ships with PmagPy, and a download is "
-                          "not written into it: type another folder.", FAIL_COLOR)
+                self._say(f"<b>{html.escape(datasets.shorten_home(folder))}</b> ships with PmagPy, so a download cannot "
+                          "be written to it. Enter another folder.", FAIL_COLOR)
                 return False
             target, backup = folder, None
             if holds_magic_tables(folder):
@@ -226,8 +226,8 @@ class DownloadDialog:
                 self.s.status = f"{self.s.status} · {mp.removed_note(removed, BACKUP_DIR)}"
         stale = datasets.working_copy_source(self.s.directory) and datasets.stale_copy_note(self.s.directory)
         if stale:
-            lines.append(f"the working copy the applications use, {html.escape(datasets.shorten_home(self.s.directory))}, "
-                         f"was made before and does not have them ({datasets.copy_remedy(self.s.directory)})")
+            lines.append(f"the working copy that the applications use ({html.escape(datasets.shorten_home(self.s.directory))}) "
+                         f"was made earlier and does not include them ({datasets.copy_remedy(self.s.directory)})")
         self._say(" · ".join(lines), WARN_COLOR if stale else OK_COLOR)
         location = runtime.location()
         if location is not None:
@@ -240,8 +240,8 @@ class DownloadDialog:
     def modal(self, width: int = 720) -> pn.Column:
         return pn.Column(
             pn.pane.HTML('<h3 style="margin:0 0 6px 0">Download from MagIC</h3>'
-                         f'<div style="{MUTED_STYLE}">A public contribution, by its MagIC ID or the DOI of the paper. '
-                         'Its tables land in the folder below and Home opens it.</div>'),
+                         f'<div style="{MUTED_STYLE}">Download a public contribution by its MagIC ID or the DOI of the paper. '
+                         'Its tables are written to the folder below and opened on the Home page.</div>'),
             pn.Row(self.reference, self.download_btn),
             self.folder, self.where, self.message,
             width=width)

@@ -161,8 +161,8 @@ class Intake:
                 names = [os.path.basename(m.filename) for m in members]
                 twice = self._twice(names)
                 if twice:
-                    self.problems.append(f"{name} has more than one file called {twice} in its folders: "
-                                         "zip one folder at a time")
+                    self.problems.append(f"{name} contains more than one file named {twice} in different "
+                                         "folders. Zip one folder at a time.")
                     return
                 # tables first: a contribution file beside them is the upload built from them, not to be unpacked
                 for member, inner in sorted(zip(members, names), key=lambda pair: pair[1] not in TABLE_FILES):
@@ -187,7 +187,7 @@ class Intake:
             return
         record_conversion(self.directory, "magic", [path], label="MagIC contribution file",
                           tables={t: mp.table_rows(os.path.join(self.directory, f"{t}.txt")) for t in tables})
-        self.notes.append(f"{name} is a MagIC contribution: unpacked into {len(tables)} tables")
+        self.notes.append(f"{name} is a MagIC contribution file and was unpacked into {len(tables)} tables")
 
 
 class WebConvert:
@@ -478,9 +478,9 @@ class WebConvert:
             step("Study archive", "A .zip with the tables, the original files and the conversion log. Load it in step 1 to continue "
                  "editing, or open the unzipped folder with PmagPy."),
             self.zip_btn, self.download_msg,
-            *([step("Fits, site means and poles", "PmagPy Directions makes the specimen fits, site means and poles "
-                    "from these tables and writes them to the specimens, sites and locations tables. The study is kept "
-                    "in this browser for Directions, which opens in a new tab.")] if in_browser else []),
+            *([step("Fits, site means and poles", "PmagPy Directions calculates specimen fits, site means and poles "
+                    "from these tables and writes them to the specimens, sites and locations tables. The study is saved "
+                    "in this browser's storage for Directions, which opens in a new tab.")] if in_browser else []),
             self.directions_btn, self.directions_msg,
             sizing_mode="stretch_width", max_width=1100, margin=(18, 40, 40, 40),
         )
@@ -496,7 +496,7 @@ class WebConvert:
         import pyodide_js
         from pyodide.ffi import to_js
         name = self._stem()
-        say(self.directions_msg, "Keeping the study in this browser …")
+        say(self.directions_msg, "Saving the study in this browser's storage …")
         try:
             create = to_js({"create": True}, dict_converter=js.Object.fromEntries)
             root = await js.navigator.storage.getDirectory()
@@ -510,7 +510,7 @@ class WebConvert:
                     shutil.copyfile(os.path.join(self.study, table), os.path.join(mount, table))
             await mounted.syncfs()
         except Exception as exc:
-            say(self.directions_msg, f"The study could not be kept in this browser: {html.escape(str(exc))}. Download the "
+            say(self.directions_msg, f"The study could not be saved in this browser's storage: {html.escape(str(exc))}. Download the "
                 "study archive and open the unzipped folder in Directions instead.", FAIL_COLOR)
             return
         url = f"../directions/?study={quote(name)}"
