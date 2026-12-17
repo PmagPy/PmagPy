@@ -15,6 +15,9 @@ shell.setup()
 ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
 LOGO = os.path.join(ASSETS, "pmagpy_logo_white.png")
 DEFAULT_EXAMPLE = "McMurdo"
+# the side column's starting width: the dataset, the selection and the tensors fit in it, and the
+# nets beside it keep their size in a laptop's window (the analyst drags it wider from there)
+SIDE_WIDTH = 300
 
 
 def build_body(session: Session) -> shell.Body:
@@ -28,7 +31,7 @@ def build_body(session: Session) -> shell.Body:
     body = shell.Body(info=APP, main=tabs,
                       side=pn.Column(dataview.sidebar(), selection.panel(), inventory.panel(),
                                      sizing_mode="stretch_width"),
-                      header=shell.status_line(session), modal=dataview.modal(), side_width=380)
+                      header=shell.status_line(session), modal=dataview.modal(), side_width=SIDE_WIDTH)
     body.views = views                    # handy for tests
     body.selection = selection
     dataview.change_btn.on_click(lambda e: body.open_modal())

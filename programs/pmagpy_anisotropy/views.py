@@ -105,8 +105,9 @@ class SelectionView:
 
     def __init__(self, session: Session):
         self.s = session
-        self.level = pn.widgets.Select(name="Group by", options=list(LEVELS), value=session.level, width=130)
-        self.group = pn.widgets.Select(name="Group", options=[ALL], value=ALL, width=200)
+        # side by side in the side column's starting width (app.SIDE_WIDTH), one over the other when it is narrower
+        self.level = pn.widgets.Select(name="Group by", options=list(LEVELS), value=session.level, width=100)
+        self.group = pn.widgets.Select(name="Group", options=[ALL], value=ALL, width=140)
         self.coordinates = pn.widgets.RadioButtonGroup(name="Coordinates", options=[], button_type="default",
                                                        button_style="outline", sizing_mode="stretch_width")
         self.aniso_type = pn.widgets.Select(name="Anisotropy type", options=[""], value="", width=130, visible=False)
@@ -177,7 +178,7 @@ class SelectionView:
         self._quiet = False
 
     def panel(self) -> pn.Column:
-        return pn.Column(section("Selection"), pn.Row(self.level, self.group), self.aniso_type,
+        return pn.Column(section("Selection"), pn.FlexBox(self.level, self.group), self.aniso_type,
                          pn.pane.HTML(muted("Coordinates"), margin=(6, 0, 0, 10)), self.coordinates, self.note,
                          sizing_mode="stretch_width")
 
@@ -239,14 +240,15 @@ class EigenvectorsView:
 
     def __init__(self, session):
         self.s = as_session(session)
-        self.hext = pn.widgets.Checkbox(name="Hext statistics", value=True)
-        self.bootstrap = pn.widgets.Checkbox(name="bootstrap", value=False)
-        self.parametric = pn.widgets.Checkbox(name="parametric", value=False)
+        # check boxes with widths: in a row that wraps, one without a width takes a line of its own
+        self.hext = pn.widgets.Checkbox(name="Hext statistics", value=True, width=120)
+        self.bootstrap = pn.widgets.Checkbox(name="bootstrap", value=False, width=90)
+        self.parametric = pn.widgets.Checkbox(name="parametric", value=False, width=95)
         self.n_bootstraps = pn.widgets.IntSlider(name="bootstraps", start=100, end=5000, step=100, value=1000,
                                                  width=200)
         self.seed = pn.widgets.IntInput(name="seed", value=0, start=0, width=90)
-        self.cloud = pn.widgets.Checkbox(name="bootstrap eigenvectors", value=False)
-        self.compare = pn.widgets.Checkbox(name="comparison direction", value=False)
+        self.cloud = pn.widgets.Checkbox(name="bootstrap eigenvectors", value=False, width=170)
+        self.compare = pn.widgets.Checkbox(name="comparison direction", value=False, width=160)
         self.compare_dec = pn.widgets.FloatInput(name="dec", value=0.0, start=0, end=360, step=1, width=80)
         self.compare_inc = pn.widgets.FloatInput(name="inc", value=90.0, start=-90, end=90, step=1, width=80)
         self.summary = pn.pane.HTML("", sizing_mode="stretch_width")
@@ -424,8 +426,9 @@ class EigenvectorsView:
                    self.compare, self.compare_dec, self.compare_inc)
         for w in widgets:
             w.align = "end"                       # checkboxes sit on the baseline of the slider and inputs
-        options = pn.Row(*widgets)
-        return pn.Column(options, self.summary, pn.Row(self.specimen_net, self.mean_net, self.cdf_box),
+        # rows that wrap in a narrow pane: the nets keep their size and go one under the other
+        options = pn.FlexBox(*widgets, align_items="flex-end")
+        return pn.Column(options, self.summary, pn.FlexBox(self.specimen_net, self.mean_net, self.cdf_box),
                          self.table, self.save.panel(), self.code.panel(), sizing_mode="stretch_width")
 
 
@@ -487,7 +490,7 @@ class ShapeView:
         self.code.set(lines)
 
     def panel(self) -> pn.Column:
-        return pn.Column(self.summary, pn.Row(self.jelinek, self.flinn), self.table, self.code.panel(),
+        return pn.Column(self.summary, pn.FlexBox(self.jelinek, self.flinn), self.table, self.code.panel(),
                          sizing_mode="stretch_width")
 
 
@@ -572,7 +575,7 @@ class ReduceView:
         else:
             self.s = as_session(session)
         self.protocol = pn.widgets.Select(name="protocol", options=[], width=140)
-        self.baseline = pn.widgets.Checkbox(name="subtract the zero-field baseline", value=True)
+        self.baseline = pn.widgets.Checkbox(name="subtract the zero-field baseline", value=True, width=230)
         self.summary = pn.pane.HTML("", sizing_mode="stretch_width")
         self.table = pn.widgets.Tabulator(pd.DataFrame(), show_index=False, disabled=True, pagination="local",
                                           page_size=25, sizing_mode="stretch_width", layout="fit_data_stretch",
@@ -663,7 +666,7 @@ class ReduceView:
                         self.code.text.splitlines())
 
     def panel(self) -> pn.Column:
-        options = pn.Row(self.protocol, pn.Column(self.baseline, margin=(22, 0, 0, 10)), align="start")
+        options = pn.FlexBox(self.protocol, pn.Column(self.baseline, margin=(22, 0, 0, 10)), align="start")
         return pn.Column(options, self.summary, self.problems, self.table, self.save.panel(), self.code.panel(),
                          sizing_mode="stretch_width")
 
