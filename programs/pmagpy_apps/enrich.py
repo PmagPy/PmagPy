@@ -222,9 +222,9 @@ class EnrichView:
         self.checklist = pn.pane.HTML("", stylesheets=[NEEDS_CSS], sizing_mode="stretch_width")
         self.next_btn = pn.widgets.Button(name="Next: download →", button_type="primary", width=220, visible=False)
 
-        self.only = pn.widgets.MultiChoice(name="Apply to sites", options=[], width=2 * WIDTH + 20, placeholder="all sites; select to restrict")
+        self.only = pn.widgets.MultiChoice(name="Apply to sites", options=[], sizing_mode="stretch_width", max_width=2 * WIDTH + 20, placeholder="all sites; select to restrict")
         self.fields = pn.Column(sizing_mode="stretch_width")
-        self.more = pn.widgets.MultiChoice(name="Add column", options=[], width=2 * WIDTH + 20,
+        self.more = pn.widgets.MultiChoice(name="Add column", options=[], sizing_mode="stretch_width", max_width=2 * WIDTH + 20,
                                            placeholder="search the MagIC data model, e.g. formation", max_items=12)
         self.more_fields = pn.FlexBox(sizing_mode="stretch_width", gap="4px 18px")
         self.more_card = fold(self.more, self.more_fields, title="Additional columns (optional)")

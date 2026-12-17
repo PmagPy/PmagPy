@@ -91,7 +91,9 @@ Swanson-Hysell, N. L., Minnett, R., Koppers, A. A. P., Constable, C. G., Jarboe,
 (2016). PmagPy: Software package for paleomagnetic data analysis and a bridge to the Magnetics Information Consortium
 (MagIC) Database. <i>Geochemistry, Geophysics, Geosystems</i>, 17(6), 2450&ndash;2463.
 <a href="https://doi.org/10.1002/2016GC006307">https://doi.org/10.1002/2016GC006307</a></p>
-<p class="muted">Current development of PmagPy is supported in part by NSF EAR-2514448.</p>
+<p class="muted">Current development of PmagPy is supported in part by NSF EAR-2514448. Any opinions, findings and
+conclusions or recommendations expressed in this material are those of the developers and do not necessarily reflect
+the views of the National Science Foundation.</p>
 <p class="muted">Built from PmagPy {version}. Source, documentation and issues:
 <a href="https://github.com/PmagPy/PmagPy">github.com/PmagPy/PmagPy</a>.</p>
 </main>

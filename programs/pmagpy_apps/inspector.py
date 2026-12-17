@@ -234,11 +234,13 @@ class InspectorView:
         self.fits_box = pn.Column(_caption("Fits in the specimens table"), self.fits_pane, visible=False)
         self.one = pn.Column(
             pn.Row(self.specimen, self.prev_btn, self.next_btn), self.context_pane,
-            pn.Row(pn.pane.Bokeh(self.zij.fig, margin=0),
-                   pn.Column(pn.pane.Bokeh(self.net.fig, margin=0), pn.pane.Bokeh(self.decay.fig, margin=0),
-                             sizing_mode="fixed", width=270),
-                   self.logger, sizing_mode="fixed", width=1040),
-            pn.Row(self.arai_box, self.fits_box))
+            # rows that wrap: in a narrow window the step table goes under the plots instead of past the edge
+            pn.FlexBox(pn.pane.Bokeh(self.zij.fig, margin=0),
+                       pn.Column(pn.pane.Bokeh(self.net.fig, margin=0), pn.pane.Bokeh(self.decay.fig, margin=0),
+                                 sizing_mode="fixed", width=270),
+                       self.logger, gap="10px 10px", align_items="flex-start", sizing_mode="stretch_width"),
+            pn.FlexBox(self.arai_box, self.fits_box, gap="10px 24px", align_items="flex-start",
+                       sizing_mode="stretch_width"))
         self.overview = pn.FlexBox(gap="10px 24px")
         self.units_note = pn.pane.HTML("", sizing_mode="stretch_width")
         self.all = pn.Column(

@@ -132,6 +132,8 @@ class ConvertView:
         self.files = pn.widgets.MultiSelect(name="Files to convert", size=8, sizing_mode="stretch_width",
                                             description="Every file chosen goes through the converter; the tables are combined.")
         self.notes = pn.pane.HTML("", sizing_mode="stretch_width")
+        # under the format selector: the format the files were recognised as
+        self.detected = pn.pane.HTML("", width=300, margin=(0, 10, 4, 10), styles={"line-height": "1.35"})
         self.form = Form()
         # how the naming fields were filled in from the specimen names, under the form
         self.naming_note = pn.pane.HTML("", sizing_mode="stretch_width", margin=(0, 10, 0, 10))
@@ -242,9 +244,9 @@ class ConvertView:
             self.files.disabled = True
             self.form.set_fields(())
             guess = FORMATS.get(inv.format_key)
-            hint = (f"Detected format: {guess.label}. " if guess else
-                    "Detected format: MagIC contribution file. " if inv.format_key == MAGIC_FILE else "")
-            self._note(hint + "Select the format and the files to convert.")
+            label = guess.label if guess else "MagIC contribution file" if inv.format_key == MAGIC_FILE else ""
+            self._detected(f"Detected format: {html.escape(label)}." if label else "")
+            self._note("Select the format and the files to convert.")
             return
         if fmt is None:                                   # the contribution file: its tables are not added to others
             self.append.visible = False
@@ -280,12 +282,17 @@ class ConvertView:
                                   f'{html.escape(guess.label)}.</div>')
 
     def _say_detected(self) -> None:
-        """Above the notes: that the format chosen is the one the files were recognised as without doubt."""
+        """Under the selector: that the format chosen is the one the files were recognised as without doubt."""
         inv = self.inv
         if not inv.format_certain or inv.format_key != self.format.value:
+            self._detected("")
             return
-        self.notes.object = (f'<div style="{MUTED_STYLE};margin:2px 0 6px">Detected format: {html.escape(inv.format_guess)}, '
-                             'from the content of the files. Another format can be chosen.</div>') + self.notes.object
+        self._detected(f"Detected format: {html.escape(inv.format_guess)} (from the file contents). "
+                       "You can choose another.")
+
+    def _detected(self, text: str) -> None:
+        """The line under the format selector (HTML, already escaped)."""
+        self.detected.object = f'<div style="{MUTED_STYLE}">{text}</div>' if text else ""
 
     def _offer(self, options, chosen) -> None:
         """The file list: the files this format takes, sized to them, the likely ones chosen."""
@@ -679,7 +686,8 @@ class ConvertView:
     def panel(self) -> pn.Column:
         return pn.Column(
             pn.Row(self.heading, self.home_btn, sizing_mode="stretch_width"),
-            pn.Row(self.format, self.files, sizing_mode="stretch_width", margin=(10, 0, 0, 0)),
+            pn.Row(pn.Column(self.format, self.detected, width=320, margin=0), self.files,
+                   sizing_mode="stretch_width", margin=(10, 0, 0, 0)),
             self.notes,
             self.form.panel(),
             self.naming_note,

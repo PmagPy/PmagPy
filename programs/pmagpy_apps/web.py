@@ -233,7 +233,8 @@ class WebConvert:
         self.grid_page.visible = False
         self.pages = {"files": self._files_page(), "convert": self.convert.panel(),
                       "plot": self._plot_page(),
-                      "describe": pn.Column(self.mode, self.enrich_page, self.grid_page, sizing_mode="stretch_width"),
+                      "describe": pn.Column(self.mode, self.enrich_page, self.grid_page, sizing_mode="stretch_width",
+                                            styles={"min-width": "0"}),      # the hidden table editor is wider
                       "validate": self.validation.panel(), "download": self._download_page()}
         for s, page in self.pages.items():
             page.visible = s == "files"
@@ -565,19 +566,41 @@ class WebConvert:
 
     # ----- the page ------------------------------------------------------------------------------------
     def body(self) -> shell.Body:
-        nav = pn.Row(*self.nav.values(), self.guard, sizing_mode="stretch_width", margin=(6, 36, 0, 36))
-        return shell.Body(info=APP, main=pn.Column(nav, *self.pages.values(), sizing_mode="stretch_width"),
+        # a row that wraps: a Row's minimum width is the sum of its buttons', which held every page below it
+        # at that width in a narrow window
+        nav = pn.FlexBox(*self.nav.values(), self.guard, sizing_mode="stretch_width", margin=(6, 36, 0, 36))
+        # min-width 0: Panel gives a column the min-width of its widest child, hidden or not, so the Plot step's
+        # fixed-width figures would hold every step at their width (as in shell.SidePanels)
+        steps = pn.Column(nav, *self.pages.values(), sizing_mode="stretch_width", styles={"min-width": "0"})
+        return shell.Body(info=APP, main=steps,
                           header=pn.Row(self.feedback, sizing_mode="stretch_width"))
 
 
-def asked_for_example() -> bool:
-    """Whether the page was opened as ``convert/?example``, to start with the example files loaded.
+def asked_for_example(search: str) -> bool:
+    """Whether the page's query string (``?example``) asks for the example files to be loaded.
 
-    The site's front page links it. False outside a served session.
+    The site's front page links ``convert/?example``.
+    """
+    return "example" in parse_qs((search or "").lstrip("?"), keep_blank_values=True)
+
+
+def load_example_when_asked(web: "WebConvert") -> None:
+    """Load the example files once if the page was opened as ``convert/?example``.
+
+    In the browser the page's URL reaches Python only after the page has loaded, so the
+    location is watched as well as read; a served session has it at once.
     """
     loc = runtime.location()
-    search = (getattr(loc, "search", "") or "") if loc is not None else ""
-    return "example" in parse_qs(search.lstrip("?"), keep_blank_values=True)
+    if loc is None:
+        return
+    done = []
+
+    def check(*_):
+        if not done and asked_for_example(loc.search):
+            done.append(True)
+            web.open_example()
+    loc.param.watch(check, "search")
+    pn.state.onload(check)
 
 
 def create_app(root: str = "") -> pn.template.FastListTemplate:
@@ -585,7 +608,7 @@ def create_app(root: str = "") -> pn.template.FastListTemplate:
     shell.setup()
     web = WebConvert(root)
     template = shell.template(web.body(), logo=LOGO)
-    pn.state.onload(lambda: web.open_example() if asked_for_example() else None)
+    load_example_when_asked(web)
     template.web = web
     return template
 

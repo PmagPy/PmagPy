@@ -61,7 +61,7 @@ def choose(view, key: str, hint: str = "") -> None:
     else:
         assert view.files.disabled is True
     if hint:
-        assert hint in view.notes.object, view.notes.object
+        assert hint in view.detected.object + view.notes.object, (view.detected.object, view.notes.object)
     view.format.value = key
 
 

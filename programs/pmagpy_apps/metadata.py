@@ -635,10 +635,12 @@ class MetadataView:
 
     # ----- layout ------------------------------------------------------------------------------------
     def panel(self) -> pn.Column:
-        tools = pn.Row(self.save_btn, self.check_btn, pn.Spacer(width=14), self.add_row_btn, self.delete_btn,
-                       self.fill_btn, self.bounds_btn, self.ages_btn, self.defaults_btn, sizing_mode="stretch_width", margin=(6, 0, 0, 0))
-        fills = pn.Row(self.add_cols, self.add_cols_btn, pn.Spacer(width=30), self.parent_fill, self.parent_btn,
-                       sizing_mode="stretch_width")
+        # rows that wrap in a narrow window: a Row is as wide as its buttons, and held the whole page at that width
+        tools = pn.FlexBox(self.save_btn, self.check_btn, pn.Spacer(width=14), self.add_row_btn, self.delete_btn,
+                           self.fill_btn, self.bounds_btn, self.ages_btn, self.defaults_btn, sizing_mode="stretch_width",
+                           margin=(6, 0, 0, 0))
+        fills = pn.FlexBox(self.add_cols, self.add_cols_btn, pn.Spacer(width=30), self.parent_fill, self.parent_btn,
+                           sizing_mode="stretch_width", align_items="flex-end")
         return pn.Column(
             pn.Row(self.heading, self.home_btn, sizing_mode="stretch_width"),
             pn.Row(self.tables, margin=(10, 0, 0, 0)),

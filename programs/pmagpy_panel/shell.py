@@ -236,7 +236,10 @@ class Workspace:
                                            "max-height": f"calc(100vh - {HEADER_HEIGHT + 8}px)",
                                            "padding-left": "8px" if self.side_area is not None else "0"})
         parts = [self.side_area, self.main_area] if self.side_area is not None else [self.main_area]
-        self.layout = pn.Row(*parts, sizing_mode="stretch_both")
+        # min-width 0 here too: Panel gives the row the min-width of the pane's widest content (a hidden
+        # page's fixed-width plots included), which held the whole page wider than a narrow window; the
+        # main pane scrolls what does not fit
+        self.layout = pn.Row(*parts, sizing_mode="stretch_both", styles={"min-width": "0"})
         body.show_side = self.show_side
 
     def show_side(self, show: bool) -> None:
@@ -258,9 +261,12 @@ def back_link(hub_url: str) -> pn.pane.HTML:
         f'&larr; PmagPy Apps</a>', margin=(0, 0, 0, 0))
 
 
-def beta_tag() -> pn.pane.HTML:
-    """The header's "Beta" label, in the header's text colour."""
-    return pn.pane.HTML(f'<span style="color:inherit;{BETA_STYLE}">Beta</span>', margin=(0, 0, 0, 0))
+def beta_tag(color: str = FAMILY_COLOR) -> pn.pane.HTML:
+    """The header's "Beta" label, in the text colour of a header of this colour.
+
+    The colour is set, not inherited: an HTML pane does not take the header's text colour.
+    """
+    return pn.pane.HTML(f'<span style="color:{text_on(color)};{BETA_STYLE}">Beta</span>', margin=(0, 0, 0, 0))
 
 
 def static_header(title: str, logo: str, color: str = FAMILY_COLOR) -> str:
@@ -315,7 +321,7 @@ def template(body: Body, logo: str, hub_url: str = "") -> pn.template.FastListTe
         set on it for the application and its tests.
     """
     workspace = Workspace(body)
-    header = [beta_tag()] if BETA else []
+    header = [beta_tag(body.info.color)] if BETA else []
     if hub_url:
         header.append(back_link(hub_url))
     if body.header is not None:
