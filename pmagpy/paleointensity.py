@@ -403,7 +403,7 @@ _register(CriteriaSet(
     _crit([("N", ">=", 3), ("sd", "<=", 8.0), ("dB_percent", "<=", 25.0)])))
 
 _register(CriteriaSet(
-    "PICRIT03", "Kissel & Laj (2004)", "10.1016/j.pepi.2003.11.006",
+    "PICRIT03", "Kissel & Laj (2004)", "10.1016/j.pepi.2004.06.010",
     "PICRIT-03, without the alpha' criterion (which needs an independent direction).",
     _crit([("n", ">=", 4), ("f", ">=", 0.35), ("beta", "<=", 0.1), ("q", ">=", 2),
            ("MAD_Anc", "<=", 7), ("n_pTRM", ">=", 3), ("DRAT", "<=", 7), ("CDRAT", "<=", 10)]),
@@ -417,7 +417,7 @@ _register(CriteriaSet(
            ("k_prime", "<=", 0.270)]), ()))
 
 _register(CriteriaSet(
-    "SELCRIT2", "Biggin, Perrin & Dekkers (2007)", "10.1016/j.epsl.2007.05.016",
+    "SELCRIT2", "Biggin, Perrin & Dekkers (2007)", "10.1016/j.epsl.2007.03.017",
     "SELCRIT2 as used for the Thellier database compilations.",
     _crit([("n", ">=", 4), ("f", ">=", 0.15), ("beta", "<=", 0.1), ("q", ">=", 1),
            ("MAD_Anc", "<=", 15), ("alpha", "<=", 15), ("DRAT", "<=", 10),

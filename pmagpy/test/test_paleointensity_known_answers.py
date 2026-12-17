@@ -151,3 +151,47 @@ class TestLabFieldDirection:
                           meas.to_dict("records"))
         data = _open(path)
         assert np.allclose(data.specimens["Ca"].blab_dir, [1, 0, 0], atol=1e-12)
+
+
+# ---------------------------------------------------------------------------
+# References shown with the statistics and the criteria (F8)
+# ---------------------------------------------------------------------------
+
+#: every DOI the application shows, checked on Crossref (12/17/2026): DOI -> the
+#: first author's family name (without accents) and the year of the work it resolves to
+VERIFIED_DOIS = {
+    "10.1002/2013GC005135": ("Paterson", 2014),
+    "10.1002/ggge.20062": ("Shaar", 2013),
+    "10.1016/S1474-7065(03)00122-0": ("Krasa", 2003),
+    "10.1016/j.epsl.2007.01.017": ("Selkin", 2007),
+    "10.1016/j.epsl.2007.03.017": ("Biggin", 2007),
+    "10.1016/j.epsl.2011.08.024": ("Shaar", 2011),
+    "10.1016/j.pepi.2004.06.010": ("Kissel", 2004),
+    "10.1016/j.pepi.2014.12.007": ("Cromwell", 2015),
+    "10.1029/2003GC000635": ("Tauxe", 2004),
+    "10.1029/2004GC000807": ("Leonhardt", 2004),
+    "10.1029/2010GC003071": ("Paterson", 2010),
+    "10.1029/2011JB008369": ("Paterson", 2011),
+    "10.1029/2025JB031608": ("Tully", 2025),
+    "10.1098/rsta.2000.0574": ("Selkin", 2000),
+    "10.1111/j.1365-246X.2004.02110.x": ("Carvallo", 2004),
+}
+
+
+def _shown_references():
+    for key, spec in ps.CATALOG.items():
+        if spec.doi:
+            yield key, spec.doi, spec.citation
+    for key, criteria in pi.CRITERIA_SETS.items():
+        if getattr(criteria, "doi", ""):
+            yield key, criteria.doi, criteria.citation
+
+
+def test_every_doi_shown_is_a_verified_one_and_matches_its_citation():
+    """Five DOIs pointed at unrelated papers (a seismology paper for PICRIT03, a zircon
+    paper for SELCRIT2, a garnet-partitioning paper for Pck)."""
+    for key, doi, citation in _shown_references():
+        assert doi in VERIFIED_DOIS, (key, doi)
+        author, year = VERIFIED_DOIS[doi]
+        assert author in citation.replace("á", "a").replace("Ö", "O"), (key, doi, citation)
+        assert str(year) in citation, (key, doi, citation)
