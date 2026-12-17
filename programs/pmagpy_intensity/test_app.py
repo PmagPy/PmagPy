@@ -188,11 +188,11 @@ class TestSession:
         assert ".tmp" not in session.status and "Errno" not in session.status
 
     def test_changing_the_criteria_set_changes_the_verdicts(self, study):
-        study.criteria_name = "CCRIT"
+        study.criteria_name = "Cromwell et al. (2015) Table 1"
         strict = sum(1 for r in study.data.results() if r.passed)
         study.criteria_name = "TTB"
         loose = sum(1 for r in study.data.results() if r.passed)
-        study.criteria_name = "CCRIT"
+        study.criteria_name = "Cromwell et al. (2015) Table 1"
         assert strict != loose
 
     def test_the_ziggie_option_adds_a_criterion(self, study):
@@ -230,7 +230,7 @@ class TestThisStudyCriteria:
         second = Session(self._copy(os.path.join(REPO, "data_files", "3_0", "McMurdo"), str(tmp_path / "McMurdo")))
         second.autosave_enabled = False
         assert {(c.key, c.value) for c in second.data.criteria.specimen} != own
-        first.criteria_name = "CCRIT"
+        first.criteria_name = "Cromwell et al. (2015) Table 1"
         first.criteria_name = "This study"
         assert {(c.key, c.value) for c in first.data.criteria.specimen} == own
         first.export_tables()
@@ -242,10 +242,9 @@ class TestThisStudyCriteria:
         src, out = workdir                          # thellier_magic: no criteria.txt
         session = Session(src, out)
         session.autosave_enabled = False
-        before = session.data.criteria
-        session.criteria_name = "This study"
-        assert session.data.criteria is before and session.criteria_name == before.name
-        assert "no criteria table" in session.status
+        # it is not offered, and no criteria are applied (none is imposed by default)
+        assert "This study" not in session.param.criteria_name.objects
+        assert session.data.criteria.name == pint.NO_CRITERIA == session.criteria_name
 
 
 # ---------------------------------------------------------------------------
@@ -479,7 +478,7 @@ class TestSpecimenView:
         view = SpecimenView(study)
         study.specimen = "hz05a1"
         assert "µT" in view.result.object
-        assert "CCRIT" in view.result.object or "This study" in view.result.object
+        assert "Cromwell et al. (2015) Table 1" in view.result.object or "This study" in view.result.object
 
     def test_resizing_keeps_the_arai_frame_square(self, workdir):
         src, out = workdir
@@ -543,7 +542,7 @@ class TestInterpretationsView:
         # the criteria it needs are set here: the module's study is shared, and
         # which set the tests before this one left active must not matter
         kept = (study.criteria_name, study.add_ziggie)
-        study.param.update(criteria_name="CCRIT", add_ziggie=False)
+        study.param.update(criteria_name="Cromwell et al. (2015) Table 1", add_ziggie=False)
         try:
             view = InterpretationsView(study)
             view.set_active(True)
@@ -640,7 +639,7 @@ class TestInterpretationsView:
         session.autosave_enabled = False
         view = InterpretationsView(session)
         view._auto([])
-        assert "tick the specimens" in view.message.object and not session.data.interpretations
+        assert "check the specimens" in view.message.object and not session.data.interpretations
 
     def test_bulk_flagging_and_deleting(self, workdir):
         src, out = workdir
@@ -719,15 +718,51 @@ class TestCriteriaView:
             assert failed[0] in view.summary.object
         else:
             assert "passes every criterion" in view.summary.object
-        study.criteria_name = "CCRIT"
+        study.criteria_name = "Cromwell et al. (2015) Table 1"
 
-    def test_the_criteria_table_shows_pass_fail_and_not_tested(self, study):
+    def test_the_editor_holds_the_preset_and_an_edit_rejudges(self, study):
         study.criteria_name = "TTA"
         view = CriteriaView(study)
         view.set_active(True)
-        results = set(view.criteria_table.value["result"])
-        assert results <= {"pass", "fail", "not tested"}
-        study.criteria_name = "CCRIT"
+        rows = view.editor.value
+        assert set(rows["key"]) == {c.key for c in pint.CRITERIA_SETS["TTA"].specimen}
+        assert set(rows["level"]) == {"specimen"}               # TTA has no site criteria
+        # tighten beta to nothing: every interpretation now fails, and the set is the study's own
+        frame = rows.copy()
+        frame.loc[frame["key"] == "beta", "value"] = "0"
+        view.editor.value = frame
+        view._edited(None)
+        assert study.criteria_name == pint.EDITED_CRITERIA
+        assert "edited from TTA" in view.criteria_info.object
+        res = study.data.result(study.specimen)
+        assert res is None or res.passed is False
+        # switched off, the threshold is no longer tested
+        frame.loc[frame["key"] == "beta", "applied"] = False
+        view.editor.value = frame
+        view._edited(None)
+        assert "beta" not in {c.key for c in study.data.criteria.specimen}
+        assert "beta" in set(view.editor.value["key"])          # still listed, to switch back on
+        study.criteria_name = "Cromwell et al. (2015) Table 1"
+
+    def test_a_threshold_that_is_not_a_number_is_named(self, study):
+        view = CriteriaView(study)
+        view.set_active(True)
+        view.add_level.value = "site"
+        view.add_statistic.value = "sd"
+        view.add_value.value = "four"
+        view._add_criterion()
+        assert "not a number" in view.edit_msg.object
+        study.criteria_name = "Cromwell et al. (2015) Table 1"
+
+    def test_no_criteria_says_so_and_the_quality_rule_is_stated(self, study):
+        study.criteria_name = pint.NO_CRITERIA
+        view = CriteriaView(study)
+        view.set_active(True)
+        assert "No criteria applied" in view.criteria_info.object
+        assert view.quality.disabled
+        study.criteria_name = "Cromwell et al. (2015) Table 1"
+        view.redraw()
+        assert "result_quality 'b'" in view.quality_note.object
 
     def test_no_statistic_is_shown_as_minus_999(self, study):
         view = CriteriaView(study)
@@ -744,6 +779,21 @@ class TestCorrectionsView:
         assert {"uncorrected (µT)", "corrected (µT)", "anisotropy", "cooling rate"} <= set(frame.columns)
         differing = frame[frame["uncorrected (µT)"] != frame["corrected (µT)"]]
         assert len(differing) > 10
+
+    def test_the_nlt_and_cooling_rate_experiments_are_drawn(self, study):
+        nlt_name = next(n for n in study.data.specimen_names if n in study.data.nlt)
+        cr_name = next(n for n in study.data.specimen_names
+                       if "ln_rate_ratio" in study.data.cooling_rate.get(n, {}))
+        view = CorrectionsView(study)
+        view.set_active(True)
+        study.specimen = nlt_name
+        view.redraw()
+        assert view.nlt_box.visible
+        assert len(view.nlt_plot.points.data["x"]) == study.data.nlt[nlt_name]["n"]
+        study.specimen = cr_name
+        view.redraw()
+        assert view.cooling_box.visible
+        assert view.cooling_plot.ancient.data["y"] == [study.data.cooling_rate[cr_name]["y_ancient"]]
 
     def test_the_detail_names_the_tensor_and_its_provenance(self, study):
         study.specimen = "hz05a1"
@@ -959,7 +1009,19 @@ class TestBicepView:
         view.set_active(True)
         assert view.site.options
         assert len(view.specimens.value) >= 2
-        assert "Stan" in view.install.object
+        # the built-in sampler only, at its documented defaults; Stan is not offered for the beta
+        assert set(view.method.options.values()) == {"mcmc", "bootstrap"}
+        assert (view.draws.value, view.warmup.value, view.chains.value) == \
+            (bicep_core.DEFAULT_DRAWS, bicep_core.DEFAULT_WARMUP, bicep_core.DEFAULT_CHAINS)
+        assert "built-in sampler" in view.install.object
+
+    def test_a_run_that_has_not_converged_says_so(self, study):
+        view = BicepView(study)
+        view.set_active(True)
+        result = bicep_core.BicepResult(site="x", method="mcmc", b_site=50.0, ci_low=45.0,
+                                        ci_high=55.0, r_hat=1.05, ess=80.0, n_draws=400)
+        html_text = view._result_html(result)
+        assert "not converged: R-hat 1.050" in html_text and "run longer" in html_text
 
     def test_a_bootstrap_run_produces_a_result_and_a_figure(self, study):
         view = BicepView(study)
@@ -1663,3 +1725,21 @@ class TestStartUp:
         assert sess._code_stamp() >= 0.0
         monkeypatch.setattr(sess.os.path, "exists", lambda p: False)
         assert sess._code_stamp() == 0.0
+
+
+def test_arai_points_are_coloured_by_step_order_as_in_the_legacy_gui(study):
+    """ZI red and IZ blue (thellier_gui.py, draw_figure); outside the fit they are paler."""
+    from pmagpy.pmagplotlib_interactive import ARAI_STEP_COLORS, OUTSIDE_ALPHA, AraiPlot
+    study.specimen = "hz05a1"
+    plot = AraiPlot()
+    spec = study.data.specimens["hz05a1"]
+    res = study.data.result("hz05a1")
+    plot.update(spec, (res.imin, res.imax))
+    data = plot.src.data
+    for step, color in zip(data["step"], data["color"]):
+        if step in ("ZI", "IZ"):
+            assert color == ARAI_STEP_COLORS[step]
+    assert plot.legend_zi.visible and plot.legend_iz.visible
+    assert data["step"][plot.legend_iz.index] == "IZ"
+    outside = [a for i, a in enumerate(data["alpha"]) if not res.imin <= i <= res.imax]
+    assert all(a == OUTSIDE_ALPHA for a in outside)

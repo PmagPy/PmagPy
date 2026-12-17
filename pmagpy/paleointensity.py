@@ -1556,7 +1556,8 @@ def criteria_to_table(criteria: CriteriaSet) -> pd.DataFrame:
                                         + (" Tested on the magnitude." if crit.key in MAGNITUDE_CRITERIA
                                            else ""),
                          "citations": criteria.citation or "This study"})
-    return pd.DataFrame(rows)
+    return pd.DataFrame(rows, columns=["criterion", "table_column", "criterion_operation",
+                                       "criterion_value", "description", "citations"])
 
 
 # ---------------------------------------------------------------------------
@@ -1579,6 +1580,8 @@ class PintData:
         self.criteria: CriteriaSet = CRITERIA_SETS[DEFAULT_CRITERIA]
         #: this study's own criteria table as a set ("This study"), when it has one that is not a preset
         self.study_criteria: Optional[CriteriaSet] = None
+        #: True when the criteria applied on opening came from the study's own criteria.txt
+        self.criteria_from_study_table = False
         #: the analyst's own criteria, made in the criteria editor (:meth:`edit_criteria`)
         self.edited_criteria: Optional[CriteriaSet] = None
         self.warnings: List[str] = []
@@ -2483,6 +2486,18 @@ class PintData:
             return None
         CRITERIA_SETS[cs.name] = cs
         self.study_criteria = cs
+        self.criteria_from_study_table = True
+        # a table that is a preset (the one an earlier export wrote, say) is applied under the
+        # preset's name, so the descriptions still say which published set it is
+        def signature(criteria):
+            return {(c.key, c.operation, c.value if isinstance(c.value, bool) else round(float(c.value), 6))
+                    for c in criteria}
+        for name, preset in CRITERIA_SETS.items():
+            if name not in ("This study", NO_CRITERIA) and all(
+                    signature(preset.at(level)) == signature(cs.at(level))
+                    for level in ("specimen", "sample", "site")):
+                self.criteria = preset
+                return preset
         self.criteria = cs
         return cs
 

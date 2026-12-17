@@ -63,7 +63,7 @@ and writes MagIC 3 tables that validate against the data model.
 | **Protocols** | IZZI, Coe (ZI), Aitken (IZ), original Thellier–Thellier (antiparallel pairs); with pTRM checks, pTRM tail checks and additivity checks. Thermal experiments only: microwave experiments are not read yet (see below) |
 | **Statistics** | the SPD v1.2.0 set, in full: Arai-fit, directional, pTRM-check, tail-check, additivity and anisotropy categories, plus Ziggie (Tully & Paterson, 2025) |
 | **Corrections** | anisotropy (ATRM or AARM tensor, with Hext statistics), non-linear TRM, cooling rate |
-| **Criteria** | CCRIT, RCRIT, TTA, TTB and their modified forms, PICRIT03, SELCRIT2, the study's own `criteria.txt`, or none — each with its citation |
+| **Criteria** | none by default; the study's own `criteria.txt` when it has one; presets transcribed from their tables (Cromwell et al., 2015, Table 1; CCRIT as Tauxe et al., 2016, Table 2; TTA, TTB, PICRIT03, SELCRIT2 and their modified forms from Paterson et al., 2014, Table 2), each editable at specimen, sample and site level |
 | **Grouping** | sample, site and location means, unweighted or 1/σ²-weighted, with VADM where the site has coordinates |
 | **BiCEP** | Cych et al. (2021) hierarchical curvature-bias correction, per site, in the application |
 | **Output** | `specimens.txt`, `sites.txt`/`samples.txt`, `criteria.txt`, `measurements.txt`, a session file, a `.redo`, and publication figures as PDF, SVG or PNG |
@@ -112,6 +112,8 @@ the pane's width, and no further, so the companions stay beside the Arai plot.
 * **The result block** gives B, its uncertainty, the corrections that were
   applied and the verdict of the active criteria, with the failing statistics
   named.
+* **The Arai plot** colours ZI steps red and IZ steps blue, as the legacy GUI did;
+  steps outside the interval are drawn paler.
 * **Normalise** rescales the Arai plot by the NRM; **checks** draws the pTRM,
   tail and additivity checks as triangles, squares and diamonds anchored to
   the point they are compared with.
@@ -129,7 +131,7 @@ the fewest failures and says which they are. It reports progress while it runs,
 and the interface stays responsive.
 
 Auto-interpretation leaves existing interpretations alone: it interprets only
-the specimens that have none. To redo them as well, tick *replace existing
+the specimens that have none. To redo them as well, check *replace existing
 interpretations too*; the first click then says how many would be replaced and
 where they came from (published, i.e. imported from `specimens.txt`, made by
 hand, or by an earlier auto-interpretation), and a second click replaces them.
@@ -141,7 +143,7 @@ Every statistic the current specimen has, as **one sortable table** — statisti
 value, units, the criterion that tests it, the verdict, and the MagIC column it
 is written to — under collapsible headings for the SPD categories. Sort by
 verdict to bring the failures to the top, search by name, filter by category, or
-tick *only the ones the criteria test*. The line above it says how many criteria
+check *only the ones the criteria test*. The line above it says how many criteria
 were met and names what failed.
 
 Selecting a row explains that one statistic underneath the table: its
@@ -157,14 +159,34 @@ computed says which of the three reasons applies:
 
 None of these is a number, and none of them is `-999`.
 
-The set itself is chosen here. The panel above the table names it, quotes its
-description and links its DOI, and lists each threshold with the specimen's
-value beside it. *Add Ziggie ≤ 0.1* adds Tully & Paterson's criterion to
+The criteria are chosen and edited here. **None are applied by default**: until a
+set is chosen, interpretations have no pass/fail verdict and no group is
+rejected. A study with its own `criteria.txt` opens with it applied, as *This
+study*, and the panel says so. A preset fills the threshold table with its
+published values; any threshold can be changed, switched off (clear *applied*)
+or added, at the specimen, sample or site level, and the edited set becomes
+*Edited*, with a note of the set it started from. Sample and site thresholds
+test the group means (N, N samples, s in µT, s in %; a mean passes on either
+scatter limit). *Add Ziggie ≤ 0.1* adds Tully & Paterson's criterion to
 whichever set is active.
+
+**Result quality.** With criteria applied, an interpretation that fails them is
+written to `specimens.txt` with `result_quality` 'b' and the failed criteria in
+`description`, as the legacy GUI did. This is an option under the threshold
+table, checked by default; the panel and the Export tab state how many
+specimens it affects. With no criteria, or with the option cleared, only the
+analyst's flag decides.
+
+The criteria are written to `criteria.txt` on export in the legacy GUI's format
+(IE-SPEC, IE-SAMP and IE-SITE rows) and read back from it.
 
 ### Corrections
 
-The three corrections and their provenance. For each specimen: the uncorrected
+The three corrections and their provenance. The non-linear TRM experiment and
+the cooling-rate experiment of the current specimen are plotted as the legacy
+GUI plotted them: TRM / TRM(B_lab) against the field with the tanh fit and the
+linear line, and TRM / TRM(oven) against ln(CR oven / CR) with the fitted line
+extrapolated to the ancient rate. For each specimen: the uncorrected
 intensity, the corrected one, and each correction's factor — or, when it was
 not applied, the reason. The detail block for the current specimen gives the
 tensor's eigenvalues, its Hext statistics, the alteration check and the
@@ -217,13 +239,15 @@ the effective sample size, the divergence count and a posterior predictive check
 *Save posterior* writes the draws next to the data. The methods block gives the
 sentence to put in a paper and the citation to go with it.
 
-If CmdStan is installed the model is sampled with it; if not, the built-in
-Metropolis-within-Gibbs sampler is used, and the panel says which was used and
-how to install the other. Neither needs the internet at run time. The Stan
-program is not yet the same model as the built-in sampler: it takes each
-specimen's intensity from the chord between the circle's axis crossings rather
-than from the tangent, and its priors differ, so the two can disagree for
-curved Arai plots (science review of 12/16/2026, F9).
+The model is sampled with the built-in adaptive Metropolis-within-Gibbs
+sampler, locally and in the browser alike, so the two give the same numbers.
+A run is converged when the split R-hat of B_site is below 1.01 and its
+effective sample size at least 400; a run that is not says so in the panel
+("not converged: R-hat …, ESS …; run longer"). The defaults (4 chains of 4000
+draws after 2000 warm-up) converge on every Megiddo site. `pmagpy.bicep` keeps
+a Stan program, not offered in the panel: it is not yet the same model (it
+takes each specimen's intensity from the chord between the circle's axis
+crossings rather than the tangent, and its priors differ).
 
 ### Export
 
@@ -274,7 +298,7 @@ copy that every application shares, made once under the PmagPy folder
 | `pmagpy_intensity.redo` | on *Save .redo* and on export | the legacy bounds format, so the old GUI can read the interpretations back |
 | `specimens.txt` | on export | interpretations merged into the existing rows |
 | `sites.txt`, `samples.txt` | on export | the group means: one row for every site with an interpreted specimen; a mean that fails the site criteria, or has no accepted specimen, has `result_quality` b |
-| `criteria.txt` | on export | the criteria set the results were produced under; only the intensity rows it tests are replaced, every other criterion (directional, sample, pole) is kept |
+| `criteria.txt` | on export | the criteria set the results were produced under; its specimen, sample and site intensity rows are replaced, every other criterion (directional, pole) is kept |
 | `measurements.txt` | on export, optional | the measurements with the quality flags |
 | `backup_before_pmagpy_intensity/` | before the first in-place export | the original tables, copied once |
 | `backup_before_pmagpy_intensity/previous/` | before every export | each table the export replaces (an export into the study's own tables asks for a second click first; one into a working copy writes at once and says so) |
@@ -319,7 +343,7 @@ interpretations.
 |---|---|
 | **Your data** | the same MagIC 3 directory. No conversion, no re-import. |
 | **Your interpretations** | a `thellier_gui.redo` is read as it stands. So is a `specimens.txt` that already has `meas_step_min`/`meas_step_max`, through *Import from specimens.txt*. |
-| **Your criteria** | the study's own `criteria.txt` is picked up automatically and appears in the criteria list as *This study*. Its specimen and site criteria are applied; sample-level (`samples.*`) criteria are named in a warning and not applied, since sample means are tested against the site criteria. The legacy GUI had no named sets; the ones offered here (CCRIT, TTA, TTB, PICRIT03, SELCRIT2 …) are transcribed from the papers they cite. |
+| **Your criteria** | the study's own `criteria.txt` is read and applied, as *This study*: specimen, sample and site criteria. The threshold table edits them as the legacy criteria dialog did. The legacy GUI had no named sets; the ones offered here are transcribed from the papers they cite. |
 | **Your habits** | ← → to move between specimens; the Arai plot as the place where the interval is chosen; auto-interpretation over the whole study; export to `specimens.txt` and `sites.txt`. |
 
 Interpretations written by PmagPy Intensity can be read back by the legacy GUI
@@ -366,8 +390,14 @@ would be a different claim.
 
 **Curvature has no universal threshold.** `k` and `k′` are shown signed, with
 their SSE, and a curvature criterion enters only through a criteria set that
-cites it (|k′| ≤ 0.164 in CCRIT, 0.270 in the modified sets of Paterson et al.,
-2014). It is tested on the magnitude, as the legacy GUI tested it.
+cites it (|k′| ≤ 0.164 in Cromwell et al., 2015) or that the analyst adds
+(Paterson et al., 2014 also tested 0.270 with their modified sets). It is
+tested on the magnitude, as the legacy GUI tested it.
+
+**IZZI_MD is signed as Shaar et al. (2011) define it**: positive where the IZ
+points lie above the ZI points, over the whole Arai plot. The legacy GUI uses
+the same sign (over the selected steps); the SPD document and its calibration
+table give the opposite sign.
 
 **It is a web application.** It runs in a browser against a local server, so it
 resizes with the window, works over SSH with port forwarding, and does not need

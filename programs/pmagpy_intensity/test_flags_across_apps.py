@@ -104,7 +104,7 @@ class TestCriteriaName:
         import pmagpy.paleointensity as pint
         src = study(tmp_path)
         s = IntensitySession(src)
-        s.criteria_name = "CCRIT"
+        s.criteria_name = "Cromwell et al. (2015) Table 1"
         s.export_tables()
         assert os.path.exists(os.path.join(src, "criteria.txt"))
-        assert pint.PintData.from_directory(src).criteria.name == "CCRIT"
+        assert pint.PintData.from_directory(src).criteria.name == "Cromwell et al. (2015) Table 1"

@@ -189,7 +189,7 @@ class Session(param.Parameterized):
         self.bicep_results = {}
         remember_recent(source)                         # the study the analyst chose, not its copy
         self.param.specimen.objects = names
-        self.param.criteria_name.objects = list(pint.CRITERIA_SETS)
+        self.param.criteria_name.objects = self._criteria_options(data)
         interpreted = [n for n in names if n in data.interpretations]
         n_warnings = len(data.warnings) + len(data.project.warnings)
         if n_warnings:
@@ -237,7 +237,7 @@ class Session(param.Parameterized):
                     # interpretations, fits set aside by a bad-step flag, or flags: work, not an empty file
                     extra = f" and {held} set aside by a flag" if held else ""
                     return "; ".join([f"restored {n} interpretations{extra} from the autosave"] + notes)
-                notes.append("the autosave held no interpretations and was passed over")
+                notes.append("the autosave had no interpretations and was skipped")
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 moved = datasets.set_aside(autosave)
                 notes.append(f"the autosave could not be read ({exc}) and was set aside as "
@@ -386,6 +386,38 @@ class Session(param.Parameterized):
         return copied, skipped
 
     # ------------------------------------------------------------------ criteria
+    @staticmethod
+    def _criteria_options(data: Optional[pint.PintData]) -> list:
+        """The criteria sets offered: no criteria, the presets, and this study's own sets."""
+        options = [n for n in pint.CRITERIA_SETS if n != "This study"]
+        if data is not None and data.study_criteria is not None:
+            options.insert(1, "This study")
+        if data is not None and data.edited_criteria is not None:
+            options.insert(1, pint.EDITED_CRITERIA)
+        if data is not None and data.criteria.name not in options:
+            options.append(data.criteria.name)
+        return options
+
+    def edit_criteria(self, specimen=None, sample=None, site=None) -> None:
+        """Apply the analyst's edited thresholds (see :meth:`PintData.edit_criteria`)."""
+        if self.data is None:
+            return
+        self.data.edit_criteria(specimen=specimen, sample=sample, site=site)
+        self.param.criteria_name.objects = self._criteria_options(self.data)
+        if self.criteria_name != pint.EDITED_CRITERIA:
+            self.criteria_name = pint.EDITED_CRITERIA          # applies it through _apply_criteria
+        else:
+            self.version += 1
+            self.request_autosave()
+
+    def set_criteria_quality(self, on: bool) -> None:
+        """Whether specimens failing the criteria are written with result_quality 'b'."""
+        if self.data is None or self.data.criteria_set_quality == bool(on):
+            return
+        self.data.criteria_set_quality = bool(on)
+        self.version += 1
+        self.request_autosave()
+
     @param.depends("criteria_name", "add_ziggie", watch=True)
     def _apply_criteria(self) -> None:
         if self.data is None:
