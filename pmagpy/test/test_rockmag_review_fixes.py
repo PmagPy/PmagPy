@@ -195,3 +195,44 @@ class TestSpecimensTableWriters:
         out = _quiet(rmag.add_unmixing_to_specimens_table, _one_row_table(), components)
         assert str(out['rem_n_comp'].dtype) == 'Int64'
         assert list(out['rem_n_comp'].dropna()) == [2, 2]
+
+
+# ---------------------------------------------------------------------------
+# moving-average smoothing in temperature
+# ---------------------------------------------------------------------------
+
+class TestSmoothMovingAverage:
+    def test_hann_weights_follow_distance(self):
+        # a unit impulse at spacing 1 under a 4-wide Hann window: weights
+        # 1 at the centre, 0.5 at +/-1 and 0 at +/-2, normalized by their sum 2
+        x = np.arange(21.0)
+        y = np.zeros(21)
+        y[10] = 1.0
+        xs, ys = rmag.smooth_moving_average(x, y, 4.0)
+        assert np.array_equal(xs, x)
+        assert ys[10] == pytest.approx(0.5) and ys[9] == pytest.approx(0.25) and ys[8] == pytest.approx(0.0)
+
+    def test_a_window_of_three_samples_smooths(self):
+        # spacing 3.2, window 10: Hann weights 1 and 0.5*(1 + cos(0.64*pi)) at +/-3.2
+        x = np.arange(0, 320, 3.2)
+        y = np.zeros(x.size)
+        y[50] = 1.0
+        w = 0.5 * (1 + np.cos(np.pi * 3.2 / 5.0))
+        _, ys = rmag.smooth_moving_average(x, y, 10.0)
+        assert ys[50] == pytest.approx(1 / (1 + 2 * w))
+
+    def test_linear_trend_passes_the_ends_unchanged(self):
+        x = np.arange(20.0, 600.1, 2.0)
+        y = 3.0 - 0.01 * x
+        xs, ys = rmag.smooth_moving_average(x, y, 40.0)
+        assert np.array_equal(xs, x) and np.allclose(ys, y)
+
+    def test_curve_ending_just_above_tc_keeps_its_inflection(self):
+        T = np.arange(20.0, 600.1, 2.0)
+        y = 0.5 * (1 - np.tanh((T - 580.0) / 10.0))
+        experiment = pd.DataFrame({'meas_temp': T + 273.15, 'magn_mass': y,
+                                   'specimen': 'sp', 'experiment': 'e'})
+        estimates = _quiet(rmag.curie_temperature_estimates, experiment, magnetic_column='magn_mass',
+                           methods=('inflection',), branches=('heating',), smooth_window=40,
+                           remove_holder=False)
+        assert estimates['curie_temp'].iloc[0] == pytest.approx(580.0, abs=2.0)

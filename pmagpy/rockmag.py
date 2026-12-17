@@ -6800,11 +6800,10 @@ def curie_derivative_estimates(T, y, t_range=None, smooth_window=0):
     Differentiation amplifies noise, so even a smoothed signal can yield a
     ragged first derivative whose global minimum is a noise spike within a
     broad, flat-bottomed transition rather than the true steepest descent.
-    Set ``smooth_window`` to smooth the first and second derivatives on the
-    same temperature scale used to smooth the signal (as the legacy
-    ``ipmag.curie`` does), which locates the estimate at the center of the
-    transition instead of an arbitrary spike; ``curie_temperature_estimates``
-    passes its smoothing window through automatically. For multi-phase curves,
+    Smooth the signal (``smooth_moving_average``, or the ``smooth_window``
+    of ``curie_temperature_estimates``, which does not smooth the
+    derivatives again), or, for an unsmoothed signal, set ``smooth_window``
+    here to smooth the first and second derivatives. For multi-phase curves,
     additionally use ``t_range`` to isolate the transition of interest, and
     check the estimate against ``first_derivative_min_temp`` and the
     ``diagnostics`` arrays.
@@ -7784,7 +7783,9 @@ def curie_temperature_estimates(
         Unit of the temperatures in ``experiment`` (default 'K', the MagIC
         convention).
     smooth_window : float, optional
-        Smoothing window width in ``temp_unit`` (default 0, no smoothing).
+        Smoothing window width in ``temp_unit`` (default 0, no smoothing),
+        applied to the signal by ``prepare_thermomag_branches``; the
+        derivatives of the smoothed signal are not smoothed again.
         Derivative-based methods generally require smoothing of noisy data;
         see ``optimize_moving_average_window``.
     remove_holder : bool, optional
@@ -7864,7 +7865,6 @@ def curie_temperature_estimates(
         )
 
     derivative_kwargs = {
-        "smooth_window": smooth_window,
         **method_kwargs.get("derivative", {}),
         **method_kwargs.get("inflection", {}),
         **method_kwargs.get("max_curvature", {}),
@@ -8714,114 +8714,129 @@ def add_verwey_to_specimens_table(specimens_df, experiment_name, specimen_name,
     return specimens_df
 
 
+# window functions of smooth_moving_average as functions of u = distance /
+# half-width, for |u| <= 1 (the continuous forms of numpy's window functions)
+_SMOOTHING_WINDOWS = {
+    "flat": lambda u: np.ones_like(u),
+    "hanning": lambda u: 0.5 * (1.0 + np.cos(np.pi * u)),
+    "hamming": lambda u: 0.54 + 0.46 * np.cos(np.pi * u),
+    "bartlett": lambda u: 1.0 - np.abs(u),
+    "blackman": lambda u: 0.42 + 0.5 * np.cos(np.pi * u) + 0.08 * np.cos(2.0 * np.pi * u),
+}
+
+
 def smooth_moving_average(
     x,
     y,
     x_window,
     window_type="hanning",
-    pad_mode="edge",
+    pad_mode=None,
     return_variance=False,
 ):
     """
-    Smooth y vs x using an x-space moving window and numpy window functions.
+    Smooth y vs x with a moving window defined in x.
+
+    Each point is replaced by a weighted mean of the points within half the
+    window width of it, the weights being the window function evaluated at
+    each point's distance in x from the centre (not at its rank in the
+    window), so the smoothing scale is set by `x_window` whatever the
+    spacing of the samples. With a tapered window (Hann, Hamming, Bartlett,
+    Blackman) the weights fall to zero (or near zero) at the edges, so the
+    effective width is about half of `x_window`; a window not much wider
+    than twice the sample spacing then barely smooths, and 'flat' gives a
+    plain running mean over the full width.
+
+    Beyond either end the data are extended by odd reflection about the
+    end point (the point at x_end + d takes the value 2 y_end - y(x_end - d)),
+    so the window keeps its width up to the ends, a linear trend passes them
+    without bias, and the end points keep their measured values (edge
+    padding, which repeats the end value, flattens the curve there and
+    piles the smoothed points up at the ends). The original x values are
+    returned.
 
     Parameters:
         x (array-like):
-            1-D sequence of independent variable values.
+            1-D sequence of independent variable values (in any order).
         y (array-like):
             1-D sequence of dependent variable values.
         x_window (float):
-            Width of the x-window centered on each point; must be >= 0.
+            Full width of the x-window centered on each point; must be >= 0.
             If zero, no smoothing is applied.
         window_type (str, optional):
             One of ['flat', 'hanning', 'hamming', 'bartlett', 'blackman'].
             'flat' is a simple running mean. Defaults to 'hanning'.
-        pad_mode (str, optional):
-            Mode for numpy.pad to reduce edge artifacts (e.g., 'edge',
-            'constant', 'nearest'). Defaults to 'edge'.
+        pad_mode (None, optional):
+            No longer used (the data are extended by odd reflection at the
+            ends); passing a value issues a DeprecationWarning.
         return_variance (bool, optional):
             If True, return weighted variances of x and y as well.
-            Otherwise, only return smoothed x and y. Defaults to False.
+            Otherwise, only return x and the smoothed y. Defaults to False.
 
     Returns:
-        tuple: ``(smoothed_x, smoothed_y)`` by default, or
-        ``(smoothed_x, smoothed_y, x_var, y_var)`` when return_variance is
-        True. ``smoothed_x`` and ``smoothed_y`` are the window-averaged arrays
-        (same length as the inputs); ``x_var`` and ``y_var`` are the
-        corresponding per-point weighted variances within each window (in the
-        squared units of x and y), a measure of local spread. When
-        x_window is 0 the inputs are returned unchanged and the variances are
-        zero.
+        tuple: ``(x, smoothed_y)`` by default, or
+        ``(x, smoothed_y, x_var, y_var)`` when return_variance is True.
+        ``x`` is the input x; ``smoothed_y`` has the same length;
+        ``x_var`` and ``y_var`` are the per-point weighted variances within
+        each window (in the squared units of x and y), a measure of local
+        spread. When x_window is 0 the inputs are returned unchanged and the
+        variances are zero.
     """
-    # convert to numpy arrays
-    x = np.asarray(x)
-    y = np.asarray(y)
+    if pad_mode is not None:
+        warnings.warn("smooth_moving_average extends the data by odd reflection at the ends; "
+                      "pad_mode is ignored and will be removed",
+                      DeprecationWarning, stacklevel=2)
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y, dtype=float)
 
-    # validate dimensions
     if x.ndim != 1 or y.ndim != 1 or x.size != y.size:
         raise ValueError("`x` and `y` must be 1-D arrays of equal length.")
-
-    # handle non-positive window
     if x_window < 0:
         raise ValueError("`x_window` must be non-negative.")
-    if x_window == 0:
+    if window_type not in _SMOOTHING_WINDOWS:
+        raise ValueError(f"window_type must be one of {sorted(_SMOOTHING_WINDOWS)}")
+    if x_window == 0 or x.size < 3:
         if return_variance:
-            x_var = np.zeros_like(x, dtype=float)
-            y_var = np.zeros_like(y, dtype=float)
-            return x, y, x_var, y_var
+            return x, y, np.zeros_like(x), np.zeros_like(y)
         return x, y
+    if np.any(np.diff(x) < 0):
+        order = np.argsort(x, kind="stable")
+        results = smooth_moving_average(x[order], y[order], x_window, window_type=window_type,
+                                        return_variance=return_variance)
+        unsorted = [np.empty_like(values) for values in results]
+        for out, values in zip(unsorted, results):
+            out[order] = values
+        return tuple(unsorted)
 
-    # always pad to handle edge effects
-    pad_n = x.size
-    x_arr = np.pad(x, pad_n, mode=pad_mode)
-    y_arr = np.pad(y, pad_n, mode=pad_mode)
-
-    n = x.size
-    sm_x = np.empty(n)
-    sm_y = np.empty(n)
-    if return_variance:
-        x_var = np.empty(n)
-        y_var = np.empty(n)
+    window = _SMOOTHING_WINDOWS[window_type]
     half = x_window / 2.0
-
+    left = x[0] - (x[1:] - x[0])
+    keep_left = left >= x[0] - half
+    right = x[-1] + (x[-1] - x[:-1])
+    keep_right = right <= x[-1] + half
+    x_ext = np.concatenate([left[keep_left][::-1], x, right[keep_right][::-1]])
+    y_ext = np.concatenate([(2 * y[0] - y[1:])[keep_left][::-1], y,
+                            (2 * y[-1] - y[:-1])[keep_right][::-1]])
+    n = x.size
+    sm_y = np.empty(n)
+    x_var = np.zeros(n)
+    y_var = np.zeros(n)
     for i, center in enumerate(x):
-        mask = (x_arr >= center - half) & (x_arr <= center + half)
-        idx = np.nonzero(mask)[0]
-        if idx.size:
-            xx = x_arr[idx]
-            yy = y_arr[idx]
-            m = idx.size
-            if window_type == "flat":
-                w = np.ones(m)
-            else:
-                w = getattr(np, window_type)(m)
-            wsum = w.sum()
-            if wsum <= 0:
-                # window functions like hanning are identically zero for
-                # m <= 2; fall back to a flat window
-                w = np.ones(m)
-                wsum = float(m)
-            mean_x = (w * xx).sum() / wsum
-            mean_y = (w * yy).sum() / wsum
-            if return_variance:
-                vx = (w * (xx - mean_x) ** 2).sum() / wsum
-                vy = (w * (yy - mean_y) ** 2).sum() / wsum
-        else:
-            mean_x = center
-            mean_y = y[i]
-            if return_variance:
-                vx = vy = 0.0
-
-        sm_x[i] = mean_x
-        sm_y[i] = mean_y
+        lo = np.searchsorted(x_ext, center - half, side="left")
+        hi = np.searchsorted(x_ext, center + half, side="right")
+        xx, yy = x_ext[lo:hi], y_ext[lo:hi]
+        w = window((xx - center) / half)
+        wsum = w.sum()
+        if wsum <= 0:
+            sm_y[i] = y[i]
+            continue
+        sm_y[i] = (w * yy).sum() / wsum
         if return_variance:
-            x_var[i] = vx
-            y_var[i] = vy
+            x_var[i] = (w * (xx - (w * xx).sum() / wsum) ** 2).sum() / wsum
+            y_var[i] = (w * (yy - sm_y[i]) ** 2).sum() / wsum
 
     if return_variance:
-        return sm_x, sm_y, x_var, y_var
-    return sm_x, sm_y
-
+        return x, sm_y, x_var, y_var
+    return x, sm_y
 
 
 def optimize_moving_average_window(experiment, min_temp_window=0, max_temp_window=50, steps=50, colormapwarm='tab20b', colormapcool='tab20c'):
