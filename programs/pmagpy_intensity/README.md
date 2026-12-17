@@ -163,7 +163,7 @@ The criteria are chosen and edited here. **None are applied by default**: until 
 set is chosen, interpretations have no pass/fail verdict and no group is
 rejected. A study with its own `criteria.txt` opens with it applied, as *This
 study*, and the panel says so. A preset fills the threshold table with its
-published values; any threshold can be changed, switched off (clear *applied*)
+published values; any threshold can be changed, switched off (clear *on*)
 or added, at the specimen, sample or site level, and the edited set becomes
 *Edited*, with a note of the set it started from. Sample and site thresholds
 test the group means (N, N samples, s in µT, s in %; a mean passes on either

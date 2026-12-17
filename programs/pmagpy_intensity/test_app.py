@@ -737,7 +737,7 @@ class TestCriteriaView:
         res = study.data.result(study.specimen)
         assert res is None or res.passed is False
         # switched off, the threshold is no longer tested
-        frame.loc[frame["key"] == "beta", "applied"] = False
+        frame.loc[frame["key"] == "beta", "on"] = False
         view.editor.value = frame
         view._edited(None)
         assert "beta" not in {c.key for c in study.data.criteria.specimen}

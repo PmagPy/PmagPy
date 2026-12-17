@@ -1046,7 +1046,7 @@ class CriteriaView(LazyView):
                       '<%= value === \'pass\' ? \'' + PASS_COLOR + '\' : value === \'fail\' ? \''
                       + FAIL_COLOR + '\' : \'' + NA_COLOR + '\' %>"><%= value %></span>')
 
-    EDIT_COLUMNS = ["level", "statistic", "operation", "value", "applied"]
+    EDIT_COLUMNS = ["level", "statistic", "test", "value", "on"]
     LEVELS = ("specimen", "sample", "site")
 
     def __init__(self, session: Session):
@@ -1078,12 +1078,12 @@ class CriteriaView(LazyView):
         self.editor = pn.widgets.Tabulator(
             pd.DataFrame(columns=self.EDIT_COLUMNS + ["key"]), show_index=False, height=250,
             sizing_mode="stretch_width", theme="simple", hidden_columns=["key"],
-            layout="fit_columns", widths={"level": 72, "statistic": 104, "operation": 72,
-                                          "value": 80, "applied": 64},
+            layout="fit_columns", widths={"level": 76, "statistic": 110, "test": 56,
+                                          "value": 72, "on": 44},
             editors={"level": None, "statistic": None,
-                     "operation": {"type": "list", "values": ["<=", ">=", "<", ">", "="]},
-                     "value": {"type": "input"}, "applied": {"type": "tickCross"}},
-            formatters={"applied": {"type": "tickCross"}},
+                     "test": {"type": "list", "values": ["<=", ">=", "<", ">", "="]},
+                     "value": {"type": "input"}, "on": {"type": "tickCross"}},
+            formatters={"on": {"type": "tickCross"}},
             stylesheets=[STATS_TABLE_CSS])
         self.editor.on_edit(self._edited)
         self._editor_rows: list = []                 # with the switched-off ones, as the analyst left them
@@ -1132,7 +1132,7 @@ class CriteriaView(LazyView):
         return [{"level": level, "statistic": ("|" + ps.describe(c.key).label + "|"
                                                if c.key in pint.MAGNITUDE_CRITERIA
                                                else ps.describe(c.key).label),
-                 "operation": c.operation, "value": self._value_text(c), "applied": True, "key": c.key}
+                 "test": c.operation, "value": self._value_text(c), "on": True, "key": c.key}
                 for level in self.LEVELS for c in criteria.at(level)]
 
     def _fill_editor(self):
@@ -1150,16 +1150,17 @@ class CriteriaView(LazyView):
         else:
             keys = list(pint.GROUP_CRITERION_KEYS)
         self.add_statistic.options = {ps.describe(k).label: k for k in keys}
+        self.add_statistic.value = keys[0] if keys else None
 
     def _apply_rows(self):
         """Turn the editor's rows into the study's Edited criteria, or say what is wrong."""
         levels = {level: [] for level in self.LEVELS}
         for row in self._editor_rows:
-            if not row["applied"]:
+            if not row["on"]:
                 continue
             try:
                 levels[row["level"]].append(
-                    pint.criterion_from_text(row["key"], row["operation"], row["value"]))
+                    pint.criterion_from_text(row["key"], row["test"], row["value"]))
             except ValueError as exc:
                 self.edit_msg.object = f'<div style="color:{FAIL_COLOR}">{html.escape(str(exc))}</div>'
                 return
@@ -1171,7 +1172,7 @@ class CriteriaView(LazyView):
         frame = self.editor.value
         self._editor_rows = frame.to_dict("records")
         for row in self._editor_rows:
-            row["applied"] = bool(row["applied"])
+            row["on"] = bool(row["on"])
         self._apply_rows()
 
     def _add_criterion(self, event=None):
@@ -1186,8 +1187,8 @@ class CriteriaView(LazyView):
         self._editor_rows = [r for r in self._editor_rows
                              if not (r["level"] == self.add_level.value and r["key"] == key)]
         self._editor_rows.append({"level": self.add_level.value, "statistic": ps.describe(key).label,
-                                  "operation": crit.operation, "value": self._value_text(crit),
-                                  "applied": True, "key": key})
+                                  "test": crit.operation, "value": self._value_text(crit),
+                                  "on": True, "key": key})
         self.add_value.value = ""
         self._apply_rows()
 
@@ -1199,7 +1200,7 @@ class CriteriaView(LazyView):
                     f'then be edited, or add thresholds below.</div>')
         study_table = self.s.data.study_criteria
         if criteria.name == "This study":
-            source = "Applied from this study's criteria.txt."
+            source = ""
         elif (self.s.data.criteria_from_study_table and study_table is not None
               and all(set(study_table.at(level)) == set(criteria.at(level))
                       for level in ("specimen", "sample", "site"))):
@@ -1360,7 +1361,7 @@ class CriteriaView(LazyView):
                          self.preset, self.criteria_info,
                          pn.pane.HTML(f'<div style="{SECTION_STYLE}">Thresholds</div>'
                                       f'<div style="{MUTED_STYLE}">Edit a value or test, or clear '
-                                      f'"applied" to switch a threshold off. Sample and site '
+                                      f'"on" to switch a threshold off. Sample and site '
                                       f'thresholds test the group means.</div>'),
                          self.editor,
                          pn.FlexBox(self.add_level, self.add_statistic, self.add_operation,

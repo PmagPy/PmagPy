@@ -1524,8 +1524,8 @@ def criteria_from_table(table: Optional[pd.DataFrame], name: str = "This study"
     citation = "This study"
     if "citations" in table.columns and table["citations"].notna().any():
         citation = str(table["citations"].dropna().iloc[0])
-    cs = CriteriaSet(name, citation, "", "The criteria table of the loaded contribution "
-                     "(criteria.txt).", tuple(levels["specimen"]), tuple(levels["site"]),
+    cs = CriteriaSet(name, citation, "", "Applied from this study's criteria.txt.",
+                     tuple(levels["specimen"]), tuple(levels["site"]),
                      tuple(levels["sample"]))
     return cs, unread
 
