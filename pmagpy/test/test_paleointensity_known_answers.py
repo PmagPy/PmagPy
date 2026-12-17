@@ -16,6 +16,8 @@ from pmagpy import paleointensity as pi
 from pmagpy import pint_stats as ps
 from pmagpy.test import pint_synthetic as synth
 
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
 
 def _open(path):
     with warnings.catch_warnings():
@@ -95,6 +97,8 @@ class TestCheckBaselines:
 # ---------------------------------------------------------------------------
 
 class TestIzziMd:
+    """IZZI_MD follows Shaar et al. (2011): positive where IZ lies above ZI, over the whole plot."""
+
     @staticmethod
     def _zigzag(raise_iz=0.03):
         x = np.linspace(0, 1, 11)
@@ -102,9 +106,11 @@ class TestIzziMd:
         y = 1 - x + np.array([raise_iz if s == "IZ" else 0.0 for s in steps])
         return x, y, steps
 
-    def test_iz_above_zi_is_negative_as_spd_defines_it(self):
+    def test_iz_above_zi_is_positive_as_shaar_et_al_define_it(self):
         """Eight triangles of area 0.5 x 0.2 x 0.03, all IZ above ZI, over a ZI polyline 0.8 sqrt 2 long."""
         x, y, steps = self._zigzag()
+        assert ps.izzi_md(x, y, steps) == pytest.approx(8 * 0.003 / (0.8 * np.sqrt(2)), rel=1e-9)
+        x, y, steps = self._zigzag(raise_iz=-0.03)
         assert ps.izzi_md(x, y, steps) == pytest.approx(-8 * 0.003 / (0.8 * np.sqrt(2)), rel=1e-9)
 
     def test_it_uses_the_whole_plot_not_the_selected_steps(self):
@@ -114,6 +120,22 @@ class TestIzziMd:
         whole = float(ps.arai_statistics(exp, 1, 10)["IZZI_MD"])
         part = float(ps.arai_statistics(exp, 3, 7)["IZZI_MD"])
         assert part == pytest.approx(whole, rel=1e-12)
+
+    def test_the_sign_follows_theta_as_in_shaar_et_al_2011(self):
+        """Shaar et al. (2011) Table 1 and Fig. 7b: positive for theta < 90, negative for theta > 90.
+
+        Their re-melted slag specimens, from MagIC contribution 19557
+        (data_files/3_0/Shaar2011_remag): every one of the 22 has theta near 0 or
+        180 degrees, and IZZI_MD takes the sign of cos(theta).
+        """
+        data = _open(os.path.join(REPO, "data_files", "3_0", "Shaar2011_remag"))
+        assert len(data.specimens) == 22
+        for name, spec in data.specimens.items():
+            _whole_plot(data, name)
+            stats = data.statistics(name)
+            theta, md = float(stats["theta"]), float(stats["IZZI_MD"])
+            assert abs(md) > 0.005, name
+            assert np.sign(md) == np.sign(np.cos(np.radians(theta))), (name, theta, md)
 
 
 # ---------------------------------------------------------------------------
@@ -163,6 +185,7 @@ class TestLabFieldDirection:
 VERIFIED_DOIS = {
     "10.1002/2013GC005135": ("Paterson", 2014),
     "10.1002/ggge.20062": ("Shaar", 2013),
+    "10.1002/2016GC006307": ("Tauxe", 2016),
     "10.1016/S1474-7065(03)00122-0": ("Krasa", 2003),
     "10.1016/j.epsl.2007.01.017": ("Selkin", 2007),
     "10.1016/j.epsl.2007.03.017": ("Biggin", 2007),
@@ -402,15 +425,216 @@ def test_a_reversed_recorded_field_is_reported(tmp_path):
 
 
 def test_criteria_the_core_cannot_apply_are_named(tmp_path):
+    """A criterion on a column the core does not compute is named; sample criteria are applied."""
     path = synth.write_study(tmp_path / "crit", [synth.Specimen("Ca", 25.0)])
     synth.write_table(os.path.join(path, "criteria.txt"), "criteria", [
         {"criterion": "IE-SPEC", "table_column": "specimens.int_b_beta", "criterion_operation": "<=",
          "criterion_value": 0.1},
+        {"criterion": "IE-SPEC", "table_column": "specimens.int_not_a_statistic",
+         "criterion_operation": "<=", "criterion_value": 1},
         {"criterion": "IE-SAMP", "table_column": "samples.int_abs_sigma_perc", "criterion_operation": "<=",
          "criterion_value": 10},
         {"criterion": "IE-SAMP", "table_column": "samples.int_n_specimens", "criterion_operation": ">=",
          "criterion_value": 2}])
     data = _open(path)
     warning = next(w for w in data.warnings if "intensity criteria that are not applied" in w)
-    assert "samples.int_abs_sigma_perc" in warning and "samples.int_n_specimens" in warning
+    assert "specimens.int_not_a_statistic" in warning and "samples." not in warning
     assert data.criteria.name == "This study"
+    assert {(c.key, c.operation, c.value) for c in data.criteria.sample} == \
+        {("dB_percent", "<=", 10.0), ("N", ">=", 2.0)}
+
+# ---------------------------------------------------------------------------
+# Criteria: no default, the presets as published, the editor, sample level, result_quality
+# ---------------------------------------------------------------------------
+
+#: each preset as its source tabulates it: (key, operation, value) per level
+PUBLISHED_PRESETS = {
+    # Cromwell et al. (2015) Table 1; Gap Max printed ">= 0.60", an upper limit in the text
+    "Cromwell et al. (2015) Table 1": (
+        {("SCAT", "=", True), ("FRAC", ">=", 0.78), ("GAP_MAX", "<=", 0.6), ("beta", "<=", 0.1),
+         ("MAD_Free", "<=", 5), ("DANG", "<=", 10), ("k_prime", "<=", 0.164)},
+        {("N", ">=", 3), ("sd", "<=", 4.0), ("dB_percent", "<=", 10.0)}),
+    # Tauxe et al. (2016) Table 2 "C" row, and the site rule in the text under it
+    "CCRIT (Tauxe et al., 2016)": (
+        {("n", ">=", 4), ("FRAC", ">=", 0.78), ("beta", "<=", 0.1), ("MAD_Free", "<=", 5),
+         ("DANG", "<=", 10), ("n_pTRM", ">=", 2), ("SCAT", "=", True)},
+        {("N", ">=", 3), ("sd", "<=", 6.0), ("dB_percent", "<=", 15.0)}),
+    # Paterson et al. (2014) Table 2; no site criteria (Leonhardt et al., 2004a, para. 31)
+    "TTA": ({("n", ">=", 5), ("f", ">=", 0.5), ("beta", "<=", 0.1), ("q", ">=", 5),
+             ("MAD_Anc", "<=", 6), ("alpha", "<=", 15), ("dCK", "<=", 5), ("delta_pal", "<=", 5),
+             ("dTR", "<=", 10), ("delta_t_star", "<=", 3)}, set()),
+    "TTA (modified)": ({("n", ">=", 5), ("f", ">=", 0.35), ("beta", "<=", 0.1), ("q", ">=", 5),
+                        ("MAD_Anc", "<=", 6), ("alpha", "<=", 15), ("dCK", "<=", 7),
+                        ("delta_pal", "<=", 10), ("dTR", "<=", 10), ("delta_t_star", "<=", 9)}, set()),
+    "TTB": ({("n", ">=", 5), ("f", ">=", 0.3), ("beta", "<=", 0.15), ("q", ">=", 0),
+             ("MAD_Anc", "<=", 15), ("alpha", "<=", 15), ("dCK", "<=", 7), ("delta_pal", "<=", 10),
+             ("dTR", "<=", 20), ("delta_t_star", "<=", 99)}, set()),
+    "TTB (modified)": ({("n", ">=", 5), ("f", ">=", 0.35), ("beta", "<=", 0.15), ("q", ">=", 0),
+                        ("MAD_Anc", "<=", 15), ("alpha", "<=", 15), ("dCK", "<=", 9),
+                        ("delta_pal", "<=", 18), ("dTR", "<=", 20), ("delta_t_star", "<=", 99)}, set()),
+    "PICRIT03": ({("n", ">=", 4), ("f", ">=", 0.35), ("beta", "<=", 0.1), ("q", ">=", 2),
+                  ("MAD_Anc", "<=", 7), ("n_pTRM", ">=", 3), ("DRAT", "<=", 7), ("CDRAT", "<=", 10)}, set()),
+    "PICRIT03 (modified)": ({("n", ">=", 4), ("f", ">=", 0.35), ("beta", "<=", 0.1), ("q", ">=", 2),
+                             ("MAD_Anc", "<=", 7), ("n_pTRM", ">=", 3), ("DRAT", "<=", 10),
+                             ("CDRAT", "<=", 11)}, set()),
+    "SELCRIT2": ({("n", ">=", 4), ("f", ">=", 0.15), ("beta", "<=", 0.1), ("q", ">=", 1),
+                  ("MAD_Anc", "<=", 15), ("alpha", "<=", 15), ("DRAT", "<=", 10),
+                  ("DRAT_tail", "<=", 10)}, set()),
+    "SELCRIT2 (modified)": ({("n", ">=", 4), ("f", ">=", 0.35), ("beta", "<=", 0.1), ("q", ">=", 1),
+                             ("MAD_Anc", "<=", 15), ("alpha", "<=", 15), ("DRAT", "<=", 10),
+                             ("DRAT_tail", "<=", 10)}, set()),
+}
+
+
+def _triples(criteria):
+    return {(c.key, c.operation, c.value) for c in criteria}
+
+
+class TestCriteriaPresets:
+    @pytest.mark.parametrize("name", sorted(PUBLISHED_PRESETS))
+    def test_each_preset_is_its_published_table(self, name):
+        specimen, site = PUBLISHED_PRESETS[name]
+        preset = pi.CRITERIA_SETS[name]
+        assert _triples(preset.specimen) == specimen
+        assert _triples(preset.site) == site
+        assert preset.sample == ()
+
+    def test_the_offered_presets_are_these_and_no_criteria(self):
+        assert set(pi.CRITERIA_SETS) - {"This study"} == set(PUBLISHED_PRESETS) | {pi.NO_CRITERIA}
+        assert "RCRIT" not in pi.CRITERIA_SETS
+
+    def test_no_criteria_are_imposed_by_default(self, tmp_path):
+        specs = [synth.Specimen(f"s{j}a", 25.0 + 10 * j) for j in range(3)]   # 25, 35, 45: sd 10
+        data = _open(synth.write_study(tmp_path / "plain", specs))
+        assert data.criteria.name == pi.NO_CRITERIA
+        for s in specs:
+            assert _whole_plot(data, s.name).passed is None
+        site = data.group_results("site").iloc[0]
+        assert site["passed"] is None and site["n"] == 3
+        assert set(data.specimens_table()["result_quality"]) == {"g"}
+
+
+class TestCriteriaEditor:
+    def test_an_edited_threshold_changes_the_verdict(self, tmp_path):
+        data = _open(synth.write_study(tmp_path / "e", [synth.Specimen("Ea", 25.0)]))
+        res = _whole_plot(data, "Ea")
+        frac = float(res.stats["FRAC"])                      # 0.927 on the whole plot
+        data.set_criteria("Cromwell et al. (2015) Table 1")
+        assert data.result("Ea").passed is True
+        edited = [c if c.key != "FRAC" else pi.criterion_from_text("FRAC", ">=", frac + 0.01)
+                  for c in data.criteria.specimen]
+        data.edit_criteria(specimen=edited)
+        assert data.criteria.name == pi.EDITED_CRITERIA
+        assert "edited from Cromwell et al. (2015) Table 1" in data.criteria.description
+        assert data.result("Ea").passed is False
+        assert any("FRAC" in f for f in data.result("Ea").failures)
+        # switched off: the threshold is gone, and the specimen passes again
+        data.edit_criteria(specimen=[c for c in data.criteria.specimen if c.key != "FRAC"])
+        assert data.result("Ea").passed is True
+
+    def test_a_value_that_is_not_a_number_is_refused(self):
+        with pytest.raises(ValueError):
+            pi.criterion_from_text("beta", "<=", "0.1x")
+        with pytest.raises(ValueError):
+            pi.criterion_from_text("SCAT", "=", "maybe")
+        with pytest.raises(ValueError):
+            pi.criterion_from_text("beta", "~", 0.1)
+        assert pi.criterion_from_text("SCAT", "=", "True") == pi.Criterion("SCAT", "=", True)
+
+    @pytest.mark.parametrize("name", sorted(PUBLISHED_PRESETS))
+    def test_criteria_txt_round_trips(self, name, tmp_path):
+        """write -> read -> write gives the same set and the same rows (the legacy GUI's format)."""
+        preset = pi.CRITERIA_SETS[name]
+        with_sample = preset.edited("x", sample=(pi.Criterion("N", ">=", 2.0),
+                                                 pi.Criterion("dB_percent", "<=", 12.5)))
+        table = pi.criteria_to_table(with_sample)
+        path = tmp_path / "criteria.txt"
+        synth.write_table(str(path), "criteria", table.to_dict("records"))
+        back, unread = pi.criteria_from_table(pd.read_csv(path, sep="\t", skiprows=1))
+        assert unread == []
+        for level in ("specimen", "sample", "site"):
+            def rounded(criteria):
+                return {(k, o, v if isinstance(v, bool) else round(float(v), 9))
+                        for k, o, v in _triples(criteria)}
+            assert rounded(back.at(level)) == rounded(with_sample.at(level))
+        assert set(table["criterion"]) <= {"IE-SPEC", "IE-SAMP", "IE-SITE"}
+        again = pi.criteria_to_table(back)
+        assert list(again["criterion_value"]) == list(table["criterion_value"])
+        assert list(again["table_column"]) == list(table["table_column"])
+
+    def test_the_legacy_guis_criteria_file_is_read(self):
+        """McMurdo's criteria.txt, written by the legacy Thellier GUI, with its sample rows."""
+        data = _open(os.path.join(REPO, "data_files", "3_0", "McMurdo"))
+        assert data.criteria.name == "This study"
+        assert ("beta", "<=", 0.14) in _triples(data.criteria.specimen)
+        assert ("N", ">=", 1.0) in _triples(data.criteria.sample)
+        assert ("dB_percent", "<=", 200.0) in _triples(data.criteria.sample)
+
+
+class TestSampleLevel:
+    def _study(self, tmp_path, sample_lat=None):
+        # two samples of one site: s1 with 30 and 34 uT, s2 with 50 and 60 uT
+        specs = [synth.Specimen("s1a", 30.0), synth.Specimen("s1b", 34.0),
+                 synth.Specimen("s2a", 50.0), synth.Specimen("s2b", 60.0)]
+        path = synth.write_study(tmp_path / "samples", specs, site_lat=30.0)
+        if sample_lat is not None:
+            samp = pd.read_csv(os.path.join(path, "samples.txt"), sep="\t", skiprows=1)
+            samp["lat"] = np.where(samp["sample"] == "s1", sample_lat, np.nan)
+            samp["lon"] = np.where(samp["sample"] == "s1", 10.0, np.nan)
+            synth.write_table(os.path.join(path, "samples.txt"), "samples", samp.to_dict("records"))
+        data = _open(path)
+        for s in specs:
+            _whole_plot(data, s.name)
+        return data
+
+    def test_sample_criteria_decide_sample_means(self, tmp_path):
+        data = self._study(tmp_path)
+        data.edit_criteria(sample=[pi.Criterion("sd", "<=", 3.0)])
+        groups = data.group_results("sample").set_index("sample")
+        assert groups.loc["s1", "int_abs_sigma"] == pytest.approx(np.std([30, 34], ddof=1))
+        assert groups.loc["s1", "passed"] == True       # noqa: E712  sd 2.83
+        assert groups.loc["s2", "passed"] == False      # noqa: E712  sd 7.07
+        # the site level is untouched by sample criteria
+        assert data.group_results("site").iloc[0]["passed"] is None
+
+    def test_presets_set_no_sample_level(self, tmp_path):
+        data = self._study(tmp_path)
+        data.set_criteria("Cromwell et al. (2015) Table 1")
+        assert all(p is None for p in data.group_results("sample")["passed"])
+
+    def test_a_sample_vadm_uses_its_own_position_else_its_sites(self, tmp_path):
+        from pmagpy import pmag
+        data = self._study(tmp_path, sample_lat=50.0)
+        groups = data.group_results("sample").set_index("sample")
+        assert groups.loc["s1", "vadm"] == pytest.approx(pmag.b_vdm(32e-6, 50.0), rel=1e-9)
+        assert groups.loc["s2", "vadm"] == pytest.approx(pmag.b_vdm(55e-6, 30.0), rel=1e-9)
+
+
+class TestResultQuality:
+    def test_a_failing_specimen_is_written_b_with_the_failures_named(self, tmp_path):
+        data = _open(synth.write_study(tmp_path / "q", [synth.Specimen("Qa", 25.0),
+                                                        synth.Specimen("Qb", 25.0)]))
+        _whole_plot(data, "Qa")
+        data.set_interpretation("Qb", 1, 3)                  # three points: FRAC is small
+        data.set_criteria("Cromwell et al. (2015) Table 1")
+        table = data.specimens_table().set_index("specimen")
+        assert table.loc["Qa", "result_quality"] == "g"
+        assert table.loc["Qb", "result_quality"] == "b"
+        assert "fails Cromwell et al. (2015) Table 1: FRAC" in table.loc["Qb", "description"]
+        assert [name for name, _ in data.criteria_rejections()] == ["Qb"]
+
+    def test_switched_off_only_the_analysts_flag_decides(self, tmp_path):
+        data = _open(synth.write_study(tmp_path / "q", [synth.Specimen("Qa", 25.0)]))
+        data.set_interpretation("Qa", 1, 3)
+        data.set_criteria("Cromwell et al. (2015) Table 1")
+        data.criteria_set_quality = False
+        assert data.specimens_table().iloc[0]["result_quality"] == "g"
+        assert data.criteria_rejections() == []
+
+    def test_the_option_is_kept_in_the_session(self, tmp_path):
+        data = _open(synth.write_study(tmp_path / "q", [synth.Specimen("Qa", 25.0)]))
+        data.criteria_set_quality = False
+        payload = data.to_json()
+        fresh = _open(tmp_path / "q")
+        fresh.from_json(payload)
+        assert fresh.criteria_set_quality is False
