@@ -228,7 +228,7 @@ class TestSmoothMovingAverage:
         assert np.array_equal(xs, x) and np.allclose(ys, y)
 
     def test_curve_ending_just_above_tc_keeps_its_inflection(self):
-        T = np.arange(20.0, 600.1, 2.0)
+        T = np.arange(20.0, 604.1, 2.0)
         y = 0.5 * (1 - np.tanh((T - 580.0) / 10.0))
         experiment = pd.DataFrame({'meas_temp': T + 273.15, 'magn_mass': y,
                                    'specimen': 'sp', 'experiment': 'e'})
@@ -236,3 +236,43 @@ class TestSmoothMovingAverage:
                            methods=('inflection',), branches=('heating',), smooth_window=40,
                            remove_holder=False)
         assert estimates['curie_temp'].iloc[0] == pytest.approx(580.0, abs=2.0)
+
+
+# ---------------------------------------------------------------------------
+# unreliable Curie estimates
+# ---------------------------------------------------------------------------
+
+class TestUnreliableCurieEstimates:
+    def test_transition_at_the_end_of_a_branch_is_rejected(self):
+        T = np.arange(20.0, 600.1, 2.0)
+        y = 0.5 * (1 - np.tanh((T - 598.0) / 5.0))
+        experiment = pd.DataFrame({'meas_temp': T + 273.15, 'magn_mass': y, 'specimen': 'sp1',
+                                   'experiment': 'sp1-LP-MST-1'})
+        estimates = _quiet(rmag.curie_temperature_estimates, experiment, magnetic_column='magn_mass',
+                           methods=('inflection',), branches=('heating',), remove_holder=False)
+        row = estimates.iloc[0]
+        assert np.isnan(row['curie_temp']) and not row['reliable']
+        assert 'end of the branch' in row['warning'] and 'end of the branch' in row['notes']
+        assert row['params']['rejected_curie_temp'] == pytest.approx(598.0, abs=2.0)
+        with pytest.raises(ValueError, match='end of the branch'):
+            rmag.add_curie_estimates_to_specimens_table(_one_row_table(), 'sp1-LP-MST-1', estimates)
+
+    def test_estimate_below_absolute_zero_is_rejected(self):
+        # chi = 1/(T + 500) in degrees C: a Curie-Weiss theta of -500 C
+        T = np.linspace(100.0, 300.0, 41)
+        experiment = pd.DataFrame({'meas_temp': T + 273.15, 'susc_chi_mass': 1.0 / (T + 500.0),
+                                   'specimen': 'sp1', 'experiment': 'sp1-LP-X-T-1'})
+        estimates = _quiet(rmag.curie_temperature_estimates, experiment, methods=('inverse_susceptibility',),
+                           branches=('heating',), remove_holder=False,
+                           method_kwargs={'inverse_susceptibility': {'fit_range': (100, 300)}})
+        row = estimates.iloc[0]
+        assert np.isnan(row['curie_temp']) and 'below 0 K' in row['warning']
+        assert row['params']['rejected_curie_temp'] == pytest.approx(-500.0, abs=1e-6)
+
+    def test_two_tangent_without_a_baseline_returns_nan(self):
+        # a curve that ends on its descending limb has no baseline above Tc
+        T = np.linspace(20.0, 560.0, 271)
+        M = np.sqrt(np.clip(1 - (T + 273.15) / (580 + 273.15), 0, None))
+        result = rmag.curie_two_tangent(T, M)
+        assert np.isnan(result['curie_temp']) and result['params']['reliable'] is False
+        assert np.isfinite(result['params']['intersection_temp'])

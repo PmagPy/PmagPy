@@ -579,6 +579,7 @@ class TestCurieTemperatureEstimates:
         assert list(estimates.columns) == [
             "specimen", "experiment", "branch", "method", "curie_temp",
             "curie_temp_stderr", "temp_unit", "params", "notes", "data_type",
+            "reliable", "warning",
         ]
         # magnetization defaults: 4 methods x 2 branches
         assert len(estimates) == 8

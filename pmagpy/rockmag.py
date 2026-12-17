@@ -6957,12 +6957,14 @@ def curie_two_tangent(T, y, lower_range=None, upper_range=None, min_points=3):
     -------
     dict
         ``curie_temp`` (intersection temperature, NaN if the tangents are
-        parallel or a segment has too few points), ``params`` with the two
-        (slope, intercept) pairs, the temperature ranges actually used, point
-        counts, and ``reliable`` (False when no near-flat baseline was found
-        above the transition and the upper tangent fell back to the uppermost
-        points, i.e. the curve may end below Tc), and ``diagnostics`` with the
-        segment masks for plotting.
+        parallel, a segment has too few points, or the estimate is
+        unreliable), ``params`` with the two (slope, intercept) pairs, the
+        temperature ranges actually used, point counts, and ``reliable``
+        (False when no near-flat baseline was found above the transition
+        and the upper tangent fell back to the uppermost points, i.e. the
+        curve may end below Tc; the intersection is then in
+        ``intersection_temp``), and ``diagnostics`` with the segment masks
+        for plotting.
     """
     T = np.asarray(T, dtype=float)
     y = np.asarray(y, dtype=float)
@@ -7045,6 +7047,9 @@ def curie_two_tangent(T, y, lower_range=None, upper_range=None, min_points=3):
             "temperature — verify or set upper_range explicitly"
         )
     result["params"]["reliable"] = not baseline_fallback
+    if baseline_fallback:
+        result["params"]["intersection_temp"] = float(curie_temp)
+        result["curie_temp"] = np.nan
     result["diagnostics"] = {
         "T": T,
         "y": y,
@@ -7719,6 +7724,54 @@ def _resolve_thermomag_data_type(data_type, magnetic_column):
     return data_type
 
 
+# estimators whose Curie temperature lies within the measured curve; the
+# extrapolating ones (Curie-Weiss, Ms^2, Landau) may legitimately fall outside
+_CURIE_INTERPOLATING_METHODS = ("inflection", "max_curvature", "two_tangent")
+
+
+def _assess_curie_estimate(method, curie_temp, params, T, temp_unit, smooth_window=0):
+    """Whether a Curie-temperature estimate can be reported, and why not.
+
+    An estimate is rejected (NaN) when the estimator flags it unreliable,
+    when it is below 0 K, and, for the estimators that read the temperature
+    off the measured curve, when it lies outside the measured temperatures
+    or within three (median) sample spacings or half a smoothing window (the
+    reach of the window) of either end of them, where the derivatives and tangents are
+    formed from one-sided or reflected data. A warning the estimator attached (e.g. repeated, resolution-limited
+    values in a fit window) is passed on without rejecting the estimate.
+
+    Returns
+    -------
+    curie_temp : float
+        The estimate, or NaN when rejected.
+    reliable : bool
+    warning : str
+        Why the estimate was rejected, or the estimator's warning ('' if none).
+    """
+    params = params if isinstance(params, dict) else {}
+    warning = params.get("warning") or ""
+    if not np.isfinite(curie_temp):
+        return np.nan, False, params.get("note") or "no estimate"
+    if params.get("reliable") is False:
+        return np.nan, False, params.get("note") or "flagged unreliable by the estimator"
+    if convert_temperature(np.array([curie_temp]), temp_unit, "K")[0] <= 0:
+        return np.nan, False, (f"the estimate ({curie_temp:.0f} {_temp_unit_label(temp_unit)}) "
+                               "is below 0 K")
+    T = np.asarray(T, dtype=float)
+    T = T[np.isfinite(T)]
+    if method in _CURIE_INTERPOLATING_METHODS and T.size >= 4:
+        T = np.sort(T)
+        if curie_temp < T[0] or curie_temp > T[-1]:
+            return np.nan, False, (f"the estimate ({curie_temp:.0f}) lies outside the measured "
+                                   f"temperatures ({T[0]:.0f}-{T[-1]:.0f})")
+        margin = max(3 * np.median(np.diff(T)), (smooth_window or 0) / 2)
+        if curie_temp <= T[0] + margin or curie_temp >= T[-1] - margin:
+            return np.nan, False, (f"the estimate ({curie_temp:.0f}) lies at the end of the branch "
+                                   f"({T[0]:.0f}-{T[-1]:.0f}), within three sample spacings or half "
+                                   "a smoothing window of it")
+    return float(curie_temp), True, warning
+
+
 def curie_temperature_estimates(
     experiment,
     methods=None,
@@ -7821,8 +7874,18 @@ def curie_temperature_estimates(
         One row per (branch, method) with columns ``specimen``,
         ``experiment``, ``branch``, ``method``, ``curie_temp``,
         ``curie_temp_stderr``, ``temp_unit``, ``params`` (dict of
-        method-specific parameters), ``notes`` and ``data_type``
-        ('susceptibility' or 'magnetization'). With
+        method-specific parameters), ``notes``, ``data_type``
+        ('susceptibility' or 'magnetization'), ``reliable`` and
+        ``warning``. An estimate the estimator flags unreliable, one below
+        0 K, and (for the inflection, maximum-curvature and two-tangent
+        estimates) one outside the measured temperatures or within three
+        sample spacings or half a smoothing window of the end of the
+        branch is
+        reported as NaN with ``reliable`` False, the reason in ``warning``
+        and ``notes``, and the rejected value in
+        ``params['rejected_curie_temp']``; a warning from the estimator that
+        does not reject the estimate (e.g. repeated values in a fit window)
+        is in ``warning`` and ``notes`` too. With
         ``return_method_results=True``, additionally the per-(branch,
         method) result dicts.
     """
@@ -7949,6 +8012,21 @@ def curie_temperature_estimates(
             if is_susceptibility and method in _CURIE_CHI_METHOD_CAVEATS:
                 notes = _CURIE_CHI_METHOD_CAVEATS[method]
 
+            if method in ("inflection", "max_curvature"):
+                T_used = derivative_result["diagnostics"]["T"]
+            else:
+                T_used = T
+            raw_temp = curie_temp
+            curie_temp, reliable, warning = _assess_curie_estimate(
+                method, curie_temp, params, T_used, temp_unit, smooth_window)
+            if not reliable:
+                stderr = np.nan
+                params = dict(params)
+                if np.isfinite(raw_temp):
+                    params["rejected_curie_temp"] = float(raw_temp)
+            if warning:
+                notes = f"{warning.rstrip('.')}. {notes}"
+
             rows.append({
                 "specimen": specimen,
                 "experiment": experiment_name,
@@ -7960,6 +8038,8 @@ def curie_temperature_estimates(
                 "params": params,
                 "notes": notes,
                 "data_type": data_type,
+                "reliable": reliable,
+                "warning": warning,
             })
             if print_estimates and np.isfinite(curie_temp):
                 stderr_text = (f" ± {stderr:.1f}" if np.isfinite(stderr) else "")
@@ -7970,6 +8050,7 @@ def curie_temperature_estimates(
     estimates = pd.DataFrame(rows, columns=[
         "specimen", "experiment", "branch", "method", "curie_temp",
         "curie_temp_stderr", "temp_unit", "params", "notes", "data_type",
+        "reliable", "warning",
     ])
     if return_method_results:
         return estimates, method_results
@@ -8184,9 +8265,9 @@ def plot_curie_estimates(
                 zorder=3,
             )
 
+        accepted = set(branch_estimates.loc[np.isfinite(branch_estimates["curie_temp"]), "method"])
         two_tangent_result = method_results.get((branch, "two_tangent"))
-        if two_tangent_result is not None and np.isfinite(
-                two_tangent_result["curie_temp"]):
+        if two_tangent_result is not None and "two_tangent" in accepted:
             p = two_tangent_result["params"]
             curie_temp = two_tangent_result["curie_temp"]
             T_lower = np.array([p["lower_range"][0], curie_temp])
@@ -8203,8 +8284,7 @@ def plot_curie_estimates(
             )
 
         landau_result = method_results.get((branch, "landau"))
-        if landau_result is not None and np.isfinite(
-                landau_result["curie_temp"]):
+        if landau_result is not None and "landau" in accepted:
             d = landau_result["diagnostics"]
             ax_main.plot(
                 d["model_T"], d["model_M"],
@@ -8222,13 +8302,12 @@ def plot_curie_estimates(
                               color=style["line_color"],
                               linestyle=style["linestyle"], linewidth=1.2,
                               label=f"dy/dT ({branch})")
-                if "inflection" in methods and np.isfinite(r["inflection_temp"]):
+                if "inflection" in accepted:
                     ax_deriv.axvline(r["inflection_temp"],
                                      color=_CURIE_METHOD_COLORS["inflection"],
                                      linestyle=style["linestyle"],
                                      linewidth=1.0, alpha=0.9)
-                if ("max_curvature" in methods
-                        and np.isfinite(r["max_curvature_temp"])):
+                if "max_curvature" in accepted:
                     ax_deriv.axvline(r["max_curvature_temp"],
                                      color=_CURIE_METHOD_COLORS["max_curvature"],
                                      linestyle=style["linestyle"],
@@ -8242,7 +8321,7 @@ def plot_curie_estimates(
                 ax_inv.plot(d["T"], d["inv_chi"], color=style["line_color"],
                             linestyle="none", marker="o", markersize=3,
                             label=f"1/χ ({branch})")
-                if np.isfinite(r["curie_temp"]):
+                if "inverse_susceptibility" in accepted:
                     fit_color = _branch_shade(
                         _CURIE_METHOD_COLORS["inverse_susceptibility"], branch)
                     ax_inv.plot(

@@ -796,35 +796,39 @@ class TestSpecimenSave:
         specimen = s.specimen
         assert view.experiment.value == CHI_T and view.chosen.visible
         labels = list(view.chosen.options)
-        assert len(labels) == 6 and labels[0].startswith("heating · inflection") and labels[0].endswith(" °C")
-        assert [label.split(" · ")[0] for label in labels] == ["heating"] * 3 + ["cooling"] * 3
+        # the cooling branch's transition is at its upper end: those two estimates are rejected, not offered
+        assert len(labels) == 4 and labels[0].startswith("heating · inflection") and labels[0].endswith(" °C")
+        assert [label.split(" · ")[0] for label in labels] == ["heating"] * 3 + ["cooling"]
+        cooling = view.estimates[view.estimates["branch"] == "cooling"].set_index("method")
+        assert np.isnan(cooling.loc["inflection", "curie_temp"]) and "end of the branch" in view.table.object
         assert view.chosen.value == ("inflection", "heating")
-        view.chosen.value = ("inflection", "cooling")
-        expected = view.estimates.set_index(["method", "branch"]).loc[("inflection", "cooling"), "curie_temp"] + 273.15
+        view.chosen.value = ("max_curvature", "heating")
+        expected = view.estimates.set_index(["method", "branch"]).loc[("max_curvature", "heating"), "curie_temp"] + 273.15
         with warnings.catch_warnings():
-            warnings.simplefilter("error")                      # the specimen-name fallback must not leak out
+            warnings.simplefilter("error")
             view.save.save()
         table = read_table(os.path.join(d, "specimens.txt"))
         row = table[(table["specimen"] == specimen) & table["critical_temp"].notna()].iloc[0]
         assert row["critical_temp"] == pytest.approx(expected) and row["critical_temp_type"] == "Curie"  # kelvin
-        assert row["experiments"] == CHI_T and row["method_codes"] == "LP-X-T:SM-1DMAX"
-        assert '"curie_branch": "cooling"' in row["description"]
+        assert row["experiments"] == CHI_T and row["method_codes"] == "LP-X-T:SM-2DMAX"
+        assert '"curie_branch": "heating"' in row["description"]
         lines = view.code.text.splitlines()
         assert lines[-1] == f"contribution.tables['specimens'].write_magic_file(dir_path='{d}')"
-        assert f"    '{CHI_T}'," in lines and "    branch='cooling'," in lines
+        assert f"    '{CHI_T}'," in lines and "    method='max_curvature'," in lines
         assert "1 row added" in view.save.note.object
         # a branch switched off leaves the picker: the pick follows
+        view.chosen.value = ("inverse_susceptibility", "cooling")
         view.branches.value = ["heating"]
         assert all(label.startswith("heating") for label in view.chosen.options)
         assert view.chosen.value == ("inflection", "heating")
-        # a run measured on cooling only offers cooling; the pick moves with it and stays put coming back,
-        # so one choice of estimator carries through a batch of specimens
+        # a run measured on cooling only offers cooling and the pick moves with it; coming back to a run whose
+        # cooling inflection was rejected, the pick returns to the first estimate on offer
         view.branches.value = list(view.branches.options)
         view.experiment.value = IN_FIELD_MT
-        assert all(label.startswith("cooling") for label in view.chosen.options) and len(view.chosen.options) == 4
+        assert all(label.startswith("cooling") for label in view.chosen.options) and len(view.chosen.options) == 2
         assert view.chosen.value == ("inflection", "cooling")
         view.experiment.value = CHI_T
-        assert view.chosen.value == ("inflection", "cooling")
+        assert view.chosen.value == ("inflection", "heating")
 
     def test_where_nothing_can_be_saved_the_button_says_why(self, tmp_path):
         in_memory = HysteresisView(hysteresis_loop())
