@@ -15,6 +15,7 @@ The applications share the site's storage in the browser, so a study Convert kee
 there opens in Directions. Same environment as build_web_convert.py.
 """
 import argparse
+import html
 import os
 import sys
 
@@ -22,56 +23,96 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import build_web_convert  # noqa: E402
 import build_web_app  # noqa: E402
 
+sys.path.insert(0, os.path.join(build_web_convert.ROOT, "programs"))
+from pmagpy_panel import app_color, shell  # noqa: E402
+
+#: the applications on the front page: (folder, name, what it does, its example study). The folder's
+#: ``?example`` opens the application with its example study (Convert: with its example files loaded)
+CARDS = (
+    ("convert", "Convert",
+     "Laboratory measurement files to MagIC tables, with site and location metadata, validation and a file for "
+     "upload to MagIC.",
+     "CIT files of one site"),
+    ("directions", "Directions",
+     "Fits to demagnetization data, site means and poles, written to the specimens, sites and locations tables.",
+     "McMurdo volcanics, Antarctica"),
+    ("intensity", "Intensity",
+     "Paleointensity experiments: Arai plots, specimen statistics and selection criteria, corrections, sample and "
+     "site results.",
+     "Megiddo and Hazor, Israel"),
+    ("rockmag", "Rock Magnetism",
+     "Hysteresis, backfield and IRM curves, thermomagnetic and low-temperature experiments, coercivity unmixing.",
+     "East-Central Minnesota Batholith"),
+    ("anisotropy", "Anisotropy",
+     "Anisotropy tensors from AMS, AARM and ATRM measurements, their principal axes and statistics.",
+     "McMurdo volcanics, Antarctica"),
+)
+#: each application's id, for its colour (pmagpy_panel.APP_COLORS); Convert is the hub's own page
+APP_IDS = {"convert": "pmagpy_apps", "directions": "pmagpy_directions", "intensity": "pmagpy_intensity",
+           "rockmag": "pmagpy_rockmag", "anisotropy": "pmagpy_anisotropy"}
+
 INDEX = """<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PmagPy apps</title>
+<title>PmagPy Apps</title>
+<link rel="icon" href="{favicon}">
 <style>
-  body {{ margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: #1f2937; background: #f6f6f6; }}
-  header {{ background: #1f4e9c; color: white; padding: 18px 40px; }}
-  header h1 {{ margin: 0; font-size: 1.5rem; font-weight: 600; }}
-  header .beta {{ border: 1px solid white; border-radius: 10px; padding: 1px 8px; font-size: 0.8rem; margin-left: 10px; }}
-  main {{ max-width: 900px; padding: 24px 40px 60px; }}
+  body {{ margin: 0; font-family: "Inter", "Helvetica Neue", Helvetica, Arial, sans-serif; color: #1f2937;
+          background: #f6f6f6; }}
+  main {{ max-width: 1000px; padding: 12px 40px 60px; }}
   .apps {{ display: flex; gap: 24px; flex-wrap: wrap; margin: 18px 0 28px; }}
-  a.app {{ flex: 1 1 320px; display: block; background: white; border: 1px solid #d1d5db; border-radius: 8px;
-           padding: 18px 22px; color: inherit; text-decoration: none; }}
-  a.app:hover {{ border-color: #1f4e9c; box-shadow: 0 1px 4px rgba(0,0,0,0.08); }}
-  a.app h2 {{ margin: 0 0 6px; font-size: 1.2rem; color: #1f4e9c; }}
-  a.app p {{ margin: 0; line-height: 1.45; }}
+  .app {{ position: relative; flex: 1 1 320px; display: flex; flex-direction: column; background: white;
+          border: 1px solid #d1d5db; border-top: 4px solid var(--app); border-radius: 8px; padding: 16px 22px 12px; }}
+  .app:hover {{ box-shadow: 0 1px 6px rgba(0,0,0,0.12); }}
+  .app h2 {{ margin: 0 0 6px; font-size: 1.2rem; }}
+  .app h2 a {{ color: #1f2937; text-decoration: none; }}
+  .app h2 a::after {{ content: ""; position: absolute; inset: 0; }}      /* the whole card opens the application */
+  .app p {{ margin: 0 0 12px; line-height: 1.45; flex: 1; }}
+  .app .example {{ position: relative; z-index: 1; border-top: 1px solid #e5e7eb; padding-top: 8px;
+                   font-size: 0.9rem; color: #1f4e9c; text-decoration: none; }}
+  .app .example:hover {{ text-decoration: underline; }}
   .muted {{ color: #6b7280; font-size: 0.9rem; line-height: 1.5; }}
 </style>
 </head>
 <body>
-<header><h1>PmagPy apps<span class="beta">BETA</span></h1></header>
+{header}
 <main>
-<p>Paleomagnetic data from laboratory files to a <a href="https://earthref.org/MagIC">MagIC</a> contribution:
-measurements, specimen fits, site means and poles.</p>
 <div class="apps">
-  <a class="app" href="convert/"><h2>Convert</h2>
-  <p>Laboratory measurement files to MagIC tables, with site and location metadata, validation and a file for
-  upload to MagIC.</p></a>
-  <a class="app" href="directions/"><h2>Directions</h2>
-  <p>Fits to demagnetization data, site means and poles, written to the specimens, sites and locations tables.</p></a>
-  <a class="app" href="intensity/"><h2>Intensity</h2>
-  <p>Paleointensity experiments: Arai plots, specimen statistics and selection criteria, corrections, sample and
-  site results.</p></a>
-  <a class="app" href="rockmag/"><h2>Rock Magnetism</h2>
-  <p>Hysteresis, backfield and IRM curves, thermomagnetic and low-temperature experiments, coercivity unmixing.</p></a>
-  <a class="app" href="anisotropy/"><h2>Anisotropy</h2>
-  <p>Anisotropy tensors from AMS, AARM and ATRM measurements, their principal axes and statistics.</p></a>
+{cards}
 </div>
 <p class="muted">The applications run in the browser: Python is loaded into this page and runs on this computer, and
 files are not sent to a server. The first visit takes about a minute to load. The applications save into the folder
 they open in Chrome and Edge; in Firefox and Safari they work on a copy kept in the browser. What needs a local
 installation of PmagPy is said on each application's first page.</p>
+<p class="muted">Please cite PmagPy when you use these applications: Tauxe, L., Shaar, R., Jonestrask, L.,
+Swanson-Hysell, N. L., Minnett, R., Koppers, A. A. P., Constable, C. G., Jarboe, N., Gaastra, K., and Fairchild, L.
+(2016). PmagPy: Software package for paleomagnetic data analysis and a bridge to the Magnetics Information Consortium
+(MagIC) Database. <i>Geochemistry, Geophysics, Geosystems</i>, 17(6), 2450&ndash;2463.
+<a href="https://doi.org/10.1002/2016GC006307">https://doi.org/10.1002/2016GC006307</a></p>
+<p class="muted">Current development of PmagPy is supported in part by NSF EAR-2514448.</p>
 <p class="muted">Built from PmagPy {version}. Source, documentation and issues:
 <a href="https://github.com/PmagPy/PmagPy">github.com/PmagPy/PmagPy</a>.</p>
 </main>
 </body>
 </html>
 """
+
+
+def card(folder: str, name: str, what: str, example: str) -> str:
+    """One application's card: the card opens it, the link at its foot opens it with its example study."""
+    color = app_color(APP_IDS[folder])
+    return (f'<div class="app" style="--app:{color}"><h2><a href="{folder}/">{html.escape(name)}</a></h2>'
+            f'<p>{html.escape(what)}</p>'
+            f'<a class="example" href="{folder}/?example">Example: {html.escape(example)} &rarr;</a></div>')
+
+
+def index_page(version: str) -> str:
+    """The front page: the applications' header, and a card for each application."""
+    logo = os.path.join(build_web_convert.ROOT, "programs", "pmagpy_apps", "assets", "pmagpy_logo_white.png")
+    return INDEX.format(favicon=build_web_convert.favicon_uri(), header=shell.static_header("PmagPy Apps", logo),
+                        cards="\n".join(card(*c) for c in CARDS), version=version)
 
 
 def build(out: str) -> str:
@@ -84,7 +125,7 @@ def build(out: str) -> str:
     version = f'commit <a href="https://github.com/PmagPy/PmagPy/commit/{commit}">{commit[:8]}</a>' if commit \
         else "a working tree"
     with open(os.path.join(out, "index.html"), "w", encoding="utf-8") as fh:
-        fh.write(INDEX.format(version=version))
+        fh.write(index_page(version))
     open(os.path.join(out, ".nojekyll"), "w").close()
     print(f"built {out}")
     return out

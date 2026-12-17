@@ -35,7 +35,7 @@ import tempfile
 import zipfile
 from datetime import date
 from typing import Dict, List
-from urllib.parse import quote, urlencode
+from urllib.parse import parse_qs, quote, urlencode
 
 import panel as pn
 
@@ -84,8 +84,6 @@ def example_files() -> List[str]:
 
 PMAGPY = version.version.replace("pmagpy-", "PmagPy ")
 HEADER_CSS = f":host {{ color:{text_on(APP.color)} }}" + """
-.beta { display:inline-block; border:1px solid currentColor; border-radius:999px; padding:1px 10px; font-size:.8rem;
-        letter-spacing:.06em; text-transform:uppercase; margin-right:14px }
 a { color:inherit }
 """
 
@@ -342,7 +340,7 @@ class WebConvert:
 
     def _refresh_feedback(self) -> None:
         url = html.escape(feedback_url(self.format_label(), LABELS[self.step]))
-        self.feedback.object = (f'<span class="beta">Beta</span><a href="{url}" target="_blank" rel="noopener" '
+        self.feedback.object = (f'<a href="{url}" target="_blank" rel="noopener" '
                                 'title="Opens an issue on PmagPy’s GitHub page, with the version and the file format filled in">'
                                 "Send feedback</a>")
 
@@ -572,11 +570,22 @@ class WebConvert:
                           header=pn.Row(self.feedback, sizing_mode="stretch_width"))
 
 
+def asked_for_example() -> bool:
+    """Whether the page was opened as ``convert/?example``, to start with the example files loaded.
+
+    The site's front page links it. False outside a served session.
+    """
+    loc = runtime.location()
+    search = (getattr(loc, "search", "") or "") if loc is not None else ""
+    return "example" in parse_qs(search.lstrip("?"), keep_blank_values=True)
+
+
 def create_app(root: str = "") -> pn.template.FastListTemplate:
     """The page as a servable template, with ``web`` (the :class:`WebConvert`) set on it."""
     shell.setup()
     web = WebConvert(root)
     template = shell.template(web.body(), logo=LOGO)
+    pn.state.onload(lambda: web.open_example() if asked_for_example() else None)
     template.web = web
     return template
 

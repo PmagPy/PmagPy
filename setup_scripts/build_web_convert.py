@@ -26,6 +26,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -42,6 +43,29 @@ LOADING = ("Installing environment", "Loading PmagPy: the first visit takes the 
 TITLE = "PmagPy Convert"
 EXAMPLE = os.path.join(ROOT, "data_files", "convert_2_magic", "cit_magic", "PI47")
 PAGE = "from pmagpy_apps.web import create_app\n\ncreate_app().servable()\n"
+#: the family's favicon (every application's assets/favicon.png is this one)
+FAVICON = os.path.join(ROOT, "programs", "pmagpy_apps", "assets", "favicon.png")
+
+
+def favicon_uri() -> str:
+    """The favicon as a data URI, for a page that has no folder of its own to hold it."""
+    with open(FAVICON, "rb") as fh:
+        return "data:image/png;base64," + base64.b64encode(fh.read()).decode("ascii")
+
+
+def set_favicon(page: str) -> None:
+    """Embed the favicon in a built page.
+
+    The template links it where the desktop launcher serves an application's assets
+    (``/<app_id>_assets/favicon.png``), which a static site does not have.
+    """
+    with open(page, encoding="utf-8") as fh:
+        text = fh.read()
+    text, found = re.subn(r'<link rel="icon" href="[^"]*"', f'<link rel="icon" href="{favicon_uri()}"', text)
+    if found != 1:
+        sys.exit(f"{page} has {found} favicon links, not one: look at what this Panel writes")
+    with open(page, "w", encoding="utf-8") as fh:
+        fh.write(text)
 
 
 def panel_version() -> str:
@@ -201,6 +225,7 @@ def build(out: str, title: str = TITLE, page_code: str = PAGE, example: str = EX
             fh.write(text.replace(*LOADING))
         # Panel stores the packed files uncompressed; the browser unpacks a compressed archive as well
         recompress(os.path.join(site, "index.resources.zip"))
+        set_favicon(os.path.join(site, "index.html"))
         # GitHub Pages otherwise runs the site through Jekyll
         open(os.path.join(site, ".nojekyll"), "w").close()
         if after is not None:

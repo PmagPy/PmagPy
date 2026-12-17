@@ -27,7 +27,7 @@ from typing import Callable, Optional, Union
 
 import panel as pn
 
-from . import AppInfo, runtime, text_on
+from . import FAMILY_COLOR, AppInfo, runtime, text_on
 from .theme import ACCENT, MUTED_STYLE, RAW_CSS, asset_data_uri
 from .widgets import LayoutHold, Splitter
 
@@ -50,6 +50,10 @@ STATUS_STYLE = "color:inherit;opacity:.88;font-size:0.85rem"   # follows the hea
 #: a long status (a legacy .redo not read, a warning count) is cut at two lines rather than
 #: pushing the header down over the tabs; the whole text is its tooltip
 STATUS_CLAMP = "display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden"
+#: the applications are a beta version: every page says so in its header, on the desktop as in the browser
+BETA = True
+BETA_STYLE = ("display:inline-block;border:1px solid currentColor;border-radius:999px;padding:1px 10px;"
+              "font-size:.8rem;letter-spacing:.06em;text-transform:uppercase;white-space:nowrap;margin-right:14px")
 
 
 def setup(*extensions: str) -> None:
@@ -254,6 +258,33 @@ def back_link(hub_url: str) -> pn.pane.HTML:
         f'&larr; PmagPy Apps</a>', margin=(0, 0, 0, 0))
 
 
+def beta_tag() -> pn.pane.HTML:
+    """The header's "Beta" label, in the header's text colour."""
+    return pn.pane.HTML(f'<span style="color:inherit;{BETA_STYLE}">Beta</span>', margin=(0, 0, 0, 0))
+
+
+def static_header(title: str, logo: str, color: str = FAMILY_COLOR) -> str:
+    """The header of :func:`template` as plain HTML, for a page that is not a Panel page.
+
+    The web site's front page (``setup_scripts/build_web_apps.py``) is static HTML; this
+    gives it the applications' header: the logo, the name, the "Beta" label and the colour.
+
+    Args:
+        title: the name in the header.
+        logo: path to the logo; it is embedded in the page.
+        color: the header's colour.
+
+    Returns:
+        a ``<header>`` element with its styles inline.
+    """
+    text = text_on(color)
+    beta = f'<span style="{BETA_STYLE};margin-left:18px">Beta</span>' if BETA else ""
+    return (f'<header style="display:flex;align-items:center;height:50px;box-sizing:border-box;padding:3px 10px;'
+            f'background:{color};color:{text}">'
+            f'<img src="{asset_data_uri(logo)}" alt="PmagPy" style="height:28px;width:auto;margin-right:6px">'
+            f'<span style="font-size:1.15rem;font-weight:600">{html.escape(title)}</span>{beta}</header>')
+
+
 def asset_url(info: AppInfo, name: str) -> str:
     """The URL of a file in the application's ``assets/`` directory, as the launcher serves it.
 
@@ -284,7 +315,7 @@ def template(body: Body, logo: str, hub_url: str = "") -> pn.template.FastListTe
         set on it for the application and its tests.
     """
     workspace = Workspace(body)
-    header = []
+    header = [beta_tag()] if BETA else []
     if hub_url:
         header.append(back_link(hub_url))
     if body.header is not None:

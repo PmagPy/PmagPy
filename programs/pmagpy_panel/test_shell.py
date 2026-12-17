@@ -170,11 +170,12 @@ class TestShell:
 
     def test_back_link_only_under_a_hub(self):
         body = _body()
-        assert len(shell.template(body, logo=LOGO).header) == 0
+        alone = shell.template(body, logo=LOGO).header
+        assert len(alone) == 1 and ">Beta<" in alone[0].object      # the beta label, and nothing else
         under_hub = shell.template(_body(), logo=LOGO, hub_url="http://localhost:5010/")
         # the way back carries the open directory (the page's ?dir=) so the hub reopens it
-        assert "window.location.search" in under_hub.header[0].object
-        assert len(under_hub.header) == 1 and 'href="http://localhost:5010/"' in under_hub.header[0].object
+        assert "window.location.search" in under_hub.header[1].object
+        assert len(under_hub.header) == 2 and 'href="http://localhost:5010/"' in under_hub.header[1].object
 
     def test_layout_hold_brackets_a_batch_once_and_is_mounted_by_the_workspace(self):
         """Several layout changes go to the browser as one bracketed batch, however deeply nested."""
@@ -356,7 +357,7 @@ class TestDeferredTemplate:
         assert isinstance(body, shell.Body)
         assert tmpl.workspace.main_area.objects[0].objects[0] is body.main and not tmpl.workspace.main_area.objects[0].loading
         assert tmpl.workspace.side_area.visible
-        assert tmpl.header[0].objects[0] is body.header
+        assert tmpl.header[1].objects[0] is body.header     # after the beta label
         assert tmpl.modal[0].objects[0] is body.modal
         assert body.open_modal == tmpl.open_modal and body.close_modal == tmpl.close_modal
         body.show_side(False)
