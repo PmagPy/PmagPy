@@ -808,17 +808,59 @@ def build_arai(steps: pd.DataFrame, warnings: Optional[list] = None) -> Optional
             return default
         below = [k for k, t in enumerate(temps) if t <= peak]
         return below[-1] if below else default
+    # The state a check is compared with is the specimen's state just before it,
+    # which a quality flag does not change: a flag takes a measurement out of the
+    # fit, but the heating happened and the vector is still the best estimate of
+    # the remanence the specimen carried. Falling back to an earlier zero-field
+    # step instead would difference the check against a step holding more NRM
+    # and make an unaltered specimen look altered.
+    last_zero_flagged = False
+    last_main_kind = None        # the kind of the last NRM, Z, tail or I step
+    previous = None              # the row measured immediately before, of any kind
+
+    def field_direction(row: dict) -> Optional[np.ndarray]:
+        phi, theta = row.get("field_phi"), row.get("field_theta")
+        if phi is None or theta is None or not (np.isfinite(phi) and np.isfinite(theta)):
+            return None
+        return ps.dir_to_cart(float(phi), float(theta), 1.0)
+
     for row in sorted(records, key=lambda r: r["sequence"]):
         vec = np.array([row["x"], row["y"], row["z"]], dtype=float)
         kind, temp, bad = row["kind"], float(row["treat_temp"]), row["quality"] == "b"
         if kind == STEP_PTRM and temp in index_of:
+            here = field_direction(row)
+            before = None if previous is None else field_direction(previous)
+            antiparallel_previous = (previous is not None and previous["kind"] in (STEP_I, STEP_PTRM)
+                                     and here is not None and before is not None
+                                     and float(np.dot(here, before)) < -0.9)
             if bad:
                 notes.append(f"{temp - KELVIN_OFFSET:.0f}°C pTRM check: flagged bad, left out")
+            elif antiparallel_previous:
+                # Thellier-Thellier: the check is made in the field antiparallel to
+                # the step before it, so it reverses the pTRM below its temperature
+                # and the half difference is the pTRM regained
+                prev_vec = np.array([previous["x"], previous["y"], previous["z"]], dtype=float)
+                diff = (vec - prev_vec) / 2.0
+                ptrm.append(ps.PtrmCheck(i=index_of[temp], j=peak_index(index_of[temp]),
+                                         x=float(np.linalg.norm(diff)), vector=diff))
+                check_rows[STEP_PTRM].append(int(row["sequence"]))
+            elif last_main_kind == STEP_I:
+                # after an in-field step the blocking range below the check
+                # temperature already holds a pTRM in the same field, so the check
+                # re-acquires it and the difference from a zero-field state is
+                # not the check's pTRM; Intensity does not compute it
+                notes.append(f"{temp - KELVIN_OFFSET:.0f}°C pTRM check: measured after an in-field "
+                             f"step in the same field, with no zero-field step between, so it "
+                             f"cannot be compared with the pTRM of the Arai plot; left out")
             elif last_zero_vec is not None:
                 diff = vec - last_zero_vec
                 ptrm.append(ps.PtrmCheck(i=index_of[temp], j=peak_index(index_of[temp]),
                                          x=float(np.linalg.norm(diff)), vector=diff))
                 check_rows[STEP_PTRM].append(int(row["sequence"]))
+                if last_zero_flagged:
+                    notes.append(f"{temp - KELVIN_OFFSET:.0f}°C pTRM check: compared with the "
+                                 f"zero-field step before it, which is flagged bad; the flag "
+                                 f"leaves that step out of the fit, not out of the check")
         elif kind == STEP_TAIL and temp in index_of:
             if bad:
                 notes.append(f"{temp - KELVIN_OFFSET:.0f}°C tail check: flagged bad, left out")
@@ -834,12 +876,17 @@ def build_arai(steps: pd.DataFrame, warnings: Optional[list] = None) -> Optional
                 add.append(ps.AdditivityCheck(i=index_of[temp], j=peak_index(index_of[temp]),
                                               x=float(np.linalg.norm(star)), vector=star))
                 check_rows[STEP_ADD].append(int(row["sequence"]))
-        if kind in (STEP_NRM, STEP_Z, STEP_I) and not bad:
+        # flagged steps update the state too (see above): the specimen was heated
+        if kind in (STEP_NRM, STEP_Z, STEP_I):
             peak = temp if peak is None else max(peak, temp)
-        if kind in (STEP_NRM, STEP_Z, STEP_TAIL) and not bad:
+        if kind in (STEP_NRM, STEP_Z, STEP_TAIL):
             last_zero_vec = vec
-        if kind == STEP_I and not bad:
+            last_zero_flagged = bad
+            last_main_kind = kind
+        if kind == STEP_I:
             last_infield_vec[temp] = vec
+            last_main_kind = kind
+        previous = row
 
     protocol = _protocol_of(labels, tail, add)
     if warnings is not None:

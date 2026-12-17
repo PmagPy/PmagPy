@@ -1,0 +1,89 @@
+"""Known-answer tests for the fixes of the 12/16/2026 Intensity science review.
+
+Each test builds an ideal synthetic experiment (``pint_synthetic``) whose
+answer is known exactly, or uses a published reference value, and fails on the
+code as it was reviewed (``demag_gui_playground`` at 76d0e423).
+"""
+import os
+import warnings
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from pmagpy import paleointensity as pi
+from pmagpy import pint_stats as ps
+from pmagpy.test import pint_synthetic as synth
+
+
+def _open(path):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return pi.PintData.from_directory(str(path))
+
+
+def _whole_plot(data, name):
+    data.set_interpretation(name, 1, data.specimens[name].arai.n - 1)
+    return data.result(name)
+
+
+# ---------------------------------------------------------------------------
+# pTRM-check baselines (F2, and the check-state defects found in the parity review)
+# ---------------------------------------------------------------------------
+
+class TestCheckBaselines:
+    def test_flagging_a_zero_field_step_does_not_invent_alteration(self, tmp_path):
+        """F2: a check after a flagged Z step is still compared with that Z step.
+
+        Ideal Coe specimen: every check statistic is zero. Flagging the 500 °C
+        zero-field step used to move the next check's baseline to the 450 °C
+        step, which holds more NRM, giving DRAT = dCK = 5.4 % and δpal 7.8 %.
+        """
+        spec = synth.Specimen("Coea", 25.0, protocol="Coe")
+        data = _open(synth.write_study(tmp_path / "coe", [spec]))
+        steps = data.specimens["Coea"].steps
+        z500 = steps[(steps.kind == "Z") & np.isclose(steps.treat_temp, 500 + 273)]
+        data.set_step_quality("Coea", int(z500.sequence.iloc[0]), "b")
+        data.set_interpretation("Coea", 1, data.specimens["Coea"].arai.n - 2)
+        stats = data.statistics("Coea")
+        assert float(stats["n_pTRM"]) >= 3
+        for key in ("DRAT", "CDRAT", "dCK", "delta_pal"):
+            assert abs(float(stats[key])) < 1e-9, key
+        arai = data.specimens["Coea"].arai
+        for check in arai.ptrm_checks:
+            assert check.x == pytest.approx(arai.x[check.i], rel=1e-9)
+        assert any("flagged bad; the flag leaves that step out of the fit" in n for n in arai.dropped)
+
+    def test_a_check_measured_after_an_in_field_step_is_left_out_with_a_note(self, tmp_path):
+        """A check straight after an in-field step re-acquires the pTRM the step gave.
+
+        Differencing it against the zero-field step before the pair made it the
+        pTRM of the higher temperature: 100 % 'alteration' on an ideal specimen.
+        """
+        spec = synth.Specimen("Coea", 25.0, protocol="Coe")
+        data = _open(synth.write_study(tmp_path / "coe_after_i", [spec], check_after="I"))
+        arai = data.specimens["Coea"].arai
+        assert len(arai.ptrm_checks) == 0
+        assert sum("measured after an in-field step" in n for n in arai.dropped) == 5
+        res = _whole_plot(data, "Coea")
+        assert res.b_anc == pytest.approx(25.0, rel=1e-9)
+
+    def test_thellier_thellier_checks_are_the_half_difference_from_the_step_before(self, tmp_path):
+        """Original Thellier-Thellier: the check is (M_check - M_previous) / 2."""
+        spec = synth.Specimen("TTa", 25.0, protocol="TT")
+        data = _open(synth.write_study(tmp_path / "tt", [spec], tt_checks=True))
+        arai = data.specimens["TTa"].arai
+        assert arai.protocol == "Thellier-Thellier"
+        assert len(arai.ptrm_checks) == len(spec.temps) - 2
+        for check in arai.ptrm_checks:
+            assert check.x == pytest.approx(arai.x[check.i], rel=1e-9)
+        stats = _whole_plot(data, "TTa").stats
+        assert abs(float(stats["DRAT"])) < 1e-9
+
+    def test_thellier_thellier_checks_detect_an_alteration(self, tmp_path):
+        """A 10 % larger pTRM in every check gives CDRAT = 10 % of the checked pTRMs / L."""
+        spec = synth.Specimen("TTa", 25.0, protocol="TT")
+        data = _open(synth.write_study(tmp_path / "tt_alt", [spec], tt_checks=True, check_bias=0.1))
+        arai = data.specimens["TTa"].arai
+        for check in arai.ptrm_checks:
+            assert check.x == pytest.approx(1.1 * arai.x[check.i], rel=1e-9)
