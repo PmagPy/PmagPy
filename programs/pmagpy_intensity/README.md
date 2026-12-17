@@ -200,6 +200,10 @@ members list says which specimens were used and which were rejected, and why.
 
 Cych et al.'s (2021) hierarchical model, per site, fed from the interpretations
 you have saved — not from a separate notebook and not from a re-analysis.
+Each specimen enters with its anisotropy, cooling-rate and non-linear TRM
+corrections, as the factor between its corrected and uncorrected intensity
+(shown in the specimen table), which is how the reference BiCEP_GUI applies
+them.
 
 Choose a site, review its specimens, exclude any (with a note, which is kept as
 an audit trail), and run. Sampler, draws, warm-up, chains, seed and the σ_B
@@ -214,9 +218,12 @@ the effective sample size, the divergence count and a posterior predictive check
 sentence to put in a paper and the citation to go with it.
 
 If CmdStan is installed the model is sampled with it; if not, the built-in
-Metropolis-within-Gibbs sampler gives the same posterior more slowly, and the
-panel says which was used and how to install the other. Neither needs the
-internet at run time.
+Metropolis-within-Gibbs sampler is used, and the panel says which was used and
+how to install the other. Neither needs the internet at run time. The Stan
+program is not yet the same model as the built-in sampler: it takes each
+specimen's intensity from the chord between the circle's axis crossings rather
+than from the tangent, and its priors differ, so the two can disagree for
+curved Arai plots (science review of 12/16/2026, F9).
 
 ### Export
 
@@ -312,7 +319,7 @@ interpretations.
 |---|---|
 | **Your data** | the same MagIC 3 directory. No conversion, no re-import. |
 | **Your interpretations** | a `thellier_gui.redo` is read as it stands. So is a `specimens.txt` that already has `meas_step_min`/`meas_step_max`, through *Import from specimens.txt*. |
-| **Your criteria** | the study's own `criteria.txt` is picked up automatically and appears in the criteria list as *This study*. The named sets (CCRIT, RCRIT, TTA, TTB, PICRIT03, SELCRIT2 …) are the same ones. |
+| **Your criteria** | the study's own `criteria.txt` is picked up automatically and appears in the criteria list as *This study*. Its specimen and site criteria are applied; sample-level (`samples.*`) criteria are named in a warning and not applied, since sample means are tested against the site criteria. The legacy GUI had no named sets; the ones offered here (CCRIT, TTA, TTB, PICRIT03, SELCRIT2 …) are transcribed from the papers they cite. |
 | **Your habits** | ← → to move between specimens; the Arai plot as the place where the interval is chosen; auto-interpretation over the whole study; export to `specimens.txt` and `sites.txt`. |
 
 Interpretations written by PmagPy Intensity can be read back by the legacy GUI
@@ -326,19 +333,21 @@ temperatures, which is why a bound could silently land on the wrong step in a
 file whose temperatures were written to a different precision. A `.redo` you
 load is matched to steps once, on load, and reported if a bound does not match.
 
-**A zero-field step with no in-field partner is not an Arai point.** The legacy
-GUI plotted it at x = 0, which pulls the fit towards the origin. It is dropped,
-with a note saying so. One Megiddo specimen (`mgk09t1PI01`) therefore has
-n = 11 rather than 12 — which is what the published table for that study says.
+**A zero-field step with no in-field partner is not an Arai point.** Placing it
+at x = 0 would pull the fit towards the origin, as the first version of this
+core did. It is dropped, with a note saying so, as the legacy GUI also left it
+off the Arai plot. One Megiddo specimen (`mgk09t1PI01`) therefore has n = 11,
+which is what the published table for that study says.
 
 **`-999` is gone.** A statistic that has no value says which kind of no-value it
 is, in words, and the criteria evaluation reports *not tested* rather than
 comparing a sentinel against a threshold.
 
-**The intensity written to `specimens.txt` is the corrected one.** In the legacy
-GUI, `int_abs` could be the uncorrected value while `int_corr` said `c`
-([#679](https://github.com/PmagPy/PmagPy/issues/679)); the shipped Megiddo data
-still shows it. Here the corrected intensity is what is written, the correction
+**The intensity written to `specimens.txt` is the corrected one.** Older versions
+of the legacy GUI could write the uncorrected value to `int_abs` while `int_corr`
+said `c` ([#679](https://github.com/PmagPy/PmagPy/issues/679)); the shipped
+Megiddo data, written by pmagpy 3.4.1, still shows it. The current legacy code
+writes the corrected value. Here the corrected intensity is what is written, the correction
 factors are written beside it, and the method codes record which corrections
 were applied.
 
@@ -356,9 +365,9 @@ and the row's description says what the percentage was. Clipping it to 100
 would be a different claim.
 
 **Curvature has no universal threshold.** `k` and `k′` are shown signed, with
-their SSE, and the presets that exist in the literature are offered by name and
-citation rather than one being imposed. A curvature criterion is tested on the
-magnitude, |k′| ≤ 0.164 for CCRIT, as the legacy GUI tested it.
+their SSE, and a curvature criterion enters only through a criteria set that
+cites it (|k′| ≤ 0.164 in CCRIT, 0.270 in the modified sets of Paterson et al.,
+2014). It is tested on the magnitude, as the legacy GUI tested it.
 
 **It is a web application.** It runs in a browser against a local server, so it
 resizes with the window, works over SSH with port forwarding, and does not need
