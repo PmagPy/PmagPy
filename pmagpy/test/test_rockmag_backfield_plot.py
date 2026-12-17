@@ -10,6 +10,7 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+import pytest
 from scipy.stats import norm
 
 from pmagpy import rockmag
@@ -36,6 +37,7 @@ class TestProcessedBackfieldPanel(unittest.TestCase):
         self.assertAlmostEqual(shift[-1], 0.0)
 
     def test_bokeh_processed_panel_rises_from_zero(self):
+        pytest.importorskip("bokeh")            # optional: interactive plotting only
         grid = rockmag.plot_backfield_data(self.experiment, Bcr=self.Bcr, interactive=True,
                                            return_figure=True, show_plot=False)
         processed = [fig for fig, _, _ in grid.children if fig.title.text == 'Processed backfield'][0]
