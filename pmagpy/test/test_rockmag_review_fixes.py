@@ -356,3 +356,36 @@ class TestAutomaticSeeding:
         x_grid, curve = rmag._monotone_remanence_curve(x, M, 'backfield', n_grid=50)
         assert np.allclose(np.diff(x_grid), np.diff(x_grid)[0])
         assert np.all(np.diff(curve) <= 0)
+
+
+class TestSelectNComponents:
+    B = np.logspace(np.log10(3.35), np.log10(1800), 90)
+
+    def test_one_component_curve_is_not_split_on_noise(self):
+        picks = []
+        for seed in range(6):
+            x, M = _backfield(self.B, [(1.0, 40.0, 0.30)], noise=1e-3, seed=seed)
+            selected, table, _ = _quiet(rmag.select_n_components, x, M, method='curve',
+                                        max_components=3, vary_skew=False)
+            picks.append(selected)
+        assert picks.count(1) >= 5
+        assert {'F', 'p_value', 'reduced_chi2_limit'} <= set(table.columns)
+
+    def test_two_separated_components_are_found(self):
+        x, M = _backfield(self.B, [(0.6, 35.0, 0.30), (0.4, 600.0, 0.20)], noise=1e-3, seed=1)
+        selected, _, _ = _quiet(rmag.select_n_components, x, M, method='curve',
+                                max_components=3, vary_skew=False)
+        assert selected == 2
+
+    def test_chi2_falls_back_to_the_smallest_count(self):
+        # a noise level far below the scatter: no model is adequate
+        x, M = _backfield(self.B, [(0.6, 35.0, 0.30), (0.4, 600.0, 0.20)], noise=1e-3, seed=2)
+        with pytest.warns(RuntimeWarning, match='supports no count'):
+            selected, table, _ = rmag.select_n_components(
+                x, M, method='curve', max_components=3, vary_skew=False, criterion='chi2',
+                noise_level=1e-6)
+        assert selected == 1
+        # with the true noise level the two-component model is adequate at the 95 % quantile
+        selected, _, _ = _quiet(rmag.select_n_components, x, M, method='curve', max_components=3,
+                                vary_skew=False, criterion='chi2', noise_level=1e-3)
+        assert selected == 2

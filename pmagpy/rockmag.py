@@ -10875,8 +10875,9 @@ def select_n_components(x, magnetization, method=DEFAULT_UNMIX_METHOD,
                         min_components=1,
                         max_components=4, criterion='parsimony',
                         min_improvement=0.02, noise_level=None,
-                        reduced_chi2_target=1.0, curve_type='backfield',
+                        reduced_chi2_target=None, curve_type='backfield',
                         vary_skew=DEFAULT_UNMIX_VARY_SKEW, verbose=False,
+                        alpha=0.05, chi2_quantile=0.95,
                         **kwargs):
     """
     Choose the number of coercivity components by a parsimony rule.
@@ -10895,16 +10896,28 @@ def select_n_components(x, magnetization, method=DEFAULT_UNMIX_METHOD,
     Two selection criteria are provided:
 
     - 'parsimony' (default): an added component is retained only if it
-      reduces the residual sum of squares by at least `min_improvement`
-      times the baseline (single-component) residual. Because the second
-      component typically removes most of the baseline misfit while a
-      spurious third component removes only a tiny fraction of it, this
-      robustly stops at the mineralogically meaningful count regardless of
-      the noise level.
-    - 'chi2': the simplest model whose reduced chi-square (using
-      `noise_level`, estimated with estimate_measurement_noise if not
-      given) falls at or below `reduced_chi2_target`, i.e. the simplest
-      model that fits to within the measurement noise. The noise estimator
+      both reduces the residual sum of squares by at least
+      `min_improvement` times the baseline (single-component) residual and
+      reduces it by more than fitting noise would: the extra-sum-of-squares
+      F-test of the added parameters against the larger model's residual
+      variance must reject at level `alpha`. The first condition stops the
+      count where further components remove only a small part of a
+      systematic misfit (high-resolution, low-noise curves); the second
+      stops it where the improvement is what any added component gains on
+      noise alone (on a curve of n points, the three parameters of a
+      symmetric component remove about 3/(n - 3) of the residual on pure
+      noise, which exceeds a 2 % threshold below about 150 points). On
+      spectrum-space fits the finite-difference residuals are correlated,
+      so the F-test is approximate there.
+    - 'chi2': the simplest model whose residual is consistent with the
+      measurement noise: its chi-square (rss / `noise_level`**2, the noise
+      estimated with estimate_measurement_noise if not given) is at or
+      below the `chi2_quantile` quantile of the chi-square distribution
+      with the model's degrees of freedom (or, when `reduced_chi2_target`
+      is given, its reduced chi-square is at or below that value). When no
+      model reaches it, the misfit is systematic rather than noise, no
+      count is supported by this criterion, and the smallest count is
+      returned with a warning. The noise estimator
       is spacing-aware and unbiased on the coarse, log-spaced field grids of
       backfield/IRM data, but 'chi2' remains the less robust criterion: like
       the information criteria and the Bayesian evidence it tends to
@@ -10944,15 +10957,22 @@ def select_n_components(x, magnetization, method=DEFAULT_UNMIX_METHOD,
     noise_level : float, optional
         Measurement noise standard deviation for 'chi2'; estimated from the
         data if not given.
-    reduced_chi2_target : float
-        For 'chi2': the reduced chi-square at or below which a model is
-        considered adequate (default 1.0).
+    reduced_chi2_target : float, optional
+        For 'chi2': a fixed reduced chi-square at or below which a model is
+        considered adequate. Default None: the `chi2_quantile` quantile of
+        the chi-square distribution of each model's degrees of freedom.
     curve_type : str
         'backfield' or 'acquisition'.
     vary_skew : bool
         Whether skew varies during fitting.
     verbose : bool
         Print the selection outcome.
+    alpha : float
+        For 'parsimony': significance level of the F-test an added
+        component must pass (default 0.05).
+    chi2_quantile : float
+        For 'chi2': quantile of the chi-square distribution that a model's
+        chi-square must not exceed (default 0.95).
     **kwargs
         Passed to the unmixing method.
 
@@ -10960,10 +10980,13 @@ def select_n_components(x, magnetization, method=DEFAULT_UNMIX_METHOD,
     -------
     tuple
         (selected_n, table, results) where selected_n is the chosen number
-        of components, table is a DataFrame of per-model statistics (with a
-        boolean 'selected' column), and results maps component count ->
-        result dictionary.
+        of components, table is a DataFrame of per-model statistics
+        (including the fractional improvement, the F statistic and p-value
+        of each added component, the reduced chi-square and the limit it is
+        compared with, and a boolean 'selected' column), and results maps
+        component count -> result dictionary.
     """
+    from scipy.stats import chi2 as chi2_distribution
     assert criterion in ('parsimony', 'chi2'), \
         "criterion must be 'parsimony' or 'chi2'"
     if method not in UNMIXING_METHODS:
@@ -11019,29 +11042,55 @@ def select_n_components(x, magnetization, method=DEFAULT_UNMIX_METHOD,
             'r_squared': stats['r_squared'],
             'aic': stats['aic'],
             'bic': stats['bic'],
+            'dof': stats['dof'],
             'reduced_chi2': (stats['rss'] / (noise_level ** 2 * stats['dof'])
                              if stats['dof'] > 0 else np.nan),
+            'reduced_chi2_limit': (
+                reduced_chi2_target if reduced_chi2_target is not None
+                else (chi2_distribution.ppf(chi2_quantile, stats['dof']) / stats['dof']
+                      if stats['dof'] > 0 else np.nan)),
         })
     table = pd.DataFrame(rows)
 
     baseline_rss = table['rss'].iloc[0]
     improvement = [np.nan]
+    F_values = [np.nan]
+    p_values = [np.nan]
     for i in range(1, len(table)):
-        improvement.append((table['rss'].iloc[i - 1] - table['rss'].iloc[i])
+        previous, current = table.iloc[i - 1], table.iloc[i]
+        improvement.append((previous['rss'] - current['rss'])
                            / baseline_rss if baseline_rss > 0 else np.nan)
+        added = current['n_params'] - previous['n_params']
+        if added > 0 and current['dof'] > 0 and current['rss'] > 0:
+            F = ((previous['rss'] - current['rss']) / added) / (current['rss'] / current['dof'])
+            F_values.append(float(F))
+            p_values.append(float(f_distribution.sf(F, added, current['dof'])))
+        else:
+            F_values.append(np.nan)
+            p_values.append(np.nan)
     table['rss_improvement_fraction'] = improvement
+    table['F'] = F_values
+    table['p_value'] = p_values
 
     if criterion == 'parsimony':
         selected = counts[0]
         for i in range(1, len(table)):
-            if table['rss_improvement_fraction'].iloc[i] >= min_improvement:
+            if (table['rss_improvement_fraction'].iloc[i] >= min_improvement
+                    and table['p_value'].iloc[i] < alpha):
                 selected = counts[i]
             else:
                 break
     else:  # chi2 adequacy
-        adequate = table[table['reduced_chi2'] <= reduced_chi2_target]
-        selected = (int(adequate['n_components'].iloc[0]) if len(adequate)
-                    else counts[-1])
+        adequate = table[table['reduced_chi2'] <= table['reduced_chi2_limit']]
+        if len(adequate):
+            selected = int(adequate['n_components'].iloc[0])
+        else:
+            selected = counts[0]
+            warnings.warn(
+                f'no model with {counts[0]} to {counts[-1]} components fits to within the '
+                f'noise level ({noise_level:.3g}): the misfit is systematic, so the chi2 '
+                f'criterion supports no count and the smallest, {selected}, is returned; '
+                "use criterion='parsimony'", RuntimeWarning, stacklevel=2)
 
     table['selected'] = table['n_components'] == selected
     if method == 'maxunmix' and kwargs.get('n_boot', 100) != 0:
