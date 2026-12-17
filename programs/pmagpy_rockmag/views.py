@@ -222,6 +222,7 @@ class VerweyView:
         self.result = pn.pane.HTML("", sizing_mode="stretch_width")
         self.plot = pn.pane.Bokeh(sizing_mode="stretch_width")
         self.code = code.CodePane()
+        self.save = SpecimenSave(self.s, self.code, "Verwey temperature")
         self.figure = None
         self.estimate = None                      # (T_v, remanence loss, r²) of what is plotted
 
@@ -293,6 +294,7 @@ class VerweyView:
 
     def refresh(self) -> None:
         curve = self.curve()
+        self.save.reset()
         if curve is None:
             self.figure = self.estimate = None
             self.plot.object = None
@@ -323,7 +325,38 @@ class VerweyView:
             self.result.object += muted("no clear loss of remanence above the background inside the excluded range — "
                                         "this curve may have no Verwey transition; the estimate is where the residual "
                                         "happens to peak")
+            self.code.set(self._code(params))
+            self.save.decline("not saved: no clear Verwey transition in this curve")
+            return
         self.code.set(self._code(params))
+        self.offer_save(params)
+
+    def experiment_name(self) -> Optional[str]:
+        """The experiment of the curve shown, when the measurements name one."""
+        fc, zfc, _, _ = rockmag.extract_mpms_data_dc(self.s.measurements, self.specimen.value)
+        df = fc if self.method.value == "LP-FC" else zfc
+        if "experiment" not in df or df["experiment"].dropna().nunique() != 1:
+            return None
+        return str(df["experiment"].dropna().iloc[0])
+
+    def offer_save(self, params: dict) -> None:
+        """The writer for this estimate: ``add_verwey_to_specimens_table`` puts T<sub>V</sub> on a row of the curve's
+        experiment as ``critical_temp`` (K) with ``critical_temp_type`` Verwey and the codes of the curve and SM-1DMAX,
+        the remanence loss, r² and the fit parameters in the description."""
+        experiment = self.experiment_name()
+        if experiment is None:
+            self.save.decline("not saved: the measurements do not name a single experiment for this curve")
+            return
+        (verwey_t, loss, r2), specimen, curve = self.estimate, self.specimen.value, self.method.value
+
+        def update(specimens):
+            return rockmag.add_verwey_to_specimens_table(specimens, experiment, specimen, verwey_t,
+                                                         remanence_loss=loss, curve=curve, r_squared=r2,
+                                                         parameters=params)
+        self.save.offer(update, [code.assign("specimens", code.call(
+            "rmag.add_verwey_to_specimens_table", code.Name("specimens"), experiment, specimen,
+            code.Name("verwey_temperature"), remanence_loss=code.Name("remanence_loss"), curve=curve,
+            parameters=params))], self.code.text.splitlines())
 
     def _code(self, params: dict) -> list:
         df = "fc_data" if self.method.value == "LP-FC" else "zfc_data"
@@ -339,7 +372,7 @@ class VerweyView:
     def panel(self) -> pn.Column:
         return pn.Column(pn.Row(self.specimen, self.method, self.reset_btn),
                          pn.Row(self.background, self.excluded, self.poly_deg),
-                         self.result, self.plot, self.code.panel(), sizing_mode="stretch_width")
+                         self.result, self.plot, self.save.panel(), self.code.panel(), sizing_mode="stretch_width")
 
 
 # ----------------------------------------------------------------------------- Goethite
@@ -816,8 +849,9 @@ class CurieView(ThermomagView):
         self.offer_save()
 
     def offer_save(self) -> None:
-        """The writer for the picked estimate: ``add_curie_estimates_to_specimens_table`` puts it on the row of this
-        experiment as ``critical_temp`` (K) with ``critical_temp_type`` Curie, the method and branch in the description."""
+        """The writer for the picked estimate: ``add_curie_estimates_to_specimens_table`` puts it on a row of this
+        experiment as ``critical_temp`` (K) with ``critical_temp_type`` Curie and the method codes of the estimator,
+        the method and branch in the description; another method or branch goes to a row of its own."""
         if self.estimates is None or self.chosen.value is None:
             self.save.reset()
             return
@@ -825,13 +859,12 @@ class CurieView(ThermomagView):
         estimates, experiment = self.estimates, self.experiment.value
 
         def update(specimens):
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", UserWarning)                # the specimen-name fallback is fine here
-                rockmag.add_curie_estimates_to_specimens_table(specimens, experiment, estimates, method=method,
-                                                               branch=branch)
-            return specimens
-        self.save.offer(update, [code.call("rmag.add_curie_estimates_to_specimens_table", code.Name("specimens"),
-                                           experiment, code.Name("estimates"), method=method, branch=branch)],
+            return rockmag.add_curie_estimates_to_specimens_table(specimens, experiment, estimates, method=method,
+                                                                  branch=branch)
+        self.save.offer(update, [code.assign("specimens", code.call("rmag.add_curie_estimates_to_specimens_table",
+                                                                    code.Name("specimens"), experiment,
+                                                                    code.Name("estimates"), method=method,
+                                                                    branch=branch))],
                         self.code.text.splitlines())
 
     @staticmethod
@@ -1258,14 +1291,16 @@ class BackfieldView(BackfieldBase):
             self.offer_save()
 
     def offer_save(self) -> None:
-        """The writer for this curve: ``add_Bcr_to_specimens_table`` on the row of this experiment (``rem_bcr``, T)."""
-        experiment, Bcr = self.experiment.value, self.Bcr
+        """The writer for this curve: ``add_Bcr_to_specimens_table`` on the row of this experiment (``rem_bcr``, T),
+        a row added for the experiment when the table has none."""
+        experiment, Bcr, specimen = self.experiment.value, self.Bcr, self.s.specimen
 
         def update(specimens):
-            rockmag.add_Bcr_to_specimens_table(specimens, experiment, Bcr)
-            return specimens
-        self.save.offer(update, [code.call("rmag.add_Bcr_to_specimens_table", code.Name("specimens"), experiment,
-                                           code.Name("Bcr"))], self.code.text.splitlines())
+            return rockmag.add_Bcr_to_specimens_table(specimens, experiment, Bcr, specimen_name=specimen)
+        self.save.offer(update, [code.assign("specimens", code.call("rmag.add_Bcr_to_specimens_table",
+                                                                    code.Name("specimens"), experiment, code.Name("Bcr"),
+                                                                    specimen_name=specimen))],
+                        self.code.text.splitlines())
 
     def panel(self) -> pn.Column:
         return pn.Column(self.controls(), self.result, self.plot, self.save.panel(), self.code.panel(),

@@ -578,7 +578,7 @@ class TestCurieTemperatureEstimates:
         )
         assert list(estimates.columns) == [
             "specimen", "experiment", "branch", "method", "curie_temp",
-            "curie_temp_stderr", "temp_unit", "params", "notes",
+            "curie_temp_stderr", "temp_unit", "params", "notes", "data_type",
         ]
         # magnetization defaults: 4 methods x 2 branches
         assert len(estimates) == 8
@@ -753,7 +753,7 @@ class TestAddCurieEstimatesToSpecimensTable:
             "experiments": ["SYN-LP-MST-1"],
             "description": [np.nan],
         })
-        rmag.add_curie_estimates_to_specimens_table(
+        specimens = rmag.add_curie_estimates_to_specimens_table(
             specimens, "SYN-LP-MST-1", estimates, method="landau"
         )
         row = specimens.iloc[0]
@@ -780,10 +780,10 @@ class TestAddCurieEstimatesToSpecimensTable:
                 method="inverse_susceptibility",
             )
 
-    def test_specimen_fallback_when_experiment_names_differ(
+    def test_row_added_when_experiment_names_differ(
             self, heat_cool_experiment):
-        """Real contributions may abbreviate experiment names in the
-        specimens table; the helper falls back to matching the specimen."""
+        """A specimen row that does not name the experiment is left as it is
+        and a row keyed to the experiment is added."""
         estimates = rmag.curie_temperature_estimates(
             heat_cool_experiment, magnetic_column="magn_mass"
         )
@@ -792,14 +792,16 @@ class TestAddCurieEstimatesToSpecimensTable:
             "experiments": ["SYN-1"],  # abbreviated, no exact/substring match
             "description": [np.nan],
         })
-        rmag.add_curie_estimates_to_specimens_table(
+        specimens = rmag.add_curie_estimates_to_specimens_table(
             specimens, "SYN-LP-MST-1", estimates
         )
-        assert specimens.iloc[0]["critical_temp_type"] == "Curie"
+        assert pd.isna(specimens.iloc[0]["critical_temp"])
+        assert specimens.iloc[1]["experiments"] == "SYN-LP-MST-1"
+        assert specimens.iloc[1]["critical_temp_type"] == "Curie"
 
     def test_table_without_experiments_column(self, heat_cool_experiment):
         """A specimens table that never recorded experiments (several MagIC
-        contributions) is matched on the specimen name alone."""
+        contributions) gets a row for the experiment."""
         estimates = rmag.curie_temperature_estimates(
             heat_cool_experiment, magnetic_column="magn_mass"
         )
@@ -807,12 +809,12 @@ class TestAddCurieEstimatesToSpecimensTable:
             "specimen": ["synthetic-01", "other"],
             "description": [np.nan, np.nan],
         })
-        with pytest.warns(UserWarning, match="falling back"):
-            rmag.add_curie_estimates_to_specimens_table(
-                specimens, "SYN-LP-MST-1", estimates
-            )
-        assert specimens.loc[0, "critical_temp_type"] == "Curie"
-        assert pd.isna(specimens.loc[1, "critical_temp"])
+        specimens = rmag.add_curie_estimates_to_specimens_table(
+            specimens, "SYN-LP-MST-1", estimates
+        )
+        assert pd.isna(specimens.loc[0, "critical_temp"])
+        assert specimens.loc[2, "specimen"] == "synthetic-01"
+        assert specimens.loc[2, "critical_temp_type"] == "Curie"
 
     def test_missing_experiment_raises(self, heat_cool_experiment):
         estimates = rmag.curie_temperature_estimates(
@@ -845,7 +847,7 @@ class TestAddCurieEstimatesToSpecimensTable:
             "experiments": ["SYN-LP-MST-1"],
             "description": [np.nan],
         })
-        rmag.add_curie_estimates_to_specimens_table(
+        specimens = rmag.add_curie_estimates_to_specimens_table(
             specimens, "SYN-LP-MST-1", estimates,
             method="ms_squared_extrapolation", branch="heating")
         row = specimens.iloc[0]
@@ -871,7 +873,7 @@ class TestAddCurieEstimatesToSpecimensTable:
             "experiments": ["SYN-LP-X-T-1"],
             "description": [np.nan],
         })
-        rmag.add_curie_estimates_to_specimens_table(
+        specimens = rmag.add_curie_estimates_to_specimens_table(
             specimens, "SYN-LP-X-T-1", estimates,
             method="inverse_susceptibility")
         description = ast.literal_eval(specimens.iloc[0]["description"])
@@ -889,7 +891,7 @@ class TestAddCurieEstimatesToSpecimensTable:
             "experiments": ["SYN-LP-MST-1"],
             "description": [np.nan],
         })
-        rmag.add_curie_estimates_to_specimens_table(
+        specimens = rmag.add_curie_estimates_to_specimens_table(
             specimens, "SYN-LP-MST-1", estimates, method="two_tangent")
         description = ast.literal_eval(specimens.iloc[0]["description"])
         assert description["curie_lower_tangent_range_K"] == pytest.approx(
@@ -908,7 +910,7 @@ class TestAddCurieEstimatesToSpecimensTable:
         estimates = rmag.curie_temperature_estimates(
             heat_cool_experiment, magnetic_column="magn_mass",
             methods=("inflection",))
-        rmag.add_curie_estimates_to_specimens_table(
+        specimens = rmag.add_curie_estimates_to_specimens_table(
             specimens, "SYN-LP-MST-1", estimates, method="inflection")
         description = ast.literal_eval(specimens.iloc[0]["description"])
         assert "curie_t_range_K" not in description
@@ -917,7 +919,7 @@ class TestAddCurieEstimatesToSpecimensTable:
             heat_cool_experiment, magnetic_column="magn_mass",
             methods=("inflection",),
             method_kwargs={"inflection": {"t_range": (450, 650)}})
-        rmag.add_curie_estimates_to_specimens_table(
+        specimens = rmag.add_curie_estimates_to_specimens_table(
             specimens, "SYN-LP-MST-1", estimates, method="inflection")
         description = ast.literal_eval(specimens.iloc[0]["description"])
         assert description["curie_t_range_K"] == pytest.approx(
@@ -936,7 +938,7 @@ class TestAddCurieEstimatesToSpecimensTable:
                 ["OTHER-EXP:SYN-LP-MST-1", pd.NA], dtype="string"),
             "description": [np.nan, np.nan],
         })
-        rmag.add_curie_estimates_to_specimens_table(
+        specimens = rmag.add_curie_estimates_to_specimens_table(
             specimens, "SYN-LP-MST-1", estimates, method="landau"
         )
         # matched the colon-delimited token on row 0; NaN row 1 left untouched
@@ -1056,7 +1058,7 @@ class TestReviewFixes:
             "experiments": ["SYN-LP-MST-1"],
             "description": ["chip from the north margin; oxidized rind"],
         })
-        rmag.add_curie_estimates_to_specimens_table(
+        specimens = rmag.add_curie_estimates_to_specimens_table(
             specimens, "SYN-LP-MST-1", estimates
         )
         description = specimens.iloc[0]["description"]
@@ -1089,7 +1091,7 @@ class TestReviewFixes:
             "experiments": ["SYN-LP-MST-10", "SYN-HYS-1:SYN-LP-MST-1"],
             "description": [np.nan, np.nan],
         })
-        rmag.add_curie_estimates_to_specimens_table(
+        specimens = rmag.add_curie_estimates_to_specimens_table(
             specimens, "SYN-LP-MST-1", estimates
         )
         assert specimens.iloc[1]["critical_temp_type"] == "Curie"
@@ -1206,23 +1208,6 @@ class TestReviewFixes:
         # kelvin takes no degree sign
         assert rmag._temp_unit_label("C") == "°C"
         assert rmag._temp_unit_label("K") == "K"
-
-    def test_specimen_fallback_warns(self, heat_cool_experiment):
-        # the specimen-name fallback can mask an experiment-name mismatch,
-        # so it must be audible
-        estimates = rmag.curie_temperature_estimates(
-            heat_cool_experiment, magnetic_column="magn_mass"
-        )
-        specimens = pd.DataFrame({
-            "specimen": ["synthetic-01"],
-            "experiments": ["SYN-1"],  # abbreviated: no exact/token match
-            "description": [np.nan],
-        })
-        with pytest.warns(UserWarning, match="falling back"):
-            rmag.add_curie_estimates_to_specimens_table(
-                specimens, "SYN-LP-MST-1", estimates
-            )
-        assert specimens.iloc[0]["critical_temp_type"] == "Curie"
 
 
 class TestThermomagPlots:

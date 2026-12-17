@@ -8,8 +8,10 @@ measured on the specimen's row (or its component rows) of ``specimens.txt``.
 for that table — the button under a view's result that runs the writer
 through ``MagicProject`` (one backup, the software tag on the rows touched,
 the calls appended to ``specimens.py`` beside the table). A specimen must
-already have a row: the writers add results to rows, not rows to the table,
-so a directory without ``specimens.txt`` is pointed to the Metadata page.
+already have a row: the writers put a result on the row of its experiment,
+or add a row for the experiment that carries the specimen's identity
+columns, so a directory without ``specimens.txt`` is pointed to the
+Metadata page.
 """
 from __future__ import annotations
 

@@ -741,8 +741,9 @@ class TestSpecimenSave:
         table = read_table(os.path.join(ecmb_copy, "specimens.txt"))
         assert table.loc[table["experiments"] == ECMB_BACKFIELD, "rem_bcr"].iloc[0] == pytest.approx(backfield.Bcr)
         lines = backfield.code.text.splitlines()
-        assert lines[lines.index("specimens = contribution.tables['specimens'].df") + 1] == \
-            f"rmag.add_Bcr_to_specimens_table(specimens, '{ECMB_BACKFIELD}', Bcr)"
+        start = lines.index("specimens = contribution.tables['specimens'].df")
+        assert lines[start + 1:start + 7] == ["specimens = rmag.add_Bcr_to_specimens_table(", "    specimens,",
+                                              f"    '{ECMB_BACKFIELD}',", "    Bcr,", "    specimen_name='NED1-5c',", ")"]
         unmixing = UnmixingView(s)
         assert unmixing.experiment.value == ECMB_BACKFIELD
         n_before = len(table)
@@ -770,6 +771,22 @@ class TestSpecimenSave:
         assert script.count("# ----- coercivity components: NED1-5c") == 2
         assert len(os.listdir(os.path.join(ecmb_copy, "backup_before_pmagpy_rockmag"))) == 1
 
+    def test_a_verwey_estimate_goes_to_a_row_of_its_experiment(self, ecmb_copy):
+        s = rs.Session(ecmb_copy)
+        s.specimen = "NED4-1c"
+        view = VerweyView(s)
+        assert view.specimen.value == "NED4-1c" and not view.save.button.disabled
+        view.save.save()
+        assert "1 row added" in view.save.note.object
+        table = read_table(os.path.join(ecmb_copy, "specimens.txt"))
+        row = table[table["experiments"] == "NED4-1c-LP-FC-DC-13024"].iloc[0]
+        assert row["critical_temp"] == pytest.approx(view.estimate[0]) and row["critical_temp_type"] == "Verwey"
+        assert row["method_codes"] == "LP-FC:SM-1DMAX" and row["sample"] == "NED4-1"
+        assert '"verwey_remanence_loss"' in row["description"]
+        # a curve with no transition is not offered
+        view.set_parameters(background=(200, 250), excluded=(210, 240))
+        assert view.save.button.disabled and "no clear Verwey transition" in view.save.note.object
+
     def test_the_curie_estimate_to_save_is_picked_heating_first(self, tmp_path):
         d = str(tmp_path / "RMB")
         shutil.copytree(EXAMPLE, d)
@@ -788,13 +805,14 @@ class TestSpecimenSave:
             warnings.simplefilter("error")                      # the specimen-name fallback must not leak out
             view.save.save()
         table = read_table(os.path.join(d, "specimens.txt"))
-        row = table[table["specimen"] == specimen].iloc[0]
+        row = table[(table["specimen"] == specimen) & table["critical_temp"].notna()].iloc[0]
         assert row["critical_temp"] == pytest.approx(expected) and row["critical_temp_type"] == "Curie"  # kelvin
-        assert "'curie_branch': 'cooling'" in row["description"]
+        assert row["experiments"] == CHI_T and row["method_codes"] == "LP-X-T:SM-1DMAX"
+        assert '"curie_branch": "cooling"' in row["description"]
         lines = view.code.text.splitlines()
         assert lines[-1] == f"contribution.tables['specimens'].write_magic_file(dir_path='{d}')"
         assert f"    '{CHI_T}'," in lines and "    branch='cooling'," in lines
-        assert "1 row updated" in view.save.note.object
+        assert "1 row added" in view.save.note.object
         # a branch switched off leaves the picker: the pick follows
         view.branches.value = ["heating"]
         assert all(label.startswith("heating") for label in view.chosen.options)
@@ -817,11 +835,11 @@ class TestSpecimenSave:
         shutil.copy(os.path.join(ECMB, "measurements.txt"), bare)
         view = HysteresisView(rs.Session(bare))
         assert view.save.button.disabled and "no specimens.txt" in view.save.note.object and "Metadata" in view.save.note.object
-        # a writer that finds no row to write to is reported, not raised, and nothing is written
+        # a writer that finds no row of the specimen to build on is reported, not raised, and nothing is written
         d = str(tmp_path / "ECMB")
         shutil.copytree(ECMB, d)
         table = read_table(os.path.join(d, "specimens.txt"))
-        table = table[table["experiments"] != ECMB_BACKFIELD]
+        table = table[table["specimen"] != "NED1-5c"]
         table.to_csv(os.path.join(d, "specimens.txt"), sep="\t", index=False)
         with open(os.path.join(d, "specimens.txt")) as f:
             body = f.read()
@@ -831,7 +849,7 @@ class TestSpecimenSave:
         view = BackfieldView(s)
         assert not view.save.button.disabled
         assert view.save.save() is None
-        assert "Not saved:" in view.save.note.object and "no specimens row matches" in view.save.note.object
+        assert "Not saved:" in view.save.note.object and "not found in the specimens table" in view.save.note.object
         assert not os.path.exists(os.path.join(d, "backup_before_pmagpy_rockmag"))
         assert not os.path.exists(os.path.join(d, "specimens.py"))
 

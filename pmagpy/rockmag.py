@@ -5927,6 +5927,10 @@ def process_hyst_loops(
     return results_df
 
 
+# method code of the specimens rows that carry hysteresis parameters
+HYST_METHOD_CODES = 'LP-HYS'
+
+
 def add_hyst_stats_to_specimens_table(specimens_df, hyst_results, overwrite=True,
                                       exclude_open=False):
     '''
@@ -5969,9 +5973,13 @@ def add_hyst_stats_to_specimens_table(specimens_df, hyst_results, overwrite=True
     Returns
     -------
     specimens_df : pandas.DataFrame
-        A new DataFrame with hysteresis results added.
-        If a specimen has multiple experiments, its row is duplicated
-        so that each experiment gets its own row.
+        A new DataFrame with hysteresis results added. The results go to
+        the row whose 'experiments' cell names the loop's experiment, which
+        gets the method code LP-HYS. When there is no such row (or
+        overwrite is False) a row is added for the experiment, carrying the
+        specimen's identity columns (specimen, sample, citations, ...) but
+        none of the method codes, description or results of its other
+        rows.
 
     Raises
     ------
@@ -6052,37 +6060,19 @@ def add_hyst_stats_to_specimens_table(specimens_df, hyst_results, overwrite=True
         # matching rather than exact equality
         mask = _match_specimen_rows(specimens_df, experiment_name, None)
 
-        if overwrite:
-            if not mask.any():
-                # no row for this experiment — create one from specimen template
-                spec_mask = specimens_df['specimen'] == specimen_name
-                if spec_mask.any():
-                    new_row = specimens_df.loc[spec_mask].iloc[0].copy()
-                else:
-                    new_row = pd.Series(dtype='object')
-                    new_row['specimen'] = specimen_name
-                new_row['experiments'] = experiment_name
-                specimens_df = pd.concat(
-                    [specimens_df, new_row.to_frame().T],
-                    ignore_index=True,
-                )
-                mask = _match_specimen_rows(specimens_df, experiment_name,
-                                            None)
+        if overwrite and mask.any():
             ipos = mask.values.nonzero()[0][0]
         else:
-            # overwrite=False: leave existing row alone, always add a new row
-            spec_mask = specimens_df['specimen'] == specimen_name
-            if spec_mask.any():
-                new_row = specimens_df.loc[spec_mask].iloc[0].copy()
-            else:
-                new_row = pd.Series(dtype='object')
-                new_row['specimen'] = specimen_name
-            new_row['experiments'] = experiment_name
-            specimens_df = pd.concat(
-                [specimens_df, new_row.to_frame().T],
-                ignore_index=True,
-            )
+            # no row for this experiment (or overwrite=False): add one that
+            # carries the specimen's identity columns only, so the
+            # hysteresis results are not mixed with another row's results,
+            # method codes or description
+            specimens_df = _append_specimen_row(
+                specimens_df, _specimen_identity_row(specimens_df, specimen_name,
+                                                     experiment_name, HYST_METHOD_CODES,
+                                                     require_specimen=False))
             ipos = len(specimens_df) - 1
+        _set_row_method_codes(specimens_df, ipos, HYST_METHOD_CODES)
 
         # write MagIC columns (Ms and Mr go to the columns for this row's
         # magnetization unit); optionally withhold the slope-dependent
@@ -7830,7 +7820,8 @@ def curie_temperature_estimates(
         One row per (branch, method) with columns ``specimen``,
         ``experiment``, ``branch``, ``method``, ``curie_temp``,
         ``curie_temp_stderr``, ``temp_unit``, ``params`` (dict of
-        method-specific parameters), and ``notes``. With
+        method-specific parameters), ``notes`` and ``data_type``
+        ('susceptibility' or 'magnetization'). With
         ``return_method_results=True``, additionally the per-(branch,
         method) result dicts.
     """
@@ -7968,6 +7959,7 @@ def curie_temperature_estimates(
                 "temp_unit": temp_unit,
                 "params": params,
                 "notes": notes,
+                "data_type": data_type,
             })
             if print_estimates and np.isfinite(curie_temp):
                 stderr_text = (f" ± {stderr:.1f}" if np.isfinite(stderr) else "")
@@ -7977,7 +7969,7 @@ def curie_temperature_estimates(
 
     estimates = pd.DataFrame(rows, columns=[
         "specimen", "experiment", "branch", "method", "curie_temp",
-        "curie_temp_stderr", "temp_unit", "params", "notes",
+        "curie_temp_stderr", "temp_unit", "params", "notes", "data_type",
     ])
     if return_method_results:
         return estimates, method_results
@@ -8446,33 +8438,85 @@ def curie_inverse_susceptibility_interactive(
     return None
 
 
+# MagIC statistical-method codes of the Curie-temperature estimators; the
+# Landau fit has one only when it extrapolates from below Tc
+_CURIE_SM_CODES = {
+    "inflection": "SM-1DMAX",
+    "max_curvature": "SM-2DMAX",
+    "two_tangent": "SM-2TAN",
+    "inverse_susceptibility": "SM-EXT-LIN",
+    "ms_squared_extrapolation": "SM-EXT-NL2",
+    "landau": None,
+}
+# MagIC laboratory-protocol codes by thermomagnetic data type
+_THERMOMAG_LP_CODES = {"susceptibility": "LP-X-T", "magnetization": "LP-MST"}
+
+
+def _curie_method_codes(row, protocol_code=None):
+    """Colon-delimited method codes for one row of curie_temperature_estimates."""
+    if protocol_code is None:
+        data_type = row.get("data_type") if hasattr(row, "get") else None
+        if data_type not in _THERMOMAG_LP_CODES:
+            # estimates tables from before the data_type column: only the
+            # methods that apply to one data type tell it
+            data_type = {"inverse_susceptibility": "susceptibility",
+                         "ms_squared_extrapolation": "magnetization"}.get(row["method"])
+        protocol_code = _THERMOMAG_LP_CODES.get(data_type)
+    sm_code = _CURIE_SM_CODES.get(row["method"])
+    params = row["params"] if isinstance(row["params"], dict) else {}
+    if row["method"] == "landau" and params.get("extrapolation"):
+        sm_code = "SM-EXT-NL2"
+    return ":".join(code for code in (protocol_code, sm_code) if code)
+
+
 def add_curie_estimates_to_specimens_table(
     specimens_df,
     experiment_name,
     estimates,
     method="inflection",
     branch="heating",
-    critical_temp_type="Curie",
+    critical_temp_type=None,
+    protocol_code=None,
 ):
     """
-    Write a Curie temperature estimate to a MagIC specimens table.
+    Return a copy of the specimens table with a Curie temperature estimate added.
 
-    Sets ``critical_temp`` (in Kelvin, per the MagIC data model) and
-    ``critical_temp_type`` (controlled vocabulary; 'Curie' by default) for
-    the rows whose ``experiments`` column matches ``experiment_name``, and
-    records the estimation method, branch, uncertainty, and the temperature
-    interval(s) the estimate was computed over in the ``description`` column
-    so the processing choice is archived with the result. The intervals are
-    written in Kelvin, like ``critical_temp``: ``curie_fit_range_K`` for the
-    fitted methods (inverse susceptibility, Landau, Ms^2 extrapolation),
+    The estimate is written to a row keyed to the experiment: the row of
+    the experiment that holds an earlier save of the same method and
+    branch (which is replaced), else a row of the experiment that holds no
+    critical temperature or estimation method yet, else a new row carrying
+    the specimen's identity columns (specimen, sample, citations, ...) but
+    none of the method codes, description or results of its other rows.
+    Estimates by different methods or of different branches therefore go to
+    separate rows and never replace one another, and a row whose
+    ``critical_temp_type`` differs is not overwritten.
+
+    The row gets ``critical_temp`` (in Kelvin, per the MagIC data model),
+    ``critical_temp_type`` and the method codes of the protocol (LP-X-T for
+    susceptibility, LP-MST for magnetization, or ``protocol_code``) and of
+    the estimator: SM-1DMAX (inflection, the maximum of the first
+    derivative), SM-2DMAX (maximum curvature), SM-2TAN (two tangents),
+    SM-EXT-NL2 (Ms^2 extrapolation, and the Landau fit when it extrapolates
+    from below Tc) and SM-EXT-LIN (Curie-Weiss). The method, branch,
+    uncertainty and the temperature interval(s) the estimate was computed
+    over go to the JSON part of ``description`` ('text | JSON'), in Kelvin
+    like ``critical_temp``: ``curie_fit_range_K`` for the fitted methods,
     ``curie_lower_tangent_range_K`` and ``curie_upper_tangent_range_K`` for
     the two-tangent method, and ``curie_t_range_K`` for the derivative
-    methods when a ``t_range`` was given. Updates ``specimens_df`` in place.
+    methods when a ``t_range`` was given.
+
+    The Curie-Weiss intercept is the paramagnetic Curie temperature theta,
+    not a transition temperature, so it is written to the description
+    (``curie_weiss_theta_K``) with SM-EXT-LIN and ``critical_temp`` is left
+    empty, unless ``critical_temp_type`` is given.
+
+    Estimates the estimator itself flags as unreliable (the
+    ``reliable`` column of ``curie_temperature_estimates``) are refused.
 
     Parameters
     ----------
     specimens_df : pandas.DataFrame
-        MagIC specimens table (with an 'experiments' column).
+        MagIC specimens table.
     experiment_name : str
         Experiment the estimate belongs to.
     estimates : pandas.DataFrame
@@ -8482,7 +8526,25 @@ def add_curie_estimates_to_specimens_table(
     branch : str, optional
         Which branch's estimate to write (default 'heating').
     critical_temp_type : str, optional
-        MagIC controlled-vocabulary temperature type (default 'Curie').
+        MagIC controlled-vocabulary temperature type. Default None: 'Curie',
+        or no critical temperature for the Curie-Weiss theta.
+    protocol_code : str, optional
+        Laboratory-protocol method code of the experiment (e.g. 'LP-IMT'
+        for an induced-magnetization run). Default None: LP-X-T for
+        susceptibility and LP-MST for magnetization data.
+
+    Returns
+    -------
+    pandas.DataFrame
+        A new specimens table with the estimate recorded; the input is not
+        modified.
+
+    Raises
+    ------
+    ValueError
+        If the estimates table has no such estimate, the estimate is NaN or
+        flagged unreliable, or the row holding an earlier save of it has a
+        different critical_temp_type.
     """
     selection = estimates[(estimates["method"] == method)
                           & (estimates["branch"] == branch)]
@@ -8493,67 +8555,51 @@ def add_curie_estimates_to_specimens_table(
         )
     row = selection.iloc[0]
     if not np.isfinite(row["curie_temp"]):
+        reason = row.get("warning") if "warning" in row.index else None
         raise ValueError(
             f"the {method}/{branch} estimate is NaN; nothing to write"
+            + (f" ({reason})" if isinstance(reason, str) and reason else "")
+        )
+    if "reliable" in row.index and not bool(row["reliable"]):
+        raise ValueError(
+            f"the {method}/{branch} estimate is flagged unreliable "
+            f"({row.get('warning', '')}); it was not written"
         )
 
     curie_temp_K = float(
         convert_temperature(np.array([row["curie_temp"]]),
                             row["temp_unit"], "K")[0]
     )
+    if critical_temp_type is None and method != "inverse_susceptibility":
+        critical_temp_type = "Curie"
+    method_codes = _curie_method_codes(row, protocol_code)
 
-    if "critical_temp" not in specimens_df.columns:
-        specimens_df["critical_temp"] = np.nan
-    for column_name in ("critical_temp_type", "description"):
-        if column_name not in specimens_df.columns:
-            specimens_df[column_name] = pd.Series(
-                [None] * len(specimens_df), dtype=object
-            )
-        elif specimens_df[column_name].dtype != object:
-            specimens_df[column_name] = specimens_df[column_name].astype(object)
+    specimens_df = specimens_df.copy()
+    specimens_df, position = _critical_temp_row(
+        specimens_df, experiment_name, row.get("specimen"), method_codes,
+        critical_temp_type,
+        lambda data: data.get("curie_method") == method and data.get("curie_branch") == branch)
 
-    # match on the experiments column (which may hold colon-delimited lists
-    # of experiment names in real contributions), falling back to the
-    # specimen name recorded in the estimates table; exact/token matching is
-    # used rather than substring matching so that an experiment name cannot
-    # match a longer sibling name (e.g., '...-MST-1' matching '...-MST-10')
-    if "experiments" in specimens_df.columns:
-        experiments_column = specimens_df["experiments"]
-        target = (experiments_column == experiment_name).fillna(
-            False).to_numpy(dtype=bool)
-        if not target.any():
-            target = np.array([
-                isinstance(cell, str) and experiment_name in cell.split(":")
-                for cell in experiments_column
-            ])
+    if "critical_temp" in specimens_df.columns:
+        specimens_df["critical_temp"] = pd.to_numeric(specimens_df["critical_temp"], errors="coerce")
     else:
-        target = np.zeros(len(specimens_df), dtype=bool)
-    if not target.any() and row["specimen"]:
-        target = (specimens_df["specimen"] == row["specimen"]).fillna(
-            False).to_numpy(dtype=bool)
-        if target.any():
-            warnings.warn(
-                f"experiment '{experiment_name}' not found in the specimens "
-                f"table's experiments column; falling back to matching "
-                f"specimen '{row['specimen']}', which writes the estimate to "
-                f"all {int(target.sum())} row(s) for that specimen. Check "
-                f"that the experiment name matches the specimens table.",
-                UserWarning,
-                stacklevel=2,
-            )
-    if not target.any():
-        raise ValueError(
-            f"experiment '{experiment_name}' (and specimen "
-            f"'{row['specimen']}') not found in the specimens table"
-        )
-    specimens_df.loc[target, "critical_temp"] = curie_temp_K
-    specimens_df.loc[target, "critical_temp_type"] = critical_temp_type
+        specimens_df["critical_temp"] = np.nan
+    if "critical_temp_type" not in specimens_df.columns:
+        specimens_df["critical_temp_type"] = pd.Series([None] * len(specimens_df), dtype=object)
+    specimens_df["critical_temp_type"] = specimens_df["critical_temp_type"].astype(object)
+    if critical_temp_type is not None:
+        specimens_df.iloc[position, specimens_df.columns.get_loc("critical_temp")] = curie_temp_K
+        specimens_df.iloc[position, specimens_df.columns.get_loc("critical_temp_type")] = critical_temp_type
+    _set_row_method_codes(specimens_df, position, method_codes)
 
     curie_description = {
         "curie_method": method,
         "curie_branch": branch,
-        "curie_temp_K": round(curie_temp_K, 2),
     }
+    if critical_temp_type is None:
+        curie_description["curie_weiss_theta_K"] = round(curie_temp_K, 2)
+    else:
+        curie_description["curie_temp_K"] = round(curie_temp_K, 2)
     if np.isfinite(row["curie_temp_stderr"]):
         curie_description["curie_temp_stderr"] = round(
             float(row["curie_temp_stderr"]), 2
@@ -8579,28 +8625,93 @@ def add_curie_estimates_to_specimens_table(
         curie_description[description_key] = [
             round(float(value), 2) for value in interval_K
         ]
+    _write_description_record(specimens_df, position, curie_description)
+    return specimens_df
 
-    # merge with any existing description without destroying it: a dict
-    # literal is updated in place, while free text is preserved and the
-    # Curie results appended after it
-    existing = specimens_df.loc[target, "description"].iloc[0]
-    prefix = ""
-    description_dict = {}
-    if isinstance(existing, str) and existing.strip():
-        try:
-            parsed = ast.literal_eval(existing)
-            if isinstance(parsed, dict):
-                description_dict = parsed
-            else:
-                prefix = existing.strip()
-        except (ValueError, SyntaxError):
-            prefix = existing.strip()
-    description_dict.update(curie_description)
-    new_description = str(description_dict)
-    if prefix:
-        new_description = f"{prefix}; {new_description}"
-    specimens_df.loc[target, "description"] = new_description
-    return
+
+def add_verwey_to_specimens_table(specimens_df, experiment_name, specimen_name,
+                                  verwey_temp, remanence_loss=None, curve="LP-FC",
+                                  r_squared=None, parameters=None):
+    """
+    Return a copy of the specimens table with a Verwey transition temperature added.
+
+    The estimate (e.g. from ``verwey_estimate`` or ``calc_verwey_estimate``)
+    is written to a row keyed to the experiment, chosen as for
+    ``add_curie_estimates_to_specimens_table``: the row holding an earlier
+    save of a Verwey estimate from the same curve (replaced), else a row of
+    the experiment with no critical temperature or estimation method yet,
+    else a new row carrying the specimen's identity columns. The row gets
+    ``critical_temp`` (K), ``critical_temp_type`` 'Verwey' and the method
+    codes of the curve (LP-FC or LP-ZFC) and SM-1DMAX: the transition
+    temperature is the extremum of the background-subtracted first
+    derivative dM/dT. The remanence loss, the fit r^2 and the fit
+    parameters go to the JSON part of ``description``, since the MagIC
+    specimens table has no column for them. A row whose
+    ``critical_temp_type`` is not 'Verwey' is never overwritten.
+
+    Parameters
+    ----------
+    specimens_df : pandas.DataFrame
+        MagIC specimens table.
+    experiment_name : str
+        Experiment (the FC or ZFC warming curve) the estimate belongs to.
+    specimen_name : str
+        Specimen of the experiment.
+    verwey_temp : float
+        Verwey transition temperature, in kelvin.
+    remanence_loss : float, optional
+        Remanence lost across the transition, in the unit of the curve.
+    curve : {'LP-FC', 'LP-ZFC'}, optional
+        Method code of the curve (default 'LP-FC').
+    r_squared : float, optional
+        r^2 of the background fit.
+    parameters : dict, optional
+        The fit's parameters (background and excluded temperature ranges,
+        polynomial degree), recorded as given.
+
+    Returns
+    -------
+    pandas.DataFrame
+        A new specimens table with the estimate recorded; the input is not
+        modified.
+
+    Raises
+    ------
+    ValueError
+        If verwey_temp is not a positive finite temperature, or curve is
+        not LP-FC or LP-ZFC.
+    """
+    if curve not in ("LP-FC", "LP-ZFC"):
+        raise ValueError("curve must be 'LP-FC' or 'LP-ZFC'")
+    verwey_temp = float(verwey_temp)
+    if not (np.isfinite(verwey_temp) and verwey_temp > 0):
+        raise ValueError(f"the Verwey temperature must be a positive finite value in K, not {verwey_temp}")
+    method_codes = f"{curve}:SM-1DMAX"
+
+    specimens_df = specimens_df.copy()
+    specimens_df, position = _critical_temp_row(
+        specimens_df, experiment_name, specimen_name, method_codes, "Verwey",
+        lambda data: data.get("verwey_curve") == curve)
+    if "critical_temp" in specimens_df.columns:
+        specimens_df["critical_temp"] = pd.to_numeric(specimens_df["critical_temp"], errors="coerce")
+    else:
+        specimens_df["critical_temp"] = np.nan
+    if "critical_temp_type" not in specimens_df.columns:
+        specimens_df["critical_temp_type"] = pd.Series([None] * len(specimens_df), dtype=object)
+    specimens_df["critical_temp_type"] = specimens_df["critical_temp_type"].astype(object)
+    specimens_df.iloc[position, specimens_df.columns.get_loc("critical_temp")] = verwey_temp
+    specimens_df.iloc[position, specimens_df.columns.get_loc("critical_temp_type")] = "Verwey"
+    _set_row_method_codes(specimens_df, position, method_codes)
+
+    record = {"verwey_curve": curve, "verwey_temp_K": round(verwey_temp, 2)}
+    if remanence_loss is not None and np.isfinite(remanence_loss):
+        record["verwey_remanence_loss"] = float(remanence_loss)
+    if r_squared is not None and np.isfinite(r_squared):
+        record["verwey_background_r_squared"] = round(float(r_squared), 4)
+    if parameters:
+        record["verwey_parameters"] = dict(parameters)
+    _write_description_record(specimens_df, position, record)
+    return specimens_df
 
 
 def smooth_moving_average(
@@ -9149,10 +9260,20 @@ def plot_backfield_data(
     return None
 
 
-def add_Bcr_to_specimens_table(specimens_df, experiment_name, Bcr):
+def add_Bcr_to_specimens_table(specimens_df, experiment_name, Bcr, specimen_name=None):
     """
-    Add the Bcr value to the MagIC specimens table
-    the controled vocabulary for backfield derived Bcr is rem_bcr
+    Return a copy of the specimens table with a backfield Bcr added.
+
+    The value goes to ``rem_bcr`` (tesla) of the rows whose 'experiments'
+    cell names the backfield experiment, which get the method code
+    LP-BCR-BF. When no row names the experiment and ``specimen_name`` is
+    given, a row is added for the experiment carrying that specimen's
+    identity columns (specimen, sample, citations, ...) but none of the
+    method codes, description or results of its other rows: a table with
+    one row per specimen, as the PmagPy apps' Metadata page writes, then
+    gains a row for the experiment. The input DataFrame is not modified;
+    assign the return value, e.g.
+    ``specimens = add_Bcr_to_specimens_table(specimens, experiment, Bcr, specimen)``.
 
     Parameters
     ----------
@@ -9161,24 +9282,49 @@ def add_Bcr_to_specimens_table(specimens_df, experiment_name, Bcr):
     experiment_name : str
         The name of the experiment to which the Bcr value belongs
     Bcr : float
-        The Bcr value to be added to the specimens table
+        The Bcr value, in tesla
+    specimen_name : str, optional
+        The specimen of the experiment, needed only when the table has no
+        row for the experiment yet
+
+    Returns
+    -------
+    pandas.DataFrame
+        A new specimens table with the Bcr value recorded.
+
+    Raises
+    ------
+    ValueError
+        If Bcr is not a positive finite number, or if no row names the
+        experiment and no specimen_name is given to add one.
     """
-    # first check if the rem_bcr column exists
-    if 'rem_bcr' not in specimens_df.columns:
-        # add the rem_bcr column to the specimens table
-        specimens_df['rem_bcr'] = np.nan
-    # match with the shared contains-logic so a colon-delimited 'experiments'
-    # cell is found, and fail loudly rather than silently writing nothing
+    if not (np.isfinite(Bcr) and Bcr > 0):
+        raise ValueError(f'Bcr must be a positive finite value in tesla, not {Bcr}')
+    specimens_df = specimens_df.copy()
     mask = _match_specimen_rows(specimens_df, experiment_name, None)
     if not mask.any():
-        raise ValueError(
-            f"no specimens row matches experiment '{experiment_name}'; the "
-            "Bcr value was not recorded. Check the name against the "
-            "specimens table's 'experiments' column.")
-    # add the Bcr value to the specimens table
-    specimens_df.loc[mask, 'rem_bcr'] = Bcr
+        if specimen_name is None:
+            raise ValueError(
+                f"no specimens row matches experiment '{experiment_name}'; the "
+                "Bcr value was not recorded. Check the name against the "
+                "specimens table's 'experiments' column, or pass specimen_name "
+                "to add a row for the experiment.")
+        specimens_df = _append_specimen_row(
+            specimens_df, _specimen_identity_row(specimens_df, specimen_name,
+                                                 experiment_name, BCR_METHOD_CODES))
+        mask = _match_specimen_rows(specimens_df, experiment_name, None)
+    if 'rem_bcr' in specimens_df.columns:
+        specimens_df['rem_bcr'] = pd.to_numeric(specimens_df['rem_bcr'], errors='coerce')
+    else:
+        specimens_df['rem_bcr'] = np.nan
+    specimens_df.loc[mask.to_numpy(), 'rem_bcr'] = float(Bcr)
+    for position in np.flatnonzero(mask.to_numpy()):
+        _set_row_method_codes(specimens_df, position, BCR_METHOD_CODES)
+    return specimens_df
 
-    return
+
+# method code of the specimens rows that carry a backfield Bcr
+BCR_METHOD_CODES = 'LP-BCR-BF'
 
 
 # coercivity spectrum unmixing functions
@@ -13244,6 +13390,137 @@ def _match_specimen_rows(specimens_df, experiment_name, specimen_name):
     return mask
 
 
+# columns that describe a specimen rather than a result: a row added for a
+# new result carries these over from the specimen's existing row and nothing
+# else (method codes, descriptions and result columns belong to the result)
+_SPECIMEN_IDENTITY_COLUMNS = ('specimen', 'sample', 'citations', 'result_quality',
+                              'weight', 'volume', 'geologic_classes',
+                              'geologic_types', 'lithologies')
+
+
+def _merge_method_codes(existing, codes):
+    """Colon-delimited method codes: those in `existing`, then any of `codes`
+    (a colon-delimited string) not already among them."""
+    merged = []
+    for cell in (existing, codes):
+        if cell is None or (isinstance(cell, float) and np.isnan(cell)) or cell is pd.NA:
+            continue
+        for code in str(cell).split(':'):
+            code = code.strip()
+            if code and code not in merged:
+                merged.append(code)
+    return ':'.join(merged)
+
+
+def _specimen_identity_row(specimens_df, specimen_name, experiment_name, method_codes,
+                           require_specimen=True):
+    """A new specimens row for one experiment's result.
+
+    The row takes the identity columns (`_SPECIMEN_IDENTITY_COLUMNS`) of the
+    specimen's first row, never its method codes, description or results,
+    and is keyed to `experiment_name` with `method_codes`. With
+    `require_specimen`, a specimen that has no row in the table raises a
+    ValueError rather than getting a row without its sample and citations.
+    """
+    row = {}
+    own = (specimens_df.loc[specimens_df['specimen'] == specimen_name]
+           if 'specimen' in specimens_df.columns else specimens_df.iloc[:0])
+    if len(own):
+        template = own.iloc[0]
+        row = {col: template[col] for col in _SPECIMEN_IDENTITY_COLUMNS
+               if col in template.index and pd.notna(template[col])}
+    elif require_specimen:
+        raise ValueError(
+            f"specimen '{specimen_name}' not found in the specimens table, so no row can be "
+            f"added for experiment '{experiment_name}'; describe the specimen first")
+    row['specimen'] = specimen_name
+    row['experiments'] = str(experiment_name)
+    row['method_codes'] = method_codes
+    return row
+
+
+def _append_specimen_row(specimens_df, row):
+    """The table with `row` (a dict) appended; text columns stay text."""
+    for col in ('experiments', 'method_codes', 'description'):
+        if col in specimens_df.columns:
+            specimens_df[col] = specimens_df[col].astype(object)
+    return pd.concat([specimens_df, pd.DataFrame([row])], ignore_index=True)
+
+
+def _set_row_method_codes(specimens_df, position, codes):
+    """Add `codes` to the method codes of the row at `position` (in place)."""
+    if 'method_codes' not in specimens_df.columns:
+        specimens_df['method_codes'] = pd.Series([None] * len(specimens_df), dtype=object,
+                                                 index=specimens_df.index)
+    specimens_df['method_codes'] = specimens_df['method_codes'].astype(object)
+    col = specimens_df.columns.get_loc('method_codes')
+    specimens_df.iloc[position, col] = _merge_method_codes(specimens_df.iloc[position, col], codes)
+
+
+def _write_description_record(specimens_df, position, record):
+    """Merge `record` into the JSON part of the description cell at `position`
+    (in place), keeping its free text ('text | JSON' convention)."""
+    if 'description' not in specimens_df.columns:
+        specimens_df['description'] = pd.Series([None] * len(specimens_df), dtype=object,
+                                                index=specimens_df.index)
+    specimens_df['description'] = specimens_df['description'].astype(object)
+    col = specimens_df.columns.get_loc('description')
+    text, data = parse_specimen_description(specimens_df.iloc[position, col])
+    data.update(_to_native_python(record))
+    payload = json.dumps(data)
+    specimens_df.iloc[position, col] = f'{text} | {payload}' if text else payload
+
+
+def _critical_temp_row(specimens_df, experiment_name, specimen_name, method_codes,
+                       critical_temp_type, same_estimate):
+    """Find or add the specimens row for one critical-temperature estimate.
+
+    A row of the experiment is reused when its description shows it holds
+    an earlier save of the same estimate (`same_estimate(description dict)`),
+    or when it holds no critical temperature and no SM- estimation code yet.
+    Otherwise a row is added from the specimen's identity columns, so that
+    a second estimate never replaces the first. An earlier save whose
+    critical_temp_type differs from `critical_temp_type` is not overwritten.
+
+    Returns
+    -------
+    specimens_df, position
+        The table (with any added row) and the position of the row.
+    """
+    if 'experiments' in specimens_df.columns:
+        matches = np.flatnonzero(specimens_df['experiments'].apply(
+            lambda cell: pd.notna(cell) and str(experiment_name) in str(cell).split(':')).to_numpy(dtype=bool))
+    else:
+        matches = np.array([], dtype=int)
+    empty_row = None
+    for position in matches:
+        row = specimens_df.iloc[position]
+        _, data = parse_specimen_description(row.get('description'))
+        old_type = row.get('critical_temp_type')
+        old_type = None if old_type is None or pd.isna(old_type) or str(old_type).strip() == '' else str(old_type)
+        if same_estimate(data):
+            if old_type is not None and critical_temp_type is not None and old_type != critical_temp_type:
+                raise ValueError(
+                    f"the row of experiment '{experiment_name}' that holds this estimate has "
+                    f"critical_temp_type '{old_type}', not '{critical_temp_type}'; it was not overwritten")
+            return specimens_df, int(position)
+        has_temp = pd.notna(pd.to_numeric(pd.Series([row.get('critical_temp')]), errors='coerce').iloc[0])
+        has_estimate = any(code.strip().startswith('SM-')
+                           for code in str(row.get('method_codes', '')).split(':'))
+        if empty_row is None and not has_temp and old_type is None and not has_estimate:
+            empty_row = int(position)
+    if empty_row is not None:
+        return specimens_df, empty_row
+    if specimen_name is None or (isinstance(specimen_name, float) and np.isnan(specimen_name)) \
+            or str(specimen_name) == '':
+        raise ValueError(
+            f"no row of experiment '{experiment_name}' can take the estimate and no specimen "
+            "name is known to add one")
+    specimens_df = _append_specimen_row(
+        specimens_df, _specimen_identity_row(specimens_df, specimen_name, experiment_name, method_codes))
+    return specimens_df, len(specimens_df) - 1
+
+
 def add_unmixing_to_specimens_table(specimens_df, components_df, mode='rows'):
     """
     Record coercivity unmixing results in a MagIC specimens table.
@@ -13368,7 +13645,11 @@ def add_unmixing_to_specimens_table(specimens_df, components_df, mode='rows'):
             lambda cell: bool(set(str(cell).split(':')) & processed_set))
         is_previous = is_previous & in_processed
     kept = specimens_df.loc[~is_previous]
-    return pd.concat([kept, pd.DataFrame(new_rows)], ignore_index=True)
+    combined = pd.concat([kept, pd.DataFrame(new_rows)], ignore_index=True)
+    if 'rem_n_comp' in combined.columns:
+        combined['rem_n_comp'] = pd.to_numeric(
+            combined['rem_n_comp'], errors='coerce').round().astype('Int64')
+    return combined
 
 
 # Day plot functions

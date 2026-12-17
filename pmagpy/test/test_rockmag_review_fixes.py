@@ -69,3 +69,129 @@ class TestHysteresisMeasuredBranches:
             grid, _ = rmag.build_symmetric_hyst_grid(upper, lower)
             assert bool(np.min(np.abs(grid)) == 0.0) == has_zero
             assert np.min(np.abs(grid[:, None] - fields[None, :]), axis=1).max() < 1e-9
+
+
+# ---------------------------------------------------------------------------
+# MagIC specimens-table writers
+# ---------------------------------------------------------------------------
+
+def _method_code_vocabulary():
+    import json
+    import os
+    path = os.path.join(os.path.dirname(rmag.__file__), 'data_model', 'method_codes.json')
+    codes = set()
+
+    def walk(node):
+        if isinstance(node, dict):
+            if 'code' in node:
+                codes.add(node['code'])
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+    with open(path) as f:
+        walk(json.load(f))
+    return codes
+
+
+def _one_row_table():
+    """One row per specimen, as the apps' Metadata page writes it, with a
+    Verwey result already on the row."""
+    return pd.DataFrame({'specimen': ['sp1'], 'sample': ['s1'], 'citations': ['This study'],
+                         'method_codes': ['LP-NOMAG'], 'description': ['pmag core chip'],
+                         'critical_temp': [117.9], 'critical_temp_type': ['Verwey']})
+
+
+def _curie_estimates():
+    T = np.linspace(20, 700, 341)
+    M = np.where(T < 580, np.sqrt(np.clip(1 - (T + 273.15) / (580 + 273.15), 0, None)), 0.0) + 0.01
+    experiment = pd.DataFrame({'meas_temp': np.concatenate([T, T[::-1]]) + 273.15,
+                               'magn_mass': np.concatenate([M, M[::-1]]),
+                               'specimen': 'sp1', 'experiment': 'sp1-LP-MST-1'})
+    return _quiet(rmag.curie_temperature_estimates, experiment, magnetic_column='magn_mass',
+                  methods=('inflection', 'max_curvature'))
+
+
+class TestSpecimensTableWriters:
+    def test_hysteresis_row_carries_identity_only(self):
+        table = _one_row_table()
+        results = {'specimen': 'sp1', 'experiment': 'sp1-LP-HYS-1', 'Ms': 1.0, 'Mr': 0.5,
+                   'Bc': 0.02, 'chi_HF': 1e-8, 'magn_unit': 'Am²/kg'}
+        out = rmag.add_hyst_stats_to_specimens_table(table, results)
+        assert out.loc[0, 'critical_temp'] == 117.9 and out.loc[0, 'method_codes'] == 'LP-NOMAG'
+        new = out.iloc[1]
+        assert new['experiments'] == 'sp1-LP-HYS-1' and new['method_codes'] == 'LP-HYS'
+        assert new['sample'] == 's1' and new['citations'] == 'This study'
+        assert pd.isna(new['critical_temp']) and pd.isna(new['critical_temp_type'])
+        assert 'pmag core chip' not in new['description']
+
+    def test_bcr_adds_an_experiment_row_and_returns_a_copy(self):
+        table = _one_row_table()
+        out = rmag.add_Bcr_to_specimens_table(table, 'sp1-LP-BCR-BF-1', 0.045, specimen_name='sp1')
+        assert 'rem_bcr' not in table.columns and len(table) == 1
+        new = out.iloc[1]
+        assert new['rem_bcr'] == 0.045 and new['method_codes'] == 'LP-BCR-BF'
+        assert new['experiments'] == 'sp1-LP-BCR-BF-1' and pd.isna(new['critical_temp'])
+        with pytest.raises(ValueError, match='no specimens row matches'):
+            rmag.add_Bcr_to_specimens_table(table, 'sp1-LP-BCR-BF-1', 0.045)
+
+    def test_curie_estimates_never_replace_other_results(self):
+        estimates = _curie_estimates()
+        table = _one_row_table()
+        out = rmag.add_curie_estimates_to_specimens_table(table, 'sp1-LP-MST-1', estimates, method='inflection')
+        out = rmag.add_curie_estimates_to_specimens_table(out, 'sp1-LP-MST-1', estimates, method='max_curvature')
+        out = rmag.add_curie_estimates_to_specimens_table(out, 'sp1-LP-MST-1', estimates, method='inflection')
+        assert out.loc[0, 'critical_temp'] == 117.9 and out.loc[0, 'critical_temp_type'] == 'Verwey'
+        assert len(out) == 3
+        assert list(out.loc[1:, 'method_codes']) == ['LP-MST:SM-1DMAX', 'LP-MST:SM-2DMAX']
+        assert (out.loc[1:, 'critical_temp_type'] == 'Curie').all()
+        inflection = estimates.set_index(['method', 'branch']).loc[('inflection', 'heating'), 'curie_temp']
+        assert out.loc[1, 'critical_temp'] == pytest.approx(inflection + 273.15)
+        # the row of an earlier save is not given another type
+        with pytest.raises(ValueError, match="critical_temp_type 'Curie'"):
+            rmag.add_curie_estimates_to_specimens_table(out, 'sp1-LP-MST-1', estimates, method='inflection',
+                                                        critical_temp_type='Hopkinson')
+
+    def test_curie_weiss_theta_is_not_a_critical_temperature(self):
+        T = np.linspace(600, 700, 51)
+        theta = 585.0
+        chi = 1.0 / (1e3 * (T - theta))
+        experiment = pd.DataFrame({'meas_temp': T + 273.15, 'susc_chi_mass': chi,
+                                   'specimen': 'sp1', 'experiment': 'sp1-LP-X-T-1'})
+        estimates = _quiet(rmag.curie_temperature_estimates, experiment, branches=('heating',),
+                           methods=('inverse_susceptibility',), remove_holder=False,
+                           method_kwargs={'inverse_susceptibility': {'fit_range': (600, 700)}})
+        out = rmag.add_curie_estimates_to_specimens_table(_one_row_table(), 'sp1-LP-X-T-1', estimates,
+                                                          method='inverse_susceptibility')
+        new = out.iloc[1]
+        assert pd.isna(new['critical_temp']) and new['method_codes'] == 'LP-X-T:SM-EXT-LIN'
+        _, record = rmag.parse_specimen_description(new['description'])
+        assert record['curie_weiss_theta_K'] == pytest.approx(theta + 273.15, abs=0.01)
+
+    def test_verwey_writer(self):
+        out = rmag.add_verwey_to_specimens_table(_one_row_table().assign(critical_temp=np.nan, critical_temp_type=None),
+                                                 'sp1-LP-FC-1', 'sp1', 119.5, remanence_loss=0.3, curve='LP-FC')
+        new = out.iloc[1]
+        assert new['critical_temp'] == 119.5 and new['critical_temp_type'] == 'Verwey'
+        assert new['method_codes'] == 'LP-FC:SM-1DMAX' and new['experiments'] == 'sp1-LP-FC-1'
+        assert 'remanence_loss' not in out.columns
+        with pytest.raises(ValueError):
+            rmag.add_verwey_to_specimens_table(_one_row_table(), 'sp1-LP-FC-1', 'sp1', np.nan)
+
+    def test_codes_written_are_magic_method_codes(self):
+        vocabulary = _method_code_vocabulary()
+        written = {rmag.HYST_METHOD_CODES, rmag.BCR_METHOD_CODES, 'LP-FC', 'LP-ZFC', 'SM-1DMAX'}
+        written |= set(rmag._THERMOMAG_LP_CODES.values())
+        written |= {code for code in rmag._CURIE_SM_CODES.values() if code} | {'SM-EXT-NL2'}
+        assert written <= vocabulary
+
+    def test_rem_n_comp_is_an_integer(self):
+        components = pd.DataFrame({
+            'experiment': ['e1', 'e1'], 'specimen': ['sp1', 'sp1'], 'method': ['curve', 'curve'], 'component': [1, 2],
+            'n_components': [2, 2], 'r_squared': [0.999, 0.999], 'B_median_mT': [30.0, 300.0],
+            'sd_log': [0.3, 0.2], 'Bcr_mT': [40.0, 40.0], 'proportion': [0.6, 0.4], 'skew': [0.0, 0.0],
+            'B_mean_mT': [30.0, 300.0], 'contribution': [0.6, 0.4], 'location': [1.47, 2.47], 'dp': [0.3, 0.2]})
+        out = _quiet(rmag.add_unmixing_to_specimens_table, _one_row_table(), components)
+        assert str(out['rem_n_comp'].dtype) == 'Int64'
+        assert list(out['rem_n_comp'].dropna()) == [2, 2]

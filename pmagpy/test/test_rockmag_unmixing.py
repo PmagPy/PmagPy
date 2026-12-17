@@ -1119,7 +1119,7 @@ class TestSpecimenStatExport:
         is matched by the experiment substring, not exact equality."""
         specs = pd.DataFrame({
             'specimen': ['S1'], 'experiments': ['S1_LP-BCR-BF:S1_LP-HYS']})
-        rmag.add_Bcr_to_specimens_table(specs, 'S1_LP-BCR-BF', 0.045)
+        specs = rmag.add_Bcr_to_specimens_table(specs, 'S1_LP-BCR-BF', 0.045)
         assert specs.loc[0, 'rem_bcr'] == 0.045
 
     def test_bcr_raises_when_experiment_absent(self):
