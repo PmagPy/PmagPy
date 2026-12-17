@@ -1739,14 +1739,12 @@ class BicepView(LazyView):
                                    f'{shorten(status["cmdstan"] or "", 40)}).</div>')
         elif sys.platform == "emscripten":
             self.install.object = (
-                f'<div style="{MUTED_STYLE}">In the browser BiCEP uses its built-in sampler, which gives the '
-                f'same posterior as Stan, more slowly; the page waits while it runs. Stan runs in a local '
-                f'installation of PmagPy.</div>')
+                f'<div style="{MUTED_STYLE}">In the browser BiCEP uses its built-in sampler; the page waits '
+                f'while it runs. Stan runs in a local installation of PmagPy.</div>')
         else:
             self.install.object = (
                 f'<div style="{MUTED_STYLE}">Stan is not installed, so the built-in sampler is '
-                f'used instead. It needs nothing extra and gives the same posterior, more '
-                f'slowly.<br>To use Stan: <code>{status["hint"]}</code><br>'
+                f'used instead; it needs nothing extra.<br>To use Stan: <code>{status["hint"]}</code><br>'
                 f'({status["reason"]})</div>')
 
     def _sites(self):
