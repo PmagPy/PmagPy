@@ -1786,3 +1786,288 @@ def categories() -> List[str]:
 def describe(key: str) -> StatSpec:
     """The catalogue entry for a statistic, or a minimal placeholder."""
     return CATALOG.get(key, StatSpec(key, key, "Other", ""))
+
+
+# ---------------------------------------------------------------------------
+# Acceptance criteria
+# ---------------------------------------------------------------------------
+#: statistics that carry a sign but are judged by their magnitude. The Arai
+#: curvature k (and k' over the selected segment) is signed by the side of the
+#: data its best-fit circle's centre lies on, i.e. by which way the plot bends
+#: (Paterson, 2011); the published thresholds -- |k'| <= 0.164 (Cromwell et al.,
+#: 2015), 0.270 (the curvature variant Paterson et al., 2014 tested) -- are on the
+#: magnitude, and the legacy Thellier GUI tested abs(k) and abs(k') too.
+#: Testing the signed value let every strongly curved plot of negative k' pass
+#: (PmagPy/PmagPy#246).
+MAGNITUDE_CRITERIA = ("k", "k_prime")
+
+
+@dataclass(frozen=True)
+class Criterion:
+    """One acceptance threshold on one statistic.
+
+    A curvature criterion (:data:`MAGNITUDE_CRITERIA`) is tested on the
+    magnitude of the statistic, so ``Criterion("k_prime", "<=", 0.164)``
+    means |k'| <= 0.164.
+    """
+    key: str
+    operation: str            # '<=', '>=', '=' , '<', '>'
+    value: object             # a number, or True/False for SCAT
+
+    def test(self, stat: Stat) -> Optional[bool]:
+        """True / False, or None when the statistic has no value to test."""
+        if not stat:
+            return None
+        v = stat.value
+        if isinstance(self.value, bool):
+            return bool(v) == bool(self.value)
+        try:
+            v = float(v)
+        except (TypeError, ValueError):
+            return None
+        if self.key in MAGNITUDE_CRITERIA:
+            v = abs(v)
+        op = self.operation
+        if op == "<=":
+            return v <= self.value
+        if op == ">=":
+            return v >= self.value
+        if op == "<":
+            return v < self.value
+        if op == ">":
+            return v > self.value
+        return v == self.value
+
+    def describe(self) -> str:
+        spec = describe(self.key)
+        value = "true" if self.value is True else ("false" if self.value is False else f"{self.value:g}")
+        label = f"|{spec.label}|" if self.key in MAGNITUDE_CRITERIA else spec.label
+        return f"{label} {self.operation} {value}"
+
+
+@dataclass
+class CriteriaSet:
+    """A named set of specimen-, sample- and site-level acceptance criteria.
+
+    The sample and site criteria test the statistics of a group mean (N, N
+    samples, the standard deviation in microtesla and in percent). A level
+    with no criteria gives no verdict (``passed`` None), which is not a
+    failure.
+    """
+    name: str
+    citation: str = ""
+    doi: str = ""
+    description: str = ""
+    specimen: Tuple[Criterion, ...] = ()
+    site: Tuple[Criterion, ...] = ()
+    sample: Tuple[Criterion, ...] = ()
+
+    #: group criteria of which passing either one is enough: the scatter of a
+    #: mean may be small in microtesla *or* as a percentage, as the legacy
+    #: Thellier GUI applies ``int_abs_sigma`` and ``int_abs_sigma_perc``
+    #: (a mean fails only when it fails both that are set), and as Cromwell et
+    #: al. (2015) and Tauxe et al. (2016) state their site limits
+    EITHER = ("sd", "dB_percent")
+
+    def at(self, level: str) -> Tuple[Criterion, ...]:
+        """The criteria of one level: 'specimen', 'sample' or 'site' (a location mean uses 'site')."""
+        if level == "specimen":
+            return self.specimen
+        if level == "sample":
+            return self.sample
+        return self.site
+
+    @property
+    def is_empty(self) -> bool:
+        return not (self.specimen or self.sample or self.site)
+
+    def beta_threshold(self) -> float:
+        """The beta the SCAT box is drawn with: the set's beta upper limit, else 0.1 (SPD)."""
+        for crit in self.specimen:
+            if crit.key == "beta" and crit.operation in ("<=", "<"):
+                return float(crit.value)
+        return 0.1
+
+    def evaluate(self, stats: Dict[str, Stat], level: str = "specimen") -> dict:
+        """Test every criterion; report pass / fail / not applicable with reasons."""
+        rows, failures, not_applicable = [], [], []
+        for crit in self.at(level):
+            stat = stats.get(crit.key, Stat(crit.key, None, State.UNDEFINED, "not computed"))
+            verdict = crit.test(stat)
+            rows.append({"key": crit.key, "criterion": crit.describe(), "value": stat,
+                         "pass": verdict})
+        if level != "specimen":
+            either = [r for r in rows if r["key"] in self.EITHER]
+            if len(either) > 1 and any(r["pass"] is True for r in either):
+                for r in either:
+                    if r["pass"] is False:
+                        r["pass"] = True
+                        r["note"] = "passes on the other scatter criterion"
+        for r in rows:
+            if r["pass"] is False:
+                failures.append(f"{r['criterion']} (got {r['value'].text()})")
+            elif r["pass"] is None:
+                not_applicable.append(f"{r['criterion']} ({r['value'].reason or 'no value'})")
+        passed = None if not rows else all(r["pass"] is not False for r in rows)
+        return {"rows": rows, "passed": passed, "failures": failures,
+                "not_applicable": not_applicable}
+
+    def with_criterion(self, key: str, operation: str, value) -> "CriteriaSet":
+        """A copy with one specimen criterion added or replaced (used for the Ziggie option)."""
+        kept = tuple(c for c in self.specimen if c.key != key)
+        return CriteriaSet(self.name, self.citation, self.doi, self.description,
+                           kept + (Criterion(key, operation, value),), self.site, self.sample)
+
+    def edited(self, name: str = "Edited", specimen=None, sample=None, site=None,
+               description: str = "") -> "CriteriaSet":
+        """A copy with any of the three levels replaced.
+
+        The copy keeps the source's citation only when nothing was changed;
+        once a threshold is edited it is the analyst's set, and its description
+        says what it started from.
+        """
+        spec = tuple(self.specimen if specimen is None else specimen)
+        samp = tuple(self.sample if sample is None else sample)
+        site_ = tuple(self.site if site is None else site)
+        if (spec, samp, site_) == (self.specimen, self.sample, self.site):
+            return self
+        start = f"edited from {self.name}" if not self.is_empty else "set by the analyst"
+        return CriteriaSet(name, "This study", "", description or f"Criteria {start}.",
+                           spec, site_, samp)
+
+
+def _crit(pairs) -> Tuple[Criterion, ...]:
+    return tuple(Criterion(k, op, v) for k, op, v in pairs)
+
+
+#: the statistics a group-level (sample or site) criterion can test
+GROUP_CRITERION_KEYS = ("N", "N_samples", "sd", "dB_percent")
+
+
+def criterion_from_text(key: str, operation: str, value) -> Criterion:
+    """A criterion from text: SCAT takes true/false, every other statistic a number.
+
+    Raises:
+        ValueError: an unknown statistic or operation, or a value that is not a number
+            (or, for a Boolean statistic, not true/false).
+    """
+    if key not in CATALOG:
+        raise ValueError(f"{key!r} is not a statistic")
+    if operation not in ("<=", ">=", "<", ">", "="):
+        raise ValueError(f"{operation!r} is not one of <=, >=, <, >, =")
+    if key == "SCAT":
+        text = str(value).strip().lower()
+        if text not in ("true", "false", "t", "f", "1", "0"):
+            raise ValueError(f"SCAT takes true or false, not {value!r}")
+        return Criterion(key, "=", text in ("true", "t", "1"))
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{describe(key).label}: {value!r} is not a number") from None
+    if not np.isfinite(number):
+        raise ValueError(f"{describe(key).label}: {value!r} is not a finite number")
+    return Criterion(key, operation, number)
+
+
+#: Named criteria sets, each transcribed from its publication. Thresholds for
+#: PICRIT03, SELCRIT2, TTA and TTB and their modified forms are Table 2 of
+#: Paterson et al. (2014), which has no group-level criteria; Leonhardt et al.
+#: (2004a, para. 31) state that ThellierTool supports no criteria on within-site
+#: variation, so TTA and TTB have none here either.
+CRITERIA_SETS: Dict[str, CriteriaSet] = {}
+
+#: the name of the empty set
+NO_CRITERIA = "No criteria"
+
+#: names an earlier session may carry, and the set each now means
+CRITERIA_ALIASES = {"None": NO_CRITERIA, "CCRIT": "Cromwell et al. (2015) Table 1"}
+
+
+def _register(cs: CriteriaSet) -> CriteriaSet:
+    CRITERIA_SETS[cs.name] = cs
+    return cs
+
+
+_register(CriteriaSet(
+    NO_CRITERIA, "", "", "No acceptance criteria: interpretations are listed without verdicts.", (), ()))
+
+_register(CriteriaSet(
+    "Cromwell et al. (2015) Table 1", "Cromwell, Tauxe, Staudigel & Ron (2015), Table 1",
+    "10.1016/j.pepi.2014.12.007",
+    "Calibrated on historic Hawaiian lava flows of known field strength. Gap Max is printed "
+    "'>= 0.60' in Table 1; the text gives it as an upper limit of 0.6.",
+    _crit([("SCAT", "=", True), ("FRAC", ">=", 0.78), ("GAP_MAX", "<=", 0.6), ("beta", "<=", 0.1),
+           ("MAD_Free", "<=", 5), ("DANG", "<=", 10), ("k_prime", "<=", 0.164)]),
+    _crit([("N", ">=", 3), ("sd", "<=", 4.0), ("dB_percent", "<=", 10.0)])))
+
+_register(CriteriaSet(
+    "CCRIT (Tauxe et al., 2016)", "Tauxe, Shaar, Jonestrask, Swanson-Hysell, Minnett, Koppers, "
+    "Constable, Jarboe, Gaastra & Fairchild (2016), Table 2", "10.1002/2016GC006307",
+    "CCRIT as tabulated in Table 2; site: at least three results within 6 uT or 15 % (text "
+    "under Table 2).",
+    _crit([("n", ">=", 4), ("FRAC", ">=", 0.78), ("beta", "<=", 0.1), ("MAD_Free", "<=", 5),
+           ("DANG", "<=", 10), ("n_pTRM", ">=", 2), ("SCAT", "=", True)]),
+    _crit([("N", ">=", 3), ("sd", "<=", 6.0), ("dB_percent", "<=", 15.0)])))
+
+_register(CriteriaSet(
+    "TTA", "Leonhardt, Heunemann & Krasa (2004a), ThellierTool v4.22 class A, as tabulated in "
+    "Paterson et al. (2014) Table 2", "10.1029/2004GC000807",
+    "The ThellierTool class A defaults. No site criteria: ThellierTool has none.",
+    _crit([("n", ">=", 5), ("f", ">=", 0.5), ("beta", "<=", 0.1), ("q", ">=", 5),
+           ("MAD_Anc", "<=", 6), ("alpha", "<=", 15), ("dCK", "<=", 5), ("delta_pal", "<=", 5),
+           ("dTR", "<=", 10), ("delta_t_star", "<=", 3)]), ()))
+
+_register(CriteriaSet(
+    "TTB", "Leonhardt, Heunemann & Krasa (2004a), ThellierTool v4.22 class B, as tabulated in "
+    "Paterson et al. (2014) Table 2", "10.1029/2004GC000807",
+    "The ThellierTool class B defaults. No site criteria: ThellierTool has none.",
+    _crit([("n", ">=", 5), ("f", ">=", 0.3), ("beta", "<=", 0.15), ("q", ">=", 0),
+           ("MAD_Anc", "<=", 15), ("alpha", "<=", 15), ("dCK", "<=", 7), ("delta_pal", "<=", 10),
+           ("dTR", "<=", 20), ("delta_t_star", "<=", 99)]), ()))
+
+_register(CriteriaSet(
+    "TTA (modified)", "Paterson, Tauxe, Biggin, Shaar & Jonestrask (2014), Table 2",
+    "10.1002/2013GC005135",
+    "TTA with thresholds relaxed to the 95th percentile of ideal single-domain behavior. "
+    "Paterson et al. also tested adding |k'| <= 0.270, which can be added in the editor.",
+    _crit([("n", ">=", 5), ("f", ">=", 0.35), ("beta", "<=", 0.1), ("q", ">=", 5),
+           ("MAD_Anc", "<=", 6), ("alpha", "<=", 15), ("dCK", "<=", 7), ("delta_pal", "<=", 10),
+           ("dTR", "<=", 10), ("delta_t_star", "<=", 9)]), ()))
+
+_register(CriteriaSet(
+    "TTB (modified)", "Paterson et al. (2014), Table 2", "10.1002/2013GC005135",
+    "TTB with thresholds relaxed to the 99th percentile of ideal single-domain behavior. "
+    "Paterson et al. also tested adding |k'| <= 0.270, which can be added in the editor.",
+    _crit([("n", ">=", 5), ("f", ">=", 0.35), ("beta", "<=", 0.15), ("q", ">=", 0),
+           ("MAD_Anc", "<=", 15), ("alpha", "<=", 15), ("dCK", "<=", 9), ("delta_pal", "<=", 18),
+           ("dTR", "<=", 20), ("delta_t_star", "<=", 99)]), ()))
+
+_register(CriteriaSet(
+    "PICRIT03", "Kissel & Laj (2004), as tabulated in Paterson et al. (2014) Table 2",
+    "10.1016/j.pepi.2004.06.010",
+    "PICRIT-03, without the alpha' criterion (which needs an independent direction), as "
+    "Paterson et al. (2014) applied it.",
+    _crit([("n", ">=", 4), ("f", ">=", 0.35), ("beta", "<=", 0.1), ("q", ">=", 2),
+           ("MAD_Anc", "<=", 7), ("n_pTRM", ">=", 3), ("DRAT", "<=", 7), ("CDRAT", "<=", 10)]),
+    ()))
+
+_register(CriteriaSet(
+    "PICRIT03 (modified)", "Paterson et al. (2014), Table 2", "10.1002/2013GC005135",
+    "PICRIT-03 with DRAT and CDRAT relaxed to ideal single-domain behavior.",
+    _crit([("n", ">=", 4), ("f", ">=", 0.35), ("beta", "<=", 0.1), ("q", ">=", 2),
+           ("MAD_Anc", "<=", 7), ("n_pTRM", ">=", 3), ("DRAT", "<=", 10), ("CDRAT", "<=", 11)]),
+    ()))
+
+_register(CriteriaSet(
+    "SELCRIT2", "Biggin, Perrin & Dekkers (2007), as tabulated in Paterson et al. (2014) Table 2",
+    "10.1016/j.epsl.2007.03.017", "SELCRIT2 as used for the Thellier database compilations.",
+    _crit([("n", ">=", 4), ("f", ">=", 0.15), ("beta", "<=", 0.1), ("q", ">=", 1),
+           ("MAD_Anc", "<=", 15), ("alpha", "<=", 15), ("DRAT", "<=", 10),
+           ("DRAT_tail", "<=", 10)]), ()))
+
+_register(CriteriaSet(
+    "SELCRIT2 (modified)", "Paterson et al. (2014), Table 2", "10.1002/2013GC005135",
+    "SELCRIT2 with the minimum NRM fraction raised to 0.35.",
+    _crit([("n", ">=", 4), ("f", ">=", 0.35), ("beta", "<=", 0.1), ("q", ">=", 1),
+           ("MAD_Anc", "<=", 15), ("alpha", "<=", 15), ("DRAT", "<=", 10),
+           ("DRAT_tail", "<=", 10)]), ()))
