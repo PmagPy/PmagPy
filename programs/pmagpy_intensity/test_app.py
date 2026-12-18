@@ -15,6 +15,7 @@ import sys
 
 import matplotlib
 import numpy as np
+from pmagpy import pmag
 import pandas as pd
 import pytest
 
@@ -337,7 +338,7 @@ class TestSpecimenView:
             ("E", "W", "N, Up", "S, Down")
         assert [lbl.text for lbl in net.end_labels] == ["N", "E", "S", "W"]
         # the NRM drawn where its geographic direction falls; the fit's symbol rotated with it
-        dec_g, inc_g = pint.drawn_directions(spec, *ps.cart_to_dir(spec.arai.nrm_vectors[0])[:2])
+        dec_g, inc_g = pint.drawn_directions(spec, *pmag.cart2dir(spec.arai.nrm_vectors[0])[:2])
         r = np.sqrt(1.0 - np.sin(np.radians(abs(inc_g[0]))))
         assert net.src.data["x"][0] == pytest.approx(r * np.sin(np.radians(dec_g[0])))
         assert net.src.data["y"][0] == pytest.approx(r * np.cos(np.radians(dec_g[0])))

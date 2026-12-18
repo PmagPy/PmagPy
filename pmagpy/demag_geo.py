@@ -2,8 +2,9 @@
 Spherical geometry for pole maps: an orthographic (globe) projection with
 hemisphere clipping, graticules, small circles and coastline/land assets.
 
-Pure numpy — no cartopy, no shapely — so the same code serves the Bokeh
-views, the matplotlib publication figures, scripts, and a Pyodide build.
+No cartopy and no shapely: numpy and pmag's vector functions, so the same
+code serves the Bokeh views, the matplotlib publication figures, scripts, and
+a Pyodide build.
 Coordinates are longitude/latitude in degrees; projected coordinates are in
 units of the globe radius (the visible hemisphere is the unit disc).
 
@@ -19,6 +20,8 @@ from typing import Iterable, Optional
 
 import numpy as np
 
+from pmagpy import pmag
+
 ASSET_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "maps")
 _EPS = 1e-9
 
@@ -27,33 +30,15 @@ _EPS = 1e-9
 # unit vectors
 # ---------------------------------------------------------------------------
 def unit_vectors(lon, lat) -> np.ndarray:
-    """(n, 3) unit vectors for arrays of longitude/latitude in degrees."""
-    lon = np.radians(np.atleast_1d(np.asarray(lon, dtype=float)))
-    lat = np.radians(np.atleast_1d(np.asarray(lat, dtype=float)))
-    return np.column_stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)])
+    """(n, 3) unit vectors for arrays of longitude/latitude in degrees (``pmag.dir2cart``)."""
+    lon, lat = np.atleast_1d(np.asarray(lon, dtype=float)), np.atleast_1d(np.asarray(lat, dtype=float))
+    return np.asarray(pmag.dir2cart(np.column_stack([lon, lat])), dtype=float).reshape(-1, 3)
 
 
 def lon_lat(vectors) -> tuple[np.ndarray, np.ndarray]:
-    """Longitude (0–360) and latitude in degrees of (n, 3) vectors."""
-    v = np.atleast_2d(np.asarray(vectors, dtype=float))
-    norm = np.linalg.norm(v, axis=1)
-    norm[norm == 0] = 1.0
-    v = v / norm[:, None]
-    lon = np.degrees(np.arctan2(v[:, 1], v[:, 0])) % 360.0
-    lat = np.degrees(np.arcsin(np.clip(v[:, 2], -1.0, 1.0)))
-    return lon, lat
-
-
-def angular_distance(lon1, lat1, lon2, lat2) -> float:
-    """Great-circle distance in degrees between two points."""
-    a = unit_vectors(lon1, lat1)[0]
-    b = unit_vectors(lon2, lat2)[0]
-    return float(np.degrees(np.arccos(np.clip(a @ b, -1.0, 1.0))))
-
-
-def paleolatitude(pole_lon, pole_lat, site_lon, site_lat) -> float:
-    """Paleolatitude of a site for a pole: 90° minus the site–pole distance (negative = southern)."""
-    return 90.0 - angular_distance(pole_lon, pole_lat, site_lon, site_lat)
+    """Longitude (0–360) and latitude in degrees of (n, 3) vectors (``pmag.cart2dir``)."""
+    d = np.asarray(pmag.cart2dir(np.atleast_2d(np.asarray(vectors, dtype=float))), dtype=float).reshape(-1, 3)
+    return d[:, 0] % 360.0, d[:, 1]
 
 
 # ---------------------------------------------------------------------------
@@ -233,17 +218,9 @@ def graticule(lon0: float, lat0: float, step: float = 30.0, resolution: float = 
 
 
 def small_circle(lon: float, lat: float, radius_deg: float, npts: int = 181) -> np.ndarray:
-    """Lon/lat points (npts, 2) of the circle at angular ``radius_deg`` around a point."""
-    c = unit_vectors(lon, lat)[0]
-    helper = np.array([0.0, 0.0, 1.0]) if abs(c[2]) < 0.9 else np.array([1.0, 0.0, 0.0])
-    e1 = np.cross(c, helper)
-    e1 /= np.linalg.norm(e1)
-    e2 = np.cross(c, e1)
-    r = np.radians(radius_deg)
-    t = np.linspace(0, 2 * np.pi, npts)
-    pts = np.cos(r) * c + np.sin(r) * (np.cos(t)[:, None] * e1 + np.sin(t)[:, None] * e2)
-    lo, la = lon_lat(pts)
-    return np.column_stack([lo, la])
+    """Lon/lat points (npts, 2) of the circle at angular ``radius_deg`` around a point (``pmag.circ``)."""
+    lons, lats = pmag.circ(float(lon), float(lat), float(radius_deg), npts)
+    return np.column_stack([np.asarray(lons, dtype=float) % 360.0, lats])
 
 
 def circle_outline(npts: int = 361) -> tuple[np.ndarray, np.ndarray]:

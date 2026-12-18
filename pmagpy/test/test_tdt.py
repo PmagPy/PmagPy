@@ -11,6 +11,7 @@ import shutil
 import tempfile
 
 import numpy as np
+from pmagpy import pmag
 import pandas as pd
 import pytest
 
@@ -240,8 +241,8 @@ class TestConversion:
         # the NRM left is the half sum, the pTRM the half difference
         rows = tdt.read(path).rows
         from pmagpy import pint_stats as ps
-        m1 = ps.dir_to_cart(rows[1].dec, rows[1].inc, rows[1].moment)
-        m2 = ps.dir_to_cart(rows[2].dec, rows[2].inc, rows[2].moment)
+        m1 = np.asarray(pmag.dir2cart([rows[1].dec, rows[1].inc, rows[1].moment])).ravel()
+        m2 = np.asarray(pmag.dir2cart([rows[2].dec, rows[2].inc, rows[2].moment])).ravel()
         assert arai.y[1] == pytest.approx(np.linalg.norm((m1 + m2) / 2), rel=1e-6)
         assert arai.x[1] == pytest.approx(np.linalg.norm((m1 - m2) / 2), rel=1e-6)
 

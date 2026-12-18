@@ -366,9 +366,9 @@ class TestStoredAnisotropy:
         rows, n = [], 0
         for _, (dec, inc) in positions:
             base = np.array([1e-7, -2e-7, 5e-8])
-            arm = k @ ps.dir_to_cart(dec, inc, 1.0) * 5e-5 + base
+            arm = k @ np.asarray(pmag.dir2cart([dec, inc, 1.0])).ravel() * 5e-5 + base
             for vec, field, codes in ((base, 0.0, "LT-AF-Z:LP-AN-ARM"), (arm, 5e-5, "LT-AF-I:LP-AN-ARM")):
-                d, i, m = ps.cart_to_dir(vec)
+                d, i, m = pmag.cart2dir(vec)
                 n += 1
                 rows.append({"specimen": "s1", "method_codes": codes, "dir_dec": d, "dir_inc": i,
                              "magn_moment": m, "treat_dc_field": field, "treat_ac_field": 0.18,
@@ -536,13 +536,6 @@ class TestSiteMeans:
         assert float(row["vadm_sigma"]) == pytest.approx(float(row["vadm"]) * sd / mean, rel=1e-9)
         assert (pd.to_numeric(table["int_n_samples"]) >= 1).all()
         assert (pd.to_numeric(table["int_n_samples"]) <= pd.to_numeric(table["int_n_specimens"])).all()
-
-    def test_the_vdm_is_the_vadm_at_the_dipole_latitude_of_the_inclination(self):
-        # an inclination of I gives the VADM of the dipole latitude atan(tan(I)/2)
-        inc = 60.0
-        plat = math.degrees(math.atan(math.tan(math.radians(inc)) / 2.0))
-        assert pi.vdm(40.0, inc) == pytest.approx(pi.vadm(40.0, plat), rel=1e-12)
-
 
 # ---------------------------------------------------------------------------
 # 12. Microwave data are refused with the reason
@@ -811,8 +804,8 @@ class TestDrawnCoordinates:
             assert z["coordinates"] == pi.COORD_GEOGRAPHIC
             scale = spec.arai.y[0]
             for k, vector in enumerate(spec.arai.nrm_vectors):
-                dec, inc, length = ps.cart_to_dir(vector)
-                expected = ps.dir_to_cart(*geographic[(round(dec, 1), round(inc, 1))], length)
+                dec, inc, length = pmag.cart2dir(vector)
+                expected = np.asarray(pmag.dir2cart([*geographic[(round(dec, 1), round(inc, 1))], length])).ravel()
                 assert z["h_y"][k] == pytest.approx(expected[0] / scale, abs=1e-9)    # north up
                 assert z["h_x"][k] == pytest.approx(expected[1] / scale, abs=1e-9)    # east across
                 assert z["v_y"][k] == pytest.approx(-expected[2] / scale, abs=1e-9)   # up is up

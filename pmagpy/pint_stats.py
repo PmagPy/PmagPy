@@ -37,6 +37,8 @@ from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from pmagpy import pmag
+
 __all__ = [
     "State", "Stat", "ok", "na", "unavailable", "undefined",
     "AraiPoints", "PtrmCheck", "TailCheck", "AdditivityCheck", "Experiment",
@@ -265,15 +267,19 @@ def york_regression(x: np.ndarray, y: np.ndarray) -> dict:
     return out
 
 
+def _directions(vectors: np.ndarray) -> list:
+    """[dec, inc, intensity] of each vector for pmag's functions; a zero vector (a specimen
+    demagnetised to nothing) is [0, 0, 0], which ``pmag.dir2cart`` turns back into zero."""
+    return [[float(x) for x in pmag.cart2dir(vec)] if np.any(vec) else [0.0, 0.0, 0.0]
+            for vec in np.asarray(vectors, dtype=float)]
+
+
 def vector_difference_sum(nrm_vectors: np.ndarray) -> float:
-    """VDS of the whole NRM vector (SPD section 3.3)."""
+    """VDS of the whole NRM vector (SPD section 3.3; ``pmag.dovds``)."""
     v = np.asarray(nrm_vectors, dtype=float)
     if len(v) == 0:
         return np.nan
-    last = float(np.linalg.norm(v[-1]))
-    if len(v) == 1:
-        return last
-    return last + float(np.sum(np.linalg.norm(np.diff(v, axis=0), axis=1)))
+    return float(pmag.dovds(_directions(v)))
 
 
 # ---------------------------------------------------------------------------
@@ -654,51 +660,23 @@ def _angle(a, b) -> float:
     return float(math.degrees(math.atan2(cross, dot)))
 
 
-def cart_to_dir(v) -> Tuple[float, float, float]:
-    """Cartesian (x, y, z) -> (declination, inclination, intensity) in degrees."""
-    v = np.asarray(v, dtype=float)
-    r = float(np.linalg.norm(v))
-    if r == 0:
-        return 0.0, 0.0, 0.0
-    dec = math.degrees(math.atan2(v[1], v[0])) % 360.0
-    inc = math.degrees(math.asin(max(-1.0, min(1.0, v[2] / r))))
-    return dec, inc, r
-
-
-def dir_to_cart(dec: float, inc: float, intensity: float = 1.0) -> np.ndarray:
-    d, i = math.radians(dec), math.radians(inc)
-    return np.array([intensity * math.cos(i) * math.cos(d),
-                     intensity * math.cos(i) * math.sin(d),
-                     intensity * math.sin(i)])
-
-
 def pca(vectors: np.ndarray, anchored: bool = False) -> dict:
-    """Kirschvink (1980) principal component analysis of NRM vectors.
+    """Kirschvink (1980) principal component analysis of NRM vectors (``pmag.domean``, DE-BFL or DE-BFL-A).
 
-    Returns ``dec``, ``inc``, ``mad``, ``direction`` (unit vector),
-    ``center`` (the centre of mass) and the eigenvalues ``tau``.
+    Returns ``dec``, ``inc``, ``mad``, ``direction`` (unit vector) and
+    ``center`` (the centre of mass of the vectors).
     """
     v = np.asarray(vectors, dtype=float)
     n = len(v)
     out = {"dec": np.nan, "inc": np.nan, "mad": np.nan,
-           "direction": np.full(3, np.nan), "center": np.full(3, np.nan), "tau": None, "n": n}
+           "direction": np.full(3, np.nan), "center": np.full(3, np.nan), "n": n}
     if n < 2:
         return out
-    center = v.mean(axis=0)
-    out["center"] = center
-    shifted = v if anchored else v - center
-    t = shifted.T @ shifted
-    tau, vecs = np.linalg.eigh(t)
-    order = np.argsort(tau)[::-1]
-    tau, vecs = tau[order], vecs[:, order]
-    principal = vecs[:, 0]
-    reference = v[0] - v[-1]
-    if np.dot(principal, reference) < 0:
-        principal = -principal
-    total = float(np.sum(tau))
-    mad = math.degrees(math.atan(math.sqrt(max(0.0, (tau[1] + tau[2]) / tau[0])))) if tau[0] > 0 else np.nan
-    dec, inc, _ = cart_to_dir(principal)
-    out.update(dec=dec, inc=inc, mad=mad, direction=principal, tau=tau, total=total)
+    block = [[k] + rec + ["", "g"] for k, rec in enumerate(_directions(v))]
+    fit = pmag.domean(block, 0, n - 1, "DE-BFL-A" if anchored else "DE-BFL")
+    dec, inc = float(fit["specimen_dec"]), float(fit["specimen_inc"])
+    out.update(dec=dec, inc=inc, mad=float(fit["specimen_mad"]), center=v.mean(axis=0),
+               direction=np.asarray(pmag.dir2cart([dec, inc, 1.0]), dtype=float).ravel())
     return out
 
 

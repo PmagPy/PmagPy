@@ -457,7 +457,7 @@ def spd_results(spd_reference):
                 dec, inc = SPD_BLAB_OVERRIDE[name]
             else:
                 vector = np.array([row["B_Lab_x"], row["B_Lab_y"], row["B_Lab_z"]], dtype=float)
-                dec, inc, _ = ps.cart_to_dir(vector)
+                dec, inc, _ = pmag.cart2dir(vector)
             directory = os.path.join(tmp, name.replace("/", "_"))
             data = _spd_specimen(name, dec, inc, directory)
             specimen = list(data.specimens)[0]
@@ -1039,17 +1039,6 @@ class TestNoDataModel2:
 # Derived quantities
 # ---------------------------------------------------------------------------
 class TestDerived:
-    def test_vadm_matches_a_worked_example(self):
-        # 30 uT at the equator: the classic ~1e23 Am^2 axial dipole
-        # 30 uT at the equator is about the present-day axial dipole, 7.8e22 Am^2
-        value = pi.vadm(30.0, 0.0)
-        assert value == pytest.approx(7.76e22, rel=0.01)
-        assert pi.vadm(30.0, 90.0) < value       # the same field at the pole is a weaker dipole
-
-    def test_vdm_uses_the_observed_inclination(self):
-        assert pi.vdm(30.0, 0.0) == pytest.approx(pi.vadm(30.0, 0.0))
-        assert math.isnan(pi.vdm(float("nan"), 10.0))
-
     def test_plot_geometry_is_normalised_by_the_nrm(self, megiddo):
         spec = megiddo.specimens["hz05a1"]
         x, y = pi.arai_xy(spec)

@@ -951,10 +951,10 @@ TENSOR_NET_SIZE = 360
 
 
 def axes_xy(dec, inc):
-    """Equal-area coordinates of axes: every direction flipped into the lower hemisphere first."""
-    dec, inc = np.asarray(dec, float), np.asarray(inc, float)
-    dec = np.where(inc < 0, (dec + 180) % 360, dec)
-    return pmag.dimap_V(dec, np.abs(inc)).T
+    """Equal-area coordinates of axes: every direction flipped into the lower hemisphere first (``pmag.doflip``)."""
+    flipped = np.array([pmag.doflip(float(d), float(i)) for d, i in zip(np.atleast_1d(dec), np.atleast_1d(inc))],
+                       dtype=float).reshape(-1, 2)
+    return pmag.dimap_V(flipped[:, 0], flipped[:, 1]).T
 
 
 def eigenvector_net(tensors: pd.DataFrame, size: int = TENSOR_NET_SIZE, title: str = "eigenvectors of the specimens"):

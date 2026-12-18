@@ -670,7 +670,7 @@ def build_step_table(spec_meas: pd.DataFrame, intensity_col: str,
         temp = to_float(rec.get("treat_temp"), np.nan)
         if np.isnan(temp):
             temp = KELVIN_OFFSET
-        vec = ps.dir_to_cart(dec, inc, moment)
+        vec = _cart(dec, inc, moment)
         pair = ""
         if "LP-PI-TRM-ZI" in cset:
             pair = "ZI"
@@ -748,7 +748,7 @@ def _lab_field(steps: pd.DataFrame, warnings: Optional[list] = None,
             # Counter keeps first-seen order among equal counts, so a tie goes
             # to the orientation measured first
             phi, theta = Counter(known).most_common(1)[0][0]
-            direction = ps.dir_to_cart(phi, theta, 1.0)
+            direction = _cart(phi, theta, 1.0)
         else:
             direction = None
             if warnings is not None:
@@ -917,7 +917,7 @@ def build_arai(steps: pd.DataFrame, warnings: Optional[list] = None) -> Optional
         phi, theta = row.get("field_phi"), row.get("field_theta")
         if phi is None or theta is None or not (np.isfinite(phi) and np.isfinite(theta)):
             return None
-        return ps.dir_to_cart(float(phi), float(theta), 1.0)
+        return _cart(phi, theta, 1.0)
 
     for row in sorted(records, key=lambda r: r["sequence"]):
         vec = np.array([row["x"], row["y"], row["z"]], dtype=float)
@@ -1024,9 +1024,9 @@ def _antiparallel_pairs(steps: pd.DataFrame) -> Dict[float, Tuple[pd.Series, pd.
             continue
         rows = list(group.sort_values("sequence").iterrows())
         first = rows[0][1]
-        d1 = ps.dir_to_cart(first["field_phi"], first["field_theta"], 1.0)
+        d1 = _cart(first["field_phi"], first["field_theta"], 1.0)
         for _, other in rows[1:]:
-            d2 = ps.dir_to_cart(other["field_phi"], other["field_theta"], 1.0)
+            d2 = _cart(other["field_phi"], other["field_theta"], 1.0)
             if float(np.dot(d1, d2)) < -0.9:
                 out[float(temp)] = (first, other)
                 break
@@ -1153,7 +1153,12 @@ def _vector(rec, intensity_column: str = "magn_moment") -> Optional[np.ndarray]:
     mom = to_float(rec.get(intensity_column))
     if np.isnan(dec) or np.isnan(inc) or np.isnan(mom):
         return None
-    return ps.dir_to_cart(dec, inc, mom)
+    return _cart(dec, inc, mom)
+
+
+def _cart(dec, inc, intensity=1.0) -> np.ndarray:
+    """``pmag.dir2cart`` of one direction as a length-3 array."""
+    return np.asarray(pmag.dir2cart([float(dec), float(inc), float(intensity)]), dtype=float).ravel()
 
 
 def _position_index(phi: float, theta: float, n_pos: int = 6) -> Optional[int]:
@@ -2605,15 +2610,15 @@ class PintData:
                     (self.sample_coords.get(name) or self.site_coords.get(self._site_of_sample(name)))
                 if coords and np.isfinite(row["int_abs"]):
                     row["lat"], row["lon"] = coords
-                    row["vadm"] = vadm(row["int_abs"], coords[0])
+                    row["vadm"] = float(pmag.b_vdm(row["int_abs"] * 1e-6, coords[0]))
                     # the dipole moment is linear in B, so its uncertainty is the
                     # moment of the scatter (the legacy GUI's (VADM+ - VADM-)/2)
-                    row["vadm_sigma"] = vadm(row["int_abs_sigma"], coords[0])
+                    row["vadm_sigma"] = float(pmag.b_vdm(row["int_abs_sigma"] * 1e-6, coords[0]))
             inc = site_inc.get(name)
             if inc is not None and np.isfinite(row["int_abs"]):
                 row["vdm_inc"] = inc
-                row["vdm"] = vdm(row["int_abs"], inc)
-                row["vdm_sigma"] = vdm(row["int_abs_sigma"], inc)
+                row["vdm"] = float(pmag.b_vdm(row["int_abs"] * 1e-6, pmag.plat(inc)))
+                row["vdm_sigma"] = float(pmag.b_vdm(row["int_abs_sigma"] * 1e-6, pmag.plat(inc)))
             rows.append(row)
         return pd.DataFrame(rows)
 
@@ -3327,30 +3332,6 @@ class PintData:
 
 # ---------------------------------------------------------------------------
 # Derived quantities
-# ---------------------------------------------------------------------------
-def vadm(b_uT: float, lat: float) -> float:
-    """Virtual axial dipole moment (Am^2) from an intensity and a site latitude."""
-    if not np.isfinite(b_uT) or not np.isfinite(lat):
-        return np.nan
-    b = b_uT * 1e-6
-    colat = math.radians(90.0 - lat)
-    return float(4 * math.pi * (6.371e6 ** 3) * b / (1e-7 * 4 * math.pi)
-                 / math.sqrt(1 + 3 * math.cos(colat) ** 2))
-
-
-def vdm(b_uT: float, inc: float) -> float:
-    """Virtual dipole moment (Am^2) from an intensity and the observed inclination."""
-    if not np.isfinite(b_uT) or not np.isfinite(inc):
-        return np.nan
-    b = b_uT * 1e-6
-    tan_i = math.tan(math.radians(inc))
-    colat = math.atan2(2.0, tan_i) if tan_i != 0 else math.pi / 2
-    return float(4 * math.pi * (6.371e6 ** 3) * b / (1e-7 * 4 * math.pi)
-                 / math.sqrt(1 + 3 * math.cos(colat) ** 2))
-
-
-# ---------------------------------------------------------------------------
-# Plot geometry (shared by every front end)
 # ---------------------------------------------------------------------------
 def arai_xy(spec: PintSpecimen, normalize: bool = True) -> Tuple[np.ndarray, np.ndarray]:
     """The Arai plot points, optionally normalised by the NRM."""

@@ -19,6 +19,7 @@ import math
 import os
 
 import numpy as np
+from pmagpy import pmag
 import pytest
 from scipy.special import betainc
 
@@ -315,7 +316,7 @@ class TestZiggie:
 # ---------------------------------------------------------------------------
 class TestDirectional:
     def test_pca_recovers_a_known_direction(self):
-        direction = ps.dir_to_cart(30.0, 45.0, 1.0)
+        direction = np.asarray(pmag.dir2cart([30.0, 45.0, 1.0])).ravel()
         vectors = np.array([direction * m for m in (1.0, 0.8, 0.6, 0.4, 0.2)])
         free = ps.pca(vectors)
         assert free["dec"] == pytest.approx(30.0)
@@ -323,7 +324,7 @@ class TestDirectional:
         assert free["mad"] == pytest.approx(0.0, abs=1e-6)
 
     def test_alpha_is_zero_when_the_component_goes_to_the_origin(self):
-        direction = ps.dir_to_cart(10.0, -20.0, 1.0)
+        direction = np.asarray(pmag.dir2cart([10.0, -20.0, 1.0])).ravel()
         vectors = np.array([direction * m for m in (1.0, 0.75, 0.5, 0.25)])
         exp = straight_experiment(n=4)
         exp.nrm_vectors = vectors
@@ -349,7 +350,7 @@ class TestDirectional:
 
     def test_they_become_available_once_a_direction_is_supplied(self):
         exp = straight_experiment()
-        exp.chrm = ps.dir_to_cart(90.0, 45.0, 1.0)
+        exp.chrm = np.asarray(pmag.dir2cart([90.0, 45.0, 1.0])).ravel()
         s = ps.directional_statistics(exp, 0, 7)
         assert s["alpha_prime"].is_value
         assert s["CRM_percent"].is_value
@@ -419,7 +420,7 @@ class TestChecks:
         exp = straight_experiment(n=6)
         # the NRM is along -z and so is B_lab, so tilt the NRM to give theta a
         # value in the range where dt* is defined
-        direction = ps.dir_to_cart(0.0, -45.0, 1.0)
+        direction = np.asarray(pmag.dir2cart([0.0, -45.0, 1.0])).ravel()
         exp.nrm_vectors = np.array([direction * m for m in exp.y])
         tail = exp.nrm_vectors[2].copy()
         tail[2] -= 0.05 * abs(tail[2])                    # a tail along the field axis
@@ -428,7 +429,7 @@ class TestChecks:
 
     def test_delta_t_star_needs_a_field_along_a_specimen_axis(self):
         exp = straight_experiment(n=6)
-        exp.blab_orient = ps.dir_to_cart(37.0, 12.0, 1.0)
+        exp.blab_orient = np.asarray(pmag.dir2cart([37.0, 12.0, 1.0])).ravel()
         exp.tail_checks = [ps.TailCheck(i=2, y=exp.y[2], vector=exp.nrm_vectors[2].copy())]
         stat = ps.tail_check_statistics(exp, 0, 5)["delta_t_star"]
         assert stat.state is ps.State.NOT_APPLICABLE

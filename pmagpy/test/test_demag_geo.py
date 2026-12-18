@@ -1,5 +1,6 @@
 """Tests for the orthographic pole-map geometry (pure numpy)."""
 import numpy as np
+from pmagpy import pmag
 import pytest
 
 import pmagpy.demag_geo as geo
@@ -27,16 +28,10 @@ def test_lon_lat_round_trip():
 
 def test_small_circle_has_constant_radius():
     pts = geo.small_circle(30, 40, 10)
-    d = [geo.angular_distance(30, 40, lo, la) for lo, la in pts]
+    d = [pmag.angle([30, 40], [lo, la])[0] for lo, la in pts]
     assert np.allclose(d, 10.0)
     pts = geo.small_circle(0, 89, 5)        # near the pole the helper axis switches
-    assert np.allclose([geo.angular_distance(0, 89, lo, la) for lo, la in pts], 5.0)
-
-
-def test_paleolatitude_sign():
-    assert geo.paleolatitude(0, 90, 45, 30) == pytest.approx(30.0)
-    assert geo.paleolatitude(0, 90, 45, -30) == pytest.approx(-30.0)
-    assert geo.paleolatitude(180, -90, 45, -30) == pytest.approx(30.0)   # a south pole seen as north
+    assert np.allclose([pmag.angle([0, 89], [lo, la])[0] for lo, la in pts], 5.0)
 
 
 def test_project_lines_cuts_at_the_horizon():
