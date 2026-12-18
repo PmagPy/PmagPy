@@ -506,11 +506,13 @@ class InspectorView:
             short = "" if coord == COORDS[self.coord.value] else \
                 f' <span style="color:{WARN_COLOR}">· drawn in {dc.COORD_NAMES[coord]} coordinates: it has no others</span>'
             self.context_pane.object = f'<div style="font-size:.92rem">{place(study, spec)}{short}</div>'
-            self.zij.update(spec, fits, coord, dc.projection_rotation(spec, coord, "ew"), -1, "ew")
-            self.net.update(spec, fits, coord)
-            self.decay.update(spec, fits)
+            drawn = dc.plot_fits(fits)
+            self.zij.update(spec.steps, drawn, coord, dc.projection_rotation(spec.steps, coord, "ew"), -1, "ew",
+                            name=spec.name)
+            self.net.update(spec.steps, drawn, coord)
+            self.decay.update(spec.steps, drawn)
             self.logger.unit = mp.INTENSITY_UNITS[spec.intensity_column]
-            self.logger.rows = step_rows(spec, coord)
+            self.logger.rows = step_rows(spec.steps, coord)
             self.select_step(-1)
             experiment = study.pint.specimens.get(name) if study.pint else None
             self.arai_box.visible = experiment is not None

@@ -19,7 +19,7 @@ from pmagpy.demag import (DemagData, Component, COORD_SPECIMEN, COORD_GEOGRAPHIC
                         zijderveld_xy, fit_line_segment,
                         great_circle_xy, step_label, build_orientation, plane_best_fit_vectors,
                         fisher_means_by_polarity, bingham_mean,
-                        add_transformed_coordinates, unify_polarity, merge_results, carry_metadata,
+                        unify_polarity, merge_results, carry_metadata,
                         trim_to_model, validate_directory, is_metadata_column)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -359,7 +359,9 @@ class TestGeometry:
         spec = dmag.specimens["jm002a1"]
         orient = build_orientation(dmag._table("samples"), "jm002a")
         orient.bed_dip_direction, orient.bed_dip = 45.0, 20.0
-        steps = add_transformed_coordinates(spec.steps.drop(columns=["dec_g", "inc_g", "dec_t", "inc_t"]), orient)
+        meas = dmag._table("measurements")
+        steps = pmag.demag_step_table(meas[meas["specimen"] == "jm002a1"], azimuth=orient.azimuth, dip=orient.dip,
+                                      bed_dip_direction=45.0, bed_dip=20.0)
         row = steps.iloc[2]
         dec_t, inc_t = pmag.dotilt(row["dec_g"], row["inc_g"], 45.0, 20.0)
         np.testing.assert_allclose([row["dec_t"], row["inc_t"]], [dec_t, inc_t], atol=1e-6)

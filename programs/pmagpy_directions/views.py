@@ -19,7 +19,8 @@ from pmagpy_app_magic_tools import magic_project as mp
 from pmagpy.pmagplotlib_interactive import DecayPlot, StepEqualAreaPlot, ZijderveldPlot
 
 from pmagpy_panel.logger import StepLogger, step_rows, valid_widths
-from pmagpy_panel import tiling
+from pmagpy_panel import code, tiling
+from . import showcode
 from pmagpy_panel.widgets import HeightSplitter, Hotkeys, LayoutHold, TileCanvas
 from .plots import DirectionsPlot, PoleMapPlot
 from .session import REDO_NAME, AUTOSAVE_NAME, LAYOUT_FILE, RECENT_FILE, Session, env
@@ -476,6 +477,9 @@ class SpecimenView:
         self.mad_note = pn.pane.HTML(
             f'<div style="{MUTED_STYLE}">MAD –: a free line through two steps fits them exactly, so it has '
             'no MAD; a MAD criterion rejects it.</div>', visible=False, margin=(0, 5, 4, 5))
+        # the script that gives this specimen's fits and plots from the study's tables (written when open)
+        self.code = code.CodePane()
+        self.code.toggle.param.watch(lambda e: self._fill_code() if e.new else None, "value")
 
         # --- figures ---------------------------------------------------------
         # cards on a canvas the analyst rearranges (drag a card's grip, or a gap between
@@ -842,13 +846,14 @@ class SpecimenView:
 
         fits = s.fits()
         rotation = s.rotation()
-        self.zij.update(spec, fits, coord, rotation, s.label_every, s.projection, current=cur)
-        self.eq.update(spec, fits, coord)
-        self.decay.update(spec, fits)
+        drawn = dc.plot_fits(fits, cur)
+        self.zij.update(spec.steps, drawn, coord, rotation, s.label_every, s.projection, name=spec.name)
+        self.eq.update(spec.steps, drawn, coord)
+        self.decay.update(spec.steps, drawn)
         self.levels.redraw()
 
         self.logger.unit = mp.INTENSITY_UNITS[spec.intensity_column]
-        self.logger.rows = step_rows(spec, coord)
+        self.logger.rows = step_rows(spec.steps, coord)
         highlight = {}
         cur_res = next((res for c, res, col in fits if cur is not None and c.key() == cur.key()), None)
         if cur is not None and cur_res is not None:
@@ -909,6 +914,12 @@ class SpecimenView:
         self.info.object = kpi([(level, value) for level, value in
                                 (("sample", spec.sample), ("site", spec.site), ("location", spec.location)) if value])
         self.orientation.object = orientation_html(spec.orientation)
+        if self.code.toggle.value:
+            self._fill_code()
+
+    def _fill_code(self):
+        if self.s.ready:
+            self.code.set(showcode.specimen_lines(self.s))
 
     # --- layout -----------------------------------------------------------------
     def sidebar(self):
@@ -950,6 +961,7 @@ class SpecimenView:
             self.mad_note,
             # the current specimen among its sample, site or location, the page's width under the fits
             self.levels.panel(self.LEVELS),
+            self.code.panel(),
             # min-width 0: the plots' minimum width would otherwise be every tab's (the tabs share one
             # box), and the other tabs could not wrap their rows in a narrow window
             styles={"min-width": "0"},
@@ -1008,6 +1020,9 @@ class MeansView(LazyView):
         self._table_df = None
         self.goto_btn = pn.widgets.Button(name="Go to specimen", button_type="primary", width=140)
         self.flag_btn = pn.widgets.Button(name="Toggle good/bad", button_type="warning", width=140)
+        # the script that gives these means and this net from the session's fits (written when open)
+        self.code = code.CodePane()
+        self.code.toggle.param.watch(lambda e: self._fill_code() if e.new else None, "value")
         self.goto_btn.on_click(self._goto)
         self.flag_btn.on_click(self._flag)
         self.on_goto = None          # set by the app: switches to the Specimen tab
@@ -1322,6 +1337,23 @@ class MeansView(LazyView):
             notes.append(f"no good fits to average in this {self.level.value}")
         self.stats_note.object = "".join(f'<div style="{MUTED_STYLE}">{html.escape(n)}</div>' for n in notes)
         self.download.filename = f"{self.level.value}_{self.name.value}_{self.comp.value}.pdf"
+        if self.code.toggle.value:
+            self._fill_code()
+
+    def _fill_code(self):
+        """Write the session's fits for the script, then show it."""
+        s = self.s
+        if s.data is None or not self.name.value:
+            return
+        over = self.show.value if self.show.value in ("specimens", {"site": "samples", "location": "sites"}.get(
+            self.level.value)) else "specimens"
+        try:
+            showcode.write_fits_table(s, s.coord)
+        except OSError as exc:
+            self.code.set(f"# the session's fits could not be written for this script ({exc.strerror or exc})")
+            return
+        self.code.set(showcode.means_lines(s, self.level.value, self.name.value,
+                                           None if self.comp.value == "all" else self.comp.value, over, self.stat.value))
 
     def _selected_record(self):
         for table, records in ((self.table, self._records), (self.plane_table, self._plane_records)):
@@ -1399,7 +1431,7 @@ class MeansView(LazyView):
         # min-width 0: the tab is otherwise held as wide as the plot and its numbers side by side, and they
         # never wrap
         return pn.Column(plot_and_numbers(plot_box(self.plot.fig, 460), section("Mean"), self.stats, self.stats_note,
-                                          self.download), styles={"min-width": "0"})
+                                          self.download), self.code.panel(), styles={"min-width": "0"})
 
 
 # ===========================================================================
@@ -1451,6 +1483,10 @@ class PolesView(LazyView):
                                            sizing_mode="stretch_width")
         self.plot = PoleMapPlot()
         self.plot.on_recentre(self._on_recentre)
+        # the script that gives this pole and globe from the session's fits (written when open)
+        self.code = code.CodePane()
+        self.code.toggle.param.watch(lambda e: self._fill_code() if e.new else None, "value")
+        self._drawn_centre = (0.0, 90.0)
         self.pole = pn.pane.HTML("", sizing_mode="stretch_width")
         self.notes = pn.pane.HTML("", sizing_mode="stretch_width")
         # short headers and no sort arrows: eight columns have to share the side column
@@ -1586,6 +1622,7 @@ class PolesView(LazyView):
                 self._syncing = False
         color = self.s.color_of(self.comp.value) if self.comp.value else "#2b2b2b"
         self.plot.update(rows, pole or None, sites, centre=centre, color=color)
+        self._drawn_centre = centre
         if pole:
             n_inv = int(round(pole["reversed_perc"] * pole["N"] / 100))
             # no "polarity" item: the side column's own controls say what was chosen,
@@ -1634,6 +1671,21 @@ class PolesView(LazyView):
         finally:
             self._syncing = False
         self.download.filename = f"vgps_{self.comp.value}_{dc.COORD_NAMES[self.s.coord]}.pdf"
+        if self.code.toggle.value:
+            self._fill_code()
+
+    def _fill_code(self):
+        """Write the session's fits for the script, then show it."""
+        s = self.s
+        if s.data is None or not self.comp.value:
+            return
+        try:
+            showcode.write_fits_table(s, s.coord)
+        except OSError as exc:
+            self.code.set(f"# the session's fits could not be written for this script ({exc.strerror or exc})")
+            return
+        centre = self.plot.centre if self.centre.value == "custom" else self._drawn_centre
+        self.code.set(showcode.poles_lines(s, self.level.value, self.comp.value, centre, self._sites()))
 
     def _notes(self, hidden):
         parts = [f'<span style="{MUTED_STYLE}">click a point on the globe to center it there · open symbols: antipode used</span>']
@@ -1668,7 +1720,7 @@ class PolesView(LazyView):
 
     def panel(self):
         return pn.Column(plot_and_numbers(plot_box(self.plot.fig, 460), self.pole, self.notes, self.download),
-                         styles={"min-width": "0"})
+                         self.code.panel(), styles={"min-width": "0"})
 
 
 # ===========================================================================
@@ -1857,8 +1909,8 @@ class InterpretationsView(LazyView):
         fits = s.fits(comp.specimen, coord)
         res = s.data.fit(comp, coord)
         fit_dec = res.dir_dec if res is not None and res.direction_type == "l" else None
-        rotation = dc.projection_rotation(spec, coord, s.projection, fit_dec)
-        self.zij.update(spec, fits, coord, rotation, -1, s.projection, current=comp)
+        rotation = dc.projection_rotation(spec.steps, coord, s.projection, fit_dec)
+        self.zij.update(spec.steps, dc.plot_fits(fits, comp), coord, rotation, -1, s.projection, name=spec.name)
         labels = spec.steps["label"]
         stats = (f" · dec {_fmt(res.dir_dec)} inc {_fmt(res.dir_inc)} · MAD {_fmt(res.dir_mad_free)} · n "
                  f"{res.dir_n_measurements}") if res is not None else ""

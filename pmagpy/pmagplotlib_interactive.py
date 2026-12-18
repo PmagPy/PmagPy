@@ -18,7 +18,13 @@ From a notebook, for one specimen of a MagIC measurements table::
     from bokeh.io import output_notebook, show
     from pmagpy import pmagplotlib_interactive as pmagplotlib_i
     output_notebook()
-    show(pmagplotlib_i.plot_zed(steps))      # a specimen's step table (dec_s, inc_s, moment, treatment ...)
+    steps = pmag.demag_step_table(measurements[measurements["specimen"] == "jm002a1"], azimuth=93, dip=-56)
+    fits = [dict(pmag.fit_demag_steps(steps, 2, 12, "DE-BFL", coord=0), name="A", color="#c8102e")]
+    show(pmagplotlib_i.plot_zed(steps, coord=0, fits=fits))
+
+A fit to draw is a dict: ``pmag.fit_demag_steps``'s (``imin``, ``imax``,
+``dir_dec``, ``dir_inc``, ``fit_type``) with its ``name`` and ``color`` and,
+for the one being edited, ``selected=True``.
 
 Bokeh is optional for PmagPy, and needed for this module alone
 (``pip install bokeh``). matplotlib's pyplot is not imported.
@@ -41,6 +47,7 @@ try:
 except ImportError as err:
     raise ImportError("bokeh is required for interactive plotting. Install it with: pip install bokeh") from err
 
+from pmagpy import globe
 from pmagpy import pint_stats as ps
 from pmagpy import pmag
 
@@ -57,9 +64,11 @@ INTENSITY_COLUMNS = ("magn_moment", "magn_volume", "magn_mass", "magn_uncal")
 # ---------------------------------------------------------------------------
 # Drawing geometry of a step table
 # ---------------------------------------------------------------------------
-def projection_rotation(spec: "SpecimenData", coord: int, mode: str = "nrm",
+def projection_rotation(steps: pd.DataFrame, coord: int, mode: str = "nrm",
                         fit_dec: Optional[float] = None) -> float:
-    """Declination mapped onto the Zijderveld x axis for a projection mode."""
+    """Declination mapped onto the Zijderveld x axis for a projection mode: ``"ns"`` (0), ``"ew"`` (90),
+    ``"fit"`` (``fit_dec``) or ``"nrm"`` (the first step's declination) of a step table."""
+    steps = getattr(steps, "steps", steps)
     if mode == "ns":
         return 0.0
     if mode == "ew":
@@ -67,7 +76,7 @@ def projection_rotation(spec: "SpecimenData", coord: int, mode: str = "nrm",
     if mode == "fit" and fit_dec is not None and not np.isnan(fit_dec):
         return float(fit_dec)
     dec_col = COORD_COLUMNS[coord][0]
-    return float(spec.steps[dec_col].iloc[0])
+    return float(steps[dec_col].iloc[0])
 
 
 def axis_labels(coord: int, mode: str, rotation: float = 0.0) -> dict:
@@ -96,7 +105,7 @@ def cartesian(steps: pd.DataFrame, coord: int = COORD_SPECIMEN, normalize: bool 
     """Return an (n, 3) array of x, y, z for the steps in the given coordinates.
 
     Args:
-        steps: step table (or a slice of one) from ``SpecimenData.steps``.
+        steps: a step table (``pmag.demag_step_table``) or a slice of one.
         coord: -1, 0 or 100 (MagIC dir_tilt_correction code).
         normalize: divide moments by the NRM (first step of the full table),
             so that vectors are dimensionless. When ``steps`` is a slice the
@@ -170,9 +179,22 @@ def great_circle_xy(pole_dec: float, pole_inc: float, npts: int = 181,
     return x, y
 
 
-def fit_line_segment(result: DirectionResult, spec: SpecimenData, coord: int,
+def fit_value(fit, key: str, default=None):
+    """A value of a fit to draw: a dict (``pmag.fit_demag_steps``'s, with ``name``, ``color``,
+    ``selected``) or an object with those attributes."""
+    if isinstance(fit, dict):
+        return fit.get(key, default)
+    return getattr(fit, key, default)
+
+
+def is_plane(fit) -> bool:
+    """True for a plane fit (DE-BFP): its dir_dec/dir_inc are the pole of a great circle."""
+    return fit_value(fit, "fit_type") == "DE-BFP"
+
+
+def fit_line_segment(fit, steps: pd.DataFrame, coord: int,
                      rotation_dec: float = 0.0) -> Optional[pd.DataFrame]:
-    """End points of a best-fit line for drawing on a Zijderveld diagram.
+    """End points of a best-fit line (a fit dict, see the module's docstring) on a Zijderveld diagram.
 
     The line lies where ``pmag.fit_line_position`` puts it and spans the
     fitted steps projected onto it (with the origin, for a line with the origin).
@@ -183,15 +205,18 @@ def fit_line_segment(result: DirectionResult, spec: SpecimenData, coord: int,
         way ``dir_dec``/``dir_inc`` does: the vector removed between the bounds),
         so an arrowhead belongs at row 1 in both projections.
     """
-    if result.direction_type != "l":
+    steps = getattr(steps, "steps", steps)
+    if is_plane(fit):
         return None
-    fitted = spec.steps.iloc[result.imin:result.imax + 1]
+    fitted = steps.iloc[int(fit_value(fit, "imin")):int(fit_value(fit, "imax")) + 1]
     fitted = fitted[fitted["quality"] == "g"]
     if len(fitted) == 0:
         return None
+    fit_type = fit_value(fit, "fit_type")
     centre, direction, along = pmag.fit_line_position(cartesian(fitted, coord, rotation_dec=rotation_dec),
-                                                      result.dir_dec - rotation_dec, result.dir_inc, result.fit_type)
-    if result.fit_type == "DE-BFL-O":
+                                                      fit_value(fit, "dir_dec") - rotation_dec,
+                                                      fit_value(fit, "dir_inc"), fit_type)
+    if fit_type == "DE-BFL-O":
         along = np.append(along, -centre @ direction)
     ends = centre + np.outer([along.min(), along.max()], direction)
     return pd.DataFrame({"x": ends[:, 0], "y_h": -ends[:, 1], "y_v": -ends[:, 2]})
@@ -509,16 +534,20 @@ class ZijderveldPlot:
         if (frame_w, frame_h) != (self.fig.frame_width, self.fig.frame_height):
             self.set_frame(frame_w, frame_h)
 
-    def update(self, spec, fits, coord, rotation, label_every, projection, current=None):
-        """Draw ``spec``; ``current`` (a Component) is the selected fit, whose bounds are ringed."""
+    def update(self, steps, fits, coord, rotation, label_every, projection, name: str = ""):
+        """Draw a specimen's step table and its fits (dicts, see the module's docstring); the bounds
+        of the fit with ``selected`` are ringed. ``name`` (the specimen's) keeps a zoom while the
+        specimen is the same."""
         # a zoom box belongs to one view of one specimen: switching specimen,
         # coordinates, projection (or the rotation of the "best-fit dec" projection)
         # resets it, editing a fit's bounds keeps it
-        key = (spec.name, coord, projection, round(float(rotation), 3))
+        name = getattr(steps, "name", name)
+        steps = getattr(steps, "steps", steps)
+        key = (name, coord, projection, round(float(rotation), 3))
         if key != self._view_key:
             self._view_key = key
             self.reset_view()
-        z = zijderveld_xy(spec.steps, coord, rotation_dec=rotation)
+        z = zijderveld_xy(steps, coord, rotation_dec=rotation)
         good = (z["quality"] == "g").values
         text = z["label"].astype(str).copy()
         if label_every == 0:
@@ -535,19 +564,18 @@ class ZijderveldPlot:
         xs, ys, cols, names, widths = [], [], [], [], []
         hx, hy, hang, hcol = [], [], [], []
         bx, by, bcol = [], [], []
-        key = current.key() if current is not None else None
-        for comp, res, color in fits:
-            selected = key is not None and comp.key() == key
-            if selected and res is not None:
+        for fit in fits:
+            color, selected = fit_value(fit, "color"), bool(fit_value(fit, "selected", False))
+            if selected:
                 x, y_h, y_v = self._xy
-                for i in (res.imin, res.imax):
+                for i in (int(fit_value(fit, "imin")), int(fit_value(fit, "imax"))):
                     bx += [x[i], x[i]]; by += [y_h[i], y_v[i]]; bcol += [color, color]
-            seg = fit_line_segment(res, spec, coord, rotation_dec=rotation) if res is not None else None
+            seg = fit_line_segment(fit, steps, coord, rotation_dec=rotation)
             if seg is None:
                 continue
             for ycol in ("y_h", "y_v"):
                 px, py = list(seg["x"]), list(seg[ycol])
-                xs.append(px); ys.append(py); cols.append(color); names.append(comp.name)
+                xs.append(px); ys.append(py); cols.append(color); names.append(fit_value(fit, "name"))
                 widths.append(3.5 if selected else 2.5)
                 # row 0 -> row 1 of the segment runs along the fitted direction
                 theta = np.arctan2(py[1] - py[0], px[1] - px[0])
@@ -622,14 +650,14 @@ class StepEqualAreaPlot:
                 self.src.selected.indices = []
         self.src.selected.on_change("indices", handler)
 
-    def update(self, spec, fits, coord):
+    def update(self, steps, fits, coord):
+        """Draw a specimen's step table in ``coord`` and its fits (dicts, see the module's docstring)."""
         dec_col, inc_col = COORD_COLUMNS[coord]
-        steps = spec.steps
+        steps = getattr(steps, "steps", steps)
         x, y = pmag.dimap_V(steps[dec_col], steps[inc_col]).T
         fill = np.array(["#2b2b2b"] * len(steps), dtype=object)
-        for comp, res, color in fits:
-            if res is not None:
-                fill[res.imin:res.imax + 1] = color
+        for fit in fits:
+            fill[int(fit_value(fit, "imin")):int(fit_value(fit, "imax")) + 1] = fit_value(fit, "color")
         fill[(steps[inc_col] < 0).values] = "white"
         good = (steps["quality"] == "g").values
         fill[~good] = BAD_FILL
@@ -640,19 +668,18 @@ class StepEqualAreaPlot:
         self.mark(self._marked)
         dx, dy, dfill, dline, dwidth, names, dinc, gxs, gys, gcol = [], [], [], [], [], [], [], [], [], []
         uxs, uys = [], []
-        for comp, res, color in fits:
-            if res is None:
-                continue
-            fx, fy = pmag.dimap_V([res.dir_dec], [res.dir_inc]).T
-            up = res.dir_inc < 0
-            dx.append(fx[0]); dy.append(fy[0]); names.append(comp.name); dinc.append(res.dir_inc)
+        for fit in fits:
+            color, dec, inc = fit_value(fit, "color"), fit_value(fit, "dir_dec"), fit_value(fit, "dir_inc")
+            fx, fy = pmag.dimap_V([dec], [inc]).T
+            up = inc < 0
+            dx.append(fx[0]); dy.append(fy[0]); names.append(fit_value(fit, "name")); dinc.append(inc)
             dfill.append("white" if up else color)
             dline.append(color if up else "#2b2b2b")
             dwidth.append(2.0 if up else 0.6)
-            if res.direction_type == "p":
-                gx, gy = great_circle_xy(res.dir_dec, res.dir_inc)
+            if is_plane(fit):
+                gx, gy = great_circle_xy(dec, inc)
                 gxs.append(list(gx)); gys.append(list(gy)); gcol.append(color)
-                ux, uy = great_circle_xy(res.dir_dec, res.dir_inc, hemisphere="upper")
+                ux, uy = great_circle_xy(dec, inc, hemisphere="upper")
                 uxs.append(list(ux)); uys.append(list(uy))
         self.dirs.data = dict(x=dx, y=dy, fill=dfill, line=dline, width=dwidth, name=names, inc=dinc)
         self.circles.data = dict(xs=gxs, ys=gys, color=gcol)
@@ -713,15 +740,15 @@ class DecayPlot:
         self.fig.frame_height = int(frame_height)
         self.fig.height = int(frame_height) + self.TOP + self.AXIS_ROWS
 
-    def update(self, spec, fits):
-        steps = spec.steps
+    def update(self, steps, fits):
+        """Draw a specimen's step table and its fits (dicts, see the module's docstring)."""
+        steps = getattr(steps, "steps", steps)
         color = np.array(["#2b2b2b"] * len(steps), dtype=object)
         bx, by, bcol = [], [], []
-        for comp, res, col in fits:
-            if res is None:
-                continue
-            color[res.imin:res.imax + 1] = col
-            for i in (res.imin, res.imax):
+        for fit in fits:
+            col, imin, imax = fit_value(fit, "color"), int(fit_value(fit, "imin")), int(fit_value(fit, "imax"))
+            color[imin:imax + 1] = col
+            for i in (imin, imax):
                 bx.append(steps["treat_display"][i]); by.append(steps["moment_norm"][i]); bcol.append(col)
         good = (steps["quality"] == "g").values
         color[~good] = BAD_FILL
@@ -731,54 +758,392 @@ class DecayPlot:
         self._xy = (steps["treat_display"].values, steps["moment_norm"].values)
         self.mark(self._marked)
         self.bounds.data = dict(x=bx, y=by, color=bcol)
-        self.fig.xaxis.axis_label = {"T": "AF field (mT)", "K": "temperature (°C)"}.get(spec.unit,
-                                                                                         f"treatment ({spec.unit})")
+        unit = ":".join(sorted(u for u in steps["treat_unit"].unique() if u))
+        self.fig.xaxis.axis_label = {"T": "AF field (mT)", "K": "temperature (°C)"}.get(unit, f"treatment ({unit})")
 
 
-class _StepTable:
-    """A step table alone, with what the specimen plots ask of a specimen."""
-
-    def __init__(self, steps: pd.DataFrame, name: str = ""):
-        self.steps, self.name = steps, name
-
-    @property
-    def nrm(self) -> float:
-        return float(self.steps["moment"].iloc[0]) if len(self.steps) else np.nan
-
-    @property
-    def unit(self) -> str:
-        return ":".join(sorted(u for u in self.steps["treat_unit"].unique() if u))
-
-    def has_coord(self, coord: int) -> bool:
-        dec_col, _ = COORD_COLUMNS[coord]
-        return bool(dec_col in self.steps.columns and self.steps[dec_col].notna().any())
-
-    def available_coords(self) -> list:
-        return [c for c in (COORD_SPECIMEN, COORD_GEOGRAPHIC, COORD_TILT) if self.has_coord(c)]
+def available_coords(steps: pd.DataFrame) -> list:
+    """The coordinate systems (-1, 0, 100) a step table has directions in."""
+    return [c for c in (COORD_SPECIMEN, COORD_GEOGRAPHIC, COORD_TILT)
+            if COORD_COLUMNS[c][0] in steps.columns and steps[COORD_COLUMNS[c][0]].notna().any()]
 
 
-def plot_zed(spec, coord: Optional[int] = None, fits=(), projection: str = "nrm"):
+def zed_rotation(steps: pd.DataFrame, coord: int, projection: str = "nrm", fits=()) -> float:
+    """The declination on a Zijderveld diagram's x axis: :func:`projection_rotation`, with ``"fit"``
+    taking the selected line fit's declination (the NRM's when no line fit is selected)."""
+    fit_dec = next((fit_value(f, "dir_dec") for f in fits if fit_value(f, "selected") and not is_plane(f)), None)
+    return projection_rotation(steps, coord, projection, fit_dec)
+
+
+def plot_zed(steps, coord: Optional[int] = None, fits=(), projection: str = "nrm", label_every: int = -1,
+             name: str = ""):
     """One specimen's Zijderveld diagram, equal-area net and decay curve side by side, as ``pmagplotlib.plot_zed`` draws them.
 
     Args:
-        spec: a specimen with ``name``, ``steps``, ``nrm``, ``has_coord`` and ``available_coords`` (as the
-            PmagPy applications read one), or its table of steps alone.
-        coord: -1 (specimen), 0 (geographic) or 100 (tilt-corrected coordinates); the specimen's best by default.
-        fits: fits to draw, each ``(component, result, colour)`` with ``result`` from ``DemagData.fit``.
-        projection: what the horizontal axis is: ``"nrm"`` (the NRM declination), ``"ns"`` or ``"ew"``.
+        steps: the specimen's step table (``pmag.demag_step_table``).
+        coord: -1 (specimen), 0 (geographic) or 100 (tilt-corrected coordinates); the best the steps have by default.
+        fits: fits to draw, dicts as ``pmag.fit_demag_steps`` gives them with a ``name`` and a ``color``
+            (and ``selected=True`` for the one whose bounds are ringed).
+        projection: what the horizontal axis is: ``"nrm"`` (the NRM declination), ``"ns"``, ``"ew"``
+            or ``"fit"`` (the selected line fit's declination).
+        label_every: label every n-th step; -1 labels the steps that do not crowd each other, 0 none.
+        name: the specimen's name (for error messages).
     Returns:
-        a Bokeh layout, for ``bokeh.io.show``.
+        a Bokeh layout, for ``bokeh.io.show``; ``.children`` are the Zijderveld diagram and a column of
+        the net and the decay curve.
     """
-    if isinstance(spec, pd.DataFrame):
-        spec = _StepTable(spec)
-    coord = max(spec.available_coords()) if coord is None else coord
-    if not spec.has_coord(coord):
-        raise ValueError(f"{spec.name or 'the specimen'} has no {COORD_NAMES[coord]} coordinates")
+    name = getattr(steps, "name", name)
+    steps = getattr(steps, "steps", steps)
+    coords = available_coords(steps)
+    coord = max(coords) if coord is None else coord
+    if coord not in coords:
+        raise ValueError(f"{name or 'the specimen'} has no {COORD_NAMES[coord]} coordinates")
+    fits = [f for f in fits if f is not None]
     zijderveld, net, decay = ZijderveldPlot(), StepEqualAreaPlot(size=270), DecayPlot(size=270, frame_height=130)
-    zijderveld.update(spec, fits, coord, projection_rotation(spec, coord, projection), -1, projection)
-    net.update(spec, fits, coord)
-    decay.update(spec, fits)
+    zijderveld.update(steps, fits, coord, zed_rotation(steps, coord, projection, fits), label_every, projection,
+                      name=name)
+    net.update(steps, fits, coord)
+    decay.update(steps, fits)
     return layouts.row(zijderveld.fig, layouts.column(net.fig, decay.fig))
+
+
+# ---------------------------------------------------------------------------
+# Many directions, and poles on a globe
+# ---------------------------------------------------------------------------
+MEAN_COLOR = "#e76f51"          # a mean pole
+LAND_COLOR = "#e9e0cc"          # Natural Earth land on the globe
+LAND_EDGE = "#c9bda4"
+OCEAN_COLOR = "#f3f7fb"
+SITE_COLOR = "#2e8b57"          # sampling sites on the globe
+
+
+def darken(hex_color: str, amount: float = 0.35) -> str:
+    """Blend a hex colour (#rrggbb) towards black (amount=1 is black), keeping its hue."""
+    if amount <= 0:
+        return hex_color
+    hex_color = hex_color.lstrip("#")
+    r, g, b = (int(hex_color[i:i + 2], 16) / 255 * (1 - amount) for i in (0, 2, 4))
+    return "#%02x%02x%02x" % (round(r * 255), round(g * 255), round(b * 255))
+
+
+class DirectionsPlot:
+    """Equal-area plot of many directions (specimen fits or site means) with a Fisher mean.
+
+    ``mark_style`` is how :meth:`mark` singles one out: ``"ring"``, a dark ring (a
+    plane: its great circle drawn heavy), for a fit picked from a table; ``"shade"``,
+    the direction or great circle drawn in a darker shade of its own colour, for
+    the current fit among its neighbours, where a ring would cover them.
+    """
+
+    SHADE = 0.4              # how far "shade" takes a colour towards black
+
+    def __init__(self, title="Directions", size=460, mark_name="step_mark", mark_style="ring"):
+        self.fig = zoom_tools(net_figure(None, size, tools=""))
+        self.fig.toolbar_location, self.fig.toolbar_inner = "right", True
+        self.fig.title.text = title
+        self.fig.height = size + 28          # room for the title row above the square frame
+        self.src = ColumnDataSource(dict(x=[], y=[], fill=[], line=[], label=[], comp=[]))
+        self.points = self.fig.scatter("x", "y", source=self.src, size=8, fill_color="fill", line_color="line",
+                                       line_width=0.8)
+        # the "shade" mark: over the other directions, under the means
+        self.mark_style = mark_style
+        self.shade_src = ColumnDataSource(dict(x=[], y=[], color=[], fill=[]))
+        self.fig.scatter("x", "y", source=self.shade_src, size=8, fill_color="fill", line_color="color",
+                         line_width=1.2, name=f"{mark_name}_shade")
+        self.fig.add_tools(HoverTool(renderers=[self.points], tooltips=[("", "@label"), ("component", "@comp")]))
+        self.circles = ColumnDataSource(dict(xs=[], ys=[], color=[]))
+        self.great = self.fig.multi_line("xs", "ys", source=self.circles, color="color", line_width=1, alpha=0.8)
+        self.upper_circles = ColumnDataSource(dict(xs=[], ys=[], color=[]))     # dashed: upper hemisphere
+        self.fig.multi_line("xs", "ys", source=self.upper_circles, color="color", line_width=1, alpha=0.8,
+                            line_dash="dashed")
+        # where each great circle is resolved to once the lines pin it down: a third
+        # kind of thing on the net, so a third symbol. It takes the dark edge of the
+        # mean square, both being worked out rather than measured, and is drawn under
+        # the mean — a plane that resolves onto the mean must not hide it
+        self.vectors = ColumnDataSource(dict(x=[], y=[], fill=[], line=[], label=[], comp=[]))
+        bfv = self.fig.scatter("x", "y", source=self.vectors, marker="triangle", size=13,
+                               fill_color="fill", line_color="#2b2b2b", line_width=0.9)
+        self.fig.add_tools(HoverTool(renderers=[bfv], tooltips=[("best-fit vector", "@label"),
+                                                                ("component", "@comp")]))
+        # where each great circle is resolved to once the lines pin it down: a third
+        # kind of thing on the net, so a third symbol — circles are measured
+        # directions, the square is the mean, triangles sit on the circles
+        # one square + α95 circle per component mean, in the component's colour
+        self.mean = ColumnDataSource(dict(x=[], y=[], color=[], fill=[], line=[], width=[], name=[]))
+        self.a95 = ColumnDataSource(dict(xs=[], ys=[], color=[]))
+        self.fig.multi_line("xs", "ys", source=self.a95, color="color", line_width=2)
+        # a square mean against the circles of the directions it averages: told apart by
+        # its shape, not its size, and see-through, so the tight cluster it usually sits
+        # on stays visible under it. Lower hemisphere: filled, with a dark edge; upper:
+        # open (white) with an edge in the component's colour, as the directions are
+        means_r = self.fig.scatter("x", "y", source=self.mean, marker="square", size=9, fill_color="fill",
+                                   fill_alpha=0.7, line_color="line", line_width="width")
+        self.fig.add_tools(HoverTool(renderers=[means_r], tooltips=[("mean", "@name")]))
+        # the fit selected in the table: a ring around its direction, or its great
+        # circle drawn heavy (a halo under it) when the fit is a plane
+        self.mark_circle_src = ColumnDataSource(dict(xs=[], ys=[]))
+        self.fig.multi_line("xs", "ys", source=self.mark_circle_src, color="white", line_width=5)
+        self.fig.multi_line("xs", "ys", source=self.mark_circle_src, color=MARK_COLOR, line_width=2,
+                            name=f"{mark_name}_circle")
+        self.mark_src = add_mark(self.fig, size=16, name=mark_name)
+        self.shade_circle_src = ColumnDataSource(dict(xs=[], ys=[], color=[]))
+        self.fig.multi_line("xs", "ys", source=self.shade_circle_src, color="color", line_width=2,
+                            name=f"{mark_name}_shade_circle")
+
+    def set_size(self, size: int):
+        """Resize the square net (the title row above it keeps its height)."""
+        self.fig.width = int(size)
+        self.fig.height = int(size) + (28 if self.fig.title.text else 0)
+
+    def mark(self, dec=None, inc=None, plane=False, color=None):
+        """Single out one direction: ring it, or draw its great circle heavy if `plane`
+        (with ``mark_style="shade"``: draw it in a darker shade of `color`, its own colour).
+
+        Called with no arguments, clears the mark.
+        """
+        self.shade_src.data = dict(x=[], y=[], color=[], fill=[])
+        self.shade_circle_src.data = dict(xs=[], ys=[], color=[])
+        if dec is None or inc is None or np.isnan(dec) or np.isnan(inc):
+            self.mark_src.data = dict(x=[], y=[])
+            self.mark_circle_src.data = dict(xs=[], ys=[])
+            return
+        if self.mark_style == "shade":
+            self.mark_src.data = dict(x=[], y=[])
+            self.mark_circle_src.data = dict(xs=[], ys=[])
+            shade = darken(color or MARK_COLOR, self.SHADE)
+            if plane:
+                gx, gy = great_circle_xy(dec, inc)
+                self.shade_circle_src.data = dict(xs=[list(gx)], ys=[list(gy)], color=[shade])
+            else:
+                x, y = pmag.dimap_V([dec], [inc]).T
+                self.shade_src.data = dict(x=[float(x[0])], y=[float(y[0])], color=[shade],
+                                           fill=[shade if inc >= 0 else "white"])      # open: upper hemisphere
+            return
+        if plane:
+            gx, gy = great_circle_xy(dec, inc)
+            self.mark_circle_src.data = dict(xs=[list(gx)], ys=[list(gy)])
+            self.mark_src.data = dict(x=[], y=[])
+        else:
+            x, y = pmag.dimap_V([dec], [inc]).T
+            self.mark_src.data = dict(x=[float(x[0])], y=[float(y[0])])
+            self.mark_circle_src.data = dict(xs=[], ys=[])
+
+    def update(self, directions, planes=(), means=(), title=None, plane_vectors=()):
+        """directions: iterable of (dec, inc, label, comp_name, colour); means: iterable of (mean dict, colour).
+
+        plane_vectors: the same shape as directions — the best-fit vector of each
+        plane, drawn as a triangle on its great circle.
+        """
+        dirs = list(directions)
+        if dirs:
+            dec = np.array([d[0] for d in dirs], float)
+            inc = np.array([d[1] for d in dirs], float)
+            x, y = pmag.dimap_V(dec, inc).T
+            fill = [d[4] if i >= 0 else "white" for d, i in zip(dirs, inc)]
+            self.src.data = dict(x=x, y=y, fill=fill, line=[d[4] for d in dirs], label=[d[2] for d in dirs],
+                                 comp=[d[3] for d in dirs])
+        else:
+            self.src.data = dict(x=[], y=[], fill=[], line=[], label=[], comp=[])
+        gxs, gys, gcol = [], [], []
+        uxs, uys, ucol = [], [], []
+        for pdec, pinc, color in planes:
+            gx, gy = great_circle_xy(pdec, pinc)
+            gxs.append(list(gx)); gys.append(list(gy)); gcol.append(color)
+            ux, uy = great_circle_xy(pdec, pinc, hemisphere="upper")
+            uxs.append(list(ux)); uys.append(list(uy)); ucol.append(color)
+        self.circles.data = dict(xs=gxs, ys=gys, color=gcol)
+        self.upper_circles.data = dict(xs=uxs, ys=uys, color=ucol)
+        vecs = list(plane_vectors)
+        if vecs:
+            vdec = np.array([v[0] for v in vecs], float)
+            vinc = np.array([v[1] for v in vecs], float)
+            vx, vy = pmag.dimap_V(vdec, vinc).T
+            self.vectors.data = dict(x=vx, y=vy, label=[v[2] for v in vecs], comp=[v[3] for v in vecs],
+                                     line=[v[4] for v in vecs],
+                                     fill=[v[4] if i >= 0 else "white" for v, i in zip(vecs, vinc)])
+        else:
+            self.vectors.data = dict(x=[], y=[], fill=[], line=[], label=[], comp=[])
+        # a whole study's worth of directions is a crowd: thin the symbols and fade the
+        # great circles so that the distribution stays readable instead of a hairball
+        self.points.glyph.size = 8 if len(dirs) <= 150 else (6 if len(dirs) <= 400 else 4.5)
+        self.great.glyph.line_alpha = 0.8 if len(gxs) <= 15 else max(0.12, 10 / len(gxs))
+        mx, my, mcol, mname, axs, ays, acol = [], [], [], [], [], [], []
+        mfill, mline, mwidth = [], [], []
+        for mean, color in means:
+            if mean is None or np.isnan(mean.get("dir_dec", np.nan)):
+                continue
+            x, y = pmag.dimap_V([mean["dir_dec"]], [mean["dir_inc"]]).T
+            mx.append(float(x[0])); my.append(float(y[0])); mcol.append(color)
+            down = mean["dir_inc"] >= 0
+            mfill.append(color if down else "white")
+            mline.append("#2b2b2b" if down else color)
+            mwidth.append(1.0 if down else 1.6)
+            mname.append(str(mean.get("dir_comp_name", mean.get("dir_comp", ""))))
+            a95 = mean.get("dir_alpha95", np.nan)
+            if a95 is not None and not np.isnan(a95) and a95 > 0:
+                cd, ci = pmag.circ(mean["dir_dec"], mean["dir_inc"], a95)
+                cx, cy = pmag.dimap_V(cd, np.abs(ci)).T
+                axs.append(list(cx)); ays.append(list(cy)); acol.append(color)
+        self.mean.data = dict(x=mx, y=my, color=mcol, fill=mfill, line=mline, width=mwidth, name=mname)
+        self.a95.data = dict(xs=axs, ys=ays, color=acol)
+        if title:
+            self.fig.title.text = title
+
+
+class PoleMapPlot:
+    """VGPs and the mean pole on an orthographic globe (Natural Earth land, graticule).
+
+    The globe can be re-centred programmatically (``update(..., centre=)``) or
+    by clicking it: the clicked point becomes the centre and the new centre is
+    reported through ``on_recentre``.
+    """
+
+    RADIUS = 1.08
+
+    def __init__(self, size=460, legend_height=30):
+        r = self.RADIUS
+        self.fig = figure(width=size, height=size + legend_height, x_range=(-r, r), y_range=(-r, r),
+                          tools="reset,save", sizing_mode="fixed", min_border=4,
+                          toolbar_location=None, frame_align=False, name="pole_map")
+        style_figure(self.fig, hide_axes=True)
+        keep_circular(self.fig)
+        cx, cy = globe.circle_outline()
+        self.fig.patch(cx, cy, fill_color=OCEAN_COLOR, line_color=None)
+        self.land = ColumnDataSource(dict(xs=[], ys=[]))
+        self.holes = ColumnDataSource(dict(xs=[], ys=[]))
+        self.fig.patches("xs", "ys", source=self.land, fill_color=LAND_COLOR, line_color=LAND_EDGE, line_width=0.6)
+        self.fig.patches("xs", "ys", source=self.holes, fill_color=OCEAN_COLOR, line_color=LAND_EDGE, line_width=0.6)
+        self.grat = ColumnDataSource(dict(xs=[], ys=[]))
+        self.fig.multi_line("xs", "ys", source=self.grat, color="#9aa3ad", line_width=0.6, line_dash="dotted")
+        self.fig.line(cx, cy, color="#2b2b2b", line_width=1.2)
+        self.sites = ColumnDataSource(dict(x=[], y=[], label=[]))
+        site_r = self.fig.scatter("x", "y", source=self.sites, marker="star", size=16, fill_color=SITE_COLOR,
+                                  line_color="#1b3d1b", line_width=0.6)
+        self.src = ColumnDataSource(dict(x=[], y=[], fill=[], line=[], label=[], note=[]))
+        pts = self.fig.scatter("x", "y", source=self.src, size=8, fill_color="fill", line_color="line", line_width=1)
+        self.a95 = ColumnDataSource(dict(xs=[], ys=[]))
+        self.fig.multi_line("xs", "ys", source=self.a95, color=MEAN_COLOR, line_width=2)
+        self.mean = ColumnDataSource(dict(x=[], y=[]))
+        mean_r = self.fig.scatter("x", "y", source=self.mean, marker="square", size=15, fill_color=MEAN_COLOR,
+                                  fill_alpha=0.85, line_color="#2b2b2b", line_width=0.8)
+        self.fig.add_tools(HoverTool(renderers=[pts], tooltips=[("", "@label"), ("", "@note")]))
+        self.fig.add_tools(HoverTool(renderers=[site_r], tooltips=[("sites", "@label")]))
+        self.fig.add_tools(HoverTool(renderers=[mean_r], tooltips=[("", "mean pole")]))
+        legend = Legend(items=[LegendItem(label="VGP (open: antipode used)", renderers=[pts]),
+                               LegendItem(label="mean pole + A95", renderers=[mean_r]),
+                               LegendItem(label="sampling sites", renderers=[site_r])],
+                        orientation="horizontal", location="center", border_line_color=None,
+                        background_fill_alpha=0, padding=0, spacing=18, label_text_font_size="9pt",
+                        label_text_color="#374151", glyph_height=14, glyph_width=14)
+        self.fig.add_layout(legend, "below")
+        self.centre = (0.0, 90.0)
+        self._recentre_callbacks = []
+        self._last = None
+        self.fig.on_event(Tap, self._on_tap)
+
+    def on_recentre(self, callback):
+        """callback(lon0, lat0) after the globe was clicked."""
+        self._recentre_callbacks.append(callback)
+
+    def _on_tap(self, event):
+        """The clicked point of the globe becomes the new centre."""
+        x, y = getattr(event, "x", None), getattr(event, "y", None)
+        if x is None or y is None or x * x + y * y > 1.0:
+            return                                        # off the globe
+        view, east, north = globe.view_basis(*self.centre)
+        depth = np.sqrt(max(0.0, 1.0 - x * x - y * y))
+        lon, lat = globe.lon_lat(x * east + y * north + depth * view)
+        self.centre = (float(lon[0]), float(lat[0]))
+        self._draw_globe()
+        for cb in self._recentre_callbacks:
+            cb(*self.centre)
+
+    def _draw_globe(self):
+        lon0, lat0 = self.centre
+        outers, holes = globe.land_patches(lon0, lat0)
+        self.land.data = dict(xs=[list(x) for x, y in outers], ys=[list(y) for x, y in outers])
+        self.holes.data = dict(xs=[list(x) for x, y in holes], ys=[list(y) for x, y in holes])
+        grat = globe.graticule(lon0, lat0)
+        self.grat.data = dict(xs=[list(x) for x, y in grat], ys=[list(y) for x, y in grat])
+        if self._last is not None:
+            self._draw_data(*self._last)
+
+    def recentre(self, lon0: float, lat0: float):
+        """Turn the globe to a new centre, re-projecting what it shows (no new data): a few ms,
+        so a slider can turn it while it is dragged."""
+        self.centre = (float(lon0), float(lat0))
+        self._draw_globe()
+
+    def update(self, vgps, pole=None, sites=(), centre=None, color="#2b2b2b"):
+        """vgps: iterable of (lon, lat, label, flipped); sites: iterable of (lon, lat, name)."""
+        if centre is not None:
+            self.centre = (float(centre[0]), float(centre[1]))
+        self._last = (list(vgps), pole, list(sites), color)
+        self._draw_globe()
+
+    def _draw_data(self, vg, pole, sites, color):
+        lon0, lat0 = self.centre
+        if vg:
+            lon = np.array([v[0] for v in vg], float)
+            lat = np.array([v[1] for v in vg], float)
+            x, y, vis = globe.orthographic_xy(lon, lat, lon0, lat0)
+            flipped = np.array([bool(v[3]) if len(v) > 3 else False for v in vg])
+            self.hidden = int((~vis).sum())
+            self.src.data = dict(x=x[vis], y=y[vis], fill=["white" if f else color for f in flipped[vis]],
+                                 line=[color] * int(vis.sum()), label=[v[2] for v, ok in zip(vg, vis) if ok],
+                                 note=["antipode used" if f else "" for f in flipped[vis]])
+        else:
+            self.hidden = 0
+            self.src.data = dict(x=[], y=[], fill=[], line=[], label=[], note=[])
+        if sites:
+            x, y, vis = globe.orthographic_xy([s[0] for s in sites], [s[1] for s in sites], lon0, lat0)
+            self.sites.data = dict(x=x[vis], y=y[vis], label=[s[2] for s, ok in zip(sites, vis) if ok])
+        else:
+            self.sites.data = dict(x=[], y=[], label=[])
+        if pole:
+            x, y, vis = globe.orthographic_xy([pole["plon"]], [pole["plat"]], lon0, lat0)
+            self.mean.data = dict(x=x[vis], y=y[vis])
+            circle = globe.small_circle(pole["plon"], pole["plat"], pole["A95"])
+            runs = globe.project_lines([circle], lon0, lat0)
+            self.a95.data = dict(xs=[list(x) for x, y in runs], ys=[list(y) for x, y in runs])
+        else:
+            self.mean.data = dict(x=[], y=[])
+            self.a95.data = dict(xs=[], ys=[])
+
+
+def plot_directions(directions, planes=(), means=(), plane_vectors=(), title: str = "Directions",
+                    size: int = 460):
+    """An equal-area net of many directions, great circles and their means, as PmagPy Directions draws them.
+
+    Args:
+        directions: (dec, inc, label, component name, colour) of each line (a specimen fit or a mean).
+        planes: (pole dec, pole inc, colour) of each plane, drawn as its great circle.
+        means: (mean, colour) of each mean: a dict (a row of ``pmag.direction_means``) with dir_dec,
+            dir_inc, dir_alpha95 and the component's name; a square with its α95 circle.
+        plane_vectors: (dec, inc, label, component name, colour) of each plane's best-fit vector
+            (``pmag.plane_best_fit_vectors``), a triangle on its circle.
+    Returns:
+        a Bokeh figure, for ``bokeh.io.show``.
+    """
+    plot = DirectionsPlot(title, size)
+    plot.update(directions, planes, means, title=title, plane_vectors=plane_vectors)
+    return plot.fig
+
+
+def plot_vgps(vgps, pole=None, sites=(), centre=None, color: str = "#2b2b2b", size: int = 460):
+    """VGPs and their mean pole on an orthographic globe (Natural Earth land), as PmagPy Directions draws them.
+
+    Args:
+        vgps: (lon, lat, label, flipped) of each VGP; a flipped one (its antipode used) is drawn open.
+        pole: the mean pole, a dict with plon, plat and A95.
+        sites: (lon, lat, name) of the sampling sites.
+        centre: (lon, lat) the globe is centred on; the north pole by default.
+    Returns:
+        a Bokeh figure, for ``bokeh.io.show``.
+    """
+    plot = PoleMapPlot(size)
+    plot.update(vgps, pole, sites, centre=centre, color=color)
+    return plot.fig
 
 
 # ---------------------------------------------------------------------------

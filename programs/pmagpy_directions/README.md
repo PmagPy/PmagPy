@@ -5,16 +5,16 @@ MagIC 3, converts to the 2.5 data model internally and back again on export)
 built as a small MagIC 3-native analysis core plus a Panel web application.
 Everything lives on the `demag_gui_playground` branch under
 the repository proper: the UI-independent core in `pmagpy/demag.py` (with
-`geo.py` and the Natural Earth data in `assets/maps/`), the
+the globe of `pmagpy/globe.py` and the Natural Earth data in `pmagpy/maps/`), the
 Panel application in `programs/pmagpy_directions/`, and the core tests in
 `pmagpy/test/`.
 
 ```
 pmagpy/demag.py              UI-independent core: load → step tables → fits → means → poles → MagIC 3 tables
-programs/pmagpy_directions/geo.py   orthographic globe geometry (numpy and pmag)
+pmagpy/globe.py              orthographic globe geometry (numpy and pmag)
 pmagpy/maps/                 Natural Earth 110m coastline + land (public domain, compact JSON)
 pmagpy/test/test_demag.py    core tests (regression against legacy-GUI interpretations)
-programs/pmagpy_directions/test_geo.py
+pmagpy/test/test_globe.py
 
 programs/pmagpy_panel/         shared by this application and the paleointensity one
 ├── theme.py               colors, CSS, Bokeh figure styling, ComponentColors
@@ -403,7 +403,7 @@ statistics below it, a line per mean, so that they never cover data
 statistics in a corner; `vgp_map_figure` draws VGPs, the mean pole with A95 and the
 study location on an orthographic globe with Natural Earth land, as in
 Swanson-Hysell et al. (2025, Geology, Fig. 2D). The globe geometry lives
-in `geo.py` (numpy and pmag: hemisphere clipping of polygons with rim
+in `pmagpy/globe.py` (numpy and pmag: hemisphere clipping of polygons with rim
 arcs, graticules, small circles, paleolatitude) with the 1:110m Natural
 Earth coastline and land polygons bundled as 150 KB of JSON — no cartopy,
 so the same code runs in scripts, the Bokeh views and a Pyodide build.
@@ -412,7 +412,7 @@ The module has no Panel/Bokeh dependency and can be used from notebooks.
 ## Tests
 
 ```bash
-pytest pmagpy/test/test_demag.py programs/pmagpy_directions/test_geo.py -q        # core (runs in pmagpy CI)
+pytest pmagpy/test/test_demag.py pmagpy/test/test_globe.py -q        # core (runs in pmagpy CI)
 pytest programs/pmagpy_directions/test_app.py -q                          # app (needs panel/bokeh)
 DEMAG_EXTRA_DATA=/path/to/Fairchild2017 pytest pmagpy/test/test_demag.py -q   # optional external regression
 cd programs/pmagpy_directions

@@ -65,7 +65,8 @@ class TestZijderveld:
                "measurement_step_min": spec.steps["treat_value"][1], "measurement_step_max": spec.steps["treat_value"][9]}
         pmagplotlib.plot_zij(None, datablock(spec), angle, SPECIMEN, ax=ax, fits=[fit])
         plot = interactive.ZijderveldPlot()
-        plot.update(spec, [(comp, result, "#123456")], demag.COORD_SPECIMEN, angle, 0, "ns")
+        drawn = dict(pmag.fit_demag_steps(spec.steps, 1, 9, fit_type), name="A", color="#123456")
+        plot.update(spec.steps, [drawn], demag.COORD_SPECIMEN, angle, 0, "ns")
         assert len(ax.patches) == len(plot.fits.data["xs"]) == 2               # both projections
         for arrow, xs, ys in zip(ax.patches, plot.fits.data["xs"], plot.fits.data["ys"]):
             (x0, y0), (x1, y1) = arrow._posA_posB

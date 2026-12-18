@@ -62,7 +62,7 @@ hiddenimports = (
     collect_submodules("panel.models") + collect_submodules("bokeh.models")
     + ["pmagpy_apps", "pmagpy_apps.app", "pmagpy_apps.desktop", "pmagpy_apps.splash",
        "pmagpy_panel", "pmagpy_panel.serve",
-       "pmagpy.demag", "pmagpy_directions.geo", "pmagpy_app_magic_tools.magic_project",
+       "pmagpy.demag", "pmagpy.globe", "pmagpy_app_magic_tools.magic_project",
        "pmagpy_app_magic_tools.convert_registry", "pmagpy.convert_2_magic", "pmagpy.paleointensity",
        "pmagpy.pint_stats", "pmagpy_intensity.tdt_check",
        "pmag_env", "pmag_env.set_env",

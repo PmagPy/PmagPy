@@ -103,10 +103,9 @@ FIT_TYPES = {"DE-BFL": "best-fit line",
 LINE_FITS = ("DE-BFL", "DE-BFL-A", "DE-BFL-O", "DE-VM", "DE-FM")
 
 # measurement-level method codes that define a demagnetization step
-INCLUDED_STEP_CODES = ("LT-NO", "LT-AF-Z", "LT-T-Z", "LT-M-Z", "LT-LT-Z")
+INCLUDED_STEP_CODES = pmag.DEMAG_STEP_CODES
 # experiment protocols whose steps must never be treated as demag data
-EXCLUDED_PROTOCOL_CODES = ("LP-AN-ARM", "LP-AN-TRM", "LP-ARM-AFD", "LP-ARM2-AFD",
-                           "LP-TRM-AFD", "LP-TRM", "LP-TRM-TD", "LP-X", "LP-PI-ARM")
+EXCLUDED_PROTOCOL_CODES = pmag.DEMAG_EXCLUDED_PROTOCOLS
 
 
 # ---------------------------------------------------------------------------
@@ -253,34 +252,16 @@ class DirectionResult:
 # ---------------------------------------------------------------------------
 # Geometry helpers (UI independent)
 # ---------------------------------------------------------------------------
-def plane_best_fit_vectors(records) -> List[Tuple[float, float]]:
-    """Best-fit vectors of the planes in a set of directions (McFadden & McElhinny, 1988).
+plane_best_fit_vectors = pmag.plane_best_fit_vectors
 
-    Combining lines and planes places every plane's direction at the point of
-    its great circle that lies closest to the mean of the whole set
-    (``pmag.dolnp``'s ``bfv``). A plane alone has no mean to converge on: its
-    vector is the point of its circle closest to the start ``pmag.dolnp``
-    takes (``pmag.lnp_start_vector``: its last demagnetization step, or its
-    stored best-fit vector).
 
-    Args:
-        records: dicts as ``mean_directions`` builds them — ``dir_dec``,
-            ``dir_inc`` and ``dir_type`` ('l' or 'p') — for one group.
-
-    Returns:
-        (dec, inc) per plane, in the order the planes appear in ``records``;
-        empty when the set holds no plane.
-    """
-    if not records:
-        return []
-    if len(records) == 1:
-        rec = records[0]
-        if rec.get("dir_type") != "p":
-            return []
-        pole = pmag.dir2cart([float(rec["dir_dec"]), float(rec["dir_inc"]), 1.0])
-        dec, inc = pmag.cart2dir(pmag.vclose(pole, pmag.lnp_start_vector(records)))[:2]
-        return [(float(dec), float(inc))]
-    return [(float(dec), float(inc)) for dec, inc in pmag.dolnp(records, "dir_type", numeric=True)["bfv"]]
+def plot_fits(fits, current: Optional["Component"] = None) -> list[dict]:
+    """``[(Component, DirectionResult | None, colour)]`` as ``pmagplotlib_interactive`` draws fits: a dict per
+    fitted component (its bounds, direction, type, name and colour), ``selected`` for ``current``."""
+    key = current.key() if current is not None else None
+    return [dict(imin=res.imin, imax=res.imax, dir_dec=res.dir_dec, dir_inc=res.dir_inc, fit_type=res.fit_type,
+                 name=comp.name, color=color, selected=key is not None and comp.key() == key)
+            for comp, res, color in fits if res is not None]
 
 
 def unify_polarity(directions, reference=None) -> tuple[list, np.ndarray]:
@@ -383,183 +364,31 @@ STEP_SOURCE_COLUMNS = ("method_codes", "dir_dec", "dir_inc", "treat_ac_field", "
                        "specimen")     # the measurement columns a step table is read from (plus the intensity)
 
 
-def _column(frame: pd.DataFrame, name: str, n: int) -> list:
-    """One column of a specimen's rows as a plain list (``None`` for every row when absent)."""
-    return frame[name].tolist() if name in frame.columns else [None] * n
+def _orientation_numbers(orientation: Optional[Orientation]) -> dict:
+    """The orientation as pmag.demag_step_table takes it (NaN where there is none)."""
+    if orientation is None:
+        return {}
+    return dict(azimuth=orientation.azimuth, dip=orientation.dip,
+                bed_dip_direction=orientation.bed_dip_direction, bed_dip=orientation.bed_dip)
 
 
 def build_step_table(spec_meas: pd.DataFrame, intensity_col: str, warnings: Optional[list] = None,
                      orientation: Optional[Orientation] = None) -> pd.DataFrame:
-    """Turn a specimen's measurement rows into an ordered demag step table.
-
-    Rows are kept in file order. Only zero-field demagnetization steps are
-    retained (see ``INCLUDED_STEP_CODES`` / ``EXCLUDED_PROTOCOL_CODES``), so
-    in-field Thellier steps, pTRM checks, ARM/TRM acquisition and anisotropy
-    experiments are dropped. Steps without an intensity are skipped (and
-    reported in ``warnings``) rather than given a made-up moment.
-
-    Args:
-        orientation: when given, the geographic and tilt-corrected columns
-            (``dec_g``/``inc_g``, ``dec_t``/``inc_t``) are filled in the same
-            pass — see :func:`add_transformed_coordinates`, which does it later.
-
-    The rows are read as plain lists and the table is built once at the end:
-    a thousand specimens are read in well under a second this way, where a
-    row-by-row ``iterrows`` pass took several.
-    """
-    n = len(spec_meas)
-    columns = {name: _column(spec_meas, name, n) for name in STEP_SOURCE_COLUMNS + (intensity_col,)}
-    return steps_from_columns(columns, spec_meas.index.tolist(), intensity_col, warnings, orientation)
+    """A specimen's demagnetization step table (``pmag.demag_step_table``) under its orientation."""
+    return pmag.demag_step_table(spec_meas, intensity_col, warnings=warnings, **_orientation_numbers(orientation))
 
 
 def steps_from_columns(columns: dict, positions: list, intensity_col: str, warnings: Optional[list] = None,
                        orientation: Optional[Orientation] = None) -> pd.DataFrame:
-    """:func:`build_step_table` over the specimen's rows given column by column.
+    """:func:`build_step_table` over the specimen's rows given column by column (quicker for a large study).
 
     Args:
         columns: ``{column name: values}`` for :data:`STEP_SOURCE_COLUMNS` and the
-            intensity column, each a list (or array) of the rows' values.
+            intensity column, each a list of the rows' values.
         positions: the rows' positions in the measurements table (``meas_pos``).
     """
-    n = len(positions)
-    col = lambda name: columns.get(name) if columns.get(name) is not None else [None] * n     # noqa: E731
-    method_codes = col("method_codes")
-    decs, incs = col("dir_dec"), col("dir_inc")
-    moments = col(intensity_col)
-    ac_fields, temps = col("treat_ac_field"), col("treat_temp")
-    mw_powers, mw_times = col("treat_mw_power"), col("treat_mw_time")
-    step_nums, csds = col("treat_step_num"), col("dir_csd")
-    qualities = col("quality")
-    names = col("measurement")
-    experiments = col("experiment")
-    specimens = col("specimen")
-
-    cols = {key: [] for key in ("meas_pos", "measurement", "experiment", "treat_type", "treat_value", "treat_unit",
-                                "dec_s", "inc_s", "moment", "csd", "quality", "method_codes")}
-    for i in range(n):
-        codes = _codes(method_codes[i])
-        if any(c in EXCLUDED_PROTOCOL_CODES for c in codes):
-            continue
-        if not any(c in INCLUDED_STEP_CODES for c in codes):
-            continue
-        dec, inc = _to_float(decs[i]), _to_float(incs[i])
-        if np.isnan(dec) or np.isnan(inc):
-            continue
-        moment = _to_float(moments[i])
-        if np.isnan(moment):
-            if warnings is not None:
-                measurement = names[i] if names[i] is not None and not mp.is_null(names[i]) else positions[i]
-                warnings.append(f"{specimens[i] if specimens[i] is not None else '?'}: measurement {measurement} "
-                                f"has no {intensity_col}; step skipped")
-            continue
-        if "LT-NO" in codes:
-            treat_type, value, unit = "NRM", 0.0, ""
-        elif "LT-AF-Z" in codes or "LT-T-Z" in codes or "LT-LT-Z" in codes:
-            treat_type, unit = ("AF", "T") if "LT-AF-Z" in codes else ("T", "K")
-            value = _to_float(ac_fields[i] if treat_type == "AF" else temps[i])
-            if np.isnan(value):
-                # a step without its field or temperature cannot be placed in the sequence
-                if warnings is not None:
-                    measurement = names[i] if names[i] is not None and not mp.is_null(names[i]) else positions[i]
-                    column = "treat_ac_field" if treat_type == "AF" else "treat_temp"
-                    warnings.append(f"{specimens[i] if specimens[i] is not None else '?'}: measurement "
-                                    f"{measurement} has no {column}; step skipped")
-                continue
-        elif "LT-M-Z" in codes:
-            power, time = _to_float(mw_powers[i]), _to_float(mw_times[i])
-            value = power * time if not (np.isnan(power) or np.isnan(time)) else _to_float(step_nums[i], 0.0)
-            treat_type, unit = "MW", "J"
-        else:
-            continue
-        cols["meas_pos"].append(int(positions[i]))
-        cols["measurement"].append("" if names[i] is None or mp.is_null(names[i]) else str(names[i]))
-        cols["experiment"].append("" if experiments[i] is None or mp.is_null(experiments[i]) else str(experiments[i]))
-        cols["treat_type"].append(treat_type)
-        cols["treat_value"].append(value)
-        cols["treat_unit"].append(unit)
-        cols["dec_s"].append(dec)
-        cols["inc_s"].append(inc)
-        cols["moment"].append(moment)
-        cols["csd"].append(_to_float(csds[i]))
-        cols["quality"].append("b" if str("g" if qualities[i] is None or mp.is_null(qualities[i]) else qualities[i]).strip() == "b" else "g")
-        cols["method_codes"].append(":".join(codes))
-    n_steps = len(cols["meas_pos"])
-    if n_steps == 0:
-        return pd.DataFrame()
-    # Duplicate rows (repeated NRM measurements from a second experiment,
-    # re-measured steps) are deliberately kept: the legacy GUI keeps them, the
-    # published interpretations count them, and the step logger shows them so
-    # that the analyst can flag one of them bad if that is what they want.
-    # NRM steps inherit the unit of the following demag protocol
-    units = list(cols["treat_unit"])
-    last = ""
-    for i in range(n_steps - 1, -1, -1):             # back-fill ...
-        if units[i]:
-            last = units[i]
-        else:
-            units[i] = last
-    last = ""
-    for i in range(n_steps):                         # ... then forward-fill what is still blank
-        if units[i]:
-            last = units[i]
-        else:
-            units[i] = last
-    cols["treat_unit"] = units
-    values, types = cols["treat_value"], cols["treat_type"]
-    moments = np.asarray(cols["moment"], dtype=float)
-    nrm = moments[0]
-    text = lambda key: np.array(cols[key], dtype=object)                                   # noqa: E731
-    table = {"sequence": np.arange(n_steps), "meas_pos": np.asarray(cols["meas_pos"], dtype=np.int64),
-             "measurement": text("measurement"), "experiment": text("experiment"), "treat_type": text("treat_type"),
-             "treat_value": np.asarray(values, dtype=float), "treat_unit": np.array(units, dtype=object),
-             "dec_s": np.asarray(cols["dec_s"], dtype=float), "inc_s": np.asarray(cols["inc_s"], dtype=float),
-             "moment": moments, "csd": np.asarray(cols["csd"], dtype=float), "quality": text("quality"),
-             "method_codes": text("method_codes"),
-             "label": np.array([step_label(v, u, t) for v, u, t in zip(values, units, types)], dtype=object),
-             "treat_display": np.asarray([display_value(v, u, t) for v, u, t in zip(values, units, types)], dtype=float),
-             "moment_norm": moments / nrm if nrm else moments}
-    table.update(zip(("dec_g", "inc_g", "dec_t", "inc_t"), _transformed_arrays(table["dec_s"], table["inc_s"], orientation)))
-    return pd.DataFrame(table)
-
-
-def _transformed_arrays(dec_s: np.ndarray, inc_s: np.ndarray, orientation: Optional[Orientation]) -> tuple:
-    """(dec_g, inc_g, dec_t, inc_t) for specimen directions under an orientation (NaN where it has none)."""
-    n = len(dec_s)
-    blank = np.full(n, np.nan)
-    if orientation is None or not orientation.has_geographic or n == 0:
-        return blank, blank.copy(), blank.copy(), blank.copy()
-    geo_in = np.column_stack([dec_s, inc_s, np.full(n, orientation.azimuth), np.full(n, orientation.dip)])
-    dec_g, inc_g = (np.asarray(a, dtype=float) for a in pmag.dogeo_V(geo_in))
-    if not orientation.has_tilt:
-        return dec_g, inc_g, blank, blank.copy()
-    tilt_in = np.column_stack([dec_g, inc_g, np.full(n, orientation.bed_dip_direction), np.full(n, orientation.bed_dip)])
-    dec_t, inc_t = (np.asarray(a, dtype=float) for a in pmag.dotilt_V(tilt_in))
-    return dec_g, inc_g, dec_t, inc_t
-
-
-def add_transformed_coordinates(steps: pd.DataFrame, orientation: Optional[Orientation]) -> pd.DataFrame:
-    """Add dec_g/inc_g and dec_t/inc_t columns using pmag.dogeo_V / dotilt_V."""
-    steps = steps.copy()
-    if len(steps) == 0:
-        for col in ("dec_g", "inc_g", "dec_t", "inc_t"):
-            steps[col] = np.nan
-        return steps
-    arrays = _transformed_arrays(steps["dec_s"].values.astype(float), steps["inc_s"].values.astype(float), orientation)
-    for col, values in zip(("dec_g", "inc_g", "dec_t", "inc_t"), arrays):
-        steps[col] = values
-    return steps
-
-
-def _protocol_codes(steps: pd.DataFrame) -> list[str]:
-    codes = []
-    types = set(steps["treat_type"])
-    if "AF" in types:
-        codes.append("LP-DIR-AF")
-    if "T" in types:
-        codes.append("LP-DIR-T")
-    if "MW" in types:
-        codes.append("LP-DIR-M")
-    return codes
+    return pmag.demag_step_table(columns, intensity_col, positions=positions, warnings=warnings,
+                                 **_orientation_numbers(orientation))
 
 
 # ---------------------------------------------------------------------------
@@ -729,7 +558,7 @@ class DemagData:
             self.specimens[name] = SpecimenData(name=name, sample=sample, site=site,
                                                 location=location, steps=steps,
                                                 orientation=orientation,
-                                                protocol_codes=_protocol_codes(steps),
+                                                protocol_codes=pmag.demag_protocol_codes(steps),
                                                 intensity_column=own_col)
         if not self.specimens:
             raise ValueError("No specimens with demagnetization steps found")
@@ -1425,43 +1254,24 @@ class DemagData:
         return [[treat, dec, inc, moment, 0, q] for treat, dec, inc, moment, q in zip(*columns, quality)]
 
     def _fit_uncached(self, spec: SpecimenData, comp: Component, coord: int) -> Optional[DirectionResult]:
-        imin, imax = self._snap_bounds(spec, comp.imin, comp.imax)
-        n_good = int((spec.steps["quality"].values[imin:imax + 1] == "g").sum())
-        if imax <= imin or n_good < 2 or (comp.fit_type == "DE-BFP" and n_good < 3):
-            return None
-        datablock = self._datablock(spec, coord)
         try:
-            mpars = pmag.domean(datablock, imin, imax, comp.fit_type)
+            fit = pmag.fit_demag_steps(spec.steps, comp.imin, comp.imax, comp.fit_type, coord, MAD_MIN_STEPS)
         except Exception as exc:  # numerical failure inside domean
             self.warnings.append(f"{comp.specimen}/{comp.name}: {exc}")
             return None
-        if mpars.get("specimen_direction_type") == "Error" or "specimen_dec" not in mpars:
+        if fit is None:
             return None
-        (vmin, umin), (vmax, umax) = self._si_bound(spec, imin), self._si_bound(spec, imax)
-        unit = umin if umin == umax else f"{umin}:{umax}"
-        in_range = spec.steps.iloc[imin:imax + 1]
-        codes = set(_protocol_codes(in_range)) | {comp.fit_type} | set(COORD_METHOD_CODES[coord])
+        codes = set(_codes(fit["method_codes"]))
         if coord != COORD_SPECIMEN and spec.orientation is not None:
             codes |= set(spec.orientation.method_codes)
-        dang = _to_float(mpars.get("specimen_dang"))
-        if comp.fit_type in ("DE-FM", "DE-BFP") or dang < 0:
-            dang = np.nan
-        mad = _to_float(mpars.get("specimen_mad"))
-        if comp.fit_type == "DE-BFL" and int(mpars["specimen_n"]) < MAD_MIN_STEPS:
-            # a free line through two points fits them exactly: its MAD of 0 measures nothing
-            mad = np.nan
         return DirectionResult(
             specimen=comp.specimen, dir_comp=comp.name, dir_tilt_correction=coord,
-            dir_dec=float(mpars["specimen_dec"]), dir_inc=float(mpars["specimen_inc"]),
-            dir_n_measurements=int(mpars["specimen_n"]),
-            meas_step_min=vmin, meas_step_max=vmax, meas_step_unit=unit,
-            method_codes=_join_codes(codes), result_quality=comp.quality,
-            fit_type=comp.fit_type,
-            dir_mad_free=mad,
-            dir_dang=dang,
-            dir_alpha95=_to_float(mpars.get("specimen_alpha95")),
-            center_of_mass=tuple(float(v) for v in mpars.get("center_of_mass", (0, 0, 0))),
-            imin=imin, imax=imax)
+            dir_dec=fit["dir_dec"], dir_inc=fit["dir_inc"], dir_n_measurements=fit["dir_n_measurements"],
+            meas_step_min=fit["meas_step_min"], meas_step_max=fit["meas_step_max"],
+            meas_step_unit=fit["meas_step_unit"], method_codes=_join_codes(codes), result_quality=comp.quality,
+            fit_type=comp.fit_type, dir_mad_free=fit["dir_mad_free"], dir_dang=fit["dir_dang"],
+            dir_alpha95=fit["dir_alpha95"], center_of_mass=fit["center_of_mass"],
+            imin=fit["imin"], imax=fit["imax"])
 
     def fit_all(self, coord: int = COORD_SPECIMEN, specimen: Optional[str] = None) -> list[DirectionResult]:
         comps = self.components if specimen is None else self.components_for(specimen)
