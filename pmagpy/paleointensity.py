@@ -1659,6 +1659,7 @@ class PintData:
             for row in samp_df.to_dict("records"):
                 sample_rows.setdefault(str(row["sample"]), []).append(row)
         orientations: Dict[str, Optional[mp.Orientation]] = {}
+        own_orientations = mp.specimen_orientation_table(spec_df, self.warnings)
 
         pi_rows = paleointensity_rows(meas)
         microwave_only = []
@@ -1698,7 +1699,9 @@ class PintData:
                 microwave=any(c.startswith("LT-M-") or c.startswith("LT-PMRM")
                               for v in spec_meas["method_codes"].fillna("") for c in split_codes(v)),
                 arai=arai, warnings=spec_warnings,
-                orientation=orientations.get(str(sample)) if sample else None, intensity_column=own_col)
+                orientation=mp.for_specimen(orientations.get(str(sample)) if sample else None, sample,
+                                            own_orientations.get(str(name))),
+                intensity_column=own_col)
         self.intensity_column = mp.commonest(s.intensity_column for s in self.specimens.values()) or intensity_col
         if bad_unit:
             self.warnings.append(

@@ -1255,6 +1255,27 @@ def test_specimens_with_a_moment_and_specimens_in_A_per_m_are_read_from_their_ow
     assert data.intensity_column == "magn_volume"
 
 
+def test_a_specimen_with_its_own_orientation_is_rotated_with_it(tmp_path):
+    """Steps along the specimen x axis point, in geographic coordinates, along the x direction used:
+    a's own (specimens.txt), b's sample's; both keep the sample's bedding."""
+    rows = ["tab\tmeasurements", "\t".join(("specimen", "experiment", "measurement", "method_codes", "treat_temp",
+                                           "treat_ac_field", "dir_dec", "dir_inc", "magn_moment", "quality"))]
+    for name in ("a", "b"):
+        for k, moment in enumerate(("2e-6", "1e-6")):
+            rows.append("\t".join((name, name, f"{name}{k}", ("LT-NO", "LT-T-Z")[k] + ":LP-DIR-T", ("273", "573")[k], "0",
+                                   "0", "0", moment, "g")))
+    (tmp_path / "measurements.txt").write_text("\n".join(rows) + "\n")
+    (tmp_path / "specimens.txt").write_text("tab\tspecimens\nspecimen\tsample\tazimuth\tdip\na\ts1\t120\t30\nb\ts1\t\t\n")
+    (tmp_path / "samples.txt").write_text("tab\tsamples\nsample\tsite\tazimuth\tdip\tbed_dip_direction\tbed_dip\n"
+                                          "s1\tx\t200\t10\t90\t0\n")
+    data = DemagData.from_directory(str(tmp_path))
+    for name, (azimuth, dip), source in (("a", (120, 30), "specimen"), ("b", (200, 10), "sample")):
+        spec = data.specimens[name]
+        assert spec.orientation.source == source and spec.orientation.bed_dip_direction == 90
+        assert spec.steps["dec_g"].tolist() == pytest.approx([azimuth] * 2, abs=1e-6)
+        assert spec.steps["inc_g"].tolist() == pytest.approx([dip] * 2, abs=1e-6)
+
+
 class TestStoredOnlyInterpretations:
     """dmag_magic's Spitsbergen specimens (sp100-sp113) are interpreted in specimens.txt, but their
     measurement rows cannot be read (method codes in the quality column): their interpretations

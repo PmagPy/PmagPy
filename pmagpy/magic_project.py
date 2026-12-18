@@ -25,7 +25,7 @@ import os
 import re
 import shutil
 from collections import Counter, OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable, Dict, Iterable, Optional
 
 import numpy as np
@@ -147,13 +147,20 @@ def step_label(value_si: float, unit: str, treat_type: str = "") -> str:
 # ---------------------------------------------------------------------------
 @dataclass
 class Orientation:
-    """Sample orientation used for the specimen -> geographic -> tilt chain."""
+    """Orientation used for the specimen -> geographic -> tilt chain.
+
+    ``source`` says where the azimuth and dip of the x direction come from:
+    ``"sample"`` (the samples table) or ``"specimen"`` (the specimen's own row
+    of the specimens table, see :func:`for_specimen`). Bedding is always the
+    sample's, or its site's.
+    """
     sample: str
     azimuth: float = np.nan
     dip: float = np.nan
     bed_dip_direction: float = np.nan
     bed_dip: float = np.nan
     method_codes: list = field(default_factory=list)
+    source: str = "sample"
 
     @property
     def has_geographic(self) -> bool:
@@ -246,6 +253,48 @@ def orientation_from_rows(rows: list, sample: str, site_bedding: Optional[tuple]
     if not orient.has_geographic and np.isnan(orient.bed_dip):
         return orient if rows else None
     return orient
+
+
+def specimen_orientation_table(spec_df: Optional[pd.DataFrame], warnings: Optional[list] = None) -> dict:
+    """specimen -> (azimuth, dip) of its x direction, from the specimens table rows that give both.
+
+    MagIC lets a specimen carry its own orientation, for pieces cut in
+    different directions from one oriented sample. Where a specimen's rows
+    give different values the first is used and the disagreement reported in
+    ``warnings``.
+    """
+    if spec_df is None or not {"specimen", "azimuth", "dip"} <= set(spec_df.columns):
+        return {}
+    sub = pd.DataFrame({"specimen": spec_df["specimen"].astype(str),
+                        "azimuth": pd.to_numeric(spec_df["azimuth"], errors="coerce"),
+                        "dip": pd.to_numeric(spec_df["dip"], errors="coerce")}).dropna()
+    table = {}
+    for specimen, rows in sub.groupby("specimen", sort=False):
+        azimuth, dip = float(rows["azimuth"].iloc[0]), float(rows["dip"].iloc[0])
+        table[specimen] = (azimuth, dip)
+        others = {(round(a, 1), round(d, 1)) for a, d in zip(rows["azimuth"], rows["dip"])} - \
+            {(round(azimuth, 1), round(dip, 1))}
+        if others and warnings is not None:
+            warnings.append(f"specimen {specimen}: its rows in the specimens table give different orientations; "
+                            f"azimuth/dip {azimuth:g}/{dip:g} was used")
+    return table
+
+
+def for_specimen(orientation: Optional[Orientation], sample: str, own: Optional[tuple],
+                 site_bedding: Optional[tuple] = None) -> Optional[Orientation]:
+    """The orientation a specimen is rotated with: its own ``(azimuth, dip)`` where it has one
+    (:func:`specimen_orientation_table`), in place of its sample's; otherwise the sample's.
+
+    The bedding stays the sample's, or failing that its site's (``site_bedding``).
+    """
+    if own is None:
+        return orientation
+    azimuth, dip = own
+    if orientation is None:
+        orientation = Orientation(sample=str(sample))
+        if site_bedding is not None:
+            orientation.bed_dip_direction, orientation.bed_dip = site_bedding
+    return replace(orientation, azimuth=azimuth, dip=dip, source="specimen")
 
 
 def site_bedding_table(site_df: Optional[pd.DataFrame]) -> dict:

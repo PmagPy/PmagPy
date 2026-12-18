@@ -6069,8 +6069,6 @@ def iodp_kly4s_lore(kly4s_file, meas_out='measurements.txt',
     specimens_df['result_quality']='g'
     specimens_df['citations']='This study'
     specimens_df['aniso_type']='AMS'
-    specimens_df['azimuth']=0
-    specimens_df['dip']=0
     specimens_df['aniso_s_n_measurements']=192
     specimens_df['aniso_tilt_correction']=0
     specimens_df['aniso_s_unit']='SI'
@@ -11507,6 +11505,7 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
     MagRecs = []
     measurement_headers = []
     ErRecs = []
+    unoriented_zero = []
     input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, output_dir_path)
     if not os.path.isdir(input_dir_path):
         print("-W- No such input directory: {}".format(input_dir_path))
@@ -12176,6 +12175,10 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
                         ErRec[spec_azimuth_col] = header_line['Sample Dec']
                         if float(ErRec[spec_azimuth_col]) == 999:
                             ErRec[spec_azimuth_col] = ""
+                        if ErRec[spec_dip_col] != "" and ErRec[spec_azimuth_col] != "" and \
+                                float(ErRec[spec_dip_col]) == 0 and float(ErRec[spec_azimuth_col]) == 0:
+                            ErRec[spec_dip_col] = ErRec[spec_azimuth_col] = ""
+                            unoriented_zero.append(ErRec[spec_col])
                         ErRec[spec_height_col] = header_line['Height']
                         ErRec[spec_descr_col] = header_line['Specimen/Experiment Comment']
                         # Sample Volume is in cc; 0, 999 and -99 mean not given
@@ -12197,6 +12200,10 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
                                 specimen_headers.append(key)
 
 
+    if unoriented_zero:
+        print("-W- {} specimens have Sample Dip and Sample Dec both 0 (e.g. {}), taken as not oriented "
+              "(Livdb's code for unknown is 99/999); no azimuth or dip is written for them".format(
+                  len(unoriented_zero), ", ".join(unoriented_zero[:3])))
     if not MagRecs:
         if livdb_files:
             message = "no measurements of a supported experiment type in {}".format(", ".join(livdb_files))

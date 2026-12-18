@@ -1051,6 +1051,7 @@ class DemagData:
                 sample_rows.setdefault(str(row["sample"]), []).append(row)
         orientations: dict = {}
         site_bedding = mp.site_bedding_table(site_df)
+        own_orientations = mp.specimen_orientation_table(spec_df, self.warnings)
         from_site = set()
         hierarchy = self.hierarchy[["sample", "site", "location"]].to_dict("index")
         # the measurement columns are pulled out of the table once and sliced per
@@ -1076,6 +1077,8 @@ class DemagData:
                 orientation = orientations[sample]
             else:
                 orientation = None
+            orientation = mp.for_specimen(orientation, sample, own_orientations.get(str(name)),
+                                          site_bedding.get(str(site)))
             columns = {key: values[rows].tolist() for key, values in arrays.items()}
             # its own column: a contribution can hold specimens with moments and others in A/m only
             directed = [i for i, dec in enumerate(columns.get("dir_dec", [])) if not np.isnan(_to_float(dec))]

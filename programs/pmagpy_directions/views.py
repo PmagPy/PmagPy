@@ -167,6 +167,9 @@ def orientation_html(orient) -> str:
     none = f'<span style="{MUTED_STYLE}">none recorded</span>'
     lab = (f"azimuth <b>{orient.azimuth:g}°</b> · dip <b>{orient.dip:g}°</b>"
            if orient is not None and orient.has_geographic else none)
+    if orient is not None and orient.has_geographic and getattr(orient, "source", "sample") == "specimen":
+        lab += (f' <span style="{MUTED_STYLE}" title="specimens.txt gives this specimen its own azimuth and dip, '
+                f'used in place of the sample\'s">· the specimen\'s own</span>')
     bed = (f"dip direction <b>{orient.bed_dip_direction:g}°</b> · dip <b>{orient.bed_dip:g}°</b>"
            if orient is not None and orient.has_tilt else none)
     return (row.format("the line marked on the sample (the specimen x-axis), used to rotate specimen "

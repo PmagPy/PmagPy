@@ -194,8 +194,11 @@ def tensor_table(specimens: pd.DataFrame, samples: Optional[pd.DataFrame] = None
     A specimens table may hold a specimen's tensor in several frames (one row
     each, told apart by ``aniso_tilt_correction``); a row in the requested
     frame is used as it is. A specimen with only a specimen-frame row is
-    rotated with its sample's orientation when `samples` gives one
-    (:func:`rotate_s`); otherwise it is left out. Rows without ``aniso_s`` are
+    rotated with its own orientation where its rows of the specimens table
+    give ``azimuth`` and ``dip`` (a piece cut from an oriented sample in its
+    own direction), otherwise with its sample's when `samples` gives one
+    (:func:`rotate_s`; the bedding is always the sample's); otherwise it is
+    left out. Rows without ``aniso_s`` are
     ignored.
 
     Args:
@@ -237,6 +240,9 @@ def tensor_table(specimens: pd.DataFrame, samples: Optional[pd.DataFrame] = None
             orientation[column] = pd.to_numeric(orientation[column], errors='coerce') \
                 if column in orientation.columns else np.nan
 
+    from pmagpy import magic_project as mp
+    own_orientations = mp.specimen_orientation_table(specimens)
+
     wanted = COORDINATES[coordinates]
     out = []
     for specimen, group in rows.groupby('specimen', sort=False):
@@ -246,14 +252,20 @@ def tensor_table(specimens: pd.DataFrame, samples: Optional[pd.DataFrame] = None
             s, source = parse_s(row['aniso_s']), 'table'
         else:
             own = group[group['_frame'] == COORDINATES['s']]
-            if coordinates == 's' or not len(own) or orientation is None:
+            if coordinates == 's' or not len(own):
                 continue
             row = own.iloc[0]
-            if row['sample'] not in orientation.index:
+            sample_known = orientation is not None and row['sample'] in orientation.index
+            if sample_known:
+                o = orientation.loc[row['sample']]
+                azimuth, dip, bed_dip_direction, bed_dip = o['azimuth'], o['dip'], o['bed_dip_direction'], o['bed_dip']
+            elif str(specimen) in own_orientations:
+                azimuth = dip = bed_dip_direction = bed_dip = np.nan
+            else:
                 continue
-            o = orientation.loc[row['sample']]
+            azimuth, dip = own_orientations.get(str(specimen), (azimuth, dip))
             try:
-                s = rotate_s(parse_s(row['aniso_s']), o['azimuth'], o['dip'], o['bed_dip_direction'], o['bed_dip'],
+                s = rotate_s(parse_s(row['aniso_s']), azimuth, dip, bed_dip_direction, bed_dip,
                              coordinates=coordinates)
             except ValueError:
                 continue

@@ -136,6 +136,18 @@ class TestTensorTable:
         assert len(aniso.tensor_table(specimens, samples, "t")) == 0            # McMurdo has no bedding
         assert len(aniso.tensor_table(specimens, None, "g")) == 0             # and no rotation without samples
 
+    def test_a_specimen_with_its_own_orientation_is_rotated_with_it(self):
+        """A tensor whose principal axis is the specimen x axis has it, in geographic coordinates, along
+        the x direction used: a's own (specimens table), b's sample's."""
+        s = "0.5 : 0.25 : 0.25 : 0 : 0 : 0"
+        specimens = pd.DataFrame({"specimen": ["a", "b"], "sample": ["s1", "s1"], "aniso_s": [s, s],
+                                  "aniso_tilt_correction": [-1, -1], "azimuth": [120.0, np.nan], "dip": [30.0, np.nan]})
+        samples = pd.DataFrame({"sample": ["s1"], "azimuth": [200.0], "dip": [10.0]})
+        g = aniso.tensor_table(specimens, samples, "g").set_index("specimen")
+        for name, (azimuth, dip) in (("a", (120, 30)), ("b", (200, 10))):
+            ang = pmag.angle([g.loc[name, "v1_dec"], g.loc[name, "v1_inc"]], [azimuth, dip])[0]
+            assert min(ang, 180 - ang) < 1e-4
+
     def test_the_index_and_frame_counts(self, mcmurdo):
         specimens, samples = mcmurdo
         index = aniso.specimen_index(specimens)
