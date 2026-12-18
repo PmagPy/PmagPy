@@ -1483,6 +1483,10 @@ class PolesView(LazyView):
                                            sizing_mode="stretch_width")
         self.plot = PoleMapPlot()
         self.plot.on_recentre(self._on_recentre)
+        # the script that gives this pole and globe from the session's fits (written when open)
+        self.code = code.CodePane()
+        self.code.toggle.param.watch(lambda e: self._fill_code() if e.new else None, "value")
+        self._drawn_centre = (0.0, 90.0)
         self.pole = pn.pane.HTML("", sizing_mode="stretch_width")
         self.notes = pn.pane.HTML("", sizing_mode="stretch_width")
         # short headers and no sort arrows: eight columns have to share the side column
@@ -1618,6 +1622,7 @@ class PolesView(LazyView):
                 self._syncing = False
         color = self.s.color_of(self.comp.value) if self.comp.value else "#2b2b2b"
         self.plot.update(rows, pole or None, sites, centre=centre, color=color)
+        self._drawn_centre = centre
         if pole:
             n_inv = int(round(pole["reversed_perc"] * pole["N"] / 100))
             # no "polarity" item: the side column's own controls say what was chosen,
@@ -1666,6 +1671,21 @@ class PolesView(LazyView):
         finally:
             self._syncing = False
         self.download.filename = f"vgps_{self.comp.value}_{dc.COORD_NAMES[self.s.coord]}.pdf"
+        if self.code.toggle.value:
+            self._fill_code()
+
+    def _fill_code(self):
+        """Write the session's fits for the script, then show it."""
+        s = self.s
+        if s.data is None or not self.comp.value:
+            return
+        try:
+            showcode.write_fits_table(s, s.coord)
+        except OSError as exc:
+            self.code.set(f"# the session's fits could not be written for this script ({exc.strerror or exc})")
+            return
+        centre = self.plot.centre if self.centre.value == "custom" else self._drawn_centre
+        self.code.set(showcode.poles_lines(s, self.level.value, self.comp.value, centre, self._sites()))
 
     def _notes(self, hidden):
         parts = [f'<span style="{MUTED_STYLE}">click a point on the globe to center it there · open symbols: antipode used</span>']
@@ -1700,7 +1720,7 @@ class PolesView(LazyView):
 
     def panel(self):
         return pn.Column(plot_and_numbers(plot_box(self.plot.fig, 460), self.pole, self.notes, self.download),
-                         styles={"min-width": "0"})
+                         self.code.panel(), styles={"min-width": "0"})
 
 
 # ===========================================================================

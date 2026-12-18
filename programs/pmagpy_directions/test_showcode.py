@@ -125,3 +125,28 @@ class TestMeans:
         assert sum(len(next(iter(c.values()), [])) for c in found["figures"][0].values()) > 0
         view.plot.mark()                                      # a fit the analyst picked is not data
         assert same_figure(found["figures"][0], roundtrip(pmagplotlib_i.figure_data(view.plot.fig)))
+
+
+class TestPoles:
+    @pytest.mark.parametrize("level, unify, flip, leave_out", [
+        ("site", True, False, False), ("site", True, True, True), ("site", False, False, False),
+        ("site", False, True, False), ("sample", True, False, True),
+    ])
+    def test_the_script_gives_the_pole_and_the_globe(self, session, level, unify, flip, leave_out):
+        from pmagpy_directions.views import PolesView
+        s = session
+        s.coord = dc.COORD_GEOGRAPHIC
+        s.unify_polarity, s.flip_polarity = unify, flip
+        if leave_out:                                         # two sites taken out of the pole
+            sites = s.data.mean_group_names("site")
+            s.set_pole_sites("A", [n for n in sites if n not in ("jm003", "jm004")], sites)
+        view = PolesView(s)
+        view.level.value = level
+        view.redraw()
+        pole = s.data.mean_pole(s.coord, "A", level, common_polarity=unify, flip=flip)
+        showcode.write_fits_table(s, s.coord)
+        text = "\n".join(showcode.poles_lines(s, level, "A", view._drawn_centre, view._sites()))
+        found = figure_json(text, "(figure,)", "pole")
+        want = {k: pole[k] for k in ("plon", "plat", "A95", "K", "N", "reversed_perc", "paleolat")}
+        assert same({k: found["extra"][k] for k in want}, roundtrip(want))
+        assert same_figure(found["figures"][0], roundtrip(pmagplotlib_i.figure_data(view.plot.fig)))

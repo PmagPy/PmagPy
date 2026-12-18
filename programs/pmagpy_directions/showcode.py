@@ -24,7 +24,7 @@ import pandas as pd
 
 import pmagpy.demag as dc
 from pmagpy_app_magic_tools import magic_project as mp
-from pmagpy_panel import code
+from pmagpy_panel import code, runtime
 
 #: the folder, in the study's, that the fits table of the means and poles scripts is written to
 CODE_DIR = "pmagpy_directions_code"
@@ -33,8 +33,11 @@ COORD_COMMENT = {dc.COORD_SPECIMEN: "specimen coordinates", dc.COORD_GEOGRAPHIC:
                  dc.COORD_TILT: "tilt-corrected coordinates"}
 
 
-def study_directory(session) -> str:
-    """The folder the analyst chose (the session may work on a copy of it)."""
+def study_directory(session) -> Optional[str]:
+    """The folder the analyst chose (the session may work on a copy of it); None in the browser,
+    where the path is not the one on the analyst's computer."""
+    if runtime.in_browser():
+        return None
     return session.source_directory or session.directory
 
 
@@ -156,8 +159,8 @@ def write_fits_table(session, coord: int) -> str:
 def _fits_preamble(session, coord: int, extra_imports=()) -> list[str]:
     lines = ["import os", "", "import numpy as np", "import pandas as pd", "from bokeh.io import show", "",
              "from pmagpy import pmag", "from pmagpy import pmagplotlib_interactive as pmagplotlib_i", *extra_imports, "",
-             code.directory_line(session.directory)]
-    if session.source_directory and os.path.realpath(session.source_directory) != os.path.realpath(session.directory):
+             code.directory_line(None if runtime.in_browser() else session.directory)]
+    if not runtime.in_browser() and session.source_directory and os.path.realpath(session.source_directory) != os.path.realpath(session.directory):
         lines.append(f"# (the working copy of {session.source_directory} that the session's tables are in)")
     lines += ["# the session's fits at full precision, with each specimen's sample, site, location and site position:",
               f"# written by PmagPy Directions for this script ({CODE_DIR}/{FITS_TABLE})",
@@ -327,4 +330,57 @@ def _stat_lines(stat: str) -> list[str]:
                   "    if pmag.angle([dec, inc], pmag.polarity_axis(block))[0] > 90:",
                   "        dec, inc = (dec + 180.0) % 360.0, -inc",
                   '    shown_means.append(({"dir_dec": dec, "dir_inc": inc, "dir_comp": c}, colors[c]))']
+    return lines
+
+
+def poles_lines(session, level: str, comp: str, centre: tuple, sites: list) -> list[str]:
+    """The script of the Poles view: the VGPs of the sites (or samples) in the pole, the mean pole, the globe."""
+    s, coord = session, session.coord
+    unify, flip = bool(s.unify_polarity), bool(s.flip_polarity)
+    lines = _fits_preamble(s, coord)
+    lines += ["# the sampling sites drawn on the globe (lon, lat, site)",
+              code.assign("sites", code.literal([(round(float(lon), 6), round(float(lat), 6), str(n)) for lon, lat, n in sites])),
+              f'fits = fits[fits["dir_comp"] == {code.literal(comp)}]',
+              "# averaged: the fits not flagged bad that pass the DE-SPEC criteria",
+              'averaged = fits[(fits["result_quality"] != "b") & ~fits["fails_criteria"].astype(bool)]',
+              code.assign("means", code.call("pmag.direction_means", code.Name("averaged"), [level, "dir_comp"])),
+              f'positions = averaged.groupby({code.literal([level, "dir_comp"])}, sort=False)[["lat", "lon"]].first()',
+              f'means = pmag.mean_vgps(means.join(positions, on={code.literal([level, "dir_comp"])}))']
+    left = _left_out(s, level, coord, comp)
+    if level == "sample":
+        sites_out = {n for n, c in _left_out(s, "site", coord, comp) if c == comp} - \
+            {n for n, c in s.data.failing_groups("site", coord) if c == comp}
+        left = sorted(set(left) | {(str(spec.sample), comp) for spec in s.data.specimens.values()
+                                   if spec.site in sites_out and spec.sample})
+    if left:
+        lines += [f"# {level}s left out of the pole: failing their criterion or not chosen for it",
+                  code.assign("left_out", code.literal(left)),
+                  f'means = means[[(n, c) not in set(map(tuple, left_out)) for n, c in zip(means[{code.literal(level)}], means["dir_comp"])]]']
+    lines.append('vgps = means.dropna(subset=["vgp_lat", "vgp_lon"])')
+    if unify:
+        lines += ["# brought to a common polarity about the principal axis of the VGPs, pointed at the north pole",
+                  code.assign(["vgps", "flipped"], code.call("pmag.common_polarity", code.Name("vgps"),
+                                                             reference_pole=tuple(float(v) for v in dc.PRESENT_NORTH_POLE),
+                                                             flip=flip))]
+    elif flip:
+        lines += ["# the antipodes reported (the other polarity)",
+                  "flipped = np.ones(len(vgps), dtype=bool)",
+                  'vgps[["vgp_lon", "vgp_lat"]] = [list(pmag.antipode(lon, lat)) for lon, lat in zip(vgps["vgp_lon"], vgps["vgp_lat"])]']
+    else:
+        lines.append("flipped = np.zeros(len(vgps), dtype=bool)")
+    lines += ["pole = None",
+              "if len(vgps) > 1:",
+              '    fm = pmag.fisher_mean(vgps[["vgp_lon", "vgp_lat"]].astype(float).values.tolist())',
+              '    pole = {"plon": float(fm["dec"]), "plat": float(fm["inc"]), "A95": float(fm["alpha95"]), "K": float(fm["k"]),',
+              '            "N": int(fm["n"]), "reversed_perc": 100.0 * float(np.mean(flipped))}',
+              '    site_lat, site_lon = pmag.mean_position(vgps["lat"], vgps["lon"])',
+              '    pole["paleolat"] = pmag.lat_from_pole(site_lon, site_lat, pole["plon"], pole["plat"])',
+              "    print(pole)",
+              "",
+              f"centre = {code.literal(tuple(round(float(v), 6) for v in centre))}   # the globe's centre",
+              code.assign("figure", code.call("pmagplotlib_i.plot_vgps",
+                                               code.Name(f'list(zip(vgps["vgp_lon"], vgps["vgp_lat"], vgps[{code.literal(level)}], flipped))'),
+                                               code.Name("pole"), code.Name("sites"), centre=code.Name("centre"),
+                                               color=s.color_of(comp))),
+              "show(figure)"]
     return lines
