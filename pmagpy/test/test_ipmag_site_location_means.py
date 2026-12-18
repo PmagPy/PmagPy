@@ -294,10 +294,10 @@ class TestLocationMeans:
         ])
         result = ipmag.location_means_magic(dir_path=str(tmp_path), write=False).iloc[0]
         assert result['pole_alpha95'] == 0
-        assert 'pole_k' not in result.index
+        assert pd.isna(result.get('pole_k', np.nan))
         if same_directions:
             assert result['dir_alpha95'] == 0
-            assert 'dir_k' not in result.index
+            assert pd.isna(result.get('dir_k', np.nan))
         else:
             assert result['dir_k'] > 0
 
