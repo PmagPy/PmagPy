@@ -1403,7 +1403,7 @@ def rows_passing_criteria(table_df, criteria, table, criterion=None, blank_fails
             continue
         values = table_df[column] if column in table_df.columns else pd.Series("", index=table_df.index)
         passing, blank, _ = criterion_mask(values, row.get("criterion_operation", ""), row.get("criterion_value", ""))
-        ok &= passing | (blank & ~blank_fails)
+        ok &= passing if blank_fails else passing | blank
     return ok
 
 
