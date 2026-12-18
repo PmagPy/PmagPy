@@ -254,3 +254,6 @@ data_files/k15_magic/*.txt
 
 # output directory created by PmagPy_online.ipynb
 PmagPy_online/
+
+# the Stan model bicep.model_path() writes next to the package (pmagpy.bicep)
+pmagpy/stan/
