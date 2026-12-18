@@ -32,6 +32,7 @@ import numpy as np
 import pandas as pd
 
 import pmagpy.contribution_builder as cb
+import pmagpy.pmag as pmag
 
 try:
     from pmagpy import version as _pmagpy_version
@@ -56,8 +57,6 @@ COORD_CODES = {name: code for code, name in COORD_NAMES.items()}
 
 INTENSITY_COLUMNS = ("magn_moment", "magn_volume", "magn_mass", "magn_uncal")
 INTENSITY_UNITS = {"magn_moment": "Am²", "magn_volume": "A/m", "magn_mass": "Am²/kg", "magn_uncal": "uncalibrated"}
-# orientation codes that are never the primary azimuth source
-NON_PRIMARY_SO_CODES = ("SO-ASC", "SO-POM")
 KELVIN_OFFSET = 273.0
 
 LEVELS = ("specimen", "sample", "site", "location")
@@ -172,11 +171,6 @@ class Orientation:
                                             or np.isnan(self.bed_dip))
 
 
-#: orientation methods in order of preference, as ``pmag.set_priorities`` ranks them
-SO_PRIORITY = ("SO-SUN", "SO-GPS-DIFF", "SO-SUN-SIGHT", "SO-SIGHT", "SO-SIGHT-BS", "SO-CMD-NORTH",
-               "SO-MAG", "SO-SM", "SO-REC", "SO-V", "SO-CORE", "SO-NO")
-
-
 def build_orientation(samp_df: Optional[pd.DataFrame], sample: str, site_bedding: Optional[tuple] = None,
                       warnings: Optional[list] = None) -> Optional[Orientation]:
     """Pick the orientation row for a sample from a MagIC 3 samples table.
@@ -196,59 +190,27 @@ def build_orientation(samp_df: Optional[pd.DataFrame], sample: str, site_bedding
     return orientation_from_rows(samp_df.to_dict("records"), sample, site_bedding, warnings)
 
 
-def _so_rank(codes: list) -> int:
-    ranks = [SO_PRIORITY.index(c) for c in codes if c in SO_PRIORITY]
-    return min(ranks) if ranks else len(SO_PRIORITY)
-
-
 def orientation_from_rows(rows: list, sample: str, site_bedding: Optional[tuple] = None,
                           warnings: Optional[list] = None) -> Optional[Orientation]:
-    """The orientation of a sample from its rows (as dicts), chosen as ``pmag.get_orient`` chooses it.
+    """The orientation of a sample from its rows (as dicts), as ``pmag.sample_orientation`` chooses it.
 
-    MagIC 3 tables may hold several rows per sample (orientation rows, result
-    rows, one row per orientation method). Rows flagged
-    ``orientation_quality == 'b'`` are skipped; of the rows with both azimuth
-    and dip, the one whose orientation method ranks highest in
-    :data:`SO_PRIORITY` is used (SO-ASC and SO-POM never supply the azimuth;
-    among equals, the first). Bedding comes from the same row, failing that
-    from any other row of the sample, failing that from the site
-    (``site_bedding``, the sites table's ``(bed_dip_direction, bed_dip)``).
-    Rows that give different orientations are reported in ``warnings``.
+    Only rows that give both azimuth and dip are used (not those flagged
+    ``orientation_quality`` 'b'); method codes only break a tie between them.
+    The bedding is the chosen row's, failing that another row's of the
+    sample, failing that the site's (``site_bedding``, the sites table's
+    ``(bed_dip_direction, bed_dip)``). Rows that disagree are reported in
+    ``warnings``.
     """
-    rows = [r for r in rows if str(r.get("orientation_quality", "")).strip() != "b"] \
-        if any("orientation_quality" in r for r in rows) else list(rows)
-    orient = Orientation(sample=str(sample))
+    rows = list(rows)
     if not rows and site_bedding is None:
         return None
-    candidates = []
-    for position, row in enumerate(rows):
-        az, dip = to_float(row.get("azimuth")), to_float(row.get("dip"))
-        if np.isnan(az) or np.isnan(dip):
-            continue
-        codes = [c for c in split_codes(row.get("method_codes", ""))
-                 if c.startswith("SO-") and c not in NON_PRIMARY_SO_CODES]
-        if not codes and any(c in NON_PRIMARY_SO_CODES for c in split_codes(row.get("method_codes", ""))):
-            continue                          # an SO-ASC/SO-POM row alone never supplies the azimuth
-        candidates.append((_so_rank(codes), position, row, codes, az, dip))
-    if candidates:
-        candidates.sort(key=lambda c: (c[0], c[1]))
-        _, _, chosen, codes, az, dip = candidates[0]
-        orient.azimuth, orient.dip, orient.method_codes = az, dip, codes
-        others = {(round(c[4], 1), round(c[5], 1)) for c in candidates} - {(round(az, 1), round(dip, 1))}
-        if others and warnings is not None:
-            warnings.append(f"sample {sample}: {len(candidates)} orientation rows disagree; azimuth/dip "
-                            f"{az:g}/{dip:g} ({':'.join(codes) or 'no SO- method'}) was used")
-    else:
-        chosen = None
-    bed_rows = ([chosen] if chosen is not None else []) + [r for r in rows if r is not chosen]
-    beddings = [(to_float(r.get("bed_dip_direction")), to_float(r.get("bed_dip"))) for r in bed_rows]
-    beddings = [b for b in beddings if not (np.isnan(b[0]) or np.isnan(b[1]))]
-    for ddir, bdip in beddings[:1]:
-        orient.bed_dip_direction, orient.bed_dip = ddir, bdip
-    if warnings is not None and len({(round(d, 1), round(b, 1)) for d, b in beddings}) > 1:
-        warnings.append(f"sample {sample}: its rows give different bedding; dip direction/dip "
-                        f"{orient.bed_dip_direction:g}/{orient.bed_dip:g} was used for the tilt correction")
-    if not beddings and site_bedding is not None:
+    choice = pmag.sample_orientation(rows, str(sample))
+    if warnings is not None:
+        warnings.extend(choice["warnings"])
+    orient = Orientation(sample=str(sample), azimuth=choice["azimuth"], dip=choice["dip"],
+                         bed_dip_direction=choice["bed_dip_direction"], bed_dip=choice["bed_dip"],
+                         method_codes=list(choice["method_codes"]))
+    if np.isnan(orient.bed_dip) and site_bedding is not None:
         orient.bed_dip_direction, orient.bed_dip = site_bedding
     if not orient.has_geographic and np.isnan(orient.bed_dip):
         return orient if rows else None

@@ -44,7 +44,7 @@ from pmagpy.magic_project import (      # shared MagIC 3 project infrastructure
     PMAGPY_VERSION, Orientation, build_orientation, carry_metadata,
     is_metadata_column, merge_results, trim_to_model, validate_directory,
     display_value, step_label, KELVIN_OFFSET, INTENSITY_COLUMNS,
-    NON_PRIMARY_SO_CODES, COORD_SPECIMEN, COORD_GEOGRAPHIC, COORD_TILT,
+    COORD_SPECIMEN, COORD_GEOGRAPHIC, COORD_TILT,
     COORD_NAMES, COORD_CODES,
 )
 
