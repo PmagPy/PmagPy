@@ -127,7 +127,7 @@ setup(
 
     packages=packages,
     package_dir=app_packages,
-    package_data={name: ['assets/*.png', 'assets/maps/*.json'] for name in app_packages},
+    package_data={name: ['assets/*.png'] for name in app_packages},
     include_package_data=True,
     data_files=formatted,
 

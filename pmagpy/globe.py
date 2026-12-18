@@ -9,7 +9,7 @@ Coordinates are longitude/latitude in degrees; projected coordinates are in
 units of the globe radius (the visible hemisphere is the unit disc).
 
 Natural Earth 1:110m coastlines and land polygons (public domain) are bundled
-as compact JSON in ``assets/maps``.
+as compact JSON in ``pmagpy/maps``.
 """
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ import numpy as np
 
 from pmagpy import pmag
 
-ASSET_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "maps")
+ASSET_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "maps")
 _EPS = 1e-9
 
 
