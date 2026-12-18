@@ -1536,6 +1536,134 @@ def ellipse_points(pars, lower=True, npts=201):
     return [[dec, inc] for dec, inc in points[:, :2].tolist()]
 
 
+def _lon_convention(lons):
+    """Map longitudes in 0-360 back to the convention of ``lons``: 0-360 when
+    any exceeds 180, -180-180 when any is negative, else as they are."""
+    lons = np.asarray(lons, dtype=float)
+    if (lons > 180.).any():
+        return lambda x: float(x % 360.)
+    if (lons < 0.).any():
+        return lambda x: float((x + 180.) % 360. - 180.)
+    return lambda x: float(x)
+
+
+def lon_bounds(lons):
+    """
+    The western and eastern bounds of the smallest arc of longitude that
+    contains all the given longitudes, as a location's lon_w and lon_e.
+
+    The arc is the circle less the largest gap between neighbouring
+    longitudes, so that sites on either side of 180 (or of 0) degrees give a
+    narrow arc rather than one spanning the globe. The bounds are given in the
+    convention of the input (0 to 360 when any longitude exceeds 180, -180 to
+    180 when any is negative). Where the arc crosses the edge of that
+    convention, lon_w is greater than lon_e: the arc runs east from lon_w
+    across the edge to lon_e.
+
+    Parameters
+    ----------
+    lons : longitudes in degrees (NaN are ignored)
+
+    Returns
+    -------
+    lon_w, lon_e : floats, or (nan, nan) without any longitude
+
+    Examples
+    --------
+    >>> pmag.lon_bounds([0, 100, 200])
+    (0.0, 200.0)
+    >>> pmag.lon_bounds([-179, 179])
+    (179.0, -179.0)
+    """
+    lons = np.asarray(lons, dtype=float).ravel()
+    lons = lons[np.isfinite(lons)]
+    if not len(lons):
+        return np.nan, np.nan
+    convention = _lon_convention(lons)
+    circle = np.sort(lons % 360.)
+    gaps = np.diff(np.concatenate([circle, [circle[0] + 360.]]))
+    largest = int(np.argmax(gaps))
+    west, east = circle[(largest + 1) % len(circle)], circle[largest]
+    return convention(west), convention(east)
+
+
+def mean_position(lats, lons):
+    """
+    The mean of geographic positions: the position of their mean unit vector
+    (the direction of a Fisher mean), not the average of their latitudes and
+    longitudes, which fails across 180 degrees or a change of convention
+    (-91.7 and 268.3 are the same meridian).
+
+    Parameters
+    ----------
+    lats, lons : latitudes and longitudes in degrees
+
+    Returns
+    -------
+    lat, lon : floats; the longitude in the convention of the input (0 to 360
+        when any exceeds 180, -180 to 180 when any is negative)
+
+    Examples
+    --------
+    >>> pmag.mean_position([10, 20], [179, -179])
+    (15.03..., 180.0)
+    """
+    lats = np.asarray(lats, dtype=float).ravel()
+    lons = np.asarray(lons, dtype=float).ravel()
+    keep = np.isfinite(lats) & np.isfinite(lons)
+    if not keep.any():
+        return np.nan, np.nan
+    lats, lons = lats[keep], lons[keep]
+    if len(lats) == 1:
+        return float(lats[0]), float(lons[0])
+    mean = fisher_mean(np.column_stack([lons, lats]).tolist())
+    return float(mean['inc']), _lon_convention(lons)(mean['dec'])
+
+
+def age_span(age=(), age_sigma=(), age_low=(), age_high=(), age_unit=()):
+    """
+    The age range spanned by a set of dated units (the sites of a location,
+    say): from the smallest of their age_low, age and age - age_sigma to the
+    largest of their age_high, age and age + age_sigma.
+
+    Ages are not converted between units: units that differ give no span.
+
+    Parameters
+    ----------
+    age, age_sigma, age_low, age_high : sequences of numbers (or text that
+        reads as numbers; blanks and NaN are ignored), one per unit, of equal
+        length where given
+    age_unit : sequence of the units' age_unit (blank where not given)
+
+    Returns
+    -------
+    span : dict with age_low, age_high and, where the units give one,
+        age_unit; empty without any age
+    problem : '' or why there is no span (the units differ)
+
+    Examples
+    --------
+    >>> pmag.age_span(age=[100, 300], age_sigma=[10, 20], age_unit=['Ma', 'Ma'])
+    ({'age_low': 90.0, 'age_high': 320.0, 'age_unit': 'Ma'}, '')
+    """
+    columns = [pd.to_numeric(pd.Series(list(values), dtype=object), errors='coerce')
+               for values in (age, age_sigma, age_low, age_high)]
+    n = max(len(c) for c in columns)
+    age, sigma, low, high = (c.reindex(range(n)) for c in columns)
+    units = {str(u).strip() for u in age_unit
+             if u is not None and not (isinstance(u, float) and np.isnan(u))} - {'', 'nan'}
+    if len(units) > 1:
+        return {}, 'the ages are in more than one unit: {}'.format(', '.join(sorted(units)))
+    lows = pd.concat([low, age, age - sigma.fillna(0)]).dropna()
+    highs = pd.concat([high, age, age + sigma.fillna(0)]).dropna()
+    if not len(lows) or not len(highs):
+        return {}, ''
+    span = {'age_low': float(lows.min()), 'age_high': float(highs.max())}
+    if units:
+        span['age_unit'] = units.pop()
+    return span, ''
+
+
 def dia_vgp(*args):  # new function interface by J.Holmes, SIO, 6/1/2011
     """
     Converts directional data (declination, inclination, alpha95) at a given
