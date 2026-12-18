@@ -190,7 +190,7 @@ class TestMegiddoRegression:
             if row.get("aniso_type") == "AARM":
                 got = pi.aarm_from_measurements(meas, name)
             else:
-                got = pi.atrm_from_measurements(meas, name, data.specimens[name].steps)
+                got = pi.atrm_from_measurements(meas, name)
             if got and np.max(np.abs(np.array(got["s"]) - want)) < 2e-4:
                 matched += 1
         assert total > 400

@@ -666,194 +666,37 @@ def anisotropy_from_specimens_table(spec_df: Optional[pd.DataFrame], specimen: s
     return chosen
 
 
-def _vector(rec, intensity_column: str = "magn_moment") -> Optional[np.ndarray]:
-    """The measurement's vector, its length read from ``intensity_column``.
+def _tensor_from_measurements(meas: pd.DataFrame, specimen: str, aniso_type: str,
+                              intensity_column: str = "magn_moment") -> Optional[dict]:
+    """A specimen's ATRM or AARM tensor from its measurements (``pmag.aniso_measurement_tensor``), or None.
 
-    The anisotropy, NLT and cooling-rate corrections are all ratios of
-    moments, so any one intensity column serves, as long as it is the one the
-    specimen's measurements record (``magn_mass`` or ``magn_volume`` where
-    there is no ``magn_moment``).
+    ``alteration`` is SPD's delta_TRM_anis (``pint_stats.alteration_percent``)
+    of the check against the step in its position, both less the baseline.
     """
-    dec, inc = to_float(rec.get("dir_dec")), to_float(rec.get("dir_inc"))
-    mom = to_float(rec.get(intensity_column))
-    if np.isnan(dec) or np.isnan(inc) or np.isnan(mom):
+    rows = meas[meas["specimen"].astype(str) == str(specimen)]
+    try:
+        core = pmag.aniso_measurement_tensor(rows, aniso_type, intensity_column=intensity_column)
+    except (ValueError, np.linalg.LinAlgError):
         return None
-    return _cart(dec, inc, mom)
-
-
-def _cart(dec, inc, intensity=1.0) -> np.ndarray:
-    """``pmag.dir2cart`` of one direction as a length-3 array."""
-    return np.asarray(pmag.dir2cart([float(dec), float(inc), float(intensity)]), dtype=float).ravel()
-
-
-def _position_index(phi: float, theta: float, n_pos: int = 6) -> Optional[int]:
-    """Which of the standard measurement positions a field direction is."""
-    for k, (d, i) in enumerate(pmag.ANISO_POSITIONS.get(n_pos, [])):
-        if abs(((phi - d + 180) % 360) - 180) < 1.0 and abs(theta - i) < 1.0:
-            return k
-    return None
+    s = [float(v) for v in core["s"]]
+    alteration = ps.alteration_percent(core["first_moment"], core["check_moment"]) \
+        if np.isfinite(core["first_moment"]) and np.isfinite(core["check_moment"]) else np.nan
+    return {"s": s, "type": aniso_type, "alteration": alteration, "sigma": core["sigma"], "nf": core["nf"],
+            "hext": hext_statistics(s, core["sigma"], core["nf"]),
+            "n_positions": core["n_positions"], "baseline_subtracted": core["n_baselines"] > 0,
+            "source": "measurements"}
 
 
 def atrm_from_measurements(meas: pd.DataFrame, specimen: str,
-                           thellier_steps: Optional[pd.DataFrame] = None,
                            intensity_column: str = "magn_moment") -> Optional[dict]:
-    """Fit an ATRM tensor from the six-position LP-AN-TRM block.
-
-    Each position is measured after a zero-field baseline, which is subtracted
-    before the tensor is fitted -- without that subtraction the residual NRM
-    biases the tensor and the correction factor with it. The baseline is the
-    mean of the zero-field steps inside the ATRM block, falling back to the
-    Thellier zero-field step at the same temperature, as the legacy Thellier
-    GUI does. A ``LT-PTRM-I`` measurement in the block is the alteration
-    check and gives ``aniso_alt``.
-    """
-    rows = meas[(meas["specimen"].astype(str) == str(specimen)) &
-                meas["method_codes"].fillna("").astype(str).str.contains(CODE_ANISO_TRM, regex=False)]
-    if len(rows) < 6:
-        return None
-    rows = rows.copy()
-    if "treat_step_num" in rows.columns:
-        rows["_n"] = pd.to_numeric(rows["treat_step_num"], errors="coerce")
-        rows = rows.sort_values("_n", kind="stable")
-
-    baselines, atrm_temp = [], np.nan
-    for _, rec in rows.iterrows():
-        field = to_float(rec.get("treat_dc_field"), 0.0)
-        temp = to_float(rec.get("treat_temp"), KELVIN_OFFSET)
-        if field != 0 and temp != KELVIN_OFFSET:
-            atrm_temp = temp
-        if field == 0 and temp != KELVIN_OFFSET:
-            vec = _vector(rec, intensity_column)
-            if vec is not None:
-                baselines.append(vec)
-    if not baselines and thellier_steps is not None and np.isfinite(atrm_temp):
-        match = thellier_steps[(thellier_steps["kind"].isin([STEP_NRM, STEP_Z])) &
-                               (thellier_steps["treat_temp"] == atrm_temp)]
-        baselines = [np.array([r["x"], r["y"], r["z"]], dtype=float) for _, r in match.iterrows()]
-    baseline = np.mean(baselines, axis=0) if baselines else np.zeros(3)
-
-    vectors: Dict[int, np.ndarray] = {}
-    check: Optional[Tuple[int, np.ndarray]] = None
-    for _, rec in rows.iterrows():
-        if to_float(rec.get("treat_dc_field"), 0.0) == 0:
-            continue
-        vec = _vector(rec, intensity_column)
-        if vec is None:
-            continue
-        vec = vec - baseline
-        phi = to_float(rec.get("treat_dc_field_phi"), 0.0)
-        theta = to_float(rec.get("treat_dc_field_theta"), 0.0)
-        index = _position_index(phi, theta, 6)
-        if index is None:
-            continue
-        if set(split_codes(rec.get("method_codes", ""))) & set(CODES_PTRM_CHECK):
-            check = (index, vec)
-            continue
-        vectors.setdefault(index, vec)
-    if len(vectors) < 6:
-        return None
-    moments = np.array([vectors[k] for k in range(6)])
-    try:
-        fit = pmag.fit_aniso_tensor(moments, 6)
-    except (ValueError, np.linalg.LinAlgError):
-        return None
-    alteration = np.nan
-    if check is not None:
-        index, vec = check
-        alteration = ps.alteration_percent(float(np.linalg.norm(moments[index])),
-                                           float(np.linalg.norm(vec)))
-    s = [float(v) for v in fit["s"]]
-    return {"s": s, "type": "ATRM", "alteration": alteration, "sigma": fit["sigma"], "nf": fit["nf"],
-            "hext": hext_statistics(s, fit["sigma"], fit["nf"]),
-            "n_positions": 6, "baseline_subtracted": bool(baselines), "source": "measurements"}
+    """The ATRM tensor of a specimen's LP-AN-TRM experiment, baseline subtracted (:func:`_tensor_from_measurements`)."""
+    return _tensor_from_measurements(meas, specimen, "ATRM", intensity_column)
 
 
 def aarm_from_measurements(meas: pd.DataFrame, specimen: str,
                            intensity_column: str = "magn_moment") -> Optional[dict]:
-    """Fit an AARM tensor from a 6-, 9- or 15-position LP-AN-ARM block.
-
-    Each position is a pair of measurements: an AF demagnetisation (the
-    baseline) followed by the ARM acquisition. With ``treat_step_num`` the
-    pairs are read by step number; without it (a MagIC download has none)
-    they are read in measurement order -- each ARM with the zero-field step
-    before it -- and each ARM is placed by its bias-field direction
-    (``treat_dc_field_phi/theta``), falling back to the order when the
-    directions are not the standard positions.
-    """
-    rows = meas[(meas["specimen"].astype(str) == str(specimen)) &
-                meas["method_codes"].fillna("").astype(str).str.contains(CODE_ANISO_ARM, regex=False)]
-    if len(rows) < 12:
-        return None
-    rows = rows.copy()
-    step_num = (pd.to_numeric(rows["treat_step_num"], errors="coerce")
-                if "treat_step_num" in rows.columns else pd.Series(np.nan, index=rows.index))
-    if step_num.notna().all():
-        moments = _aarm_moments_by_step_number(rows.assign(_n=step_num), intensity_column)
-    else:
-        moments = _aarm_moments_by_order(rows, intensity_column)
-    if moments is None:
-        return None
-    n_pos = len(moments)
-    try:
-        fit = pmag.fit_aniso_tensor(np.array(moments), n_pos)
-    except (ValueError, np.linalg.LinAlgError):
-        return None
-    s = [float(v) for v in fit["s"]]
-    return {"s": s, "type": "AARM", "alteration": np.nan, "sigma": fit["sigma"], "nf": fit["nf"],
-            "hext": hext_statistics(s, fit["sigma"], fit["nf"]),
-            "n_positions": n_pos, "baseline_subtracted": True, "source": "measurements"}
-
-
-def _aarm_moments_by_step_number(rows: pd.DataFrame,
-                                 intensity_column: str = "magn_moment") -> Optional[List[np.ndarray]]:
-    """AARM position moments (ARM minus baseline) paired by ``treat_step_num``: 1-2, 3-4, ..."""
-    rows = rows.sort_values("_n", kind="stable")
-    n_pos = {12: 6, 18: 9, 30: 15}.get(len(rows))
-    if n_pos is None:
-        return None
-    moments = []
-    for i in range(n_pos):
-        base = rows[rows["_n"] == i * 2 + 1]
-        arm = rows[rows["_n"] == i * 2 + 2]
-        if len(base) == 0 or len(arm) == 0:
-            return None
-        b, a = _vector(base.iloc[0], intensity_column), _vector(arm.iloc[0], intensity_column)
-        if b is None or a is None:
-            return None
-        moments.append(a - b)
-    return moments
-
-
-def _aarm_moments_by_order(rows: pd.DataFrame,
-                           intensity_column: str = "magn_moment") -> Optional[List[np.ndarray]]:
-    """AARM position moments read in measurement order, each ARM less the zero-field step before it."""
-    if "sequence" in rows.columns and pd.to_numeric(rows["sequence"], errors="coerce").notna().all():
-        rows = rows.assign(_order=pd.to_numeric(rows["sequence"], errors="coerce")).sort_values(
-            "_order", kind="stable")
-    pairs, baseline = [], None
-    for _, rec in rows.iterrows():
-        vec = _vector(rec, intensity_column)
-        if vec is None:
-            return None
-        if to_float(rec.get("treat_dc_field"), 0.0) == 0:
-            baseline = vec
-            continue
-        if baseline is None:
-            return None
-        pairs.append((vec - baseline, to_float(rec.get("treat_dc_field_phi")),
-                      to_float(rec.get("treat_dc_field_theta"))))
-        baseline = None
-    n_pos = len(pairs)
-    if n_pos not in pmag.ANISO_POSITIONS:
-        return None
-    placed = [_position_index(phi, theta, n_pos) if np.isfinite(phi) and np.isfinite(theta) else None
-              for _, phi, theta in pairs]
-    if None not in placed and len(set(placed)) == n_pos:
-        moments: List[Optional[np.ndarray]] = [None] * n_pos
-        for (moment, _, _), k in zip(pairs, placed):
-            moments[k] = moment
-        return moments
-    return [moment for moment, _, _ in pairs]
+    """The AARM tensor of a specimen's LP-AN-ARM experiment, each step less its baseline (:func:`_tensor_from_measurements`)."""
+    return _tensor_from_measurements(meas, specimen, "AARM", intensity_column)
 
 
 def hext_statistics(s6, sigma: float, nf: int) -> dict:
@@ -877,7 +720,6 @@ def hext_statistics(s6, sigma: float, nf: int) -> dict:
 
 
 def anisotropy_from_measurements(meas: pd.DataFrame, specimen: str,
-                                 thellier_steps: Optional[pd.DataFrame] = None,
                                  prefer: str = "AARM",
                                  intensity_column: str = "magn_moment") -> Optional[dict]:
     """The specimen's anisotropy tensor, with the alternatives kept alongside.
@@ -887,7 +729,7 @@ def anisotropy_from_measurements(meas: pd.DataFrame, specimen: str,
     ``alternatives`` so that the Corrections pane can offer it.
     """
     found = {}
-    atrm = atrm_from_measurements(meas, specimen, thellier_steps, intensity_column)
+    atrm = atrm_from_measurements(meas, specimen, intensity_column)
     if atrm:
         found["ATRM"] = atrm
     aarm = aarm_from_measurements(meas, specimen, intensity_column)
@@ -1231,7 +1073,7 @@ class PintData:
             column = spec.intensity_column
             codes = set(c for v in own["method_codes"].fillna("").astype(str) for c in split_codes(v)) \
                 if len(own) else set()
-            aniso = anisotropy_from_measurements(own, name, spec.steps, intensity_column=column)
+            aniso = anisotropy_from_measurements(own, name, intensity_column=column)
             measured_but_unread = aniso is None and bool(codes & {CODE_ANISO_TRM, CODE_ANISO_ARM})
             stored = anisotropy_from_specimens_table(spec_df, name, notes=tensor_notes)
             if stored is not None and stored.get("frame_assumed"):

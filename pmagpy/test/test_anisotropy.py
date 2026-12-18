@@ -320,11 +320,6 @@ class TestDesign:
             assert fit["sigma"] == pytest.approx(0, abs=1e-12) and fit["hext"] is None   # an exact fit has no scatter
             assert fit["tau1"] == pytest.approx(max(np.linalg.eigvalsh(a)))
 
-    def test_a_table_without_a_standard_scheme_is_refused(self):
-        with pytest.raises(ValueError, match="standard scheme"):
-            aniso.field_directions(pd.DataFrame({"dir_dec": np.zeros(7)}))
-
-
 class TestReduce:
     def test_aarm_from_mcmurdo_matches_the_stored_tensors(self, mcmurdo, mcmurdo_measurements):
         specimens, _ = mcmurdo
@@ -411,8 +406,8 @@ class TestReduce:
         stored = stored[(stored["specimen"] == "hz05a1") & (stored["aniso_type"] == "ATRM")].iloc[0]
         assert_allclose(fit["s"], aniso.parse_s(stored["aniso_s"]), atol=2e-6)      # the offset cancels in s
         # the repeated first position (LT-PTRM-I) against its first measurement, in percent of their mean
-        first, again = 2.12e-07, 2.09e-07
-        assert fit["alteration"] == pytest.approx(100 * abs(first - again) / np.mean([first, again]), rel=1e-6)
+        # less the zero-field baseline (pmag.aniso_measurement_tensor)
+        assert fit["alteration"] == pytest.approx(1.4226951, rel=1e-6)
         record = aniso.tensor_record(fit, "ATRM")
         assert record["aniso_alt"] == pytest.approx(fit["alteration"], abs=0.01) and record["aniso_s_n_measurements"] == 6
 
@@ -434,39 +429,6 @@ def k15_tables(tmp_path_factory):
 
 
 class TestSusceptibility:
-    def test_the_fifteen_position_design_is_jelineks(self):
-        A, B, H = aniso.susceptibility_design(pmag.ANISO_POSITIONS[15])
-        legacy_A, legacy_B = pmag.design(15)
-        assert_allclose(A, legacy_A, atol=1e-12)
-        assert_allclose(B, legacy_B, atol=1e-12)
-        assert A.shape == (15, 6) and B.shape == (6, 15)
-        with pytest.raises(ValueError, match="six"):
-            aniso.susceptibility_design(pmag.ANISO_POSITIONS[15][:5])
-        with pytest.raises(ValueError, match="determine"):
-            aniso.susceptibility_design([(d, 0.0) for d in (0, 30, 60, 90, 120, 150)])
-
-    def test_a_known_tensor_is_recovered_from_scalar_susceptibilities(self):
-        s = np.array([0.30, 0.35, 0.35, 0.01, -0.02, 0.005])
-        a = np.array([[s[0], s[3], s[5]], [s[3], s[1], s[4]], [s[5], s[4], s[2]]])
-        # six positions must not pair up antipodally: k(h) = k(-h), so the remanence 6-scheme is rank 3
-        six = [(0., 0.), (90., 0.), (0., 90.), (45., 0.), (90., 45.), (0., 45.)]
-        assert_allclose(aniso.susceptibility_design(six)[0], pmag.design(6)[0], atol=1e-12)
-        with pytest.raises(ValueError, match="determine"):
-            aniso.susceptibility_design(pmag.ANISO_POSITIONS[6])
-        for scheme in (pmag.ANISO_POSITIONS[15], six):
-            A, B, H = aniso.susceptibility_design(scheme)
-            chi = 3e-3 * np.einsum("ij,jk,ik->i", H, a, H)                    # k_i = h_i · a · h_i, scaled
-            fit = aniso.fit_susceptibility_tensor(chi, scheme)
-            assert_allclose(fit["s"], s, atol=1e-12)
-            assert fit["s_mean"] == pytest.approx(3e-3 / 3) and fit["nf"] == len(scheme) - 6
-            assert fit["hext"] is None
-            if fit["nf"]:
-                assert fit["sigma"] == pytest.approx(0, abs=1e-12)
-            else:
-                assert np.isnan(fit["sigma"])                                # six positions leave no residual
-        with pytest.raises(ValueError, match="15 measurement positions"):
-            aniso.fit_susceptibility_tensor(np.ones(14), pmag.ANISO_POSITIONS[15])
-
     def test_k15_measurements_reduce_to_the_tensors_dok15_s_wrote(self, k15_tables):
         m, sp = k15_tables
         assert aniso.protocol_counts(m) == {"AMS": 8}
@@ -516,14 +478,14 @@ class TestSusceptibility:
                              "susc_chi_volume": ["1e-3", "1.1e-3"]})
         assert len(aniso.ams_rows(bulk)) == 1 and aniso.protocol_counts(bulk) == {}
         tensors, problems = aniso.reduce_measurements(bulk, "AMS")
-        assert tensors.empty and problems == {"a": "1 susceptibility positions; a tensor needs at least six"}
+        assert tensors.empty and problems == {"a": "1 susceptibility positions: a tensor needs at least six"}
         seven = pd.DataFrame({"specimen": ["b"] * 7, "experiment": ["b:LP-AN-MS"] * 7, "susc_chi_volume": ["1e-3"] * 7})
-        with pytest.raises(ValueError, match="fifteen-position"):
+        with pytest.raises(ValueError, match="standard scheme"):
             aniso.specimen_tensor(seven, "AMS")
         assert aniso.protocol_counts(pd.DataFrame({"specimen": []})) == {} and aniso.protocol_counts(None) == {}
         mass = pd.DataFrame({"specimen": ["c"], "experiment": ["c:LP-AN-MS"], "susc_chi_mass": ["2e-6"],
                              "susc_chi_volume": [""]})
-        assert aniso.susceptibility_values(mass).iloc[0] == 2e-6
+        assert len(aniso.ams_rows(mass)) == 1
 
 
 class TestAddTensors:

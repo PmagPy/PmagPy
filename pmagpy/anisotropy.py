@@ -64,7 +64,7 @@ def parse_s(text) -> np.ndarray:
 
 def format_s(s, precision: int = 8) -> str:
     """The ``aniso_s`` cell for a six-element tensor."""
-    return ':'.join(f'{float(v):.{precision}f}' for v in s)
+    return ':'.join(f'{round(float(v), precision) + 0.0:.{precision}f}' for v in s)
 
 
 def eigen(s):
@@ -527,14 +527,10 @@ TENSOR_COLUMNS = ['aniso_type', 'aniso_tilt_correction', 'aniso_s', 'aniso_s_mea
                   'aniso_s_n_measurements', 'aniso_s_sigma', 'aniso_v1', 'aniso_v2', 'aniso_v3', *SHAPE_COLUMNS,
                   'aniso_ftest', 'aniso_ftest12', 'aniso_ftest23', 'aniso_ftest_quality', 'aniso_alt',
                   'method_codes', 'description', 'experiments']     # what a specimen's tensor writes on its row
-# the remanence acquired in each field step of a protocol, and the zero-field step that is its baseline
-PROTOCOLS = {'AARM': {'code': 'LP-AN-ARM', 'in_field': 'LT-AF-I', 'zero_field': 'LT-AF-Z'},
-             'ATRM': {'code': 'LP-AN-TRM', 'in_field': 'LT-T-I', 'zero_field': 'LT-T-Z'}}
 # a susceptibility anisotropy is one scalar per position: LP-AN-MS rows (in the method codes, or in the
-# experiment name as k15_magic writes it) carrying a susceptibility, measured along meas_orient_phi/theta
+# experiment name as k15_magic writes it) carrying a susceptibility (pmag.AMS_CHI_COLUMNS)
 AMS_CODE = 'LP-AN-MS'
-CHI_COLUMNS = ('susc_chi_volume', 'susc_chi_mass', 'susc_chi_qdr_volume', 'susc_chi_qdr_mass')
-REDUCIBLE = ('AMS', *PROTOCOLS)          # the aniso_types reduce_measurements knows how to fit
+REDUCIBLE = ('AMS', *pmag.ANISO_PROTOCOLS)          # the aniso_types reduce_measurements knows how to fit
 
 
 def fit_tensor(moments, directions) -> dict:
@@ -570,100 +566,6 @@ def _has_codes(series: pd.Series, code: str) -> pd.Series:
     return series.fillna('').astype(str).str.split(':').apply(lambda codes: code in [c.strip() for c in codes])
 
 
-def field_directions(rows: pd.DataFrame) -> np.ndarray:
-    """Where the field was in each in-field step: ``treat_dc_field_phi/theta``, or the
-    standard scheme for the number of steps when the table does not say.
-
-    Raises:
-        ValueError: when the directions are missing and the count matches no
-            standard scheme (6, 9, 15).
-    """
-    n = len(rows)
-    if {'treat_dc_field_phi', 'treat_dc_field_theta'} <= set(rows.columns):
-        phi = pd.to_numeric(rows['treat_dc_field_phi'], errors='coerce')
-        theta = pd.to_numeric(rows['treat_dc_field_theta'], errors='coerce')
-        if phi.notna().all() and theta.notna().all() and phi.nunique() + theta.nunique() > 2:
-            return np.column_stack([phi.to_numpy(dtype=float), theta.to_numpy(dtype=float)])
-    if n not in pmag.ANISO_POSITIONS:
-        raise ValueError(f"{n} in-field steps without treat_dc_field_phi/theta match no standard scheme (6, 9, 15)")
-    return np.array(pmag.ANISO_POSITIONS[n], dtype=float)
-
-
-def susceptibility_design(directions) -> tuple:
-    """The least-squares design of a susceptibility-anisotropy experiment.
-
-    Susceptibility measured along a unit direction ``h`` is the scalar
-    ``k = hᵀ K h``, so each position contributes one row
-    ``[h1², h2², h3², 2h1h2, 2h2h3, 2h1h3]`` over the six elements
-    ``[s11, s22, s33, s12, s23, s13]`` — Jelinek's (1977) design;
-    ``pmag.design(15)`` is this matrix for the Kappabridge's fifteen
-    positions in their standard order (:data:`pmag.ANISO_POSITIONS`).
-
-    Args:
-        directions: ``(n, 2)`` declination, inclination of each measurement
-            direction in specimen coordinates.
-
-    Returns:
-        ``(A, B, H)``: the ``(n, 6)`` design matrix, its ``(6, n)``
-        pseudo-inverse and the ``(n, 3)`` unit direction vectors.
-
-    Raises:
-        ValueError: with fewer than six positions, or with positions that do
-            not determine all six elements.
-    """
-    directions = np.asarray(directions, dtype=float)
-    n = len(directions)
-    if n < 6:
-        raise ValueError(f"a tensor has six elements: {n} measurement positions cannot determine it")
-    H = np.array([pmag.dir2cart([dec, inc, 1.0]) for dec, inc in directions], dtype=float)
-    A = np.column_stack([H[:, 0] ** 2, H[:, 1] ** 2, H[:, 2] ** 2,
-                         2 * H[:, 0] * H[:, 1], 2 * H[:, 1] * H[:, 2], 2 * H[:, 0] * H[:, 2]])
-    if np.linalg.matrix_rank(A) < 6:
-        raise ValueError("the measurement positions do not determine all six tensor elements")
-    B = np.linalg.inv(A.T @ A) @ A.T
-    return A, B, H
-
-
-def fit_susceptibility_tensor(chi, directions) -> dict:
-    """The best-fit susceptibility tensor of scalar susceptibilities measured along directions.
-
-    :func:`fit_tensor` for a Kappabridge: the same output, with ``nf`` the
-    ``n - 6`` of one scalar per position and ``s_mean`` the bulk
-    susceptibility (a third of the trace, in the units of `chi`). Reproduces
-    ``pmag.dok15_s`` for the fifteen-position scheme.
-
-    Args:
-        chi: ``(n,)`` susceptibilities.
-        directions: ``(n, 2)`` declination, inclination of each measurement.
-    """
-    chi = np.asarray(chi, dtype=float).reshape(-1)
-    A, B, H = susceptibility_design(directions)
-    if len(chi) != A.shape[0]:
-        raise ValueError(f"{len(chi)} susceptibilities for {A.shape[0]} measurement positions")
-    raw = B @ chi
-    trace = float(raw[0] + raw[1] + raw[2])
-    if trace <= 0:
-        raise ValueError("the fitted tensor has a non-positive trace: the values do not look like susceptibilities")
-    s = raw / trace
-    nf = len(chi) - 6
-    residual = chi / trace - A @ s
-    sigma = float(np.sqrt(np.sum(residual ** 2) / nf)) if nf > 0 else np.nan
-    out = {'s': s, 's_mean': trace / 3, 'sigma': sigma, 'nf': nf, 'n_positions': len(chi)}
-    out.update(eigenparameters(s))
-    out['hext'] = specimen_hext(s, sigma, len(chi), 'AMS') if nf > 0 and sigma > 1e-10 else None
-    return out
-
-
-def susceptibility_values(rows: pd.DataFrame) -> pd.Series:
-    """Each row's susceptibility: the first of :data:`CHI_COLUMNS` with a value (NaN when none)."""
-    out = pd.Series(np.nan, index=rows.index, dtype=float)
-    for column in CHI_COLUMNS:
-        if column in rows.columns:
-            values = pd.to_numeric(rows[column], errors='coerce')
-            out = out.where(out.notna(), values)
-    return out
-
-
 def ams_rows(measurements: pd.DataFrame) -> pd.DataFrame:
     """The susceptibility-anisotropy rows of a measurements table: ``LP-AN-MS`` in the method
     codes or the experiment name, with a susceptibility (a Kappabridge bulk value without
@@ -672,58 +574,11 @@ def ams_rows(measurements: pd.DataFrame) -> pd.DataFrame:
     codes = measurements['method_codes'] if 'method_codes' in measurements.columns else blank
     experiment = measurements['experiment'] if 'experiment' in measurements.columns else blank
     is_ams = _has_codes(codes, AMS_CODE) | experiment.fillna('').astype(str).str.contains(AMS_CODE, regex=False)
-    return measurements[is_ams & susceptibility_values(measurements).notna()]
-
-
-def measurement_directions(rows: pd.DataFrame) -> np.ndarray:
-    """Where each susceptibility was measured: ``meas_orient_phi/theta``, or the fifteen-position
-    scheme when the table does not say and there are fifteen rows.
-
-    Raises:
-        ValueError: when the directions are missing and the count is not fifteen.
-    """
-    if {'meas_orient_phi', 'meas_orient_theta'} <= set(rows.columns):
-        phi = pd.to_numeric(rows['meas_orient_phi'], errors='coerce')
-        theta = pd.to_numeric(rows['meas_orient_theta'], errors='coerce')
-        if phi.notna().all() and theta.notna().all() and phi.nunique() + theta.nunique() > 2:
-            return np.column_stack([phi.to_numpy(dtype=float), theta.to_numpy(dtype=float)])
-    if len(rows) != 15:
-        raise ValueError(f"{len(rows)} susceptibility positions without meas_orient_phi/theta; "
-                         "only the fifteen-position Kappabridge scheme is assumed")
-    return np.array(pmag.ANISO_POSITIONS[15], dtype=float)
-
-
-def specimen_susceptibility_tensor(measurements: pd.DataFrame) -> dict:
-    """One specimen's AMS tensor from its Kappabridge positions (:func:`ams_rows`).
-
-    The rows are taken in ``treat_step_num`` order, else by a numeric
-    ``measurement`` name (``k15_magic`` numbers the positions 1–15), else as
-    they stand. Returns :func:`fit_susceptibility_tensor`'s dictionary plus
-    ``specimen``, ``experiments``, ``n_baselines`` (0) and ``alteration``
-    (NaN), the keys :func:`specimen_tensor` returns.
-
-    Raises:
-        ValueError: with no AMS rows, fewer than six, or directions that cannot
-            be told.
-    """
-    rows = ams_rows(measurements)
-    if not len(rows):
-        raise ValueError(f"no {AMS_CODE} susceptibility measurements")
-    for column in ('treat_step_num', 'measurement'):
-        if column in rows.columns:
-            order = pd.to_numeric(rows[column], errors='coerce')
-            if order.notna().all():
-                rows = rows.iloc[np.argsort(order.to_numpy(), kind='stable')]
-                break
-    if len(rows) < 6:
-        raise ValueError(f"{len(rows)} susceptibility positions; a tensor needs at least six")
-    fit = fit_susceptibility_tensor(susceptibility_values(rows).to_numpy(), measurement_directions(rows))
-    fit['specimen'] = str(rows['specimen'].iloc[0]) if 'specimen' in rows.columns else ''
-    fit['experiments'] = ':'.join(sorted(rows['experiment'].dropna().astype(str).unique())) \
-        if 'experiment' in rows.columns else ''
-    fit['n_baselines'] = 0
-    fit['alteration'] = np.nan
-    return fit
+    chi = pd.Series(np.nan, index=measurements.index, dtype=float)
+    for column in pmag.AMS_CHI_COLUMNS:
+        if column in measurements.columns:
+            chi = chi.where(chi.notna(), pd.to_numeric(measurements[column], errors='coerce'))
+    return measurements[is_ams & chi.notna()]
 
 
 def protocol_counts(measurements: Optional[pd.DataFrame]) -> dict:
@@ -738,7 +593,7 @@ def protocol_counts(measurements: Optional[pd.DataFrame]) -> dict:
         if n:
             out['AMS'] = n
     if 'method_codes' in measurements.columns:
-        for kind, protocol in PROTOCOLS.items():
+        for kind, protocol in pmag.ANISO_PROTOCOLS.items():
             n = int(measurements.loc[_has_codes(measurements['method_codes'], protocol['code']), 'specimen'].nunique())
             if n:
                 out[kind] = n
@@ -746,80 +601,40 @@ def protocol_counts(measurements: Optional[pd.DataFrame]) -> dict:
 
 
 def specimen_tensor(measurements: pd.DataFrame, aniso_type: str, baseline: bool = True) -> dict:
-    """One specimen's anisotropy tensor from its remanence-acquisition steps.
-
-    Each in-field step (``LT-AF-I`` for AARM, ``LT-T-I`` for ATRM) gives a
-    moment vector; the last zero-field step measured before it (``LT-AF-Z``,
-    ``LT-T-Z``) is its baseline and is subtracted when `baseline` is True and
-    there is one — each AARM step is AF-demagnetised before it, an ATRM
-    sequence has one zero-field heating that serves every step. The field
-    direction of each step comes from ``treat_dc_field_phi/theta``
-    (:func:`field_directions`). ``ipmag.aarm_magic`` pairs the rows by order
-    and ``ipmag.atrm_magic`` never subtracts a baseline; with a table in the
-    standard order both give the same tensor as this when `baseline` matches.
+    """One specimen's anisotropy tensor from its measurements (``pmag.aniso_measurement_tensor``).
 
     Args:
-        measurements: the specimen's rows of the measurements table (any
-            experiment; the protocol's rows are picked by method code).
-        aniso_type: 'AARM' or 'ATRM'; 'AMS' hands the rows to
-            :func:`specimen_susceptibility_tensor` (`baseline` does not apply).
-        baseline: subtract the preceding zero-field step from each in-field step.
+        measurements: all the specimen's rows of the measurements table: the
+            protocol's rows are picked by method code, and an ATRM without a
+            zero-field step of its own takes its baseline from the Thellier
+            experiment.
+        aniso_type: 'AMS', 'AARM' or 'ATRM'.
+        baseline: subtract the zero-field baseline (remanence protocols).
 
     Returns:
-        :func:`fit_tensor`'s dictionary plus ``specimen``, ``experiments``,
-        ``n_baselines`` (how many steps had one) and, for ATRM with an
-        alteration check (``LT-PTRM-I``), ``alteration`` — the percent
-        difference between the repeated step and its first measurement
-        (``aniso_alt``).
+        ``s``, ``s_mean`` (a third of the raw trace), ``sigma``, ``nf``,
+        ``n_positions``, the :func:`eigenparameters`, ``hext``
+        (:func:`specimen_hext`, or None when ``nf`` is 0 or the fit is
+        exact), ``specimen``, ``experiments``, ``n_baselines`` and
+        ``alteration`` (``aniso_alt``, NaN without a check).
 
     Raises:
         ValueError: when the protocol's rows are missing or cannot be fit.
     """
-    if aniso_type == 'AMS':
-        return specimen_susceptibility_tensor(measurements)
-    if aniso_type not in PROTOCOLS:
+    if aniso_type not in REDUCIBLE:
         raise ValueError(f"tensors are reduced for {list(REDUCIBLE)}, not {aniso_type!r}")
-    protocol = PROTOCOLS[aniso_type]
-    codes = measurements['method_codes'] if 'method_codes' in measurements.columns else pd.Series('', index=measurements.index)
-    rows = measurements[_has_codes(codes, protocol['code'])]
-    if 'treat_step_num' in rows.columns and pd.to_numeric(rows['treat_step_num'], errors='coerce').notna().all():
-        rows = rows.iloc[np.argsort(pd.to_numeric(rows['treat_step_num']).to_numpy(), kind='stable')]
-    if not len(rows):
-        raise ValueError(f"no {protocol['code']} measurements")
-    in_field = _has_codes(rows['method_codes'], protocol['in_field']).to_numpy()
-    zero_field = _has_codes(rows['method_codes'], protocol['zero_field']).to_numpy()
-    if in_field.sum() < 6:
-        raise ValueError(f"{int(in_field.sum())} {protocol['in_field']} steps; a tensor needs at least six")
-    xyz = np.array([pmag.dir2cart([d, i, m]) for d, i, m in
-                    rows[['dir_dec', 'dir_inc', 'magn_moment']].to_numpy(dtype=float)], dtype=float)
-    moments, n_baselines = [], 0
-    last_zero = None
-    for k in range(len(rows)):
-        if zero_field[k] and not in_field[k]:
-            last_zero = xyz[k]
-        elif in_field[k]:
-            if baseline and last_zero is not None:   # a baseline serves the in-field steps until the next one
-                moments.append(xyz[k] - last_zero)      # (each AARM step has its own; one heating for ATRM)
-                n_baselines += 1
-            else:
-                moments.append(xyz[k])
-    steps = rows[in_field]
-    fit = fit_tensor(np.array(moments), field_directions(steps))
-    fit['specimen'] = str(rows['specimen'].iloc[0]) if 'specimen' in rows.columns else ''
-    fit['experiments'] = ':'.join(sorted(rows['experiment'].dropna().astype(str).unique())) \
-        if 'experiment' in rows.columns else ''
-    fit['n_baselines'] = n_baselines
-    fit['alteration'] = np.nan
-    if aniso_type == 'ATRM':
-        checks = measurements[_has_codes(codes, 'LT-PTRM-I') & _has_codes(codes, protocol['code'])]
-        if len(checks) and {'treat_dc_field_phi', 'treat_dc_field_theta'} <= set(steps.columns):
-            check = checks.iloc[-1]
-            phi, theta = float(check['treat_dc_field_phi']), float(check['treat_dc_field_theta'])
-            first = steps[(pd.to_numeric(steps['treat_dc_field_phi'], errors='coerce') == phi)
-                          & (pd.to_numeric(steps['treat_dc_field_theta'], errors='coerce') == theta)]
-            if len(first):
-                m1, m2 = float(first['magn_moment'].iloc[0]), float(check['magn_moment'])
-                fit['alteration'] = 100 * abs(m1 - m2) / np.mean([m1, m2])
+    core = pmag.aniso_measurement_tensor(measurements, aniso_type, baseline=baseline)
+    if core['trace'] <= 0:
+        raise ValueError("the fitted tensor has a non-positive trace: the measurements do not look like "
+                         + ("susceptibilities" if aniso_type == 'AMS' else "an acquisition"))
+    s, sigma, nf = core['s'], core['sigma'], core['nf']
+    fit = {'s': s, 's_mean': core['trace'] / 3, 'sigma': sigma, 'nf': nf, 'n_positions': core['n_positions']}
+    fit.update(eigenparameters(s))
+    fit['hext'] = specimen_hext(s, sigma, core['n_positions'], aniso_type) if nf > 0 and sigma > 1e-10 else None
+    fit['specimen'] = str(measurements['specimen'].iloc[0]) if 'specimen' in measurements.columns else ''
+    fit['experiments'] = core['experiment']
+    fit['n_baselines'] = core['n_baselines']
+    fit['alteration'] = core['alteration']
     return fit
 
 
@@ -869,8 +684,8 @@ def reduce_measurements(measurements: pd.DataFrame, aniso_type: str, baseline: b
     """
     if aniso_type == 'AMS':
         rows = ams_rows(measurements)
-    elif aniso_type in PROTOCOLS:
-        rows = measurements[_has_codes(measurements['method_codes'], PROTOCOLS[aniso_type]['code'])] \
+    elif aniso_type in pmag.ANISO_PROTOCOLS:
+        rows = measurements[_has_codes(measurements['method_codes'], pmag.ANISO_PROTOCOLS[aniso_type]['code'])] \
             if 'method_codes' in measurements.columns else measurements.iloc[0:0]
     else:
         raise ValueError(f"tensors are reduced for {list(REDUCIBLE)}, not {aniso_type!r}")
@@ -882,7 +697,8 @@ def reduce_measurements(measurements: pd.DataFrame, aniso_type: str, baseline: b
     for name in names:
         mine = rows[rows['specimen'].astype(str) == name]
         try:
-            fit = specimen_tensor(mine, aniso_type, baseline=baseline)
+            fit = specimen_tensor(measurements[measurements['specimen'].astype(str) == name], aniso_type,
+                                  baseline=baseline)
         except ValueError as ex:
             problems[name] = str(ex)
             continue
