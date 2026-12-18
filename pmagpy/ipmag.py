@@ -917,13 +917,14 @@ def do_flip(dec=None, inc=None, di_block=None, unit_vector=True):
         dec_flip = []
         inc_flip = []
         for n in range(0, len(dec)):
-            dec_flip.append((dec[n] - 180.) % 360.0)
-            inc_flip.append(-inc[n])
+            d, i = pmag.antipode(dec[n], inc[n])
+            dec_flip.append(d)
+            inc_flip.append(i)
         return dec_flip, inc_flip
     else:
         dflip = []
         for rec in di_block:
-            d, i = (rec[0] - 180.) % 360., -rec[1]
+            d, i = pmag.antipode(rec[0], rec[1])
             if unit_vector:
                 dflip.append([d, i, 1.0])
             if not unit_vector:
@@ -2251,10 +2252,7 @@ def lat_from_pole(ref_loc_lon, ref_loc_lat, pole_plon, pole_plat):
     Returns:
         paleolatitude for location based on pole
     """
-    ref_loc = (ref_loc_lon, ref_loc_lat)
-    pole = (pole_plon, pole_plat)
-    paleo_lat = 90 - pmag.angle(pole, ref_loc)
-    return float(paleo_lat[0])
+    return pmag.lat_from_pole(ref_loc_lon, ref_loc_lat, pole_plon, pole_plat)
 
 
 def inc_from_lat(lat):
