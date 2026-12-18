@@ -365,10 +365,11 @@ class Contribution(object):
             return
         # group lat/lon by location
         grouped_lat = site_container.df[['lat', 'location']].groupby('location')
-        lon_bounds = site_container.df[['lon', 'location']].groupby('location')['lon'].apply(
-            lambda lons: pd.Series(pmag.lon_bounds(lons), index=['lon_w', 'lon_e'])).unstack()
-        lon_w = lon_bounds[['lon_w']].rename(columns={'lon_w': 'lon'})
-        lon_e = lon_bounds[['lon_e']].rename(columns={'lon_e': 'lon'})
+        # the smallest arc of longitude holding each location's sites
+        lon_bounds = {name: pmag.lon_bounds(lons) for name, lons
+                      in site_container.df[['lon', 'location']].groupby('location')['lon']}
+        lon_w = pd.DataFrame({'lon': {name: bounds[0] for name, bounds in lon_bounds.items()}}, dtype=float)
+        lon_e = pd.DataFrame({'lon': {name: bounds[1] for name, bounds in lon_bounds.items()}}, dtype=float)
         # get min/max latitude by location
         lat_s = grouped_lat.min()
         lat_n = grouped_lat.max()
@@ -960,9 +961,16 @@ class Contribution(object):
         names = names_as_text(source_df.df[target_name])
         grouped = source_df.df[cols].groupby(names).mean()
         if 'lat' in cols and 'lon' in cols and len(grouped):
-            positions = source_df.df[['lat', 'lon']].groupby(names).apply(
-                lambda rows: pd.Series(pmag.mean_position(rows['lat'], rows['lon']), index=['lat', 'lon']))
-            grouped[['lat', 'lon']] = positions[['lat', 'lon']]
+            # lat and lon together, as the mean position, where every row
+            # of the group that has one has both; where a row has a lat but
+            # no lon (or the reverse), each is averaged on its own, as before
+            lat, lon = source_df.df['lat'], source_df.df['lon']
+            half_located = (lat.isna() ^ lon.isna()).groupby(names).any().reindex(grouped.index)
+            complete = grouped.index[~half_located.fillna(False).astype(bool)]
+            if len(complete):
+                positions = source_df.df[['lat', 'lon']].groupby(names).apply(
+                    lambda rows: pd.Series(pmag.mean_position(rows['lat'], rows['lon']), index=['lat', 'lon']))
+                grouped.loc[complete, ['lat', 'lon']] = positions.loc[complete, ['lat', 'lon']]
         
         if grouped.empty:
             print("-W- Something went wrong -- can't find data for the following columns: {}".format(", ".join(cols)))
@@ -1120,6 +1128,10 @@ class Contribution(object):
         for c in (min_col, max_col, 'age_unit'):
             if c not in target_df.df.columns:
                 target_df.df[c] = None
+            # a column read blank is float and one read as text is str:
+            # neither takes the other's values (pandas 3 refuses them)
+            if c == 'age_unit' or not pd.api.types.is_numeric_dtype(target_df.df[c]):
+                target_df.df[c] = target_df.df[c].astype(object)
         for name, rows in source.groupby(target_name):
             span, problem = pmag.age_span(rows['age'], rows['age_sigma'], rows['age_low'], rows['age_high'],
                                           rows['age_unit'])
@@ -1199,6 +1211,8 @@ class Contribution(object):
             actual_age_headers = list(set(self.tables[table_name].df.columns).intersection(age_headers))
             # find site age headers that are available in ages table
             available_age_headers = list(set(self.tables['ages'].df.columns).intersection(age_headers))
+            if not available_age_headers:
+                continue
             # fill in all available age info to all rows
             self.tables[table_name].front_and_backfill(actual_age_headers)
             # add any available headers to table
@@ -1222,11 +1236,38 @@ class Contribution(object):
             new_df = pd.DataFrame(data=list(res.values), index=res.index,
                                   columns=available_age_headers)
             table = self.tables[table_name].df
+            # a row with its own age, age_low or age_high has its blanks
+            # (age_unit, age_sigma...) filled from its ages-table row only
+            # where that row gives the same dating: at least one of those
+            # values matches and none differs
             dated = np.zeros(len(table), dtype=bool)
+            matches = np.zeros(len(table), dtype=bool)
+            differs = np.zeros(len(table), dtype=bool)
             for header in ('age', 'age_low', 'age_high'):
-                if header in table.columns:
-                    dated |= ~missing_mask(table[header]).to_numpy()
-            keep = dated[:, None] | missing_mask(new_df).to_numpy()
+                if header not in table.columns:
+                    continue
+                own = table[header]
+                dated |= ~missing_mask(own).to_numpy(dtype=bool)
+                if header not in new_df.columns:
+                    continue
+                theirs = new_df[header]
+                both = ~missing_mask(own).to_numpy(dtype=bool) & ~missing_mask(theirs).to_numpy(dtype=bool)
+                own_num = pd.to_numeric(own, errors='coerce').to_numpy(dtype=float)
+                their_num = pd.to_numeric(theirs, errors='coerce').to_numpy(dtype=float)
+                same = np.where(np.isfinite(own_num) & np.isfinite(their_num),
+                                np.isclose(np.nan_to_num(own_num), np.nan_to_num(their_num)),
+                                own.astype(str).str.strip().to_numpy() == theirs.astype(str).str.strip().to_numpy())
+                matches |= both & same
+                differs |= both & ~same
+            unconfirmed = dated & ~(matches & ~differs)
+            blank = missing_mask(table[available_age_headers]).to_numpy(dtype=bool)
+            fillable = blank & ~missing_mask(new_df).to_numpy(dtype=bool)
+            left = unconfirmed & fillable.any(axis=1)
+            if left.any():
+                print('-W- {} {} have an age that their row in the ages table does not give; '
+                      'their blank age columns are not filled from it: {}'.format(
+                          left.sum(), table_name, ', '.join(map(str, table.index[left]))))
+            keep = unconfirmed[:, None] | ~fillable
             age_values = np.where(keep, table[available_age_headers], new_df)
             self.tables[table_name].df[available_age_headers] = age_values
         #

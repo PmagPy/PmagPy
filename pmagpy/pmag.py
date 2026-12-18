@@ -1626,7 +1626,8 @@ def age_span(age=(), age_sigma=(), age_low=(), age_high=(), age_unit=()):
     say): from the smallest of their age_low, age and age - age_sigma to the
     largest of their age_high, age and age + age_sigma.
 
-    Ages are not converted between units: units that differ give no span.
+    Ages are not converted between units: units that differ give no span,
+    and nor do units given for some dated units and not for others.
 
     Parameters
     ----------
@@ -1650,10 +1651,14 @@ def age_span(age=(), age_sigma=(), age_low=(), age_high=(), age_unit=()):
                for values in (age, age_sigma, age_low, age_high)]
     n = max(len(c) for c in columns)
     age, sigma, low, high = (c.reindex(range(n)) for c in columns)
-    units = {str(u).strip() for u in age_unit
-             if u is not None and not (isinstance(u, float) and np.isnan(u))} - {'', 'nan'}
+    unit = pd.Series(list(age_unit), dtype=object).reindex(range(n))
+    unit = unit.where(unit.notna(), '').astype(str).str.strip().replace('nan', '')
+    dated = (age.notna() | low.notna() | high.notna()).to_numpy()
+    units = set(unit[dated & (unit != '').to_numpy()])
     if len(units) > 1:
         return {}, 'the ages are in more than one unit: {}'.format(', '.join(sorted(units)))
+    if units and (dated & (unit == '').to_numpy()).any():
+        return {}, 'some ages are in {} and others have no age_unit'.format(units.pop())
     lows = pd.concat([low, age, age - sigma.fillna(0)]).dropna()
     highs = pd.concat([high, age, age + sigma.fillna(0)]).dropna()
     if not len(lows) or not len(highs):
