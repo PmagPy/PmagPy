@@ -8,7 +8,7 @@ import panel as pn
 from pmagpy_panel import datasets, runtime, shell
 from pmagpy_panel.theme import TABS_CSS
 from .session import APP, Session, session_directory
-from .views import (BicepView, CorrectionsView, CriteriaView, DataView, ExportView, GroupView,
+from .views import (CorrectionsView, CriteriaView, DataView, ExportView, GroupView,
                     InterpretationsView, SpecimenView)
 
 shell.setup()
@@ -34,7 +34,6 @@ def build_body(session: Session) -> shell.Body:
     criteria = CriteriaView(session)
     corrections = CorrectionsView(session)
     groups = GroupView(session)
-    bicep = BicepView(session)
     export = ExportView(session, active=False)
 
     # the analysis order: interpret a specimen, review every interpretation,
@@ -44,16 +43,15 @@ def build_body(session: Session) -> shell.Body:
                            ("Criteria", criteria.panel()),
                            ("Corrections", corrections.panel()),
                            ("Groups", groups.panel()),
-                           ("BiCEP", bicep.panel()),
                            ("Export", export.panel()),
                            stylesheets=[TABS_CSS])
-    lazy = {1: interps, 2: criteria, 3: corrections, 4: groups, 5: bicep, 6: export}
+    lazy = {1: interps, 2: criteria, 3: corrections, 4: groups, 5: export}
     for index, view in lazy.items():
         view.set_active(index == tabs.active)
 
     side = shell.SidePanels({0: specimen.sidebar(), 1: interps.sidebar(), 2: criteria.sidebar(),
-                             3: corrections.sidebar(), 4: groups.sidebar(), 5: bicep.sidebar()})
-    full_width_tabs = {6}          # only Export uses the whole width
+                             3: corrections.sidebar(), 4: groups.sidebar()})
+    full_width_tabs = {5}          # only Export uses the whole width
 
     def status() -> str:
         summary = session.study_summary()

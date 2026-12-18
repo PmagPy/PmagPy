@@ -1,7 +1,7 @@
 """
 Tests for the application layer of PmagPy Intensity: session state and
 persistence, the views' behaviour, the export policy (never write into the
-source directory unless that is the output directory), BiCEP, and the
+source directory unless that is the output directory), and the
 publication figures. Run with an environment that has panel and bokeh::
 
     pytest programs/pmagpy_intensity/test_app.py -q
@@ -22,12 +22,11 @@ import pytest
 matplotlib.use("Agg")
 
 import pmagpy.paleointensity as pint          # noqa: E402
-from pmagpy import bicep as bicep_core        # noqa: E402
 from pmagpy import pint_stats as ps           # noqa: E402
 from pmagpy import tdt as tdt_reader          # noqa: E402
 from pmagpy_intensity import publication as pub                       # noqa: E402
 from pmagpy_intensity.session import AUTOSAVE_NAME, REDO_NAME, SESSION_NAME, Session  # noqa: E402
-from pmagpy_intensity.views import (BicepView, CorrectionsView, CriteriaView, DataView,  # noqa: E402
+from pmagpy_intensity.views import (CorrectionsView, CriteriaView, DataView,  # noqa: E402
                                     ExportView, GroupView, InterpretationsView, SpecimenView)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1004,53 +1003,6 @@ class TestGroupView:
 
 
 # ---------------------------------------------------------------------------
-class TestBicepView:
-    def test_the_panel_lists_sites_and_specimens(self, study):
-        view = BicepView(study)
-        view.set_active(True)
-        assert view.site.options
-        assert len(view.specimens.value) >= 2
-        # the built-in sampler only, at its documented defaults; Stan is not offered for the beta
-        assert set(view.method.options.values()) == {"mcmc", "bootstrap"}
-        assert (view.draws.value, view.warmup.value, view.chains.value) == \
-            (bicep_core.DEFAULT_DRAWS, bicep_core.DEFAULT_WARMUP, bicep_core.DEFAULT_CHAINS)
-        assert "built-in sampler" in view.install.object
-
-    def test_a_run_that_has_not_converged_says_so(self, study):
-        view = BicepView(study)
-        view.set_active(True)
-        result = bicep_core.BicepResult(site="x", method="mcmc", b_site=50.0, ci_low=45.0,
-                                        ci_high=55.0, r_hat=1.05, ess=80.0, n_draws=400)
-        html_text = view._result_html(result)
-        assert "not converged: R-hat 1.050" in html_text and "run longer" in html_text
-
-    def test_a_bootstrap_run_produces_a_result_and_a_figure(self, study):
-        view = BicepView(study)
-        view.set_active(True)
-        view.method.value = "bootstrap"
-        view.draws.value = 200
-        view._run()
-        _wait(lambda: bool(study.bicep_results))
-        assert study.bicep_results
-        result = next(iter(study.bicep_results.values()))
-        assert np.isfinite(result.b_site)
-        assert "approximation" in " ".join(result.warnings)
-        view.redraw()
-        assert view.plot.object is not None
-        assert "Cych" in view.methods.object
-
-    def test_excluding_a_specimen_is_recorded(self, study):
-        view = BicepView(study)
-        view.set_active(True)
-        view.specimens.selection = [0]
-        view._set_included(False)
-        assert view.specimens.value.iloc[0]["used"] == "no"
-        assert "excluded by the analyst" in view.audit.object
-        view.specimens.selection = [0]
-        view._set_included(True)
-        assert view.specimens.value.iloc[0]["used"] == "yes"
-
-
 # ---------------------------------------------------------------------------
 class TestExportView:
     def test_the_preview_switches_between_tables(self, workdir):
@@ -1341,8 +1293,7 @@ class TestShowCode:
 
     def test_every_view_emits_a_script(self, study):
         study.specimen = "hz05a1"
-        for view in (SpecimenView(study), CriteriaView(study), GroupView(study),
-                     BicepView(study)):
+        for view in (SpecimenView(study), CriteriaView(study), GroupView(study)):
             if hasattr(view, "set_active"):
                 view.set_active(True)
             else:

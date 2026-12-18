@@ -99,7 +99,7 @@ def _code_stamp() -> float:
     here = os.path.dirname(os.path.abspath(__file__))
     core = os.path.dirname(os.path.abspath(pint.__file__))
     files = [os.path.join(core, name) for name in
-             ("paleointensity.py", "pint_stats.py", "magic_project.py", "tdt.py", "bicep.py")]
+             ("paleointensity.py", "pint_stats.py", "magic_project.py", "tdt.py")]
     if os.path.isdir(here):                       # a packaged build has no source directory on disk
         files += [os.path.join(here, f) for f in os.listdir(here) if f.endswith(".py")]
     stamps = [os.path.getmtime(f) for f in files if os.path.exists(f)]
@@ -131,7 +131,6 @@ class Session(param.Parameterized):
         self._autosave_doc = None       # the document holding a pending autosave, and its callback
         self._autosave_pending = None
         self.cache = cache
-        self.bicep_results: dict = {}
         self._opening = False           # True while load() shows the opened study's own settings
         if directory:
             self.load(directory, output_dir)
@@ -186,7 +185,6 @@ class Session(param.Parameterized):
             self._source_files = set(os.listdir(directory))
         except OSError:
             self._source_files = set()
-        self.bicep_results = {}
         remember_recent(source)                         # the study the analyst chose, not its copy
         self.param.specimen.objects = names
         self.param.criteria_name.objects = self._criteria_options(data)

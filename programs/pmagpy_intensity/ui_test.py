@@ -5,8 +5,7 @@ Browser-level checks of PmagPy Intensity with Playwright.
 
 What it catches that the unit tests cannot: a template that fails to build, an
 equal-area net that Bokeh has squeezed into an ellipse, an Arai plot whose
-coordinate scaling drifts as the window is resized, a tab that renders empty,
-and the long BiCEP run blocking the interface.
+coordinate scaling drifts as the window is resized, and a tab that renders empty.
 
 It also goes once round the analysis as a tester would -- a flag inside a fit
 and one on its first step, Auto, a criteria switch, the correction switches --
@@ -426,8 +425,8 @@ with sync_playwright() as playwright:
     check("PmagPy Intensity" in page.title(), f"window title is {page.title()!r}")
     tabs = page.evaluate(TABS_JS)
     expected = ["Specimen", "Interpretations", "Criteria", "Corrections",
-                "Groups", "BiCEP", "Export"]
-    check(tabs == expected, f"the seven tabs are present (got {tabs})")
+                "Groups", "Export"]
+    check(tabs == expected, f"the six tabs are present (got {tabs})")
 
     # ---- the specimen pane ----------------------------------------------
     check(arai_scaling(page) is not None, "the Arai plot rendered")
@@ -504,7 +503,6 @@ with sync_playwright() as playwright:
                           ("Criteria", "Arai fit"),
                           ("Corrections", "uncorrected"),
                           ("Groups", "intensity"),
-                          ("BiCEP", "BiCEP"),
                           ("Export", "Merge policy")):
         check(page.evaluate(CLICK_TAB_JS, label), f"the {label} tab can be selected")
         time.sleep(4)
@@ -552,43 +550,6 @@ with sync_playwright() as playwright:
     check("doi.org" in page.evaluate(HTML_JS), "the selected statistic cites its source")
     check("NRM fraction" in detail, "the selected statistic gives its definition")
     check("-999" not in detail, "the statistics panel shows no sentinel values")
-
-    # ---- BiCEP: it runs, reports diagnostics, and does not block ----------
-    page.evaluate(CLICK_TAB_JS, "BiCEP")
-    time.sleep(3)
-    # a short run so the suite stays quick
-    page.evaluate("""() => {
-      const inputs = [];
-      const walk = (root) => root.querySelectorAll('*').forEach(el => {
-        if (el.shadowRoot) walk(el.shadowRoot);
-        // (not a table's header filter: the Corrections table has number filters too)
-        if (el.tagName === 'INPUT' && el.type === 'number' && !el.closest('.tabulator')) inputs.push(el);
-      });
-      walk(document);
-      if (inputs.length >= 2) {
-        for (const [i, value] of [[0, '300'], [1, '300']]) {
-          inputs[i].value = value;
-          inputs[i].dispatchEvent(new Event('change', {bubbles: true}));
-        }
-      }
-      return inputs.length;
-    }""")
-    time.sleep(1)
-    check(page.evaluate(CLICK_BUTTON_JS, "Run BiCEP"), "BiCEP can be started")
-    # the interface must answer while the sampler is running
-    time.sleep(1.5)
-    responsive = page.evaluate(CLICK_TAB_JS, "Specimen")
-    check(responsive, "the interface still answers while BiCEP samples")
-    page.evaluate(CLICK_TAB_JS, "BiCEP")
-    for _ in range(120):
-        text = page.evaluate(TEXT_JS)
-        if "credible" in text:
-            break
-        time.sleep(1)
-    check("credible" in text, "BiCEP reports a credible interval")
-    check("R-hat" in text, "BiCEP reports its convergence diagnostics")
-    check("Cych" in text, "BiCEP reports its citation")
-    page.screenshot(path=f"{prefix}_bicep.png")
 
     # ---- export: preview, validate ---------------------------------------
     page.evaluate(CLICK_TAB_JS, "Export")

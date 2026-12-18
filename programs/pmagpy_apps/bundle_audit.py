@@ -60,7 +60,7 @@ def walk(base: str, directory: str) -> tuple:
         page.wait_for_selector("text=Arai points", timeout=180000)
         page.click("text=Show code")
         time.sleep(2)
-        for tab in ("Interpretations", "Criteria", "Corrections", "Groups", "BiCEP", "Export"):
+        for tab in ("Interpretations", "Criteria", "Corrections", "Groups", "Export"):
             page.locator(".bk-tab", has_text=re.compile(f"^{re.escape(tab)}$", re.I)).click()
             time.sleep(3)
         browser.close()

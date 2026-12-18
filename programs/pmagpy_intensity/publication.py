@@ -260,57 +260,6 @@ def study_figure(data: pint.PintData, level: str = "site", figsize=(8.0, 4.6)):
 
 
 # ---------------------------------------------------------------------------
-# BiCEP
-# ---------------------------------------------------------------------------
-def bicep_figure(result, specimens: Optional[Sequence] = None, figsize=(8.4, 3.8)):
-    """The BiCEP result: the bias line on the left, the posterior on the right."""
-    fig, (left, right) = plt.subplots(1, 2, figsize=figsize,
-                                      gridspec_kw={"width_ratios": [1.35, 1.0], "wspace": 0.32})
-    names = list(result.specimen_k)
-    k = np.array([result.specimen_k[n] for n in names])
-    b = np.array([result.specimen_b.get(n, np.nan) for n in names])
-    good = np.isfinite(k) & np.isfinite(b)
-    left.plot(k[good], b[good], "o", mfc=SEGMENT, mec=EDGE, ms=7)
-    for name, kx, by in zip(np.array(names)[good], k[good], b[good]):
-        left.annotate(name, (kx, by), textcoords="offset points", xytext=(4, 4), fontsize=6.5,
-                      color=GREY)
-    if np.isfinite(result.b_site) and good.sum() >= 1:
-        span = np.array([min(0.0, float(np.min(k[good]))), max(0.0, float(np.max(k[good])))])
-        left.plot(span, result.b_site + result.slope * span, "-", color=MEAN, lw=1.6)
-    if np.isfinite(result.b_site):
-        left.plot(0, result.b_site, "*", color=MEAN, ms=15, mec=EDGE)
-        left.errorbar(0, result.b_site,
-                      yerr=[[result.b_site - result.ci_low], [result.ci_high - result.b_site]],
-                      color=MEAN, capsize=4, lw=1.4)
-    left.axvline(0, color=EDGE, lw=0.6, ls=":")
-    left.set_xlabel("Arai plot curvature $k$")
-    left.set_ylabel("specimen intensity (µT)")
-    left.set_title(f"{result.site}: bias against curvature", fontsize=9)
-    _style(left)
-
-    if result.samples is not None and len(result.samples):
-        right.hist(result.samples, bins=40, color=SEGMENT, alpha=0.8, edgecolor="none",
-                   density=True)
-        right.axvline(result.b_site, color=MEAN, lw=1.6)
-        right.axvspan(result.ci_low, result.ci_high, color=MEAN, alpha=0.12)
-        right.set_xlabel("site paleointensity (µT)")
-        right.set_ylabel("posterior density")
-        note = (f"{result.b_site:.1f} µT\n[{result.ci_low:.1f}, {result.ci_high:.1f}]\n"
-                f"N = {len(result.specimens)}, {result.method}")
-        if result.method != "bootstrap":
-            note += f"\nR-hat {result.r_hat:.3f}, ESS {result.ess:.0f}"
-        right.text(0.97, 0.95, note, transform=right.transAxes, ha="right", va="top",
-                   fontsize=7.5, color=EDGE)
-    else:
-        right.text(0.5, 0.5, "no posterior draws", ha="center", va="center", color=GREY,
-                   transform=right.transAxes)
-        right.axis("off")
-    _style(right)
-    fig.tight_layout()
-    return fig
-
-
-# ---------------------------------------------------------------------------
 # Batch
 # ---------------------------------------------------------------------------
 def all_specimen_figures(data: pint.PintData, directory: str, fmt: str = "pdf",

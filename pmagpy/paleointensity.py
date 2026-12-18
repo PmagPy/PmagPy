@@ -1871,32 +1871,6 @@ class PintData:
             out[key] = out.get(key, 0) + 1
         return out
 
-    # ----- BiCEP -------------------------------------------------------------
-    def bicep_rows(self, site: str, accepted_only: bool = False) -> List[tuple]:
-        """The ``(name, x, y, blab_uT, correction)`` rows of a site, for :func:`pmagpy.bicep.prepare`.
-
-        Each specimen gives the selected part of its Arai plot and its total
-        correction factor, the ratio of its corrected to its uncorrected
-        intensity (anisotropy, cooling rate and non-linear TRM). The reference
-        BiCEP_GUI divides the pTRMs by the same factor; without it the site
-        estimate leaves out every correction the specimen table applies.
-        """
-        rows = []
-        for name in self.specimens_in("site", site):
-            res = self.result(name)
-            if res is None:
-                continue
-            if accepted_only and not self.is_accepted(res):
-                continue
-            spec = self.specimens[name]
-            arai = spec.arai
-            uncorrected = res.b_anc_uncorrected
-            if not (np.isfinite(res.b_anc) and np.isfinite(uncorrected) and uncorrected > 0):
-                continue
-            rows.append((name, arai.x[res.imin:res.imax + 1], arai.y[res.imin:res.imax + 1],
-                         spec.blab_uT, float(res.b_anc / uncorrected)))
-        return rows
-
     # ----- measurement quality ---------------------------------------------
     def set_step_quality(self, specimen: str, sequence: int, quality: str) -> List[str]:
         """Flag one measurement good ('g') or bad ('b') and rebuild the Arai plot.

@@ -65,7 +65,6 @@ and writes MagIC 3 tables that validate against the data model.
 | **Corrections** | anisotropy (ATRM or AARM tensor, with Hext statistics), non-linear TRM, cooling rate |
 | **Criteria** | none by default; the study's own `criteria.txt` when it has one; presets transcribed from their tables (Cromwell et al., 2015, Table 1; CCRIT as Tauxe et al., 2016, Table 2; TTA, TTB, PICRIT03, SELCRIT2 and their modified forms from Paterson et al., 2014, Table 2), each editable at specimen, sample and site level |
 | **Grouping** | sample, site and location means, unweighted or 1/σ²-weighted, with VADM where the site has coordinates |
-| **BiCEP** | Cych et al. (2021) hierarchical curvature-bias correction, per site, in the application |
 | **Output** | `specimens.txt`, `sites.txt`/`samples.txt`, `criteria.txt`, `measurements.txt`, a session file, a `.redo`, and publication figures as PDF, SVG or PNG |
 
 Nothing needs the internet after installation.
@@ -218,36 +217,13 @@ coordinates. A dot plot shows every specimen in the selected group against the
 mean and its band, so an outlier is visible before it is argued about. The
 members list says which specimens were used and which were rejected, and why.
 
-### BiCEP
+### BiCEP (not in this release)
 
-Cych et al.'s (2021) hierarchical model, per site, fed from the interpretations
-you have saved — not from a separate notebook and not from a re-analysis.
-Each specimen enters with its anisotropy, cooling-rate and non-linear TRM
-corrections, as the factor between its corrected and uncorrected intensity
-(shown in the specimen table), which is how the reference BiCEP_GUI applies
-them.
-
-Choose a site, review its specimens, exclude any (with a note, which is kept as
-an audit trail), and run. Sampler, draws, warm-up, chains, seed and the σ_B
-prior are all exposed; the seed makes a run reproducible. It runs off the server
-thread with a progress bar and a working *Cancel*, and the result is cached, so
-returning to a site you have already run is instant.
-
-What comes back: the posterior site intensity with its 95% credible interval,
-the specimen curvature-versus-intensity relationship the model is built on, R-hat,
-the effective sample size, the divergence count and a posterior predictive check.
-*Save posterior* writes the draws next to the data. The methods block gives the
-sentence to put in a paper and the citation to go with it.
-
-The model is sampled with the built-in adaptive Metropolis-within-Gibbs
-sampler, locally and in the browser alike, so the two give the same numbers.
-A run is converged when the split R-hat of B_site is below 1.01 and its
-effective sample size at least 400; a run that is not says so in the panel
-("not converged: R-hat …, ESS …; run longer"). The defaults (4 chains of 4000
-draws after 2000 warm-up) converge on every Megiddo site. `pmagpy.bicep` keeps
-a Stan program, not offered in the panel: it is not yet the same model (it
-takes each specimen's intensity from the chord between the circle's axis
-crossings rather than the tangent, and its priors differ).
+Cych et al.'s (2021) hierarchical curvature-bias correction is a planned
+feature. PmagPy's implementation, with the BiCEP tab that ran it from the saved
+interpretations, is kept on the `intensity-bicep` branch until it has been
+validated against the authors' BiCEP_GUI and published results: see issue
+#1143 for what remains.
 
 ### Export
 
@@ -290,7 +266,7 @@ copy that every application shares, made once under the PmagPy folder
 | file | when | what |
 |---|---|---|
 | `pmagpy_intensity_autosave.json` | after every change | the interpretations and the step flags, so a reload or a crash loses nothing |
-| `pmagpy_intensity_code_session.json` | when Show code is opened and the autosave does not hold the session as it is now | the session the Groups and BiCEP code load (see *Show code*); not offered by *Load session* |
+| `pmagpy_intensity_code_session.json` | when Show code is opened and the autosave does not hold the session as it is now | the session the Groups code loads (see *Show code*); not offered by *Load session* |
 | `pmagpy_intensity_session.json` | on export, and only then | the whole session the tables were written from: interpretations, flags, criteria, correction switches (per specimen and study-wide) — human-readable JSON |
 | `specimens_export.py` | on export | a script that restores that session file and writes the same tables again, into a folder of its own; since nothing else writes that file, it always reproduces the last export |
 | `pmagpy_intensity_session_<YYYY-MM-DD>.json` | on *Save session* | the same, saved by hand: dated, with `-2`, `-3` … added when the name is taken, or under the name given (not the export's). *Load session* offers these and the export's session |
@@ -410,7 +386,6 @@ file operations live in the Export tab and the data dialog.
   published calibration data — see [`docs/scientific_validation.md`](../../docs/scientific_validation.md).
 * **Ziggie** (Tully & Paterson, 2025) as a first-class statistic and an
   optional criterion.
-* **BiCEP** in the application, per site, from your saved interpretations.
 * **Every statistic explains itself** — definition, equation, citation, DOI, and
   the threshold it is being tested against.
 * **Cell-level validation** before export, so a rejected upload is diagnosed
@@ -431,7 +406,7 @@ file operations live in the Export tab and the data dialog.
   it is showing, from the core functions, with your specimen and your
   parameters in it. Paste it into a notebook and it runs. A specimen's code sets
   its flags, correction switches and bounds; the views of the whole study
-  (Groups, BiCEP) start from the session as it is now — the autosave —
+  (Groups) start from the session as it is now — the autosave —
   rather than re-interpreting anything. Where the autosave does not hold the
   session as it is now (a read-only study, where it cannot be written; autosaving
   off; another window wrote it), opening Show code writes the session to
@@ -508,7 +483,6 @@ all_specimen_figures(data, "figures/", fmt="pdf")   # or the whole study at once
 |---|---|
 | `pmagpy/pint_stats.py` | the SPD statistics, York regression, curvature, Hext, the corrections. No MagIC, no UI. |
 | `pmagpy/paleointensity.py` | MagIC 3: experiments, interpretations, criteria, grouping, export. |
-| `pmagpy/bicep.py` | the BiCEP model and its samplers. |
 | `pmagpy/tdt.py` | ThellierTool files. |
 | `pmagpy/magic_project.py` | the MagIC 3 project layer, shared with PmagPy Directions. |
 

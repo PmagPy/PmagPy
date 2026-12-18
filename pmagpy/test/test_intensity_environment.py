@@ -25,7 +25,7 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 
 #: everything the new paleointensity work adds to pmagpy
 NEW_MODULES = ("pmagpy.magic_project", "pmagpy.pint_stats", "pmagpy.paleointensity",
-               "pmagpy.tdt", "pmagpy.bicep")
+               "pmagpy.tdt")
 #: what setup.py promises will be installed alongside
 DECLARED = {"numpy", "scipy", "matplotlib", "pandas", "pytz", "packaging"}
 #: the standard library and pmagpy's own packages are always fair game
@@ -63,7 +63,7 @@ class TestCleanImport:
         result = _run("""
             import sys, json
             before = set(sys.modules)
-            import pmagpy.paleointensity, pmagpy.pint_stats, pmagpy.tdt, pmagpy.bicep
+            import pmagpy.paleointensity, pmagpy.pint_stats, pmagpy.tdt
             after = set(sys.modules) - before
             tops = sorted({name.split('.')[0] for name in after})
             print(json.dumps(tops))
@@ -112,7 +112,7 @@ class TestCleanImport:
                 def load_module(self, name):
                     raise ImportError(name + ' is not installed')
             sys.meta_path.insert(0, Blocker())
-            import pmagpy.paleointensity, pmagpy.pint_stats, pmagpy.tdt, pmagpy.bicep
+            import pmagpy.paleointensity, pmagpy.pint_stats, pmagpy.tdt
             print('ok')
         """)
         assert result.returncode == 0, result.stderr[-2000:]
