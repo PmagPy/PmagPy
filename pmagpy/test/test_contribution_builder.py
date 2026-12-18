@@ -19,6 +19,7 @@ import pandas as pd
 import pytest
 
 from pmagpy import contribution_builder as cb
+from pmagpy import pmag
 
 
 @pytest.fixture(autouse=True)
@@ -480,13 +481,13 @@ class TestContributionPropagation:
 
     def test_propagate_average_up(self, study):
         """
-        A blank site lat/lon is the mean of its samples; a site that has
-        coordinates keeps them.
+        A blank site lat/lon is the mean position of its samples (pmag.mean_position);
+        a site that has coordinates keeps them.
         """
         con = cb.Contribution(study, read_tables=['sites', 'samples'])
         con.propagate_average_up()
         coords = con.tables['sites'].df[['lat', 'lon']]
-        assert list(coords.loc['s1']) == [15.0, 30.0]
+        assert list(coords.loc['s1']) == pytest.approx([round(v, 5) for v in pmag.mean_position([10, 20], [20, 40])])
         assert list(coords.loc['s2']) == [45.0, 10.0]
         assert not {'new_lat', 'new_lon'} & set(con.tables['sites'].df.columns)
 
@@ -510,7 +511,7 @@ class TestContributionPropagation:
         con = cb.Contribution(str(tmp_path), read_tables=['sites', 'samples'])
         con.propagate_average_up()
         coords = con.tables['sites'].df[['lat', 'lon']]
-        assert list(coords.loc['1']) == [15.0, 30.0]
+        assert list(coords.loc['1']) == pytest.approx([round(v, 5) for v in pmag.mean_position([10, 20], [20, 40])])
         assert list(coords.loc['2']) == [30.0, 50.0]
 
     def test_propagate_average_up_cannot_run(self, study):
