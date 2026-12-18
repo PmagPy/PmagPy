@@ -89,6 +89,96 @@ class TestAarmMagicCli:
         assert pd.isna(specs.loc["other.01", "aniso_type"])
         assert specs.loc["bg2.01", "dir_dec"] == 30.0
         assert specs.loc["bg2.01", "aniso_type"] == "AARM"
+        assert specs.loc["bg2.01", "method_codes"].split(":") == ["LP-DIR-AF", "LP-AN-ARM"]
+
+    def test_existing_method_codes_are_merged_per_updated_frame(self, tmp_path, monkeypatch):
+        write_one_specimen_measurements(tmp_path / "aarm_measurements.txt")
+        write_specimens(
+            tmp_path / "specimens.txt",
+            ["specimen", "sample", "aniso_type", "aniso_tilt_correction", "aniso_s", "method_codes"],
+            [["bg2.01", "bg2", "", "", "", "LP-DIR-AF"],
+             ["bg2.01", "bg2", "AARM", "0", ".4:.3:.3:0:0:0", "LP-AN-TRM:LP-AN-ARM"],
+             ["bg2.01", "bg2", "AARM", "100", ".5:.3:.2:0:0:0", "LP-AN-MS"]])
+        write_samples(tmp_path / "samples.txt", [["bg2", "37", "-23", "121", "32"]])
+        for _ in range(2):
+            specs = run_aarm_magic(monkeypatch, tmp_path, "-crd", "g")
+        frames = specs.set_index("aniso_tilt_correction")
+        assert frames.loc[-1, "method_codes"] == "LP-DIR-AF:LP-AN-ARM"
+        assert frames.loc[0, "method_codes"] == "LP-AN-TRM:LP-AN-ARM"
+        assert frames.loc[100, "method_codes"] == "LP-AN-MS"
+
+    @pytest.mark.parametrize("ordering", ["both", "treat_step_num", "sequence"])
+    def test_shuffled_rows_are_ordered_by_measurement_metadata(self, tmp_path, ordering):
+        records, _ = pmag.magic_read(AARM_MEASUREMENTS)
+        records = [row for row in records if row["specimen"] == "bg2.01"]
+        if ordering != "both":
+            other = "sequence" if ordering == "treat_step_num" else "treat_step_num"
+            for record in records:
+                record.pop(other)
+        pmag.magic_write(str(tmp_path / "ordered.txt"), records, "measurements")
+        pmag.magic_write(str(tmp_path / "shuffled.txt"), records[::-1], "measurements")
+        for name in ("ordered", "shuffled"):
+            ok, message = ipmag.aarm_magic(name + ".txt", dir_path=str(tmp_path),
+                                           output_spec_file=name + "_specimens.txt")
+            assert ok, message
+        ordered, _ = pmag.magic_read(str(tmp_path / "ordered_specimens.txt"))
+        shuffled, _ = pmag.magic_read(str(tmp_path / "shuffled_specimens.txt"))
+        np.testing.assert_allclose(tensor_matrix(shuffled[0]["aniso_s"]),
+                                   tensor_matrix(ordered[0]["aniso_s"]), atol=1e-8)
+
+    @pytest.mark.parametrize("problem", [
+        "missing_baseline", "reversed_pair", "reversed_unordered", "unknown_treatment", "conflicting_treatment",
+        "duplicate_step", "duplicate_sequence", "invalid_step", "nonfinite_step",
+        "partial_step", "conflicting_order", "multiple_experiments", "partial_experiment",
+    ])
+    def test_ambiguous_measurements_do_not_write_output(self, tmp_path, problem):
+        records, _ = pmag.magic_read(AARM_MEASUREMENTS)
+        records = [row for row in records if row["specimen"] == "bg2.01"]
+        if problem == "missing_baseline":
+            records.pop(0)
+        elif problem == "reversed_pair":
+            records[0]["method_codes"], records[1]["method_codes"] = (
+                records[1]["method_codes"], records[0]["method_codes"])
+        elif problem == "reversed_unordered":
+            records[0], records[1] = records[1], records[0]
+            for record in records:
+                record.pop("treat_step_num")
+                record.pop("sequence")
+        elif problem == "unknown_treatment":
+            records[0]["method_codes"] = "LT-NO:LP-AN-ARM"
+        elif problem == "conflicting_treatment":
+            records[0]["method_codes"] += ":LT-NO"
+        elif problem == "duplicate_step":
+            records[1]["treat_step_num"] = records[0]["treat_step_num"]
+        elif problem == "duplicate_sequence":
+            records[1]["sequence"] = records[0]["sequence"]
+        elif problem == "invalid_step":
+            records[0]["treat_step_num"] = "not-a-number"
+        elif problem == "nonfinite_step":
+            records[0]["treat_step_num"] = "inf"
+        elif problem == "partial_step":
+            records[0]["treat_step_num"] = ""
+        elif problem == "conflicting_order":
+            records[0]["sequence"], records[1]["sequence"] = records[1]["sequence"], records[0]["sequence"]
+        elif problem == "multiple_experiments":
+            records[-1]["experiment"] = "another-experiment"
+        else:
+            records[-1]["experiment"] = ""
+        pmag.magic_write(str(tmp_path / "measurements.txt"), records, "measurements")
+        write_specimens(tmp_path / "specimens.txt", ["specimen", "sample"], [["bg2.01", "bg2"]])
+        before = (tmp_path / "specimens.txt").read_bytes()
+        ok, message = ipmag.aarm_magic("measurements.txt", dir_path=str(tmp_path))
+        assert not ok
+        assert "bg2.01" in message
+        if problem in ("multiple_experiments", "partial_experiment"):
+            assert "experiment" in message
+        elif problem in ("duplicate_step", "invalid_step", "nonfinite_step", "partial_step"):
+            assert "treat_step_num" in message
+        elif problem in ("duplicate_sequence", "conflicting_order"):
+            assert "sequence" in message
+        else:
+            assert "baseline" in message
+        assert (tmp_path / "specimens.txt").read_bytes() == before
 
     def test_six_position_recovers_known_tensor(self, tmp_path, monkeypatch):
         """A 6-position (+X,+Y,+Z,-X,-Y,-Z) experiment recovers the input tensor."""

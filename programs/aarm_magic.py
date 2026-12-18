@@ -37,7 +37,11 @@ def main():
         Input for the present program is a series of baseline, ARM pairs.
       The baseline should be the AF demagnetized state (3 axis demag is
       preferable) for the following ARM acquisition. The order of the
-      measurements is:
+      measurements is determined by complete, unique numeric treat_step_num or
+      sequence values; if both are provided, they must agree. If neither is
+      provided, file order is used. Each specimen must have at most one
+      experiment and alternating LT-AF-Z baseline and LT-AF-I in-field steps.
+      The in-field positions must be in this order:
 
            +X, +Y, +Z, -X, -Y, -Z (for 6 positions)
            positions 1,2,3, 6,7,8, 11,12,13 (for 9 positions)

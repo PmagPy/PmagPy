@@ -10813,7 +10813,11 @@ def aarm_magic(meas_file, dir_path=".", input_dir_path="",
         Input for is a series of baseline, ARM pairs.
         The baseline should be the AF demagnetized state (3 axis demag is
         preferable) for the following ARM acquisition. The order of the
-        measurements is:
+        measurements is determined by complete, unique numeric treat_step_num
+        or sequence values. If both are present they must agree; if neither
+        is present, file order is used. Each specimen must have at most one
+        experiment and each LT-AF-I step must follow an LT-AF-Z baseline.
+        Within the experiment, the in-field positions must be in this order:
             for 6 positions (AF demag before each step):
                 1) labfield parallel to X
                 2) labfield parallel to Y
@@ -10869,7 +10873,8 @@ def aarm_magic(meas_file, dir_path=".", input_dir_path="",
             old_spec_df[col]=np.nan
     old_spec_df[aniso_spec_columns] = old_spec_df[aniso_spec_columns].astype(object)
     df=pd.DataFrame.from_dict(meas_data)
-    df=df[df['method_codes'].str.contains('LP-AN-ARM')]
+    df = df[df['method_codes'].fillna('').str.split(':').apply(
+        lambda codes: 'LP-AN-ARM' in [code.strip() for code in codes])]
     if not len(df):
         print("-E- No measurement records found with code LP-AN-ARM")
         return False, "No measurement records found with code LP-AN-ARM"
@@ -10883,17 +10888,42 @@ def aarm_magic(meas_file, dir_path=".", input_dir_path="",
     # work on each specimen
     #
     for spec in sids:
-        meas_df=df[df['specimen']==spec]
+        meas_df = df[df['specimen'] == spec]
+        if 'experiment' in meas_df:
+            experiments = meas_df['experiment'].fillna('').astype(str).str.strip()
+            if (experiments != '').any() and ((experiments == '').any() or experiments.nunique() != 1):
+                return False, "{} has missing or multiple AARM experiments".format(spec)
+
+        order = None
+        for column in ('treat_step_num', 'sequence'):
+            if column not in meas_df:
+                continue
+            values = meas_df[column].fillna('').astype(str).str.strip()
+            if not (values != '').any():
+                continue
+            numeric = pd.to_numeric(values, errors='coerce')
+            if not np.isfinite(numeric.to_numpy(dtype=float)).all() or numeric.duplicated().any():
+                return False, "{} has missing, invalid, or duplicate {} values".format(spec, column)
+            column_order = numeric.sort_values(kind='stable').index.tolist()
+            if order is not None and order != column_order:
+                return False, "{} has conflicting treat_step_num and sequence order".format(spec)
+            order = column_order
+        if order is not None:
+            meas_df = meas_df.loc[order]
+        treatments = meas_df['method_codes'].fillna('').str.split(':').apply(
+            lambda codes: {code.strip() for code in codes})
         # first determine n_pos
-        aarm_df=meas_df[meas_df['method_codes'].str.contains('LT-AF-I')]
-        n_pos=len(aarm_df)
+        n_pos = sum('LT-AF-I' in codes for codes in treatments)
 
         if n_pos!= 6 and n_pos != 9 and n_pos != 15:
             print( 'aarm_magic only available for n=6,9,15')
             return False, "{} has {} in-field (LT-AF-I) steps; aarm_magic is only available for n=6,9,15".format(spec, n_pos)
         else:
-            aarm_df=meas_df[meas_df['method_codes'].str.contains('LP-AN-ARM')]
-            aarm_df['treat_step_num']=range(len(aarm_df))
+            expected = [{'LT-AF-Z'}, {'LT-AF-I'}] * n_pos
+            actual = [{code for code in codes if code.startswith('LT-')} for codes in treatments]
+            if actual != expected:
+                return False, "{} must have one LT-AF-Z baseline before each LT-AF-I step".format(spec)
+            aarm_df = meas_df
             # subtract baseline
             M=[]
             aarm_dirs=aarm_df[['dir_dec','dir_inc','magn_moment']].astype('float').values
@@ -10982,6 +11012,11 @@ def aarm_magic(meas_file, dir_path=".", input_dir_path="",
                         for col in new_record.columns:
                             if col not in ('specimen', 'sample', 'method_codes'):
                                 old_spec_df.loc[matching, col] = new_record.iloc[0][col]
+                        for index, value in old_spec_df.loc[matching, 'method_codes'].items():
+                            codes = [] if pd.isna(value) else [code.strip() for code in str(value).split(':') if code.strip()]
+                            if 'LP-AN-ARM' not in codes:
+                                codes.append('LP-AN-ARM')
+                            old_spec_df.at[index, 'method_codes'] = ':'.join(codes)
                         if 'sample' in new_record:
                             missing_sample = old_spec_df['sample'].fillna('').eq('')
                             old_spec_df.loc[matching & missing_sample, 'sample'] = new_record.iloc[0]['sample']
