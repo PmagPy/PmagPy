@@ -252,34 +252,7 @@ class DirectionResult:
 # ---------------------------------------------------------------------------
 # Geometry helpers (UI independent)
 # ---------------------------------------------------------------------------
-def plane_best_fit_vectors(records) -> List[Tuple[float, float]]:
-    """Best-fit vectors of the planes in a set of directions (McFadden & McElhinny, 1988).
-
-    Combining lines and planes places every plane's direction at the point of
-    its great circle that lies closest to the mean of the whole set
-    (``pmag.dolnp``'s ``bfv``). A plane alone has no mean to converge on: its
-    vector is the point of its circle closest to the start ``pmag.dolnp``
-    takes (``pmag.lnp_start_vector``: its last demagnetization step, or its
-    stored best-fit vector).
-
-    Args:
-        records: dicts as ``mean_directions`` builds them — ``dir_dec``,
-            ``dir_inc`` and ``dir_type`` ('l' or 'p') — for one group.
-
-    Returns:
-        (dec, inc) per plane, in the order the planes appear in ``records``;
-        empty when the set holds no plane.
-    """
-    if not records:
-        return []
-    if len(records) == 1:
-        rec = records[0]
-        if rec.get("dir_type") != "p":
-            return []
-        pole = pmag.dir2cart([float(rec["dir_dec"]), float(rec["dir_inc"]), 1.0])
-        dec, inc = pmag.cart2dir(pmag.vclose(pole, pmag.lnp_start_vector(records)))[:2]
-        return [(float(dec), float(inc))]
-    return [(float(dec), float(inc)) for dec, inc in pmag.dolnp(records, "dir_type", numeric=True)["bfv"]]
+plane_best_fit_vectors = pmag.plane_best_fit_vectors
 
 
 def plot_fits(fits, current: Optional["Component"] = None) -> list[dict]:
