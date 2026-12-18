@@ -86,8 +86,7 @@ class TestLoading:
         assert (samp_df["sample"] == "jm002a").sum() >= 2
         orient = build_orientation(samp_df, "jm002a")
         assert orient.azimuth == 93.0 and orient.dip == -56.0
-        assert "SO-GPS-DIFF" in orient.method_codes
-        assert "SO-POM" not in orient.method_codes
+        assert orient.method_codes == ["SO-GPS-DIFF", "SO-POM"]
 
     def test_orientation_prefers_sun_then_corrected_over_raw_compass(self):
         """orientation_magic writes one row per method; the raw compass row comes first but must not win."""
