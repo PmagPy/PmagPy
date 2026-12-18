@@ -247,9 +247,6 @@ def find(f, seq):
 #: sample orientation methods in order of preference (set_priorities, sample_orientation)
 SO_PRIORITY = ('SO-SUN', 'SO-GPS-DIFF', 'SO-SUN-SIGHT', 'SO-SIGHT', 'SO-SIGHT-BS',
                'SO-CMD-NORTH', 'SO-MAG', 'SO-SM', 'SO-REC', 'SO-V', 'SO-CORE', 'SO-NO')
-#: orientation codes for the device a sample was oriented with, not for how its azimuth was referenced:
-#: they do not rank a row (sample_orientation)
-NON_PRIMARY_SO_CODES = ('SO-ASC', 'SO-POM')
 
 
 def _number(value):
@@ -267,14 +264,14 @@ def sample_orientation(rows, sample='', data_model=3):
     A samples table may hold several rows for one sample: its field
     orientation, one row per orientation method, and rows of results (a
     sample mean direction) that carry the sample's method codes but no
-    azimuth or dip. The orientation is taken from the rows that give both
-    azimuth and dip, skipping rows flagged orientation_quality 'b'. Of those,
-    the row whose orientation method ranks highest in SO_PRIORITY is used.
-    SO-ASC and SO-POM name the device rather than how the azimuth was
-    referenced, so they do not rank a row: a row with only those codes, like
-    a row without SO- codes, ranks last. Among equals the first is used. The bedding is that of the chosen row or, failing that,
-    of the first other row of the sample that gives both bed_dip_direction
-    and bed_dip.
+    azimuth or dip. The numbers decide: only rows that give both azimuth and
+    dip are used, and rows flagged orientation_quality 'b' are skipped. The
+    first such row is used. Method codes only break a tie between such rows:
+    a row whose orientation method ranks higher in SO_PRIORITY (SO-SUN before
+    SO-MAG, ...) is used before the first, and rows that give a different
+    orientation are reported. The bedding is that of the chosen row or,
+    failing that, of the first other row of the sample that gives both
+    bed_dip_direction and bed_dip.
 
     Parameters
     ----------
@@ -306,9 +303,9 @@ def sample_orientation(rows, sample='', data_model=3):
         if np.isnan(azimuth) or np.isnan(dip):
             continue
         codes = [code.strip() for code in str(row.get(meth_key, '') or '').split(':')]
-        primary = [code for code in codes if code.startswith('SO-') and code not in NON_PRIMARY_SO_CODES]
-        ranks = [SO_PRIORITY.index(code) for code in primary if code in SO_PRIORITY]
-        candidates.append((min(ranks) if ranks else len(SO_PRIORITY), position, row, primary, azimuth, dip))
+        so_codes = [code for code in codes if code.startswith('SO-')]
+        ranks = [SO_PRIORITY.index(code) for code in so_codes if code in SO_PRIORITY]
+        candidates.append((min(ranks) if ranks else len(SO_PRIORITY), position, row, so_codes, azimuth, dip))
     chosen = None
     if candidates:
         candidates.sort(key=lambda candidate: (candidate[0], candidate[1]))
@@ -348,7 +345,8 @@ def get_orient(samp_data, er_sample_name, **kwargs):
     orient : the chosen row of the sample (a copy), with its bedding filled in
         from another row where it has none; without an oriented row, the
         sample's first row (not flagged bad), or a blank record
-    az_type : the orientation method of the chosen row, or 'SO-NO'
+    az_type : the highest-ranked orientation method (SO_PRIORITY) of the chosen
+        row, or 'SO-NO' when it has none
     """
     if isinstance(samp_data, pd.DataFrame):
         samp_data = (samp_data.T.apply(dict))
@@ -373,7 +371,7 @@ def get_orient(samp_data, er_sample_name, **kwargs):
         orient[bed_dir_key], orient[bed_dip_key] = choice['bed_dip_direction'], choice['bed_dip']
     codes = choice['method_codes']
     ranked = [code for code in SO_PRIORITY if code in codes]
-    az_type = ranked[0] if ranked else (codes[0] if codes else 'SO-NO')
+    az_type = ranked[0] if ranked else 'SO-NO'
     return orient, az_type
 
 

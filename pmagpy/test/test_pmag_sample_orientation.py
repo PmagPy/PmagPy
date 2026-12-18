@@ -19,7 +19,7 @@ def row(azimuth="", dip="", codes="", **more):
     ([row(10, -30, "SO-MAG"), row(12, -30, "SO-SUN")], (12, -30)),
     # a row without SO- codes still orients the sample, after one with SO- codes and no azimuth
     ([row(codes="SO-MAG"), row(40, 5)], (40, 5)),
-    # a device code alone (SO-POM) orients the sample but ranks below an azimuth method
+    # the numbers decide; a code outside SO_PRIORITY (SO-POM) neither excludes a row nor ranks it
     ([row(267.5, -67, "SO-POM")], (267.5, -67)),
     ([row(267.5, -67, "SO-POM"), row(270, -67, "SO-MAG")], (270, -67)),
     # a row flagged bad is skipped
