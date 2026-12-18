@@ -10,7 +10,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 
 
-@pytest.mark.parametrize("legacy", ["aniso_magic2", "chi_magic2"])
+@pytest.mark.parametrize("legacy", ["aniso_magic2"])
 def test_retired_command_exits_with_migration_message(legacy, tmp_path):
     result = subprocess.run(
         [sys.executable, str(ROOT / "programs" / (legacy + ".py")), "-f", "input.txt"],

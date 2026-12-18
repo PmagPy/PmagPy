@@ -2780,45 +2780,6 @@ def plot_xft(fignum, XF, T, e, b):
     plt.legend(['%i' % (int(T)) + ' K'])
 
 
-def plot_xbt(fignum, XB, T, e, f):
-    """
-    function to plot chi measurements as a function of field, holding
-    temperature and frequency constant
-
-    .. deprecated:: 4.6.0
-       ``pmagplotlib.plot_xbt`` is deprecated and will be removed in a
-       future release. It was used by the retired MagIC 2 program
-       ``chi_magic2.py``.
-
-    Parameters
-    ----------
-    fignum : matplotlib figure number
-    XB : nested list of [susceptibility, field] pairs
-    T : temperature (K) at which the measurements were made
-    e : experiment name, used in the title
-    f : frequency (Hz) at which the measurements were made
-    """
-    warnings.warn(
-        "pmagplotlib.plot_xbt is deprecated and will be removed in a future release.",
-        FutureWarning,
-        stacklevel=2,
-    )
-    plt.figure(num=fignum)
-    plt.clf()
-    if not isServer:
-        plt.figtext(.02, .01, version_num)
-    plt.xlabel('Field (T)')
-    plt.ylabel('Susceptibility (m^3/kg)')
-    k = 0
-    B, X = [], []
-    for xb in XB:
-        X.append(xb[0])
-        B.append(xb[1])
-    plt.plot(B, X)
-    plt.legend(['%i' % (int(T)) + ' K'])
-    plt.title(e + ': f = ' + '%i' % (int(f)) + ' Hz')
-
-
 def plot_anis(ANIS, Ss, iboot, ihext, ivec, ipar, title, plot, comp, vec, Dir, nb):
     """
     Plots anisotropy eigenvectors and the confidence bounds on the
