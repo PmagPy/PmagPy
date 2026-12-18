@@ -244,64 +244,136 @@ def find(f, seq):
     return ""
 
 
+#: sample orientation methods in order of preference (set_priorities, sample_orientation)
+SO_PRIORITY = ('SO-SUN', 'SO-GPS-DIFF', 'SO-SUN-SIGHT', 'SO-SIGHT', 'SO-SIGHT-BS',
+               'SO-CMD-NORTH', 'SO-MAG', 'SO-SM', 'SO-REC', 'SO-V', 'SO-CORE', 'SO-NO')
+#: orientation codes for the device a sample was oriented with, not for how its azimuth was referenced:
+#: they do not rank a row (sample_orientation)
+NON_PRIMARY_SO_CODES = ('SO-ASC', 'SO-POM')
+
+
+def _number(value):
+    """value as a float, NaN when it is blank or not a number"""
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return np.nan
+
+
+def sample_orientation(rows, sample='', data_model=3):
+    """
+    Choose a sample's orientation from its rows of a samples table.
+
+    A samples table may hold several rows for one sample: its field
+    orientation, one row per orientation method, and rows of results (a
+    sample mean direction) that carry the sample's method codes but no
+    azimuth or dip. The orientation is taken from the rows that give both
+    azimuth and dip, skipping rows flagged orientation_quality 'b'. Of those,
+    the row whose orientation method ranks highest in SO_PRIORITY is used.
+    SO-ASC and SO-POM name the device rather than how the azimuth was
+    referenced, so they do not rank a row: a row with only those codes, like
+    a row without SO- codes, ranks last. Among equals the first is used. The bedding is that of the chosen row or, failing that,
+    of the first other row of the sample that gives both bed_dip_direction
+    and bed_dip.
+
+    Parameters
+    ----------
+    rows : list of dicts, the sample's rows
+    sample : sample name, for the warnings
+    data_model : 3 (azimuth, dip, method_codes, orientation_quality) or 2
+        (sample_azimuth, sample_dip, magic_method_codes,
+        sample_orientation_flag, sample_bed_dip_direction, sample_bed_dip)
+
+    Returns
+    -------
+    dict with azimuth, dip, bed_dip_direction and bed_dip (NaN where not
+    given), method_codes (the SO- codes of the chosen row), row (the chosen
+    row, or None when no row gives an azimuth and dip) and warnings (a list
+    of messages about rows that disagree)
+    """
+    if data_model == 3:
+        az_key, dip_key, meth_key, or_key = 'azimuth', 'dip', 'method_codes', 'orientation_quality'
+        bed_dir_key, bed_dip_key = 'bed_dip_direction', 'bed_dip'
+    else:
+        az_key, dip_key, meth_key, or_key = 'sample_azimuth', 'sample_dip', 'magic_method_codes', 'sample_orientation_flag'
+        bed_dir_key, bed_dip_key = 'sample_bed_dip_direction', 'sample_bed_dip'
+    rows = [row for row in rows if str(row.get(or_key, '')).strip() != 'b']
+    result = {'azimuth': np.nan, 'dip': np.nan, 'bed_dip_direction': np.nan, 'bed_dip': np.nan,
+              'method_codes': [], 'row': None, 'warnings': []}
+    candidates = []
+    for position, row in enumerate(rows):
+        azimuth, dip = _number(row.get(az_key)), _number(row.get(dip_key))
+        if np.isnan(azimuth) or np.isnan(dip):
+            continue
+        codes = [code.strip() for code in str(row.get(meth_key, '') or '').split(':')]
+        primary = [code for code in codes if code.startswith('SO-') and code not in NON_PRIMARY_SO_CODES]
+        ranks = [SO_PRIORITY.index(code) for code in primary if code in SO_PRIORITY]
+        candidates.append((min(ranks) if ranks else len(SO_PRIORITY), position, row, primary, azimuth, dip))
+    chosen = None
+    if candidates:
+        candidates.sort(key=lambda candidate: (candidate[0], candidate[1]))
+        _, _, chosen, codes, azimuth, dip = candidates[0]
+        result.update(azimuth=azimuth, dip=dip, method_codes=codes, row=chosen)
+        others = {(round(c[4], 1), round(c[5], 1)) for c in candidates} - {(round(azimuth, 1), round(dip, 1))}
+        if others:
+            result['warnings'].append('sample {}: {} orientation rows disagree; azimuth/dip {:g}/{:g} ({}) was used'.format(
+                sample, len(candidates), azimuth, dip, ':'.join(codes) or 'no SO- method'))
+    bed_rows = ([chosen] if chosen is not None else []) + [row for row in rows if row is not chosen]
+    beddings = [(_number(row.get(bed_dir_key)), _number(row.get(bed_dip_key))) for row in bed_rows]
+    beddings = [b for b in beddings if not (np.isnan(b[0]) or np.isnan(b[1]))]
+    if beddings:
+        result['bed_dip_direction'], result['bed_dip'] = beddings[0]
+        if len({(round(d, 1), round(b, 1)) for d, b in beddings}) > 1:
+            result['warnings'].append('sample {}: its rows give different bedding; dip direction/dip {:g}/{:g} was used'.format(
+                sample, beddings[0][0], beddings[0][1]))
+    return result
+
+
 def get_orient(samp_data, er_sample_name, **kwargs):
     """
-    Returns orientation and orientation method of input sample (er_sample_name). 
-    
-    Parameters 
+    Returns orientation and orientation method of input sample (er_sample_name).
+
+    The orientation is chosen by sample_orientation: from the sample's rows
+    that give an azimuth and dip, by orientation method (SO_PRIORITY), with
+    the bedding of another row of the sample where the chosen row has none.
+
+    Parameters
     ----------
     samp_data : PmagPy list of dicts or pandas DataFrame
     er_sample_name : string for the sample name
-        
+    data_model : 3 for MagIC 3 column names (keyword; default data model 2)
+
     Returns
     -------
-    Orientation data and corresponding orientation method of specified sample (er_sample_name).
+    orient : the chosen row of the sample (a copy), with its bedding filled in
+        from another row where it has none; without an oriented row, the
+        sample's first row (not flagged bad), or a blank record
+    az_type : the orientation method of the chosen row, or 'SO-NO'
     """
     if isinstance(samp_data, pd.DataFrame):
         samp_data = (samp_data.T.apply(dict))
-    # set orientation priorities
-    EX = ["SO-ASC", "SO-POM"]
-    samp_key, az_key, dip_key = 'er_sample_name', 'sample_azimuth', 'sample_dip'
-    disc_key, or_key, meth_key = 'sample_description', 'sample_orientation_flag',\
-        'magic_method_codes'
-    if 'data_model' in list(kwargs.keys()) and kwargs['data_model'] == 3:
-        samp_key, az_key, dip_key = 'sample', 'azimuth', 'dip'
-        disc_key, or_key, meth_key = 'description', 'orientation_quality',\
-            'method_codes'
-    orient = {samp_key: er_sample_name, az_key: "",
-              dip_key: "", disc_key: ""}
-    # get all the orientation data for this sample
-    orients = get_dictitem(samp_data, samp_key, er_sample_name, 'T')
-    if len(orients) > 0 and or_key in list(orients[0].keys()):
-        # exclude all samples with bad orientation flag
-        orients = get_dictitem(orients, or_key, 'b', 'F')
-    if len(orients) > 0:
-        orient = orients[0]  # re-initialize to first one
-    methods = get_dictitem(orients, meth_key, 'SO-', 'has')
-    # get a list of all orientation methods for this sample
-    methods = get_dictkey(methods, meth_key, '')
-    SO_methods = []
-    for methcode in methods:
-        meths = methcode.split(":")
-        for meth in meths:
-            if (meth.strip() not in EX) and meth.startswith('SO-'):
-                SO_methods.append(meth.strip())
-    # find top priority orientation method
-    if len(SO_methods) == 0:
-        print("no orientation data for sample ", er_sample_name)
-        # preserve meta-data anyway even though orientation is bad
-# get all the orientation data for this sample
-        orig_data = get_dictitem(samp_data, samp_key, er_sample_name, 'T')
-        if len(orig_data) > 0:
-            orig_data = orig_data[0]
-        else:
-            orig_data = []
-        az_type = "SO-NO"
+    data_model = 3 if kwargs.get('data_model') == 3 else 2
+    if data_model == 3:
+        samp_key, az_key, dip_key, disc_key = 'sample', 'azimuth', 'dip', 'description'
+        bed_dir_key, bed_dip_key, or_key = 'bed_dip_direction', 'bed_dip', 'orientation_quality'
     else:
-        SO_priorities = set_priorities(SO_methods, 0)
-        az_type = SO_methods[SO_methods.index(SO_priorities[0])]
-        orient = get_dictitem(orients, meth_key, az_type, 'has')[
-            0]  # re-initialize to best one
+        samp_key, az_key, dip_key, disc_key = 'er_sample_name', 'sample_azimuth', 'sample_dip', 'sample_description'
+        bed_dir_key, bed_dip_key, or_key = 'sample_bed_dip_direction', 'sample_bed_dip', 'sample_orientation_flag'
+    rows = get_dictitem(samp_data, samp_key, er_sample_name, 'T')
+    choice = sample_orientation(rows, er_sample_name, data_model)
+    for warning in choice['warnings']:
+        print('-W- ' + warning)
+    if choice['row'] is None:
+        print("no orientation data for sample ", er_sample_name)
+        usable = [row for row in rows if str(row.get(or_key, '')).strip() != 'b']
+        orient = dict(usable[0]) if usable else {samp_key: er_sample_name, az_key: "", dip_key: "", disc_key: ""}
+        return orient, "SO-NO"
+    orient = dict(choice['row'])
+    if not np.isnan(choice['bed_dip']):
+        orient[bed_dir_key], orient[bed_dip_key] = choice['bed_dip_direction'], choice['bed_dip']
+    codes = choice['method_codes']
+    ranked = [code for code in SO_PRIORITY if code in codes]
+    az_type = ranked[0] if ranked else (codes[0] if codes else 'SO-NO')
     return orient, az_type
 
 
@@ -11574,8 +11646,7 @@ def set_priorities(SO_methods, ask):
     """
     # if ask set to 1, then can change priorities
     SO_methods = [meth.strip() for meth in SO_methods]
-    SO_defaults = ['SO-SUN', 'SO-GPS-DIFF', 'SO-SUN-SIGHT', 'SO-SIGHT', 'SO-SIGHT-BS',
-                   'SO-CMD-NORTH', 'SO-MAG', 'SO-SM', 'SO-REC', 'SO-V', 'SO-CORE', 'SO-NO']
+    SO_defaults = list(SO_PRIORITY)
     SO_priorities, prior_list = [], []
     if len(SO_methods) >= 1:
         for l in range(len(SO_defaults)):
