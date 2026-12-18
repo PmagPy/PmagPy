@@ -399,3 +399,73 @@ class TestDolnpGreatCircles:
         assert expected > 90
         assert_allclose(float(result['alpha95']), expected, atol=0.1)
         assert_allclose(float(result['R']), R, atol=1e-4)
+
+    def test_circles_within_a_degree_of_one_another(self):
+        """Eight circles through D = 0, I = 60 whose other common point is scattered by
+        about a degree: they are nearly parallel, R is nearly flat along them, and the
+        passes of MM88 alone creep toward the intersection by thousandths of a degree
+        (stopped at 0.1 degrees per pass, earlier versions ended 13 degrees short).
+        Without end directions the iteration starts from D = 180, I = -45, so the mean
+        is the intersection on that side, D = 180, I = -60."""
+        rng = np.random.default_rng(1)
+        overprints = [(200. + rng.normal(0, 1), 10. + rng.normal(0, 1)) for _ in range(8)]
+        records = [{key: value for key, value in record.items() if not key.startswith('end_')}
+                   for record in self.circles(0., 60., overprints)]
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            result = pmag.dolnp(records, 'dir_type')
+        assert pmag.angle([float(result['dec']), float(result['inc'])], [180., -60.])[0] < 0.1
+        assert_allclose(float(result['R']), 8., atol=1e-4)
+
+    @pytest.mark.parametrize("seed", range(6))
+    @pytest.mark.parametrize("overprint_scatter", [1., 30.])
+    def test_the_mean_is_the_solution_of_mm88(self, seed, overprint_scatter):
+        """For circles that do not share an intersection (poles scattered by 3 degrees) and
+        a line or none, the solution of MM88 (eqs 18-20) is self-consistent: each point is
+        the point of its circle closest to the mean, the direction of the resultant of the
+        lines and points."""
+        rng = np.random.default_rng(seed)
+        true = np.array(pmag.dir2cart([20., 50., 1.]))
+        lines = [true + rng.normal(0, 0.05, 3) for _ in range(seed % 2)]
+        poles = []
+        for _ in range(6):
+            overprint = np.array(pmag.dir2cart([200. + rng.normal(0, overprint_scatter),
+                                                10. + rng.normal(0, overprint_scatter), 1.]))
+            pole = np.cross(overprint, true)
+            pole = pole / np.linalg.norm(pole) + rng.normal(0, np.radians(3.), 3)
+            poles.append(pole / np.linalg.norm(pole))
+        E = np.sum([line / np.linalg.norm(line) for line in lines], axis=0) if lines else np.zeros(3)
+        start = pmag.lnp_start_vector([], E if lines else None)
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            points = np.array(pmag.calculate_best_fit_vectors(poles, list(E), start, len(poles)))
+        mean = E + points.sum(axis=0)
+        mean = mean / np.linalg.norm(mean)
+        for pole, point in zip(poles, points):
+            assert_allclose(pmag.vclose(pole, mean), point, atol=1e-7)
+
+    def test_a_line_along_the_pole_of_a_plane(self):
+        """A line along the pole of plane A (D = 0, I = 0) is 90 degrees from every point of
+        A; plane B (pole D = 90, I = 0) contains the line. R = cos(t) + sin(t) + 1 for a
+        mean t below north in the plane of the line and the vertical, largest at t = 45:
+        R = 1 + sqrt(2). Earlier, the point on A was 0/0 and the mean NaN."""
+        records = [{'dir_dec': 0., 'dir_inc': 0., 'dir_type': 'l'},
+                   {'dir_dec': 0., 'dir_inc': 0., 'dir_type': 'p'},
+                   {'dir_dec': 90., 'dir_inc': 0., 'dir_type': 'p'}]
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            result = pmag.dolnp(records, 'dir_type')
+        assert_allclose([float(result['dec']), float(result['inc'])], [0., 45.], atol=0.1)
+        assert_allclose(float(result['R']), 1 + np.sqrt(2), atol=1e-4)
+        assert float(result['alpha95']) == 180.
+
+
+class TestVclose:
+    def test_the_closest_point_of_a_circle(self):
+        assert_allclose(pmag.vclose([0., 0., 2.], [3., 0., 3.]), [1., 0., 0.], atol=1e-12)
+
+    def test_a_direction_along_the_pole(self):
+        """Every point of the circle is 90 degrees from its pole: a point of it is returned."""
+        point = np.array(pmag.vclose([0., 0., 1.], [0., 0., -1.]))
+        assert np.all(np.isfinite(point))
+        assert_allclose([np.linalg.norm(point), point[2]], [1., 0.], atol=1e-12)

@@ -192,6 +192,40 @@ class TestSiteMeans:
         assert 'DE-FM-LP' in s2['method_codes']
         assert 'S3' not in set(means['site'])
 
+    @pytest.mark.parametrize("average_by", ['specimens', 'samples'])
+    def test_planes_only_means_take_the_polarity_of_the_best_fit_vectors(self, tmp_path, average_by):
+        """Three samples with one plane each; the circles meet at D = 0, I = 60 and its antipode.
+        The stored best-fit vectors lie near D = 0, I = 60 on the circles, and the signs of the
+        poles alternate. The mean is the intersection near the best-fit vectors, whether the
+        site is averaged over specimens or samples."""
+        true = np.array(pmag.dir2cart([0., 60., 1.]))
+        specimens = []
+        for k, (dec, inc) in enumerate([(250., 20.), (300., -10.), (100., 30.)]):
+            overprint = np.array(pmag.dir2cart([dec, inc, 1.]))
+            pole = pmag.cart2dir(np.cross(overprint, true) * (-1) ** k)
+            bfv = pmag.cart2dir(0.2 * overprint + true)
+            specimens.append({'specimen': 'p{}a'.format(k), 'sample': 'p{}'.format(k), 'site': 'S',
+                              'dir_comp': 'C', 'dir_dec': pole[0], 'dir_inc': pole[1], 'dir_tilt_correction': 0,
+                              'dir_bfv_dec': bfv[0], 'dir_bfv_inc': bfv[1], 'method_codes': 'DE-BFP'})
+        write(tmp_path, 'specimens', specimens)
+        result = ipmag.site_means_magic(dir_path=str(tmp_path), write=False, average_by=average_by).iloc[0]
+        assert pmag.angle([result['dir_dec'], result['dir_inc']], [0., 60.])[0] < 0.1
+        assert result['dir_n_specimens_planes'] == '3'
+
+    def test_no_vgp_dp_dm_for_alpha95_above_90(self, tmp_path):
+        """A line and a plane 11 degrees from it: alpha95 = 123 degrees (MM88), and dp and dm,
+        approximations for small alpha95, are left blank."""
+        specimens = [{'specimen': 'a1', 'sample': 'a', 'site': 'S', 'dir_comp': 'C', 'dir_dec': 0.,
+                      'dir_inc': 45., 'dir_tilt_correction': 0, 'method_codes': 'DE-BFL'},
+                     {'specimen': 'b1', 'sample': 'b', 'site': 'S', 'dir_comp': 'C', 'dir_dec': 0.,
+                      'dir_inc': -34., 'dir_tilt_correction': 0, 'method_codes': 'DE-BFP'}]
+        write(tmp_path, 'specimens', specimens)
+        write(tmp_path, 'sites', [{'site': 'S', 'location': 'L', 'lat': 45., 'lon': 10.}])
+        result = ipmag.site_means_magic(dir_path=str(tmp_path), write=False).iloc[0]
+        assert result['dir_alpha95'] > 90
+        assert np.isfinite(result['vgp_lat'])
+        assert pd.isna(result.get('vgp_dp')) and pd.isna(result.get('vgp_dm'))
+
     def test_vector_mean_fits_are_included(self, tmp_path):
         write(tmp_path, 'specimens', [
             {'specimen': 'a', 'sample': 'a', 'site': 'S', 'dir_dec': 10, 'dir_inc': 20,

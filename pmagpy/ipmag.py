@@ -13193,8 +13193,14 @@ def site_means_magic(dir_path=".", input_dir_path="", spec_file="specimens.txt",
                                          'dir_bfv_dec', 'dir_bfv_inc']].to_dict('records')
                 sample_mean = pmag.dolnp(sample_records, 'dir_type')
                 single_plane = int(sample_mean['n_lines']) == 0 and int(sample_mean['n_planes']) == 1
-                records.append({'dir_dec': float(sample_mean['dec']), 'dir_inc': float(sample_mean['inc']),
-                                'dir_tilt_correction': tilt, 'dir_type': 'p' if single_plane else 'l'})
+                record = {'dir_dec': float(sample_mean['dec']), 'dir_inc': float(sample_mean['inc']),
+                          'dir_tilt_correction': tilt, 'dir_type': 'p' if single_plane else 'l'}
+                if single_plane:
+                    # the pole of the sample's one plane, with the plane's best-fit vector, which
+                    # sets the polarity of a site mean of planes (pmag.lnp_start_vector)
+                    plane = next(rec for rec in sample_records if rec['dir_type'] == 'p')
+                    record.update(dir_bfv_dec=plane['dir_bfv_dec'], dir_bfv_inc=plane['dir_bfv_inc'])
+                records.append(record)
         lnp = pmag.dolnp(records, 'dir_type')
         n_lines, n_planes = int(lnp['n_lines']), int(lnp['n_planes'])
         if n_lines == 0 and n_planes == 1:
@@ -13221,7 +13227,8 @@ def site_means_magic(dir_path=".", input_dir_path="", spec_file="specimens.txt",
             plon, plat, dp, dm = pmag.dia_vgp(mean['dir_dec'], mean['dir_inc'], mean.get('dir_alpha95', 0.),
                                               lat, lon)
             mean.update(vgp_lat=round(plat, 1), vgp_lon=round(plon % 360., 1))
-            if 'dir_alpha95' in mean:
+            if mean.get('dir_alpha95', 90.) < 90.:
+                # dp and dm approximate the confidence oval of the VGP only for alpha95 below 90 degrees
                 mean.update(vgp_dp=round(dp, 1), vgp_dm=round(dm, 1))
             codes.append('DE-DI')
         mean['method_codes'] = ':'.join(codes)

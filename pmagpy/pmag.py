@@ -4445,7 +4445,9 @@ def dolnp(data, direction_type_key):
         NP = n_lines + 0.5 * n_planes
         if NP < 1.1:
             NP = 1.1
-        if n_total - R > 0:
+        if not R > 0:  # the points on the circles cancel (or are undefined): no mean
+            a95, K = np.nan, np.nan
+        elif n_total - R > 0:
             K = (NP - 1.) / (n_total - R)
             fac = (20.**(1. / (NP - 1.)) - 1.)
             fac = fac * (NP - 1.) / K
@@ -4475,15 +4477,36 @@ def dolnp(data, direction_type_key):
 
 def vclose(L, V):
     """
-    Calculates the closest vector.
+    Returns the point of the great circle with pole L that is closest to the
+    direction V (McFadden and McElhinny, 1988).
+
+    If V is the pole of the circle (or its antipode), every point of the
+    circle is 90 degrees from it; a fixed point of the circle is returned
+    rather than a division by zero.
+
+    Parameters
+    ----------
+    L : cartesian components of the pole to the great circle
+    V : cartesian components of the direction
+
+    Returns
+    -------
+    list of the three cartesian components of a unit vector on the circle
+
+    Examples
+    --------
+    >>> np.round(pmag.vclose([0., 0., 1.], [1., 0., 1.]), 6)
+    array([1., 0., 0.])
     """
-    lam, X = 0, []
-    for k in range(3):
-        lam = lam + V[k] * L[k]
-    beta = np.sqrt(1. - lam**2)
-    for k in range(3):
-        X.append(((V[k] - lam * L[k]) / beta))
-    return X
+    L = np.asarray(L, dtype=float).ravel()
+    L = L / np.linalg.norm(L)
+    V = np.asarray(V, dtype=float).ravel()
+    X = V - np.dot(V, L) * L
+    beta = np.linalg.norm(X)
+    if beta <= 1e-12 * np.linalg.norm(V):
+        X = np.cross(L, np.eye(3)[np.argmin(np.abs(L))])
+        beta = np.linalg.norm(X)
+    return list(X / beta)
 
 
 def lnp_start_vector(data, E=None):
@@ -4543,14 +4566,79 @@ def lnp_start_vector(data, E=None):
     return list(np.asarray(dir2cart([180., -45., 1.]), dtype=float).ravel())
 
 
-def calculate_best_fit_vectors(L, E, V, n_planes, tolerance=1e-4, max_iterations=10000):
+def _lnp_resultant(poles, E, m):
+    """
+    The resultant of the lines and of the points of the great circles
+    closest to the unit vector m, its length R and the points themselves
+    (the function that McFadden and McElhinny's (1988) iteration maximizes).
+    Returns None if m is the pole of one of the circles.
+    """
+    projections = m - (poles @ m)[:, None] * poles
+    lengths = np.linalg.norm(projections, axis=1)
+    if np.any(lengths < 1e-12):
+        return None
+    points = projections / lengths[:, None]
+    return E + points.sum(axis=0), lengths, points
+
+
+def _lnp_newton(poles, E, m, tolerance, max_steps=100):
+    """
+    Newton's method on the sphere for the direction m that maximizes the
+    length of the resultant of the lines and of the points of the great
+    circles closest to m, R(m) = E.m + sum_k sqrt(1 - (m.p_k)**2), from a
+    start that the iteration of McFadden and McElhinny (1988) has brought
+    near a maximum. Where R curves upward (as it can along nearly parallel
+    circles), the sign of that curvature is reversed, so that each step
+    still climbs (saddle-free Newton), and every step is shortened until R
+    increases. Returns the direction, or None if it does not converge.
+    """
+    for _ in range(max_steps):
+        found = _lnp_resultant(poles, E, m)
+        if found is None:
+            return None
+        resultant, lengths, points = found
+        R = np.dot(m, resultant)
+        # an orthonormal basis of the plane tangent to the sphere at m
+        tangent = np.linalg.svd(np.eye(3) - np.outer(m, m))[0][:, :2]
+        gradient = tangent.T @ resultant
+        hessian = -R * np.eye(2)
+        for pole, length, point in zip(poles, lengths, points):
+            hessian += tangent.T @ (np.eye(3) - np.outer(pole, pole) - np.outer(point, point)) @ tangent / length
+        curvatures, axes = np.linalg.eigh(hessian)
+        concave = np.all(curvatures < 0)
+        curvatures = -np.maximum(np.abs(curvatures), 1e-9 * R)
+        step = -axes @ ((axes.T @ gradient) / curvatures)
+        if np.linalg.norm(step) > 0.5:  # at most about 30 degrees at a time
+            step = step * 0.5 / np.linalg.norm(step)
+        for _ in range(40):
+            trial = m + tangent @ step
+            trial = trial / np.linalg.norm(trial)
+            found = _lnp_resultant(poles, E, trial)
+            if found is not None and np.dot(trial, found[0]) >= R:
+                break
+            step = step / 2.
+        else:
+            trial = m  # no step increases R: m is at the maximum, to rounding
+        moved = np.linalg.norm(trial - m)
+        m = trial
+        if moved <= tolerance:
+            return m if concave else None
+    return None
+
+
+def calculate_best_fit_vectors(L, E, V, n_planes, tolerance=1e-6, max_iterations=10000):
     """
     Calculates the best fit vectors for a set of plane interpretations used in fisher mean calculations.
 
     The points on the great circles are those of the iteration of McFadden
     and McElhinny (1988): each is moved in turn to the point of its circle
-    closest to the resultant of the lines and the other points, until no
-    point moves by more than the tolerance in one pass.
+    closest to the resultant of the lines and the other points. These passes
+    bring the points near the maximum of the resultant that is nearest the
+    start V; Newton's method on the sphere then finds that maximum. The
+    passes alone converge slowly for great circles that are nearly parallel,
+    whose intersection is poorly defined: there the maximum is flat, and a
+    pass can move the points by thousandths of a degree while they are still
+    degrees from it.
 
     Parameters
     ----------
@@ -4558,22 +4646,28 @@ def calculate_best_fit_vectors(L, E, V, n_planes, tolerance=1e-4, max_iterations
     E : the sum of the cartisian coordinates of all the line fits to be used in the mean
     V : initial direction to start iterating from to get plane best fits (see lnp_start_vector)
     n_planes : number of planes
-    tolerance : the iteration stops when no point moves by more than this
-        angle (degrees) in one pass, default 1e-4
-    max_iterations : the most passes over the planes, default 10000; a
-        warning is issued if the points have not converged by then
+    tolerance : the iteration stops when the mean direction moves by less
+        than this angle (degrees) in one step, default 1e-6
+    max_iterations : the most passes over the planes if Newton's method
+        cannot be used, default 10000; a warning is issued if the points have
+        not converged by then
 
     Returns
     -------
     XV : nested list of n_plane by 3 dimension where the 3 are the cartisian dimension of the best fit vector
     """
     poles = np.asarray(L, dtype=float).reshape(-1, 3)[:n_planes]
+    poles = poles / np.linalg.norm(poles, axis=1)[:, None]
     V = np.asarray(V, dtype=float).ravel()
-    U = np.asarray(E, dtype=float).ravel().copy()
+    E = np.asarray(E, dtype=float).ravel()
+    U = E.copy()
     XV = [np.asarray(vclose(pole, V), dtype=float) for pole in poles]
     U = U + np.sum(XV, axis=0)
     step_tolerance = np.radians(tolerance)
-    for _ in range(max_iterations):
+
+    def one_pass():
+        """One pass of McFadden and McElhinny (1988); returns the largest move of a point."""
+        nonlocal U
         largest_step = 0.
         for k in range(n_planes):
             U = U - XV[k]
@@ -4583,11 +4677,30 @@ def calculate_best_fit_vectors(L, E, V, n_planes, tolerance=1e-4, max_iterations
                 continue
             # the point of great circle k closest to the resultant of the others (MM88 eq. 20)
             closest = U / norm - np.dot(U / norm, poles[k]) * poles[k]
+            if np.linalg.norm(closest) <= 1e-12:  # the resultant is the circle's pole: no closest point
+                U = U + XV[k]
+                continue
             new = closest / np.linalg.norm(closest)
             largest_step = max(largest_step, np.linalg.norm(new - XV[k]))
             XV[k] = new
             U = U + new
-        if largest_step <= step_tolerance:
+        return largest_step
+
+    # passes until the points settle near a maximum (the stopping rule of earlier versions of PmagPy)
+    passes = 0
+    while passes < max_iterations:
+        passes += 1
+        if one_pass() <= np.radians(0.1):
+            break
+    if n_planes + (np.linalg.norm(E) > 0) < 2 or not np.linalg.norm(U) > 0:
+        return [list(x) for x in XV]
+    mean = _lnp_newton(poles, E, U / np.linalg.norm(U), step_tolerance)
+    if mean is not None:
+        return [list(x) for x in _lnp_resultant(poles, E, mean)[2]]
+    # Newton's method failed (R is not concave here): continue the passes
+    while passes < max_iterations:
+        passes += 1
+        if one_pass() <= step_tolerance:
             break
     else:
         warnings.warn("the lines-and-planes iteration did not converge within %d passes" % max_iterations)

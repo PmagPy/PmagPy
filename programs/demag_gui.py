@@ -5922,9 +5922,13 @@ class Demag_GUI(wx.Frame):
                                     n_planes = int(float(d.get('dir_n_specimens_planes', 0) or 0))
                                 except (ValueError, TypeError):
                                     n_lines, n_planes = 0, 0
-                                # single-BFP-only sample: dir_dec/dir_inc is the raw pole — keep DE-BFP
+                                # single-BFP-only sample: dir_dec/dir_inc is the raw pole — keep DE-BFP,
+                                # and add the end of its specimen's demagnetization path, which sets
+                                # the polarity of a site mean of planes (pmag.lnp_start_vector)
                                 if n_lines == 0 and n_planes == 1:
-                                    siteD_for_mean.append(d)
+                                    plane = {**d, 'specimen': str(d.get('specimens', '')).split(':')[0],
+                                             'dir_comp': d.get('dir_comp_name')}
+                                    siteD_for_mean.append(self.with_plane_end_directions([plane])[0])
                                 else:
                                     siteD_for_mean.append({**d, 'method_codes': ':'.join(
                                         c for c in d.get('method_codes', '').split(':')
@@ -6050,8 +6054,9 @@ class Demag_GUI(wx.Frame):
                                     dec, inc, a95, lat, lon)  # get the VGP for this site
                                 PmagSiteRec["vgp_lat"] = '%7.1f ' % (plat)
                                 PmagSiteRec["vgp_lon"] = '%7.1f ' % (plong)
-                                PmagSiteRec["vgp_dp"] = '%7.1f ' % (dp)
-                                PmagSiteRec["vgp_dm"] = '%7.1f ' % (dm)
+                                # dp and dm approximate the VGP's confidence oval only for alpha95 below 90 degrees
+                                PmagSiteRec["vgp_dp"] = '%7.1f ' % (dp) if float(a95) < 90. else ''
+                                PmagSiteRec["vgp_dm"] = '%7.1f ' % (dm) if float(a95) < 90. else ''
 
                                 angle = pmag.angle([0, 0], [0, (90-plat)])
                                 if angle <= 55.:
@@ -6224,8 +6229,9 @@ class Demag_GUI(wx.Frame):
                                         dec, inc, a95, lat, lon)
                                     PolRes["pole_lat"] = '%7.1f ' % (plat)
                                     PolRes["pole_lon"] = '%7.1f ' % (plong)
-                                    PolRes["pole_dp"] = '%7.1f ' % (dp)
-                                    PolRes["pole_dm"] = '%7.1f ' % (dm)
+                                    # dp and dm approximate the pole's confidence oval only for alpha95 below 90 degrees
+                                    PolRes["pole_dp"] = '%7.1f ' % (dp) if a95 < 90. else ''
+                                    PolRes["pole_dm"] = '%7.1f ' % (dm) if a95 < 90. else ''
                                     PolRes["pole_alpha95"] = PolRes['dir_alpha95']
                                     PolRes["pole_r"] = PolRes['dir_r']
                                     PolRes["pole_k"] = PolRes['dir_k']
