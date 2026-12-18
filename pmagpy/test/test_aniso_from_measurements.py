@@ -82,6 +82,12 @@ class TestAarm:
         with pytest.raises(ValueError, match='baseline'):
             pmag.aniso_measurement_tensor(rows, 'AARM')
 
+    def test_a_last_baseline_without_its_step_is_left_out(self):
+        rows = self.rows(pmag.ANISO_POSITIONS[9]).iloc[:-1]
+        fit = pmag.aniso_measurement_tensor(rows, 'AARM')
+        np.testing.assert_allclose(fit['s'], S_TRUE, atol=1e-6)
+        assert fit['n_positions'] == 8 and fit['n_baselines'] == 8
+
     def test_a_repeated_position_is_an_error(self):
         positions = list(pmag.ANISO_POSITIONS[6]) + [pmag.ANISO_POSITIONS[6][0]]
         with pytest.raises(ValueError, match='more than once'):
