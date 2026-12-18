@@ -5342,6 +5342,336 @@ def dolnp(data, direction_type_key, numeric=False):
     return fpars
 
 
+def _row_number(value):
+    """value as a float; NaN when it is blank or not a number"""
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return np.nan
+
+
+def _row_numbers(df, col):
+    """a column of a frame as floats (NaN where blank), or all NaN when the frame has no such column"""
+    if col not in df.columns:
+        return np.full(len(df), np.nan)
+    return pd.to_numeric(df[col], errors='coerce').to_numpy(dtype=float)
+
+
+def lone_plane_means(means):
+    """
+    Which rows of a table of means (a MagIC samples, sites or locations
+    table) rest on a single plane and no line: their dir_dec and dir_inc are
+    the pole of that plane, not a direction, so they enter a mean of means as
+    a plane, and they have no VGP.
+
+    Parameters
+    ----------
+    means : DataFrame with dir_n_specimens_lines and dir_n_specimens_planes
+        (a row without them is not a lone plane)
+
+    Returns
+    -------
+    boolean array, one value per row
+    """
+    lines = np.nan_to_num(_row_numbers(means, 'dir_n_specimens_lines'), nan=0.)
+    planes = np.nan_to_num(_row_numbers(means, 'dir_n_specimens_planes'), nan=0.)
+    return (lines == 0) & (planes == 1)
+
+
+def direction_means(directions, by, n_column='dir_n_specimens'):
+    """
+    The mean direction of each group of rows of a table of directions, by
+    the method of McFadden and McElhinny (1988) for lines and planes (dolnp),
+    as the rows of a MagIC samples, sites or locations table.
+
+    The rows are taken as they are: choosing them (quality, criteria,
+    components, coordinate system) and bringing them to a common polarity
+    (common_polarity) is for the caller.
+
+    Parameters
+    ----------
+    directions : DataFrame, one row per direction averaged, with
+        dir_dec, dir_inc
+        dir_type : 'l' for a line, 'p' for a plane, whose dir_dec and dir_inc
+            are its pole (default 'l')
+        end_dec, end_inc or dir_bfv_dec, dir_bfv_inc : where known, the
+            direction that tells which intersection of a set of planes is
+            the mean (see lnp_start_vector)
+        specimen, sample, site (or specimens, samples, sites, colon-delimited
+            lists) : the names averaged, listed in the means
+        dir_n_specimens_lines, dir_n_specimens_planes, dir_n_specimens,
+            dir_n_samples : where the rows are themselves means, the counts
+            they rest on, which are summed
+    by : column name or list of column names the rows are grouped by
+        (e.g. ['site', 'dir_comp_name', 'dir_tilt_correction'])
+    n_column : the column that receives the number of rows averaged:
+        'dir_n_specimens' (the rows are specimen directions, default),
+        'dir_n_samples' (sample means) or 'dir_n_sites' (site means)
+
+    Returns
+    -------
+    DataFrame, one row per group: the columns of by, dir_dec, dir_inc,
+    dir_alpha95, dir_k, dir_r (NaN where undefined, dir_k inf for a perfect
+    fit), n_column, dir_n_specimens, dir_n_specimens_lines,
+    dir_n_specimens_planes, dir_n_samples where the rows say, the names
+    averaged (specimens, samples, sites; not those of a column of by),
+    method_codes (DE-FM, or DE-FM-LP when planes are averaged) and end_dec,
+    end_inc: the direction a mean of the group's planes starts from
+    (lnp_start_vector; NaN without planes), so that a mean of a single plane
+    keeps its polarity when it is averaged again. end_dec and end_inc are not
+    MagIC columns.
+    """
+    by = [by] if isinstance(by, str) else list(by)
+    if not len(directions):
+        return pd.DataFrame()
+    df = directions.reset_index(drop=True)
+    specimen_rows = n_column == 'dir_n_specimens'
+    means = []
+    for keys, group in df.groupby(by, sort=False):
+        keys = keys if isinstance(keys, tuple) else (keys,)
+        records = []
+        for _, row in group.iterrows():
+            rec = {'dir_dec': float(row['dir_dec']), 'dir_inc': float(row['dir_inc']),
+                   'dir_type': 'p' if str(row.get('dir_type', 'l')).strip() == 'p' else 'l'}
+            for col in ('end_dec', 'end_inc', 'dir_bfv_dec', 'dir_bfv_inc'):
+                if col in row.index:
+                    rec[col] = _row_number(row[col])
+            records.append(rec)
+        lnp = dolnp(records, 'dir_type', numeric=True)
+        mean = dict(zip(by, keys))
+        mean.update(dir_dec=lnp['dec'], dir_inc=lnp['inc'], dir_alpha95=lnp['alpha95'], dir_k=lnp['K'],
+                    dir_r=lnp['R'])
+        mean[n_column] = lnp['n_total']
+        if specimen_rows:
+            mean.update(dir_n_specimens_lines=lnp['n_lines'], dir_n_specimens_planes=lnp['n_planes'])
+        else:
+            for col in ('dir_n_specimens_lines', 'dir_n_specimens_planes', 'dir_n_specimens', 'dir_n_samples'):
+                values = _row_numbers(group, col)
+                if col != n_column and np.isfinite(values).any():
+                    mean[col] = int(np.nansum(values))
+            if 'dir_n_specimens' not in mean and {'dir_n_specimens_lines', 'dir_n_specimens_planes'} <= set(mean):
+                mean['dir_n_specimens'] = mean['dir_n_specimens_lines'] + mean['dir_n_specimens_planes']
+        if 'sample' in group.columns and 'dir_n_samples' not in mean:
+            mean['dir_n_samples'] = len({str(s).strip() for s in group['sample']} - {'', 'nan'})
+        for singular, plural in (('specimen', 'specimens'), ('sample', 'samples'), ('site', 'sites')):
+            if singular in by:
+                continue
+            names = []
+            if singular in group.columns:
+                names += [str(value).strip() for value in group[singular]]
+            if plural in group.columns:
+                names += [name.strip() for value in group[plural] for name in str(value).split(':')]
+            names = [n for n in dict.fromkeys(names) if n not in ('', 'nan')]
+            if names:
+                mean[plural] = ':'.join(names)
+        mean['method_codes'] = 'DE-FM-LP' if lnp['n_planes'] else 'DE-FM'
+        planes = [rec for rec in records if rec['dir_type'] == 'p' and any(
+            np.isfinite(rec.get(dec, np.nan)) and np.isfinite(rec.get(inc, np.nan))
+            for dec, inc in (('end_dec', 'end_inc'), ('dir_bfv_dec', 'dir_bfv_inc')))]
+        mean['end_dec'], mean['end_inc'] = np.nan, np.nan
+        if planes:
+            mean['end_dec'], mean['end_inc'] = [float(v) for v in cart2dir(lnp_start_vector(planes))[:2]]
+        means.append(mean)
+    return pd.DataFrame(means)
+
+
+def mean_vgps(means, lat='lat', lon='lon'):
+    """
+    The VGPs of a table of mean directions (dia_vgp), for the rows that have
+    a direction (not the pole of a lone plane, see lone_plane_means) and a
+    position.
+
+    Parameters
+    ----------
+    means : DataFrame with dir_dec, dir_inc, dir_alpha95 and the site
+        latitude and longitude
+    lat, lon : the columns of the latitude and longitude (default 'lat', 'lon')
+
+    Returns
+    -------
+    a copy of means with vgp_lat, vgp_lon (0 to 360), vgp_dp and vgp_dm
+    (NaN where the row has no VGP; dp and dm NaN without an alpha95 or with
+    one of 90 degrees or more)
+    """
+    means = means.copy()
+    for col in ('vgp_lat', 'vgp_lon', 'vgp_dp', 'vgp_dm'):
+        means[col] = np.nan
+    if not len(means):
+        return means
+    dec, inc, a95 = (_row_numbers(means, col) for col in ('dir_dec', 'dir_inc', 'dir_alpha95'))
+    site_lat, site_lon = _row_numbers(means, lat), _row_numbers(means, lon)
+    has = np.isfinite(dec) & np.isfinite(inc) & np.isfinite(site_lat) & np.isfinite(site_lon) \
+        & ~lone_plane_means(means)
+    for i in np.flatnonzero(has):
+        plon, plat, dp, dm = dia_vgp(dec[i], inc[i], a95[i], site_lat[i], site_lon[i])
+        means.iloc[i, [means.columns.get_loc(c) for c in ('vgp_lat', 'vgp_lon', 'vgp_dp', 'vgp_dm')]] = \
+            [float(plat), float(plon) % 360., float(dp), float(dm)]
+    return means
+
+
+def common_polarity(rows, axis=None, reference_pole=PRESENT_NORTH_POLE, flip=False):
+    """
+    A table of directions and their VGPs brought to a common polarity, the
+    direction of a row inverted exactly when its VGP is.
+
+    A line with a VGP (vgp_lon, vgp_lat) is reversed when its VGP is more
+    than 90 degrees from the axis: by default the principal axis of the rows'
+    VGPs pointed at the hemisphere of reference_pole (vgp_polarity_axis). A
+    line without a VGP follows the mean of the lines decided by their VGPs
+    or, when none has a VGP, the principal axis of the directions. A plane
+    (dir_type 'p') has no polarity and is left as it is.
+
+    Parameters
+    ----------
+    rows : DataFrame with dir_dec, dir_inc and, where known, dir_type,
+        vgp_lon and vgp_lat
+    axis : [lon, lat] the VGPs are unified about, default None: that of the
+        rows' own VGPs (give one to decide the polarity of several groups,
+        e.g. the locations of a study, about one axis)
+    reference_pole : (latitude, longitude) of the north pole that decides
+        which polarity is normal, default the present geographic north pole
+    flip : invert the lines once they are unified: the other polarity
+
+    Returns
+    -------
+    rows : a copy with the directions (and VGPs) of the inverted lines replaced
+        by their antipodes
+    flipped : boolean array, True for the rows inverted
+    """
+    n = len(rows)
+    dirs = np.column_stack([_row_numbers(rows, 'dir_dec'), _row_numbers(rows, 'dir_inc')]) if n \
+        else np.zeros((0, 2))
+    vgps = np.column_stack([_row_numbers(rows, 'vgp_lon'), _row_numbers(rows, 'vgp_lat')]) if n \
+        else np.zeros((0, 2))
+    kinds = rows['dir_type'].astype(str).str.strip() if 'dir_type' in rows.columns else pd.Series(['l'] * n)
+    lines = (kinds != 'p').to_numpy()
+    decided = lines & np.isfinite(vgps).all(axis=1)
+    flipped = np.zeros(n, dtype=bool)
+    if decided.any():
+        if axis is None:
+            axis = vgp_polarity_axis(vgps[decided].tolist(), reference_pole)
+        flipped[decided] = polarity_flips(vgps[decided].tolist(), axis)
+    rest = lines & ~decided
+    if rest.any():
+        reference = None
+        if decided.any():
+            known = [list(antipode(*d)) if f else list(d) for d, f in zip(dirs[decided], flipped[decided])]
+            mean = fisher_mean(known) if len(known) > 1 else {'dec': known[0][0], 'inc': known[0][1]}
+            reference = [float(mean['dec']), float(mean['inc'])]
+        if reference is not None or rest.sum() > 1:
+            flipped[rest] = polarity_flips(dirs[rest].tolist(), reference)
+    if flip:
+        flipped[lines] = ~flipped[lines]
+    return _invert_rows(rows, flipped), flipped
+
+
+def _invert_rows(rows, flipped):
+    """rows with the directions and VGPs of the flipped ones replaced by their antipodes"""
+    rows = rows.copy()
+    dirs = np.column_stack([_row_numbers(rows, 'dir_dec'), _row_numbers(rows, 'dir_inc')])
+    vgps = np.column_stack([_row_numbers(rows, 'vgp_lon'), _row_numbers(rows, 'vgp_lat')])
+    for i in np.flatnonzero(flipped):
+        rows.iloc[i, rows.columns.get_loc('dir_dec')], rows.iloc[i, rows.columns.get_loc('dir_inc')] = \
+            [float(v) for v in antipode(*dirs[i])]
+        if np.isfinite(vgps[i]).all():
+            lon, lat = antipode(*vgps[i])
+            rows.iloc[i, rows.columns.get_loc('vgp_lon')] = float(lon) % 360.
+            rows.iloc[i, rows.columns.get_loc('vgp_lat')] = float(lat)
+    return rows
+
+
+def location_means(site_means, by, unify=True, polarity_by=None, reference_pole=PRESENT_NORTH_POLE,
+                   flip=False, n_column='dir_n_sites'):
+    """
+    The mean direction and paleomagnetic pole of each group of site means
+    (a location, a component, a coordinate system), as the rows of a MagIC
+    locations table.
+
+    The site means are brought to a common polarity (common_polarity: a
+    site's direction is inverted exactly when its VGP is), averaged as lines
+    and planes (direction_means; a site mean of a single plane enters as a
+    plane, see lone_plane_means), and their VGPs give the pole, a Fisher mean
+    of two or more VGPs.
+
+    Parameters
+    ----------
+    site_means : DataFrame of site means (a MagIC sites table), already
+        chosen: dir_dec, dir_inc, vgp_lon, vgp_lat, the counts
+        (dir_n_specimens_lines ...), and lat, lon for the paleolatitude
+    by : column or columns the site means are grouped by
+        (e.g. ['location', 'dir_comp_name', 'dir_tilt_correction'])
+    unify : bring the site means to a common polarity, default True
+    polarity_by : columns the polarity axis is taken over, default None:
+        each group's own VGPs. ['dir_comp_name', 'dir_tilt_correction'], for
+        example, decides every location of a study about one axis per
+        component.
+    reference_pole : (latitude, longitude) of the north pole that decides
+        which polarity is normal, default the present geographic north pole
+    flip : report the other polarity (the antipodes of the unified means)
+    n_column : the column that receives the number of means averaged,
+        default 'dir_n_sites'
+
+    Returns
+    -------
+    DataFrame, one row per group: the columns of direction_means and, with
+    two or more VGPs, pole_lat, pole_lon, pole_alpha95, pole_k, pole_r,
+    pole_n_sites, pole_reversed_perc (the share of the VGPs inverted) and,
+    where the sites have positions, paleolat (that of the mean of the
+    positions of the sites with VGPs, lat_from_pole); method_codes gains
+    DE-VGP with a pole. dir_reversed_perc, not a MagIC column, is the share
+    of the lines inverted. pole_reversed_perc is left out when the means are not unified.
+    """
+    by = [by] if isinstance(by, str) else list(by)
+    if not len(site_means):
+        return pd.DataFrame()
+    rows = site_means.reset_index(drop=True).copy()
+    if 'dir_type' not in rows.columns:
+        rows['dir_type'] = np.where(lone_plane_means(rows), 'p', 'l')
+    for col in ('vgp_lon', 'vgp_lat'):
+        if col not in rows.columns:
+            rows[col] = np.nan
+    axes = {}
+    if unify and polarity_by:
+        lines = rows[(rows['dir_type'] != 'p') & rows['vgp_lon'].notna() & rows['vgp_lat'].notna()]
+        for keys, scope in lines.groupby(list(polarity_by), sort=False):
+            axes[keys if isinstance(keys, tuple) else (keys,)] = vgp_polarity_axis(
+                scope[['vgp_lon', 'vgp_lat']].astype(float).values.tolist(), reference_pole)
+    out = []
+    for keys, group in rows.groupby(by, sort=False):
+        if unify:
+            axis = None
+            if polarity_by:
+                scope = tuple(group[col].iloc[0] for col in polarity_by)
+                axis = axes.get(scope)
+            group, flipped = common_polarity(group, axis, reference_pole, flip)
+        else:
+            flipped = (group['dir_type'] != 'p').to_numpy() & flip
+            group = _invert_rows(group, flipped)
+        mean = direction_means(group, by, n_column).iloc[0].to_dict()
+        lines = (group['dir_type'] != 'p').to_numpy()
+        mean['dir_reversed_perc'] = 100. * flipped[lines].mean() if lines.any() else 0.
+        vgp = lines & group['vgp_lon'].notna().to_numpy() & group['vgp_lat'].notna().to_numpy()
+        if vgp.sum() > 1:
+            block = group.loc[vgp, ['vgp_lon', 'vgp_lat']].astype(float).values.tolist()
+            pole = fisher_mean(block)
+            mean.update(pole_lat=float(pole['inc']), pole_lon=float(pole['dec']) % 360.,
+                        pole_alpha95=float(pole['alpha95']), pole_k=float(pole['k']), pole_r=float(pole['r']),
+                        pole_n_sites=int(vgp.sum()))
+            if unify:
+                mean['pole_reversed_perc'] = 100. * flipped[vgp].mean()
+            site_lat, site_lon = _row_numbers(group, 'lat')[vgp], _row_numbers(group, 'lon')[vgp]
+            placed = np.isfinite(site_lat) & np.isfinite(site_lon)
+            if placed.any():
+                position = [[o, a] for o, a in zip(site_lon[placed], site_lat[placed])]
+                centre = fisher_mean(position) if len(position) > 1 else {'dec': position[0][0],
+                                                                         'inc': position[0][1]}
+                mean['paleolat'] = float(lat_from_pole(float(centre['dec']), float(centre['inc']),
+                                                       mean['pole_lon'], mean['pole_lat']))
+            mean['method_codes'] += ':DE-VGP'
+        out.append(mean)
+    return pd.DataFrame(out)
+
+
 def vclose(L, V):
     """
     Returns the point of the great circle with pole L that is closest to the
