@@ -9939,26 +9939,82 @@ def zeq(path_to_file='.', file='', data="", units='U', calculation_type="DE-BFL"
             pmagplotlib.save_plots(ZED, files)
 
 
-def _aniso_rotate_specimen_tensors(spec_df, sample_df, correction):
-    """Rotate a complete specimen-frame set, or leave the existing fallback in use."""
-    records = spec_df[spec_df['aniso_tilt_correction'] == -1].copy()
+def _aniso_sample_orientation(sample_df, sample, correction):
+    """
+    Find the orientation of a sample for rotating its anisotropy tensors.
+
+    Rows flagged as bad (orientation_quality 'b') and rows without the
+    values the rotation needs are skipped. When the remaining rows disagree,
+    the row with the highest priority SO- method code (pmag.set_priorities)
+    is used; if that does not settle it, no orientation is returned.
+
+    Parameters:
+        sample_df (pandas.DataFrame): MagIC samples table with a sample column
+        sample (str): sample name
+        correction (int): 0 (geographic) or 100 (tilt-corrected)
+
+    Returns:
+        tuple: (pandas.Series with azimuth and dip, plus bed_dip_direction
+        and bed_dip for correction 100, or None; a message saying why the
+        orientation is None, otherwise an empty string)
+    """
     columns = ['azimuth', 'dip']
     if correction == 100:
         columns += ['bed_dip_direction', 'bed_dip']
-    if records.empty or 'sample' not in records or not set(columns).issubset(sample_df.columns):
-        return None
+    rows = sample_df[sample_df['sample'].astype(str) == str(sample)]
+    if rows.empty:
+        return None, "sample {} is not in the samples table".format(sample)
+    if 'orientation_quality' in rows:
+        rows = rows[rows['orientation_quality'].fillna('').astype(str).str.strip().str.lower() != 'b']
+    values = rows.reindex(columns=columns).apply(pd.to_numeric, errors='coerce')
+    finite = np.isfinite(values.to_numpy(dtype=float, na_value=np.nan))
+    if not finite.all(axis=1).any():
+        if correction == 100 and finite[:, :2].all(axis=1).any():
+            return None, "no bedding orientation (bed_dip_direction, bed_dip) for sample {}".format(sample)
+        return None, "no orientation (azimuth, dip) for sample {}".format(sample)
+    rows, values = rows[finite.all(axis=1)], values[finite.all(axis=1)]
+    if len(values.drop_duplicates()) > 1:
+        methods = rows['method_codes'] if 'method_codes' in rows else pd.Series('', index=rows.index)
+        so_codes = methods.fillna('').astype(str).str.split(':').apply(
+            lambda codes: {code.strip() for code in codes if code.strip().startswith('SO-')})
+        for method in pmag.set_priorities(sorted(set().union(*so_codes)), 0):
+            preferred = values[so_codes.apply(lambda codes: method in codes)]
+            if len(preferred):
+                values = preferred
+                break
+        if len(values.drop_duplicates()) > 1:
+            return None, "conflicting orientations for sample {}".format(sample)
+    return values.iloc[0], ""
+
+
+def _aniso_rotate_specimen_tensors(spec_df, sample_df, correction):
+    """
+    Rotate specimen-coordinate anisotropy tensors into geographic or
+    tilt-corrected coordinates.
+
+    Parameters:
+        spec_df (pandas.DataFrame): anisotropy records; those with
+            aniso_tilt_correction -1 are rotated
+        sample_df (pandas.DataFrame): MagIC samples table with a sample column
+        correction (int): 0 (geographic) or 100 (tilt-corrected)
+
+    Returns:
+        tuple: (the rotated records, or None if any of them cannot be rotated;
+        a message saying why, otherwise an empty string)
+    """
+    records = spec_df[pd.to_numeric(spec_df['aniso_tilt_correction'], errors='coerce') == -1].copy()
+    if records.empty:
+        return None, "no specimen-coordinate tensors to rotate"
+    if 'sample' not in records:
+        return None, "the specimens table has no sample column"
+    if 'sample' not in sample_df:
+        return None, "the samples table has no sample column"
     tensors = []
     for _, record in records.iterrows():
-        if record['sample'] not in sample_df.index:
-            return None
-        orientations = sample_df.loc[[record['sample']], columns].apply(
-            pd.to_numeric, errors='coerce').drop_duplicates()
-        # Do not silently omit unoriented samples or choose between conflicting
-        # orientations when computing the mean tensor.
-        if len(orientations) != 1 or not np.isfinite(
-                orientations.to_numpy(dtype=float, na_value=np.nan)).all():
-            return None
-        orientation = orientations.iloc[0]
+        # Do not silently omit unoriented samples when computing a mean tensor.
+        orientation, problem = _aniso_sample_orientation(sample_df, record['sample'], correction)
+        if orientation is None:
+            return None, "specimen {}: {}".format(record['specimen'], problem)
         tensor = [float(value) for value in record['aniso_s'].split(':')]
         tensor = pmag.dosgeo(tensor, orientation['azimuth'], orientation['dip'])
         if correction == 100:
@@ -9966,7 +10022,7 @@ def _aniso_rotate_specimen_tensors(spec_df, sample_df, correction):
         tensors.append(':'.join(str(value) for value in tensor))
     records['aniso_s'] = tensors
     records['aniso_tilt_correction'] = correction
-    return records
+    return records, ""
 
 
 def aniso_magic(infile='specimens.txt', samp_file='samples.txt', site_file='sites.txt', verbose=True,
@@ -10181,12 +10237,21 @@ def aniso_magic(infile='specimens.txt', samp_file='samples.txt', site_file='site
         spec_df["aniso_s_n_measurements"] = "6"
     if "aniso_s_sigma" not in spec_df.columns:
         spec_df["aniso_sigma"] = "0"
+    if CS in (0, 100) and 'samples' in con.tables:
+        # Rotate the specimen-coordinate tensors of every specimen (and
+        # anisotropy type) that has no tensor stored in the requested frame.
+        corrections = pd.to_numeric(spec_df['aniso_tilt_correction'], errors='coerce')
+        aniso_types = spec_df['aniso_type'].fillna('') if 'aniso_type' in spec_df else pd.Series('', index=spec_df.index)
+        keys = pd.Series(list(zip(spec_df['specimen'], aniso_types)), index=spec_df.index)
+        stored = set(keys[corrections == CS])
+        unrotated = spec_df[(corrections == -1) & ~keys.isin(stored)]
+        if len(unrotated):
+            rotated, problem = _aniso_rotate_specimen_tensors(unrotated, con.tables['samples'].df, CS)
+            if rotated is not None:
+                spec_df = pd.concat([spec_df, rotated])
+            elif verbose:
+                print("-W- aniso_magic: specimen-coordinate tensors not rotated ({})".format(problem))
     orlist = spec_df['aniso_tilt_correction'].dropna().unique()
-    if CS not in orlist and CS in (0, 100) and 'samples' in con.tables:
-        rotated = _aniso_rotate_specimen_tensors(spec_df, con.tables['samples'].df, CS)
-        if rotated is not None:
-            spec_df = pd.concat([spec_df, rotated])
-            orlist = spec_df['aniso_tilt_correction'].dropna().unique()
     if CS not in orlist:
         if len(orlist) > 0:
             CS = orlist[0]
@@ -10802,8 +10867,10 @@ def aarm_magic(meas_file, dir_path=".", input_dir_path="",
             The equivalent MagIC correction values '-1', '0', and '100'
             are also accepted.
             The requested rotated tensor is written in addition to the
-            specimen-coordinate tensor. Other existing AARM frames are
-            retained but not recalculated.
+            specimen-coordinate tensor. AARM tensors already in the
+            specimens table in geographic or tilt-corrected coordinates
+            are recalculated from the new specimen-coordinate tensor, so
+            the samples file is needed for them too.
 
     Returns:
         Tuple : (True or False indicating if conversion was successful, output file name written
@@ -10839,16 +10906,22 @@ def aarm_magic(meas_file, dir_path=".", input_dir_path="",
     if str(coord) not in coordinates:
         return False, "Invalid coordinate system {!r}; choose s, g, or t".format(coord)
     coord = coordinates[str(coord)]
-    sample_df = None
-    if coord != 's':
-        sample_path = pmag.resolve_file_name(samp_file, input_dir_path)
+    # Orientations are needed for a rotated frame that is requested, and for
+    # one already in the specimens table, which is recalculated.
+    sample_df, sample_problem = None, ""
+    sample_path = pmag.resolve_file_name(samp_file, input_dir_path)
+    if os.path.isfile(sample_path):
         sample_recs, file_type = pmag.magic_read(sample_path)
         if file_type != 'samples':
-            return False, "{} is not a valid samples file".format(sample_path)
-        sample_df = pd.DataFrame.from_records(sample_recs)
-        if 'sample' not in sample_df:
-            return False, "{} has no sample column".format(sample_path)
-        sample_df = sample_df.set_index('sample')
+            sample_problem = "{} is not a valid samples file".format(sample_path)
+        else:
+            sample_df = pd.DataFrame.from_records(sample_recs)
+            if 'sample' not in sample_df:
+                sample_df, sample_problem = None, "{} has no sample column".format(sample_path)
+    else:
+        sample_problem = "samples file {} not found".format(sample_path)
+    if coord != 's' and sample_df is None:
+        return False, sample_problem
     aniso_spec_columns=['aniso_alt','aniso_ftest','aniso_ftest12','aniso_ftest23','aniso_ftest_quality','aniso_p',
                         'aniso_s','aniso_s_n_measurements','aniso_s_sigma','aniso_tilt_correction','aniso_type',
                         'aniso_v1','aniso_v2','aniso_v3','citations','description','method_codes','sample','software_packages','specimen']
@@ -10959,27 +11032,27 @@ def aarm_magic(meas_file, dir_path=".", input_dir_path="",
                     samples = pd.concat([samples, meas_df['sample'].dropna()])
                 samples = samples.astype(str).str.strip()
                 samples = samples[samples != ''].unique()
-                if coord != 's' and len(samples) != 1:
-                    return False, "Missing or conflicting sample for specimen {}".format(spec)
-                if len(samples) == 1:
-                    new_spec_df['sample'] = samples[0]
-
                 existing_frames = pd.to_numeric(
                     old_spec_df.loc[(old_spec_df['specimen'] == spec) &
                                     (old_spec_df['aniso_type'] == 'AARM'),
                                     'aniso_tilt_correction'], errors='coerce')
-                updated_frames = {-1}
+                rotated_frames = {int(frame) for frame in existing_frames.dropna() if frame in (0, 100)}
                 if coord != 's':
-                    updated_frames.add(0 if coord == 'g' else 100)
-                if existing_frames.notna().any() and not set(existing_frames.dropna()).issubset(updated_frames):
-                    print("-W- Existing AARM coordinate frames for {} not requested will not be recalculated".format(spec))
+                    rotated_frames.add(0 if coord == 'g' else 100)
+                if rotated_frames and len(samples) != 1:
+                    return False, "Missing or conflicting sample for specimen {}".format(spec)
+                if len(samples) == 1:
+                    new_spec_df['sample'] = samples[0]
 
                 new_records = [new_spec_df]
-                if coord != 's':
-                    correction = 0 if coord == 'g' else 100
-                    rotated = _aniso_rotate_specimen_tensors(new_spec_df, sample_df, correction)
+                for correction in sorted(rotated_frames):
+                    if sample_df is None:
+                        return False, "AARM records for {} in coordinate frame {} cannot be recalculated: {}".format(
+                            spec, correction, sample_problem)
+                    rotated, problem = _aniso_rotate_specimen_tensors(new_spec_df, sample_df, correction)
                     if rotated is None:
-                        return False, "Missing or conflicting orientation for specimen {} (sample {})".format(spec, samples[0])
+                        return False, "Cannot rotate the AARM tensor of specimen {} into coordinate frame {}: {}".format(
+                            spec, correction, problem)
                     tensor = [float(value) for value in rotated.iloc[0]['aniso_s'].split(':')]
                     taus, vectors = np.linalg.eigh(pmag.s2a(tensor))
                     for index, eigen_index in enumerate((2, 1, 0), 1):

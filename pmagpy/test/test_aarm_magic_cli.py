@@ -40,9 +40,10 @@ def write_one_specimen_measurements(path):
     pmag.magic_write(str(path), measurements, "measurements")
 
 
-def write_samples(path, rows):
+def write_samples(path, rows, extra_columns=()):
     with open(path, "w") as f:
-        f.write("tab\tsamples\nsample\tazimuth\tdip\tbed_dip_direction\tbed_dip\n")
+        f.write("tab\tsamples\n" + "\t".join(
+            ["sample", "azimuth", "dip", "bed_dip_direction", "bed_dip", *extra_columns]) + "\n")
         for row in rows:
             f.write("\t".join(row) + "\n")
 
@@ -105,7 +106,7 @@ class TestAarmMagicCli:
         frames = specs.set_index("aniso_tilt_correction")
         assert frames.loc[-1, "method_codes"] == "LP-DIR-AF:LP-AN-ARM"
         assert frames.loc[0, "method_codes"] == "LP-AN-TRM:LP-AN-ARM"
-        assert frames.loc[100, "method_codes"] == "LP-AN-MS"
+        assert frames.loc[100, "method_codes"] == "LP-AN-MS:LP-AN-ARM"
 
     @pytest.mark.parametrize("ordering", ["both", "treat_step_num", "sequence"])
     def test_shuffled_rows_are_ordered_by_measurement_metadata(self, tmp_path, ordering):
@@ -234,33 +235,52 @@ class TestAarmMagicCli:
              ["other", "other", "20", "", "", ""]])
         write_samples(tmp_path / "orientations.txt", [["bg2", "37", "-23", "121", "32"]])
         specs = run_aarm_magic(monkeypatch, tmp_path, "-crd", coord, "-fsa", "orientations.txt")
-        assert "not requested will not be recalculated" in capsys.readouterr().out
         aarm = specs[specs["aniso_type"] == "AARM"].set_index("aniso_tilt_correction")
         assert set(aarm.index) == {-1, 0, 100}
         assert (aarm["sample"] == "bg2").all()
-        assert aarm.loc[other_correction, "aniso_s"] == ".5:.3:.2:0:0:0"
         original = tensor_matrix(aarm.loc[-1, "aniso_s"])
-        rotated = tensor_matrix(aarm.loc[correction, "aniso_s"])
-        rotation = (Rotation.from_euler("z", 37, degrees=True).as_matrix() @
-                    Rotation.from_euler("y", 23, degrees=True).as_matrix())
-        if correction == 100:
-            strike = np.deg2rad(121 - 90)
-            axis = np.array([np.cos(strike), np.sin(strike), 0])
-            rotation = Rotation.from_rotvec(-np.deg2rad(32) * axis).as_matrix() @ rotation
-        np.testing.assert_allclose(rotated, rotation @ original @ rotation.T, atol=1e-7)
-        np.testing.assert_allclose(np.linalg.eigvalsh(rotated), np.linalg.eigvalsh(original), atol=1e-7)
-        for i in (1, 2, 3):
-            tau, dec, inc = map(float, aarm.loc[correction, "aniso_v{}".format(i)].split(":"))
-            vector = pmag.dir2cart([dec, inc, 1])
-            np.testing.assert_allclose(rotated @ vector, tau * vector, atol=5e-4)
+        geographic = (Rotation.from_euler("z", 37, degrees=True).as_matrix() @
+                      Rotation.from_euler("y", 23, degrees=True).as_matrix())
+        strike = np.deg2rad(121 - 90)
+        axis = np.array([np.cos(strike), np.sin(strike), 0])
+        rotations = {0: geographic,
+                     100: Rotation.from_rotvec(-np.deg2rad(32) * axis).as_matrix() @ geographic}
+        # The existing AARM record in the other frame is recalculated too.
+        for frame, rotation in rotations.items():
+            rotated = tensor_matrix(aarm.loc[frame, "aniso_s"])
+            np.testing.assert_allclose(rotated, rotation @ original @ rotation.T, atol=1e-7)
+            np.testing.assert_allclose(np.linalg.eigvalsh(rotated), np.linalg.eigvalsh(original), atol=1e-7)
+            for i in (1, 2, 3):
+                tau, dec, inc = map(float, aarm.loc[frame, "aniso_v{}".format(i)].split(":"))
+                vector = pmag.dir2cart([dec, inc, 1])
+                np.testing.assert_allclose(rotated @ vector, tau * vector, atol=5e-4)
         assert specs.loc[specs["aniso_type"] == "ATRM", "aniso_s"].iloc[0] == ".4:.3:.3:0:0:0"
         assert specs.loc[specs["specimen"] == "other", "dir_dec"].iloc[0] == 20
         assert aarm.loc[-1, "dir_dec"] == 30
 
-        # A repeat replaces only the matching frame, without multiplying rows.
-        specs = run_aarm_magic(monkeypatch, tmp_path, "-crd", coord, "-fsa", "orientations.txt")
+        # A repeat in specimen coordinates replaces the frames in place,
+        # without multiplying rows.
+        specs = run_aarm_magic(monkeypatch, tmp_path, "-fsa", "orientations.txt")
         assert len(specs) == 5
-        assert sorted(specs.loc[specs["aniso_type"] == "AARM", "aniso_tilt_correction"]) == [-1, 0, 100]
+        aarm_again = specs[specs["aniso_type"] == "AARM"].set_index("aniso_tilt_correction")
+        assert sorted(aarm_again.index) == [-1, 0, 100]
+        for frame in (0, 100):
+            np.testing.assert_allclose(tensor_matrix(aarm_again.loc[frame, "aniso_s"]),
+                                       tensor_matrix(aarm.loc[frame, "aniso_s"]), atol=1e-7)
+
+    def test_orientation_chosen_by_method_priority(self, tmp_path):
+        write_one_specimen_measurements(tmp_path / "aarm_measurements.txt")
+        write_specimens(tmp_path / "specimens.txt", ["specimen", "sample"], [["bg2.01", "bg2"]])
+        write_samples(tmp_path / "samples.txt",
+                      [["bg2", "200", "10", "", "", "SO-SUN", "b"],
+                       ["bg2", "40", "-23", "", "", "SO-MAG", "g"],
+                       ["bg2", "37", "-23", "", "", "SO-SUN", "g"]],
+                      extra_columns=("method_codes", "orientation_quality"))
+        ok, message = ipmag.aarm_magic("aarm_measurements.txt", dir_path=str(tmp_path), coord="g")
+        assert ok, message
+        specs = pd.read_csv(tmp_path / "specimens.txt", sep="\t", header=1).set_index("aniso_tilt_correction")
+        expected = pmag.dosgeo([float(x) for x in specs.loc[-1, "aniso_s"].split(":")], 37, -23)
+        np.testing.assert_allclose([float(x) for x in specs.loc[0, "aniso_s"].split(":")], expected, atol=1e-7)
 
     def test_fifteen_position_rotated_tensor(self, tmp_path, monkeypatch):
         positions = [(315, 0), (225, 0), (180, 0), (135, 0), (45, 0),
@@ -288,7 +308,7 @@ class TestAarmMagicCli:
         np.testing.assert_allclose([float(x) for x in specs.loc[0, "aniso_s"].split(":")], expected, atol=1e-7)
 
     @pytest.mark.parametrize("problem", ["missing_sample", "conflicting_sample", "missing_orientation",
-                                         "conflicting_orientation", "missing_samples_file"])
+                                         "missing_bedding", "conflicting_orientation", "missing_samples_file"])
     def test_rotation_failure_preserves_existing_file(self, tmp_path, problem):
         write_one_specimen_measurements(tmp_path / "aarm_measurements.txt")
         sample = "" if problem == "missing_sample" else "bg2"
@@ -296,7 +316,8 @@ class TestAarmMagicCli:
         if problem == "conflicting_sample":
             specimens.append(["bg2.01", "another"])
         write_specimens(tmp_path / "specimens.txt", ["specimen", "sample"], specimens)
-        rows = [["bg2", "37", "" if problem == "missing_orientation" else "-23", "121", "32"]]
+        rows = [["bg2", "37", "" if problem == "missing_orientation" else "-23",
+                 "121", "" if problem == "missing_bedding" else "32"]]
         if problem == "conflicting_orientation":
             rows.append(["bg2", "37", "10", "121", "32"])
         if problem != "missing_samples_file":
@@ -305,6 +326,8 @@ class TestAarmMagicCli:
         ok, message = ipmag.aarm_magic("aarm_measurements.txt", dir_path=str(tmp_path), coord="t")
         assert not ok
         assert "sample" in message or "orientation" in message
+        if problem == "missing_bedding":
+            assert "bedding" in message
         assert (tmp_path / "specimens.txt").read_bytes() == before
 
     def test_separate_input_and_output_directories(self, tmp_path):
