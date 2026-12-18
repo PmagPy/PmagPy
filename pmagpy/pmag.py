@@ -13,7 +13,6 @@ from .mapping import map_magic
 from pmagpy import contribution_builder as cb
 from . import find_pmag_dir
 from pmag_env import set_env
-import SPD.lib.leastsq_jacobian as lib_k
 
 WARNINGS = {'cartopy': False}
 
@@ -1645,27 +1644,35 @@ def dia_vgp(*args):  # new function interface by J.Holmes, SIO, 6/1/2011
     return plong.tolist(), plat.tolist(), dp.tolist(), dm.tolist()
 
 
-def get_curve(araiblock,**kwargs):
-#   curvature stuff
-    pars={}
-    first_Z,first_I=araiblock[0],araiblock[1]
-    first_Z=np.array(first_Z).transpose()
-    first_I=np.array(first_I).transpose()
-    x_Arai=first_I[3]/first_Z[3][0]
-    y_Arai=first_Z[3]/first_Z[3][0]
-    krv_data=lib_k.AraiCurvature(x=x_Arai,y=y_Arai)
-    pars['int_k']=krv_data[0]
-    pars['int_k_sse']=krv_data[3]
-    # segment
+def get_curve(araiblock, **kwargs):
+    """
+    Curvature of an Arai plot (Paterson, 2011), as pint_stats.arai_curvature
+    calculates it: a circle fitted to the plot with both axes normalised by
+    their maxima, k signed as SPD v1.2.0 signs it.
+
+    Parameters
+    ----------
+    araiblock : the Arai data as sortarai returns them
+    **kwargs : start and end, indices of a segment of the Arai plot
+
+    Returns
+    -------
+    dict with int_k and int_k_sse for the whole plot and, for a segment,
+    int_k_prime and int_k_prime_sse
+    """
+    from pmagpy import pint_stats
+    pars = {}
+    first_Z, first_I = np.array(araiblock[0]).transpose(), np.array(araiblock[1]).transpose()
+    x_Arai = first_I[3] / first_Z[3][0]
+    y_Arai = first_Z[3] / first_Z[3][0]
+    curvature = pint_stats.arai_curvature(x_Arai, y_Arai)
+    pars['int_k'], pars['int_k_sse'] = curvature['k'], curvature['sse']
     if 'start' in kwargs.keys() and 'end' in kwargs.keys():
-        start=kwargs['start']
-        end=kwargs['end']
-        x_Arai_segment = x_Arai[start:end + 1]  # chosen segent in the Arai plot
-        y_Arai_segment = y_Arai[start:end + 1]  # chosen segent in the Arai plot
-        krv_data=lib_k.AraiCurvature(x=x_Arai_segment,y=y_Arai_segment)
-        pars['int_k_prime']=krv_data[0]
-        pars['int_k_prime_sse']=krv_data[3]
+        start, end = kwargs['start'], kwargs['end']
+        curvature = pint_stats.arai_curvature(x_Arai[start:end + 1], y_Arai[start:end + 1])
+        pars['int_k_prime'], pars['int_k_prime_sse'] = curvature['k'], curvature['sse']
     return pars
+
 
 def dovds(data):
     """
@@ -3372,8 +3379,11 @@ def circ(dec, dip, alpha,npts=201):
 
 def int_pars(x, y, vds, **kwargs):
     """
-    This function calculates York regression and paleointensity parameters
-    (with Tauxe Fvds), building a dictionary which is used in PintPars.
+    York regression and paleointensity parameters of an Arai segment, as
+    pint_stats.arai_statistics calculates them (SPD v1.2.0): the slope b and
+    its standard error, f and f_vds from the extent of the segment projected
+    onto the best-fit line (the largest minus the smallest projected NRM),
+    the gap factor g, the quality factor q and beta.
 
     Parameters
     ----------
@@ -3381,668 +3391,259 @@ def int_pars(x, y, vds, **kwargs):
     y : y values of TRM and NRM points on the Arai plot
     vds : vector difference sum (from pmag.dovds)
     **kwargs
+        version : 3 for data model 3 keys, otherwise 2.5
 
     Returns
     -------
-    pars : dctionary of regression and paleointensity parameters
+    pars : dictionary of regression and paleointensity parameters
     errcode : bool
-        0 if no errors, 1 if too few points 
-
+        0 if no errors, 1 if too few points
     """
-    # first do linear regression a la York
-    # do Data Model 3 way:
+    from pmagpy import pint_stats
     if 'version' in list(kwargs.keys()) and kwargs['version'] == 3:
-        n_key = 'int_n_measurements'
-        b_key = 'int_b'
-        sigma_key = 'int_b_sigma'
-        f_key = 'int_f'
-        fvds_key = 'int_fvds'
-        g_key = 'int_g'
-        q_key = 'int_q'
-        b_beta_key = 'int_b_beta'
-
-    else:  # version 2
-        n_key = 'specimen_int_n'
-        b_key = 'specimen_b'
-        sigma_key = 'specimen_b_sigma'
-        f_key = 'specimen_f'
-        fvds_key = 'specimen_fvds'
-        g_key = 'specimen_g'
-        q_key = 'specimen_q'
-        b_beta_key = 'specimen_b_beta'
-
-    xx, yer, xer, xyer, yy, xsum, ysum, xy = 0., 0., 0., 0., 0., 0., 0., 0.
-    xprime, yprime = [], []
-    pars = {}
-    pars[n_key] = len(x)
-    n = float(len(x))
-    if n <= 2:
+        n_key, b_key, sigma_key, f_key = 'int_n_measurements', 'int_b', 'int_b_sigma', 'int_f'
+        fvds_key, g_key, q_key, b_beta_key = 'int_fvds', 'int_g', 'int_q', 'int_b_beta'
+    else:
+        n_key, b_key, sigma_key, f_key = 'specimen_int_n', 'specimen_b', 'specimen_b_sigma', 'specimen_f'
+        fvds_key, g_key, q_key, b_beta_key = 'specimen_fvds', 'specimen_g', 'specimen_q', 'specimen_b_beta'
+    pars = {n_key: len(x)}
+    if len(x) <= 2:
         print("shouldn't be here at all!")
         return pars, 1
-    for i in range(len(x)):
-        xx += x[i]**2.
-        yy += y[i]**2.
-        xy += x[i] * y[i]
-        xsum += x[i]
-        ysum += y[i]
-    xsig = np.sqrt((xx - (xsum**2 / n)) / (n - 1.))
-    ysig = np.sqrt((yy - (ysum**2 / n)) / (n - 1.))
-    sum = 0
-    for i in range(int(n)):
-        yer += (y[i] - (ysum / n))**2.
-        xer += (x[i] - (xsum / n))**2.
-        xyer += (y[i] - (ysum / n)) * (x[i] - (xsum / n))
-    slop = -np.sqrt(yer / xer)
-    pars[b_key] = slop
-    s1 = 2. * yer - 2. * slop * xyer
-    s2 = (n - 2.) * xer
-    sigma = np.sqrt(s1 / s2)
-    pars[sigma_key] = sigma
-    s = (xy - (xsum * ysum / n)) / (xx - (xsum**2 / n))
-    r = (s * xsig) / ysig
-    pars["specimen_rsc"] = r**2.
-    ytot = abs(ysum / n - slop * xsum / n)
-    for i in range(int(n)):
-        xprime.append(((slop * x[i] + y[i] - ytot) / (2. * slop)))
-        yprime.append(((slop * x[i] + y[i] - ytot) / 2.) + ytot)
-    sumdy, dy = 0, []
-    dyt = abs(yprime[0] - yprime[int(n) - 1])
-    for i in range((int(n) - 1)):
-        dy.append(abs(yprime[i + 1] - yprime[i]))
-        sumdy += dy[i]**2.
-    f = dyt / ytot
-    pars[f_key] = f
-    pars["specimen_ytot"] = ytot
-    ff = dyt / vds
-    pars[fvds_key] = ff
-    ddy = (1. / dyt) * sumdy
-    g = 1. - ddy / dyt
-    pars[g_key] = g
-    q = abs(slop) * f * g / sigma
-    pars[q_key] = q
-    pars[b_beta_key] = -sigma / slop
+    fit = pint_stats.york_regression(np.asarray(x, dtype=float), np.asarray(y, dtype=float))
+    b, sigma, y_int, dyp = fit['b'], fit['sigma_b'], fit['y_int'], fit['delta_y_prime']
+    f = dyp / abs(y_int) if y_int else np.nan
+    g = 1. - float(np.sum(np.diff(fit['y_prime']) ** 2)) / dyp ** 2 if dyp else np.nan
+    pars[b_key], pars[sigma_key] = b, sigma
+    pars["specimen_rsc"] = fit['sxy'] ** 2 / (fit['sxx'] * fit['syy']) if fit['syy'] else np.nan
+    pars["specimen_ytot"] = abs(y_int)
+    pars[f_key], pars[fvds_key], pars[g_key] = f, dyp / vds if vds else np.nan, g
+    pars[q_key] = abs(b) * f * g / sigma if sigma else np.nan
+    pars[b_beta_key] = abs(sigma / b) if b else np.nan
     return pars, 0
 
 
-def PintPars(datablock, araiblock, zijdblock, start, end, accept, **kwargs):
+def _tauxe_staudigel_zigzag(araiblock, zijdblock):
     """
-    Calculate the paleointensity with magic parameters and make some definitions.
-    
-    Uses functions int_pars and dovds
-    """
-    if 'version' in list(kwargs.keys()) and kwargs['version'] == 3:
-        meth_key = 'method_codes'
-        beta_key = 'int_b_beta'
-        temp_key, min_key, max_key = 'treat_temp', 'meas_step_min', 'meas_step_max'
-        dc_theta_key, dc_phi_key = 'treat_dc_field_theta', 'treat_dc_field_phi'
-        # convert dataframe to list of dictionaries
-        datablock = datablock.to_dict('records')
-        z_key = 'int_z'
-        drats_key = 'int_drats'
-        drat_key = 'int_drat'
-        md_key = 'int_md'
-        dec_key = 'dir_dec'
-        inc_key = 'dir_inc'
-        mad_key = 'int_mad_free'
-        dang_key = 'int_dang'
-        ptrm_key = 'int_n_ptrm'
-        theta_key = 'int_theta'
-        gamma_key = 'int_gamma'
-        delta_key = 'int_delta'
-        frac_key = 'int_frac'
-        gmax_key = 'int_gmax'
-        scat_key = 'int_scat'
-    else:
-        beta_key = 'specimen_b_beta'
-        meth_key = 'magic_method_codes'
-        temp_key, min_key, max_key = 'treatment_temp', 'measurement_step_min', 'measurement_step_max'
-        z_key = 'specimen_z'
-        drats_key = 'specimen_drats'
-        drat_key = 'specimen_drat'
-        md_key = 'specimen_md'
-        dec_key = 'specimen_dec'
-        inc_key = 'specimen_inc'
-        mad_key = 'specimen_int_mad'
-        dang_key = 'specimen_dang'
-        ptrm_key = 'specimen_int_ptrm_n'
-        theta_key = 'specimen_theta'
-        gamma_key = 'specimen_gamma'
-        delta_key = 'specimen_delta'
-        frac_key = 'specimen_frac'
-        gmax_key = 'specimen_gmax'
-        scat_key = 'specimen_scat'
+    The zigzag test of Tauxe and Staudigel (2004): an F test of the IZ and ZI
+    directions and a t test of the IZ and ZI slopes of an IZZI experiment.
 
-    first_Z, first_I, zptrm_check, ptrm_check, ptrm_tail = [], [], [], [], []
-    methcode, ThetaChecks, DeltaChecks, GammaChecks = "", "", "", ""
-    zptrm_check = []
-    first_Z, first_I, ptrm_check, ptrm_tail, zptrm_check, GammaChecks = araiblock[
-        0], araiblock[1], araiblock[2], araiblock[3], araiblock[4], araiblock[5]
-    if len(araiblock) > 6:
-        # used only for perpendicular method of paleointensity
-        ThetaChecks = araiblock[6]
-        # used only for perpendicular  method of paleointensity
-        DeltaChecks = araiblock[7]
-    xi, yi, diffcum = [], [], 0
-    xiz, xzi, yiz, yzi = [], [], [], []
-    Nptrm, dmax = 0, -1e-22
-    # A check after heating above the fit range cannot assess that range.
-    # Retain the heating history across consecutive lower-temperature checks.
-    ptrm_starts, zptrm_starts = {}, {}
-    if len(ptrm_check) or len(zptrm_check):
-        peak_temp = float('-inf')
-        for rec in datablock:
-            temperature = rec.get(temp_key)
-            if temperature is None or temperature == "":
-                continue
-            temperature = float(temperature)
-            methods = [m.strip() for m in rec.get(meth_key, "").split(":")]
-            # the highest temperature before each check at a temperature, in the order of the checks
-            if "LT-PTRM-I" in methods:
-                ptrm_starts.setdefault(temperature, []).append(peak_temp)
-            if "LT-PTRM-Z" in methods:
-                zptrm_starts.setdefault(temperature, []).append(peak_temp)
-            peak_temp = max(peak_temp, temperature)
-# check if even zero and infield steps
-    if len(first_Z) > len(first_I):
-        maxe = len(first_I) - 1
-    else:
-        maxe = len(first_Z) - 1
-    if end == 0 or end > maxe:
-        end = maxe
-# get the MAD, DANG, etc. for directional data
-    bstep = araiblock[0][start][0]
-    estep = araiblock[0][end][0]
-    zstart, zend = 0, len(zijdblock)
-    for k in range(len(zijdblock)):
-        zrec = zijdblock[k]
-        if zrec[0] == bstep:
-            zstart = k
-        if zrec[0] == estep:
-            zend = k
-    PCA = domean(zijdblock, zstart, zend, 'DE-BFL')
-    D, Diz, Dzi, Du = [], [], [], []  # list of NRM vectors, and separated by zi and iz
+    Returns
+    -------
+    (ratio, method code): the larger of F/F_crit and t/t_crit where one
+    exceeds 1 ('SM-FTEST' or 'SM-TTEST'), 0 and '' where neither does, and
+    -1 and '' where the test cannot be made
+    """
+    first_Z, first_I = araiblock[0], araiblock[1]
+    D, Diz, Dzi, Du = [], [], [], []
     for rec in zijdblock:
         D.append((rec[1], rec[2], rec[3]))
         Du.append((rec[1], rec[2]))
         if rec[4] == 1:
-            Dzi.append((rec[1], rec[2]))  # if this is ZI step
+            Dzi.append((rec[1], rec[2]))
         else:
-            Diz.append((rec[1], rec[2]))  # if this is IZ step
-# calculate the vector difference sum
+            Diz.append((rec[1], rec[2]))
     vds = dovds(D)
     b_zi, b_iz = [], []
-# collect data included in ZigZag calculation
-    if end + 1 >= len(first_Z):
-        stop = end - 1
-    else:
-        stop = end
-    for k in range(start, end + 1):
-        for l in range(len(first_I)):
-            irec = first_I[l]
-            if irec[0] == first_Z[k][0]:
-                xi.append(irec[3])
-                yi.append(first_Z[k][3])
-    kwargs['start']=start
-    kwargs['end']=end
-    pars, errcode = int_pars(xi, yi, vds,**kwargs)
-    if errcode == 1:
-        return pars, errcode
-#    for k in range(start,end+1):
     for k in range(len(first_Z) - 1):
         for l in range(k):
-            # only go down to 10% of NRM.....
             if (first_Z[k][3] / vds) > 0.1:
                 irec = first_I[l]
-                if irec[4] == 1 and first_I[l + 1][4] == 0:  # a ZI step
-                    xzi = irec[3]
-                    yzi = first_Z[k][3]
-                    xiz = first_I[l + 1][3]
-                    yiz = first_Z[k + 1][3]
+                if irec[4] == 1 and first_I[l + 1][4] == 0:
+                    xzi, yzi = irec[3], first_Z[k][3]
+                    xiz, yiz = first_I[l + 1][3], first_Z[k + 1][3]
                     slope = np.arctan2((yzi - yiz), (xiz - xzi))
-                    r = np.sqrt((yzi - yiz)**2 + (xiz - xzi)**2)
-                    if r > .1 * vds:
-                        b_zi.append(slope)  # suppress noise
-                elif irec[4] == 0 and first_I[l + 1][4] == 1:  # an IZ step
-                    xiz = irec[3]
-                    yiz = first_Z[k][3]
-                    xzi = first_I[l + 1][3]
-                    yzi = first_Z[k + 1][3]
+                    if np.sqrt((yzi - yiz)**2 + (xiz - xzi)**2) > .1 * vds:
+                        b_zi.append(slope)
+                elif irec[4] == 0 and first_I[l + 1][4] == 1:
+                    xiz, yiz = irec[3], first_Z[k][3]
+                    xzi, yzi = first_I[l + 1][3], first_Z[k + 1][3]
                     slope = np.arctan2((yiz - yzi), (xzi - xiz))
-                    r = np.sqrt((yiz - yzi)**2 + (xzi - xiz)**2)
-                    if r > .1 * vds:
-                        b_iz.append(slope)  # suppress noise
-#
-    ZigZag, Frat, Trat = -1, 0, 0
+                    if np.sqrt((yiz - yzi)**2 + (xzi - xiz)**2) > .1 * vds:
+                        b_iz.append(slope)
+    zigzag, methcode, Frat = -1, "", 0
     if len(Diz) > 2 and len(Dzi) > 2:
-        ZigZag = 0
-        dizp = fisher_mean(Diz)  # get Fisher stats on IZ steps
-        dzip = fisher_mean(Dzi)  # get Fisher stats on ZI steps
-        dup = fisher_mean(Du)  # get Fisher stats on all steps
-#
-# if directions are TOO well grouped, can get false positive for ftest, so
-# angles must be > 3 degrees apart.
-#
+        zigzag = 0
+        dizp, dzip, dup = fisher_mean(Diz), fisher_mean(Dzi), fisher_mean(Du)
         if angle([dizp['dec'], dizp['inc']], [dzip['dec'], dzip['inc']]) > 3.:
-            F = (dup['n'] - 2.) * (dzip['r'] + dizp['r'] - dup['r']) / \
-                (dup['n'] - dzip['r'] - dizp['r']
-                 )  # Watson test for common mean
-            nf = 2. * (dup['n'] - 2.)  # number of degees of freedom
-            ftest = fcalc(2, nf)
-            Frat = F / ftest
+            F = (dup['n'] - 2.) * (dzip['r'] + dizp['r'] - dup['r']) / (dup['n'] - dzip['r'] - dizp['r'])
+            Frat = F / fcalc(2, 2. * (dup['n'] - 2.))
             if Frat > 1.:
-                ZigZag = Frat  # fails zigzag on directions
-                methcode = "SM-FTEST"
-# now do slopes
+                zigzag, methcode = Frat, "SM-FTEST"
     if len(b_zi) > 2 and len(b_iz) > 2:
-        bzi_m, bzi_sig = gausspars(b_zi)  # mean, std dev
+        bzi_m, bzi_sig = gausspars(b_zi)
         biz_m, biz_sig = gausspars(b_iz)
-        n_zi = float(len(b_zi))
-        n_iz = float(len(b_iz))
-        b_diff = abs(bzi_m - biz_m)  # difference in means
-#
-# avoid false positives - set 3 degree slope difference here too
+        n_zi, n_iz = float(len(b_zi)), float(len(b_iz))
+        b_diff = abs(bzi_m - biz_m)
         if b_diff > 3 * np.pi / 180.:
-            nf = n_zi + n_iz - 2.  # degrees of freedom
-            svar = ((n_zi - 1.) * bzi_sig**2 +
-                            (n_iz - 1.) * biz_sig**2) / nf
-            T = (b_diff) / np.sqrt(
-                svar * ((1.0 / n_zi) + (1.0 / n_iz)))  # student's t
-            ttest = tcalc(nf, .05)  # t-test at 95% conf.
-            Trat = T / ttest
+            nf = n_zi + n_iz - 2.
+            svar = ((n_zi - 1.) * bzi_sig**2 + (n_iz - 1.) * biz_sig**2) / nf
+            Trat = b_diff / np.sqrt(svar * ((1.0 / n_zi) + (1.0 / n_iz))) / tcalc(nf, .05)
             if Trat > 1 and Trat > Frat:
-                ZigZag = Trat  # fails zigzag on directions
-                methcode = "SM-TTEST"
-    pars[z_key] = ZigZag
-    pars[meth_key] = methcode
-# do drats
-    # A repeat check needs an original in-field step at the same temperature.
-    infield_steps = {rec[0] for rec in first_I}
-    ptrm_check = [rec for rec in ptrm_check if rec[0] in infield_steps]
-    zptrm_check = [rec for rec in zptrm_check if rec[0] in infield_steps]
-    def start_of(starts, step, seen):
-        """the highest temperature before the next check at step (the checks are in the order of measurement)"""
-        k = seen.get(step, 0)
-        seen[step] = k + 1
-        previous = starts.get(step, [step])
-        return previous[min(k, len(previous) - 1)]
-    if len(ptrm_check) != 0:
-        diffcum, drat_max, seen = 0, 0, {}
-        for prec in ptrm_check:
-            step = prec[0]
-            check_start = start_of(ptrm_starts, step, seen)
-            endbak = end
-            zend = end
-            while zend > len(zijdblock) - 1:
-                zend = zend - 2  # don't count alteration that happens after this step
-            # Preprocessed callers may not supply raw check records.
-            if step < estep and check_start <= estep:
-                Nptrm += 1
-                for irec in first_I:
-                    if irec[0] == step:
-                        break
-                diffcum += prec[3] - irec[3]
-                if abs(prec[3] - irec[3]) > drat_max:
-                    drat_max = abs(prec[3] - irec[3])
-        pars[drats_key] = (100 * abs(diffcum) / first_I[zend][3])
-        pars[drat_key] = (100 * abs(drat_max) / first_I[zend][3])
-    elif len(zptrm_check) != 0:
-        diffcum, seen = 0, {}
-        for prec in zptrm_check:
-            step = prec[0]
-            check_start = start_of(zptrm_starts, step, seen)
-            endbak = end
-            zend = end
-            while zend > len(zijdblock) - 1:
-                zend = zend - 1
-            if step < estep and check_start <= estep:
-                Nptrm += 1
-                for irec in first_I:
-                    if irec[0] == step:
-                        break
-                diffcum += prec[3] - irec[3]
-        pars[drats_key] = (100 * abs(diffcum) / first_I[zend][3])
+                zigzag, methcode = Trat, "SM-TTEST"
+    return zigzag, methcode
+
+
+def _check_starts(datablock, meth_key, temp_key, code):
+    """For each temperature, the highest temperature reached before each check
+    of that kind (``code``) at that temperature, in the order of the checks."""
+    starts, peak = {}, float('-inf')
+    for rec in datablock:
+        temperature = rec.get(temp_key)
+        if temperature is None or temperature == "":
+            continue
+        temperature = float(temperature)
+        if code in [m.strip() for m in str(rec.get(meth_key, "")).split(":")]:
+            starts.setdefault(temperature, []).append(peak)
+        peak = max(peak, temperature)
+    return starts
+
+
+def _pint_experiment(datablock, araiblock, meth_key, temp_key, phi_key, theta_key):
+    """
+    The Arai data of sortarai as a pint_stats.Experiment, normalised by the
+    NRM: the Arai points, their NRM and pTRM vectors, the pTRM checks (in-field
+    or, without any, zero-field) each placed after the highest step reached
+    before it, the pTRM tail checks, and the laboratory field direction of the
+    first in-field step (treat_dc_field_phi, treat_dc_field_theta).
+    """
+    from pmagpy import pint_stats
+    first_Z, first_I, ptrm_check, ptrm_tail, zptrm_check = araiblock[:5]
+    infield = {rec[0]: rec for rec in first_I}
+    points = [(z, infield[z[0]]) for z in first_Z if z[0] in infield]
+    nrm0 = points[0][0][3] if points and points[0][0][3] else 1.
+    temps = [z[0] for z, _ in points]
+    x = np.array([i[3] / nrm0 for _, i in points])
+    y = np.array([z[3] / nrm0 for z, _ in points])
+    nrm_vectors = np.array([dir2cart([z[1], z[2], z[3] / nrm0]) for z, _ in points]).reshape(-1, 3)
+    trm_vectors = np.array([dir2cart([i[1], i[2], i[3] / nrm0]) for _, i in points]).reshape(-1, 3)
+    steps = ['ZI' if z[4] == 1 else 'IZ' for z, _ in points]
+
+    def index_at_or_below(temperature):
+        below = [k for k, t in enumerate(temps) if t <= temperature]
+        return below[-1] if below else None
+
+    checks, code = (ptrm_check, "LT-PTRM-I") if len(ptrm_check) else (zptrm_check, "LT-PTRM-Z")
+    starts, seen, ptrm = _check_starts(datablock, meth_key, temp_key, code), {}, []
+    for rec in checks:
+        if rec[0] not in temps:
+            continue
+        i = temps.index(rec[0])
+        k = seen.get(rec[0], 0)
+        seen[rec[0]] = k + 1
+        before = starts.get(rec[0], [rec[0]])
+        j = index_at_or_below(before[min(k, len(before) - 1)])
+        ptrm.append(pint_stats.PtrmCheck(i=i, j=i if j is None else j, x=rec[3] / nrm0,
+                                         vector=np.asarray(dir2cart([rec[1], rec[2], rec[3] / nrm0])).ravel()))
+    tails = [pint_stats.TailCheck(i=temps.index(rec[0]), y=y[temps.index(rec[0])] + rec[3] / nrm0)
+             for rec in ptrm_tail if rec[0] in temps]
+    blab_orient = None
+    for rec in datablock:
+        if "LT-T-I" in str(rec.get(meth_key, "")):
+            try:
+                blab_orient = np.asarray(dir2cart([float(rec[phi_key]), float(rec[theta_key]), 1.])).ravel()
+            except (KeyError, TypeError, ValueError):
+                pass
+            break
+    exp = pint_stats.Experiment(x=x, y=y, temps=np.array(temps), nrm_vectors=nrm_vectors,
+                                trm_vectors=trm_vectors, steps=steps, blab_orient=blab_orient,
+                                ptrm_checks=ptrm, tail_checks=tails)
+    return exp, len(ptrm), len(tails)
+
+
+def PintPars(datablock, araiblock, zijdblock, start, end, accept, **kwargs):
+    """
+    Paleointensity statistics of the Arai segment from step start to step
+    end, under MagIC's names, as pint_stats calculates them (SPD v1.2.0,
+    Paterson et al., 2014).
+
+    Parameters
+    ----------
+    datablock : the specimen's measurements (data model 3: a DataFrame; 2.5: records)
+    araiblock : the Arai data as sortarai returns them
+    zijdblock : the zero-field steps as find_dmag_rec returns them
+    start, end : indices of the first and last Arai points of the segment
+    accept : acceptance criteria; with a beta threshold (int_b_beta or
+        specimen_b_beta) SCAT is tested against it, otherwise SCAT is 't'
+    **kwargs
+        version : 3 for data model 3 keys, otherwise 2.5
+
+    Returns
+    -------
+    pars : dict of the statistics: n, b and its standard error, beta, f,
+        f_vds, g, q, Z (Yu and Tauxe, 2005), DRATS, DRAT, MD (from the tail
+        checks up to the end of the segment), FRAC, GAP-MAX, SCAT, the free
+        PCA direction with its MAD and DANG, the number of pTRM checks, theta,
+        gamma and the curvatures k and k'. The zigzag test of Tauxe and
+        Staudigel (2004) is in zigzag_test, and its method code (SM-FTEST,
+        SM-TTEST) in the method codes. DRATS, DRAT and MD are -1 without any
+        check of their kind and 0 when no check falls in the segment.
+    errcode : 1 when the segment has fewer than three points, otherwise 0
+    """
+    from pmagpy import pint_stats
+    if 'version' in list(kwargs.keys()) and kwargs['version'] == 3:
+        meth_key, beta_key = 'method_codes', 'int_b_beta'
+        temp_key, min_key, max_key = 'treat_temp', 'meas_step_min', 'meas_step_max'
+        phi_key, theta_key = 'treat_dc_field_phi', 'treat_dc_field_theta'
+        datablock = datablock.to_dict('records')
+        n_key, b_key, sigma_key, f_key = 'int_n_measurements', 'int_b', 'int_b_sigma', 'int_f'
+        fvds_key, g_key, q_key = 'int_fvds', 'int_g', 'int_q'
+        z_key, drats_key, drat_key, md_key = 'int_z', 'int_drats', 'int_drat', 'int_md'
+        dec_key, inc_key, mad_key, dang_key = 'dir_dec', 'dir_inc', 'int_mad_free', 'int_dang'
+        ptrm_key, theta_out, gamma_key, delta_key = 'int_n_ptrm', 'int_theta', 'int_gamma', 'int_delta'
+        frac_key, gmax_key, scat_key = 'int_frac', 'int_gmax', 'int_scat'
     else:
-        pars[drats_key] = -1
-        pars[drat_key] = -1
-# and the pTRM tails
-    if len(ptrm_tail) != 0:
-        for trec in ptrm_tail:
-            step = trec[0]
-            for irec in first_I:
-                if irec[0] == step:
-                    break
-            if abs(trec[3]) > dmax:
-                dmax = abs(trec[3])
-        pars[md_key] = (100 * dmax / vds)
+        meth_key, beta_key = 'magic_method_codes', 'specimen_b_beta'
+        temp_key, min_key, max_key = 'treatment_temp', 'measurement_step_min', 'measurement_step_max'
+        phi_key, theta_key = 'treatment_dc_field_phi', 'treatment_dc_field_theta'
+        n_key, b_key, sigma_key, f_key = 'specimen_int_n', 'specimen_b', 'specimen_b_sigma', 'specimen_f'
+        fvds_key, g_key, q_key = 'specimen_fvds', 'specimen_g', 'specimen_q'
+        z_key, drats_key, drat_key, md_key = 'specimen_z', 'specimen_drats', 'specimen_drat', 'specimen_md'
+        dec_key, inc_key, mad_key, dang_key = 'specimen_dec', 'specimen_inc', 'specimen_int_mad', 'specimen_dang'
+        ptrm_key, theta_out, gamma_key, delta_key = 'specimen_int_ptrm_n', 'specimen_theta', 'specimen_gamma', 'specimen_delta'
+        frac_key, gmax_key, scat_key = 'specimen_frac', 'specimen_gmax', 'specimen_scat'
+    first_Z, first_I = araiblock[0], araiblock[1]
+    maxe = min(len(first_Z), len(first_I)) - 1
+    if end == 0 or end > maxe:
+        end = maxe
+    if end - start + 1 <= 2:
+        print("shouldn't be here at all!")
+        return {n_key: end - start + 1}, 1
+    exp, n_checks, n_tails = _pint_experiment(datablock, araiblock, meth_key, temp_key, phi_key, theta_key)
+    threshold = accept.get(beta_key, "") if accept else ""
+    stats = pint_stats.arai_statistics(exp, start, end, float(threshold) if threshold != "" else 0.1)
+    stats.update(pint_stats.directional_statistics(exp, start, end))
+    stats.update(pint_stats.ptrm_check_statistics(exp, start, end))
+    stats.update(pint_stats.tail_check_statistics(exp, start, end))
+
+    def value(name, missing=np.nan):
+        return float(stats[name]) if stats[name] else missing
+
+    pars = {n_key: end - start + 1, b_key: value("b"), sigma_key: value("sigma_b"), beta_key: value("beta"),
+            f_key: value("f"), fvds_key: value("f_vds"), g_key: value("g"), q_key: value("q"),
+            "specimen_rsc": value("R2_corr"), "specimen_ytot": abs(value("Y_int")) * araiblock[0][0][3],
+            z_key: value("Z"), frac_key: value("FRAC"), gmax_key: value("GAP_MAX"),
+            min_key: araiblock[0][start][0], max_key: araiblock[0][end][0],
+            dec_key: value("Dec_Free"), inc_key: value("Inc_Free"), mad_key: value("MAD_Free"),
+            dang_key: value("DANG"), ptrm_key: int(value("n_pTRM", 0)), gamma_key: value("gamma", -1)}
+    pars[drats_key] = value("DRATS", 0.) if n_checks else -1
+    pars[drat_key] = value("DRAT", 0.) if n_checks else -1
+    pars[md_key] = value("MD_VDS", 0.) if n_tails else -1
+    pars["zigzag_test"], pars[meth_key] = _tauxe_staudigel_zigzag(araiblock, zijdblock)
+    if len(araiblock) > 6 and araiblock[6] != "":
+        pars[theta_out] = max([theta[1] for theta in araiblock[6] if pars[min_key] <= theta[0] <= pars[max_key]] + [0])
     else:
-        pars[md_key] = -1
-    pars[min_key] = bstep
-    pars[max_key] = estep
-    pars[dec_key] = PCA["specimen_dec"]
-    pars[inc_key] = PCA["specimen_inc"]
-    pars[mad_key] = PCA["specimen_mad"]
-    pars[dang_key] = PCA["specimen_dang"]
-    pars[ptrm_key] = Nptrm
-# and the ThetaChecks
-    if ThetaChecks != "":
-        t = 0
-        for theta in ThetaChecks:
-            if theta[0] >= bstep and theta[0] <= estep and theta[1] > t:
-                t = theta[1]
-        pars[theta_key] = t
-    else:
-        pars[theta_key] = -1
-# and the DeltaChecks
-    if DeltaChecks != "":
-        d = 0
-        for delta in DeltaChecks:
-            if delta[0] >= bstep and delta[0] <= estep and delta[1] > d:
-                d = delta[1]
-        pars[delta_key]
+        pars[theta_out] = value("theta", -1)
+    if len(araiblock) > 7 and araiblock[7] != "":
+        pars[delta_key] = max([delta[1] for delta in araiblock[7] if pars[min_key] <= delta[0] <= pars[max_key]] + [0])
     else:
         pars[delta_key] = -1
-    pars[gamma_key] = -1
-    if GammaChecks != "":
-        for gamma in GammaChecks:
-            if gamma[0] <= estep:
-                pars['specimen_gamma'] = gamma[1]
-
-    # --------------------------------------------------------------
-    # From here added By Ron Shaar 11-Dec 2012
-    # New parameters defined in Shaar and Tauxe (2012):
-    # FRAC (specimen_frac) - ranges from 0. to 1.
-    # SCAT (specimen_scat) - takes 1/0
-    # gap_max (specimen_gmax) - ranges from 0. to 1.
-    # --------------------------------------------------------------
-
-    # --------------------------------------------------------------
-    # FRAC is similar to Fvds, but the numerator is the vds fraction:
-    # FRAC= [ vds (start,end)] / total vds ]
-    # gap_max= max [ (vector difference) /  vds (start,end)]
-    # --------------------------------------------------------------
-
-    # collect all zijderveld data to arrays and calculate VDS
-
-    z_temperatures = [row[0] for row in zijdblock]
-    zdata = []                # array of zero-fields measurements in Cartezian coordinates
-    # array of vector differences (for vds calculation)
-    vector_diffs = []
-    NRM = zijdblock[0][3]     # NRM
-
-    for k in range(len(zijdblock)):
-        DIR = [zijdblock[k][1], zijdblock[k][2], (zijdblock[k][3] / NRM)]
-        cart = dir2cart(DIR)
-        zdata.append(np.array([cart[0], cart[1], cart[2]]))
-        if k > 0:
-            vector_diffs.append(
-                np.sqrt(sum((np.array(zdata[-2]) - np.array(zdata[-1]))**2)))
-    # last vector difference: from the last point to the origin.
-    vector_diffs.append(np.sqrt(sum(np.array(zdata[-1])**2)))
-    vds = sum(vector_diffs)  # vds calculation
-    zdata = np.array(zdata)
-    vector_diffs = np.array(vector_diffs)
-
-    # calculate the vds within the chosen segment
-    vector_diffs_segment = vector_diffs[zstart:zend]
-    # FRAC calculation
-    FRAC = sum(vector_diffs_segment) / vds
-    pars[frac_key] = FRAC
-
-    # gap_max calculation
-    max_FRAC_gap = max(vector_diffs_segment / sum(vector_diffs_segment))
-    pars[gmax_key] = max_FRAC_gap
-
-    # ---------------------------------------------------------------------
-    # Calculate the "scat box"
-    # all data-points, pTRM checks, and tail-checks, should be inside a "scat box"
-    # ---------------------------------------------------------------------
-
-    # initialization
-    # fail scat due to arai plot data points
-    pars["fail_arai_beta_box_scatter"] = False
-    pars["fail_ptrm_beta_box_scatter"] = False  # fail scat due to pTRM checks
-    pars["fail_tail_beta_box_scatter"] = False  # fail scat due to tail checks
-    pars[scat_key] = "t"  # Pass by default
-
-    # --------------------------------------------------------------
-    # collect all Arai plot data points in arrays
-
-    x_Arai, y_Arai, t_Arai, steps_Arai = [], [], [], []
-    NRMs = araiblock[0]
-    PTRMs = araiblock[1]
-    ptrm_checks = araiblock[2]
-    ptrm_tail = araiblock[3]
-
-    PTRMs_temperatures = [row[0] for row in PTRMs]
-    NRMs_temperatures = [row[0] for row in NRMs]
-    NRM = NRMs[0][3]
-
-    for k in range(len(NRMs)):
-        index_pTRMs = PTRMs_temperatures.index(NRMs[k][0])
-        x_Arai.append(PTRMs[index_pTRMs][3] / NRM)
-        y_Arai.append(NRMs[k][3] / NRM)
-        t_Arai.append(NRMs[k][0])
-        if NRMs[k][4] == 1:
-            steps_Arai.append('ZI')
-        else:
-            steps_Arai.append('IZ')
-    x_Arai = np.array(x_Arai)
-    y_Arai = np.array(y_Arai)
-
-    # --------------------------------------------------------------
-    # collect all pTRM check to arrays
-
-    x_ptrm_check, y_ptrm_check, ptrm_checks_temperatures, = [], [], []
-    x_ptrm_check_starting_point, y_ptrm_check_starting_point, ptrm_checks_starting_temperatures = [], [], []
-
-    for k in range(len(ptrm_checks)):
-        if ptrm_checks[k][0] in NRMs_temperatures:
-            # find the starting point of the pTRM check:
-            for i in range(len(datablock)):
-                rec = datablock[i]
-                if "LT-PTRM-I" in rec[meth_key] and float(rec[temp_key]) == ptrm_checks[k][0]:
-                    starting_temperature = (float(datablock[i - 1][temp_key]))
-                    try:
-                        index = t_Arai.index(starting_temperature)
-                        x_ptrm_check_starting_point.append(x_Arai[index])
-                        y_ptrm_check_starting_point.append(y_Arai[index])
-                        ptrm_checks_starting_temperatures.append(
-                            starting_temperature)
-
-                        index_zerofield = zerofield_temperatures.index(
-                            ptrm_checks[k][0])
-                        x_ptrm_check.append(ptrm_checks[k][3] / NRM)
-                        y_ptrm_check.append(zerofields[index_zerofield][3] / NRM)
-                        ptrm_checks_temperatures.append(ptrm_checks[k][0])
-
-                        break
-                    except:
-                        pass
-
-    x_ptrm_check_starting_point = np.array(x_ptrm_check_starting_point)
-    y_ptrm_check_starting_point = np.array(y_ptrm_check_starting_point)
-    ptrm_checks_starting_temperatures = np.array(
-        ptrm_checks_starting_temperatures)
-    x_ptrm_check = np.array(x_ptrm_check)
-    y_ptrm_check = np.array(y_ptrm_check)
-    ptrm_checks_temperatures = np.array(ptrm_checks_temperatures)
-
-    # --------------------------------------------------------------
-    # collect tail checks to arrays
-
-    x_tail_check, y_tail_check, tail_check_temperatures = [], [], []
-    x_tail_check_starting_point, y_tail_check_starting_point, tail_checks_starting_temperatures = [], [], []
-
-    for k in range(len(ptrm_tail)):
-        if ptrm_tail[k][0] in NRMs_temperatures:
-
-            # find the starting point of the pTRM check:
-            for i in range(len(datablock)):
-                rec = datablock[i]
-                if "LT-PTRM-MD" in rec[meth_key] and float(rec[temp_key]) == ptrm_tail[k][0]:
-                    starting_temperature = (float(datablock[i - 1][temp_key]))
-                    try:
-
-                        index = t_Arai.index(starting_temperature)
-                        x_tail_check_starting_point.append(x_Arai[index])
-                        y_tail_check_starting_point.append(y_Arai[index])
-                        tail_checks_starting_temperatures.append(
-                            starting_temperature)
-
-                        index_infield = infield_temperatures.index(
-                            ptrm_tail[k][0])
-                        x_tail_check.append(infields[index_infield][3] / NRM)
-                        y_tail_check.append((ptrm_tail[k][3] / NRM) + (zerofields[index_infield][3] / NRM))
-                        tail_check_temperatures.append(ptrm_tail[k][0])
-
-                        break
-                    except:
-                        pass
-
-    x_tail_check = np.array(x_tail_check)
-    y_tail_check = np.array(y_tail_check)
-    tail_check_temperatures = np.array(tail_check_temperatures)
-    x_tail_check_starting_point = np.array(x_tail_check_starting_point)
-    y_tail_check_starting_point = np.array(y_tail_check_starting_point)
-    tail_checks_starting_temperatures = np.array(
-        tail_checks_starting_temperatures)
-
-    # --------------------------------------------------------------
-    # collect the chosen segment in the Arai plot to arrays
-
-    x_Arai_segment = x_Arai[start:end + 1]  # chosen segent in the Arai plot
-    y_Arai_segment = y_Arai[start:end + 1]  # chosen segent in the Arai plot
-
-    # --------------------------------------------------------------
-    # collect pTRM checks in segment to arrays
-    # notice, this is different than the conventional DRATS.
-    # for scat calculation we take only the pTRM checks which were carried out
-    # before reaching the highest temperature in the chosen segment
-
-    x_ptrm_check_for_SCAT, y_ptrm_check_for_SCAT = [], []
-    for k in range(len(ptrm_checks_temperatures)):
-        if ptrm_checks_temperatures[k] >= pars[min_key] and ptrm_checks_starting_temperatures <= pars[max_key]:
-            x_ptrm_check_for_SCAT.append(x_ptrm_check[k])
-            y_ptrm_check_for_SCAT.append(y_ptrm_check[k])
-
-    x_ptrm_check_for_SCAT = np.array(x_ptrm_check_for_SCAT)
-    y_ptrm_check_for_SCAT = np.array(y_ptrm_check_for_SCAT)
-
-    # --------------------------------------------------------------
-    # collect Tail checks in segment to arrays
-    # for scat calculation we take only the tail checks which were carried out
-    # before reaching the highest temperature in the chosen segment
-
-    x_tail_check_for_SCAT, y_tail_check_for_SCAT = [], []
-
-    for k in range(len(tail_check_temperatures)):
-        if tail_check_temperatures[k] >= pars[min_key] and tail_checks_starting_temperatures[k] <= pars[max_key]:
-            x_tail_check_for_SCAT.append(x_tail_check[k])
-            y_tail_check_for_SCAT.append(y_tail_check[k])
-
-    x_tail_check_for_SCAT = np.array(x_tail_check_for_SCAT)
-    y_tail_check_for_SCAT = np.array(y_tail_check_for_SCAT)
-
-    # --------------------------------------------------------------
-    # calculate the lines that define the scat box:
-
-    # if threshold value for beta is not defined, then scat cannot be calculated (pass)
-    # in this case, scat pass
-    if beta_key in list(accept.keys()) and accept[beta_key] != "":
-        b_beta_threshold = float(accept[beta_key])
-        b = pars[b_key]             # best fit line
-        cm_x = np.mean(np.array(x_Arai_segment))  # x center of mass
-        cm_y = np.mean(np.array(y_Arai_segment))  # y center of mass
-        a = cm_y - b * cm_x
-
-        # lines with slope = slope +/- 2*(specimen_b_beta)
-
-        two_sigma_beta_threshold = 2 * b_beta_threshold
-        two_sigma_slope_threshold = abs(two_sigma_beta_threshold * b)
-
-        # a line with a  shallower  slope  (b + 2*beta*b) passing through the center of mass
-        # y=a1+b1x
-        b1 = b + two_sigma_slope_threshold
-        a1 = cm_y - b1 * cm_x
-
-        # bounding line with steeper  slope (b - 2*beta*b) passing through the center of mass
-        # y=a2+b2x
-        b2 = b - two_sigma_slope_threshold
-        a2 = cm_y - b2 * cm_x
-
-        # lower bounding line of the 'beta box'
-        # y=intercept1+slop1x
-        slop1 = a1 / (a2 / b2)
-        intercept1 = a1
-
-        # higher bounding line of the 'beta box'
-        # y=intercept2+slop2x
-
-        slop2 = a2 / (a1 / b1)
-        intercept2 = a2
-
-        pars['specimen_scat_bounding_line_high'] = [intercept2, slop2]
-        pars['specimen_scat_bounding_line_low'] = [intercept1, slop1]
-
-        # --------------------------------------------------------------
-        # check if the Arai data points are in the 'box'
-
-        # the two bounding lines
-        ymin = intercept1 + x_Arai_segment * slop1
-        ymax = intercept2 + x_Arai_segment * slop2
-
-        # arrays of "True" or "False"
-        check_1 = y_Arai_segment > ymax
-        check_2 = y_Arai_segment < ymin
-
-        # check if at least one "True"
-        if (sum(check_1) + sum(check_2)) > 0:
-            pars["fail_arai_beta_box_scatter"] = True
-
-        # --------------------------------------------------------------
-        # check if the pTRM checks data points are in the 'box'
-
-        if len(x_ptrm_check_for_SCAT) > 0:
-
-            # the two bounding lines
-            ymin = intercept1 + x_ptrm_check_for_SCAT * slop1
-            ymax = intercept2 + x_ptrm_check_for_SCAT * slop2
-
-            # arrays of "True" or "False"
-            check_1 = y_ptrm_check_for_SCAT > ymax
-            check_2 = y_ptrm_check_for_SCAT < ymin
-
-            # check if at least one "True"
-            if (sum(check_1) + sum(check_2)) > 0:
-                pars["fail_ptrm_beta_box_scatter"] = True
-
-        # --------------------------------------------------------------
-        # check if the tail checks data points are in the 'box'
-
-        if len(x_tail_check_for_SCAT) > 0:
-
-            # the two bounding lines
-            ymin = intercept1 + x_tail_check_for_SCAT * slop1
-            ymax = intercept2 + x_tail_check_for_SCAT * slop2
-
-            # arrays of "True" or "False"
-            check_1 = y_tail_check_for_SCAT > ymax
-            check_2 = y_tail_check_for_SCAT < ymin
-
-            # check if at least one "True"
-            if (sum(check_1) + sum(check_2)) > 0:
-                pars["fail_tail_beta_box_scatter"] = True
-
-        # --------------------------------------------------------------
-        # check if specimen_scat is PASS or FAIL:
-
-        if pars["fail_tail_beta_box_scatter"] or pars["fail_ptrm_beta_box_scatter"] or pars["fail_arai_beta_box_scatter"]:
-            pars[scat_key] = 'f'
-        else:
-            pars[scat_key] = 't'
-    krv_pars=get_curve(araiblock,**kwargs)
-    for key in krv_pars:
-        pars[key]=krv_pars[key]
+    if threshold != "" and stats["SCAT"]:
+        pars[scat_key] = 't' if stats["SCAT"].value else 'f'
+    else:
+        pars[scat_key] = 't'
+    pars.update({'int_k': value("k"), 'int_k_sse': value("SSE"),
+                 'int_k_prime': value("k_prime"), 'int_k_prime_sse': value("SSE_prime")})
     return pars, 0
 
 
