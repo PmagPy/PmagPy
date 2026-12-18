@@ -62,3 +62,15 @@ def test_bounds_on_bad_steps_move_inward_and_short_fits_are_none(jm002a1):
     assert two['dir_n_measurements'] == 2 and np.isnan(two['dir_mad_free'])       # two points fit a line exactly
     plane = pmag.fit_demag_steps(steps, 3, 7, 'DE-BFP')
     assert np.isnan(plane['dir_dang']) and plane['method_codes'] == 'DA-DIR:DE-BFP:LP-DIR-AF'
+
+
+def test_plane_best_fit_vectors_lie_on_their_circles():
+    records = [{'dir_dec': 10., 'dir_inc': 50., 'dir_type': 'l'}, {'dir_dec': 15., 'dir_inc': 45., 'dir_type': 'l'},
+               {'dir_dec': 100., 'dir_inc': 0., 'dir_type': 'p'}]
+    (dec, inc), = pmag.plane_best_fit_vectors(records)
+    assert abs(pmag.angle([dec, inc], [100., 0.])[0] - 90.) < 1e-6            # on the plane's great circle
+    assert pmag.angle([dec, inc], [12., 48.])[0] < 30.                           # the point nearest the lines
+    alone = [{'dir_dec': 0., 'dir_inc': 0., 'dir_type': 'p', 'end_dec': 90., 'end_inc': 10.}]
+    (dec, inc), = pmag.plane_best_fit_vectors(alone)
+    assert abs(pmag.angle([dec, inc], [0., 0.])[0] - 90.) < 1e-6 and pmag.angle([dec, inc], [90., 10.])[0] < 1e-6
+    assert pmag.plane_best_fit_vectors(records[:2]) == []

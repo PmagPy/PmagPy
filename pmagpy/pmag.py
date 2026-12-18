@@ -3783,6 +3783,37 @@ def _demag_number(value, default=np.nan):
         return default
 
 
+
+def plane_best_fit_vectors(records):
+    """
+    The best-fit vectors of the planes of a set of directions (McFadden and
+    McElhinny, 1988): the point of each plane's great circle that the
+    combined mean of lines and planes places its direction at (dolnp's bfv).
+    A plane alone has no mean to converge on: its vector is the point of its
+    circle closest to the direction dolnp starts from (lnp_start_vector: its
+    last demagnetization step, end_dec/end_inc, or its stored best-fit
+    vector).
+
+    Parameters
+    ----------
+    records : list of dicts with dir_dec, dir_inc and dir_type ('l' or 'p'),
+        and, where known, end_dec/end_inc or dir_bfv_dec/dir_bfv_inc
+
+    Returns
+    -------
+    list of (dec, inc), one per plane in the order of records; empty without a plane
+    """
+    if not records:
+        return []
+    if len(records) == 1:
+        rec = records[0]
+        if rec.get('dir_type') != 'p':
+            return []
+        pole = dir2cart([float(rec['dir_dec']), float(rec['dir_inc']), 1.0])
+        dec, inc = cart2dir(vclose(pole, lnp_start_vector(records)))[:2]
+        return [(float(dec), float(inc))]
+    return [(float(dec), float(inc)) for dec, inc in dolnp(records, 'dir_type', numeric=True)['bfv']]
+
 def demag_display_value(value, unit, treat_type=''):
     """
     A treatment in the units it is shown in: mT for an AF field (T), degrees C
