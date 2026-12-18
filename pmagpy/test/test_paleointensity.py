@@ -370,7 +370,7 @@ class TestMeasurementQuality:
         notes = small.set_step_quality(name, int(nrm_rows["sequence"].iloc[0]), "b")
         arai = small.specimens[name].arai
         assert arai is not None and arai.n >= 2
-        assert any("normalise" in n for n in notes)
+        assert any("normalize" in n for n in notes)
 
     def test_flagging_everything_is_reported_and_does_not_crash(self, small):
         name = small.specimen_names[0]

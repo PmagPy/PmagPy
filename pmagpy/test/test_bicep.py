@@ -149,7 +149,7 @@ class TestSamplers:
             calls["n"] += 1
             return calls["n"] > 20
         result = bicep.run(curved_site(), method="mcmc", seed=1, cancel=cancel)
-        assert any("cancelled" in w for w in result.warnings)
+        assert any("canceled" in w for w in result.warnings)
 
     def test_progress_is_reported(self):
         seen = []
