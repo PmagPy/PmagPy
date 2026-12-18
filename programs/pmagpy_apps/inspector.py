@@ -31,19 +31,22 @@ from __future__ import annotations
 import html
 import os
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 
 import numpy as np
 import pandas as pd
 import panel as pn
 
-from pmagpy import anisotropy
+from pmagpy import anisotropy, pmag
 from pmagpy import demag as dc
 from pmagpy import magic_metadata as mm
 from pmagpy import magic_project as mp
 from pmagpy.paleointensity import PintData
-from pmagpy.pmagplotlib_interactive import (AraiPlot, Curve, DecayPlot, StepEqualAreaPlot, ZijderveldPlot, curve_figure,
-                                            curves, decay_curves, eigenvector_net, first_directions, first_moments)
+from bokeh.models import BasicTickFormatter, ColumnDataSource, HoverTool, LogTicker, LogTickFormatter, TapTool
+from bokeh.plotting import figure
+from pmagpy.pmagplotlib_interactive import (COORD_COLUMNS, AraiPlot, Curve, DecayPlot, StepEqualAreaPlot,
+                                            ZijderveldPlot, curve_figure, curves, eigenvector_net, net_figure,
+                                            style_figure)
 from pmagpy_panel.logger import StepLogger, step_rows
 from pmagpy_panel.theme import MUTED_STYLE, ComponentColors
 from pmagpy_panel.widgets import Hotkeys, LayoutHold
@@ -60,6 +63,99 @@ MAX_TEMP_C = 800.0           # well past hematite's 680; magnetite's 580 given i
 MOMENT_RANGE = (1e-13, 1e-2)     # Am²: below a SQUID magnetometer's noise; far above a standard specimen of basalt
 MAX_NOTES = 12
 MODE_WIDTH = 125
+
+
+# ---------------------------------------------------------------------------
+# Every specimen of a study at once (the inspector's overview figures)
+# ---------------------------------------------------------------------------
+CURVE_COLOR = "#1f4e9c"
+DIRECTION_COLOR = "#2b2b2b"
+AXIS = {"T": "AF field (mT)", "K": "temperature (°C)", "J": "microwave energy (J)"}
+
+
+def _on_tap(source: ColumnDataSource, pick: Callable[[str], None]) -> None:
+    def chosen(attr, old, new):
+        if new:
+            name = source.data["name"][new[0]]
+            source.selected.indices = []
+            pick(name)
+    source.selected.on_change("indices", chosen)
+
+
+def first_directions(specimens: dict, coord: int, pick: Callable[[str], None], size: int = 340):
+    """The direction of every specimen's first good step, usually the NRM: filled down, open up."""
+    names, decs, incs = [], [], []
+    for name, spec in specimens.items():
+        good = spec.steps[spec.steps["quality"] == "g"]
+        if len(good) and spec.has_coord(coord):
+            dec_col, inc_col = COORD_COLUMNS[coord]
+            names.append(name)
+            decs.append(float(good[dec_col].iloc[0]))
+            incs.append(float(good[inc_col].iloc[0]))
+    fig = net_figure(None, size, tools="tap")
+    x, y = pmag.dimap_V(decs, incs).T
+    source = ColumnDataSource(dict(x=x, y=y, name=names, dec=decs, inc=incs,
+                                   fill=["white" if i < 0 else DIRECTION_COLOR for i in incs]))
+    points = fig.scatter("x", "y", source=source, size=8, fill_color="fill", line_color=DIRECTION_COLOR, fill_alpha=0.75,
+                         nonselection_fill_alpha=0.75, nonselection_line_alpha=1.0)
+    fig.add_tools(HoverTool(renderers=[points], tooltips=[("", "@name"), ("dec, inc", "@dec{0.0}, @inc{0.0}")]))
+    _on_tap(source, pick)
+    return fig
+
+
+def decay_curves(specimens: dict, pick: Callable[[str], None], width: int = 350, height: int = 300) -> List:
+    """M/M₀ against treatment for every specimen's good steps, a figure for each kind of treatment."""
+    figures = []
+    units = list(dict.fromkeys(u for spec in specimens.values() for u in spec.steps["treat_unit"] if u))
+    for unit in units:
+        names, xs, ys = [], [], []
+        for name, spec in specimens.items():
+            steps = spec.steps[(spec.steps["quality"] == "g") & (spec.steps["treat_unit"] == unit)]
+            if len(steps) > 1:
+                names.append(name)
+                xs.append(steps["treat_display"].tolist())
+                ys.append(steps["moment_norm"].tolist())
+        if not names:
+            continue
+        fig = figure(width=width, height=height, tools="box_zoom,wheel_zoom,pan,reset,save", active_drag="box_zoom",
+                     x_axis_label=AXIS.get(unit, f"treatment ({unit})"), y_axis_label="M / M₀", sizing_mode="fixed",
+                     name="decay_curves")
+        style_figure(fig)
+        fig.toolbar.autohide, fig.toolbar.logo = True, None
+        source = ColumnDataSource(dict(xs=xs, ys=ys, name=names))
+        lines = fig.multi_line("xs", "ys", source=source, color=CURVE_COLOR, line_width=1.2,
+                               line_alpha=max(0.2, min(0.8, 12 / len(names))), nonselection_line_alpha=0.3,
+                               hover_line_color="#c8102e", hover_line_alpha=1.0)
+        fig.add_tools(HoverTool(renderers=[lines], tooltips=[("", "@name")]), TapTool(renderers=[lines]))
+        _on_tap(source, pick)
+        figures.append(fig)
+    return figures
+
+
+def first_moments(specimens: dict, pick: Callable[[str], None], unit: str = "Am²", width: int = 350,
+            height: int = 300):
+    """The first step's moment of every specimen, in the order of the measurements, on a logarithmic axis.
+
+    The axis spans two decades at least, so that a study's ordinary spread looks ordinary.
+    """
+    found = [(name, spec.nrm) for name, spec in specimens.items() if np.isfinite(spec.nrm) and spec.nrm > 0]
+    logs = np.log10([m for _, m in found]) if found else np.array([0.0])
+    pad = max(0.1, (2 - np.ptp(logs)) / 2)
+    fig = figure(width=width, height=height, y_axis_type="log", y_range=(10 ** (logs.min() - pad), 10 ** (logs.max() + pad)),
+                 tools="tap,box_zoom,wheel_zoom,pan,reset,save",
+                 active_drag="box_zoom", x_axis_label="specimen, in the order measured", y_axis_label=f"first step ({unit})",
+                 sizing_mode="fixed", name="first_moments")
+    style_figure(fig)
+    fig.toolbar.autohide, fig.toolbar.logo = True, None
+    fig.xaxis.formatter = BasicTickFormatter()
+    ticker = LogTicker(mantissas=[1], num_minor_ticks=10)           # a label per decade
+    fig.yaxis.ticker, fig.yaxis.formatter = ticker, LogTickFormatter(ticker=ticker)
+    source = ColumnDataSource(dict(x=list(range(1, len(found) + 1)), y=[m for _, m in found], name=[n for n, _ in found]))
+    points = fig.scatter("x", "y", source=source, size=7, color=CURVE_COLOR, alpha=0.8, nonselection_alpha=0.8)
+    fig.add_tools(HoverTool(renderers=[points], tooltips=[("", "@name"), (unit, "@y{0.00e+0}")]))
+    _on_tap(source, pick)
+    return fig
+
 
 
 # ----- the data --------------------------------------------------------------------------------------

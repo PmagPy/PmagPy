@@ -16,10 +16,9 @@ after another with ``update``, as the PmagPy applications do.
 From a notebook, for one specimen of a MagIC measurements table::
 
     from bokeh.io import output_notebook, show
-    from pmagpy import demag, pmagplotlib_interactive as pmagplotlib_i
+    from pmagpy import pmagplotlib_interactive as pmagplotlib_i
     output_notebook()
-    data = demag.DemagData.from_directory("data_files/3_0/McMurdo")
-    show(pmagplotlib_i.plot_zed(data.specimens["mc01f"]))
+    show(pmagplotlib_i.plot_zed(steps))      # a specimen's step table (dec_s, inc_s, moment, treatment ...)
 
 Bokeh is optional for PmagPy, and needed for this module alone
 (``pip install bokeh``). matplotlib's pyplot is not imported.
@@ -42,12 +41,160 @@ try:
 except ImportError as err:
     raise ImportError("bokeh is required for interactive plotting. Install it with: pip install bokeh") from err
 
-from pmagpy import demag as dc
-from pmagpy import magic_metadata as mm
-from pmagpy import magic_project as mp
-from pmagpy import paleointensity as pint
 from pmagpy import pint_stats as ps
 from pmagpy import pmag
+
+#: MagIC's codes for the coordinate systems (dir_tilt_correction), and the step-table columns of each
+COORD_SPECIMEN, COORD_GEOGRAPHIC, COORD_TILT = -1, 0, 100
+COORD_NAMES = {COORD_SPECIMEN: "specimen", COORD_GEOGRAPHIC: "geographic", COORD_TILT: "tilt-corrected"}
+COORD_COLUMNS = {COORD_SPECIMEN: ("dec_s", "inc_s"),
+                 COORD_GEOGRAPHIC: ("dec_g", "inc_g"),
+                 COORD_TILT: ("dec_t", "inc_t")}
+KELVIN_OFFSET = 273.0
+INTENSITY_COLUMNS = ("magn_moment", "magn_volume", "magn_mass", "magn_uncal")
+
+
+# ---------------------------------------------------------------------------
+# Drawing geometry of a step table
+# ---------------------------------------------------------------------------
+def projection_rotation(spec: "SpecimenData", coord: int, mode: str = "nrm",
+                        fit_dec: Optional[float] = None) -> float:
+    """Declination mapped onto the Zijderveld x axis for a projection mode."""
+    if mode == "ns":
+        return 0.0
+    if mode == "ew":
+        return 90.0
+    if mode == "fit" and fit_dec is not None and not np.isnan(fit_dec):
+        return float(fit_dec)
+    dec_col = COORD_COLUMNS[coord][0]
+    return float(spec.steps[dec_col].iloc[0])
+
+
+def axis_labels(coord: int, mode: str, rotation: float = 0.0) -> dict:
+    """Axis-end labels for a Zijderveld diagram.
+
+    Returns a dict with keys ``right``, ``left`` (ends of the x axis),
+    ``top_h``/``bottom_h`` (horizontal projection, y axis) and
+    ``top_v``/``bottom_v`` (vertical projection). Follows the legacy
+    convention that E/S and Down plot towards the bottom.
+    """
+    if coord == COORD_SPECIMEN:
+        if mode == "ns":
+            return dict(right="x", left="−x", top_h="−y", bottom_h="y", top_v="−z (up)", bottom_v="z (down)")
+        if mode == "ew":
+            return dict(right="y", left="−y", top_h="x", bottom_h="−x", top_v="−z (up)", bottom_v="z (down)")
+        return dict(right=f"x′ ({rotation:.0f}°)", left="", top_h="", bottom_h="y′", top_v="up", bottom_v="down")
+    if mode == "ns":
+        return dict(right="N", left="S", top_h="W", bottom_h="E", top_v="Up", bottom_v="Down")
+    if mode == "ew":
+        return dict(right="E", left="W", top_h="N", bottom_h="S", top_v="Up", bottom_v="Down")
+    return dict(right=f"N′ ({rotation:.0f}°)", left="", top_h="", bottom_h="E′", top_v="Up", bottom_v="Down")
+
+
+def cartesian(steps: pd.DataFrame, coord: int = COORD_SPECIMEN, normalize: bool = True,
+              rotation_dec: float = 0.0) -> np.ndarray:
+    """Return an (n, 3) array of x, y, z for the steps in the given coordinates.
+
+    Args:
+        steps: step table (or a slice of one) from ``SpecimenData.steps``.
+        coord: -1, 0 or 100 (MagIC dir_tilt_correction code).
+        normalize: divide moments by the NRM (first step of the full table),
+            so that vectors are dimensionless. When ``steps`` is a slice the
+            ``moment_norm`` column is used, which was normalised on load.
+        rotation_dec: declination to put on the x axis.
+
+    Returns:
+        ndarray of shape (n, 3); rows are NaN where the coordinate system is
+        unavailable.
+    """
+    dec_col, inc_col = COORD_COLUMNS[coord]
+    if dec_col not in steps.columns:
+        return np.full((len(steps), 3), np.nan)
+    mags = steps["moment_norm"].values if normalize else steps["moment"].values
+    di = np.column_stack([steps[dec_col].values - rotation_dec, steps[inc_col].values, mags])
+    if len(di) == 0:
+        return np.zeros((0, 3))
+    return np.asarray(pmag.dir2cart(di), dtype=float).reshape(-1, 3)
+
+
+def zijderveld_xy(steps: pd.DataFrame, coord: int = COORD_SPECIMEN,
+                  rotation_dec: float = 0.0) -> pd.DataFrame:
+    """Orthogonal (Zijderveld) projection of a specimen's steps.
+
+    Follows the convention of the legacy Demag GUI: ``x`` is the (optionally
+    rotated) north component, ``y_h`` is minus east (horizontal projection,
+    red circles) and ``y_v`` is minus down (vertical projection, blue squares),
+    so that east and down both plot toward the bottom of the diagram.
+
+    Returns:
+        DataFrame with columns sequence, label, quality, x, y_h, y_v.
+    """
+    cart = cartesian(steps, coord, rotation_dec=rotation_dec)
+    out = pd.DataFrame({
+        "sequence": steps["sequence"].values,
+        "label": steps["label"].values,
+        "quality": steps["quality"].values,
+        "x": cart[:, 0],
+        "y_h": -cart[:, 1],
+        "y_v": -cart[:, 2],
+    })
+    return out
+
+
+def great_circle_xy(pole_dec: float, pole_inc: float, npts: int = 181,
+                    hemisphere: str = "lower") -> tuple[np.ndarray, np.ndarray]:
+    """Equal-area coordinates of one hemisphere's half of the great circle whose pole is (dec, inc).
+
+    Each half is returned as one continuous run of points, so that it can be
+    drawn as one line: the lower half solid and the upper half dashed, by the
+    convention of equal-area nets. A plane's direction may lie on either half
+    (a best-fit vector pointing up lies on the upper one).
+
+    Args:
+        hemisphere: 'lower' (inclination >= 0) or 'upper' (inclination <= 0).
+    """
+    decs, incs = pmag.circ(pole_dec, pole_inc, 90.0, npts=npts)
+    decs, incs = np.asarray(decs, dtype=float), np.asarray(incs, dtype=float)
+    keep = incs >= 0 if hemisphere == "lower" else incs <= 0
+    if keep.sum() == 0:
+        if hemisphere != "lower":
+            return np.array([]), np.array([])
+        keep = ~keep
+        incs = -incs
+        decs = (decs + 180.0) % 360.0
+    elif not keep.all():
+        # start at the beginning of the run, so that a half that wraps past the end of the array is one line
+        start = int(np.flatnonzero(keep & ~np.roll(keep, 1))[0])
+        decs, incs, keep = np.roll(decs, -start), np.roll(incs, -start), np.roll(keep, -start)
+    x, y = pmag.dimap_V(decs[keep], incs[keep]).T
+    return x, y
+
+
+def fit_line_segment(result: DirectionResult, spec: SpecimenData, coord: int,
+                     rotation_dec: float = 0.0) -> Optional[pd.DataFrame]:
+    """End points of a best-fit line for drawing on a Zijderveld diagram.
+
+    The line lies where ``pmag.fit_line_position`` puts it and spans the
+    fitted steps projected onto it (with the origin, for a line with the origin).
+
+    Returns:
+        DataFrame with two rows (x, y_h, y_v) or None for plane fits. The
+        rows are ordered along the fitted direction (row 0 -> row 1 points the
+        way ``dir_dec``/``dir_inc`` does: the vector removed between the bounds),
+        so an arrowhead belongs at row 1 in both projections.
+    """
+    if result.direction_type != "l":
+        return None
+    fitted = spec.steps.iloc[result.imin:result.imax + 1]
+    fitted = fitted[fitted["quality"] == "g"]
+    if len(fitted) == 0:
+        return None
+    centre, direction, along = pmag.fit_line_position(cartesian(fitted, coord, rotation_dec=rotation_dec),
+                                                      result.dir_dec - rotation_dec, result.dir_inc, result.fit_type)
+    if result.fit_type == "DE-BFL-O":
+        along = np.append(along, -centre @ direction)
+    ends = centre + np.outer([along.min(), along.max()], direction)
+    return pd.DataFrame({"x": ends[:, 0], "y_h": -ends[:, 1], "y_v": -ends[:, 2]})
 
 
 # ---------------------------------------------------------------------------
@@ -371,7 +518,7 @@ class ZijderveldPlot:
         if key != self._view_key:
             self._view_key = key
             self.reset_view()
-        z = dc.zijderveld_xy(spec.steps, coord, rotation_dec=rotation)
+        z = zijderveld_xy(spec.steps, coord, rotation_dec=rotation)
         good = (z["quality"] == "g").values
         text = z["label"].astype(str).copy()
         if label_every == 0:
@@ -395,7 +542,7 @@ class ZijderveldPlot:
                 x, y_h, y_v = self._xy
                 for i in (res.imin, res.imax):
                     bx += [x[i], x[i]]; by += [y_h[i], y_v[i]]; bcol += [color, color]
-            seg = dc.fit_line_segment(res, spec, coord, rotation_dec=rotation) if res is not None else None
+            seg = fit_line_segment(res, spec, coord, rotation_dec=rotation) if res is not None else None
             if seg is None:
                 continue
             for ycol in ("y_h", "y_v"):
@@ -408,7 +555,7 @@ class ZijderveldPlot:
         self.fits.data = dict(xs=xs, ys=ys, color=cols, name=names, width=widths)
         self.heads.data = dict(x=hx, y=hy, angle=hang, color=hcol)
         self.bounds.data = dict(x=bx, y=by, color=bcol)
-        labels = dc.axis_labels(coord, projection, rotation)
+        labels = axis_labels(coord, projection, rotation)
         self.lbl_right.text = labels["right"]
         self.lbl_left.text = labels["left"]
         self.lbl_bottom_h.text = labels["bottom_h"]
@@ -476,7 +623,7 @@ class StepEqualAreaPlot:
         self.src.selected.on_change("indices", handler)
 
     def update(self, spec, fits, coord):
-        dec_col, inc_col = dc.COORD_COLUMNS[coord]
+        dec_col, inc_col = COORD_COLUMNS[coord]
         steps = spec.steps
         x, y = pmag.dimap_V(steps[dec_col], steps[inc_col]).T
         fill = np.array(["#2b2b2b"] * len(steps), dtype=object)
@@ -503,9 +650,9 @@ class StepEqualAreaPlot:
             dline.append(color if up else "#2b2b2b")
             dwidth.append(2.0 if up else 0.6)
             if res.direction_type == "p":
-                gx, gy = dc.great_circle_xy(res.dir_dec, res.dir_inc)
+                gx, gy = great_circle_xy(res.dir_dec, res.dir_inc)
                 gxs.append(list(gx)); gys.append(list(gy)); gcol.append(color)
-                ux, uy = dc.great_circle_xy(res.dir_dec, res.dir_inc, hemisphere="upper")
+                ux, uy = great_circle_xy(res.dir_dec, res.dir_inc, hemisphere="upper")
                 uxs.append(list(ux)); uys.append(list(uy))
         self.dirs.data = dict(x=dx, y=dy, fill=dfill, line=dline, width=dwidth, name=names, inc=dinc)
         self.circles.data = dict(xs=gxs, ys=gys, color=gcol)
@@ -588,12 +735,34 @@ class DecayPlot:
                                                                                          f"treatment ({spec.unit})")
 
 
+class _StepTable:
+    """A step table alone, with what the specimen plots ask of a specimen."""
+
+    def __init__(self, steps: pd.DataFrame, name: str = ""):
+        self.steps, self.name = steps, name
+
+    @property
+    def nrm(self) -> float:
+        return float(self.steps["moment"].iloc[0]) if len(self.steps) else np.nan
+
+    @property
+    def unit(self) -> str:
+        return ":".join(sorted(u for u in self.steps["treat_unit"].unique() if u))
+
+    def has_coord(self, coord: int) -> bool:
+        dec_col, _ = COORD_COLUMNS[coord]
+        return bool(dec_col in self.steps.columns and self.steps[dec_col].notna().any())
+
+    def available_coords(self) -> list:
+        return [c for c in (COORD_SPECIMEN, COORD_GEOGRAPHIC, COORD_TILT) if self.has_coord(c)]
+
+
 def plot_zed(spec, coord: Optional[int] = None, fits=(), projection: str = "nrm"):
     """One specimen's Zijderveld diagram, equal-area net and decay curve side by side, as ``pmagplotlib.plot_zed`` draws them.
 
     Args:
-        spec: a :class:`pmagpy.demag.SpecimenData`, or a table of steps as ``pmagpy.demag.build_step_table`` makes
-            one from a specimen's rows of a measurements table.
+        spec: a specimen with ``name``, ``steps``, ``nrm``, ``has_coord`` and ``available_coords`` (as the
+            PmagPy applications read one), or its table of steps alone.
         coord: -1 (specimen), 0 (geographic) or 100 (tilt-corrected coordinates); the specimen's best by default.
         fits: fits to draw, each ``(component, result, colour)`` with ``result`` from ``DemagData.fit``.
         projection: what the horizontal axis is: ``"nrm"`` (the NRM declination), ``"ns"`` or ``"ew"``.
@@ -601,107 +770,15 @@ def plot_zed(spec, coord: Optional[int] = None, fits=(), projection: str = "nrm"
         a Bokeh layout, for ``bokeh.io.show``.
     """
     if isinstance(spec, pd.DataFrame):
-        spec = dc.SpecimenData(name="", sample="", site="", location="", steps=spec)
+        spec = _StepTable(spec)
     coord = max(spec.available_coords()) if coord is None else coord
     if not spec.has_coord(coord):
-        raise ValueError(f"{spec.name or 'the specimen'} has no {dc.COORD_NAMES[coord]} coordinates")
+        raise ValueError(f"{spec.name or 'the specimen'} has no {COORD_NAMES[coord]} coordinates")
     zijderveld, net, decay = ZijderveldPlot(), StepEqualAreaPlot(size=270), DecayPlot(size=270, frame_height=130)
-    zijderveld.update(spec, fits, coord, dc.projection_rotation(spec, coord, projection), -1, projection)
+    zijderveld.update(spec, fits, coord, projection_rotation(spec, coord, projection), -1, projection)
     net.update(spec, fits, coord)
     decay.update(spec, fits)
     return layouts.row(zijderveld.fig, layouts.column(net.fig, decay.fig))
-
-
-# ---------------------------------------------------------------------------
-# Every specimen of a study at once
-# ---------------------------------------------------------------------------
-CURVE_COLOR = "#1f4e9c"
-DIRECTION_COLOR = "#2b2b2b"
-AXIS = {"T": "AF field (mT)", "K": "temperature (°C)", "J": "microwave energy (J)"}
-
-
-def _on_tap(source: ColumnDataSource, pick: Callable[[str], None]) -> None:
-    def chosen(attr, old, new):
-        if new:
-            name = source.data["name"][new[0]]
-            source.selected.indices = []
-            pick(name)
-    source.selected.on_change("indices", chosen)
-
-
-def first_directions(specimens: Dict[str, dc.SpecimenData], coord: int, pick: Callable[[str], None], size: int = 340):
-    """The direction of every specimen's first good step, usually the NRM: filled down, open up."""
-    names, decs, incs = [], [], []
-    for name, spec in specimens.items():
-        good = spec.steps[spec.steps["quality"] == "g"]
-        if len(good) and spec.has_coord(coord):
-            dec_col, inc_col = dc.COORD_COLUMNS[coord]
-            names.append(name)
-            decs.append(float(good[dec_col].iloc[0]))
-            incs.append(float(good[inc_col].iloc[0]))
-    fig = net_figure(None, size, tools="tap")
-    x, y = pmag.dimap_V(decs, incs).T
-    source = ColumnDataSource(dict(x=x, y=y, name=names, dec=decs, inc=incs,
-                                   fill=["white" if i < 0 else DIRECTION_COLOR for i in incs]))
-    points = fig.scatter("x", "y", source=source, size=8, fill_color="fill", line_color=DIRECTION_COLOR, fill_alpha=0.75,
-                         nonselection_fill_alpha=0.75, nonselection_line_alpha=1.0)
-    fig.add_tools(HoverTool(renderers=[points], tooltips=[("", "@name"), ("dec, inc", "@dec{0.0}, @inc{0.0}")]))
-    _on_tap(source, pick)
-    return fig
-
-
-def decay_curves(specimens: Dict[str, dc.SpecimenData], pick: Callable[[str], None], width: int = 350, height: int = 300) -> List:
-    """M/M₀ against treatment for every specimen's good steps, a figure for each kind of treatment."""
-    figures = []
-    units = list(dict.fromkeys(u for spec in specimens.values() for u in spec.steps["treat_unit"] if u))
-    for unit in units:
-        names, xs, ys = [], [], []
-        for name, spec in specimens.items():
-            steps = spec.steps[(spec.steps["quality"] == "g") & (spec.steps["treat_unit"] == unit)]
-            if len(steps) > 1:
-                names.append(name)
-                xs.append(steps["treat_display"].tolist())
-                ys.append(steps["moment_norm"].tolist())
-        if not names:
-            continue
-        fig = figure(width=width, height=height, tools="box_zoom,wheel_zoom,pan,reset,save", active_drag="box_zoom",
-                     x_axis_label=AXIS.get(unit, f"treatment ({unit})"), y_axis_label="M / M₀", sizing_mode="fixed",
-                     name="decay_curves")
-        style_figure(fig)
-        fig.toolbar.autohide, fig.toolbar.logo = True, None
-        source = ColumnDataSource(dict(xs=xs, ys=ys, name=names))
-        lines = fig.multi_line("xs", "ys", source=source, color=CURVE_COLOR, line_width=1.2,
-                               line_alpha=max(0.2, min(0.8, 12 / len(names))), nonselection_line_alpha=0.3,
-                               hover_line_color="#c8102e", hover_line_alpha=1.0)
-        fig.add_tools(HoverTool(renderers=[lines], tooltips=[("", "@name")]), TapTool(renderers=[lines]))
-        _on_tap(source, pick)
-        figures.append(fig)
-    return figures
-
-
-def first_moments(specimens: Dict[str, dc.SpecimenData], pick: Callable[[str], None], unit: str = "Am²", width: int = 350,
-            height: int = 300):
-    """The first step's moment of every specimen, in the order of the measurements, on a logarithmic axis.
-
-    The axis spans two decades at least, so that a study's ordinary spread looks ordinary.
-    """
-    found = [(name, spec.nrm) for name, spec in specimens.items() if np.isfinite(spec.nrm) and spec.nrm > 0]
-    logs = np.log10([m for _, m in found]) if found else np.array([0.0])
-    pad = max(0.1, (2 - np.ptp(logs)) / 2)
-    fig = figure(width=width, height=height, y_axis_type="log", y_range=(10 ** (logs.min() - pad), 10 ** (logs.max() + pad)),
-                 tools="tap,box_zoom,wheel_zoom,pan,reset,save",
-                 active_drag="box_zoom", x_axis_label="specimen, in the order measured", y_axis_label=f"first step ({unit})",
-                 sizing_mode="fixed", name="first_moments")
-    style_figure(fig)
-    fig.toolbar.autohide, fig.toolbar.logo = True, None
-    fig.xaxis.formatter = BasicTickFormatter()
-    ticker = LogTicker(mantissas=[1], num_minor_ticks=10)           # a label per decade
-    fig.yaxis.ticker, fig.yaxis.formatter = ticker, LogTickFormatter(ticker=ticker)
-    source = ColumnDataSource(dict(x=list(range(1, len(found) + 1)), y=[m for _, m in found], name=[n for n, _ in found]))
-    points = fig.scatter("x", "y", source=source, size=7, color=CURVE_COLOR, alpha=0.8, nonselection_alpha=0.8)
-    fig.add_tools(HoverTool(renderers=[points], tooltips=[("", "@name"), (unit, "@y{0.00e+0}")]))
-    _on_tap(source, pick)
-    return fig
 
 
 # ---------------------------------------------------------------------------
@@ -841,7 +918,7 @@ class AraiPlot:
             return
         scale = arai.y[0] if (normalize and arai.y[0]) else 1.0
         x, y = arai.x / scale, arai.y / scale
-        labels = [f"{t - pint.KELVIN_OFFSET:.0f}" for t in arai.temps]
+        labels = [f"{t - KELVIN_OFFSET:.0f}" for t in arai.temps]
         labels[0] = "NRM"
         inside = set(range(bounds[0], bounds[1] + 1)) if bounds else set()
         steps = list(arai.steps)
@@ -872,7 +949,7 @@ class AraiPlot:
                 if len(where):
                     bx.append(float(x[where[0]]))
                     by.append(float(y[where[0]]))
-                    bl.append(f"{temp - pint.KELVIN_OFFSET:.0f}°C flagged bad")
+                    bl.append(f"{temp - KELVIN_OFFSET:.0f}°C flagged bad")
             self.bad.data = dict(x=bx, y=by, label=bl)
 
         if show_checks:
@@ -921,11 +998,11 @@ class AraiPlot:
                 py.append(cy)
                 xs.append([ox, cx])
                 ys.append([oy, cy])
-                temp = arai.temps[chk.i] - pint.KELVIN_OFFSET
+                temp = arai.temps[chk.i] - KELVIN_OFFSET
                 if kind == "tail":
                     labels.append(f"tail check to {temp:.0f}°C")
                 else:
-                    peak = arai.temps[chk.j] - pint.KELVIN_OFFSET
+                    peak = arai.temps[chk.j] - KELVIN_OFFSET
                     labels.append(f"{'pTRM' if kind == 'ptrm' else 'additivity'} check to "
                                   f"{temp:.0f}°C after {peak:.0f}°C")
             return dict(x=px, y=py, xs=xs, ys=ys, label=labels)
@@ -987,7 +1064,7 @@ def eigenvector_net(tensors: pd.DataFrame, size: int = TENSOR_NET_SIZE, title: s
 # ---------------------------------------------------------------------------
 #: what an experiment can vary, the likelier first where two vary as much
 VARIED = ("meas_field_dc", "meas_temp", "treat_dc_field", "treat_ac_field", "treat_temp", "meas_freq", "meas_field_ac")
-MEASURED = mp.INTENSITY_COLUMNS + ("susc_chi_mass", "susc_chi_volume", "susc_chi_mole")
+MEASURED = INTENSITY_COLUMNS + ("susc_chi_mass", "susc_chi_volume", "susc_chi_mole")
 MIN_POINTS = 3
 HOT = 320.0            # kelvin: a run that goes above this is read in degrees C, one that stays below in K
 
@@ -1011,8 +1088,22 @@ def _numbers(rows: pd.DataFrame, column: str) -> np.ndarray:
 
 
 def _label(column: str) -> str:
-    col = mm.column("measurements", column)
-    return col.title if col else column
+    """A measurements column's label with its unit, from the MagIC data model: "Magnetic Moment (Am^2)"."""
+    model = _measurement_model()
+    if column not in model.index:
+        return column
+    label, unit = model.loc[column, "label"], model.loc[column, "unit"]
+    return f"{label} ({unit})" if isinstance(unit, str) and unit else label
+
+
+_MODEL: dict = {}
+
+
+def _measurement_model() -> pd.DataFrame:
+    if "measurements" not in _MODEL:
+        from pmagpy import data_model3
+        _MODEL["measurements"] = data_model3.DataModel(offline=True).dm["measurements"]
+    return _MODEL["measurements"]
 
 
 def curve_of(rows: pd.DataFrame, specimen: str = "", experiment: str = "") -> Optional[Curve]:
@@ -1031,7 +1122,7 @@ def curve_of(rows: pd.DataFrame, specimen: str = "", experiment: str = "") -> Op
         return None
     x, label = _numbers(rows, varied), _label(varied)
     if varied.endswith("temp") and np.nanmax(x) > HOT:
-        x, label = x - mp.KELVIN_OFFSET, label.replace("(K)", "(°C)")
+        x, label = x - KELVIN_OFFSET, label.replace("(K)", "(°C)")
     good = np.isfinite(x) & np.isfinite(y)
     return Curve(specimen, experiment, x[good], y[good], label, _label(measured), measured) if good.sum() >= MIN_POINTS else None
 

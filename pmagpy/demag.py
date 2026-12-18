@@ -48,6 +48,10 @@ from pmagpy.magic_project import (      # shared MagIC 3 project infrastructure
     COORD_NAMES, COORD_CODES,
 )
 
+from pmagpy.pmagplotlib_interactive import (  # the drawing geometry of a step table
+    COORD_COLUMNS, axis_labels, cartesian, fit_line_segment, great_circle_xy, projection_rotation, zijderveld_xy,
+)
+
 APP_ID = "pmagpy_directions"          # the app this core serves (PmagPy Directions); written to software_packages
 SOFTWARE_TAG = mp.software_tag(APP_ID)
 
@@ -84,9 +88,6 @@ def _redo_color(text) -> Optional[str]:
 COORD_METHOD_CODES = {COORD_SPECIMEN: ["DA-DIR"],
                       COORD_GEOGRAPHIC: ["DA-DIR-GEO"],
                       COORD_TILT: ["DA-DIR-GEO", "DA-DIR-TILT"]}
-COORD_COLUMNS = {COORD_SPECIMEN: ("dec_s", "inc_s"),
-                 COORD_GEOGRAPHIC: ("dec_g", "inc_g"),
-                 COORD_TILT: ("dec_t", "inc_t")}
 
 #: the coordinate systems a mean direction has a VGP in: a direction in specimen
 #: coordinates is not oriented in the Earth's frame, so neither is a pole from it
@@ -157,9 +158,7 @@ class SpecimenData:
         good = self.steps[self.steps["quality"] == "g"]
         if len(good) == 0:
             return np.nan
-        cart = cartesian(good, COORD_SPECIMEN)
-        diffs = np.linalg.norm(np.diff(cart, axis=0), axis=1)
-        return float(diffs.sum() + np.linalg.norm(cart[-1]))
+        return float(pmag.dovds(good[["dec_s", "inc_s", "moment_norm"]].astype(float).values.tolist()))
 
 
 @dataclass
@@ -187,40 +186,6 @@ class Component:
 PROJECTIONS = {"ew": "X = East",
                "ns": "X = North",
                "nrm": "X = NRM declination"}
-
-
-def projection_rotation(spec: "SpecimenData", coord: int, mode: str = "nrm",
-                        fit_dec: Optional[float] = None) -> float:
-    """Declination mapped onto the Zijderveld x axis for a projection mode."""
-    if mode == "ns":
-        return 0.0
-    if mode == "ew":
-        return 90.0
-    if mode == "fit" and fit_dec is not None and not np.isnan(fit_dec):
-        return float(fit_dec)
-    dec_col = COORD_COLUMNS[coord][0]
-    return float(spec.steps[dec_col].iloc[0])
-
-
-def axis_labels(coord: int, mode: str, rotation: float = 0.0) -> dict:
-    """Axis-end labels for a Zijderveld diagram.
-
-    Returns a dict with keys ``right``, ``left`` (ends of the x axis),
-    ``top_h``/``bottom_h`` (horizontal projection, y axis) and
-    ``top_v``/``bottom_v`` (vertical projection). Follows the legacy
-    convention that E/S and Down plot towards the bottom.
-    """
-    if coord == COORD_SPECIMEN:
-        if mode == "ns":
-            return dict(right="x", left="−x", top_h="−y", bottom_h="y", top_v="−z (up)", bottom_v="z (down)")
-        if mode == "ew":
-            return dict(right="y", left="−y", top_h="x", bottom_h="−x", top_v="−z (up)", bottom_v="z (down)")
-        return dict(right=f"x′ ({rotation:.0f}°)", left="", top_h="", bottom_h="y′", top_v="up", bottom_v="down")
-    if mode == "ns":
-        return dict(right="N", left="S", top_h="W", bottom_h="E", top_v="Up", bottom_v="Down")
-    if mode == "ew":
-        return dict(right="E", left="W", top_h="N", bottom_h="S", top_v="Up", bottom_v="Down")
-    return dict(right=f"N′ ({rotation:.0f}°)", left="", top_h="", bottom_h="E′", top_v="Up", bottom_v="Down")
 
 
 #: a free line (DE-BFL) needs this many steps for its MAD to mean anything: through two it is exact.
@@ -287,112 +252,6 @@ class DirectionResult:
 # ---------------------------------------------------------------------------
 # Geometry helpers (UI independent)
 # ---------------------------------------------------------------------------
-def cartesian(steps: pd.DataFrame, coord: int = COORD_SPECIMEN, normalize: bool = True,
-              rotation_dec: float = 0.0) -> np.ndarray:
-    """Return an (n, 3) array of x, y, z for the steps in the given coordinates.
-
-    Args:
-        steps: step table (or a slice of one) from ``SpecimenData.steps``.
-        coord: -1, 0 or 100 (MagIC dir_tilt_correction code).
-        normalize: divide moments by the NRM (first step of the full table),
-            so that vectors are dimensionless. When ``steps`` is a slice the
-            ``moment_norm`` column is used, which was normalised on load.
-        rotation_dec: declination to put on the x axis.
-
-    Returns:
-        ndarray of shape (n, 3); rows are NaN where the coordinate system is
-        unavailable.
-    """
-    dec_col, inc_col = COORD_COLUMNS[coord]
-    if dec_col not in steps.columns:
-        return np.full((len(steps), 3), np.nan)
-    mags = steps["moment_norm"].values if normalize else steps["moment"].values
-    di = np.column_stack([steps[dec_col].values - rotation_dec, steps[inc_col].values, mags])
-    if len(di) == 0:
-        return np.zeros((0, 3))
-    return np.asarray(pmag.dir2cart(di), dtype=float).reshape(-1, 3)
-
-
-def zijderveld_xy(steps: pd.DataFrame, coord: int = COORD_SPECIMEN,
-                  rotation_dec: float = 0.0) -> pd.DataFrame:
-    """Orthogonal (Zijderveld) projection of a specimen's steps.
-
-    Follows the convention of the legacy Demag GUI: ``x`` is the (optionally
-    rotated) north component, ``y_h`` is minus east (horizontal projection,
-    red circles) and ``y_v`` is minus down (vertical projection, blue squares),
-    so that east and down both plot toward the bottom of the diagram.
-
-    Returns:
-        DataFrame with columns sequence, label, quality, x, y_h, y_v.
-    """
-    cart = cartesian(steps, coord, rotation_dec=rotation_dec)
-    out = pd.DataFrame({
-        "sequence": steps["sequence"].values,
-        "label": steps["label"].values,
-        "quality": steps["quality"].values,
-        "x": cart[:, 0],
-        "y_h": -cart[:, 1],
-        "y_v": -cart[:, 2],
-    })
-    return out
-
-
-def great_circle_xy(pole_dec: float, pole_inc: float, npts: int = 181,
-                    hemisphere: str = "lower") -> tuple[np.ndarray, np.ndarray]:
-    """Equal-area coordinates of one hemisphere's half of the great circle whose pole is (dec, inc).
-
-    Each half is returned as one continuous run of points, so that it can be
-    drawn as one line: the lower half solid and the upper half dashed, by the
-    convention of equal-area nets. A plane's direction may lie on either half
-    (a best-fit vector pointing up lies on the upper one).
-
-    Args:
-        hemisphere: 'lower' (inclination >= 0) or 'upper' (inclination <= 0).
-    """
-    decs, incs = pmag.circ(pole_dec, pole_inc, 90.0, npts=npts)
-    decs, incs = np.asarray(decs, dtype=float), np.asarray(incs, dtype=float)
-    keep = incs >= 0 if hemisphere == "lower" else incs <= 0
-    if keep.sum() == 0:
-        if hemisphere != "lower":
-            return np.array([]), np.array([])
-        keep = ~keep
-        incs = -incs
-        decs = (decs + 180.0) % 360.0
-    elif not keep.all():
-        # start at the beginning of the run, so that a half that wraps past the end of the array is one line
-        start = int(np.flatnonzero(keep & ~np.roll(keep, 1))[0])
-        decs, incs, keep = np.roll(decs, -start), np.roll(incs, -start), np.roll(keep, -start)
-    x, y = pmag.dimap_V(decs[keep], incs[keep]).T
-    return x, y
-
-
-def fit_line_segment(result: DirectionResult, spec: SpecimenData, coord: int,
-                     rotation_dec: float = 0.0) -> Optional[pd.DataFrame]:
-    """End points of a best-fit line for drawing on a Zijderveld diagram.
-
-    The line lies where ``pmag.fit_line_position`` puts it and spans the
-    fitted steps projected onto it (with the origin, for a line with the origin).
-
-    Returns:
-        DataFrame with two rows (x, y_h, y_v) or None for plane fits. The
-        rows are ordered along the fitted direction (row 0 -> row 1 points the
-        way ``dir_dec``/``dir_inc`` does: the vector removed between the bounds),
-        so an arrowhead belongs at row 1 in both projections.
-    """
-    if result.direction_type != "l":
-        return None
-    fitted = spec.steps.iloc[result.imin:result.imax + 1]
-    fitted = fitted[fitted["quality"] == "g"]
-    if len(fitted) == 0:
-        return None
-    centre, direction, along = pmag.fit_line_position(cartesian(fitted, coord, rotation_dec=rotation_dec),
-                                                      result.dir_dec - rotation_dec, result.dir_inc, result.fit_type)
-    if result.fit_type == "DE-BFL-O":
-        along = np.append(along, -centre @ direction)
-    ends = centre + np.outer([along.min(), along.max()], direction)
-    return pd.DataFrame({"x": ends[:, 0], "y_h": -ends[:, 1], "y_v": -ends[:, 2]})
-
-
 def plane_best_fit_vectors(records) -> List[Tuple[float, float]]:
     """Best-fit vectors of the planes in a set of directions (McFadden & McElhinny, 1988).
 
