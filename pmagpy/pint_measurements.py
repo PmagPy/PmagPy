@@ -27,8 +27,9 @@ And the result of an interpretation, as PmagPy Intensity computes it:
 * :func:`interpretations_from_specimens_table`, :func:`study_results` and
   :func:`group_means` the results stored in a specimens table, and their
   sample, site and location means;
-* :func:`criteria_from_table` and :func:`criteria_to_table` read and write a
-  criteria set as MagIC ``criteria`` rows.
+* :func:`specimen_rows` and :func:`group_rows` are results and means as MagIC
+  specimens and sites rows; :func:`criteria_from_table` and
+  :func:`criteria_to_table` read and write a criteria set as MagIC ``criteria`` rows.
 
 The statistics of the Arai plot are in :mod:`pmagpy.pint_stats`, which knows
 nothing of MagIC tables; :class:`AraiData` carries what it needs
@@ -56,6 +57,7 @@ __all__ = [
     "auxiliary_experiments", "Correction", "PintResult", "is_accepted", "anisotropy_gate", "specimen_result",
     "interpretations_from_specimens_table", "study_results", "group_means", "site_positions",
     "sample_positions", "site_inclinations", "criteria_from_table", "criteria_to_table",
+    "result_quality", "specimen_rows", "group_rows",
 ]
 
 #: kelvin at 0 degrees C, as MagIC's treatment temperatures are written
@@ -1756,3 +1758,119 @@ def criteria_to_table(criteria: ps.CriteriaSet) -> pd.DataFrame:
                          "citations": criteria.citation or "This study"})
     return pd.DataFrame(rows, columns=["criterion", "table_column", "criterion_operation",
                                        "criterion_value", "description", "citations"])
+
+
+# ---------------------------------------------------------------------------
+# Results as MagIC rows
+# ---------------------------------------------------------------------------
+def result_quality(result: PintResult, criteria: Optional[ps.CriteriaSet] = None,
+                   criteria_set_quality: bool = True) -> Tuple[str, str]:
+    """The ``result_quality`` a result is written with, and the note that goes with a 'b' from the
+    criteria: the analyst's flag, and 'b' as well for a result that fails ``criteria`` when
+    ``criteria_set_quality`` (as the legacy Thellier GUI writes it)."""
+    if result.quality == "b":
+        return "b", ""
+    if criteria_set_quality and criteria is not None and not criteria.is_empty and result.passed is False:
+        return "b", f"fails {criteria.name}: {'; '.join(result.failures)}"
+    return result.quality or "g", ""
+
+
+def specimen_rows(results: Sequence[PintResult], specimens: Dict[str, SpecimenExperiment],
+                  criteria: Optional[ps.CriteriaSet] = None, criteria_set_quality: bool = True) -> pd.DataFrame:
+    """MagIC 3 specimens rows of results: the bounds, the intensity and its uncertainty (tesla), the
+    corrections and their factors, every statistic with a MagIC column, the method codes and the
+    ``result_quality`` (:func:`result_quality`). :func:`interpretations_from_specimens_table`
+    reads the interpretations back from them."""
+    rows = []
+    for res in results:
+        spec = specimens[res.specimen]
+        quality, note = result_quality(res, criteria, criteria_set_quality)
+        row = {"specimen": res.specimen, "sample": res.sample,
+               "experiments": ":".join(spec.experiments),
+               "meas_step_min": res.tmin, "meas_step_max": res.tmax,
+               "meas_step_unit": "K",
+               "int_abs": res.b_anc * 1e-6 if np.isfinite(res.b_anc) else None,
+               "int_abs_sigma": res.sigma * 1e-6 if np.isfinite(res.sigma) else None,
+               "int_treat_dc_field": spec.blab,
+               "int_corr": "c" if res.corrected else "u",
+               "result_quality": quality,
+               "dir_tilt_correction": -1}
+        for key, stat in res.stats.items():
+            column = ps.describe(key).magic_column
+            if not column or column in ("int_abs", "int_abs_sigma", "meas_step_min",
+                                        "meas_step_max", "int_n_specimens"):
+                continue
+            if not stat:
+                continue
+            if column == "int_scat":
+                row[column] = "True" if stat.value else "False"     # MagIC's Boolean Flags
+            else:
+                row[column] = float(stat.value)
+        for name, corr in res.corrections.items():
+            if not corr.applied:
+                continue
+            column = {"anisotropy": "int_corr_aniso", "cooling_rate": "int_corr_cooling_rate",
+                      "nlt": "int_corr_nlt"}.get(name)
+            if column:
+                row[column] = corr.factor
+        codes = set(spec.method_codes) | {"IE-TT"} | set(res.correction_codes)
+        codes = {c for c in codes if c.startswith(("LP-", "LT-", "DA-", "IE-", "AE-"))}
+        codes -= set(CODES_Z) | set(CODES_I) | set(CODES_NRM) | set(CODES_PTRM_CHECK) \
+            | set(CODES_TAIL_CHECK) | set(CODES_ADDITIVITY)
+        row["method_codes"] = _join_codes(codes)
+        row["description"] = res.stats.get("n") and \
+            f"paleointensity from {int(float(res.stats['n']))} Arai points" or ""
+        if note:
+            row["description"] = "; ".join(p for p in (row["description"], note) if p)
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def group_rows(means: pd.DataFrame, level: str = "site", criteria: Optional[ps.CriteriaSet] = None,
+               weighted: bool = False, specimens: Optional[Dict[str, SpecimenExperiment]] = None) -> pd.DataFrame:
+    """MagIC 3 sites (or samples) rows of group means (:func:`group_means`, with
+    ``include_rejected``): every group with an interpreted specimen, a mean that fails the
+    criteria or has no accepted specimen written with ``result_quality`` 'b' and saying why.
+    ``specimens`` give a site its location."""
+    criteria = criteria if criteria is not None else ps.CRITERIA_SETS[ps.NO_CRITERIA]
+    rows = []
+    for _, g in means.iterrows():
+        note = ("weighted mean; " if weighted else "") + \
+            f"{int(g['corrected'])} of {int(g['n'])} specimens corrected"
+        if int(g["n_accepted"]) == 0:
+            note = (f"no specimen is accepted under {criteria.name}: the mean of the "
+                    f"{int(g['n'])} interpreted specimens, not accepted; ") + note
+        elif g["passed"] is False and g["failures"]:
+            note = f"fails {criteria.name}: {g['failures']}; " + note
+        # the data model caps int_abs_sigma_perc at 100; a group whose scatter exceeds its mean
+        # cannot be expressed in that column, so the absolute sigma says it instead
+        perc = g["int_abs_sigma_perc"]
+        if np.isfinite(perc) and perc > 100:
+            note += f"; scatter is {perc:.0f} % of the mean"
+            perc = None
+        row = {level: g[level],
+               "int_abs": g["int_abs"] * 1e-6 if np.isfinite(g["int_abs"]) else None,
+               "int_abs_sigma": g["int_abs_sigma"] * 1e-6 if np.isfinite(g["int_abs_sigma"]) else None,
+               "int_abs_sigma_perc": perc,
+               "int_n_specimens": int(g["n"]),
+               "specimens": g["specimens"],
+               "method_codes": "LP-PI-TRM",   # MagIC has no method code for a mean or a VADM
+               "result_quality": "g" if g["passed"] is not False else "b",
+               "result_type": "a",            # an average of the specimens below it
+               "description": note}
+        if level == "site":
+            row["samples"] = g["samples"]
+            row["int_n_samples"] = int(g["n_samples"])
+            if np.isfinite(g.get("vadm", np.nan)):
+                row["vadm"] = g["vadm"]
+                row["vadm_n_samples"] = int(g["n_samples"])
+                if np.isfinite(g.get("vadm_sigma", np.nan)):
+                    row["vadm_sigma"] = g["vadm_sigma"]
+            if np.isfinite(g.get("vdm", np.nan)):
+                row["vdm"] = g["vdm"]
+                row["vdm_n_samples"] = int(g["n_samples"])
+                if np.isfinite(g.get("vdm_sigma", np.nan)):
+                    row["vdm_sigma"] = g["vdm_sigma"]
+            row["location"] = next((s.location for s in (specimens or {}).values() if s.site == g[level]), "")
+        rows.append(row)
+    return pd.DataFrame(rows)
