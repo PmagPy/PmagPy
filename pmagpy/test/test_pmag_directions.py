@@ -459,6 +459,29 @@ class TestDolnpGreatCircles:
         assert_allclose(float(result['R']), 1 + np.sqrt(2), atol=1e-4)
         assert float(result['alpha95']) == 180.
 
+    def test_numbers_and_best_fit_vectors(self):
+        """numeric=True gives the same mean as numbers, with each plane's best-fit vector on its circle."""
+        records = self.circles(20., 30., self.OVERPRINTS) + [
+            {'dir_dec': 22., 'dir_inc': 31., 'dir_tilt_correction': 100, 'dir_type': 'l'}]
+        text = pmag.dolnp(records, 'dir_type')
+        numbers = pmag.dolnp(records, 'dir_type', numeric=True)
+        assert (numbers['n_lines'], numbers['n_planes'], numbers['n_total']) == (1, 5, 6)
+        assert pmag.angle([numbers['dec'], numbers['inc']], [float(text['dec']), float(text['inc'])])[0] < 0.1
+        assert float(text['K']) == round(numbers['K']) and float(text['R']) == pytest.approx(numbers['R'], abs=5e-5)
+        assert len(numbers['bfv']) == 5
+        for rec, (dec, inc) in zip(records, numbers['bfv']):
+            pole = pmag.dir2cart([rec['dir_dec'], rec['dir_inc'], 1.])
+            assert abs(np.dot(pole, pmag.dir2cart([dec, inc, 1.]))) < 1e-9
+
+
+def test_dia_vgp_has_no_dp_or_dm_for_alpha95_of_90_degrees_or_more():
+    """dp and dm approximate the oval of the pole only for small alpha95."""
+    _, _, dp, dm = pmag.dia_vgp(10., 45., 95., 30., 0.)
+    assert np.isnan(dp) and np.isnan(dm)
+    _, _, dps, dms = pmag.dia_vgp([[10., 45., 5., 30., 0.], [10., 45., 90., 30., 0.], [10., 45., np.nan, 30., 0.]])
+    assert np.isfinite(dps[0]) and np.isfinite(dms[0])
+    assert np.isnan(dps[1:]).all() and np.isnan(dms[1:]).all()
+
 
 class TestVclose:
     def test_the_closest_point_of_a_circle(self):

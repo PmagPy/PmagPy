@@ -1238,6 +1238,9 @@ def dia_vgp(*args):  # new function interface by J.Holmes, SIO, 6/1/2011
     --------
     >>> pmag.dia_vgp(4, 41, 0, 33, -117)
     (41.68629415047637, 79.86259998889103, 0.0, 0.0)
+
+    dp and dm approximate the confidence oval of the pole only for small
+    alpha95: they are NaN where alpha95 is 90 degrees or more, or not a number.
     """
     # test whether arguments are one 2-D list or 5 floats
     if len(args) == 1:  # args comes in as a tuple of multi-dim lists.
@@ -1311,6 +1314,9 @@ def dia_vgp(*args):  # new function interface by J.Holmes, SIO, 6/1/2011
 
     dm = np.rad2deg(a95 * (np.sin(p) / np.cos(dip)))
     dp = np.rad2deg(a95 * ((1 + 3 * (np.cos(p)**2)) / 2))
+    undefined = ~(np.asarray(a95s, dtype=float) < 90.)
+    dm = np.where(undefined, np.nan, dm)
+    dp = np.where(undefined, np.nan, dp)
     plat = np.rad2deg(plat)
     plong = np.rad2deg(plong)
     return plong.tolist(), plat.tolist(), dp.tolist(), dm.tolist()
@@ -4346,7 +4352,7 @@ def dolnp3_0(Data):
         return ReturnData
 
 
-def dolnp(data, direction_type_key):
+def dolnp(data, direction_type_key, numeric=False):
     """
     Returns fisher mean, a95 for data using the method of McFadden and McElhinny 1988 for lines and planes.
     Handles both data-model 3.0 (dir_dec, dir_inc, method_codes) and 2.5 (dec, inc, magic_method_codes) records.
@@ -4362,10 +4368,19 @@ def dolnp(data, direction_type_key):
         lnp_start_vector).
     direction_type_key : key for line/plane classification ('direction_type', 'dir_type', etc.).
         If absent from records, classification falls back to checking method_codes for DE-BFP.
+    numeric : if True, return numbers rather than formatted strings, with the
+        best-fit vectors of the planes (default False: strings, as before)
 
     Returns
     -------
-    dict with keys: dec, inc, n_total, n_lines, n_planes, alpha95, R, K
+    dict with keys: dec, inc, n_total, n_lines, n_planes, alpha95, R, K,
+    tilt_correction. By default these are strings formatted for display
+    (dec, inc and alpha95 to 0.1, K to a whole number, R to 4 decimals).
+    With numeric=True they are floats (n_total, n_lines and n_planes ints;
+    alpha95, R and K NaN where undefined, K inf for a perfect fit), and bfv
+    is the list of [dec, inc] of the best-fit vector on each plane (the point
+    of its great circle used in the mean, MagIC's dir_bfv_dec and
+    dir_bfv_inc), in the order of the planes in data.
 
     Notes
     -----
@@ -4403,6 +4418,10 @@ def dolnp(data, direction_type_key):
         else:
             is_plane = "DE-BFP" in rec.get(meth_key, '')
         n_lines, n_planes = (0, 1) if is_plane else (1, 0)
+        if numeric:
+            return {"dec": float(rec[dec_key]), "inc": float(rec[inc_key]), "n_total": 1,
+                    "n_lines": n_lines, "n_planes": n_planes, "alpha95": np.nan, "R": np.nan,
+                    "K": np.nan, "tilt_correction": tc, "bfv": []}
         return {
             "dec": '%7.1f ' % float(rec[dec_key]),
             "inc": '%7.1f ' % float(rec[inc_key]),
@@ -4460,6 +4479,11 @@ def dolnp(data, direction_type_key):
         fdir = fisher_mean(fdata)
         n_total, R, K, a95 = fdir["n"], fdir["r"], fdir["k"], fdir["alpha95"]
         dirV[0], dirV[1] = fdir["dec"], fdir["inc"]
+    if numeric:
+        return {"dec": float(dirV[0]), "inc": float(dirV[1]), "n_total": int(n_total),
+                "n_lines": int(n_lines), "n_planes": int(n_planes), "alpha95": float(a95),
+                "R": float(R), "K": np.inf if K == 'inf' else float(K), "tilt_correction": tc,
+                "bfv": [[float(v) for v in cart2dir(x)[:2]] for x in XV]}
     fpars["tilt_correction"] = tc
     fpars["n_total"] = '%i ' % (n_total)
     fpars["n_lines"] = '%i ' % (n_lines)

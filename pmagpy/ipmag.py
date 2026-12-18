@@ -13129,9 +13129,9 @@ def site_means_magic(dir_path=".", input_dir_path="", spec_file="specimens.txt",
             for _, sample in group.groupby('sample', sort=False):
                 sample_records = sample[['dir_dec', 'dir_inc', 'dir_tilt_correction', 'dir_type',
                                          'dir_bfv_dec', 'dir_bfv_inc']].to_dict('records')
-                sample_mean = pmag.dolnp(sample_records, 'dir_type')
-                single_plane = int(sample_mean['n_lines']) == 0 and int(sample_mean['n_planes']) == 1
-                record = {'dir_dec': float(sample_mean['dec']), 'dir_inc': float(sample_mean['inc']),
+                sample_mean = pmag.dolnp(sample_records, 'dir_type', numeric=True)
+                single_plane = sample_mean['n_lines'] == 0 and sample_mean['n_planes'] == 1
+                record = {'dir_dec': sample_mean['dec'], 'dir_inc': sample_mean['inc'],
                           'dir_tilt_correction': tilt, 'dir_type': 'p' if single_plane else 'l'}
                 if single_plane:
                     # the pole of the sample's one plane, with the plane's best-fit vector, which
@@ -13139,12 +13139,12 @@ def site_means_magic(dir_path=".", input_dir_path="", spec_file="specimens.txt",
                     plane = next(rec for rec in sample_records if rec['dir_type'] == 'p')
                     record.update(dir_bfv_dec=plane['dir_bfv_dec'], dir_bfv_inc=plane['dir_bfv_inc'])
                 records.append(record)
-        lnp = pmag.dolnp(records, 'dir_type')
-        n_lines, n_planes = int(lnp['n_lines']), int(lnp['n_planes'])
+        lnp = pmag.dolnp(records, 'dir_type', numeric=True)
+        n_lines, n_planes = lnp['n_lines'], lnp['n_planes']
         if n_lines == 0 and n_planes == 1:
             continue  # the pole of a single plane is not a direction
         mean = {'site': site, 'dir_comp_name': component, 'dir_tilt_correction': str(tilt),
-                'dir_dec': round(float(lnp['dec']), 1), 'dir_inc': round(float(lnp['inc']), 1),
+                'dir_dec': round(lnp['dec'], 1), 'dir_inc': round(lnp['inc'], 1),
                 'dir_n_specimens': str(specimen_lines + specimen_planes),
                 'dir_n_specimens_lines': str(specimen_lines),
                 'dir_n_specimens_planes': str(specimen_planes),
@@ -13162,11 +13162,10 @@ def site_means_magic(dir_path=".", input_dir_path="", spec_file="specimens.txt",
             mean['location'] = location[site]
         if site in position:
             lat, lon = position[site]
-            plon, plat, dp, dm = pmag.dia_vgp(mean['dir_dec'], mean['dir_inc'], mean.get('dir_alpha95', 0.),
+            plon, plat, dp, dm = pmag.dia_vgp(mean['dir_dec'], mean['dir_inc'], mean.get('dir_alpha95', np.nan),
                                               lat, lon)
             mean.update(vgp_lat=round(plat, 1), vgp_lon=round(plon % 360., 1))
-            if mean.get('dir_alpha95', 90.) < 90.:
-                # dp and dm approximate the confidence oval of the VGP only for alpha95 below 90 degrees
+            if np.isfinite(dp):
                 mean.update(vgp_dp=round(dp, 1), vgp_dm=round(dm, 1))
             codes.append('DE-DI')
         mean['method_codes'] = ':'.join(codes)

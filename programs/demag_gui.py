@@ -6054,9 +6054,8 @@ class Demag_GUI(wx.Frame):
                                     dec, inc, a95, lat, lon)  # get the VGP for this site
                                 PmagSiteRec["vgp_lat"] = '%7.1f ' % (plat)
                                 PmagSiteRec["vgp_lon"] = '%7.1f ' % (plong)
-                                # dp and dm approximate the VGP's confidence oval only for alpha95 below 90 degrees
-                                PmagSiteRec["vgp_dp"] = '%7.1f ' % (dp) if float(a95) < 90. else ''
-                                PmagSiteRec["vgp_dm"] = '%7.1f ' % (dm) if float(a95) < 90. else ''
+                                PmagSiteRec["vgp_dp"] = '%7.1f ' % (dp) if np.isfinite(dp) else ''
+                                PmagSiteRec["vgp_dm"] = '%7.1f ' % (dm) if np.isfinite(dm) else ''
 
                                 angle = pmag.angle([0, 0], [0, (90-plat)])
                                 if angle <= 55.:
@@ -6229,9 +6228,8 @@ class Demag_GUI(wx.Frame):
                                         dec, inc, a95, lat, lon)
                                     PolRes["pole_lat"] = '%7.1f ' % (plat)
                                     PolRes["pole_lon"] = '%7.1f ' % (plong)
-                                    # dp and dm approximate the pole's confidence oval only for alpha95 below 90 degrees
-                                    PolRes["pole_dp"] = '%7.1f ' % (dp) if a95 < 90. else ''
-                                    PolRes["pole_dm"] = '%7.1f ' % (dm) if a95 < 90. else ''
+                                    PolRes["pole_dp"] = '%7.1f ' % (dp) if np.isfinite(dp) else ''
+                                    PolRes["pole_dm"] = '%7.1f ' % (dm) if np.isfinite(dm) else ''
                                     PolRes["pole_alpha95"] = PolRes['dir_alpha95']
                                     PolRes["pole_r"] = PolRes['dir_r']
                                     PolRes["pole_k"] = PolRes['dir_k']
