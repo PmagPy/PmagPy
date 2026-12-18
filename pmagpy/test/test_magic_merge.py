@@ -214,13 +214,6 @@ class TestRegressionsFromTheSecondSweep:
 
 
 class TestPolarityIsTheAnalystsCall:
-    def test_the_rule_is_measured_from_the_reference_pole(self):
-        assert dc.vgp_polarity(60.0, 10.0) == "n"                           # 30 degrees from the present pole
-        assert dc.vgp_polarity(-70.0, 10.0) == "r"
-        assert dc.vgp_polarity(60.0, 10.0, reference=(0.0, 10.0)) == "t"     # 60 degrees from that pole
-        assert dc.vgp_polarity(60.0, 10.0, reference=(-60.0, 190.0)) == "r"  # at its antipode
-        assert dc.vgp_polarity(60.0, np.nan, reference=(0.0, 10.0)) == ""    # a longitude is needed then
-
     def test_no_polarity_unless_asked(self, mcmurdo_copy):
         data = dc.DemagData.from_directory(mcmurdo_copy)
         data.load_components_from_specimens_table()

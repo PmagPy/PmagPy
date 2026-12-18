@@ -48,6 +48,7 @@ from pmagpy.magic_project import (      # shared MagIC 3 project infrastructure
     COORD_NAMES, COORD_CODES,
 )
 
+from pmagpy.pmag import PRESENT_NORTH_POLE  # noqa: F401  (Directions refers to dc.PRESENT_NORTH_POLE)
 from pmagpy.pmagplotlib_interactive import (  # the drawing geometry of a step table
     COORD_COLUMNS, axis_labels, cartesian, fit_line_segment, great_circle_xy, projection_rotation, zijderveld_xy,
 )
@@ -294,45 +295,15 @@ def _end_direction(records) -> tuple[float, float]:
     return float(dec), float(inc)
 
 
-def polarity_axis(directions) -> list:
-    """The common axis of a set of directions (or VGPs): the principal eigenvector of the
-    orientation tensor, pointed towards the majority."""
-    block = [[float(d), float(i)] for d, i in directions]
-    if not block:
-        return [0.0, 90.0]
-    if len(block) == 1:
-        return block[0]
-    principal = pmag.doprinc(block)
-    ref = [float(principal["dec"]), float(principal["inc"])]
-    angles = np.array([pmag.angle([d, i], ref)[0] for d, i in block], dtype=float)
-    if (angles > 90).sum() * 2 > len(block):
-        ref = [(ref[0] + 180.0) % 360.0, -ref[1]]
-    return ref
-
-
 def unify_polarity(directions, reference=None) -> tuple[list, np.ndarray]:
-    """Flip directions (dec/inc or VGP lon/lat pairs) to a common polarity.
-
-    The reference axis is the principal eigenvector of the orientation
-    tensor (``pmag.doprinc``), which — unlike a Fisher mean of a mixed
-    polarity set — does not depend on how many directions are reversed. The
-    axis is pointed towards the majority of the directions and every
-    direction more than 90° from it is replaced by its antipode.
-
-    Args:
-        directions: iterable of (dec, inc) or (lon, lat) pairs in degrees.
-        reference: optional (dec, inc) to use instead of the principal axis.
+    """Flip directions (dec/inc or VGP lon/lat pairs) to a common polarity (``pmag.polarity_flips``).
 
     Returns:
         (unified list of [dec, inc], boolean array of which entries were flipped)
     """
     block = [[float(d), float(i)] for d, i in directions]
-    if len(block) == 0:
-        return [], np.zeros(0, dtype=bool)
-    ref = [float(v) for v in (reference if reference is not None else polarity_axis(block))]
-    angles = np.array([pmag.angle([d, i], ref)[0] for d, i in block], dtype=float)
-    flipped = angles > 90
-    unified = [[(d + 180.0) % 360.0, -i] if f else [d, i] for (d, i), f in zip(block, flipped)]
+    flipped = pmag.polarity_flips(block, reference)
+    unified = [list(pmag.antipode(d, i)) if f else [d, i] for (d, i), f in zip(block, flipped)]
     return unified, flipped
 
 
@@ -346,7 +317,7 @@ def fisher_means_by_polarity(directions) -> List[dict]:
 
     The modes are reported largest first and are *not* labelled normal and
     reversed: which one is which follows from the polarity of its VGP (see
-    ``vgp_polarity``), not from the directions themselves — in the southern
+    ``pmag.vgp_polarity``), not from the directions themselves — in the southern
     hemisphere normal polarity is the steeply negative mode. The Poles tab
     settles that from the site coordinates.
 
@@ -394,7 +365,7 @@ def bingham_mean(directions) -> dict:
     The mean is an axis, which ``pmag.dobingham`` reports by its lower-hemisphere
     end. For display the end nearer the data is taken, so that the mean of
     steeply upward directions is drawn among them rather than across the net
-    (as ``polarity_axis`` points the principal direction at the majority).
+    (as ``pmag.polarity_axis`` points the principal direction at the majority).
 
     Returns:
         dict with ``dir_dec``, ``dir_inc``, ``dir_n_specimens`` and the
@@ -408,7 +379,7 @@ def bingham_mean(directions) -> dict:
         return {}
     b = ipmag.bingham_mean(di_block=block)
     dec, inc = float(b["dec"]), float(b["inc"])
-    if pmag.angle([dec, inc], polarity_axis(block))[0] > 90:
+    if pmag.angle([dec, inc], pmag.polarity_axis(block))[0] > 90:
         dec, inc = (dec + 180.0) % 360.0, -inc
     return {"dir_dec": dec, "dir_inc": inc,
             "dir_n_specimens": int(b["n"]),
@@ -422,7 +393,7 @@ def _unify_records(recs: list, common_polarity: bool = True, flip: bool = False,
 
     A direction with a VGP (``vgp_lon``/``vgp_lat``) is inverted exactly when
     its VGP is more than 90 degrees from ``vgp_axis``, the axis the VGPs of
-    the pole are unified about (:func:`oriented_polarity_axis`): a direction
+    the pole are unified about (``pmag.vgp_polarity_axis``): a direction
     and its VGP share one polarity decision, so a location's mean direction
     is never reported in the polarity opposite to its pole. Directions
     without a VGP (no site coordinates, specimen coordinates) follow the
@@ -699,61 +670,7 @@ def _has_direction(mean) -> bool:
         and not np.isnan(_to_float(mean.get("dir_inc")))
 
 
-#: the reference north pole of the present day, for :func:`vgp_polarity`
-PRESENT_NORTH_POLE = (90.0, 0.0)
 
-
-def oriented_polarity_axis(vgps, reference_pole: tuple = PRESENT_NORTH_POLE) -> list:
-    """The axis a set of VGPs is unified about, pointed at the hemisphere of a reference north pole.
-
-    The principal axis of the VGPs (:func:`polarity_axis`) groups them
-    whatever their polarity; which of its ends is the north pole they record
-    is not the majority's to say but the reference pole's: the present
-    geographic north pole by default, or a pole the analyst gives (the
-    reference ``dir_polarity`` is assigned against). VGPs on the far side
-    of the axis from it are the reversed ones.
-
-    Args:
-        vgps: iterable of (lon, lat) pairs in degrees.
-        reference_pole: (latitude, longitude) of the reference north pole.
-
-    Returns:
-        [lon, lat] of the axis.
-    """
-    axis = [float(v) for v in polarity_axis(vgps)]
-    if pmag.angle(axis, [float(reference_pole[1]), float(reference_pole[0])])[0] > 90:
-        axis = list(pmag.antipode(*axis))
-    return axis
-
-
-def vgp_polarity(vgp_lat: float, vgp_lon: Optional[float] = None,
-                 reference: tuple = PRESENT_NORTH_POLE) -> str:
-    """MagIC ``dir_polarity`` of a VGP or pole relative to a reference north pole.
-
-    Within 55 degrees of the reference pole 'n', within 55 degrees of its
-    antipode 'r', otherwise 't' -- the thresholds the legacy Demag GUI used,
-    which it applied with the present geographic north pole as the reference
-    (the default here). For an older study the reference is the analyst's to
-    give (a coeval pole of the plate, say): the exports assign polarity only
-    when asked to, and with the reference asked for.
-
-    Args:
-        vgp_lat, vgp_lon: the VGP (or pole) in degrees; the longitude may be
-            omitted only for the present north pole.
-        reference: (latitude, longitude) of the reference north pole.
-    """
-    if vgp_lat is None or np.isnan(vgp_lat):
-        return ""
-    ref_lat, ref_lon = float(reference[0]), float(reference[1])
-    if vgp_lon is None or np.isnan(vgp_lon):
-        if ref_lat != 90.0:
-            return ""
-        vgp_lon = 0.0
-    a = np.radians([float(vgp_lat), float(vgp_lon)])
-    b = np.radians([ref_lat, ref_lon])
-    cos_d = np.sin(a[0]) * np.sin(b[0]) + np.cos(a[0]) * np.cos(b[0]) * np.cos(a[1] - b[1])
-    distance = float(np.degrees(np.arccos(np.clip(cos_d, -1.0, 1.0))))
-    return "n" if distance <= 55.0 else ("r" if distance >= 125.0 else "t")
 
 # ---------------------------------------------------------------------------
 # The session object
@@ -1876,7 +1793,7 @@ class DemagData:
         if level == "location" and common_polarity:
             # every line's polarity is that of its VGP, about one axis per component for the whole study
             df = self._with_vgps(df, coord)
-            axes = {name: oriented_polarity_axis(g[["vgp_lon", "vgp_lat"]].values, reference_pole)
+            axes = {name: pmag.vgp_polarity_axis(g[["vgp_lon", "vgp_lat"]].values, reference_pole)
                     for name, g in df.dropna(subset=["vgp_lat"]).groupby("dir_comp")}
         out = []
         wanted = group
@@ -2036,7 +1953,7 @@ class DemagData:
         # site means, the very axis mean_pole unifies them about
         axes = {}
         if level == "location" and common_polarity and "vgp_lat" in lower_means.columns:
-            axes = {name: oriented_polarity_axis(g[["vgp_lon", "vgp_lat"]].values, reference_pole)
+            axes = {name: pmag.vgp_polarity_axis(g[["vgp_lon", "vgp_lat"]].values, reference_pole)
                     for name, g in lower_means.dropna(subset=["vgp_lat", "vgp_lon"]).groupby("dir_comp_name")}
         parent_of = self.parent_names(lower, level)
         lower_means = lower_means.copy()
@@ -2096,7 +2013,7 @@ class DemagData:
         Args:
             common_polarity: bring the VGPs to a common polarity before
                 averaging: about the principal axis of the study's VGPs,
-                pointed at ``reference_pole`` (:func:`oriented_polarity_axis`),
+                pointed at ``reference_pole`` (``pmag.vgp_polarity_axis``),
                 so the pole is reported as a north pole of that reference and
                 the VGPs inverted are the reversed ones. The ``flipped``
                 column of the returned VGP table records which ones were
@@ -2127,7 +2044,7 @@ class DemagData:
         # the polarity axis comes from the whole study, so that the poles of
         # different locations are reported in one consistent polarity
         study = means.dropna(subset=["vgp_lat", "vgp_lon"])
-        axis = oriented_polarity_axis(study[["vgp_lon", "vgp_lat"]].values, reference_pole) \
+        axis = pmag.vgp_polarity_axis(study[["vgp_lon", "vgp_lat"]].values, reference_pole) \
             if common_polarity and len(study) else None
         if location is not None and "location" in means.columns:
             means = means[means["location"] == location]
@@ -2412,7 +2329,7 @@ class DemagData:
             means.loc[has_vgp, "method_codes"] = [_join_codes(_codes(mc) + [VGP_CODE])
                                                   for mc in means.loc[has_vgp, "method_codes"]]
             if polarity_pole is not None:        # only when asked, and against the pole asked for
-                means.loc[has_vgp, "dir_polarity"] = [vgp_polarity(lat, lon, polarity_pole) for lat, lon in
+                means.loc[has_vgp, "dir_polarity"] = [pmag.vgp_polarity(lat, lon, polarity_pole) for lat, lon in
                                                       zip(means.loc[has_vgp, "vgp_lat"], means.loc[has_vgp, "vgp_lon"])]
         for col in ("dir_dec", "dir_inc", "dir_alpha95", "dir_k", "dir_r", "vgp_lat", "vgp_lon", "vgp_dp", "vgp_dm"):
             if col in means.columns:
@@ -2515,7 +2432,7 @@ class DemagData:
                 if "paleolat" in pole:
                     rec["paleolat"] = round(pole["paleolat"], 1)
                 if polarity_pole is not None:    # only when asked, and against the pole asked for
-                    rec["dir_polarity"] = vgp_polarity(pole["plat"], pole["plon"], polarity_pole)
+                    rec["dir_polarity"] = pmag.vgp_polarity(pole["plat"], pole["plon"], polarity_pole)
                 rec["method_codes"] = _join_codes(_codes(rec["method_codes"]) + [POLE_CODE])
             if "sites" in m and not _is_null(m["sites"]):
                 rec["sites"] = m["sites"]
