@@ -19,7 +19,8 @@ from pmagpy_app_magic_tools import magic_project as mp
 from pmagpy.pmagplotlib_interactive import DecayPlot, StepEqualAreaPlot, ZijderveldPlot
 
 from pmagpy_panel.logger import StepLogger, step_rows, valid_widths
-from pmagpy_panel import tiling
+from pmagpy_panel import code, tiling
+from . import showcode
 from pmagpy_panel.widgets import HeightSplitter, Hotkeys, LayoutHold, TileCanvas
 from .plots import DirectionsPlot, PoleMapPlot
 from .session import REDO_NAME, AUTOSAVE_NAME, LAYOUT_FILE, RECENT_FILE, Session, env
@@ -476,6 +477,9 @@ class SpecimenView:
         self.mad_note = pn.pane.HTML(
             f'<div style="{MUTED_STYLE}">MAD –: a free line through two steps fits them exactly, so it has '
             'no MAD; a MAD criterion rejects it.</div>', visible=False, margin=(0, 5, 4, 5))
+        # the script that gives this specimen's fits and plots from the study's tables (written when open)
+        self.code = code.CodePane()
+        self.code.toggle.param.watch(lambda e: self._fill_code() if e.new else None, "value")
 
         # --- figures ---------------------------------------------------------
         # cards on a canvas the analyst rearranges (drag a card's grip, or a gap between
@@ -910,6 +914,12 @@ class SpecimenView:
         self.info.object = kpi([(level, value) for level, value in
                                 (("sample", spec.sample), ("site", spec.site), ("location", spec.location)) if value])
         self.orientation.object = orientation_html(spec.orientation)
+        if self.code.toggle.value:
+            self._fill_code()
+
+    def _fill_code(self):
+        if self.s.ready:
+            self.code.set(showcode.specimen_lines(self.s))
 
     # --- layout -----------------------------------------------------------------
     def sidebar(self):
@@ -950,6 +960,7 @@ class SpecimenView:
             self.comp_table,
             self.mad_note,
             # the current specimen among its sample, site or location, the page's width under the fits
+            self.code.panel(),
             self.levels.panel(self.LEVELS),
             # min-width 0: the plots' minimum width would otherwise be every tab's (the tabs share one
             # box), and the other tabs could not wrap their rows in a narrow window
