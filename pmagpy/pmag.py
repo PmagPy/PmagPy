@@ -1246,6 +1246,167 @@ def grade(PmagRec, ACCEPT, type, data_model=2.5):
     return kill
 
 
+#: the columns of a MagIC 3 criteria table, the four required ones first
+CRITERIA_COLUMNS = ('criterion', 'table_column', 'criterion_operation', 'criterion_value', 'description', 'citations')
+#: the tables a MagIC 3 criterion may judge (its table_column is "<table>.<column>")
+CRITERIA_TABLES = ('specimens', 'samples', 'sites', 'locations', 'measurements')
+
+
+def default_criteria_table():
+    """
+    PmagPy's default acceptance criteria as a MagIC 3 criteria table.
+
+    The values are those of default_criteria (the -dcr defaults of the
+    command-line programs and Pmag GUI), written in the data model 3
+    vocabulary of the data model's criteria_map. Directional criteria are
+    named DE-SPEC, DE-SAMP and DE-SITE and intensity criteria IE-SPEC and
+    IE-SITE, as PmagPy's programs name them. Superseded for data model 3:
+    default_criteria and grade, which work on data model 2 records.
+
+    Returns
+    -------
+    pandas.DataFrame with the columns of CRITERIA_COLUMNS
+    """
+    rows = [
+        ("DE-SPEC", "specimens.dir_mad_free", "<=", "5", "Criteria for selection of specimen direction"),
+        ("DE-SAMP", "samples.dir_alpha95", "<=", "5", "Criteria for selection of sample direction"),
+        ("DE-SITE", "sites.dir_n_samples", ">=", "5", "Criteria for selection of site direction"),
+        ("DE-SITE", "sites.dir_n_specimens_lines", ">=", "4", "Criteria for selection of site direction"),
+        ("DE-SITE", "sites.dir_k", ">=", "50", "Criteria for selection of site direction"),
+        ("IE-SPEC", "specimens.int_n_measurements", ">=", "4", "Criteria for selection of specimen intensity"),
+        ("IE-SPEC", "specimens.int_n_ptrm", ">=", "2", "Criteria for selection of specimen intensity"),
+        ("IE-SPEC", "specimens.int_drats", "<=", "20", "Criteria for selection of specimen intensity"),
+        ("IE-SPEC", "specimens.int_b_beta", "<=", "0.1", "Criteria for selection of specimen intensity"),
+        ("IE-SPEC", "specimens.int_maxdev", "<=", "15", "Criteria for selection of specimen intensity"),
+        ("IE-SPEC", "specimens.int_fvds", ">=", "0.7", "Criteria for selection of specimen intensity"),
+        ("IE-SPEC", "specimens.int_q", ">=", "1.0", "Criteria for selection of specimen intensity"),
+        ("IE-SPEC", "specimens.int_dang", "<=", "10", "Criteria for selection of specimen intensity"),
+        ("IE-SPEC", "specimens.int_mad_free", "<=", "10", "Criteria for selection of specimen intensity"),
+        ("IE-SITE", "sites.int_n_samples", ">=", "2", "Criteria for selection of site intensity"),
+        ("IE-SITE", "sites.int_abs_sigma", "<=", "5e-6", "Criteria for selection of site intensity"),
+        ("IE-SITE", "sites.int_abs_sigma_perc", "<=", "15", "Criteria for selection of site intensity"),
+    ]
+    table = pd.DataFrame(rows, columns=list(CRITERIA_COLUMNS[:5]))
+    table["citations"] = "This study"
+    return table
+
+
+def split_table_column(table_column):
+    """
+    Split a criterion's table_column into its table and column.
+
+    A table written in the singular ("site.dir_polarity", as older files have
+    it) is taken as the plural it means, and the slip is reported.
+
+    Parameters
+    ----------
+    table_column : "<table>.<column>", e.g. "specimens.dir_mad_free"
+
+    Returns
+    -------
+    (table, column, problem): problem is "" when table_column is well formed,
+    otherwise a description of what is wrong
+    """
+    text = str(table_column).strip()
+    if "." not in text:
+        return "", "", "'{}' is not written as table.column".format(text)
+    table, column = text.split(".", 1)
+    if table in CRITERIA_TABLES:
+        return table, column, ""
+    if table + "s" in CRITERIA_TABLES:
+        return table + "s", column, "the table is '{}', not '{}'".format(table + "s", table)
+    return table, column, "no MagIC table '{}'".format(table)
+
+
+def criterion_mask(values, operation, value):
+    """
+    Which cells of a column satisfy one MagIC 3 criterion, "<operation> <value>".
+
+    Blank cells never pass: a record without the statistic fails the
+    criterion, as grade has always ruled, but blanks are reported apart so a
+    caller can tell "not computed" from "rejected". The operations <, <=, >
+    and >= compare numbers; = (or equals) compares numbers when both sides
+    are numbers and the text otherwise; begins with, ends with, contains and
+    does not contain work on the cell as written.
+
+    Parameters
+    ----------
+    values : pandas.Series, the column judged (numbers or text)
+    operation : the criterion_operation
+    value : the criterion_value
+
+    Returns
+    -------
+    (passing, blank, problem): two boolean Series on the index of values, and
+    a description of why the criterion cannot be evaluated ("" when it can;
+    then nothing passes)
+    """
+    text = values.fillna("").astype(str).str.strip()
+    blank = text == ""
+    value = str(value).strip()
+    op = str(operation).strip()
+    none = pd.Series(False, index=values.index)
+    if op in ("<", "<=", ">", ">="):
+        threshold = pd.to_numeric(pd.Series([value]), errors="coerce").iloc[0]
+        if pd.isna(threshold):
+            return none, blank, "'{}' is not a number to compare with {}".format(value, op)
+        numbers = pd.to_numeric(text, errors="coerce")
+        passing = {"<": numbers < threshold, "<=": numbers <= threshold,
+                   ">": numbers > threshold, ">=": numbers >= threshold}[op]
+        return passing.fillna(False).astype(bool), blank, ""
+    if op in ("=", "equals"):
+        threshold = pd.to_numeric(pd.Series([value]), errors="coerce").iloc[0]
+        numbers = pd.to_numeric(text, errors="coerce")
+        passing = (numbers == threshold) | (text == value) if not pd.isna(threshold) else text == value
+        return passing.fillna(False).astype(bool) & ~blank, blank, ""
+    if op == "begins with":
+        return text.str.startswith(value) & ~blank, blank, ""
+    if op == "ends with":
+        return text.str.endswith(value) & ~blank, blank, ""
+    if op == "contains":
+        return text.str.contains(value, regex=False) & ~blank, blank, ""
+    if op == "does not contain":
+        return ~text.str.contains(value, regex=False) & ~blank, blank, ""
+    return none, blank, "'{}' is not a criterion operation the data model knows".format(op)
+
+
+def rows_passing_criteria(table_df, criteria, table, criterion=None, blank_fails=True):
+    """
+    The rows of a MagIC 3 table that satisfy every criterion aimed at it.
+
+    Parameters
+    ----------
+    table_df : pandas.DataFrame, a MagIC 3 table (specimens, samples, sites,
+        locations or measurements)
+    criteria : pandas.DataFrame, a MagIC 3 criteria table (CRITERIA_COLUMNS)
+    table : which table table_df is, e.g. "specimens"
+    criterion : judge by the rows of this criterion name only (e.g. "DE-SPEC");
+        None (default) applies every criterion that names the table
+    blank_fails : if True (default), a row without a value in a judged column
+        fails that criterion, as grade rules; if False such a row passes it,
+        so a criterion applies only where the statistic exists
+
+    Returns
+    -------
+    boolean pandas.Series on the index of table_df. With no applicable
+    criterion every row passes. A criterion naming a column the table lacks
+    counts as a blank cell in every row; a criterion that cannot be evaluated
+    (an unknown operation, a threshold that is not a number) passes no row.
+    """
+    ok = pd.Series(True, index=table_df.index)
+    criteria = criteria.fillna("").astype(str)
+    for _, row in criteria.iterrows():
+        if criterion is not None and row.get("criterion", "").strip() != criterion:
+            continue
+        judged_table, column, _ = split_table_column(row.get("table_column", ""))
+        if judged_table != table or not column:
+            continue
+        values = table_df[column] if column in table_df.columns else pd.Series("", index=table_df.index)
+        passing, blank, _ = criterion_mask(values, row.get("criterion_operation", ""), row.get("criterion_value", ""))
+        ok &= passing if blank_fails else passing | blank
+    return ok
+
+
 def flip(di_block, combine=False):
     """
     Determines 'normal' direction along the principle eigenvector, then flips 
