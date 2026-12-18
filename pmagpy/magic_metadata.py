@@ -768,11 +768,8 @@ def location_bounds(directory: str) -> Dict[str, Dict[str, str]]:
             continue
         bounds = {}
         for loc, group in df[ok].groupby("location"):
-            la, lo = lat[group.index], sorted(lon[group.index])
-            west, east = lo[0], lo[-1]
-            if east - west > 180:
-                gap = max(range(1, len(lo)), key=lambda i: lo[i] - lo[i - 1])
-                west, east = lo[gap], lo[gap - 1]
+            la = lat[group.index]
+            west, east = pmag.lon_bounds(lon[group.index])
             bounds[str(loc)] = {"lat_n": f"{la.max():.8g}", "lat_s": f"{la.min():.8g}",
                                 "lon_e": f"{east:.8g}", "lon_w": f"{west:.8g}"}
         return bounds
@@ -933,18 +930,12 @@ def site_age_spans(directory: str) -> Tuple[Dict[str, Dict[str, str]], List[str]
     spans: Dict[str, Dict[str, str]] = {}
     mixed: List[str] = []
     for loc, group in df.groupby("location", sort=False):
-        units = set(group["age_unit"].fillna("").astype(str)) - {""}
-        if len(units) > 1:
+        span, problem = pmag.age_span(group["age"], group["age_sigma"], group["age_low"],
+                                      group["age_high"], group["age_unit"].fillna(""))
+        if problem:
             mixed.append(str(loc))
-            continue
-        low = pd.concat([group["age_low"], group["age"], group["age"] - group["age_sigma"].fillna(0)]).min()
-        high = pd.concat([group["age_high"], group["age"], group["age"] + group["age_sigma"].fillna(0)]).max()
-        if pd.isna(low) or pd.isna(high):
-            continue
-        span = {"age_low": f"{low:g}", "age_high": f"{high:g}"}
-        if units:
-            span["age_unit"] = units.pop()
-        spans[str(loc)] = span
+        elif span:
+            spans[str(loc)] = {k: (v if k == "age_unit" else f"{v:g}") for k, v in span.items()}
     return spans, mixed
 
 

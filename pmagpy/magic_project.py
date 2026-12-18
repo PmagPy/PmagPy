@@ -799,30 +799,11 @@ def build_hierarchy(meas: pd.DataFrame, spec_df, samp_df, site_df) -> pd.DataFra
     return hier
 
 
-def mean_position(lats, lons) -> tuple[float, float]:
-    """The mean of geographic positions, as the position of the mean unit vector.
-
-    A plain average of longitudes fails across a convention change or the
-    antimeridian (-91.7 and 268.3 are the same meridian, and average to
-    88.3). The longitude is returned from 0 to 360 when any of the values is
-    east of 180, otherwise from -180 to 180.
-    """
-    lons = np.asarray(lons, dtype=float)
-    lat = np.radians(np.asarray(lats, dtype=float))
-    lon = np.radians(lons)
-    x, y, z = np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)
-    mlat = float(np.degrees(np.arctan2(z.mean(), np.hypot(x.mean(), y.mean()))))
-    mlon = float(np.degrees(np.arctan2(y.mean(), x.mean())))
-    if (lons > 180.0).any():
-        mlon %= 360.0
-    return mlat, mlon
-
-
 def build_site_coords(site_df, samp_df, warnings: Optional[list] = None) -> dict:
     """site -> (lat, lon), from the sites table, falling back to the samples table.
 
     A site with several rows takes the mean position of their coordinates
-    (:func:`mean_position`); rows that disagree by more than a few kilometres
+    (:func:`pmag.mean_position`); rows that disagree by more than a few kilometres
     are reported, since one site should have one place.
     """
     coords: dict = {}
@@ -841,7 +822,7 @@ def build_site_coords(site_df, samp_df, warnings: Optional[list] = None) -> dict
             if len(grp) == 1 or (np.ptp(lats) == 0 and np.ptp(lons) == 0):
                 coords[site] = (float(lats[0]), float(lons[0]))
                 continue
-            coords[site] = mean_position(lats, lons)
+            coords[site] = pmag.mean_position(lats, lons)
             spread = max(np.ptp(lats), np.ptp(((lons - lons[0] + 180.0) % 360.0) - 180.0))
             if spread > 0.05 and warnings is not None:
                 warnings.append(f"site {site}: its rows give positions up to {spread:.2f} degrees apart; "

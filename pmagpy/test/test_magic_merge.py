@@ -101,10 +101,6 @@ class TestSitePositions:
         lat, lon = coords["s"]
         assert lat == pytest.approx(47.0) and lon % 360 == pytest.approx(268.27)
 
-    def test_across_the_antimeridian(self):
-        lat, lon = mp.mean_position([0.0, 0.0], [179.0, -179.0])
-        assert abs(lat) < 1e-9 and abs(abs(lon) - 180.0) < 1e-9
-
 
 class TestOrientationRows:
     def rows(self, *specs):

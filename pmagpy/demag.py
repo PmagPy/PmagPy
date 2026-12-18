@@ -2457,9 +2457,8 @@ class DemagData:
     def _fill_location_extent(self, locations: pd.DataFrame) -> pd.DataFrame:
         """Fill a location's lat_s/lat_n/lon_w/lon_e from its sites where the table does not give them.
 
-        The existing extent is kept as written. Longitudes are reported in the
-        convention the site coordinates use (0-360 when any site is east of
-        180, else -180-180).
+        The existing extent is kept as written. Longitudes are pmag.lon_bounds of
+        the sites': in their convention, with lon_w > lon_e across its edge.
         """
         if len(locations) == 0:
             return locations
@@ -2482,11 +2481,9 @@ class DemagData:
             if not coords:
                 continue
             lats = [c[0] for c in coords]
-            lons = [c[1] % 360.0 for c in coords]
-            if max(lons) <= 180.0 or not any(l > 180.0 for l in (c[1] for c in coords)):
-                lons = [((l + 180.0) % 360.0) - 180.0 for l in lons]
+            lon_w, lon_e = pmag.lon_bounds([c[1] for c in coords])
             locations.loc[i, ["lat_s", "lat_n", "lon_w", "lon_e"]] = [round(min(lats), 4), round(max(lats), 4),
-                                                                      round(min(lons), 4), round(max(lons), 4)]
+                                                                      round(lon_w, 4), round(lon_e, 4)]
         return locations
 
     def _aggregate_site_geology(self, locations: pd.DataFrame) -> pd.DataFrame:
