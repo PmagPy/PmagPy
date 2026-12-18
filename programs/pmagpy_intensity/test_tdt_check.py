@@ -1,5 +1,6 @@
 """
-Tests for pmagpy.tdt: reading, checking and converting ThellierTool files.
+Tests of the Intensity app's ThellierTool file check (tdt_check), and of converting .tdt files
+through core's reader (convert_2_magic.tdt, by way of the converter registry).
 
 The fixtures are written here rather than shipped, so that the failure modes
 reported in PmagPy/PmagPy#818 are reproduced without redistributing anybody's
@@ -16,7 +17,19 @@ import pandas as pd
 import pytest
 
 from pmagpy import paleointensity as pi
-from pmagpy import tdt
+from pmagpy import convert_registry as reg
+from pmagpy_intensity import tdt_check as tdt
+
+
+def convert(paths, out, **values):
+    """Convert .tdt files as the Intensity app does: core's reader, through the registry."""
+    values = {"moment_units": "Am^2", "volume": 1.0, **values}
+    return reg.convert_files(reg.FORMATS["tdt"], [os.path.dirname(paths[0])], values, out, record=False,
+                             only=[os.path.basename(p) for p in paths])
+
+
+def specimens_of(out):
+    return list(pd.read_csv(os.path.join(out, "specimens.txt"), sep="\t", skiprows=1, dtype=str)["specimen"])
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
@@ -218,8 +231,8 @@ class TestConversion:
     def test_a_coe_file_converts_and_loads(self, workdir):
         path = write(COE, workdir)
         out = os.path.join(workdir, "magic")
-        result = tdt.to_magic([path], out, moment_units="Am^2", volume_cc=1.0)
-        assert result["ok"] and result["specimens"] == ["SP1"]
+        result = convert([path], out)
+        assert result.ok and specimens_of(out) == ["SP1"]
         for name in ("measurements", "specimens", "samples", "sites", "locations"):
             assert os.path.exists(os.path.join(out, name + ".txt"))
         data = pi.PintData.from_directory(out)
@@ -229,65 +242,14 @@ class TestConversion:
         assert len(arai.ptrm_checks) == 1
         assert len(arai.tail_checks) == 1
 
-    def test_the_thellier_thellier_pair_becomes_one_arai_point(self, workdir):
-        path = write(THELLIER_THELLIER, workdir, "TT1.tdt")
-        out = os.path.join(workdir, "magic")
-        assert tdt.to_magic([path], out, moment_units="Am^2", volume_cc=1.0)["ok"]
-        data = pi.PintData.from_directory(out)
-        arai = data.specimens["TT1"].arai
-        assert arai.protocol == "Thellier-Thellier"
-        assert arai.n == 5                       # the NRM plus one per pair
-        assert arai.steps[1:] == ["II"] * 4
-        # the NRM left is the half sum, the pTRM the half difference
-        rows = tdt.read(path).rows
-        from pmagpy import pint_stats as ps
-        m1 = np.asarray(pmag.dir2cart([rows[1].dec, rows[1].inc, rows[1].moment])).ravel()
-        m2 = np.asarray(pmag.dir2cart([rows[2].dec, rows[2].inc, rows[2].moment])).ravel()
-        assert arai.y[1] == pytest.approx(np.linalg.norm((m1 + m2) / 2), rel=1e-6)
-        assert arai.x[1] == pytest.approx(np.linalg.norm((m1 - m2) / 2), rel=1e-6)
-
-    def test_both_halves_are_written_as_measured_not_as_synthetic_rows(self, workdir):
-        path = write(THELLIER_THELLIER, workdir, "TT1.tdt")
-        out = os.path.join(workdir, "magic")
-        tdt.to_magic([path], out, moment_units="Am^2", volume_cc=1.0)
-        meas = pd.read_csv(os.path.join(out, "measurements.txt"), sep="\t", skiprows=1, dtype=str)
-        assert len(meas) == 9
-        assert (meas["method_codes"].str.contains("LP-PI-II")).all()
-        infield = meas[meas["method_codes"].str.contains("LT-T-I")]
-        assert set(infield["treat_dc_field_theta"]) == {"90.0", "-90.0"}
-
-    def test_conversion_stops_on_an_error_unless_told_otherwise(self, workdir):
-        text = COE.replace("SP1\t300.0\t70.0\t10.0\t29.0\n", "")
-        path = write(text, workdir)
-        out = os.path.join(workdir, "magic")
-        result = tdt.to_magic([path], out)
-        assert not result["ok"] and result["files"] == []
-        assert not os.path.exists(os.path.join(out, "measurements.txt"))
-        forced = tdt.to_magic([path], out, moment_units="Am^2", volume_cc=1.0,
-                              validate_first=False)
-        assert forced["ok"]
-
     def test_the_uppercase_extension_is_found(self, workdir):
         write(COE, workdir, "SP1.TDT")
         assert len(tdt.find_tdt_files(workdir)) == 1
 
-    def test_the_anisotropy_block_is_only_imported_on_request(self, workdir):
-        extra = "".join(f"SP1\t400.8{k}\t{50 + k}.0\t{60 * (k - 1)}.0\t5.0\n" for k in range(1, 7))
-        path = write(COE + extra, workdir)
-        out = os.path.join(workdir, "magic")
-        tdt.to_magic([path], out, moment_units="Am^2", volume_cc=1.0, validate_first=False)
-        meas = pd.read_csv(os.path.join(out, "measurements.txt"), sep="\t", skiprows=1, dtype=str)
-        assert not meas["method_codes"].str.contains("LP-AN-TRM").any()
-        shutil.rmtree(out)
-        tdt.to_magic([path], out, moment_units="Am^2", volume_cc=1.0, validate_first=False,
-                     import_anisotropy=True)
-        meas = pd.read_csv(os.path.join(out, "measurements.txt"), sep="\t", skiprows=1, dtype=str)
-        assert meas["method_codes"].str.contains("LP-AN-TRM").sum() == 6
-
     def test_moment_units_are_converted(self, workdir):
         path = write(COE, workdir)
         out = os.path.join(workdir, "magic")
-        tdt.to_magic([path], out, moment_units="mA/m", volume_cc=12.0)
+        convert([path], out, moment_units="mA/m", volume=12.0)
         meas = pd.read_csv(os.path.join(out, "measurements.txt"), sep="\t", skiprows=1, dtype=str)
         # 100 mA/m in 12 cc is 100e-3 * 12e-6 Am^2
         assert float(meas["magn_moment"].iloc[0]) == pytest.approx(100e-3 * 12e-6)
@@ -295,25 +257,24 @@ class TestConversion:
     def test_the_specimen_can_be_named_from_the_file(self, workdir):
         path = write(COE, workdir, "MY-SPEC.tdt")
         out = os.path.join(workdir, "magic")
-        result = tdt.to_magic([path], out, moment_units="Am^2", volume_cc=1.0,
-                              specimen_from_filename=True)
-        assert result["specimens"] == ["MY-SPEC"]
+        assert convert([path], out, spec_name_con="2").ok
+        assert specimens_of(out) == ["MY-SPEC"]
 
     def test_sample_and_site_naming_can_be_supplied(self, workdir):
         path = write(COE, workdir)
         out = os.path.join(workdir, "magic")
-        tdt.to_magic([path], out, moment_units="Am^2", volume_cc=1.0,
-                     sample_name=lambda s: s[:-1], site_name=lambda s: s[:-1])
+        convert([path], out, samp_name_con="no. of terminate characters", samp_name_chars="1",
+                site_name_con="site=sample")
         samples = pd.read_csv(os.path.join(out, "samples.txt"), sep="\t", skiprows=1, dtype=str)
         assert samples["sample"].iloc[0] == "SP"
 
     def test_the_written_measurements_carry_a_stable_identifier(self, workdir):
         path = write(COE, workdir)
         out = os.path.join(workdir, "magic")
-        tdt.to_magic([path], out, moment_units="Am^2", volume_cc=1.0)
+        convert([path], out)
         meas = pd.read_csv(os.path.join(out, "measurements.txt"), sep="\t", skiprows=1, dtype=str)
         assert meas["measurement"].is_unique
-        assert meas["measurement"].iloc[0].startswith("SP1-")
+        assert meas["measurement"].iloc[0].startswith("SP1")
 
 
 # ---------------------------------------------------------------------------

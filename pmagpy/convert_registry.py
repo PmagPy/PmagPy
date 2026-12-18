@@ -282,6 +282,11 @@ def naming_code(value) -> str:
     return value
 
 
+def _blank(value) -> bool:
+    """A value left out of a form: None, an empty string or an empty list (a number never is)."""
+    return value is None or (isinstance(value, (str, list, tuple)) and len(value) == 0)
+
+
 def build_kwargs(fmt: Format, values: dict, input_path: str, out_dir: str, magic_dir: str = "") -> dict:
     """The keyword arguments for one call of ``fmt.function``.
 
@@ -295,9 +300,9 @@ def build_kwargs(fmt: Format, values: dict, input_path: str, out_dir: str, magic
     kwargs = dict(fmt.fixed)
     for f in fmt.fields:
         value = values.get(f.name)
-        if value in (None, "", [], ()):
+        if _blank(value):
             value = f.default
-        if value in (None, "", [], ()):
+        if _blank(value):
             continue
         if f.kind == "naming":
             value = naming_code(value)
@@ -2082,13 +2087,11 @@ _add(Format(
             Field("spec_name_con", "choice", "Specimen name from", "", default="1",
                   choices=(("1", "the first column"), ("2", "the file name"))),
             Field("samp_name_con", "choice", "Sample name is", "", default="sample=specimen",
-                  choices=(("sample=specimen", "the specimen name"), ("no. of initial characters", "the first N characters"),
-                           ("no. of terminal characters", "all but the last N characters"),
+                  choices=(("sample=specimen", "the specimen name"), ("no. of terminate characters", "all but the last N characters"),
                            ("character delimited", "the part before a delimiter"))),
             Field("samp_name_chars", "text", "… N or delimiter", "", default="0"),
             Field("site_name_con", "choice", "Site name is", "", default="site=sample",
-                  choices=(("site=sample", "the sample name"), ("no. of initial characters", "the first N characters"),
-                           ("no. of terminal characters", "all but the last N characters"),
+                  choices=(("site=sample", "the sample name"), ("no. of terminate characters", "all but the last N characters"),
                            ("character delimited", "the part before a delimiter"))),
             Field("site_name_chars", "text", "… N or delimiter", "", default="0"),
             VOLUME),

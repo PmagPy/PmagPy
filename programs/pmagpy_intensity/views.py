@@ -23,7 +23,8 @@ from bokeh.models.widgets.tables import HTMLTemplateFormatter
 
 import pmagpy.paleointensity as pint
 from pmagpy import pint_stats as ps
-from pmagpy import tdt as tdt_reader
+from . import tdt_check as tdt_reader
+from pmagpy import convert_registry as reg
 
 from pmagpy_panel import code, runtime
 from pmagpy_panel.autosave import COPY_REPLACED, WorkingCopyReplaced
@@ -278,8 +279,6 @@ class DataView(DirectoryChooser):
         self.tdt_volume = pn.widgets.FloatInput(name="volume (cc)", value=12.0, width=110)
         self.tdt_dec = pn.widgets.FloatInput(name="lab field dec", value=0.0, width=110)
         self.tdt_inc = pn.widgets.FloatInput(name="lab field inc", value=90.0, width=110)
-        self.tdt_aniso = pn.widgets.Checkbox(name="import an embedded .8n anisotropy block",
-                                             value=False)
         self.check_btn = pn.widgets.Button(name="Check", button_type="primary", width=110)
         self.convert_btn = pn.widgets.Button(name="Convert and open", button_type="success",
                                              width=170, disabled=True)
@@ -360,10 +359,11 @@ class DataView(DirectoryChooser):
         made = not os.path.isdir(out)
         try:
             with mp.StagedExport(out, backup=backup, originals=True, replace_tables=bool(backup)) as stage:
-                result = tdt_reader.to_magic(files, stage.dir, volume_cc=self.tdt_volume.value,
-                                             moment_units=self.tdt_units.value,
-                                             lab_dec=self.tdt_dec.value, lab_inc=self.tdt_inc.value,
-                                             import_anisotropy=self.tdt_aniso.value)
+                # the reader takes a folder: the chosen files are all in one
+                result = reg.convert_files(reg.FORMATS["tdt"], [os.path.dirname(files[0])],
+                                           {"volume": self.tdt_volume.value, "moment_units": self.tdt_units.value,
+                                            "lab_dec": self.tdt_dec.value, "lab_inc": self.tdt_inc.value},
+                                           stage.dir, record=False, only=[os.path.basename(f) for f in files])
         except OSError as exc:
             self.tdt_report.object = (f'<div style="color:{FAIL_COLOR}">could not write into {html.escape(out)}: '
                                       f'{html.escape(str(exc))}</div>')
@@ -374,16 +374,15 @@ class DataView(DirectoryChooser):
                     os.rmdir(out)                     # only while it is empty: nothing was written
                 except OSError:
                     pass
-        if not result["ok"]:
-            self.tdt_report.object = (f'<div style="color:{FAIL_COLOR}">conversion refused; '
-                                      f'fix the errors above</div>')
+        if not result.ok:
+            self.tdt_report.object = (f'<div style="color:{FAIL_COLOR}">conversion refused: '
+                                      f'{html.escape(result.message)}</div>')
             return
-        written = [os.path.join(out, os.path.basename(p)) for p in result["files"]]
+        written = [os.path.join(out, table + ".txt") for table in result.tables]
         # the log makes the tables PmagPy's own: every application works on them in place
         record_conversion(out, "tdt_import", files, label="ThellierTool .tdt",
                           values={"volume": self.tdt_volume.value, "moment_units": self.tdt_units.value,
-                                  "lab_dec": self.tdt_dec.value, "lab_inc": self.tdt_inc.value,
-                                  "import_anisotropy": self.tdt_aniso.value},
+                                  "lab_dec": self.tdt_dec.value, "lab_inc": self.tdt_inc.value},
                           tables={os.path.basename(p)[:-4]: mp.table_rows(p) for p in written})
         self.path.value = out
         self.load()
@@ -424,7 +423,7 @@ class DataView(DirectoryChooser):
                          f'written: the table lists each problem with the line it is on.</div>'),
             self.tdt_path,
             pn.Row(self.tdt_units, self.tdt_volume, self.tdt_dec, self.tdt_inc),
-            self.tdt_aniso, pn.Row(self.check_btn, self.convert_btn), self.tdt_where, self.tdt_report,
+            pn.Row(self.check_btn, self.convert_btn), self.tdt_where, self.tdt_report,
             self.tdt_table, sizing_mode="stretch_width")
         return super().modal(importer, *extra, width=width)
 

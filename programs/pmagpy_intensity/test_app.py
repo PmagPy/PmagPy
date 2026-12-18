@@ -23,7 +23,6 @@ matplotlib.use("Agg")
 
 import pmagpy.paleointensity as pint          # noqa: E402
 from pmagpy import pint_stats as ps           # noqa: E402
-from pmagpy import tdt as tdt_reader          # noqa: E402
 from pmagpy_intensity import publication as pub                       # noqa: E402
 from pmagpy_intensity.session import AUTOSAVE_NAME, REDO_NAME, SESSION_NAME, Session  # noqa: E402
 from pmagpy_intensity.views import (CorrectionsView, CriteriaView, DataView,  # noqa: E402

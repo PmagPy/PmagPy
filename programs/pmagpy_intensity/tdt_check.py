@@ -216,9 +216,10 @@ def read(path: str) -> TdtFile:
                 "error", "row-short", f"expected 5 fields, found {len(parts)}", line=number,
                 hint="the fields are: specimen, treatment, moment, declination, inclination"))
             continue
-        specimen, treatment = parts[0], parts[1]
+        # the last four fields are the step; a specimen name may itself contain spaces
+        specimen, treatment = " ".join(parts[:-4]), parts[-4]
         try:
-            moment, dec, inc = float(parts[2]), float(parts[3]), float(parts[4])
+            moment, dec, inc = float(parts[-3]), float(parts[-2]), float(parts[-1])
         except ValueError:
             out.parse_errors.append(Issue(
                 "error", "row-unreadable",
@@ -261,6 +262,8 @@ def _split_treatment(treatment: str) -> Tuple[float, int, str]:
         code = int(tail)
     elif tail[1:] == "0" * (len(tail) - 1):
         code = int(tail[0])                    # '.10' and '.00' are '.1' and '.0' written out
+    elif len(tail) == 2 and tail[0] == "1" and tail[1] in "1234":
+        code = int(tail[1])                    # '.11'..'.14', as Leonhardt et al. (2004a, Table 1) write them
     elif tail[0] == "8" and len(tail) == 2:
         code = ANISOTROPY_CODE_BASE + int(tail[1])   # '.81'..'.86': an embedded anisotropy block
     else:
@@ -365,8 +368,8 @@ def _validate_specimen(tdt: TdtFile, specimen: str) -> List[Issue]:
             f"{len(group)} steps at {temp:g}C use two-digit codes .8n, which look like a "
             f"six-position anisotropy experiment written into the paleointensity file",
             line=group[0].line, specimen=specimen,
-            hint="the .8n codes are not part of the documented tdt format; confirm they are ATRM "
-                 "positions and import them as anisotropy, or move them to their own file"))
+            hint="the .8n codes are not part of the documented tdt format (Leonhardt et al., 2004a) and "
+                 "are not imported; convert the anisotropy experiment from its own file"))
 
     protocol = tdt.protocol(specimen)
     if protocol == "Thellier-Thellier":
@@ -473,173 +476,6 @@ def issues_frame(issues: Iterable[Issue]) -> pd.DataFrame:
 # ---------------------------------------------------------------------------
 # Conversion to MagIC 3
 # ---------------------------------------------------------------------------
-def measurement_records(tdt: TdtFile, volume_cc: float = 12.0, moment_units: str = "Am^2",
-                        lab_dec: float = 0.0, lab_inc: float = 90.0,
-                        specimen_from_filename: bool = False,
-                        sample_name=None, site_name=None,
-                        location: str = "unknown",
-                        import_anisotropy: bool = False) -> List[dict]:
-    """MagIC 3 measurement records for one parsed file.
-
-    The original Thellier-Thellier protocol (``.1`` with ``.5``) is written as
-    two in-field steps with antiparallel laboratory fields and the
-    ``LP-PI-II`` protocol code; the Arai plot is formed from the pair by the
-    analysis core, which is where the arithmetic belongs. Earlier PmagPy
-    releases lost the step codes here entirely (PmagPy/PmagPy#818).
-    """
-    scale = MOMENT_UNITS.get(moment_units, 1.0)
-    if moment_units == "mA/m":
-        scale = 1e-3 * (volume_cc * 1e-6)
-    stem = os.path.splitext(os.path.basename(tdt.path))[0]
-    protocol = tdt.protocol()
-    protocol_codes = ["LP-PI-TRM"]
-    if protocol == "IZZI":
-        protocol_codes.append("LP-PI-BT-IZZI")
-    elif protocol == "Coe":
-        protocol_codes.append("LP-PI-TRM-ZI")
-    elif protocol == "Aitken":
-        protocol_codes.append("LP-PI-TRM-IZ")
-    elif protocol == "Thellier-Thellier":
-        protocol_codes.append("LP-PI-II")
-    if any(r.code == 2 for r in tdt.rows):
-        protocol_codes.append("LP-PI-ALT-PTRM")
-    if any(r.code == 3 for r in tdt.rows):
-        protocol_codes.append("LP-PI-BT-MD")
-    if any(r.code == 4 for r in tdt.rows):
-        protocol_codes.append("LP-PI-BT")
-
-    blab = (tdt.blab_uT or 0.0) * 1e-6
-    records = []
-    pair_label = _pair_labels(tdt)
-    for number, row in enumerate(tdt.rows, start=1):
-        specimen = stem if specimen_from_filename else row.specimen
-        sample = sample_name(specimen) if callable(sample_name) else (sample_name or specimen)
-        site = site_name(sample) if callable(site_name) else (site_name or sample)
-        codes = list(protocol_codes)
-        if row.code > ANISOTROPY_CODE_BASE:
-            # an anisotropy block written into the paleointensity file; only
-            # imported when the analyst has confirmed the position order,
-            # because guessing it silently corrupts the correction
-            if not import_anisotropy:
-                continue
-            position = row.code - ANISOTROPY_CODE_BASE
-            if not 1 <= position <= 6:
-                continue
-            phi, theta = ANISOTROPY_POSITION_DIRS[position - 1]
-            records.append({
-                "specimen": specimen, "sample": sample, "site": site, "location": location,
-                "measurement": f"{specimen}-{number}", "treat_step_num": position,
-                "treat_temp": f"{row.temperature_k:.1f}", "treat_dc_field": f"{blab:.3e}",
-                "treat_dc_field_phi": f"{phi:.1f}", "treat_dc_field_theta": f"{theta:.1f}",
-                "meas_temp": "273", "dir_dec": f"{row.dec:.1f}", "dir_inc": f"{row.inc:.1f}",
-                "magn_moment": f"{row.moment * scale:.6e}",
-                "method_codes": "LP-AN-TRM:LT-T-I", "quality": "g", "standard": "u",
-                "citations": "This study",
-                "description": f"tdt {row.treatment}: anisotropy position {position} "
-                               f"(order assumed +x +y +z -x -y -z)",
-            })
-            continue
-        if row.is_nrm:
-            codes.append("LT-NO")
-            field, phi, theta = 0.0, 0.0, 0.0
-        else:
-            codes.append(STEP_CODES[row.code][1])
-            in_field = STEP_CODES[row.code][2]
-            field = blab if in_field else 0.0
-            if row.code == 5:
-                phi, theta = (lab_dec + 180.0) % 360.0, -lab_inc
-            else:
-                phi, theta = (lab_dec, lab_inc) if in_field else (0.0, 0.0)
-            label = pair_label.get((specimen, row.temperature))
-            if row.code in (0, 1, 5) and label:
-                codes.append("LP-PI-TRM-" + label)
-        records.append({
-            "specimen": specimen, "sample": sample, "site": site, "location": location,
-            "measurement": f"{specimen}-{number}",
-            "treat_step_num": number,
-            "treat_temp": f"{row.temperature_k:.1f}",
-            "treat_dc_field": f"{field:.3e}",
-            "treat_dc_field_phi": f"{phi:.1f}",
-            "treat_dc_field_theta": f"{theta:.1f}",
-            "meas_temp": "273",
-            # the file's own precision is kept: rounding the direction to a
-            # tenth of a degree moves the small vector differences the pTRM
-            # check statistics are built from
-            "dir_dec": f"{row.dec:.10g}", "dir_inc": f"{row.inc:.10g}",
-            "magn_moment": f"{row.moment * scale:.12e}",
-            "method_codes": ":".join(sorted(set(codes))),
-            "quality": "g", "standard": "u", "citations": "This study",
-            "description": f"tdt {row.treatment} ({STEP_CODES.get(row.code, ('?',))[0]})",
-        })
-    return records
-
-
-def _pair_labels(tdt: TdtFile) -> Dict[Tuple[str, float], str]:
-    """'ZI' or 'IZ' for every (specimen, temperature) that has both halves."""
-    out: Dict[Tuple[str, float], str] = {}
-    for specimen in tdt.specimens:
-        seen: Dict[float, List[int]] = {}
-        for row in tdt.rows_for(specimen):
-            if row.code in (0, 1, 5) and not row.is_nrm:
-                seen.setdefault(row.temperature, []).append(0 if row.code == 0 else 1)
-        for temp, codes in seen.items():
-            if 0 in codes and 1 in codes:
-                out[(specimen, temp)] = "ZI" if codes.index(0) < codes.index(1) else "IZ"
-    return out
-
-
-def to_magic(paths, out_dir: str, volume_cc: float = 12.0, moment_units: str = "Am^2",
-             lab_dec: float = 0.0, lab_inc: float = 90.0, location: str = "unknown",
-             specimen_from_filename: bool = False, sample_name=None, site_name=None,
-             validate_first: bool = True, import_anisotropy: bool = False) -> dict:
-    """Convert one or more ``.tdt`` files to MagIC 3 tables in ``out_dir``.
-
-    Returns ``{'files': [...], 'issues': [...], 'specimens': [...], 'ok': bool}``.
-    Nothing is written when ``validate_first`` and any file has an error.
-    """
-    if isinstance(paths, (str, os.PathLike)):
-        paths = find_tdt_files(paths)
-    paths = list(paths)
-    parsed, issues = [], []
-    for path in paths:
-        tdt = read(path)
-        parsed.append(tdt)
-        issues.extend(validate(tdt, volume_cc=volume_cc, moment_units=moment_units))
-    if validate_first and any(i.level == "error" for i in issues):
-        return {"files": [], "issues": issues, "specimens": [], "ok": False}
-
-    records = []
-    for tdt in parsed:
-        records.extend(measurement_records(
-            tdt, volume_cc=volume_cc, moment_units=moment_units, lab_dec=lab_dec, lab_inc=lab_inc,
-            specimen_from_filename=specimen_from_filename, sample_name=sample_name,
-            site_name=site_name, location=location, import_anisotropy=import_anisotropy))
-    if not records:
-        issues.append(Issue("error", "no-records", "no measurements to write"))
-        return {"files": [], "issues": issues, "specimens": [], "ok": False}
-
-    meas = pd.DataFrame(records)
-    meas.insert(0, "sequence", range(1, len(meas) + 1))
-    meas["experiment"] = meas["specimen"] + ":LP-PI-TRM"
-    os.makedirs(out_dir, exist_ok=True)
-    written = []
-    from pmagpy import magic_project as mp
-    specimens = meas[["specimen", "sample"]].drop_duplicates().copy()
-    specimens["citations"] = "This study"
-    samples = meas[["sample", "site"]].drop_duplicates().copy()
-    samples["citations"] = "This study"
-    sites = meas[["site", "location"]].drop_duplicates().copy()
-    sites["citations"] = "This study"
-    locations = pd.DataFrame([{"location": location, "citations": "This study",
-                               "location_type": "outcrop"}])
-    for df, table in ((meas.drop(columns=["sample", "site", "location"]), "measurements"),
-                      (specimens, "specimens"), (samples, "samples"),
-                      (sites, "sites"), (locations, "locations")):
-        written.append(mp.magic_write(os.path.join(out_dir, table + ".txt"), df, table))
-    return {"files": written, "issues": issues,
-            "specimens": sorted(set(meas["specimen"])), "ok": True}
-
-
 def find_tdt_files(directory: str) -> List[str]:
     """Every ``.tdt`` file in a directory, whatever the case of the extension.
 

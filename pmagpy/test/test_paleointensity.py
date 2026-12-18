@@ -25,7 +25,7 @@ from pmagpy import magic_project as mp
 from pmagpy import paleointensity as pi
 from pmagpy import pint_stats as ps
 from pmagpy import pmag
-from pmagpy import tdt as tdt_reader
+from pmagpy import convert_registry as reg
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
@@ -421,12 +421,14 @@ class TestMeasurementQuality:
 # The SPD calibration set, through the whole pipeline
 # ---------------------------------------------------------------------------
 def _spd_specimen(name, lab_dec, lab_inc, out_dir):
-    path = next(p for p in tdt_reader.find_tdt_files(os.path.join(SPD_DIR, "TT"))
-                if os.path.splitext(os.path.basename(p))[0].lower() == name.lower())
-    result = tdt_reader.to_magic([path], out_dir, moment_units="Am^2", volume_cc=1.0,
-                                 lab_dec=lab_dec, lab_inc=lab_inc, validate_first=False,
-                                 specimen_from_filename=True)
-    assert result["ok"], result["issues"]
+    folder = os.path.join(SPD_DIR, "TT")
+    path = next(os.path.join(folder, f) for f in os.listdir(folder)
+                if os.path.splitext(f)[0].lower() == name.lower())
+    result = reg.convert_files(reg.FORMATS["tdt"], [folder],
+                               {"moment_units": "Am^2", "volume": 1.0, "lab_dec": float(lab_dec),
+                                "lab_inc": float(lab_inc), "spec_name_con": "2"}, out_dir, record=False,
+                               only=[os.path.basename(path)])
+    assert result.ok, result.message
     return pi.PintData.from_directory(out_dir)
 
 
@@ -973,7 +975,7 @@ class TestPersistence:
 # Data model 2 must never appear (issue #789)
 # ---------------------------------------------------------------------------
 class TestNoDataModel2:
-    MODULES = ("pmagpy.paleointensity", "pmagpy.pint_stats", "pmagpy.magic_project", "pmagpy.tdt")
+    MODULES = ("pmagpy.paleointensity", "pmagpy.pint_stats", "pmagpy.magic_project")
     #: Data Model 2 machinery: not at all, anywhere.
     FORBIDDEN = ("builder2", "validate_upload2", "controlled_vocabularies2",
                  "map_magic", "convert_2_magic2")
