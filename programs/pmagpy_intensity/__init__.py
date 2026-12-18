@@ -10,8 +10,9 @@ shares, and the science comes from ``pmagpy.paleointensity``,
 
 Modules
 -------
-plots        Bokeh figure builders: Arai, Zijderveld, equal-area, decay, checks
-publication  matplotlib figures for publication-quality export
+scripts      the scripts Show code shows, of PmagPy's core alone
+publication  matplotlib figures over a session (the figures, and the Bokeh
+             ones, are pmagpy.pmagplotlib_interactive's)
 session      the analysis state shared by all views (wraps pmagpy.paleointensity)
 views        the panes: Specimen, Interpretations, Criteria,
              Corrections, Groups, Export

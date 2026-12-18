@@ -18,6 +18,8 @@ import pytest
 
 from pmagpy_app_magic_tools import magic_project as mp
 from pmagpy import paleointensity as pi
+from pmagpy import pmagplotlib_interactive as pmagplotlib_i
+from pmagpy import pint_measurements as pim
 from pmagpy import pint_stats as ps
 from pmagpy import pmag
 
@@ -285,15 +287,12 @@ class TestImportKeepsDecisions:
                 wrong.append((name, sorted(want), sorted(got)))
         assert wrong == [], wrong[:5]
 
-    def test_a_row_that_says_nothing_keeps_the_defaults(self, megiddo):
-        interp = pi.Interpretation("x")
-        assert megiddo._import_corrections(interp, pd.Series({"method_codes": "LP-PI-TRM"})) == []
-        assert (interp.use_anisotropy, interp.use_nlt, interp.use_cooling_rate) == (None, None, None)
+    def test_a_row_that_says_nothing_keeps_the_defaults(self):
+        assert pim.stored_corrections(pd.Series({"method_codes": "LP-PI-TRM"})) == {}
 
-    def test_an_uncorrected_row_switches_every_correction_off(self, megiddo):
-        interp = pi.Interpretation("hz05a1")
-        megiddo._import_corrections(interp, pd.Series({"method_codes": "LP-PI-TRM", "int_corr": "u"}))
-        assert (interp.use_anisotropy, interp.use_nlt, interp.use_cooling_rate) == (False, False, False)
+    def test_an_uncorrected_row_switches_every_correction_off(self):
+        switches = pim.stored_corrections(pd.Series({"method_codes": "LP-PI-TRM", "int_corr": "u"}))
+        assert (switches["use_anisotropy"], switches["use_nlt"], switches["use_cooling_rate"]) == (False, False, False)
 
 
 # ---------------------------------------------------------------------------
@@ -790,7 +789,7 @@ class TestDrawnCoordinates:
     def test_an_oriented_specimen_is_drawn_as_directions_draws_it_in_geographic_coordinates(self, mcmurdo):
         from pmagpy import demag as dc
         directions = dc.DemagData.from_directory(mcmurdo.directory)
-        oriented = [n for n, s in mcmurdo.specimens.items() if pi.drawing_coordinates(s) == pi.COORD_GEOGRAPHIC]
+        oriented = [n for n, s in mcmurdo.specimens.items() if pmagplotlib_i.drawing_coordinates(s) == pi.COORD_GEOGRAPHIC]
         assert len(oriented) == 382 and len(mcmurdo.specimens) - len(oriented) == 14
         for name in oriented[:25] + ["mc15c2"]:
             spec, steps = mcmurdo.specimens[name], directions.specimens[name].steps
@@ -800,7 +799,7 @@ class TestDrawnCoordinates:
             # coordinates (the measurement found by its specimen-coordinate direction)
             geographic = {(round(d, 1), round(i, 1)): (dg, ig) for d, i, dg, ig in
                           steps[["dec_s", "inc_s", "dec_g", "inc_g"]].itertuples(index=False)}
-            z = pi.zijderveld_xy(spec)
+            z = pmagplotlib_i.pint_zijderveld_xy(spec)
             assert z["coordinates"] == pi.COORD_GEOGRAPHIC
             scale = spec.arai.y[0]
             for k, vector in enumerate(spec.arai.nrm_vectors):
@@ -811,15 +810,15 @@ class TestDrawnCoordinates:
                 assert z["v_y"][k] == pytest.approx(-expected[2] / scale, abs=1e-9)   # up is up
 
     def test_an_unoriented_specimen_is_drawn_in_specimen_coordinates(self, mcmurdo, megiddo):
-        spec = next(s for s in mcmurdo.specimens.values() if pi.drawing_coordinates(s) == pi.COORD_SPECIMEN)
+        spec = next(s for s in mcmurdo.specimens.values() if pmagplotlib_i.drawing_coordinates(s) == pi.COORD_SPECIMEN)
         assert spec.orientation is None or not spec.orientation.has_geographic
-        assert all(pi.drawing_coordinates(s) == pi.COORD_SPECIMEN for s in megiddo.specimens.values())
-        z = pi.zijderveld_xy(megiddo.specimens["hz05a1"])
+        assert all(pmagplotlib_i.drawing_coordinates(s) == pi.COORD_SPECIMEN for s in megiddo.specimens.values())
+        z = pmagplotlib_i.pint_zijderveld_xy(megiddo.specimens["hz05a1"])
         v = megiddo.specimens["hz05a1"].arai.nrm_vectors / megiddo.specimens["hz05a1"].arai.y[0]
         assert z["coordinates"] == pi.COORD_SPECIMEN
         assert np.array_equal(z["h_x"], v[:, 1]) and np.array_equal(z["h_y"], v[:, 0])
         with pytest.raises(ValueError, match="geographic"):
-            pi.zijderveld_xy(spec, coordinates=pi.COORD_GEOGRAPHIC)
+            pmagplotlib_i.pint_zijderveld_xy(spec, coordinates=pi.COORD_GEOGRAPHIC)
 
     def test_the_orientation_is_chosen_as_directions_chooses_it(self, tmp_path):
         # two rows for one sample: the higher-ranked method wins whatever its order; among equals, the first
@@ -846,7 +845,7 @@ class TestDrawnCoordinates:
         # DANG, MAD, the angles to the laboratory field: the rotation is the drawing's alone
         import copy
         for name in [n for n in mcmurdo.interpretations
-                     if pi.drawing_coordinates(mcmurdo.specimens[n]) == pi.COORD_GEOGRAPHIC][:20]:
+                     if pmagplotlib_i.drawing_coordinates(mcmurdo.specimens[n]) == pi.COORD_GEOGRAPHIC][:20]:
             stats = mcmurdo.statistics(name)
             bare = copy.copy(mcmurdo.specimens[name])
             bare.orientation = None
@@ -858,7 +857,7 @@ class TestDrawnCoordinates:
     def test_the_labels_are_directions_labels_for_each_system(self):
         from pmagpy import demag as dc
         for coord in (pi.COORD_SPECIMEN, pi.COORD_GEOGRAPHIC):
-            assert pi.ZIJDERVELD_AXES_BY_COORD[coord] == dc.axis_labels(coord, "ew")
-        assert pi.NET_LABELS_BY_COORD[pi.COORD_GEOGRAPHIC] == ("N", "E", "S", "W")
-        assert pi.NET_LABELS_BY_COORD[pi.COORD_SPECIMEN] == ("x", "y", "−x", "−y")
-        assert pi.coordinates_name(pi.COORD_GEOGRAPHIC) == "geographic coordinates"
+            assert pmagplotlib_i.ZIJDERVELD_AXES_BY_COORD[coord] == dc.axis_labels(coord, "ew")
+        assert pmagplotlib_i.NET_LABELS_BY_COORD[pi.COORD_GEOGRAPHIC] == ("N", "E", "S", "W")
+        assert pmagplotlib_i.NET_LABELS_BY_COORD[pi.COORD_SPECIMEN] == ("x", "y", "−x", "−y")
+        assert pmagplotlib_i.coordinates_name(pi.COORD_GEOGRAPHIC) == "geographic coordinates"

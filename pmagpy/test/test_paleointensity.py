@@ -24,6 +24,7 @@ import pytest
 
 from pmagpy_app_magic_tools import magic_project as mp
 from pmagpy import paleointensity as pi
+from pmagpy import pmagplotlib_interactive as pmagplotlib_i
 from pmagpy import pint_stats as ps
 from pmagpy import pmag
 from pmagpy_app_magic_tools import convert_registry as reg
@@ -1045,13 +1046,13 @@ class TestNoDataModel2:
 class TestDerived:
     def test_plot_geometry_is_normalised_by_the_nrm(self, megiddo):
         spec = megiddo.specimens["hz05a1"]
-        x, y = pi.arai_xy(spec)
+        x, y = pmagplotlib_i.arai_xy(spec)
         assert y[0] == pytest.approx(1.0)
         assert x[0] == pytest.approx(0.0)
-        temps, decay = pi.decay_curve(spec)
+        temps, decay = pmagplotlib_i.decay_curve(spec)
         assert decay[0] == pytest.approx(1.0)
         assert len(temps) == spec.arai.n
-        zij = pi.zijderveld_xy(spec)
+        zij = pmagplotlib_i.pint_zijderveld_xy(spec)
         assert len(zij["h_x"]) == spec.arai.n
 
 

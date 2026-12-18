@@ -266,9 +266,9 @@ copy that every application shares, made once under the PmagPy folder
 | file | when | what |
 |---|---|---|
 | `pmagpy_intensity_autosave.json` | after every change | the interpretations and the step flags, so a reload or a crash loses nothing |
-| `pmagpy_intensity_code_session.json` | when Show code is opened and the autosave does not hold the session as it is now | the session the Groups code loads (see *Show code*); not offered by *Load session* |
+| `pmagpy_intensity_code_specimens.txt` | when a study-level Show code is opened and the study's specimens table does not give the session's results | the session's interpretations as MagIC specimens rows, which that code reads (see *Show code*) |
 | `pmagpy_intensity_session.json` | on export, and only then | the whole session the tables were written from: interpretations, flags, criteria, correction switches (per specimen and study-wide) — human-readable JSON |
-| `specimens_export.py` | on export | a script that restores that session file and writes the same tables again, into a folder of its own; since nothing else writes that file, it always reproduces the last export |
+| `specimens_export.py` | on export | a script of PmagPy's core alone that computes the same results from the study's tables and writes their intensity rows into a folder of its own |
 | `pmagpy_intensity_session_<YYYY-MM-DD>.json` | on *Save session* | the same, saved by hand: dated, with `-2`, `-3` … added when the name is taken, or under the name given (not the export's). *Load session* offers these and the export's session |
 | `<figure>.py`, and for a site or study figure `<figure>_session.json` | on *Save figure* | the calls that draw the figure; a specimen figure's script sets that specimen's flags, correction switches and bounds, a site or study figure's starts from the session saved beside it |
 | `pmagpy_intensity.redo` | on *Save .redo* and on export | the legacy bounds format, so the old GUI can read the interpretations back |
@@ -403,16 +403,19 @@ file operations live in the Export tab and the data dialog.
 * **Publication figures without the GUI** — `publication.py` is importable from a
   script or a notebook.
 * **Show code** — every analysis tab can print the Python that reproduces what
-  it is showing, from the core functions, with your specimen and your
-  parameters in it. Paste it into a notebook and it runs. A specimen's code sets
-  its flags, correction switches and bounds; the views of the whole study
-  (Groups) start from the session as it is now — the autosave —
-  rather than re-interpreting anything. Where the autosave does not hold the
-  session as it is now (a read-only study, where it cannot be written; autosaving
-  off; another window wrote it), opening Show code writes the session to
-  `pmagpy_intensity_code_session.json` and the code loads that file, saying where
-  and why: in the study's folder when it can be written, else in the study's
-  folder under the PmagPy folder, else in a folder of its own under
+  it is showing, on your own data: the script imports PmagPy's core alone
+  (`pmagpy.pint_measurements`, `pmagpy.pint_stats`, `pmagpy.pmagplotlib_interactive`;
+  nothing of the app), starts with `directory = ...`, the study's folder, reads its
+  MagIC tables, writes out every choice you made (the steps flagged, the bounds,
+  each correction, the anisotropy policy, the criteria) and gives the panel's
+  numbers and draws its figures. A specimen's code sets its flags, corrections and
+  bounds; the views of the whole study (Groups, the site and study figures, the
+  export) read the interpretations from the study's specimens table when it gives
+  the session's results, and otherwise from
+  `pmagpy_intensity_code_specimens.txt`, MagIC specimens rows the session writes
+  for the code (the bounds, your verdicts and the corrections as applied), saying
+  why: in the study's folder when it can be written, else in the study's folder
+  under the PmagPy folder, else in a folder of its own under
   `~/.pmagpy/pmagpy_intensity/code_sessions/` — never into a folder that ships with
   PmagPy. A window whose working copy was set aside (*Start a fresh copy* in
   another window) writes the file nowhere, as it writes no autosave or export:
@@ -519,8 +522,8 @@ autosave in the data directory; delete it afterwards.
 |---|---|
 | `session.py` | the reactive state and the persistence policy. No science. |
 | `views.py` | the tabs. |
-| `plots.py` | the Bokeh figures. |
-| `publication.py` | the matplotlib figures, callable without the GUI. |
+| `scripts.py` | the scripts Show code shows (PmagPy's core alone). |
+| `publication.py` | the matplotlib figures over a session; the figures themselves are `pmagpy.pmagplotlib_interactive`'s, as are the Bokeh ones. |
 | `app.py` | `build_body(session)` — the `shell.Body` the hub mounts — and `create_app()`, which wraps the same body in a page of its own. |
 | `launch.py` | four lines over `pmagpy_panel.launch`. |
 

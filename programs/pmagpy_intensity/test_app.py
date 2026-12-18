@@ -22,9 +22,11 @@ import pytest
 matplotlib.use("Agg")
 
 import pmagpy.paleointensity as pint          # noqa: E402
+from pmagpy import pmagplotlib_interactive as pmagplotlib_i  # noqa: E402
+from pmagpy_panel import code  # noqa: E402
 from pmagpy import pint_stats as ps           # noqa: E402
 from pmagpy_intensity import publication as pub                       # noqa: E402
-from pmagpy_intensity.session import AUTOSAVE_NAME, REDO_NAME, SESSION_NAME, Session  # noqa: E402
+from pmagpy_intensity.session import AUTOSAVE_NAME, CODE_SPECIMENS_NAME, REDO_NAME, SESSION_NAME, Session  # noqa: E402
 from pmagpy_intensity.views import (CorrectionsView, CriteriaView, DataView,  # noqa: E402
                                     ExportView, GroupView, InterpretationsView, SpecimenView)
 
@@ -77,7 +79,7 @@ def datasets_vars():
 
 def _oriented(data, oriented=True):
     want = pint.COORD_GEOGRAPHIC if oriented else pint.COORD_SPECIMEN
-    return next(n for n in data.specimen_names if pint.drawing_coordinates(data.specimens[n]) == want)
+    return next(n for n in data.specimen_names if pmagplotlib_i.drawing_coordinates(data.specimens[n]) == want)
 
 
 # ---------------------------------------------------------------------------
@@ -304,7 +306,7 @@ class TestSpecimenView:
     def test_the_checks_plot_always_has_ranges(self, study):
         # with no checks to draw (a fit set aside, a specimen with no interpretation) the figure
         # had no data and no ranges, and together with a drawn Groups tab that froze the page
-        from pmagpy_intensity.plots import ChecksPlot
+        from pmagpy.pmagplotlib_interactive import ChecksPlot
         plot = ChecksPlot()
         spec = study.data.specimens["hz05a1"]
         plot.update(spec, None)
@@ -314,9 +316,9 @@ class TestSpecimenView:
         assert len(plot.anchor.data["x"]) == 0
 
     def test_the_zijderveld_names_its_axes_in_specimen_coordinates(self):
-        from pmagpy_intensity.plots import SpecimenZijderveldPlot
+        from pmagpy.pmagplotlib_interactive import SpecimenZijderveldPlot
         plot = SpecimenZijderveldPlot(200)
-        axes = pint.ZIJDERVELD_AXES
+        axes = pmagplotlib_i.ZIJDERVELD_AXES
         assert (plot.lbl_right.text, plot.lbl_left.text) == (axes["right"], axes["left"])
         assert plot.lbl_top.text == f'{axes["top_h"]}, {axes["top_v"]}'
         assert plot.lbl_bottom.text == f'{axes["bottom_h"]}, {axes["bottom_v"]}'
@@ -324,7 +326,7 @@ class TestSpecimenView:
         assert (plot.lbl_right.x, plot.lbl_top.y) == (256, 256)
 
     def test_an_oriented_specimen_is_drawn_and_labelled_in_geographic_coordinates(self, mcmurdo_study):
-        from pmagpy_intensity.plots import SpecimenZijderveldPlot, StepNetPlot
+        from pmagpy.pmagplotlib_interactive import SpecimenZijderveldPlot, StepNetPlot
         data = mcmurdo_study.data
         zij, net = SpecimenZijderveldPlot(200), StepNetPlot(200)
         name = _oriented(data)
@@ -336,29 +338,29 @@ class TestSpecimenView:
             ("E", "W", "N, Up", "S, Down")
         assert [lbl.text for lbl in net.end_labels] == ["N", "E", "S", "W"]
         # the NRM drawn where its geographic direction falls; the fit's symbol rotated with it
-        dec_g, inc_g = pint.drawn_directions(spec, *pmag.cart2dir(spec.arai.nrm_vectors[0])[:2])
+        dec_g, inc_g = pmagplotlib_i.drawn_directions(spec, *pmag.cart2dir(spec.arai.nrm_vectors[0])[:2])
         r = np.sqrt(1.0 - np.sin(np.radians(abs(inc_g[0]))))
         assert net.src.data["x"][0] == pytest.approx(r * np.sin(np.radians(dec_g[0])))
         assert net.src.data["y"][0] == pytest.approx(r * np.cos(np.radians(dec_g[0])))
         if stats.get("Dec_Free") and stats["Dec_Free"].is_value:
-            fit = pint.drawn_directions(spec, [float(stats["Dec_Free"])], [float(stats["Inc_Free"])])
+            fit = pmagplotlib_i.drawn_directions(spec, [float(stats["Dec_Free"])], [float(stats["Inc_Free"])])
             assert net.mean.data["label"] == [f"fit {fit[0][0]:.1f}/{fit[1][0]:.1f}"]
         # an unoriented sample's specimen goes back to specimen coordinates, net included
         other = data.specimens[_oriented(data, False)]
         zij.update(other, None)
         net.update(other, None, data.statistics(other.name))
-        axes = pint.ZIJDERVELD_AXES
+        axes = pmagplotlib_i.ZIJDERVELD_AXES
         assert (zij.lbl_right.text, zij.lbl_top.text) == (axes["right"], f'{axes["top_h"]}, {axes["top_v"]}')
         assert [lbl.text for lbl in net.end_labels] == ["x", "y", "−x", "−y"]
 
     def test_the_zijderveld_labels_go_on_the_roomy_side_of_their_axes(self, mcmurdo_study):
         # an axis the data push to the frame's edge keeps its names inside the frame
-        from pmagpy_intensity.plots import SpecimenZijderveldPlot
-        assert pint.zijderveld_axis_sides({"h_x": [0.1, 0.5], "h_y": [0.2, 0.9], "v_y": [0.1, 0.3]}) == (False, False)
-        assert pint.zijderveld_axis_sides({"h_x": [-0.1, -0.5], "h_y": [-0.2, -0.9], "v_y": [0.1, 0.3]}) == (True, True)
+        from pmagpy.pmagplotlib_interactive import SpecimenZijderveldPlot
+        assert pmagplotlib_i.zijderveld_axis_sides({"h_x": [0.1, 0.5], "h_y": [0.2, 0.9], "v_y": [0.1, 0.3]}) == (False, False)
+        assert pmagplotlib_i.zijderveld_axis_sides({"h_x": [-0.1, -0.5], "h_y": [-0.2, -0.9], "v_y": [0.1, 0.3]}) == (True, True)
         plot = SpecimenZijderveldPlot(200)
         spec = mcmurdo_study.data.specimens["mc130h1"]
-        assert pint.zijderveld_axis_sides(pint.zijderveld_xy(spec)) == (True, True)
+        assert pmagplotlib_i.zijderveld_axis_sides(pmagplotlib_i.pint_zijderveld_xy(spec)) == (True, True)
         plot.update(spec, None)
         assert (plot.lbl_top.text_align, plot.lbl_bottom.text_align) == ("right", "right")
         assert (plot.lbl_right.text_baseline, plot.lbl_left.text_baseline) == ("top", "top")
@@ -1218,7 +1220,7 @@ class TestPublication:
         zij = next(ax for ax in figure.axes if ax.get_title().startswith("Zijderveld"))
         assert zij.get_title() == "Zijderveld (specimen coordinates)"
         labels = demag.axis_labels(demag.COORD_SPECIMEN, "ew")
-        assert pint.ZIJDERVELD_AXES == labels
+        assert pmagplotlib_i.ZIJDERVELD_AXES == labels
         texts = {t.get_text().strip() for t in zij.texts}
         assert {labels["right"], labels["left"], f'{labels["top_h"]}, {labels["top_v"]}',
                 f'{labels["bottom_h"]}, {labels["bottom_v"]}'} <= texts
@@ -1234,14 +1236,14 @@ class TestPublication:
         assert zij.get_title() == "Zijderveld (geographic coordinates)"
         labels = demag.axis_labels(demag.COORD_GEOGRAPHIC, "ew")
         assert {t.get_text().strip() for t in zij.texts} >= {"E", "W", "N, Up", "S, Down"}
-        z = pint.zijderveld_xy(data.specimens[name])
+        z = pmagplotlib_i.pint_zijderveld_xy(data.specimens[name])
         assert np.allclose(zij.lines[0].get_xdata(), z["h_x"]) and np.allclose(zij.lines[0].get_ydata(), z["h_y"])
         assert labels["top_h"] == "N" and labels["top_v"] == "Up"
 
     def test_the_zijderveld_inset_plots_what_its_labels_say(self, study):
         # across: specimen y; up: specimen x (horizontal projection) and -z (vertical projection)
         spec = study.data.specimens["hz05a1"]
-        z = pint.zijderveld_xy(spec)
+        z = pmagplotlib_i.pint_zijderveld_xy(spec)
         v = np.asarray(spec.arai.nrm_vectors, dtype=float) / spec.arai.y[0]
         assert np.allclose(z["h_x"], v[:, 1]) and np.allclose(z["h_y"], v[:, 0])
         assert np.allclose(z["v_y"], -v[:, 2])
@@ -1283,37 +1285,39 @@ class TestPublication:
 
 
 # ---------------------------------------------------------------------------
+def _plain(value):
+    """JSON-ready figure data with NaN as a string, so that two of them compare equal."""
+    if isinstance(value, dict):
+        return {k: _plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(v) for v in value]
+    if isinstance(value, float) and value != value:
+        return "nan"
+    return value
+
+
+def _figures_tail(names):
+    """Lines that print, after a shown script, the figure data of its plots named ``names``."""
+    return ["import json as _json", "from pmagpy import pmagplotlib_interactive as _pi",
+            "print('FIGURES=' + _json.dumps({_n: _pi.figure_data(eval(_n).fig) for _n in %r}, default=str))" % (list(names),)]
+
+
+def _figures_printed(out):
+    return _plain(json.loads(out.rsplit("FIGURES=", 1)[1].splitlines()[0]))
+
+
+def _figures_of(plots):
+    return _plain(json.loads(json.dumps({n: pmagplotlib_i.figure_data(p.fig) for n, p in plots.items()}, default=str)))
+
+
 class TestShowCode:
-    """HUB_PLAN §3: every view emits the Python that reproduces what it shows.
+    """pmagpy_panel.code's contract: each view's script uses PmagPy's core alone, reads the study's tables,
+    writes out the analyst's choices and gives the panel's numbers and figures. Every script is run in a
+    fresh interpreter in which no app package can be imported (``code.run_core_script``)."""
 
-    The test that matters is not that the text exists but that it *runs* and
-    gives the panel's own answer, so one of them is executed in a subprocess.
-    """
-
-    def test_every_view_emits_a_script(self, study):
-        study.specimen = "hz05a1"
-        for view in (SpecimenView(study), CriteriaView(study), GroupView(study)):
-            if hasattr(view, "set_active"):
-                view.set_active(True)
-            else:
-                view.redraw()
-            text = view.code.text
-            assert "import pmagpy.paleointensity as pint" in text, type(view).__name__
-            assert study.directory in text, type(view).__name__
-            compile(text, "<show code>", "exec")          # it is at least valid Python
-
-    def test_the_specimen_script_runs_and_gives_the_panel_s_answer(self, study, tmp_path):
-        study.specimen = "hz05a1"
-        view = SpecimenView(study)
-        view.redraw()
-        script = tmp_path / "shown.py"
-        script.write_text(view.code.text + "\nprint('B=%.4f' % result.b_anc)\n")
-        env = dict(os.environ, PYTHONPATH=os.pathsep.join([REPO, os.path.join(REPO, "programs")]), MPLBACKEND="Agg")
-        out = subprocess.run([sys.executable, str(script)], capture_output=True, text=True,
-                             env=env, timeout=600)
-        assert out.returncode == 0, out.stderr[-2000:]
-        shown = float(out.stdout.rsplit("B=", 1)[1].split()[0])
-        assert abs(shown - study.result.b_anc) < 1e-4      # the four places it prints
+    @pytest.fixture(autouse=True)
+    def no_browser(self, monkeypatch):
+        monkeypatch.setenv("BOKEH_BROWSER", "none")       # show() writes its page, and opens nothing
 
     @pytest.fixture(scope="class")
     def edited(self, tmp_path_factory):
@@ -1331,186 +1335,159 @@ class TestShowCode:
         corrections = CorrectionsView(session)
         corrections.set_active(True)
         corrections.alt_limit.value = 10.0
-        session.criteria_name = "TTA"                    # the last change: it is saved too
-        saved = json.loads((src / AUTOSAVE_NAME).read_text())
-        assert saved["criteria"] == "TTA" and saved["anisotropy_policy"]["alteration_limit"] == 10.0
+        session.criteria_name = "TTA"
         return session
 
-    @staticmethod
-    def _run(text, where):
-        import runpy
-        path = where / "shown.py"
-        path.write_text(text)
-        cwd = os.getcwd()
-        os.chdir(where)
-        try:
-            return runpy.run_path(str(path))
-        finally:
-            os.chdir(cwd)
-            pub.plt.close("all")
+    def test_every_view_shows_a_script_of_the_core_alone(self, study):
+        study.specimen = "hz05a1"
+        for view in (SpecimenView(study), CriteriaView(study), CorrectionsView(study), GroupView(study)):
+            if hasattr(view, "set_active"):
+                view.set_active(True)
+            else:
+                view.redraw()
+            text = view.code.text
+            assert text.startswith(f"directory = {study.directory!r}"), type(view).__name__
+            imports = [line for line in text.splitlines() if line.startswith(("import ", "from "))]
+            assert all(line.split()[1].split(".")[0] in ("os", "numpy", "pandas", "pmagpy", "bokeh", "sys")
+                       for line in imports), imports
+            assert not any("paleointensity" in line for line in imports)
+            compile(text, "<show code>", "exec")
 
-    def test_the_group_results_code_reproduces_the_means_shown(self, edited, tmp_path):
+    def test_the_specimen_script_gives_the_panel_s_result_and_figures(self, edited):
+        edited.specimen = "hz05a1"
+        view = SpecimenView(edited)
+        view.redraw()
+        text = view.code.text
+        assert '"quality"] = \'b\'' in text and "use_anisotropy=False" in text and "alteration_limit=10.0" in text
+        assert "ps.CRITERIA_SETS['TTA']" in text
+        out = code.run_core_script(text, ["print('B=%r S=%r P=%r' % (result.b_anc, result.sigma, result.passed))"]
+                                   + _figures_tail(["arai", "zijderveld", "net", "decay", "checks"]))
+        res = edited.result
+        assert f"B={res.b_anc!r} S={res.sigma!r} P={res.passed!r}" in out
+        assert _figures_printed(out) == _figures_of({"arai": view.arai, "zijderveld": view.zij, "net": view.net,
+                                                     "decay": view.decay, "checks": view.checks})
+
+    def test_an_oriented_specimen_is_drawn_in_geographic_coordinates(self, mcmurdo_study):
+        name = _oriented(mcmurdo_study.data)
+        mcmurdo_study.specimen = name
+        view = SpecimenView(mcmurdo_study)
+        view.redraw()
+        assert "pmagplotlib_i.SampleOrientation(" in view.code.text
+        out = code.run_core_script(view.code.text, _figures_tail(["zijderveld", "net"]))
+        assert _figures_printed(out) == _figures_of({"zijderveld": view.zij, "net": view.net})
+
+    def test_the_criteria_script_gives_the_panel_s_verdict(self, edited):
+        edited.specimen = "hz05a1"
+        view = CriteriaView(edited)
+        view.set_active(True)
+        out = code.run_core_script(view.code.text, ["print('VERDICT=%r %r' % (verdict['passed'], verdict['failures']))"])
+        verdict = edited.data.criteria.evaluate(edited.statistics(), "specimen")
+        assert f"VERDICT={verdict['passed']!r} {verdict['failures']!r}" in out
+
+    def test_the_corrections_script_gives_the_panel_s_corrections_and_figures(self, edited):
+        name = next(n for n in edited.data.specimen_names if n in edited.data.nlt and edited.data.interpretations.get(n))
+        edited.specimen = name
+        view = CorrectionsView(edited)
+        view.set_active(True)
+        out = code.run_core_script(view.code.text, [
+            "print('CORR=%r' % sorted((k, c.applied, c.factor) for k, c in result.corrections.items()))",
+            "print('B=%r' % result.b_anc)"] + _figures_tail(["nlt", "cooling"]))
+        res = edited.data.result(name)
+        assert f"CORR={sorted((k, c.applied, c.factor) for k, c in res.corrections.items())!r}" in out
+        assert f"B={res.b_anc!r}" in out
+        assert _figures_printed(out) == _figures_of({"nlt": view.nlt_plot, "cooling": view.cooling_plot})
+
+    def test_the_groups_script_gives_the_means_and_the_figure_shown(self, edited):
         view = GroupView(edited)
         view.set_active(True)
-        assert "auto_interpret_all" not in view.code.text and "load_session" in view.code.text
-        ns = self._run(view.code.text, tmp_path)
-        shown = view.table.value
-        means = ns["means"].set_index("site")
-        assert len(means) == len(shown) > 5
-        for _, row in shown.iterrows():
-            assert means.loc[row["site"], "int_abs"] == pytest.approx(row["B (µT)"], abs=0.051)
-        expected = edited.data.group_results(level="site").set_index("site")
-        assert np.allclose(means["int_abs"], expected.loc[means.index, "int_abs"], rtol=0, atol=1e-9)
+        view.code.toggle.value = True                    # the session differs from specimens.txt: written for it
+        assert CODE_SPECIMENS_NAME in view.code.text
+        view.group.value = view.group.options[1]
+        out = code.run_core_script(view.code.text, ["print('MEANS=' + means[['site', 'n', 'int_abs', 'int_abs_sigma', "
+                                                    "'passed']].to_json(orient='values'))"] + _figures_tail(["plot"]))
+        expected = edited.data.group_results(level="site")[["site", "n", "int_abs", "int_abs_sigma", "passed"]]
+        assert json.loads(out.split("MEANS=", 1)[1].splitlines()[0]) == json.loads(expected.to_json(orient="values"))
+        assert _figures_printed(out) == _figures_of({"plot": view.plot})
 
-    def test_show_code_loads_the_autosave_while_it_holds_the_session(self, tmp_path, monkeypatch):
-        import pmagpy_intensity.session as session_module
-        monkeypatch.setattr(session_module, "CODE_SESSION_HOME", str(tmp_path / "home"))
+    def test_a_session_the_specimens_table_holds_reads_that_table(self, tmp_path):
         src = tmp_path / "Megiddo"
         shutil.copytree(MEGIDDO, src)
-        session = Session(str(src))
-        session.autosave_delay = 0
-        session.specimen = "hz05a1"
-        session.set_correction("anisotropy", False)               # written to the autosave at once
+        session = Session(str(src), str(tmp_path / "out"))
+        session.autosave_enabled = False
+        assert session.code_specimens_file() == (None, [])     # imported as they are stored
         view = GroupView(session)
         view.set_active(True)
         view.code.toggle.value = True
-        assert f"data.load_session({str(src / AUTOSAVE_NAME)!r})" in view.code.text
-        assert not os.path.exists(src / session_module.CODE_SESSION_NAME)
-        assert not os.path.exists(tmp_path / "home")
+        assert "interpretation_rows = specimens_table" in view.code.text
+        out = code.run_core_script(view.code.text, ["print('MEANS=' + means[['site', 'int_abs']].to_json(orient='values'))"])
+        expected = session.data.group_results(level="site")[["site", "int_abs"]]
+        assert json.loads(out.split("MEANS=", 1)[1].splitlines()[0]) == json.loads(expected.to_json(orient="values"))
 
-    def test_a_read_only_study_is_worked_on_in_a_copy_that_show_code_loads(self, tmp_path, monkeypatch):
-        # nothing can be written into a read-only study: it is worked on in a copy in the PmagPy folder,
-        # whose autosave Show code loads, and the code reproduces the means shown
-        from pmagpy_panel import datasets
-        monkeypatch.setenv("PMAGPY_APPS_OUTPUT", str(tmp_path / "PmagPy"))
-        src = tmp_path / "Megiddo"
-        shutil.copytree(MEGIDDO, src)
-        before = sorted(os.listdir(src))
-        os.chmod(src, 0o555)
-        try:
-            session = Session(str(src))
-            copy = session.directory
-            assert copy == datasets.working_directory(str(src)) and copy.startswith(str(tmp_path / "PmagPy"))
-            session.autosave_delay = 0
-            session.specimen = "hz05a1"
-            session.set_correction("anisotropy", False)
-            session.set_study_correction("cooling_rate", False)
-            assert "could not auto-save" not in session.status
-            group = GroupView(session)
-            group.set_active(True)
-            assert f"data.load_session({os.path.join(copy, AUTOSAVE_NAME)!r})" in group.code.text
-            ns = self._run(group.code.text, tmp_path)
-            expected = session.data.group_results(level="site").set_index("site")
-            means = ns["means"].set_index("site")
-            assert np.allclose(means["int_abs"], expected.loc[means.index, "int_abs"], rtol=0, atol=1e-9)
-            assert sorted(os.listdir(src)) == before                     # nothing written into the study
-        finally:
-            os.chmod(src, 0o755)
-
-    def test_show_code_never_writes_into_a_folder_that_ships_with_pmagpy(self, tmp_path, monkeypatch):
-        # the checkout's own data_files/3_0/Megiddo, with autosaving off
+    def test_the_interpretations_never_go_into_a_folder_that_ships_with_pmagpy(self, tmp_path, monkeypatch):
         import pmagpy_intensity.session as session_module
         monkeypatch.setattr(session_module, "CODE_SESSION_HOME", str(tmp_path / "home"))
         for var in datasets_vars():
             monkeypatch.delenv(var, raising=False)
         study = Session(MEGIDDO, MEGIDDO, cache=False)                  # its output named as the folder itself
         study.autosave_enabled = False
-        assert os.path.realpath(study.output_dir) == os.path.realpath(MEGIDDO)
+        study.specimen = "hz05a1"
+        study.set_correction("anisotropy", False)                        # the session now differs from the table
         assert os.path.realpath(study.output_dir) not in study.code_session_folders()
-        view = GroupView(study)
-        view.set_active(True)
-        view.code.toggle.value = True
-        # the snapshot goes to the example's folder in the PmagPy folder, never into the shipped data
-        snapshot = os.path.join(os.path.realpath(session_module.datasets.default_output_dir(
-            MEGIDDO, session_module.datasets.output_base())), session_module.CODE_SESSION_NAME)
-        assert snapshot in view.code.text and os.path.isfile(snapshot)
-        assert not os.path.exists(os.path.join(MEGIDDO, session_module.CODE_SESSION_NAME))
+        path, why = study.code_specimens_file()
+        assert path == os.path.join(os.path.realpath(session_module.datasets.default_output_dir(
+            MEGIDDO, session_module.datasets.output_base())), CODE_SPECIMENS_NAME) and os.path.isfile(path)
+        assert not os.path.exists(os.path.join(MEGIDDO, CODE_SPECIMENS_NAME))
 
-    def test_the_snapshot_goes_beside_the_study_then_under_the_output_base(self, tmp_path, monkeypatch):
+    def test_the_folders_are_beside_the_study_then_under_the_output_base(self, tmp_path, monkeypatch):
         import pmagpy_intensity.session as session_module
         monkeypatch.setattr(session_module, "CODE_SESSION_HOME", str(tmp_path / "home"))
         src = tmp_path / "study"
         src.mkdir()
         shutil.copy(os.path.join(SMALL, "measurements.txt"), src)
         session = Session(str(src), str(tmp_path / "out"))
-        session.autosave_enabled = False                       # autosaving off: no autosave to load
+        session.autosave_enabled = False
         session.set_bounds(0, 4)
-        path, why = session.code_session_file()
-        assert path == os.path.join(os.path.realpath(tmp_path / "out"), session_module.CODE_SESSION_NAME)
-        assert "there is no autosave" in why
+        path, _ = session.code_specimens_file()
+        assert path == os.path.join(os.path.realpath(tmp_path / "out"), CODE_SPECIMENS_NAME)
         monkeypatch.setenv("PMAGPY_APPS_OUTPUT", str(tmp_path / "base"))
         folders = session.code_session_folders()
         assert folders[1] == os.path.realpath(session_module.datasets.default_output_dir(str(src), str(tmp_path / "base")))
         assert folders[2].startswith(os.path.realpath(tmp_path / "home"))
 
-    def test_the_specimen_code_and_the_arai_figure_script_carry_flags_and_switches(self, edited, tmp_path):
+    def test_saved_figures_come_with_scripts_that_draw_them(self, edited):
         edited.specimen = "hz05a1"
-        result = edited.result
-        specimen = SpecimenView(edited)
-        specimen.redraw()
-        assert "data.set_step_quality('hz05a1', 9, 'b')" in specimen.code.text
-        assert "use_anisotropy=False" in specimen.code.text
-        ns = self._run(specimen.code.text, tmp_path)
-        assert ns["result"].b_anc == pytest.approx(result.b_anc, rel=1e-12)
         view = ExportView(edited)
-        view.figure_kind.value = "arai"
-        view._save_figure()
-        script = os.path.join(edited.output_dir, "arai_hz05a1.py")
-        ns = self._run(open(script).read(), tmp_path)
-        again = ns["data"].result("hz05a1")
-        assert (again.imin, again.imax, again.b_anc) == (result.imin, result.imax, pytest.approx(result.b_anc))
-        assert {k: c.applied for k, c in again.corrections.items()} == \
-            {k: c.applied for k, c in result.corrections.items()}
-        assert ns["data"].statistics("hz05a1")["n"].value == edited.statistics()["n"].value
+        for kind in ("arai", "site", "study"):
+            view.figure_kind.value = kind
+            view._save_figure()
+            script = os.path.join(edited.output_dir, f"{kind}_hz05a1.py")
+            text = open(script).read()
+            assert text.startswith("# written by PmagPy Intensity")
+            assert not [line for line in text.splitlines() if line.startswith(("import pmagpy_", "from pmagpy_"))]
+            shown = view._figure()
+            want = [[line.get_xydata().tolist() for line in ax.lines] for ax in shown.axes]
+            out = code.run_core_script(text, ["import json as _json",
+                                              "print('LINES=' + _json.dumps([[l.get_xydata().tolist() for l in ax.lines] "
+                                              "for ax in figure.axes]))"])
+            assert _plain(json.loads(out.split("LINES=", 1)[1].splitlines()[0])) == _plain(want), kind
+            pub.plt.close("all")
 
-    def test_the_site_and_study_figure_scripts_start_from_the_session_saved_with_them(self, edited, tmp_path):
-        edited.specimen = "hz05a1"
-        site = edited.spec.site
+    def test_exported_tables_come_with_a_script_that_writes_their_intensities(self, edited):
         view = ExportView(edited)
-        view.figure_kind.value = "site"
-        view._save_figure()
-        script = os.path.join(edited.output_dir, f"site_hz05a1.py")
-        text = open(script).read()
-        assert "auto_interpret_all" not in text
-        assert os.path.exists(os.path.join(edited.output_dir, "site_hz05a1_session.json"))
-        ns = self._run(text, tmp_path)
-        shown = [r for r in (edited.data.result(n) for n in edited.data.specimens_in("site", site)) if r]
-        assert [(r.specimen, r.b_anc) for r in ns["results"]] == [(r.specimen, r.b_anc) for r in shown]
-        assert {r.specimen for r in ns["results"] if ns["data"].is_accepted(r)} == \
-            {r.specimen for r in shown if edited.data.is_accepted(r)}
-        view.figure_kind.value = "study"
-        view._save_figure()
-        text = open(os.path.join(edited.output_dir, "study_hz05a1.py")).read()
-        ns = self._run(text, tmp_path)
-        frame, expected = ns["data"].group_results(level="site"), edited.data.group_results(level="site")
-        assert list(frame["site"]) == list(expected["site"])
-        assert np.allclose(frame["int_abs"], expected["int_abs"], rtol=0, atol=1e-9)
-
-    def test_a_saved_figure_comes_with_the_calls_that_drew_it(self, workdir):
-        src, out = workdir
-        session = Session(src, out)
-        session.specimen = session.data.specimen_names[0]
-        session.auto_interpret([session.specimen])
-        view = ExportView(session)
-        view.figure_kind.value = "arai"
-        view._save_figure()
-        beside = os.path.join(out, f"arai_{session.specimen}.py")
-        assert os.path.exists(beside)
+        view._export(confirmed=True)
+        beside = os.path.join(edited.output_dir, "specimens_export.py")
         text = open(beside).read()
-        assert text.startswith("# written by PmagPy Intensity")
-        assert "pub.specimen_figure" in text and "figure.savefig" in text
-        compile(text, beside, "exec")
-
-    def test_exported_tables_come_with_the_calls_that_wrote_them(self, workdir):
-        src, out = workdir
-        session = Session(src, out)
-        session.auto_interpret()
-        ExportView(session)._export()
-        beside = os.path.join(out, "specimens_export.py")
-        assert os.path.exists(beside)
-        text = open(beside).read()
-        assert "data.write_specimens" in text and "data.validate_output" in text
-        compile(text, beside, "exec")
+        assert "pim.specimen_rows" in text
+        assert not [line for line in text.splitlines() if line.startswith(("import pmagpy_", "from pmagpy_"))]
+        out = code.run_core_script(text, [
+            "print('ROWS=' + pd.read_csv(os.path.join(output, 'specimens.txt'), sep='\\t', skiprows=1)"
+            "[['specimen', 'int_abs', 'result_quality']].to_json(orient='values'))",
+            "print('SITES=' + pd.read_csv(os.path.join(output, 'sites.txt'), sep='\\t', skiprows=1)"
+            "[['site', 'int_abs', 'result_quality']].to_json(orient='values'))"])
+        specimens = edited.data.specimens_table()[["specimen", "int_abs", "result_quality"]]
+        sites = edited.data.sites_table()[["site", "int_abs", "result_quality"]]
+        assert json.loads(out.split("ROWS=", 1)[1].splitlines()[0]) == json.loads(specimens.to_json(orient="values"))
+        assert json.loads(out.split("SITES=", 1)[1].splitlines()[0]) == json.loads(sites.to_json(orient="values"))
 
 
 # ---------------------------------------------------------------------------
