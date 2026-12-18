@@ -879,20 +879,29 @@ def calc_verwey_estimate(temps, mags,
 
 
 def _verwey_peak_indices(dM_dT_temps, mgt_dM_dT, excluded_t_min, excluded_t_max,
-                         min_prominence):
+                         min_prominence, noise_prominence=4):
     """Positions of the magnetite dM/dT peaks kept as Verwey transitions."""
     temps = np.asarray(dM_dT_temps, dtype=float)
     dM_dT = np.asarray(mgt_dM_dT, dtype=float)
-    in_window = np.flatnonzero((temps > excluded_t_min) & (temps < excluded_t_max))
+    in_window_mask = (temps > excluded_t_min) & (temps < excluded_t_max)
+    in_window = np.flatnonzero(in_window_mask)
     window_dM_dT = dM_dT[in_window]
+    residual_steps = np.concatenate([np.diff(dM_dT[temps <= excluded_t_min]),
+                                     np.diff(dM_dT[temps >= excluded_t_max])])
+    if len(residual_steps) > 0:
+        noise = (1.4826 * np.median(np.abs(residual_steps - np.median(residual_steps)))
+                 / np.sqrt(2))
+    else:
+        noise = 0.0
     peaks, _ = find_peaks(window_dM_dT)
     if len(peaks) == 0:
         return []
     tallest = peaks[np.argmax(window_dM_dT[peaks])]
     kept = {tallest}
     if window_dM_dT[tallest] > 0:
-        prominent, _ = find_peaks(window_dM_dT,
-                                  prominence=min_prominence * window_dM_dT[tallest])
+        prominence = max(min_prominence * window_dM_dT[tallest],
+                         noise_prominence * noise)
+        prominent, _ = find_peaks(window_dM_dT, prominence=prominence)
         kept.update(prominent)
     return sorted(int(in_window[p]) for p in kept)
 
@@ -900,7 +909,8 @@ def _verwey_peak_indices(dM_dT_temps, mgt_dM_dT, excluded_t_min, excluded_t_max,
 def calc_verwey_transitions(dM_dT_temps, mgt_dM_dT,
                             excluded_t_min=75,
                             excluded_t_max=150,
-                            min_prominence=0.08):
+                            min_prominence=0.08,
+                            noise_prominence=4):
     """
     Estimate the temperatures of one or more Verwey transitions from the
     background-subtracted (magnetite) dM/dT curve.
@@ -909,7 +919,12 @@ def calc_verwey_transitions(dM_dT_temps, mgt_dM_dT,
     excluded_t_max, the interval excluded from the background fit. The
     tallest peak in that interval is always kept, and any other peak whose
     prominence is at least min_prominence times the height of the tallest
-    peak. Each peak is refined to the zero crossing of the second derivative,
+    peak and at least noise_prominence times the noise of the curve. The noise
+    is estimated from the magnetite dM/dT outside the interval (the residuals
+    of the background fit) as the robust standard deviation (1.4826 times the
+    median absolute deviation) of the differences between successive
+    residuals, divided by sqrt(2). Using differences keeps a smooth misfit of
+    the background from raising the noise estimate. Each peak is refined to the zero crossing of the second derivative,
     as calc_zero_crossing does for the single maximum.
 
     More than one transition can arise from magnetite populations that differ
@@ -932,6 +947,9 @@ def calc_verwey_transitions(dM_dT_temps, mgt_dM_dT,
     min_prominence : float, optional
         Smallest prominence of an additional peak, as a fraction of the
         height of the tallest peak in the interval. Default is 0.08.
+    noise_prominence : float, optional
+        Smallest prominence of an additional peak, as a multiple of the
+        noise of the magnetite dM/dT outside the interval. Default is 4.
 
     Returns
     -------
@@ -942,7 +960,8 @@ def calc_verwey_transitions(dM_dT_temps, mgt_dM_dT,
     dM_dT_temps = pd.Series(dM_dT_temps).reset_index(drop=True)
     mgt_dM_dT = pd.Series(mgt_dM_dT).reset_index(drop=True)
     peak_indices = _verwey_peak_indices(dM_dT_temps, mgt_dM_dT, excluded_t_min,
-                                        excluded_t_max, min_prominence)
+                                        excluded_t_max, min_prominence,
+                                        noise_prominence)
     return sorted(float(calc_zero_crossing(dM_dT_temps, mgt_dM_dT, peak_index=i)[-1])
                   for i in peak_indices)
 
@@ -1044,7 +1063,8 @@ def verwey_estimate(temps, mags,
                     verwey_size=10,
                     markersize=3.5,
                     multiple_transitions=False,
-                    min_prominence=0.08):
+                    min_prominence=0.08,
+                    noise_prominence=4):
     """
     Estimate the Verwey transition temperature and remanence loss of magnetite from MPMS data.
     Plots the magnetization data, background fit, and resulting magnetite curve, and
@@ -1053,7 +1073,7 @@ def verwey_estimate(temps, mags,
     By default the estimate is the zero crossing of the second derivative at the maximum
     of the background-subtracted dM/dT. With multiple_transitions=True, every peak of the
     background-subtracted dM/dT between excluded_t_min and excluded_t_max that meets
-    min_prominence is returned (see calc_verwey_transitions), so that a sample with more
+    min_prominence and noise_prominence is returned (see calc_verwey_transitions), so that a sample with more
     than one Verwey transition (e.g. a double Verwey) is not reduced to its largest peak.
 
     Parameters
@@ -1103,6 +1123,10 @@ def verwey_estimate(temps, mags,
         With multiple_transitions=True, the smallest prominence of an additional peak,
         as a fraction of the height of the tallest peak in the excluded interval.
         Default is 0.08.
+    noise_prominence : float, optional
+        With multiple_transitions=True, the smallest prominence of an additional peak,
+        as a multiple of the noise of the background-subtracted dM/dT outside the
+        excluded interval. Default is 4.
 
     Returns
     -------
@@ -1132,7 +1156,7 @@ def verwey_estimate(temps, mags,
     if multiple_transitions:
         peak_indices = _verwey_peak_indices(temps_dM_dT_background, mgt_dM_dT,
                                             excluded_t_min, excluded_t_max,
-                                            min_prominence)
+                                            min_prominence, noise_prominence)
         crossings = [calc_zero_crossing(temps_dM_dT_background, mgt_dM_dT, peak_index=i)
                      for i in peak_indices]
         crossings.sort(key=lambda crossing: crossing[-1])
@@ -1199,8 +1223,8 @@ def verwey_estimate_interactive(measurements, specimen, method, figsize=(11, 5))
     - The background fit and excluded temperature ranges can be adjusted using sliders.
     - The polynomial degree of the background fit is also adjustable.
     - A checkbox looks for more than one transition within the excluded range, keeping
-      peaks whose prominence meets the minimum relative prominence slider
-      (see `calc_verwey_transitions`).
+      peaks whose prominence meets the minimum relative prominence slider and
+      the noise floor (see `calc_verwey_transitions`).
     - A reset button restores the default slider values.
     - The function relies on supporting functions such as `extract_mpms_data_dc`, `thermomag_derivative`, and `calc_verwey_estimate`.
 

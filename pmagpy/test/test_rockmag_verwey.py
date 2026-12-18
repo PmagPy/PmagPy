@@ -63,3 +63,11 @@ def test_min_prominence_drops_the_smaller_transition():
     fit = rmag.calc_verwey_estimate(temps, mags)
     assert len(rmag.calc_verwey_transitions(fit[5], fit[6], min_prominence=0.08)) == 2
     assert len(rmag.calc_verwey_transitions(fit[5], fit[6], min_prominence=0.5)) == 1
+
+
+def test_noise_floor_drops_noise_peaks():
+    temps, mags = remanence_curve([120.0], [3e-3])
+    mags = mags + np.random.default_rng(0).normal(0, 4e-5, len(mags))
+    fit = rmag.calc_verwey_estimate(temps, mags)
+    assert len(rmag.calc_verwey_transitions(fit[5], fit[6], noise_prominence=0)) > 1
+    assert rmag.calc_verwey_transitions(fit[5], fit[6]) == pytest.approx([120.0], abs=1.5)
