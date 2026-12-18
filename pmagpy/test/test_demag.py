@@ -141,7 +141,7 @@ class TestFits:
         assert res.method_codes == "DA-DIR:DE-BFL:LP-DIR-AF"
         geo = dmag.fit(comp, COORD_GEOGRAPHIC)
         np.testing.assert_allclose([geo.dir_dec, geo.dir_inc], [62.2, 70.8], atol=0.05)
-        assert geo.method_codes == "DA-DIR-GEO:DE-BFL:LP-DIR-AF:SO-GPS-DIFF"
+        assert geo.method_codes == "DA-DIR-GEO:DE-BFL:LP-DIR-AF:SO-GPS-DIFF:SO-POM"
         tilt = dmag.fit(comp, COORD_TILT)
         assert "DA-DIR-TILT" in tilt.method_codes
         dmag.remove_component(comp)
@@ -825,7 +825,8 @@ class TestExportDetails:
         samples = data.means_table("sample", coords=(COORD_GEOGRAPHIC,))
         assert set(samples.loc[samples["dir_dec"].notna(), "result_type"]) == {"i"}
         # no dp/dm from an alpha95 of 90 degrees or more
-        vgp = DemagData._vgp({"dir_dec": 10.0, "dir_inc": 40.0, "dir_alpha95": 120.0}, 30.0, 100.0)
+        vgp = pmag.mean_vgps(pd.DataFrame([{"dir_dec": 10.0, "dir_inc": 40.0, "dir_alpha95": 120.0,
+                                            "lat": 30.0, "lon": 100.0}])).iloc[0]
         assert np.isfinite(vgp["vgp_lat"]) and np.isnan(vgp["vgp_dp"]) and np.isnan(vgp["vgp_dm"])
         # a fit left with too few good steps is not written, and the export says so
         for index in (1, 2, 3):

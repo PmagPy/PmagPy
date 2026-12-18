@@ -283,18 +283,6 @@ def plane_best_fit_vectors(records) -> List[Tuple[float, float]]:
     return [(float(dec), float(inc)) for dec, inc in pmag.dolnp(records, "dir_type", numeric=True)["bfv"]]
 
 
-def _end_direction(records) -> tuple[float, float]:
-    """The direction ``pmag.dolnp`` starts a mean of these planes from (``pmag.lnp_start_vector``):
-    the resultant of their last demagnetization steps or stored best-fit vectors; NaN when no plane has either."""
-    planes = [rec for rec in records if rec.get("dir_type") == "p" and any(
-        np.isfinite(_to_float(rec.get(dec))) and np.isfinite(_to_float(rec.get(inc)))
-        for dec, inc in (("end_dec", "end_inc"), ("dir_bfv_dec", "dir_bfv_inc")))]
-    if not planes:
-        return np.nan, np.nan
-    dec, inc = pmag.cart2dir(pmag.lnp_start_vector(planes))[:2]
-    return float(dec), float(inc)
-
-
 def unify_polarity(directions, reference=None) -> tuple[list, np.ndarray]:
     """Flip directions (dec/inc or VGP lon/lat pairs) to a common polarity (``pmag.polarity_flips``).
 
@@ -385,56 +373,6 @@ def bingham_mean(directions) -> dict:
             "dir_n_specimens": int(b["n"]),
             "eta": float(b["Eta"]), "eta_dec": float(b["Edec"]), "eta_inc": float(b["Einc"]),
             "zeta": float(b["Zeta"]), "zeta_dec": float(b["Zdec"]), "zeta_inc": float(b["Zinc"])}
-
-
-def _unify_records(recs: list, common_polarity: bool = True, flip: bool = False,
-                   vgp_axis=None) -> tuple[list, float]:
-    """Bring dir_dec/dir_inc records to a common polarity and optionally invert the set.
-
-    A direction with a VGP (``vgp_lon``/``vgp_lat``) is inverted exactly when
-    its VGP is more than 90 degrees from ``vgp_axis``, the axis the VGPs of
-    the pole are unified about (``pmag.vgp_polarity_axis``): a direction
-    and its VGP share one polarity decision, so a location's mean direction
-    is never reported in the polarity opposite to its pole. Directions
-    without a VGP (no site coordinates, specimen coordinates) follow the
-    mean of those that have one or, when none has, are unified about their
-    own principal axis. A plane has no polarity and is left as it is.
-
-    Args:
-        recs: dicts with ``dir_dec``, ``dir_inc``, ``dir_type`` ('l' or 'p')
-            and, where known, ``vgp_lon``/``vgp_lat``.
-        vgp_axis: (lon, lat) the VGPs are unified about; None to unify every
-            direction by its own principal axis.
-
-    Returns:
-        (records, percentage of the lines that were inverted relative to their input)
-    """
-    lines = np.array([r.get("dir_type", "l") != "p" for r in recs], dtype=bool)
-    flipped = np.zeros(len(recs), dtype=bool)
-    if common_polarity and lines.any():
-        vgp = np.array([[_to_float(r.get("vgp_lon")), _to_float(r.get("vgp_lat"))] for r in recs], dtype=float)
-        decided = lines & np.isfinite(vgp).all(axis=1) & (vgp_axis is not None)
-        for i in np.flatnonzero(decided):
-            flipped[i] = pmag.angle(list(vgp[i]), [float(v) for v in vgp_axis])[0] > 90
-        rest = np.flatnonzero(lines & ~decided)
-        if len(rest):
-            reference = None
-            if decided.any():
-                known = [list(pmag.antipode(recs[i]["dir_dec"], recs[i]["dir_inc"])) if flipped[i]
-                         else [recs[i]["dir_dec"], recs[i]["dir_inc"]] for i in np.flatnonzero(decided)]
-                mean = pmag.fisher_mean(known) if len(known) > 1 else {"dec": known[0][0], "inc": known[0][1]}
-                reference = [float(mean["dec"]), float(mean["inc"])]
-            if reference is not None or len(rest) > 1:
-                _, flipped[rest] = unify_polarity([[recs[i]["dir_dec"], recs[i]["dir_inc"]] for i in rest], reference)
-    if flip:
-        flipped[lines] = ~flipped[lines]
-    out = []
-    for r, f in zip(recs, flipped):
-        r = dict(r)
-        if f:
-            r["dir_dec"], r["dir_inc"] = pmag.antipode(r["dir_dec"], r["dir_inc"])
-        out.append(r)
-    return out, float(100.0 * flipped[lines].mean()) if lines.any() else 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -636,10 +574,8 @@ PCA_CODE = "LP-DC4"        # IAGA DC4: principal component analysis (written to 
 
 
 def _is_lone_plane(mean) -> bool:
-    """A mean resting on a single plane and no line: its dec/inc is that plane's pole."""
-    lines = _to_float(mean.get("dir_n_specimens_lines", np.nan), 0.0)
-    planes = _to_float(mean.get("dir_n_specimens_planes", np.nan), 0.0)
-    return lines == 0 and planes == 1
+    """A mean resting on a single plane and no line: its dec/inc is that plane's pole (``pmag.lone_plane_means``)."""
+    return bool(pmag.lone_plane_means(pd.DataFrame([dict(mean)]))[0])
 
 
 def _tilt_codes_as_integers(df: pd.DataFrame) -> pd.DataFrame:
@@ -1719,7 +1655,7 @@ class DemagData:
                 common polarity before averaging (a location typically mixes
                 normal and reversed sites): each direction is inverted when
                 its VGP is reversed relative to ``reference_pole``, exactly as
-                the VGP is for the pole (:func:`_unify_records`); the share of
+                the VGP is for the pole (``pmag.common_polarity``); the share of
                 inverted directions is reported as ``reversed_perc``. Sample
                 and site means are never unified: mixed polarity within a
                 site is something the analyst must see.
@@ -1789,36 +1725,35 @@ class DemagData:
         if not rows:
             return pd.DataFrame()
         df = pd.DataFrame(rows)
-        axes = {}
-        if level == "location" and common_polarity:
-            # every line's polarity is that of its VGP, about one axis per component for the whole study
-            df = self._with_vgps(df, coord)
-            axes = {name: pmag.vgp_polarity_axis(g[["vgp_lon", "vgp_lat"]].values, reference_pole)
-                    for name, g in df.dropna(subset=["vgp_lat"]).groupby("dir_comp")}
+        by = ["group", "dir_comp"]
+        if level == "location":
+            if common_polarity:
+                # every line's polarity is that of its VGP, about one axis per component for the whole study
+                df = self._with_vgps(df, coord)
+            means = pmag.location_means(df, by, unify=common_polarity,
+                                        polarity_by=["dir_comp"] if common_polarity else None,
+                                        reference_pole=reference_pole, flip=flip, n_column="dir_n_specimens")
+        else:
+            means = pmag.direction_means(df, by)
+        groups = dict(iter(df.groupby(by, sort=False)))
         out = []
-        wanted = group
-        if wanted is not None:
-            df = df[df["group"].astype(str) == str(wanted)]
-        for (group, comp_name), grp in df.groupby(["group", "dir_comp"], sort=False):
-            recs = grp.to_dict("records")
-            reversed_perc = 0.0
-            if level == "location" and (common_polarity or flip):
-                recs, reversed_perc = _unify_records(recs, common_polarity, flip, axes.get(comp_name))
-            lnp = pmag.dolnp(recs, "dir_type", numeric=True)
-            if not lnp:
+        for _, m in means.iterrows():
+            name, comp_name = m["group"], m["dir_comp"]
+            if group is not None and str(name) != str(group):
                 continue
-            rec = {level: group, "dir_comp_name": comp_name, "dir_tilt_correction": coord,
-                   "reversed_perc": reversed_perc,
-                   "dir_dec": lnp["dec"], "dir_inc": lnp["inc"],
-                   "dir_alpha95": lnp["alpha95"], "dir_k": lnp["K"], "dir_r": lnp["R"],
-                   "dir_n_specimens": lnp["n_total"],
-                   "dir_n_specimens_lines": lnp["n_lines"],
-                   "dir_n_specimens_planes": lnp["n_planes"],
+            grp = groups[(name, comp_name)]
+            rec = {level: name, "dir_comp_name": comp_name, "dir_tilt_correction": coord,
+                   "reversed_perc": float(m.get("dir_reversed_perc", 0.0)) if level == "location" else 0.0,
+                   "dir_dec": m["dir_dec"], "dir_inc": m["dir_inc"],
+                   "dir_alpha95": m["dir_alpha95"], "dir_k": m["dir_k"], "dir_r": m["dir_r"],
+                   "dir_n_specimens": int(m["dir_n_specimens"]),
+                   "dir_n_specimens_lines": int(m["dir_n_specimens_lines"]),
+                   "dir_n_specimens_planes": int(m["dir_n_specimens_planes"]),
                    "specimens": ":".join(grp["specimen"]),
-                   "dir_n_samples": len(set(grp["sample"])),
+                   "dir_n_samples": int(m["dir_n_samples"]),
                    "stored_specimens": ":".join(grp.loc[grp["stored"], "specimen"]),
-                   "site": grp["site"].iloc[0], "location": grp["location"].iloc[0]}
-            rec["end_dec"], rec["end_inc"] = _end_direction(recs)
+                   "site": grp["site"].iloc[0], "location": grp["location"].iloc[0],
+                   "end_dec": m["end_dec"], "end_inc": m["end_inc"]}
             if level == "site":
                 rec["samples"] = ":".join(dict.fromkeys(grp["sample"]))
             elif level == "location":
@@ -1830,12 +1765,33 @@ class DemagData:
             if any(c.startswith("DE-BFL") for c in codes):
                 codes.add(PCA_CODE)
             rec["method_codes"] = _join_codes(codes)
-            site_for_vgp = group if level == "site" else rec["site"]
-            if level in ("sample", "site") and coord in VGP_COORDS and site_for_vgp in self.site_coords \
-                    and _has_direction(rec):
-                rec.update(self._vgp(rec, *self.site_coords[site_for_vgp]))
             out.append(rec)
-        return pd.DataFrame(out)
+        out = pd.DataFrame(out)
+        if level in ("sample", "site"):
+            out = self._with_mean_vgps(out, coord, "site")
+        return out
+
+    def _with_mean_vgps(self, means: pd.DataFrame, coord: int, site_column: str) -> pd.DataFrame:
+        """The VGPs (``pmag.mean_vgps``) of the means placed by ``site_coords``, with their ``lat``/``lon``.
+
+        Only geographic and tilt-corrected means have VGPs; a mean without a
+        direction (a lone plane) or a site position has none.
+        """
+        if not len(means) or coord not in VGP_COORDS:
+            return means
+        positions = [self.site_coords.get(site) for site in means[site_column]]
+        placed = np.array([p is not None for p in positions], dtype=bool)
+        if not placed.any():
+            return means
+        sub = means[placed].copy()
+        sub["lat"] = [p[0] for p in positions if p is not None]
+        sub["lon"] = [p[1] for p in positions if p is not None]
+        sub = pmag.mean_vgps(sub)
+        sub = sub[sub["vgp_lat"].notna()]
+        means = means.copy()
+        for col in ("lat", "lon", "vgp_lat", "vgp_lon", "vgp_dp", "vgp_dm"):
+            means.loc[sub.index, col] = sub[col].astype(float)
+        return means
 
     def _end_of(self, result: DirectionResult, coord: int) -> tuple[float, float]:
         """The direction of the last step of a plane fit (its imax) in ``coord``; NaN for a line.
@@ -1863,17 +1819,6 @@ class DemagData:
                     lons[i], lats[i] = float(plon), float(plat)
         df["vgp_lon"], df["vgp_lat"] = lons, lats
         return df
-
-    @staticmethod
-    def _vgp(rec: dict, lat: float, lon: float) -> dict:
-        """The VGP of a mean direction.
-
-        dp and dm are NaN where the mean has no alpha95 (one direction) and
-        where alpha95 is 90 degrees or more (``pmag.dia_vgp``).
-        """
-        plon, plat, dp, dm = pmag.dia_vgp(rec["dir_dec"], rec["dir_inc"], rec["dir_alpha95"], lat, lon)
-        return {"lat": lat, "lon": lon, "vgp_lat": float(plat), "vgp_lon": float(plon),
-                "vgp_dp": float(dp), "vgp_dm": float(dm)}
 
     def best_fit_vectors(self, coord: int = COORD_GEOGRAPHIC, level: str = "site",
                          include_bad: bool = False) -> dict:
@@ -1949,12 +1894,6 @@ class DemagData:
                 lower_means = lower_means[self._in_pole_rows(lower_means)]
         if len(lower_means) == 0:
             return lower_means
-        # one polarity axis per component for the whole study: that of the VGPs of the
-        # site means, the very axis mean_pole unifies them about
-        axes = {}
-        if level == "location" and common_polarity and "vgp_lat" in lower_means.columns:
-            axes = {name: pmag.vgp_polarity_axis(g[["vgp_lon", "vgp_lat"]].values, reference_pole)
-                    for name, g in lower_means.dropna(subset=["vgp_lat", "vgp_lon"]).groupby("dir_comp_name")}
         parent_of = self.parent_names(lower, level)
         lower_means = lower_means.copy()
         lower_means["group"] = lower_means[lower].map(parent_of)
@@ -1962,28 +1901,31 @@ class DemagData:
         lower_means = lower_means[lower_means["group"].fillna("").astype(str).str.strip() != ""]
         if len(lower_means) == 0:
             return lower_means
-        out = []
+        # A lower-level mean of a single plane is still a plane (its dec/inc is
+        # the plane's pole), so it enters the next level as a plane and the
+        # lines-and-planes mean of McFadden & McElhinny is used again; a mean of
+        # two or more planes is a direction (MM88 fit their intersection).
+        lower_means["dir_type"] = np.where(pmag.lone_plane_means(lower_means), "p", "l")
         n_col = {"site": "dir_n_samples", "location": "dir_n_sites"}[level]
-        for (group, comp_name), grp in lower_means.groupby(["group", "dir_comp_name"], sort=False):
-            # A lower-level mean of a single plane is still a plane (its dec/inc
-            # is the plane's pole), so it enters the next level as a plane and
-            # the lines-and-planes mean of McFadden & McElhinny is used again;
-            # a mean of two or more planes is a direction (MM88 fit their
-            # intersection) and enters as one.
-            recs = [{"dir_dec": m["dir_dec"], "dir_inc": m["dir_inc"], "dir_tilt_correction": coord,
-                     "dir_type": "p" if _is_lone_plane(m) else "l",
-                     "vgp_lon": m.get("vgp_lon", np.nan), "vgp_lat": m.get("vgp_lat", np.nan),
-                     "end_dec": m.get("end_dec", np.nan), "end_inc": m.get("end_inc", np.nan)}
-                    for _, m in grp.iterrows()]
-            reversed_perc = 0.0
-            if level == "location" and (common_polarity or flip):
-                recs, reversed_perc = _unify_records(recs, common_polarity, flip, axes.get(comp_name))
-            lnp = pmag.dolnp(recs, "dir_type", numeric=True)
+        by = ["group", "dir_comp_name"]
+        if level == "location":
+            # one polarity axis per component for the whole study: that of the VGPs of the
+            # site means, the very axis mean_pole unifies them about
+            means = pmag.location_means(lower_means, by, unify=common_polarity,
+                                        polarity_by=["dir_comp_name"] if common_polarity else None,
+                                        reference_pole=reference_pole, flip=flip, n_column=n_col)
+        else:
+            means = pmag.direction_means(lower_means, by, n_column=n_col)
+        groups = dict(iter(lower_means.groupby(by, sort=False)))
+        out = []
+        for _, m in means.iterrows():
+            group, comp_name = m["group"], m["dir_comp_name"]
+            grp = groups[(group, comp_name)]
             rec = {level: group, "dir_comp_name": comp_name, "dir_tilt_correction": coord,
-                   "reversed_perc": reversed_perc,
-                   "dir_dec": lnp["dec"], "dir_inc": lnp["inc"],
-                   "dir_alpha95": lnp["alpha95"], "dir_k": lnp["K"], "dir_r": lnp["R"],
-                   n_col: lnp["n_total"],
+                   "reversed_perc": float(m.get("dir_reversed_perc", 0.0)) if level == "location" else 0.0,
+                   "dir_dec": m["dir_dec"], "dir_inc": m["dir_inc"],
+                   "dir_alpha95": m["dir_alpha95"], "dir_k": m["dir_k"], "dir_r": m["dir_r"],
+                   n_col: int(m[n_col]),
                    "dir_n_specimens_lines": int(grp["dir_n_specimens_lines"].sum()),
                    "dir_n_specimens_planes": int(grp["dir_n_specimens_planes"].sum()),
                    "dir_n_specimens": int(grp["dir_n_specimens"].sum()),
@@ -1993,16 +1935,17 @@ class DemagData:
                        for name in names.split(":") if name)),
                    "location": grp["location"].iloc[0] if "location" in grp else group,
                    "method_codes": _join_codes(set(c for mc in grp["method_codes"] for c in _codes(mc))
-                                               | {"DE-FM-LP" if any(r["dir_type"] == "p" for r in recs) else "DE-FM"})}
-            rec["end_dec"], rec["end_inc"] = _end_direction(recs)
+                                               | {"DE-FM-LP" if (grp["dir_type"] == "p").any() else "DE-FM"}),
+                   "end_dec": m["end_dec"], "end_inc": m["end_inc"]}
             if level == "location" and "dir_n_samples" in grp:
                 rec["dir_n_samples"] = int(grp["dir_n_samples"].sum())
             if level == "site":
                 rec["site"] = group
-                if coord in VGP_COORDS and group in self.site_coords and _has_direction(rec):
-                    rec.update(self._vgp(rec, *self.site_coords[group]))
             out.append(rec)
-        return pd.DataFrame(out)
+        out = pd.DataFrame(out)
+        if level == "site":
+            out = self._with_mean_vgps(out, coord, "site")
+        return out
 
     def mean_pole(self, coord: int = COORD_GEOGRAPHIC, component: Optional[str] = None,
                   level: str = "site", common_polarity: bool = True,
