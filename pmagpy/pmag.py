@@ -1520,6 +1520,98 @@ def flip(di_block, combine=False):
         return D1, D2
 
 
+def lat_from_pole(ref_loc_lon, ref_loc_lat, pole_plon, pole_plat):
+    """
+    Paleolatitude of a location from a paleomagnetic pole: 90 degrees minus
+    the angle between the location and the pole.
+
+    Parameters
+    ----------
+    ref_loc_lon, ref_loc_lat : longitude and latitude of the location in degrees
+    pole_plon, pole_plat : longitude and latitude of the pole in degrees
+
+    Returns
+    -------
+    paleolatitude of the location in degrees
+
+    Examples
+    --------
+    >>> pmag.lat_from_pole(45, 30, 0, 90)
+    30.0
+    """
+    return float(90 - angle((pole_plon, pole_plat), (ref_loc_lon, ref_loc_lat))[0])
+
+
+def antipode(dec, inc):
+    """
+    The antipode of a direction (or of a pole, as longitude and latitude).
+
+    Parameters
+    ----------
+    dec, inc : declination and inclination in degrees, numbers or arrays
+
+    Returns
+    -------
+    dec, inc of the antipode: (dec + 180) modulo 360 and -inc
+
+    Examples
+    --------
+    >>> pmag.antipode(10., 20.)
+    (190.0, -20.0)
+    """
+    dec, inc = np.asarray(dec, dtype=float), np.asarray(inc, dtype=float)
+    anti_dec, anti_inc = (dec + 180.) % 360., -inc
+    if anti_dec.ndim == 0:
+        return float(anti_dec), float(anti_inc)
+    return anti_dec, anti_inc
+
+
+def ellipse_points(pars, lower=True, npts=201):
+    """
+    Points on a confidence ellipse about a direction (as pmagplotlib.plot_ell
+    draws it).
+
+    Parameters
+    ----------
+    pars : [Pdec, Pinc, beta, Bdec, Binc, gamma, Gdec, Ginc]: the direction at
+        the centre, the semi-angle beta and the direction of one axis, and the
+        semi-angle gamma and the direction of the other, in degrees. An
+        ellipse with a semi-angle above 90 degrees is drawn about the antipode
+        with the supplements of its semi-angles.
+    lower : if True (default), the centre and axes are taken in the lower
+        hemisphere
+    npts : number of points around the ellipse
+
+    Returns
+    -------
+    list of [dec, inc] of the points; inc is negative where the ellipse
+    crosses into the upper hemisphere
+
+    Examples
+    --------
+    An ellipse with equal semi-angles is a small circle:
+    >>> points = pmag.ellipse_points([30, 40, 10, 120, 0, 10, 30, -50])
+    >>> round(pmag.angle([30, 40], points[0])[0], 6)
+    10.0
+    """
+    Pdec, Pinc, beta, Bdec, Binc, gamma, Gdec, Ginc = (float(p) for p in pars[:8])
+    if beta > 90. or gamma > 90:
+        beta, gamma = 180. - beta, 180. - gamma
+        Pdec, Pinc = Pdec - 180., -Pinc
+    columns = []
+    for dec, inc in ((Bdec, Binc), (Gdec, Ginc), (Pdec, Pinc)):
+        x = np.asarray(dir2cart((dec, inc, 1.0)), dtype=float).ravel()
+        if lower and x[2] < 0:
+            x = -x
+        columns.append(x)
+    t = np.column_stack(columns)
+    psi = np.linspace(0., 2. * np.pi, npts)
+    v = np.column_stack([np.sin(np.radians(beta)) * np.cos(psi), np.sin(np.radians(gamma)) * np.sin(psi)])
+    v = np.column_stack([v, np.sqrt(np.clip(1. - v[:, 0]**2 - v[:, 1]**2, 0., None))])
+    points = np.asarray(cart2dir(v @ t.T), dtype=float).reshape(-1, 3)
+    return [[dec, inc] for dec, inc in points[:, :2].tolist()]
+
+
 def dia_vgp(*args):  # new function interface by J.Holmes, SIO, 6/1/2011
     """
     Converts directional data (declination, inclination, alpha95) at a given
