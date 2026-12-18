@@ -7,6 +7,7 @@ import sys
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.spatial.transform import Rotation
 
 from programs import aarm_magic
 from pmagpy import ipmag, pmag
@@ -31,6 +32,24 @@ def write_specimens(path, header, rows):
         f.write("\t".join(header) + "\n")
         for row in rows:
             f.write("\t".join(row) + "\n")
+
+
+def write_one_specimen_measurements(path):
+    measurements, _ = pmag.magic_read(AARM_MEASUREMENTS)
+    measurements = [row for row in measurements if row["specimen"] == "bg2.01"]
+    pmag.magic_write(str(path), measurements, "measurements")
+
+
+def write_samples(path, rows):
+    with open(path, "w") as f:
+        f.write("tab\tsamples\nsample\tazimuth\tdip\tbed_dip_direction\tbed_dip\n")
+        for row in rows:
+            f.write("\t".join(row) + "\n")
+
+
+def tensor_matrix(value):
+    a, b, c, d, e, f = map(float, value.split(":"))
+    return np.array([[a, d, f], [d, b, e], [f, e, c]])
 
 
 class TestAarmMagicCli:
@@ -110,6 +129,134 @@ class TestAarmMagicCli:
         np.testing.assert_allclose(
             s, [expected[0, 0], expected[1, 1], expected[2, 2],
                 expected[0, 1], expected[1, 2], expected[0, 2]], atol=1e-3)
+
+    @pytest.mark.parametrize("coord,correction", [("g", 0), ("0", 0), ("t", 100), ("100", 100)])
+    def test_requested_rotation_and_existing_records(self, tmp_path, monkeypatch, capsys, coord, correction):
+        write_one_specimen_measurements(tmp_path / "aarm_measurements.txt")
+        other_correction = 100 if correction == 0 else 0
+        write_specimens(
+            tmp_path / "specimens.txt",
+            ["specimen", "sample", "dir_dec", "aniso_type", "aniso_tilt_correction", "aniso_s"],
+            [["bg2.01", "bg2", "30", "", "", ""],
+             ["bg2.01", "bg2", "", "ATRM", "-1", ".4:.3:.3:0:0:0"],
+             ["bg2.01", "bg2", "", "AARM", str(other_correction), ".5:.3:.2:0:0:0"],
+             ["bg2.01", "bg2", "", "AARM", str(correction), ".3:.3:.4:0:0:0"],
+             ["other", "other", "20", "", "", ""]])
+        write_samples(tmp_path / "orientations.txt", [["bg2", "37", "-23", "121", "32"]])
+        specs = run_aarm_magic(monkeypatch, tmp_path, "-crd", coord, "-fsa", "orientations.txt")
+        assert "not requested will not be recalculated" in capsys.readouterr().out
+        aarm = specs[specs["aniso_type"] == "AARM"].set_index("aniso_tilt_correction")
+        assert set(aarm.index) == {-1, 0, 100}
+        assert (aarm["sample"] == "bg2").all()
+        assert aarm.loc[other_correction, "aniso_s"] == ".5:.3:.2:0:0:0"
+        original = tensor_matrix(aarm.loc[-1, "aniso_s"])
+        rotated = tensor_matrix(aarm.loc[correction, "aniso_s"])
+        rotation = (Rotation.from_euler("z", 37, degrees=True).as_matrix() @
+                    Rotation.from_euler("y", 23, degrees=True).as_matrix())
+        if correction == 100:
+            strike = np.deg2rad(121 - 90)
+            axis = np.array([np.cos(strike), np.sin(strike), 0])
+            rotation = Rotation.from_rotvec(-np.deg2rad(32) * axis).as_matrix() @ rotation
+        np.testing.assert_allclose(rotated, rotation @ original @ rotation.T, atol=1e-7)
+        np.testing.assert_allclose(np.linalg.eigvalsh(rotated), np.linalg.eigvalsh(original), atol=1e-7)
+        for i in (1, 2, 3):
+            tau, dec, inc = map(float, aarm.loc[correction, "aniso_v{}".format(i)].split(":"))
+            vector = pmag.dir2cart([dec, inc, 1])
+            np.testing.assert_allclose(rotated @ vector, tau * vector, atol=5e-4)
+        assert specs.loc[specs["aniso_type"] == "ATRM", "aniso_s"].iloc[0] == ".4:.3:.3:0:0:0"
+        assert specs.loc[specs["specimen"] == "other", "dir_dec"].iloc[0] == 20
+        assert aarm.loc[-1, "dir_dec"] == 30
+
+        # A repeat replaces only the matching frame, without multiplying rows.
+        specs = run_aarm_magic(monkeypatch, tmp_path, "-crd", coord, "-fsa", "orientations.txt")
+        assert len(specs) == 5
+        assert sorted(specs.loc[specs["aniso_type"] == "AARM", "aniso_tilt_correction"]) == [-1, 0, 100]
+
+    def test_fifteen_position_rotated_tensor(self, tmp_path, monkeypatch):
+        positions = [(315, 0), (225, 0), (180, 0), (135, 0), (45, 0),
+                     (90, -45), (270, -45), (270, 0), (270, 45), (90, 45),
+                     (180, 45), (180, -45), (0, -90), (0, -45), (0, 45)]
+        chi = np.array([[1.2, .05, -.03], [.05, 1, .02], [-.03, .02, .8]]) * 1e-6
+        rows = []
+        for i, (dec, inc) in enumerate(positions):
+            field = pmag.dir2cart([dec, inc, 1])
+            moment = chi @ field + 1e-10 * np.array([i % 3, (i + 1) % 3, (i + 2) % 3])
+            dec_m, inc_m, intensity = pmag.cart2dir(moment)
+            for step, code, direction in [(2 * i, "LT-AF-Z", (0, 0, 0)),
+                                          (2 * i + 1, "LT-AF-I", (dec_m, inc_m, intensity))]:
+                rows.append(dict(specimen="syn", method_codes=code + ":LP-AN-ARM",
+                                 dir_dec=direction[0], dir_inc=direction[1], magn_moment=direction[2],
+                                 measurement="m{}".format(step)))
+        pmag.magic_write(str(tmp_path / "aarm_measurements.txt"), rows, "measurements")
+        write_specimens(tmp_path / "specimens.txt", ["specimen", "sample"], [["syn", "s"]])
+        write_samples(tmp_path / "samples.txt", [["s", "37", "-23", "121", "32"]])
+        specs = run_aarm_magic(monkeypatch, tmp_path, "-crd", "g").set_index("aniso_tilt_correction")
+        assert set(specs.index) == {-1, 0}
+        assert (specs["aniso_s_n_measurements"] == 15).all()
+        np.testing.assert_allclose(tensor_matrix(specs.loc[-1, "aniso_s"]), chi / np.trace(chi), atol=1e-4)
+        expected = pmag.dosgeo([float(x) for x in specs.loc[-1, "aniso_s"].split(":")], 37, -23)
+        np.testing.assert_allclose([float(x) for x in specs.loc[0, "aniso_s"].split(":")], expected, atol=1e-7)
+
+    @pytest.mark.parametrize("problem", ["missing_sample", "conflicting_sample", "missing_orientation",
+                                         "conflicting_orientation", "missing_samples_file"])
+    def test_rotation_failure_preserves_existing_file(self, tmp_path, problem):
+        write_one_specimen_measurements(tmp_path / "aarm_measurements.txt")
+        sample = "" if problem == "missing_sample" else "bg2"
+        specimens = [["bg2.01", sample]]
+        if problem == "conflicting_sample":
+            specimens.append(["bg2.01", "another"])
+        write_specimens(tmp_path / "specimens.txt", ["specimen", "sample"], specimens)
+        rows = [["bg2", "37", "" if problem == "missing_orientation" else "-23", "121", "32"]]
+        if problem == "conflicting_orientation":
+            rows.append(["bg2", "37", "10", "121", "32"])
+        if problem != "missing_samples_file":
+            write_samples(tmp_path / "samples.txt", rows)
+        before = (tmp_path / "specimens.txt").read_bytes()
+        ok, message = ipmag.aarm_magic("aarm_measurements.txt", dir_path=str(tmp_path), coord="t")
+        assert not ok
+        assert "sample" in message or "orientation" in message
+        assert (tmp_path / "specimens.txt").read_bytes() == before
+
+    def test_separate_input_and_output_directories(self, tmp_path):
+        source, destination = tmp_path / "input", tmp_path / "output"
+        source.mkdir()
+        destination.mkdir()
+        write_one_specimen_measurements(source / "measurements.txt")
+        write_specimens(source / "specimens.txt", ["specimen", "sample"], [["bg2.01", "bg2"]])
+        write_samples(source / "orientation.txt", [["bg2", "37", "-23", "121", "32"]])
+        before = (source / "specimens.txt").read_bytes()
+        ok, message = ipmag.aarm_magic(
+            "measurements.txt", dir_path=str(destination), input_dir_path=str(source),
+            samp_file="orientation.txt", coord="g")
+        assert ok, message
+        assert (source / "specimens.txt").read_bytes() == before
+        output = pd.read_csv(destination / "specimens.txt", sep="\t", header=1)
+        assert sorted(output["aniso_tilt_correction"]) == [-1, 0]
+
+    def test_invalid_coordinate_is_reported(self, tmp_path):
+        ok, message = ipmag.aarm_magic("measurements.txt", dir_path=str(tmp_path), coord="bad")
+        assert not ok
+        assert "Invalid coordinate" in message
+
+    def test_duplicate_existing_aarm_records_are_not_overwritten(self, tmp_path):
+        write_one_specimen_measurements(tmp_path / "aarm_measurements.txt")
+        write_specimens(
+            tmp_path / "specimens.txt",
+            ["specimen", "sample", "aniso_type", "aniso_tilt_correction", "aniso_s"],
+            [["bg2.01", "bg2", "AARM", "-1", ".4:.3:.3:0:0:0"],
+             ["bg2.01", "bg2", "AARM", "-1", ".5:.3:.2:0:0:0"]])
+        before = (tmp_path / "specimens.txt").read_bytes()
+        ok, message = ipmag.aarm_magic("aarm_measurements.txt", dir_path=str(tmp_path))
+        assert not ok
+        assert "Multiple AARM records" in message
+        assert (tmp_path / "specimens.txt").read_bytes() == before
+
+    def test_legacy_data_model_is_rejected(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setattr(sys, "argv", ["aarm_magic.py", "-DM", "2"])
+        with pytest.raises(SystemExit) as excinfo:
+            aarm_magic.main()
+        assert excinfo.value.code == 1
+        assert "data model 3" in capsys.readouterr().out
 
 
 class TestReturnValue:
