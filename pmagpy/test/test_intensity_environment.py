@@ -28,7 +28,7 @@ NEW_MODULES = ("pmagpy.pint_stats", "pmagpy.paleointensity")
 #: what setup.py promises will be installed alongside
 DECLARED = {"numpy", "scipy", "matplotlib", "pandas", "pytz", "packaging"}
 #: the standard library and pmagpy's own packages are always fair game
-OURS = {"pmagpy", "pmag_env", "SPD", "programs", "dialogs", "locator", "pmagpy_app_magic_tools"}
+OURS = {"pmagpy", "pmag_env", "SPD", "programs", "locator", "pmagpy_app_magic_tools"}
 
 
 def _run(code: str, env=None):

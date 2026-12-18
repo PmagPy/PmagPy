@@ -36,7 +36,6 @@ setup(
 
     install_requires=[
         shared_version_requirement,
-        'wxPython',
         'pillow',
         'appdirs',
     ],
@@ -50,19 +49,7 @@ setup(
     packages=find_packages(exclude=['pmagpy', 'pmag_env']),
     include_package_data=True,
 
-    scripts=['bin/pmag_gui_anaconda', 'bin/magic_gui_anaconda',
-             'bin/thellier_gui_anaconda',
-             'bin/demag_gui_anaconda', 'bin/core_depthplot_anaconda',
-             'bin/ani_depthplot_anaconda'],
     entry_points={
         'console_scripts': programs_list,
-        'gui_scripts': [
-            'magic_gui.py = programs.magic_gui:main',
-            'pmag_gui.py = programs.pmag_gui:main',
-            'demag_gui.py = programs.demag_gui:main',
-            'thellier_gui.py = programs.thellier_gui:main',
-            'pmag_gui = programs.pmag_gui:main',
-            'magic_gui = programs.magic_gui:main',
-        ],
     },
 )

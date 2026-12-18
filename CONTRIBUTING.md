@@ -35,7 +35,7 @@ Next we have a breakdown of how the PmagPy repository is structured.  In some ca
 ### Key directories
 
 #### pmagpy
-The `pmagpy` directory contains all the low-level functionality that the PmagPy project is built on. pmag.py and ipmag.py contain many functions that can be used in Jupyter notebooks or for building up more complex programs and GUIs.  Other important modules in the `pmagpy` directory:
+The `pmagpy` directory contains all the low-level functionality that the PmagPy project is built on. pmag.py and ipmag.py contain many functions that can be used in Jupyter notebooks or for building up more complex programs and applications.  Other important modules in the `pmagpy` directory:
   - a plotting library -- pmagplotlib.py
   - a utility for building up MagIC contributions -- contribution\_builder.py
   - modules for interfacing with the data models (controlled\_vocabularies2.py, controlled\_vocabularies3.py, and data\_model3.py), as well as a full backup of the 2.5 and 3.0. data model (in the `data_model` subdirectory).
@@ -55,21 +55,19 @@ To see a notebook with examples of how to run most of the command-line programs,
 
 To actually run these notebooks, see the [Jupyter notebook setup guide](https://pmagpy.github.io/PmagPy-docs/documentation_notebooks/Jupyter.html) for how to get notebooks up and running.
 
-#### dialogs
-The `dialogs` directory contains GUI components that are used to build the graphical elements of the PmagPy GUIs, along with the help text that the GUIs display.
+#### PmagPy Apps
+The applications (Convert, Directions, Intensity, Rock Magnetism and Anisotropy) are [Panel](https://panel.holoviz.org) applications in the `programs/pmagpy_*` directories: `pmagpy_apps` (the start page, Convert and its pages), `pmagpy_directions`, `pmagpy_intensity`, `pmagpy_rockmag`, `pmagpy_anisotropy`, the shared toolkit `pmagpy_panel` and the shared MagIC tools `pmagpy_app_magic_tools`. The science they use is in `pmagpy`. `programs/pmagpy_apps/WEB.md` and `programs/pmagpy_apps/DESKTOP.md` describe the browser and desktop builds.
 
 #### data_files
 `data_files` contains example files used in testing and in the [PmagPy documentation notebooks](https://pmagpy.github.io/PmagPy-docs/documentation_notebooks/PmagPy_introduction.html).
 
 #### pmag_env
-`pmag_env` is a module that sets the backend for plotting as either TKAgg (for non-wxPython programs) or WXAgg (for wxPython programs).
+`pmag_env` is a module that sets the matplotlib backend for the command-line programs (TKAgg unless a backend is already chosen, as in a notebook).
 
 
 ### Less key directories
 
-- `setup_scripts` contains scripts that are used in creating standalone releases of the GUIs for Mac and Windows.
-
-- `bin` contains some scripts that are used in creating the Anaconda part of a pip release.
+- `setup_scripts` contains the scripts that build PmagPy Apps for the browser and as a desktop application.
 
 - `build`, `dist`, `pmagpy.egg_info` and `pmagpy_cli.egg_info` are not in the main Github repo, however they may be created automatically when making a pip release.  You should not need to interact directly with any of them.
 
@@ -79,11 +77,8 @@ Here is a visual representation of the directory structure:
 ├── SPD
 │   ├── lib
 │   └── tests
-├── bin
 ├── data_files
 │   └── notebooks
-├── dialogs
-│   └── help_files
 ├── pmag_env
 ├── pmagpy
 │   ├── data_model
@@ -93,7 +88,8 @@ Here is a visual representation of the directory structure:
 ├── programs
 │   ├── conversion_scripts
 │   ├── conversion_scripts2
-│   └── images
+│   ├── images
+│   └── pmagpy_* (PmagPy Apps)
 └── setup_scripts
 ```
 
@@ -119,7 +115,7 @@ PmagPy ships in two forms, released on different cadences:
 
 - __pip packages__ (`pmagpy` and `pmagpy-cli`) — released several times per year. The full process is documented in [pip_README.md](pip_README.md): prerequisites, pre-release testing on Colab from a feature branch, the build/upload commands for both packages, the optional TestPyPI rehearsal, and tagging plus GitHub release.
 
-- __Standalone GUI executables__ (macOS and Windows) — released less frequently. See the [setup_scripts README](https://github.com/PmagPy/PmagPy/tree/master/setup_scripts) for the build process.
+- __PmagPy Apps__ — in the browser at [pmagpy.github.io/apps](https://pmagpy.github.io/apps/), published from the [PmagPy/apps](https://github.com/PmagPy/apps) repository, and as a desktop application. See the [setup_scripts README](https://github.com/PmagPy/PmagPy/tree/master/setup_scripts) for the builds.
 
 ## Resources
 
@@ -139,6 +135,6 @@ Learn [Python for Earth Sciences](https://github.com/ltauxe/Python-for-Earth-Sci
 
 Learn the basics of [Python](http://cscircles.cemc.uwaterloo.ca/).
 
-Learn wxPython, which is the basis of our [GUIs here](http://zetcode.com/wxpython/)
+Learn [Panel](https://panel.holoviz.org) and [Bokeh](https://docs.bokeh.org), which are the basis of PmagPy Apps
 
 Learn more about git with the Software Carpentry [Version Control with Git](https://swcarpentry.github.io/git-novice/) lesson, the free [Pro Git book](https://git-scm.com/book/en/v2), or the interactive [Learn Git Branching](https://learngitbranching.js.org/).

@@ -1,17 +1,14 @@
-#!/usr/bin/env pythonw
+#!/usr/bin/env python
 
-import wx
 import os
 import sys
 import matplotlib
 from pmag_env import set_env
-set_env.set_backend_if_unset("WXAgg")
+set_env.set_backend_if_unset("TKAgg")
 
 import matplotlib.pylab as plt
 import pmagpy.command_line_extractor as extractor
 import pmagpy.ipmag as ipmag
-import dialogs.pmag_widgets as pw
-import dialogs.pmag_menu_dialogs as pmag_menu_dialogs
 
 def main():
     """
@@ -23,8 +20,6 @@ def main():
 
     SYNTAX
         ani_depthplot.py [command line optins]
-        # or, for Anaconda users:
-        ani_depthplot_anaconda [command line options]
 
 
     OPTIONS
@@ -103,19 +98,11 @@ def main():
         print('Saved file: {}'.format(figname))
         return False
 
-    app = wx.App(redirect=False)
     if not fig:
-        pw.simple_warning('No plot was able to be created with the data you provided.\nMake sure you have given all the required information and try again')
+        print('-W- No plot was able to be created with the data you provided.\n'
+              '    Make sure you have given all the required information and try again')
         return False
-
-    dpi = fig.get_dpi()
-    pixel_width = dpi * fig.get_figwidth()
-    pixel_height = dpi * fig.get_figheight()
-    figname = os.path.join(dir_path, figname)
-    plot_frame = pmag_menu_dialogs.PlotFrame((int(pixel_width), int(pixel_height + 50)),
-                                             fig, figname, standalone=True)
-
-    app.MainLoop()
+    plt.show()
 
 if __name__ == "__main__":
     main()

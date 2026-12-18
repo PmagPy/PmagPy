@@ -123,35 +123,28 @@ class TestProgramImports:
         "programs.fishqq",
         "programs.histplot",
         "programs.zeq_magic",
-        "programs.conversion_scripts.cit_magic",  # package init imports tdt_magic
-        "programs.core_depthplot",  # asks for WXAgg
+        "programs.conversion_scripts.cit_magic",
+        "programs.core_depthplot",
     ])
     def test_import_keeps_current_backend(self, module):
         """The Agg backend from conftest survives importing a program module."""
         before = matplotlib.get_backend()
         assert before.lower() == "agg", "test assumes conftest set Agg"
-        try:
-            importlib.import_module(module)
-        except ImportError as err:
-            # core_depthplot needs wxPython, which not every test env has
-            pytest.skip(f"{module} not importable here: {err}")
+        importlib.import_module(module)
         assert matplotlib.get_backend() == before
 
     def test_no_module_level_backend_forcing_remains(self):
         """Guard against import-time matplotlib.use() creeping back into programs/.
 
-        The wxPython GUIs embed matplotlib canvases in wx windows and must run
-        on WXAgg, so they are allowed to force it; so are the test suites under
-        programs/ (conftest.py, test_*.py), which pick Agg before anything is
-        imported, as a test suite should. Everything else goes through
-        set_env.set_backend_if_unset.
+        The test suites under programs/ (conftest.py, test_*.py) may force
+        Agg before anything is imported, as a test suite should. Everything
+        else goes through set_env.set_backend_if_unset.
         """
         import pathlib
         programs_dir = pathlib.Path(set_env.__file__).resolve().parents[1] / "programs"
-        allowed = {"demag_gui.py", "magic_gui.py", "pmag_gui.py", "thellier_gui.py"}
         offenders = []
         for path in programs_dir.rglob("*.py"):
-            if path.name in allowed or path.name == "conftest.py" or path.name.startswith("test_"):
+            if path.name == "conftest.py" or path.name.startswith("test_"):
                 continue
             for line in path.read_text(errors="ignore").splitlines():
                 stripped = line.strip()
@@ -170,8 +163,7 @@ class TestProgramEnvsFromCommandLine:
 
     programs/__init__.py reads the program name from sys.argv[0] and asks for
     the backend in prog_env before the module itself runs, so the module's
-    own request (e.g. WXAgg in ani_depthplot or tdt_magic) is not a no-op
-    behind an earlier TKAgg choice.
+    own request is not a no-op behind an earlier TKAgg choice.
     """
 
     @pytest.mark.parametrize("program, expected", sorted(
@@ -268,11 +260,6 @@ class TestNotebookInlinePlotting:
     def test_importing_program_keeps_inline_backend(self):
         """Importing a programs module in a kernel leaves inline plotting working."""
         repo_root = str(__import__("pathlib").Path(set_env.__file__).resolve().parents[1])
-        # programs/conversion_scripts/__init__.py imports tdt_magic eagerly and
-        # tdt_magic needs wxPython, which CI does not install; the kernel runs
-        # on this same interpreter so check here
-        conversion_import = ("from programs.conversion_scripts import cit_magic"
-                             if importlib.util.find_spec("wx") else "")
         code = f"""
 import subprocess, sys
 sys.path.insert(0, {repo_root!r})
@@ -282,7 +269,7 @@ print("IS_NOTEBOOK", set_env.IS_NOTEBOOK)
 before = matplotlib.get_backend()
 import programs.common_mean
 import programs.eqarea_magic
-{conversion_import}
+from programs.conversion_scripts import cit_magic
 after = matplotlib.get_backend()
 print("BACKEND", before, after)
 # what a ``!eqarea.py ...`` cell does: a child process inheriting MPLBACKEND

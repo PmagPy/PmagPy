@@ -83,7 +83,7 @@ If pip caches an older copy, force a fresh clone with:
 
 ### Notes
 
-- For `pmagpy-cli`, `pip install git+...` only sees `setup.py` (the `pmagpy` package) by default and won't build `pmagpy-cli` (which uses `command_line_setup.py`). For Colab-style usage this is rarely a concern — the GUI launchers in `pmagpy-cli` aren't typically run in a notebook.
+- For `pmagpy-cli`, `pip install git+...` only sees `setup.py` (the `pmagpy` package) by default and won't build `pmagpy-cli` (which uses `command_line_setup.py`). For Colab-style usage this is rarely a concern: notebooks call the `pmagpy` functions rather than the `pmagpy-cli` programs.
 - Restart the runtime if Colab prompts you to: pip may have upgraded or downgraded numpy/scipy/etc. when resolving the new `install_requires`, and the kernel needs to reload.
 
 ### What this misses (and when to also use TestPyPI)

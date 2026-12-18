@@ -13,7 +13,7 @@ packages.append('pmag_env')
 
 # The Panel applications and their shared toolkit live under programs/ but are
 # importable as top-level packages (never through `programs`, whose __init__
-# pins a GUI matplotlib backend for the wx programs). Mapping them here puts them
+# pins a GUI matplotlib backend for the command-line programs). Mapping them here puts them
 # in the wheel and in editable installs without moving a directory.
 # Install with: pip install -e '.[apps]'  ->  the `pmagpy-apps` command
 app_packages = {

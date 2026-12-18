@@ -1,13 +1,3 @@
-# programs that require a non-TKAgg backend
+# programs that require a backend other than TKAgg
 
-prog_env = {'core_depthplot': 'WXAgg',
-            'ani_depthplot': 'WXAgg',
-            # wxPython conversion GUIs; they forced WXAgg themselves before
-            # the package init chose the backend
-            'tdt_magic': 'WXAgg',
-            'livdb_magic': 'WXAgg',
-            'demag_gui': 'WXAgg',
-            'magic_gui': 'WXAgg',
-            'pmag_gui': 'WXAgg',
-            'thellier_gui': 'WXAgg',
-            'make_magic_plots': 'Agg'}
+prog_env = {'make_magic_plots': 'Agg'}

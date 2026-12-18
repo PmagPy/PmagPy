@@ -28,8 +28,7 @@ dependencies:
   # and shapely cleanly across platforms)
   - cartopy
   - shapely
-  # GUI / pmagpy-cli dependencies
-  - wxpython
+  # pmagpy-cli dependencies
   - pillow
   - appdirs
   # interactive use
