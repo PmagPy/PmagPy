@@ -132,7 +132,7 @@ class TestPoles:
         ("site", True, False, False), ("site", True, True, True), ("site", False, False, False),
         ("site", False, True, False), ("sample", True, False, True),
     ])
-    def test_the_script_gives_the_pole_and_the_globe(self, session, level, unify, flip, leave_out):
+    def test_the_script_gives_the_pole_and_its_map(self, session, level, unify, flip, leave_out):
         from pmagpy_directions.views import PolesView
         s = session
         s.coord = dc.COORD_GEOGRAPHIC
@@ -146,7 +146,17 @@ class TestPoles:
         pole = s.data.mean_pole(s.coord, "A", level, common_polarity=unify, flip=flip)
         showcode.write_fits_table(s, s.coord)
         text = "\n".join(showcode.poles_lines(s, level, "A", view._drawn_centre, view._sites()))
-        found = figure_json(text, "(figure,)", "pole")
+        # the globe is the app's own; the script draws the same points on a cartopy map
+        out = code.run_core_script(text.replace("plt.show()", ""), tail=[
+            "import json",
+            "params = map_axis.projection.proj4_params",
+            "print('RESULT' + json.dumps({'pole': pole, 'centre': [params['lon_0'], params['lat_0']],",
+            "      'vgps': sorted(zip(vgps['vgp_lon'].round(6), vgps['vgp_lat'].round(6), map(bool, flipped))),",
+            "      'sites': len(sites)}, default=float))"])
+        found = json.loads(out.rsplit("RESULT", 1)[1])
         want = {k: pole[k] for k in ("plon", "plat", "A95", "K", "N", "reversed_perc", "paleolat")}
-        assert same({k: found["extra"][k] for k in want}, roundtrip(want))
-        assert same_figure(found["figures"][0], roundtrip(pmagplotlib_i.figure_data(view.plot.fig)))
+        assert same({k: found["pole"][k] for k in want}, roundtrip(want))
+        drawn = sorted(zip(pole["vgps"]["vgp_lon"].round(6), pole["vgps"]["vgp_lat"].round(6),
+                           map(bool, pole["vgps"]["flipped"])))
+        assert same(found["vgps"], roundtrip(drawn))
+        assert same(found["centre"], list(view._drawn_centre)) and found["sites"] == len(view._sites())

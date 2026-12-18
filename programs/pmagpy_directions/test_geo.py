@@ -3,7 +3,7 @@ import numpy as np
 from pmagpy import pmag
 import pytest
 
-from pmagpy import globe as geo
+from pmagpy_directions import geo
 
 
 def test_centre_projects_to_origin_and_antipode_is_hidden():

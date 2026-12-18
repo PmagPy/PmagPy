@@ -39,12 +39,11 @@ VERSION = version.version.replace("pmagpy-", "")
 MAC = sys.platform == "darwin"
 ICON = os.path.join(PROGRAMS, "images", "PmagPy.icns" if MAC else "PmagPy.ico")
 
-# the data the served pages read: the MagIC data model and vocabularies, the
-# Natural Earth coastlines of the pole globe, each application's assets, and the
-# McMurdo example the start page offers
+# the data the served pages read: the MagIC data model and vocabularies, each
+# application's assets (Directions' include the Natural Earth data of its pole
+# globe), and the McMurdo example the start page offers
 datas = [
     (os.path.join(REPO, "pmagpy", "data_model"), os.path.join("pmagpy", "data_model")),
-    (os.path.join(REPO, "pmagpy", "maps"), os.path.join("pmagpy", "maps")),
     (os.path.join(REPO, "data_files", "3_0", "McMurdo"), os.path.join("data_files", "3_0", "McMurdo")),
     (os.path.join(PROGRAMS, "pmagpy_apps", "assets"), os.path.join("pmagpy_apps", "assets")),
 ]
@@ -62,7 +61,7 @@ hiddenimports = (
     collect_submodules("panel.models") + collect_submodules("bokeh.models")
     + ["pmagpy_apps", "pmagpy_apps.app", "pmagpy_apps.desktop", "pmagpy_apps.splash",
        "pmagpy_panel", "pmagpy_panel.serve",
-       "pmagpy.demag", "pmagpy.globe", "pmagpy_app_magic_tools.magic_project",
+       "pmagpy.demag", "pmagpy_directions.geo", "pmagpy_app_magic_tools.magic_project",
        "pmagpy_app_magic_tools.convert_registry", "pmagpy.convert_2_magic", "pmagpy.paleointensity",
        "pmagpy.pint_stats", "pmagpy_intensity.tdt_check",
        "pmag_env", "pmag_env.set_env",

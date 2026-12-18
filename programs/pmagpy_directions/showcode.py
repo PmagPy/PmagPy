@@ -6,7 +6,9 @@ only PmagPy's core, start from the study folder, write out every choice, and
 call the core functions the application calls (``pmag.demag_step_table``,
 ``fit_demag_steps``, ``direction_means``, ``location_means``, ``mean_vgps``,
 ``common_polarity``) and the figures it draws with
-(``pmagplotlib_interactive``).
+(``pmagplotlib_interactive``). The Poles view's globe is the application's own;
+its script draws the same VGPs, pole and sites on a cartopy orthographic map
+(``ipmag.make_orthographic_map``).
 
 A specimen's script reads ``measurements.txt``. The means and poles are formed
 from the fits of the whole study, which the session holds and the tables may
@@ -25,6 +27,8 @@ import pandas as pd
 import pmagpy.demag as dc
 from pmagpy_app_magic_tools import magic_project as mp
 from pmagpy_panel import code, runtime
+
+from .plots import LAND_COLOR, LAND_EDGE, MEAN_COLOR, OCEAN_COLOR, SITE_COLOR
 
 #: the folder, in the study's, that the fits table of the means and poles scripts is written to
 CODE_DIR = "pmagpy_directions_code"
@@ -337,7 +341,7 @@ def poles_lines(session, level: str, comp: str, centre: tuple, sites: list) -> l
     """The script of the Poles view: the VGPs of the sites (or samples) in the pole, the mean pole, the globe."""
     s, coord = session, session.coord
     unify, flip = bool(s.unify_polarity), bool(s.flip_polarity)
-    lines = _fits_preamble(s, coord)
+    lines = _fits_preamble(s, coord, ["from pmagpy import ipmag", "import matplotlib.pyplot as plt"])
     lines += ["# the sampling sites drawn on the globe (lon, lat, site)",
               code.assign("sites", code.literal([(round(float(lon), 6), round(float(lat), 6), str(n)) for lon, lat, n in sites])),
               f'fits = fits[fits["dir_comp"] == {code.literal(comp)}]',
@@ -377,10 +381,24 @@ def poles_lines(session, level: str, comp: str, centre: tuple, sites: list) -> l
               '    pole["paleolat"] = pmag.lat_from_pole(site_lon, site_lat, pole["plon"], pole["plat"])',
               "    print(pole)",
               "",
-              f"centre = {code.literal(tuple(round(float(v), 6) for v in centre))}   # the globe's centre",
-              code.assign("figure", code.call("pmagplotlib_i.plot_vgps",
-                                               code.Name(f'list(zip(vgps["vgp_lon"], vgps["vgp_lat"], vgps[{code.literal(level)}], flipped))'),
-                                               code.Name("pole"), code.Name("sites"), centre=code.Name("centre"),
-                                               color=s.color_of(comp))),
-              "show(figure)"]
+              f"centre = {code.literal(tuple(round(float(v), 6) for v in centre))}   # the globe's centre (lon, lat)",
+              "# the globe of the Poles view, drawn with cartopy: land, ocean and a 30 degree graticule",
+              code.assign("map_axis", code.call("ipmag.make_orthographic_map", central_longitude=code.Name("centre[0]"),
+                                                 central_latitude=code.Name("centre[1]"), figsize=(6, 6),
+                                                 land_color=LAND_COLOR, land_edge_color=LAND_EDGE, add_ocean=True,
+                                                 ocean_color=OCEAN_COLOR, lat_grid=[-60.0, -30.0, 0.0, 30.0, 60.0],
+                                                 lon_grid=[float(v) for v in range(-180, 181, 30)])),
+              "# the VGPs: filled as computed, open where the antipode is used",
+              f"color = {code.literal(s.color_of(comp))}",
+              'ipmag.plot_vgp(map_axis, vgp_lon=vgps.loc[~flipped, "vgp_lon"].tolist(), vgp_lat=vgps.loc[~flipped, "vgp_lat"].tolist(),',
+              '               color=color, edge=color, markersize=30)',
+              'ipmag.plot_vgp(map_axis, vgp_lon=vgps.loc[flipped, "vgp_lon"].tolist(), vgp_lat=vgps.loc[flipped, "vgp_lat"].tolist(),',
+              '               color="white", edge=color, markersize=30)',
+              "if sites:",
+              f"    ipmag.plot_vgp(map_axis, vgp_lon=[s[0] for s in sites], vgp_lat=[s[1] for s in sites], color={code.literal(SITE_COLOR)},",
+              f"                   edge={code.literal(SITE_COLOR)}, marker='*', markersize=120)",
+              "if pole is not None:",
+              f'    ipmag.plot_pole(map_axis, pole["plon"], pole["plat"], pole["A95"], color={code.literal(MEAN_COLOR)},',
+              f"                    edgecolor={code.literal(MEAN_COLOR)}, marker='s', markersize=80)",
+              "plt.show()"]
     return lines
