@@ -1654,7 +1654,7 @@ class DemagData:
         used, set_aside = [], {}
         for i, row in criteria.iterrows():
             name = row.get("criterion", "").strip()
-            table = mm.split_table_column(row.get("table_column", ""))[0]
+            table = pmag.split_table_column(row.get("table_column", ""))[0]
             if name not in names or table not in ("specimens", "samples", "sites"):
                 # other applications' criteria (IE-SPEC, ...) are theirs; the legacy Demag GUI's ACCEPT
                 # rows are the analyst's directional criteria, which must not vanish without a word
@@ -1666,7 +1666,7 @@ class DemagData:
                                                                   row["criterion_operation"].strip())
             value = row["criterion_value"].strip().rstrip("°").strip()
             criteria.loc[i, ["criterion_operation", "criterion_value"]] = [op, value]
-            _, _, problem = mm.criterion_mask(pd.Series([""]), op, value)
+            _, _, problem = pmag.criterion_mask(pd.Series([""]), op, value)
             if problem or not op:
                 # a criterion that cannot be evaluated would reject every row: it is set aside, and said so
                 self._warn_once(f"criteria.txt: {row['criterion']} {row['table_column']} {row['criterion_operation']} "
@@ -1689,7 +1689,7 @@ class DemagData:
         if self.criteria is None or len(rows) == 0:
             return pd.Series(False, index=rows.index)
         from pmagpy import magic_metadata as mm
-        return ~mm.passing_rows(rows, self.criteria, level + "s", criterion=self.CRITERION_NAMES[level],
+        return ~pmag.rows_passing_criteria(rows, self.criteria, level + "s", criterion=self.CRITERION_NAMES[level],
                                 blank_fails=level != "specimen")
 
     def failing_components(self) -> set:
@@ -1709,7 +1709,7 @@ class DemagData:
             results = self.fit_all(COORD_SPECIMEN)
             if results:
                 rows = pd.DataFrame([r.to_record() for r in results])
-                judged = {mm.split_table_column(c)[1] for c in self.criteria["table_column"]}
+                judged = {pmag.split_table_column(c)[1] for c in self.criteria["table_column"]}
                 if "dir_mad_anc" in rows.columns and "dir_mad_free" in judged and "dir_mad_anc" not in judged:
                     # a MAD criterion written before anchored MADs had a column of their own judges them too
                     rows["dir_mad_free"] = rows.get("dir_mad_free", pd.Series(np.nan, index=rows.index)) \

@@ -4,6 +4,8 @@
 """
 import asyncio
 import os
+
+from pmagpy import pmag
 import shutil
 
 import pytest
@@ -1468,7 +1470,7 @@ class TestMetadata:
         assert "no criteria.txt yet" in view.note.object
         view.add_default_criteria()
         df = view.grid.value
-        assert len(df) == len(metadata.mm.default_criteria()) and view.dirty is True
+        assert len(df) == len(pmag.default_criteria_table()) and view.dirty is True
         assert "default criteria added" in view.message.object
         by = df.set_index("table_column")
         assert by.loc["specimens.dir_mad_free", ["criterion", "criterion_operation", "criterion_value"]].tolist() == ["DE-SPEC", "<=", "5"]

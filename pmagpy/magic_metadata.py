@@ -30,6 +30,7 @@ import pandas as pd
 
 from pmagpy import magic_project as mp
 from pmagpy import pmag
+from pmagpy.pmag import CRITERIA_COLUMNS, CRITERIA_TABLES, criterion_mask, split_table_column
 
 #: the tables this module edits, in the order the hierarchy runs, then the criteria that judge them
 TABLES = ("locations", "sites", "samples", "specimens", "ages", "criteria")
@@ -49,9 +50,7 @@ DEFAULTS = {"citations": "This study", "result_quality": "g", "result_type": "i"
 BACKUP_DIR = "backup_before_pmagpy_apps"
 
 #: the criteria table's columns in the model's order: the four required ones first
-CRITERIA_COLUMNS = ("criterion", "table_column", "criterion_operation", "criterion_value", "description", "citations")
 #: the tables a criterion may judge (``table_column`` = "<table>.<column>")
-CRITERIA_TABLES = ("specimens", "samples", "sites", "locations", "measurements")
 #: the criterion names PmagPy's tools use, by what they judge: DE = directions, IE = intensities; a study may coin its own
 CRITERION_NAMES = ("DE-SPEC", "DE-SAMP", "DE-SITE", "IE-SPEC", "IE-SAMP", "IE-SITE", "NPOLE", "RPOLE")
 
@@ -1815,39 +1814,6 @@ def check_table(directory: str, table: str) -> List[Finding]:
 # ---------------------------------------------------------------------------
 # Acceptance criteria
 # ---------------------------------------------------------------------------
-def default_criteria() -> pd.DataFrame:
-    """PmagPy's default acceptance criteria as a MagIC 3 criteria table.
-
-    The values are those of :func:`pmagpy.pmag.default_criteria` (the ``-dcr``
-    defaults of the command-line tools and Pmag GUI), written straight in the
-    3.0 vocabulary the data model's ``criteria_map`` gives them. Directional
-    criteria are named ``DE-SPEC``/``DE-SAMP``/``DE-SITE`` and intensity
-    criteria ``IE-SPEC``/``IE-SITE`` as the PmagPy tools name them.
-    """
-    rows = [
-        ("DE-SPEC", "specimens.dir_mad_free", "<=", "5", "Criteria for selection of specimen direction"),
-        ("DE-SAMP", "samples.dir_alpha95", "<=", "5", "Criteria for selection of sample direction"),
-        ("DE-SITE", "sites.dir_n_samples", ">=", "5", "Criteria for selection of site direction"),
-        ("DE-SITE", "sites.dir_n_specimens_lines", ">=", "4", "Criteria for selection of site direction"),
-        ("DE-SITE", "sites.dir_k", ">=", "50", "Criteria for selection of site direction"),
-        ("IE-SPEC", "specimens.int_n_measurements", ">=", "4", "Criteria for selection of specimen intensity"),
-        ("IE-SPEC", "specimens.int_n_ptrm", ">=", "2", "Criteria for selection of specimen intensity"),
-        ("IE-SPEC", "specimens.int_drats", "<=", "20", "Criteria for selection of specimen intensity"),
-        ("IE-SPEC", "specimens.int_b_beta", "<=", "0.1", "Criteria for selection of specimen intensity"),
-        ("IE-SPEC", "specimens.int_maxdev", "<=", "15", "Criteria for selection of specimen intensity"),
-        ("IE-SPEC", "specimens.int_fvds", ">=", "0.7", "Criteria for selection of specimen intensity"),
-        ("IE-SPEC", "specimens.int_q", ">=", "1.0", "Criteria for selection of specimen intensity"),
-        ("IE-SPEC", "specimens.int_dang", "<=", "10", "Criteria for selection of specimen intensity"),
-        ("IE-SPEC", "specimens.int_mad_free", "<=", "10", "Criteria for selection of specimen intensity"),
-        ("IE-SITE", "sites.int_n_samples", ">=", "2", "Criteria for selection of site intensity"),
-        ("IE-SITE", "sites.int_abs_sigma", "<=", "5e-6", "Criteria for selection of site intensity"),
-        ("IE-SITE", "sites.int_abs_sigma_perc", "<=", "15", "Criteria for selection of site intensity"),
-    ]
-    df = pd.DataFrame(rows, columns=list(CRITERIA_COLUMNS[:5]))
-    df["citations"] = DEFAULTS["citations"]
-    return df
-
-
 def add_default_criteria(df: pd.DataFrame) -> Tuple[pd.DataFrame, int]:
     """Append the default criteria a criteria frame does not have yet (same criterion and table_column). Returns (frame, rows added)."""
     df = df.copy().fillna("").astype(str)
@@ -1855,7 +1821,7 @@ def add_default_criteria(df: pd.DataFrame) -> Tuple[pd.DataFrame, int]:
         if c not in df.columns:
             df[c] = ""
     have = set(zip(df["criterion"].str.strip(), df["table_column"].str.strip()))
-    new = default_criteria()
+    new = pmag.default_criteria_table()
     new = new[[(c, t) not in have for c, t in zip(new["criterion"], new["table_column"])]]
     out = pd.concat([df, new], ignore_index=True, sort=False).fillna("")
     return out[order_columns("criteria", out.columns)], len(new)
@@ -1864,67 +1830,6 @@ def add_default_criteria(df: pd.DataFrame) -> Tuple[pd.DataFrame, int]:
 def table_columns() -> List[str]:
     """Every ``<table>.<column>`` a criterion may name, in data-model order, result tables first."""
     return [f"{t}.{c}" for t in CRITERIA_TABLES for c in columns(t)]
-
-
-def split_table_column(table_column: str) -> Tuple[str, str, str]:
-    """``"specimens.dir_mad_free"`` -> ("specimens", "dir_mad_free", ""); the third item names what is wrong when it is.
-
-    A table written in the singular ("site.dir_polarity", which older files
-    have) is taken as the plural it means, with the slip reported.
-    """
-    text = str(table_column).strip()
-    if "." not in text:
-        return "", "", f"'{text}' is not written as table.column"
-    table, column = text.split(".", 1)
-    if table in CRITERIA_TABLES:
-        return table, column, ""
-    if table + "s" in CRITERIA_TABLES:
-        return table + "s", column, f"the table is '{table + 's'}', not '{table}'"
-    return table, column, f"no MagIC table '{table}'"
-
-
-def criterion_mask(values: pd.Series, operation: str, value: str) -> Tuple[pd.Series, pd.Series, str]:
-    """Which cells of ``values`` satisfy ``<operation> <value>``.
-
-    Returns (passing, blank, problem): two boolean Series on the values' index
-    and an explanation when the criterion cannot be evaluated (then nothing
-    passes). Blank cells never pass -- a record without the statistic fails
-    the criterion, as :func:`pmagpy.pmag.grade` has always ruled -- but are
-    reported apart so an editor can tell "not computed" from "rejected".
-    The comparison operations read numbers; ``=``/``equals`` compare numbers
-    when both sides are numbers and text otherwise; the text operations
-    (``contains`` ...) work on the cell as written.
-    """
-    text = values.fillna("").astype(str).str.strip()
-    blank = text == ""
-    value = str(value).strip()
-    op = str(operation).strip()
-    none = pd.Series(False, index=values.index)
-    if op in ("<", "<=", ">", ">="):
-        threshold = pd.to_numeric(pd.Series([value]), errors="coerce").iloc[0]
-        if pd.isna(threshold):
-            return none, blank, f"'{value}' is not a number to compare with {op}"
-        numbers = pd.to_numeric(text, errors="coerce")
-        passing = {"<": numbers < threshold, "<=": numbers <= threshold,
-                   ">": numbers > threshold, ">=": numbers >= threshold}[op]
-        return passing.fillna(False).astype(bool), blank, ""
-    if op in ("=", "equals"):
-        threshold = pd.to_numeric(pd.Series([value]), errors="coerce").iloc[0]
-        numbers = pd.to_numeric(text, errors="coerce")
-        if not pd.isna(threshold):
-            passing = (numbers == threshold) | (text == value)
-        else:
-            passing = text == value
-        return passing.fillna(False).astype(bool) & ~blank, blank, ""
-    if op == "begins with":
-        return text.str.startswith(value) & ~blank, blank, ""
-    if op == "ends with":
-        return text.str.endswith(value) & ~blank, blank, ""
-    if op == "contains":
-        return text.str.contains(value, regex=False) & ~blank, blank, ""
-    if op == "does not contain":
-        return ~text.str.contains(value, regex=False) & ~blank, blank, ""
-    return none, blank, f"'{op}' is not a criterion operation the data model knows"
 
 
 @dataclass
@@ -2003,35 +1908,3 @@ def check_criteria(directory: str, df: pd.DataFrame) -> List[CriterionCheck]:
         checks.append(check)
     return checks
 
-
-def passing_rows(table_df: pd.DataFrame, criteria: pd.DataFrame, table: str, criterion: Optional[str] = None,
-                 blank_fails: bool = True) -> pd.Series:
-    """The rows of ``table_df`` that satisfy every criterion aimed at ``table``.
-
-    Args:
-        table_df: a MagIC table as strings (:func:`read_table`).
-        criteria: a criteria table.
-        table: which table ``table_df`` is ("specimens" ...).
-        criterion: judge by the rows of this criterion name only (``"DE-SPEC"``);
-            None applies every criterion that names the table.
-        blank_fails: a row without a value in the judged column fails the
-            criterion (:func:`pmagpy.pmag.grade`'s rule); False lets such a
-            row through, so a criterion only bites where the statistic exists.
-
-    Returns:
-        A boolean Series on ``table_df``'s index. With no applicable criterion
-        every row passes. A criterion naming a column the table lacks is a
-        blank cell in every row.
-    """
-    ok = pd.Series(True, index=table_df.index)
-    criteria = criteria.fillna("").astype(str)
-    for _, row in criteria.iterrows():
-        if criterion is not None and row.get("criterion", "").strip() != criterion:
-            continue
-        t, column, _ = split_table_column(row.get("table_column", ""))
-        if t != table or not column:
-            continue
-        values = table_df[column] if column in table_df.columns else pd.Series("", index=table_df.index)
-        passing, blank, _ = criterion_mask(values, row.get("criterion_operation", ""), row.get("criterion_value", ""))
-        ok &= passing | (blank & ~blank_fails)
-    return ok
