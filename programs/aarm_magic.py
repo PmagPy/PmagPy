@@ -28,10 +28,10 @@ def main():
         -Fsi FILE: same as -Fsp (retained for backward compatibility)
         -WD DIR: output directory, default is current directory
         -ID DIR: input directory, default is the output directory
-        -DM DATA_MODEL: specify MagIC 2 or MagIC 3, default is 3
-        MagIC 2 only (legacy):
-        -crd [s,g,t] specify coordinate system, requires samples file
-        -fsa FILE: specify er_samples.txt file, default is er_samples.txt
+        -DM DATA_MODEL: MagIC 3 only, default is 3
+        -crd [s,g,t]: additionally write geographic or tilt-corrected tensors
+                      (default s; -1, 0, 100 are equivalent)
+        -fsa FILE: MagIC 3 samples file, default is samples.txt; required for g or t
 
     INPUT
         Input for the present program is a series of baseline, ARM pairs.
@@ -44,9 +44,10 @@ def main():
            positions 1-15 (for 15 positions)
 
     OUTPUT
-        MagIC 3 tensors are written in specimen coordinates
-        (aniso_tilt_correction = -1) and merged into the specimen table:
-        other records in the input specimen file are retained.
+        Specimen-coordinate tensors (aniso_tilt_correction = -1) are merged
+        into the specimen table. With -crd g or t, the requested rotated
+        tensor is also written (correction 0 or 100). Other records are retained;
+        existing AARM frames not requested are not recalculated.
     """
     # initialize some parameters
     args = sys.argv
@@ -55,30 +56,27 @@ def main():
         print(main.__doc__)
         sys.exit()
 
-    data_model_num = int(float(pmag.get_named_arg("-DM", 3)))
+    try:
+        data_model_num = float(pmag.get_named_arg("-DM", 3))
+    except ValueError:
+        print("-E- Only MagIC data model 3 is supported")
+        sys.exit(1)
     dir_path = pmag.get_named_arg('-WD', '.')
     input_dir_path = pmag.get_named_arg('-ID', '')
     infile = pmag.get_named_arg('-f', 'aarm_measurements.txt')
 
-    if data_model_num == 2:
-        spec_file = pmag.get_named_arg("-Fsi", "specimens.txt")
-        samp_file = pmag.get_named_arg("-fsa", "er_samples.txt")
-        coord = pmag.get_named_arg('-crd', '-1')
-        ipmag.aarm_magic_dm2(infile=infile, dir_path=dir_path,
-                             input_dir_path=input_dir_path, spec_file=spec_file,
-                             samp_file=samp_file, data_model_num=data_model_num,
-                             coord=coord)
-        return
-
-    if "-crd" in args or "-fsa" in args:
-        print("-W- -crd and -fsa apply to MagIC 2 only; MagIC 3 AARM "
-              "tensors are written in specimen coordinates")
+    if data_model_num != 3:
+        print("-E- Only MagIC data model 3 is supported")
+        sys.exit(1)
     spec_infile = pmag.get_named_arg("-fsp", "specimens.txt")
     spec_outfile = pmag.get_named_arg(
         "-Fsp", pmag.get_named_arg("-Fsi", "specimens.txt"))
+    samp_file = pmag.get_named_arg("-fsa", "samples.txt")
+    coord = pmag.get_named_arg("-crd", "s")
     ran, message = ipmag.aarm_magic(infile, dir_path, input_dir_path,
-                                    spec_infile, spec_outfile)
+                                    spec_infile, spec_outfile, samp_file, coord)
     if not ran:
+        print("-E- {}".format(message))
         sys.exit(1)
 
 
