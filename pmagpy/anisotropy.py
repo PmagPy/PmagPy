@@ -106,26 +106,22 @@ def shape_parameters(tau) -> dict:
 def eigen(s):
     """Eigenvalues (descending) and lower-hemisphere eigenvector directions of a tensor.
 
-    The same decomposition as ``pmag.doseigs`` in double precision
-    (``numpy.linalg.eigh`` on the symmetric matrix).
+    ``pmag.doseigs``, with the eigenvalues on the tensor's own scale rather
+    than divided by its trace, so that a tensor in SI or a diamagnetic one
+    (negative trace) keeps its values and order.
 
     Returns:
         ``(tau, directions)``: a length-3 array and a ``(3, 2)`` array of
         declination, inclination.
     """
     s = parse_s(s) if isinstance(s, str) else np.asarray(s, dtype=float)
-    a = np.array([[s[0], s[3], s[5]], [s[3], s[1], s[4]], [s[5], s[4], s[2]]], dtype=float)
-    tau, vectors = np.linalg.eigh(a)
+    trace = s[0] + s[1] + s[2]
+    if trace == 0:
+        raise ValueError("the tensor's trace is zero, so it has no eigenvalues on its own scale")
+    tau, directions = pmag.doseigs(s)
+    tau = np.real(np.asarray(tau, dtype=float)) * trace
     order = np.argsort(tau)[::-1]
-    tau, vectors = tau[order], vectors[:, order]
-    directions = []
-    for i in range(3):
-        v = vectors[:, i]
-        if v[2] < 0:
-            v = -v
-        dec, inc, _ = pmag.cart2dir(v)
-        directions.append((float(dec), float(inc)))
-    return tau, np.array(directions)
+    return tau[order], np.asarray(directions, dtype=float)[order]
 
 
 def eigenparameters(s) -> dict:
