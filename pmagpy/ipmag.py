@@ -11192,7 +11192,7 @@ def get_matrix(n_pos=6):
     Matrices definitions:
         A design matrix
         B np.dot(inv(np.dot(A.transpose(),A)),A.transpose())
-        tmpH is used for sigma calculation (9,15 measurements only)
+        tmpH the unit field vectors of the positions (pmag.aniso_design)
         
         Anisotropy tensor:
         
@@ -11209,52 +11209,11 @@ def get_matrix(n_pos=6):
                                         |s4|
                                         |s5|
     """
-    if n_pos not in [6,9,15]:
+    if n_pos not in pmag.ANISO_POSITIONS:
         print ('n_pos ',n_pos,' not available')
         return False
-    Matrices = {}
-    A = np.zeros((n_pos * 3, 6), 'f')
-
-    if n_pos == 6:
-            positions = [[0., 0., 1.], [90., 0., 1.], [0., 90., 1.],
-                         [180., 0., 1.], [270., 0., 1.], [0., -90., 1.]]
-
-    if n_pos == 15:
-            positions = [[315., 0., 1.], [225., 0., 1.], [180., 0., 1.], [135., 0., 1.], [45., 0., 1.],
-                         [90., -45., 1.], [270., -45., 1.], [270., 0., 1.], [270., 45., 1.], [90., 45., 1.],
-                         [180., 45., 1.], [180., -45., 1.], [0., -90., 1.], [0, -45., 1.], [0, 45., 1.]]
-    if n_pos == 9:
-            positions = [[315., 0., 1.], [225., 0., 1.], [180., 0., 1.],
-                        [90., -45., 1.], [270., -45., 1.], [270., 0., 1.],
-                         [180., 45., 1.], [180., -45., 1.], [0., -90., 1.]]
-
-    tmpH = np.zeros((n_pos, 3), 'f')  # define tmpH
-    for i in range(len(positions)):
-            CART = pmag.dir2cart(positions[i])
-            a = CART[0]
-            b = CART[1]
-            c = CART[2]
-            A[3 * i][0] = a
-            A[3 * i][3] = b
-            A[3 * i][5] = c
-
-            A[3 * i + 1][1] = b
-            A[3 * i + 1][3] = a
-            A[3 * i + 1][4] = c
-
-            A[3 * i + 2][2] = c
-            A[3 * i + 2][4] = b
-            A[3 * i + 2][5] = a
-
-            tmpH[i][0] = CART[0]
-            tmpH[i][1] = CART[1]
-            tmpH[i][2] = CART[2]
-
-    B = np.dot(inv(np.dot(A.transpose(), A)), A.transpose())
-
-    Matrices['A'] = A
-    Matrices['B'] = B
-    Matrices['tmpH'] = tmpH
+    A, B, tmpH = pmag.aniso_design(n_pos)
+    Matrices = {'A': A, 'B': B, 'tmpH': tmpH}
     return Matrices
 
 def aarm_magic(meas_file, dir_path=".", input_dir_path="",
@@ -11407,15 +11366,8 @@ def calculate_aniso_parameters(K,n_pos=6):
         calculate anisotropy parameters from n_pos positions plus optional baseline measurements
     """
     aniso_parameters = {}
-    Matrices=get_matrix(n_pos)
-    tmpH=Matrices['tmpH']
-    B = Matrices['B']
-    S_bs = np.dot(B, K)
-
-    # normalize by trace
-    trace = S_bs[0] + S_bs[1] + S_bs[2]
-    S_bs = S_bs / trace
-    s1, s2, s3, s4, s5, s6 = S_bs[0], S_bs[1], S_bs[2], S_bs[3], S_bs[4], S_bs[5]
+    fit = pmag.fit_aniso_tensor(K, n_pos)
+    s1, s2, s3, s4, s5, s6 = fit['s']
     s_matrix = [[s1, s4, s6], [s4, s2, s5], [s6, s5, s3]]
     s_vec=[s1,s2,s3,s4,s5,s6]
     # calculate eigen vector,
@@ -11440,21 +11392,7 @@ def calculate_aniso_parameters(K,n_pos=6):
     aniso_parameters['aniso_p'] = "%f" % (t1 / t3)
     if len(K) / 3 == 9 or len(K) / 3 == 6 or len(K) / 3 == 15:
         n_pos = len(K) / 3
-        tmpH = Matrices['tmpH']
-        a = s_matrix
-        S = 0.
-        comp = np.zeros((int(n_pos) * 3), 'f')
-        for i in range(int(n_pos)):
-            for j in range(3):
-                index = i * 3 + j
-                compare = a[j][0] * tmpH[i][0] + a[j][1] * \
-                    tmpH[i][1] + a[j][2] * tmpH[i][2]
-                comp[index] = compare
-        for i in range(int(n_pos * 3)):
-            d = K[i] / trace - comp[i]  # del values
-            S += d * d
-        nf = float(n_pos * 3 - 6)  # number of degrees of freedom
-        sigma = np.sqrt(S / nf)  # 0 if the tensor fits the measurements exactly
+        nf, sigma = fit['nf'], fit['sigma']
         hpars = pmag.dohext(nf, sigma, [s1, s2, s3, s4, s5, s6])
         aniso_parameters['aniso_tilt_correction']=-1
         aniso_parameters['aniso_s_sigma'] = "%f" % sigma

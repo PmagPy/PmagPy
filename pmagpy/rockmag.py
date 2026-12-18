@@ -9134,6 +9134,12 @@ def plot_backfield_data(
     """
     Plot backfield data: raw, processed, and coercivity spectrum.
 
+    The processed panel shows the remanence remagnetized by each backfield
+    step, max(M) - M of the shifted curve ('magn_mass_shift'), on a log field
+    axis, so that it rises with field as an IRM acquisition curve does. The
+    'magn_mass_shift' column itself (a decaying curve, which the unmixing
+    functions use with curve_type='backfield') is not changed.
+
     Parameters
     ----------
     experiment : DataFrame
@@ -9175,6 +9181,13 @@ def plot_backfield_data(
     missing = [c for c in req if c not in experiment.columns]
     if missing:
         raise KeyError(f"Missing columns: {missing}")
+
+    # The processed panel: the remanence remagnetized by each step, rising with field like an
+    # IRM acquisition curve. Raw and smoothed are flipped about the same value so they stay together
+    if plot_processed:
+        top = experiment["magn_mass_shift"].max()
+        acquired = top - experiment["magn_mass_shift"]
+        acquired_smooth = top - experiment["smoothed_magn_mass_shift"]
 
     # Prepare spectrum
     if plot_spectrum:
@@ -9247,14 +9260,14 @@ def plot_backfield_data(
             )
             p1.scatter(
                 x_shifted,
-                experiment["magn_mass_shift"],
+                acquired,
                 legend_label="shifted",
                 color=palette[1],
                 size=6,
             )
             p1.line(
                 x_smooth,
-                experiment["smoothed_magn_mass_shift"],
+                acquired_smooth,
                 color=palette[1],
                 legend_label="smoothed",
             )
@@ -9334,14 +9347,14 @@ def plot_backfield_data(
         elif panel == "processed":
             ax.scatter(
                 experiment["log_dc_field"],
-                experiment["magn_mass_shift"],
+                acquired,
                 c="gray",
                 s=10,
                 label="shifted",
             )
             ax.plot(
                 experiment["smoothed_log_dc_field"],
-                experiment["smoothed_magn_mass_shift"],
+                acquired_smooth,
                 c="k",
                 label="smoothed",
             )
