@@ -1238,6 +1238,9 @@ def dia_vgp(*args):  # new function interface by J.Holmes, SIO, 6/1/2011
     --------
     >>> pmag.dia_vgp(4, 41, 0, 33, -117)
     (41.68629415047637, 79.86259998889103, 0.0, 0.0)
+
+    dp and dm approximate the confidence oval of the pole only for small
+    alpha95: they are NaN where alpha95 is 90 degrees or more, or not a number.
     """
     # test whether arguments are one 2-D list or 5 floats
     if len(args) == 1:  # args comes in as a tuple of multi-dim lists.
@@ -1311,6 +1314,9 @@ def dia_vgp(*args):  # new function interface by J.Holmes, SIO, 6/1/2011
 
     dm = np.rad2deg(a95 * (np.sin(p) / np.cos(dip)))
     dp = np.rad2deg(a95 * ((1 + 3 * (np.cos(p)**2)) / 2))
+    undefined = ~(np.asarray(a95s, dtype=float) < 90.)
+    dm = np.where(undefined, np.nan, dm)
+    dp = np.where(undefined, np.nan, dp)
     plat = np.rad2deg(plat)
     plong = np.rad2deg(plong)
     return plong.tolist(), plat.tolist(), dp.tolist(), dm.tolist()
@@ -4346,7 +4352,7 @@ def dolnp3_0(Data):
         return ReturnData
 
 
-def dolnp(data, direction_type_key):
+def dolnp(data, direction_type_key, numeric=False):
     """
     Returns fisher mean, a95 for data using the method of McFadden and McElhinny 1988 for lines and planes.
     Handles both data-model 3.0 (dir_dec, dir_inc, method_codes) and 2.5 (dec, inc, magic_method_codes) records.
@@ -4356,12 +4362,39 @@ def dolnp(data, direction_type_key):
     data : list of dicts with keys:
         Data model 3.0: dir_dec, dir_inc, dir_tilt_correction, method_codes
         Data model 2.5: dec, inc, tilt_correction, magic_method_codes
+        A plane may also carry end_dec and end_inc: the direction of the
+        last demagnetization step of its fit, in the same coordinate system,
+        or its stored best-fit vector, dir_bfv_dec and dir_bfv_inc (see
+        lnp_start_vector).
     direction_type_key : key for line/plane classification ('direction_type', 'dir_type', etc.).
         If absent from records, classification falls back to checking method_codes for DE-BFP.
+    numeric : if True, return numbers rather than formatted strings, with the
+        best-fit vectors of the planes (default False: strings, as before)
 
     Returns
     -------
-    dict with keys: dec, inc, n_total, n_lines, n_planes, alpha95, R, K
+    dict with keys: dec, inc, n_total, n_lines, n_planes, alpha95, R, K,
+    tilt_correction. By default these are strings formatted for display
+    (dec, inc and alpha95 to 0.1, K to a whole number, R to 4 decimals).
+    With numeric=True they are floats (n_total, n_lines and n_planes ints;
+    alpha95, R and K NaN where undefined, K inf for a perfect fit), and bfv
+    is the list of [dec, inc] of the best-fit vector on each plane (the point
+    of its great circle used in the mean, MagIC's dir_bfv_dec and
+    dir_bfv_inc), in the order of the planes in data.
+
+    Notes
+    -----
+    The iteration of McFadden and McElhinny (1988) starts from the mean of
+    the lines. Without lines, it starts from the resultant of the planes'
+    last demagnetization steps (end_dec, end_inc), so that the mean is the
+    intersection of the great circles toward which the demagnetization paths
+    move. The two intersections of a set of great circles are antipodal, and
+    the poles to the planes alone do not tell them apart: without end
+    directions or best-fit vectors the iteration starts from D = 180,
+    I = -45 and the polarity of the mean is arbitrary.
+
+    alpha95 can exceed 90 degrees for poorly grouped data; it is reported as
+    calculated (up to 180).
 
     Effects
     -------
@@ -4385,6 +4418,10 @@ def dolnp(data, direction_type_key):
         else:
             is_plane = "DE-BFP" in rec.get(meth_key, '')
         n_lines, n_planes = (0, 1) if is_plane else (1, 0)
+        if numeric:
+            return {"dec": float(rec[dec_key]), "inc": float(rec[inc_key]), "n_total": 1,
+                    "n_lines": n_lines, "n_planes": n_planes, "alpha95": np.nan, "R": np.nan,
+                    "K": np.nan, "tilt_correction": tc, "bfv": []}
         return {
             "dec": '%7.1f ' % float(rec[dec_key]),
             "inc": '%7.1f ' % float(rec[inc_key]),
@@ -4408,17 +4445,9 @@ def dolnp(data, direction_type_key):
     # sort data  into lines and planes and collect cartesian coordinates
     fdata, n_lines, L, n_planes, E = process_data_for_mean(
         data, direction_type_key)
-# set up initial points on the great circles
-    V, XV = [], []
+    XV = []
     if n_planes != 0:
-        if n_lines == 0:
-            # set the initial direction arbitrarily
-            V = dir2cart([180., -45., 1.])
-        else:
-            R = np.sqrt(E[0]**2 + E[1]**2 + E[2]**2)
-            for c in E:
-                # set initial direction as mean of lines
-                V.append(c / R)
+        V = lnp_start_vector(data, E)
         XV = calculate_best_fit_vectors(L, E, V, n_planes)
 # calculating overall mean direction and R
         U = E[:]
@@ -4435,17 +4464,14 @@ def dolnp(data, direction_type_key):
         NP = n_lines + 0.5 * n_planes
         if NP < 1.1:
             NP = 1.1
-        if n_total - R != 0:
+        if not R > 0:  # the points on the circles cancel (or are undefined): no mean
+            a95, K = np.nan, np.nan
+        elif n_total - R > 0:
             K = (NP - 1.) / (n_total - R)
             fac = (20.**(1. / (NP - 1.)) - 1.)
             fac = fac * (NP - 1.) / K
             a = 1. - (fac / R)
-            a95 = a
-            if abs(a) > 1.0:
-                a95 = 1.
-            if a < 0:
-                a95 = -a95
-            a95 = np.arccos(a95) * 180. / np.pi
+            a95 = np.degrees(np.arccos(np.clip(a, -1., 1.)))
         else:
             a95 = 0.
             K = 'inf'
@@ -4453,6 +4479,11 @@ def dolnp(data, direction_type_key):
         fdir = fisher_mean(fdata)
         n_total, R, K, a95 = fdir["n"], fdir["r"], fdir["k"], fdir["alpha95"]
         dirV[0], dirV[1] = fdir["dec"], fdir["inc"]
+    if numeric:
+        return {"dec": float(dirV[0]), "inc": float(dirV[1]), "n_total": int(n_total),
+                "n_lines": int(n_lines), "n_planes": int(n_planes), "alpha95": float(a95),
+                "R": float(R), "K": np.inf if K == 'inf' else float(K), "tilt_correction": tc,
+                "bfv": [[float(v) for v in cart2dir(x)[:2]] for x in XV]}
     fpars["tilt_correction"] = tc
     fpars["n_total"] = '%i ' % (n_total)
     fpars["n_lines"] = '%i ' % (n_lines)
@@ -4470,61 +4501,234 @@ def dolnp(data, direction_type_key):
 
 def vclose(L, V):
     """
-    Calculates the closest vector.
+    Returns the point of the great circle with pole L that is closest to the
+    direction V (McFadden and McElhinny, 1988).
+
+    If V is the pole of the circle (or its antipode), every point of the
+    circle is 90 degrees from it; a fixed point of the circle is returned
+    rather than a division by zero.
+
+    Parameters
+    ----------
+    L : cartesian components of the pole to the great circle
+    V : cartesian components of the direction
+
+    Returns
+    -------
+    list of the three cartesian components of a unit vector on the circle
+
+    Examples
+    --------
+    >>> np.round(pmag.vclose([0., 0., 1.], [1., 0., 1.]), 6)
+    array([1., 0., 0.])
     """
-    lam, X = 0, []
-    for k in range(3):
-        lam = lam + V[k] * L[k]
-    beta = np.sqrt(1. - lam**2)
-    for k in range(3):
-        X.append(((V[k] - lam * L[k]) / beta))
-    return X
+    L = np.asarray(L, dtype=float).ravel()
+    L = L / np.linalg.norm(L)
+    V = np.asarray(V, dtype=float).ravel()
+    X = V - np.dot(V, L) * L
+    beta = np.linalg.norm(X)
+    if beta <= 1e-12 * np.linalg.norm(V):
+        X = np.cross(L, np.eye(3)[np.argmin(np.abs(L))])
+        beta = np.linalg.norm(X)
+    return list(X / beta)
 
 
-def calculate_best_fit_vectors(L, E, V, n_planes):
+def lnp_start_vector(data, E=None):
+    """
+    Returns the direction that the iteration of McFadden and McElhinny (1988)
+    for lines and planes starts from.
+
+    With lines, the iteration starts from their mean, as McFadden and
+    McElhinny (1988) describe. Without lines, it starts from the resultant of
+    the last demagnetization steps of the planes' fits (the end_dec and
+    end_inc of the records), that is, from the direction toward which the
+    demagnetization paths move along their great circles. A plane without
+    end_dec and end_inc contributes its stored best-fit vector (dir_bfv_dec,
+    dir_bfv_inc of the MagIC specimens table) instead, if it has one. The
+    iteration converges to the intersection of the great circles nearest the
+    start, so this start sets the polarity of a mean of planes alone. Without
+    lines or either direction, the start is D = 180, I = -45, as in earlier
+    versions of PmagPy, and the polarity of the mean is arbitrary.
+
+    Parameters
+    ----------
+    data : list of dicts as for dolnp; planes may carry end_dec and end_inc,
+        the direction of the last demagnetization step of the fit in the
+        coordinate system of dec and inc, or dir_bfv_dec and dir_bfv_inc
+    E : sum of the unit vectors of the lines (as process_data_for_mean
+        returns it), default None: no lines
+
+    Returns
+    -------
+    list of the three cartesian components of a unit vector
+
+    Examples
+    --------
+    >>> planes = [{'dir_dec': 90., 'dir_inc': 0., 'dir_type': 'p', 'end_dec': 10., 'end_inc': 50.},
+    ...           {'dir_dec': 0., 'dir_inc': -30., 'dir_type': 'p', 'end_dec': 340., 'end_inc': 55.}]
+    >>> np.round(pmag.cart2dir(pmag.lnp_start_vector(planes)), 1)
+    array([355.9,  53.5,   1. ])
+    """
+    if E is not None:
+        E = np.asarray(E, dtype=float)
+        norm = np.linalg.norm(E)
+        if norm > 0:
+            return list(E / norm)
+    ends = np.zeros(3)
+    for rec in data:
+        for dec_key, inc_key in (('end_dec', 'end_inc'), ('dir_bfv_dec', 'dir_bfv_inc')):
+            try:
+                end_dec, end_inc = float(rec[dec_key]), float(rec[inc_key])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if np.isfinite(end_dec) and np.isfinite(end_inc):
+                ends += np.asarray(dir2cart([end_dec, end_inc, 1.]), dtype=float).ravel()
+                break
+    norm = np.linalg.norm(ends)
+    if norm > 0:
+        return list(ends / norm)
+    return list(np.asarray(dir2cart([180., -45., 1.]), dtype=float).ravel())
+
+
+def _lnp_resultant(poles, E, m):
+    """
+    The resultant of the lines and of the points of the great circles
+    closest to the unit vector m, its length R and the points themselves
+    (the function that McFadden and McElhinny's (1988) iteration maximizes).
+    Returns None if m is the pole of one of the circles.
+    """
+    projections = m - (poles @ m)[:, None] * poles
+    lengths = np.linalg.norm(projections, axis=1)
+    if np.any(lengths < 1e-12):
+        return None
+    points = projections / lengths[:, None]
+    return E + points.sum(axis=0), lengths, points
+
+
+def _lnp_newton(poles, E, m, tolerance, max_steps=100):
+    """
+    Newton's method on the sphere for the direction m that maximizes the
+    length of the resultant of the lines and of the points of the great
+    circles closest to m, R(m) = E.m + sum_k sqrt(1 - (m.p_k)**2), from a
+    start that the iteration of McFadden and McElhinny (1988) has brought
+    near a maximum. Where R curves upward (as it can along nearly parallel
+    circles), the sign of that curvature is reversed, so that each step
+    still climbs (saddle-free Newton), and every step is shortened until R
+    increases. Returns the direction, or None if it does not converge.
+    """
+    for _ in range(max_steps):
+        found = _lnp_resultant(poles, E, m)
+        if found is None:
+            return None
+        resultant, lengths, points = found
+        R = np.dot(m, resultant)
+        # an orthonormal basis of the plane tangent to the sphere at m
+        tangent = np.linalg.svd(np.eye(3) - np.outer(m, m))[0][:, :2]
+        gradient = tangent.T @ resultant
+        hessian = -R * np.eye(2)
+        for pole, length, point in zip(poles, lengths, points):
+            hessian += tangent.T @ (np.eye(3) - np.outer(pole, pole) - np.outer(point, point)) @ tangent / length
+        curvatures, axes = np.linalg.eigh(hessian)
+        concave = np.all(curvatures < 0)
+        curvatures = -np.maximum(np.abs(curvatures), 1e-9 * R)
+        step = -axes @ ((axes.T @ gradient) / curvatures)
+        if np.linalg.norm(step) > 0.5:  # at most about 30 degrees at a time
+            step = step * 0.5 / np.linalg.norm(step)
+        for _ in range(40):
+            trial = m + tangent @ step
+            trial = trial / np.linalg.norm(trial)
+            found = _lnp_resultant(poles, E, trial)
+            if found is not None and np.dot(trial, found[0]) >= R:
+                break
+            step = step / 2.
+        else:
+            trial = m  # no step increases R: m is at the maximum, to rounding
+        moved = np.linalg.norm(trial - m)
+        m = trial
+        if moved <= tolerance:
+            return m if concave else None
+    return None
+
+
+def calculate_best_fit_vectors(L, E, V, n_planes, tolerance=1e-6, max_iterations=10000):
     """
     Calculates the best fit vectors for a set of plane interpretations used in fisher mean calculations.
-    
+
+    The points on the great circles are those of the iteration of McFadden
+    and McElhinny (1988): each is moved in turn to the point of its circle
+    closest to the resultant of the lines and the other points. These passes
+    bring the points near the maximum of the resultant that is nearest the
+    start V; Newton's method on the sphere then finds that maximum. The
+    passes alone converge slowly for great circles that are nearly parallel,
+    whose intersection is poorly defined: there the maximum is flat, and a
+    pass can move the points by thousandths of a degree while they are still
+    degrees from it.
+
     Parameters
     ----------
     L : a list of the "EL, EM, EN" array of MM88 or the cartisian form of dec and inc of the plane interpretation
     E : the sum of the cartisian coordinates of all the line fits to be used in the mean
-    V : initial direction to start iterating from to get plane best fits
+    V : initial direction to start iterating from to get plane best fits (see lnp_start_vector)
     n_planes : number of planes
-    
+    tolerance : the iteration stops when the mean direction moves by less
+        than this angle (degrees) in one step, default 1e-6
+    max_iterations : the most passes over the planes if Newton's method
+        cannot be used, default 10000; a warning is issued if the points have
+        not converged by then
+
     Returns
     -------
     XV : nested list of n_plane by 3 dimension where the 3 are the cartisian dimension of the best fit vector
     """
-    U, XV = E[:], []  # make a copy of E to prevent mutation
-    for pole in L:
-        XV.append(vclose(pole, V))  # get some points on the great circle
-        for c in range(3):
-            U[c] = U[c] + XV[-1][c]
-# iterate to find best agreement
-    angle_tol = 1.
-    while angle_tol > 0.1:
-        angles = []
-        for k in range(n_planes):
-            for c in range(3):
-                U[c] = U[c] - XV[k][c]
-            R = np.sqrt(U[0]**2 + U[1]**2 + U[2]**2)
-            for c in range(3):
-                V[c] = U[c] / R
-            XX = vclose(L[k], V)
-            ang = XX[0] * XV[k][0] + XX[1] * XV[k][1] + XX[2] * XV[k][2]
-            # unit-vector dot products can exceed 1 by rounding; clip before arccos
-            angles.append(np.arccos(np.clip(ang, -1.0, 1.0)) * 180. / np.pi)
-            for c in range(3):
-                XV[k][c] = XX[c]
-                U[c] = U[c] + XX[c]
-            amax = -1
-            for ang in angles:
-                if ang > amax:
-                    amax = ang
-            angle_tol = amax
+    poles = np.asarray(L, dtype=float).reshape(-1, 3)[:n_planes]
+    poles = poles / np.linalg.norm(poles, axis=1)[:, None]
+    V = np.asarray(V, dtype=float).ravel()
+    E = np.asarray(E, dtype=float).ravel()
+    U = E.copy()
+    XV = [np.asarray(vclose(pole, V), dtype=float) for pole in poles]
+    U = U + np.sum(XV, axis=0)
+    step_tolerance = np.radians(tolerance)
 
-    return XV
+    def one_pass():
+        """One pass of McFadden and McElhinny (1988); returns the largest move of a point."""
+        nonlocal U
+        largest_step = 0.
+        for k in range(n_planes):
+            U = U - XV[k]
+            norm = np.linalg.norm(U)
+            if norm == 0:  # a single plane without lines: nothing to move toward
+                U = U + XV[k]
+                continue
+            # the point of great circle k closest to the resultant of the others (MM88 eq. 20)
+            closest = U / norm - np.dot(U / norm, poles[k]) * poles[k]
+            if np.linalg.norm(closest) <= 1e-12:  # the resultant is the circle's pole: no closest point
+                U = U + XV[k]
+                continue
+            new = closest / np.linalg.norm(closest)
+            largest_step = max(largest_step, np.linalg.norm(new - XV[k]))
+            XV[k] = new
+            U = U + new
+        return largest_step
+
+    # passes until the points settle near a maximum (the stopping rule of earlier versions of PmagPy)
+    passes = 0
+    while passes < max_iterations:
+        passes += 1
+        if one_pass() <= np.radians(0.1):
+            break
+    if n_planes + (np.linalg.norm(E) > 0) < 2 or not np.linalg.norm(U) > 0:
+        return [list(x) for x in XV]
+    mean = _lnp_newton(poles, E, U / np.linalg.norm(U), step_tolerance)
+    if mean is not None:
+        return [list(x) for x in _lnp_resultant(poles, E, mean)[2]]
+    # Newton's method failed (R is not concave here): continue the passes
+    while passes < max_iterations:
+        passes += 1
+        if one_pass() <= step_tolerance:
+            break
+    else:
+        warnings.warn("the lines-and-planes iteration did not converge within %d passes" % max_iterations)
+    return [list(x) for x in XV]
 
 
 def process_data_for_mean(data, direction_type_key):
