@@ -668,14 +668,14 @@ class TestAWindowOnACopySetAside:
         old.toggle_step(int(old.spec.steps["sequence"].iloc[1]))
         assert old.status == autosave.COPY_REPLACED
         with pytest.raises(autosave.WorkingCopyReplaced):
-            old.code_session_file()
+            old.code_specimens_file()
         group = GroupView(old)
         group.set_active(True)
         group.code.toggle.value = True
         assert f"# {autosave.COPY_REPLACED};" in group.code.text and "reload" in group.code.text
         assert digest(copy) == before and not home.exists()
         assert not [os.path.join(r, n) for r, _, names in os.walk(base) for n in names
-                    if n == session_module.CODE_SESSION_NAME]
+                    if n == session_module.CODE_SPECIMENS_NAME]
 
     def test_the_metadata_page_does_not_save_into_the_new_copy(self, study, base, tmp_path, shipped):
         from pmagpy_apps import metadata

@@ -428,7 +428,7 @@ Each of these was found the hard way in Directions; none is obvious.
   into whatever the declared outer box leaves after the axes, labels, toolbar
   and legend — so an allowance that is too small *silently squashes the frame*
   rather than failing. Two of Intensity's plots ran for a while with 70 px of
-  frame inside a 204 px box. `pmagpy_intensity/plots.py` keeps a measured
+  frame inside a 204 px box. `pmagplotlib_interactive`'s Intensity figures keep a measured
   `CHROME_W`/`CHROME_H` per figure class for exactly this reason.
 * **A Tabulator only keeps its visible rows in the DOM.** A browser probe that
   greps the page for a value in row forty will not find it; read the column off

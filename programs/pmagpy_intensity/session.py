@@ -5,7 +5,6 @@ the persistence policy (an auto-saved session file next to the data).
 """
 from __future__ import annotations
 
-import json
 import os
 from typing import Iterable, Optional
 
@@ -13,6 +12,7 @@ import numpy as np
 import param
 
 import pmagpy.paleointensity as pint
+from pmagpy import pint_measurements as pim
 from pmagpy_app_magic_tools import magic_project as mp
 from pmagpy import pint_stats as ps
 
@@ -33,10 +33,9 @@ AUTOSAVE_NAME = f"{pint.APP_ID}_autosave.json"
 SESSION_NAME = f"{pint.APP_ID}_session.json"
 #: what *Save session* writes by default: SESSION_SAVE_PREFIX + the date (+ -2, -3 ... when taken)
 SESSION_SAVE_PREFIX = f"{pint.APP_ID}_session_"
-#: the session Show code writes for its code to load, where the autosave does not hold the session as
-#: it is now (it could not be written, or another window wrote it)
-CODE_SESSION_NAME = f"{pint.APP_ID}_code_session.json"
-#: where that file goes when neither the study's folder nor an output base can take it: a folder per
+#: the interpretations a study-level Show code reads, when the study's specimens table holds others
+CODE_SPECIMENS_NAME = f"{pint.APP_ID}_code_specimens.txt"
+#: where a file for Show code goes when neither the study's folder nor an output base can take it: a folder per
 #: study under the user's own PmagPy folder (``~/.pmagpy``, where the recent list is kept)
 CODE_SESSION_HOME = os.path.join(os.path.expanduser("~"), ".pmagpy", pint.APP_ID, "code_sessions")
 REDO_NAME = f"{pint.APP_ID}.redo"
@@ -495,18 +494,8 @@ class Session(param.Parameterized):
         self._autosave_doc = doc
         self._autosave_pending = doc.add_timeout_callback(self.autosave, int(self.autosave_delay * 1000))
 
-    def _holds_the_session(self, path: str) -> bool:
-        """True when loading the session file at ``path`` would bring back the session as it is now."""
-        try:
-            with open(path, encoding="utf-8") as fh:
-                saved = json.load(fh)
-        except (OSError, ValueError):
-            return False
-        saved.pop("writer", None)
-        return saved == json.loads(self.data.to_json())
-
     def code_session_folders(self) -> list:
-        """Where a session snapshot for Show code may go, in order of preference.
+        """Where a file Show code reads (:meth:`code_specimens_file`) may go, in order of preference.
 
         The study's own folder (the output directory, where the autosave goes), then the study's
         folder under the output base, then one under :data:`CODE_SESSION_HOME`. Never a folder that
@@ -528,44 +517,45 @@ class Session(param.Parameterized):
             out.append(real)
         return out
 
-    def code_session_file(self) -> tuple:
-        """The session file Show code loads, and a note saying why it is not the autosave ("" when it is).
+    def code_specimens_file(self) -> tuple:
+        """The specimens table a study-level Show code reads its interpretations from, and why.
 
-        An autosave that is due (or, with autosaving on, behind the session) is written first. When
-        the autosave holds the session as it is now, it is the file; otherwise (it could not be
-        written, autosaving is off, or another window wrote it) the session is written now to
-        :data:`CODE_SESSION_NAME` in the first of :meth:`code_session_folders` that takes it.
-
-        A window whose working copy was set aside writes nothing, here or elsewhere: its autosave and
-        export do not either, and the window is to be reloaded.
+        ``(None, [])`` when the study's own specimens table gives every result the session holds
+        (its bounds, verdicts and corrections, as ``pint_measurements`` reads them). Otherwise the
+        session's interpretations are written, as MagIC specimens rows, to
+        :data:`CODE_SPECIMENS_NAME` in the first of :meth:`code_session_folders` that takes it, and
+        its path is returned with a comment line saying why. The rows record each correction as it
+        was applied and the analyst's own verdict, so the script recomputes the same results.
 
         Raises:
             WorkingCopyReplaced: this window's working copy was set aside and a new one made in its place.
             OSError: no folder could take the file.
         """
-        guard.guard_of(self.data).check(self.output_dir)
-        if self._holds_the_session(self.autosave_path):
-            return self.autosave_path, ""
-        if self._autosave_pending is not None:
-            self.flush_autosave()
-        elif self.autosave_enabled:
-            self.autosave()
-        if self._holds_the_session(self.autosave_path):
-            return self.autosave_path, ""
-        why = ("the autosave holds an earlier state of the session" if os.path.exists(self.autosave_path)
-               else f"there is no autosave in {datasets.shorten_home(self.output_dir)}")
+        data = self.data
+        guard.guard_of(data).check(self.output_dir)
+        results = data.results()
+        stored, _ = pim.interpretations_from_specimens_table(data._table("specimens"), data.specimens)
+        aux = {"anisotropy": data.anisotropy, "nlt": data.nlt, "cooling_rate": data.cooling_rate}
+        from_table = pim.study_results(data.specimens, stored, data.criteria, aux,
+                                       alteration_limit=data.anisotropy_alteration_limit,
+                                       require_ftest=data.anisotropy_require_ftest)
+
+        def key(rs):
+            return [(r.specimen, r.imin, r.imax, r.quality, repr(r.b_anc), repr(r.sigma), r.passed) for r in rs]
+        if key(from_table) == key(results):
+            return None, []
+        rows = pim.specimen_rows(results, data.specimens, data.criteria, criteria_set_quality=False)
+        text = "tab\tspecimens\n" + rows.to_csv(sep="\t", index=False)
         error = None
         for folder in self.code_session_folders():
-            target = os.path.join(folder, CODE_SESSION_NAME)
+            target = os.path.join(folder, CODE_SPECIMENS_NAME)
             try:
                 os.makedirs(folder, exist_ok=True)
-                self.save_session(target)
-                return target, why
-            except guard.WorkingCopyReplaced:
-                raise
+                mp.atomic_write_text(target, text)
+                return target, ["# (the study's specimens table holds other interpretations than this session)"]
             except OSError as exc:
                 error = exc
-        raise error or OSError("no folder could take the session file")
+        raise error or OSError("no folder could take the interpretations")
 
     def _defer_in_browser(self) -> None:
         """The autosave in ``autosave_delay`` seconds on the browser's event loop, the clock restarted."""

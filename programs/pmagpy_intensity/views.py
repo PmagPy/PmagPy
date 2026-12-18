@@ -32,10 +32,10 @@ from pmagpy_panel.chooser import DirectoryChooser, shorten
 from pmagpy_panel.widgets import HeightSplitter, Hotkeys, LayoutHold
 from pmagpy_panel.theme import (ACCENT, BUTTON_GROUP_CSS, CHECKBOX_CSS, INPUT_CSS, KPI_ITEM,
                                 MUTED_STYLE, SECTION_STYLE, STATS_TABLE_CSS, TABLE_ROW_CSS, kpi)
-from pmagpy.pmagplotlib_interactive import AraiPlot
-from . import APP_NAME
-from .plots import (ChecksPlot, CoolingRatePlot, DecayPlot, GroupPlot, NltPlot, SpecimenZijderveldPlot,
-                    StepNetPlot)
+from pmagpy import pmagplotlib_interactive as pmagplotlib_i
+from pmagpy.pmagplotlib_interactive import (AraiDecayPlot, AraiPlot, ChecksPlot, CoolingRatePlot,
+                                            IntensityGroupPlot, NltPlot, SpecimenZijderveldPlot, StepNetPlot)
+from . import APP_NAME, scripts
 from .session import AUTOSAVE_NAME, LEGACY_REDO_NAMES, RECENT_FILE, REDO_NAME, SESSION_NAME, Session, env
 
 #: The four companion figures are a 2 x 2 block beside the Arai plot, and a
@@ -52,7 +52,7 @@ def tile_frames(tile: int = TILE) -> dict:
     short = max(96, round(tile * SHORT))
     return {"zij": tile - SpecimenZijderveldPlot.CHROME_W,
             "net": tile,                       # net_figure's outer size *is* its size
-            "decay": (tile - DecayPlot.CHROME_W, short),
+            "decay": (tile - AraiDecayPlot.CHROME_W, short),
             "checks": (tile - ChecksPlot.CHROME_W, short)}
 
 
@@ -73,7 +73,7 @@ def figure_block_height(frame: int) -> int:
     """
     frames = tile_frames(companion_tile(frame))
     top = max(frames["zij"] + SpecimenZijderveldPlot.CHROME_H, frames["net"])
-    bottom = max(frames["decay"][1] + DecayPlot.CHROME_H, frames["checks"][1] + ChecksPlot.CHROME_H)
+    bottom = max(frames["decay"][1] + AraiDecayPlot.CHROME_H, frames["checks"][1] + ChecksPlot.CHROME_H)
     return max(frame + AraiPlot.CHROME, top + bottom + 2 * CAPTION_H)
 
 
@@ -134,77 +134,19 @@ def next_tick(fn):
         fn()
 
 
-def preamble(session: Session) -> list:
-    """The lines that get this study into a notebook, the way a script would.
-
-    Every view's "Show code" starts here, so what it shows is a script that
-    runs: the core is UI-free, and the calls below are the ones the panel made.
-    """
-    lines = ["import pmagpy.paleointensity as pint", "from pmagpy import pint_stats as ps", ""]
-    if session.directory:
-        lines.append(code.assign("data", code.call("pint.PintData.from_directory",
-                                                   session.directory)))
-        if session.data is not None and session.data.criteria.name != pint.DEFAULT_CRITERIA:
-            lines.append(code.call("data.set_criteria", session.data.criteria.name))
-    else:
-        lines.append("# data: the PintData this view was given")
-    return lines
-
-
-def session_preamble(session: Session, session_file: str, what: str, where: Optional[list] = None) -> list:
-    """The lines that bring back a saved session: the interpretations, flags, criteria and correction
-    choices exactly as they were, rather than re-deriving any of them. ``where``: comment lines saying
-    why the file is not the autosave (:func:`code_session`)."""
-    return ["import pmagpy.paleointensity as pint", "from pmagpy import pint_stats as ps", "",
-            code.assign("data", code.call("pint.PintData.from_directory", session.directory)),
-            f"# {what}", *(where or []),
-            code.call("data.load_session", session_file)]
-
-
-def code_session(session: Session, pane) -> tuple:
-    """The session file an open Show code loads, and the comment lines that say where it is and why.
-
-    The autosave while it holds the session as it is now; otherwise a snapshot the session writes
-    for the code (:meth:`Session.code_session_file`). Nothing is written while the pane is closed:
-    the code then names the autosave.
-    """
+def code_interpretations(session: Session, pane) -> tuple:
+    """The specimens table a study-level Show code reads its interpretations from (None: the study's own),
+    and comment lines saying why (:meth:`Session.code_specimens_file`). Nothing is written while the pane
+    is closed."""
     if not pane.toggle.value or session.data is None:
-        return session.autosave_path, []
+        return None, []
     try:
-        path, why = session.code_session_file()
+        return session.code_specimens_file()
     except WorkingCopyReplaced:
-        return session.autosave_path, [f"# {COPY_REPLACED};", "# the autosave below is the new copy's, not this window's session"]
+        return None, [f"# {COPY_REPLACED};", "# the specimens table below is the new copy's, not this window's session"]
     except OSError as exc:
-        return session.autosave_path, [f"# the session could not be written for this code ({exc.strerror or exc});",
-                                       "# the autosave below may hold an earlier state of it"]
-    if not why:
-        return path, []
-    return path, [f"# {why}, so the session as it is now was written for this code to {path}"]
-
-
-def specimen_lines(session: Session, name: str) -> list:
-    """The calls behind one specimen's result: its flags, the anisotropy policy, its correction
-    switches and its bounds (bounds are Arai indices, so the flags come first)."""
-    data = session.data
-    interp = data.interpretations.get(name)
-    lines = []
-    flags = data.specimen_flag_changes(name)
-    if flags:
-        lines.append("# the steps flagged here, where measurements.txt says otherwise")
-        lines += [code.call("data.set_step_quality", name, seq, quality) for seq, quality in flags]
-    if data.anisotropy_alteration_limit != pint.PintData.anisotropy_alteration_limit:
-        lines.append(f"data.anisotropy_alteration_limit = {code.literal(data.anisotropy_alteration_limit)}")
-    if data.anisotropy_require_ftest:
-        lines.append("data.anisotropy_require_ftest = True")
-    if interp is None:
-        return lines + [f"# {name}: no interpretation yet"]
-    switches = {f"use_{kind}": getattr(interp, f"use_{kind}") for kind in pint.CORRECTION_KINDS}
-    if interp.anisotropy_type:
-        switches["anisotropy_type"] = interp.anisotropy_type
-    lines.append("# the segment, and which corrections it uses (None: if available)")
-    lines.append(code.assign("interp", code.call("data.set_interpretation", name, interp.imin, interp.imax,
-                                                 **switches)))
-    return lines
+        return None, [f"# the session's interpretations could not be written for this code ({exc.strerror or exc});",
+                      "# the study's specimens table below may hold others"]
 
 
 def _clip(text: str, width: int) -> str:
@@ -451,12 +393,12 @@ class SpecimenView:
         frames = tile_frames()
         self.zij = SpecimenZijderveldPlot(frames["zij"])
         self.net = StepNetPlot(frames["net"])
-        self.decay = DecayPlot(*frames["decay"])
+        self.decay = AraiDecayPlot(*frames["decay"])
         self.checks = ChecksPlot(*frames["checks"])
         # one block, built here so that it exists before main() is asked for it
         # both name the coordinates they are drawn in (redraw() keeps the note up to date)
-        self.tiles = [captioned("Zijderveld", self.zij.fig, note=pint.coordinates_name(pint.COORD_SPECIMEN)),
-                      captioned("Equal area", self.net.fig, note=pint.coordinates_name(pint.COORD_SPECIMEN)),
+        self.tiles = [captioned("Zijderveld", self.zij.fig, note=pmagplotlib_i.coordinates_name(pint.COORD_SPECIMEN)),
+                      captioned("Equal area", self.net.fig, note=pmagplotlib_i.coordinates_name(pint.COORD_SPECIMEN)),
                       captioned("NRM and pTRM", self.decay.fig),
                       captioned("Alteration checks", self.checks.fig)]
         self.companions = pn.GridBox(*self.tiles, ncols=2,
@@ -647,7 +589,7 @@ class SpecimenView:
         self.net.update(spec, bounds, stats)
         for tile, caption, coordinates in ((self.tiles[0], "Zijderveld", self.zij.coordinates),
                                            (self.tiles[1], "Equal area", self.net.coordinates)):
-            heading = caption_html(caption, pint.coordinates_name(coordinates))
+            heading = caption_html(caption, pmagplotlib_i.coordinates_name(coordinates))
             if tile[0].object != heading:
                 tile[0].object = heading
         self.decay.update(spec, bounds)
@@ -659,20 +601,8 @@ class SpecimenView:
         self._fill_code(spec, bounds)
 
     def _fill_code(self, spec, bounds):
-        """The calls behind this specimen: the segment, its statistics, its intensity."""
-        lines = preamble(self.s) + [""] + specimen_lines(self.s, spec.name)
-        if bounds is None:
-            self.code.set(lines)
-            return
-        lines += [code.assign("result", code.call("data.result", spec.name)),
-                  "print(result.b_anc, result.passed, result.failures)",
-                  "",
-                  "# every statistic of that segment, on its own",
-                  code.assign("exp", code.call("pint.experiment",
-                                               code.Name(f"data.specimens[{spec.name!r}]"))),
-                  code.assign("stats", code.call("ps.all_statistics", code.Name("exp"),
-                                                 bounds[0], bounds[1]))]
-        self.code.set(lines)
+        """The script that gives this specimen's result and draws its figures from the study's tables."""
+        self.code.set(scripts.specimen_script(self.s, spec.name))
 
     def _fill_steps(self, spec, bounds):
         arai = spec.arai
@@ -1285,22 +1215,7 @@ class CriteriaView(LazyView):
                                 if keep is not None else [])
         self._fill_summary(frame, verdict)
         self._show_detail()
-        bounds = self.s.bounds()
-        lines = preamble(self.s) + [""]
-        if bounds is None:
-            lines.append(f"# {self.s.specimen}: no interpretation yet")
-        else:
-            lines += [code.assign("exp", code.call(
-                          "pint.experiment",
-                          code.Name(f"data.specimens[{self.s.specimen!r}]"))),
-                      code.assign("stats", code.call("ps.all_statistics", code.Name("exp"),
-                                                     bounds[0], bounds[1])),
-                      code.assign("verdict", code.call("data.criteria.evaluate",
-                                                       code.Name("stats"), "specimen")),
-                      "print(verdict['passed'], verdict['failures'])",
-                      "",
-                      "# what any one of them is, and where it comes from",
-                      "print(ps.describe('FRAC'))"]
+        lines = scripts.criteria_script(self.s, self.s.specimen)
         self.code.set(lines)
 
     def _fill_summary(self, frame, verdict):
@@ -1435,6 +1350,7 @@ class CorrectionsView(LazyView):
         self.ftest.param.watch(self._on_ftest, "value")
         # the NLT and cooling-rate experiments of the specimen, as the legacy GUI drew them
         self.nlt_plot, self.cooling_plot = NltPlot(), CoolingRatePlot()
+        self.code = code.CodePane()
         self.nlt_box = pn.Column(pn.pane.HTML(f'<div style="{SECTION_STYLE}">Non-linear TRM</div>'),
                                  pn.pane.Bokeh(self.nlt_plot.fig, margin=0), visible=False)
         self.cooling_box = pn.Column(pn.pane.HTML(f'<div style="{SECTION_STYLE}">Cooling rate</div>'),
@@ -1624,6 +1540,7 @@ class CorrectionsView(LazyView):
         if not self.s.ready:
             self.detail.object = ""
             return
+        self.code.set(scripts.corrections_script(self.s, self.s.specimen))
         name = self.s.specimen
         res = self.s.result
         blocks = [f'<div style="{SECTION_STYLE}">{name}</div>']
@@ -1692,7 +1609,7 @@ class CorrectionsView(LazyView):
     def panel(self):
         plots = pn.FlexBox(self.nlt_box, self.cooling_box, flex_wrap="wrap", gap="8px 24px",
                            styles={"min-width": "0"}, sizing_mode="stretch_width")
-        return pn.Column(plots, self.exceptions, self.table, sizing_mode="stretch_width")
+        return pn.Column(plots, self.exceptions, self.table, self.code.panel(), sizing_mode="stretch_width")
 
 
 # ---------------------------------------------------------------------------
@@ -1713,8 +1630,9 @@ class GroupView(LazyView):
         for widget in (self.level, self.only_accepted, self.corrected_only, self.weighted):
             widget.param.watch(lambda e: self.redraw(), "value")
         self.group = pn.widgets.Select(name="Group", options=[], sizing_mode="stretch_width")
-        self.group.param.watch(lambda e: self._redraw_plot(), "value")
-        self.plot = GroupPlot(520, 300)
+        self.group.param.watch(lambda e: (self._redraw_plot(), self._fill_code(recheck=False)), "value")
+        self._interpretations = (None, [])     # the interpretations file the code reads, as last checked
+        self.plot = IntensityGroupPlot(520, 300)
         # the figure is only in the page while it has specimens to show and its tab is shown: drawn
         # empty (a study with no interpretations yet) it gets no ranges, and the browser re-renders
         # it without end
@@ -1777,19 +1695,14 @@ class GroupView(LazyView):
         self._fill_code()
         self._redraw_plot()
 
-    def _fill_code(self) -> None:
+    def _fill_code(self, recheck: bool = True) -> None:
         if self.s.data is None:
             return
-        session_file, where = code_session(self.s, self.code)
-        self.code.set(session_preamble(self.s, session_file,
-                                       "the interpretations these means average: the session as it is now "
-                                       "(saved after every change)", where) + [
-            "",
-            code.assign("means", code.call("data.group_results", level=self.level.value,
-                                           only_accepted=self.only_accepted.value,
-                                           weighted=self.weighted.value,
-                                           corrected_only=self.corrected_only.value)),
-            "print(means)"])
+        if recheck:
+            self._interpretations = code_interpretations(self.s, self.code)
+        path, why = self._interpretations
+        self.code.set(scripts.group_script(self.s, self.level.value, self.only_accepted.value, self.weighted.value,
+                                           self.corrected_only.value, self.group.value, path, why))
 
     def set_active(self, active: bool):
         # the figure is in the page only while this tab is shown: laid out again while hidden
@@ -2055,40 +1968,19 @@ directory copies the original tables to a backup folder.
         self._validate()
 
     def _export_code(self) -> str:
-        """The lines that reproduce this export, as a script beside the tables.
+        """The script that writes this export's intensity rows from the study's tables, beside them.
 
-        It restores the session file the export wrote beside them -- the
-        interpretations, flags, criteria and correction choices exactly as
-        exported -- and writes the tables into a folder of its own (the
-        first argument, or ``reproduced/`` beside the script), never over the
-        tables it describes.
+        It reads the interpretations from the study's specimens table, or from one written for it where
+        the session holds others (:meth:`Session.code_specimens_file`), and writes the rows into a folder
+        of its own (the first argument, or ``reproduced/`` beside the script), never over the tables it
+        describes.
         """
-        session_file = os.path.join(self.s.output_dir, SESSION_NAME)
-        lines = preamble(self.s) + [
-            "import os",
-            "import sys",
-            "",
-            "# the interpretations this export carries: the session written with it",
-            code.call("data.load_session", session_file),
-            "",
-            "# where to write: the first argument, or reproduced/ beside this script",
-            "here = os.path.dirname(os.path.abspath(__file__))",
-            "output = sys.argv[1] if len(sys.argv) > 1 else os.path.join(here, 'reproduced')",
-            code.call("data.write_specimens", code.Name("output"),
-                      analysts=self.analysts.value or None,
-                      only_accepted=self.only_accepted.value)]
-        for level in self.levels.value:
-            lines.append(code.call("data.write_group", code.Name("output"), level=level,
-                                   analysts=self.analysts.value or None,
-                                   weighted=self.weighted.value))
-        if self.measurements.value:
-            lines.append(code.call("data.write_measurements", code.Name("output")))
-        lines += [code.call("data.write_criteria", code.Name("output")),
-                  "",
-                  "# and the check the panel runs on them",
-                  code.assign("report", code.call("data.validate_output", code.Name("output"))),
-                  "print({t: 'ok' if f is None else f['failing_items'] "
-                  "for t, f in report.items()})"]
+        try:
+            path, why = self.s.code_specimens_file()
+        except (WorkingCopyReplaced, OSError) as exc:
+            path, why = None, [f"# the session's interpretations could not be written for this code ({exc})"]
+        lines = scripts.export_script(self.s, list(self.levels.value), self.only_accepted.value,
+                                      self.weighted.value, path, why)
         return code.script(lines, app=APP_NAME, what="these tables")
 
     def _validate(self, event=None):
@@ -2232,40 +2124,43 @@ directory copies the original tables to a backup folder.
             return _pub().study_figure(self.s.data)
         return None
 
-    def _figure_code(self, session_file: Optional[str] = None) -> str:
-        """The lines that draw the figure being saved, as a script beside it.
+    def _figure_code(self) -> str:
+        """The script that draws the figure being saved, from the study's tables.
 
-        A specimen figure sets that specimen's flags, correction switches and bounds; a site or
-        study figure, which draws every interpretation in it, starts from ``session_file``, the
-        session saved beside the figure.
+        A specimen figure sets that specimen's flags, corrections and bounds; a site or study figure,
+        which draws every interpretation in it, reads them from the study's specimens table or one
+        written for it (:meth:`Session.code_specimens_file`).
         """
         kind, name = self.figure_kind.value, self.s.specimen
+        fmt = self.figure_format.value
+        data = self.s.data
         if kind in ("arai", "arai_checks"):
-            lines = preamble(self.s) + ["from pmagpy_intensity import publication as pub", ""]
-        else:
-            lines = session_preamble(self.s, session_file or self.s.autosave_path,
-                                     "the interpretations this figure draws: the session saved with it") \
-                + ["from pmagpy_intensity import publication as pub", ""]
-        if kind in ("arai", "arai_checks"):
-            bounds = self.s.bounds()
-            lines += specimen_lines(self.s, name) + [
+            lines = scripts.reading(data, self.s.directory) + scripts.specimen_result_lines(data, name)
+            lines += ["", "from pmagpy import pmagplotlib_interactive as pmagplotlib_i",
                       code.assign("figure", code.call(
-                          "pub.specimen_figure",
-                          code.Name(f"data.specimens[{name!r}]"),
-                          code.Name(f"({bounds[0]}, {bounds[1]})" if bounds else "None"),
-                          code.Name(f"data.statistics({name!r})"),
-                          code.Name(f"data.result({name!r})"),
+                          "pmagplotlib_i.intensity_specimen_figure", code.Name("spec"),
+                          code.Name("(result.imin, result.imax)" if data.interpretations.get(name) else "None"),
+                          code.Name("result.stats" if data.interpretations.get(name) else "{}"),
+                          code.Name("result" if data.interpretations.get(name) else "None"),
                           with_checks=(kind == "arai_checks")))]
-        elif kind == "site":
-            site = self.s.spec.site if self.s.ready else ""
-            lines += [f"results = [r for r in (data.result(n) for n in data.specimens_in('site', {site!r})) if r]",
-                      code.assign("figure", code.call(
-                          "pub.site_figure", site, code.Name("results"),
-                          accepted=code.Name("{r.specimen for r in results if data.is_accepted(r)}")))]
         else:
-            lines += [code.assign("figure", code.call("pub.study_figure", code.Name("data")))]
-        lines.append(code.call("figure.savefig", f"{kind}.{self.figure_format.value}",
-                               bbox_inches="tight"))
+            try:
+                path, why = self.s.code_specimens_file()
+            except (WorkingCopyReplaced, OSError) as exc:
+                path, why = None, [f"# the session's interpretations could not be written for this code ({exc})"]
+            lines = scripts.reading(data, self.s.directory) + [""] + scripts.study_lines(self.s, path, why) + [
+                "", "from pmagpy import pmagplotlib_interactive as pmagplotlib_i"]
+            if kind == "site":
+                site = self.s.spec.site if self.s.ready else ""
+                lines += [f"members = [r for r in results if r.site == {site!r}]",
+                          code.assign("figure", code.call(
+                              "pmagplotlib_i.intensity_site_figure", site, code.Name("members"),
+                              accepted=code.Name("{r.specimen for r in members if pim.is_accepted(r)}")))]
+            else:
+                lines += [code.assign("means", scripts.means_call("site")),
+                          code.assign("figure", code.call("pmagplotlib_i.intensity_study_figure",
+                                                          code.Name("means"), "site"))]
+        lines.append(code.call("figure.savefig", f"{kind}.{fmt}", bbox_inches="tight"))
         return code.script(lines, app=APP_NAME, what="this figure")
 
     def _save_figure(self, event=None):
@@ -2279,17 +2174,11 @@ directory copies the original tables to a backup folder.
         try:
             os.makedirs(self.s.output_dir, exist_ok=True)
             figure.savefig(path, format=self.figure_format.value, bbox_inches="tight")
-            # the family's rule: an export comes with the lines that made it. A site or study figure
-            # draws every interpretation in it, so the session they are in is saved beside it
-            session_file = None
-            if self.figure_kind.value in ("site", "study"):
-                session_file = self.s.save_session(os.path.splitext(path)[0] + "_session.json")
-            script = code.write_beside(path, self._figure_code(session_file))
+            # the family's rule: an export comes with the lines that made it, from the study's tables
+            script = code.write_beside(path, self._figure_code())
             self.message.object = (f'<div style="color:{PASS_COLOR}">saved {path}</div>'
                                    f'<div style="{MUTED_STYLE}">and '
-                                   f'{os.path.basename(script)}, the calls that drew it'
-                                   + (f', from {os.path.basename(session_file)}' if session_file else "")
-                                   + '</div>')
+                                   f'{os.path.basename(script)}, the calls that drew it</div>')
         except OSError as exc:
             self.message.object = f'<div style="color:{FAIL_COLOR}">{exc}</div>'
 
