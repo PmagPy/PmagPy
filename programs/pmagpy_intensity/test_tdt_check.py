@@ -127,6 +127,30 @@ class TestReading:
         assert any(e.code == "row-short" for e in file.parse_errors)
         assert len(file.rows) == 10
 
+    def test_a_row_with_the_specimen_name_alone_is_left_out_quietly(self, workdir):
+        text = COE.replace("SP1\t0.0\t", "SP1\t\t\t\t\nSP1\t0.0\t", 1)
+        file = tdt.read(write(text, workdir))
+        assert file.parse_errors == [] and len(file.rows) == 11
+
+    def test_a_sixth_column_is_not_read_as_part_of_the_step(self, workdir):
+        text = "\n".join(line + "\t1.0\t" if line.startswith("SP1") else line for line in COE.split("\n"))
+        file = tdt.read(write(text, workdir))
+        assert file.parse_errors == [] and len(file.rows) == 11
+        assert file.rows[0].specimen == "SP1" and file.rows[0].moment == 100.0
+
+    def test_a_field_holding_two_values_is_an_error(self, workdir):
+        text = COE.replace("SP1\t200.0\t88.0\t", "SP1\t200.0\t88.0 1\t")
+        file = tdt.read(write(text, workdir))
+        assert [e.code for e in file.parse_errors] == ["field-two-values"]
+        assert file.parse_errors[0].line == 6
+
+    def test_a_name_with_a_space_needs_tabs(self, workdir):
+        tabbed = tdt.read(write(COE.replace("SP1\t", "45. SP1\t"), workdir))
+        assert tabbed.parse_errors == [] and tabbed.specimens == ["45. SP1"]
+        spaced = tdt.read(write(COE.replace("SP1\t", "45. SP1 ").replace("\t", " "), workdir))
+        assert spaced.parse_errors and all(e.code == "row-unreadable" for e in spaced.parse_errors)
+        assert "tabs" in spaced.parse_errors[0].hint
+
     def test_the_original_thellier_thellier_protocol_is_recognised(self, workdir):
         file = tdt.read(write(THELLIER_THELLIER, workdir, "TT1.tdt"))
         assert file.protocol() == "Thellier-Thellier"
@@ -259,6 +283,9 @@ class TestConversion:
         out = os.path.join(workdir, "magic")
         assert convert([path], out, spec_name_con="2").ok
         assert specimens_of(out) == ["MY-SPEC"]
+        out = os.path.join(workdir, "magic-first-column")
+        assert convert([path], out, spec_name_con="1").ok
+        assert specimens_of(out) == ["SP1"]
 
     def test_sample_and_site_naming_can_be_supplied(self, workdir):
         path = write(COE, workdir)
@@ -295,6 +322,25 @@ class TestCalibrationFiles:
             issues = tdt.validate(tdt.read(path))
             errors = [i for i in issues if i.level == "error"]
             assert not errors, f"{os.path.basename(path)}: {[str(e) for e in errors]}"
+
+    def test_the_check_reads_the_rows_the_conversion_reads(self, workdir):
+        """A name with a space (garrotxa), two-digit step codes and a sixth column (nawrocki): every
+        row the conversion writes is read, without a parse error; BOA3A, which the conversion
+        refuses for a moment field holding two values, is refused for that."""
+        tdt_magic = os.path.join(REPO, "data_files", "convert_2_magic", "tdt_magic")
+        for rel in (("garrotxa", "LTD_GTX02061.TDT"), ("nawrocki", "BIE2A.tdt")):
+            path = os.path.join(tdt_magic, *rel)
+            file = tdt.read(path)
+            assert file.parse_errors == [], f"{rel}: {[str(e) for e in file.parse_errors]}"
+            out = os.path.join(workdir, rel[1])
+            assert convert([path], out).ok
+            meas = pd.read_csv(os.path.join(out, "measurements.txt"), sep="\t", skiprows=1, dtype=str)
+            assert len(file.rows) == len(meas)
+            # the specimen is named from the first column (the form's default, given as text)
+            assert list(meas["specimen"].unique()) == file.specimens
+            assert not [i for i in tdt.validate(file) if i.level == "error"]
+        boa = tdt.read(os.path.join(tdt_magic, "nawrocki", "BOA3A.tdt"))
+        assert {e.code for e in boa.parse_errors} == {"field-two-values"}
 
     def test_the_protocols_are_the_ones_spd_documents(self):
         protocols = {}

@@ -24,9 +24,10 @@ The treatment is ``TTT.C``: ``TTT`` is the temperature in degrees Celsius and
 
 This module exists because the format is easy to get slightly wrong and the
 failures are silent: a file can convert without error and still produce a
-study with no Arai plot at all. :func:`read` parses a file without judging it,
-:func:`validate` reports every problem it can find with the line it is on, and
-:func:`to_magic` writes MagIC 3 tables. See
+study with no Arai plot at all. :func:`read` parses a file without judging it, as
+the conversion (``convert_2_magic.tdt``, PmagPy's one reader of these files)
+reads it, and :func:`validate` reports every problem it can find with the line
+it is on. See
 ``docs/thellier_issue_audit.md`` for the defects this replaces
 (PmagPy/PmagPy#818).
 """
@@ -49,7 +50,8 @@ STEP_CODES = {
     1: ("in field", "LT-T-I", True),
     2: ("pTRM check", "LT-PTRM-I", True),
     3: ("pTRM tail check", "LT-PTRM-MD", False),
-    4: ("additivity check", "LT-PTRM-AC", True),
+    # a zero-field reheating of the pTRM to a lower temperature (Leonhardt et al., 2004a, 3.3.2)
+    4: ("additivity check", "LT-PTRM-AC", False),
     5: ("in field, antiparallel", "LT-T-I", True),
 }
 #: a treatment temperature below this is read as the NRM, as ThellierTool does
@@ -210,21 +212,40 @@ def read(path: str) -> TdtFile:
             continue
         if line.strip().upper().startswith("END"):
             break
-        parts = line.split()
-        if len(parts) < 5:
+        parts, two_values = _split_row(line)
+        if two_values:
             out.parse_errors.append(Issue(
-                "error", "row-short", f"expected 5 fields, found {len(parts)}", line=number,
-                hint="the fields are: specimen, treatment, moment, declination, inclination"))
+                "error", "field-two-values",
+                f"the {two_values[0]} field holds more than one value ({two_values[1]!r}), so they "
+                f"cannot be told apart", line=number, specimen=parts[0] if parts else "",
+                hint="separate every field with a tab; the conversion refuses the file until then"))
             continue
-        # the last four fields are the step; a specimen name may itself contain spaces
-        specimen, treatment = " ".join(parts[:-4]), parts[-4]
+        if len(parts) < 5:
+            # as the conversion does: a row with the specimen name alone (as some ThellierTool 4
+            # files have) is left out quietly, any other short row with a warning
+            if len(parts) > 1:
+                out.parse_errors.append(Issue(
+                    "warning", "row-short", f"expected 5 fields, found {len(parts)}; the conversion "
+                    f"leaves this row out", line=number,
+                    hint="the fields are: specimen, treatment, moment, declination, inclination"))
+            continue
+        # the first five fields are the step, as the conversion reads them; fields after the
+        # inclination (a sixth column in some laboratories' files) are not used
+        specimen, treatment = parts[0], parts[1]
+        if len(parts) > 5 and _numbers(parts[-4:]) and not _numbers(parts[1:5]):
+            out.parse_errors.append(Issue(
+                "error", "row-unreadable",
+                f"the specimen name seems to hold a space ({' '.join(parts[:-4])!r}), which the "
+                f"fields separated by spaces cannot show", line=number, specimen=specimen,
+                hint="separate the fields with tabs; the conversion refuses the file until then"))
+            continue
         try:
-            moment, dec, inc = float(parts[-3]), float(parts[-2]), float(parts[-1])
+            moment, dec, inc = float(parts[2]), float(parts[3]), float(parts[4])
         except ValueError:
             out.parse_errors.append(Issue(
                 "error", "row-unreadable",
-                f"moment, declination or inclination is not a number: {parts[2:5]}", line=number,
-                specimen=specimen))
+                f"moment, declination or inclination is not a number: {parts[2:5]}",
+                line=number, specimen=specimen))
             continue
         temperature, code, problem = _split_treatment(treatment)
         if problem:
@@ -237,6 +258,35 @@ def read(path: str) -> TdtFile:
                                temperature=temperature, code=code, moment=moment,
                                dec=dec, inc=inc, raw=line))
     return out
+
+
+def _numbers(fields: Sequence[str]) -> bool:
+    """True when every field reads as a number."""
+    try:
+        [float(f) for f in fields]
+    except ValueError:
+        return False
+    return len(fields) > 0
+
+
+def _split_row(line: str) -> Tuple[List[str], Optional[Tuple[str, str]]]:
+    """The fields of a data row, split as the conversion (``convert_2_magic.tdt``) splits them.
+
+    Fields are separated by tabs, so a specimen name can hold a space (``45. GTX02061``); a row
+    without tabs, or one whose fields are separated partly by spaces, is split on whitespace.
+    Returns the fields and, when a treatment, moment or direction field holds two numbers
+    (``4.116564E-02 1``), that field's column and text, as the conversion refuses such a file.
+    """
+    if "\t" not in line:
+        return line.split(), None
+    fields = [f.strip() for f in line.split("\t") if f.strip()]
+    if len(fields) < 5 and len(line.split()) >= 5:
+        return line.split(), None
+    if len(fields) >= 5:
+        for column, text in zip(("treatment", "moment", "declination", "inclination"), fields[1:5]):
+            if len(text.split()) > 1 and _numbers(text.split()[:1]):
+                return fields, (column, text)
+    return fields, None
 
 
 def _split_treatment(treatment: str) -> Tuple[float, int, str]:

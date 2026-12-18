@@ -2074,6 +2074,11 @@ _add(Format(
     examples=(("mini_magic/Peru_rev1.txt", {"meth_code": "AF"}),),
     notes="Writes measurements only. The specimens, samples and sites tables are created afterwards."))
 
+def _tdt_naming(values: dict) -> dict:
+    """``tdt``'s ``spec_name_con`` as the integer it compares with 1: the form's choice is the text '1' or '2'."""
+    return {"spec_name_con": int(values.get("spec_name_con") or 1)}
+
+
 _add(Format(
     "tdt", "TDT (ThellierTool)", convert.tdt,
     fields=(Field("experiment", "choice", "Experiment", "", default="Thellier",
@@ -2095,7 +2100,7 @@ _add(Format(
                            ("character delimited", "the part before a delimiter"))),
             Field("site_name_chars", "text", "… N or delimiter", "", default="0"),
             VOLUME),
-    kwargs={"experiment": "experiment_name"},
+    kwargs={"experiment": "experiment_name"}, prepare=_tdt_naming,
     file_kw="input_dir_path", output_dir_kw="output_dir_path", takes_directory=True,
     outputs={"measurements": "meas_file_name", "specimens": "spec_file_name", "samples": "samp_file_name",
              "sites": "site_file_name", "locations": "loc_file_name"},

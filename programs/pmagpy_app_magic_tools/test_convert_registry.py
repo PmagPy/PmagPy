@@ -628,17 +628,19 @@ class TestOnlyTheNewFilesOfADirectory:
     def test_a_directory_format_converts_only_the_files_named(self, tmp_path):
         lab = self.tdt_lab(tmp_path)
         tdt = reg.FORMATS["tdt"]
-        first = reg.convert_files(tdt, [str(lab)], {}, str(lab), only=["Krasa_MGH1.tdt"])
+        # both files name their specimen MGH1 in the first column: named from the file, they are two
+        by_file = {"spec_name_con": "2"}
+        first = reg.convert_files(tdt, [str(lab)], by_file, str(lab), only=["Krasa_MGH1.tdt"])
         assert first.ok, first.message
         (entry,) = reg.read_conversions(str(lab))
         assert entry["files"] == ["Krasa_MGH1.tdt"] and set(entry["stamps"]) == {"Krasa_MGH1.tdt"}
         assert entry["lab_folder"] == "."
         assert reg.already_converted(str(lab), [str(lab / n) for n in reg.directory_inputs(tdt, str(lab))]) == \
             ["Krasa_MGH1.tdt"]
-        second = reg.convert_files(tdt, [str(lab)], {}, str(lab), append=True, only=["Krasa_MGH1_noAC.tdt"])
+        second = reg.convert_files(tdt, [str(lab)], by_file, str(lab), append=True, only=["Krasa_MGH1_noAC.tdt"])
         assert second.ok and "pmagpy_convert_" not in second.log
         assert [e["files"] for e in reg.read_conversions(str(lab))] == [["Krasa_MGH1.tdt"], ["Krasa_MGH1_noAC.tdt"]]
-        whole = reg.convert_files(tdt, [str(lab)], {}, str(tmp_path / "whole"), record=False)
+        whole = reg.convert_files(tdt, [str(lab)], by_file, str(tmp_path / "whole"), record=False)
         assert len(read_table(lab / "measurements.txt")) == len(read_table(tmp_path / "whole" / "measurements.txt"))
         # the files only: the example folder also holds subfolders of other tdt studies
         assert sorted(n for n in os.listdir(lab) if os.path.isfile(lab / n)) == sorted(["Krasa_MGH1.tdt", "Krasa_MGH1_noAC.tdt", reg.CONVERSION_LOG,
