@@ -9937,26 +9937,82 @@ def zeq(path_to_file='.', file='', data="", units='U', calculation_type="DE-BFL"
             pmagplotlib.save_plots(ZED, files)
 
 
-def _aniso_rotate_specimen_tensors(spec_df, sample_df, correction):
-    """Rotate a complete specimen-frame set, or leave the existing fallback in use."""
-    records = spec_df[spec_df['aniso_tilt_correction'] == -1].copy()
+def _aniso_sample_orientation(sample_df, sample, correction):
+    """
+    Find the orientation of a sample for rotating its anisotropy tensors.
+
+    Rows flagged as bad (orientation_quality 'b') and rows without the
+    values the rotation needs are skipped. When the remaining rows disagree,
+    the row with the highest priority SO- method code (pmag.set_priorities)
+    is used; if that does not settle it, no orientation is returned.
+
+    Parameters:
+        sample_df (pandas.DataFrame): MagIC samples table with a sample column
+        sample (str): sample name
+        correction (int): 0 (geographic) or 100 (tilt-corrected)
+
+    Returns:
+        tuple: (pandas.Series with azimuth and dip, plus bed_dip_direction
+        and bed_dip for correction 100, or None; a message saying why the
+        orientation is None, otherwise an empty string)
+    """
     columns = ['azimuth', 'dip']
     if correction == 100:
         columns += ['bed_dip_direction', 'bed_dip']
-    if records.empty or 'sample' not in records or not set(columns).issubset(sample_df.columns):
-        return None
+    rows = sample_df[sample_df['sample'].astype(str) == str(sample)]
+    if rows.empty:
+        return None, "sample {} is not in the samples table".format(sample)
+    if 'orientation_quality' in rows:
+        rows = rows[rows['orientation_quality'].fillna('').astype(str).str.strip().str.lower() != 'b']
+    values = rows.reindex(columns=columns).apply(pd.to_numeric, errors='coerce')
+    finite = np.isfinite(values.to_numpy(dtype=float, na_value=np.nan))
+    if not finite.all(axis=1).any():
+        if correction == 100 and finite[:, :2].all(axis=1).any():
+            return None, "no bedding orientation (bed_dip_direction, bed_dip) for sample {}".format(sample)
+        return None, "no orientation (azimuth, dip) for sample {}".format(sample)
+    rows, values = rows[finite.all(axis=1)], values[finite.all(axis=1)]
+    if len(values.drop_duplicates()) > 1:
+        methods = rows['method_codes'] if 'method_codes' in rows else pd.Series('', index=rows.index)
+        so_codes = methods.fillna('').astype(str).str.split(':').apply(
+            lambda codes: {code.strip() for code in codes if code.strip().startswith('SO-')})
+        for method in pmag.set_priorities(sorted(set().union(*so_codes)), 0):
+            preferred = values[so_codes.apply(lambda codes: method in codes)]
+            if len(preferred):
+                values = preferred
+                break
+        if len(values.drop_duplicates()) > 1:
+            return None, "conflicting orientations for sample {}".format(sample)
+    return values.iloc[0], ""
+
+
+def _aniso_rotate_specimen_tensors(spec_df, sample_df, correction):
+    """
+    Rotate specimen-coordinate anisotropy tensors into geographic or
+    tilt-corrected coordinates.
+
+    Parameters:
+        spec_df (pandas.DataFrame): anisotropy records; those with
+            aniso_tilt_correction -1 are rotated
+        sample_df (pandas.DataFrame): MagIC samples table with a sample column
+        correction (int): 0 (geographic) or 100 (tilt-corrected)
+
+    Returns:
+        tuple: (the rotated records, or None if any of them cannot be rotated;
+        a message saying why, otherwise an empty string)
+    """
+    records = spec_df[pd.to_numeric(spec_df['aniso_tilt_correction'], errors='coerce') == -1].copy()
+    if records.empty:
+        return None, "no specimen-coordinate tensors to rotate"
+    if 'sample' not in records:
+        return None, "the specimens table has no sample column"
+    if 'sample' not in sample_df:
+        return None, "the samples table has no sample column"
     tensors = []
     for _, record in records.iterrows():
-        if record['sample'] not in sample_df.index:
-            return None
-        orientations = sample_df.loc[[record['sample']], columns].apply(
-            pd.to_numeric, errors='coerce').drop_duplicates()
-        # Do not silently omit unoriented samples or choose between conflicting
-        # orientations when computing the mean tensor.
-        if len(orientations) != 1 or not np.isfinite(
-                orientations.to_numpy(dtype=float, na_value=np.nan)).all():
-            return None
-        orientation = orientations.iloc[0]
+        # Do not silently omit unoriented samples when computing a mean tensor.
+        orientation, problem = _aniso_sample_orientation(sample_df, record['sample'], correction)
+        if orientation is None:
+            return None, "specimen {}: {}".format(record['specimen'], problem)
         tensor = [float(value) for value in record['aniso_s'].split(':')]
         tensor = pmag.dosgeo(tensor, orientation['azimuth'], orientation['dip'])
         if correction == 100:
@@ -9964,7 +10020,7 @@ def _aniso_rotate_specimen_tensors(spec_df, sample_df, correction):
         tensors.append(':'.join(str(value) for value in tensor))
     records['aniso_s'] = tensors
     records['aniso_tilt_correction'] = correction
-    return records
+    return records, ""
 
 
 def aniso_magic(infile='specimens.txt', samp_file='samples.txt', site_file='sites.txt', verbose=True,
@@ -10179,12 +10235,21 @@ def aniso_magic(infile='specimens.txt', samp_file='samples.txt', site_file='site
         spec_df["aniso_s_n_measurements"] = "6"
     if "aniso_s_sigma" not in spec_df.columns:
         spec_df["aniso_sigma"] = "0"
+    if CS in (0, 100) and 'samples' in con.tables:
+        # Rotate the specimen-coordinate tensors of every specimen (and
+        # anisotropy type) that has no tensor stored in the requested frame.
+        corrections = pd.to_numeric(spec_df['aniso_tilt_correction'], errors='coerce')
+        aniso_types = spec_df['aniso_type'].fillna('') if 'aniso_type' in spec_df else pd.Series('', index=spec_df.index)
+        keys = pd.Series(list(zip(spec_df['specimen'], aniso_types)), index=spec_df.index)
+        stored = set(keys[corrections == CS])
+        unrotated = spec_df[(corrections == -1) & ~keys.isin(stored)]
+        if len(unrotated):
+            rotated, problem = _aniso_rotate_specimen_tensors(unrotated, con.tables['samples'].df, CS)
+            if rotated is not None:
+                spec_df = pd.concat([spec_df, rotated])
+            elif verbose:
+                print("-W- aniso_magic: specimen-coordinate tensors not rotated ({})".format(problem))
     orlist = spec_df['aniso_tilt_correction'].dropna().unique()
-    if CS not in orlist and CS in (0, 100) and 'samples' in con.tables:
-        rotated = _aniso_rotate_specimen_tensors(spec_df, con.tables['samples'].df, CS)
-        if rotated is not None:
-            spec_df = pd.concat([spec_df, rotated])
-            orlist = spec_df['aniso_tilt_correction'].dropna().unique()
     if CS not in orlist:
         if len(orlist) > 0:
             CS = orlist[0]
@@ -10698,452 +10763,6 @@ def plot_aniso(fignum, aniso_df, Dir=[], PDir=[], ipar=False, ihext=True, ivec=F
     return figs
 
 
-def aarm_magic_dm2(infile, dir_path=".", input_dir_path="",
-               spec_file='specimens.txt', samp_file="samples.txt", data_model_num=3,
-               coord='s'):
-    """
-    Converts AARM  data to best-fit tensor (6 elements plus sigma)
-
-    Parameters:
-        infile (str): 
-            input measurement file
-        dir_path (str): 
-            output directory, default "."
-        input_dir_path (str): 
-            input file directory IF different from dir_path, default ""
-        spec_file (str): 
-            input/output specimen file name, default "specimens.txt"
-        samp_file (str): 
-            input sample file name, default "samples.txt"
-        data_model_num (int): 
-            MagIC data model [2, 3], default 3
-        coord (str): 
-            coordinate system specimen/geographic/tilt-corrected,
-            ['s', 'g', 't'], default 's'
-
-    Returns:
-        Tuple 
-            True or False indicating if conversion was successful, output file name written
-
-    Info:
-        Input for is a series of baseline, ARM pairs.
-        The baseline should be the AF demagnetized state (3 axis demag is
-        preferable) for the following ARM acquisition. The order of the
-        measurements is:
-           positions 1,2,3, 6,7,8, 11,12,13 (for 9 positions)
-
-           positions 1,2,3,4, 6,7,8,9, 11,12,13,14 (for 12 positions)
-
-           positions 1-15 (for 15 positions)
-    """
-    data_model_num = int(float(data_model_num))
-    input_dir_path, dir_path = pmag.fix_directories(input_dir_path, dir_path)
-    # get full file names
-    meas_file = pmag.resolve_file_name(infile, input_dir_path)
-    spec_file = pmag.resolve_file_name(spec_file, input_dir_path)
-    samp_file = pmag.resolve_file_name(samp_file, input_dir_path)
-    output_spec_file = os.path.join(dir_path, os.path.split(spec_file)[1])
-    # get coordinate system
-    coords = {'s': '-1', 'g': '0', 't': '100'}
-    if coord not in coords.values():
-        coord = coords.get(str(coord), '-1')
-
-    if data_model_num == 3:
-        meas_data = []
-        meas_data3, file_type = pmag.magic_read(meas_file)
-        if file_type != 'measurements':
-            print(file_type, "This is not a valid MagIC 3.0. measurements file ")
-            return False, "{} is not a valid MagIC 3.0. measurements file ".format(meas_file)
-        # convert meas_data to 2.5
-        for rec in meas_data3:
-            meas_map = map_magic.meas_magic3_2_magic2_map
-            meas_data.append(map_magic.mapping(rec, meas_map))
-        spec_data = []
-        spec_data3, file_type = pmag.magic_read(spec_file)
-        for rec in spec_data3:
-            spec_map = map_magic.spec_magic3_2_magic2_map
-            spec_data.append(map_magic.mapping(rec, spec_map))
-    else:  # data  model 2
-        rmag_anis = "rmag_anisotropy.txt"
-        rmag_res = "rmag_results.txt"
-        rmag_anis = pmag.resolve_file_name(rmag_anis, input_dir_path)
-        rmag_res = pmag.resolve_file_name(rmag_res, input_dir_path)
-        meas_data, file_type = pmag.magic_read(meas_file)
-        if file_type != 'magic_measurements':
-            print(file_type, "This is not a valid MagIC 2.5 magic_measurements file ")
-            return False, "{} is not a valid MagIC 2.5. measurements file ".format(meas_file)
-    # fish out relevant data
-    meas_data = pmag.get_dictitem(
-        meas_data, 'magic_method_codes', 'LP-AN-ARM', 'has')
-
-    if coord != '-1':  # need to read in sample data
-        if data_model_num == 3:
-            samp_data3, file_type = pmag.magic_read(samp_file)
-            if file_type != 'samples':
-                print(file_type, "This is not a valid samples file ")
-                print("Only specimen coordinates will be calculated")
-                coord = '-1'
-            else:
-                # translate to 2
-                samp_data = []
-                samp_map = map_magic.samp_magic3_2_magic2_map
-                for rec in samp_data3:
-                    samp_data.append(map_magic.mapping(rec, samp_map))
-        else:
-            samp_data, file_type = pmag.magic_read(samp_file)
-            if file_type != 'er_samples':
-                print(file_type, "This is not a valid er_samples file ")
-                print("Only specimen coordinates will be calculated")
-                coord = '-1'
-    #
-    # sort the specimen names
-    #
-    ssort = []
-    for rec in meas_data:
-        spec = rec["er_specimen_name"]
-        if spec not in ssort:
-            ssort.append(spec)
-    if len(ssort) > 1:
-        sids = sorted(ssort)
-    else:
-        sids = ssort
-    #
-    # work on each specimen
-    #
-    specimen = 0
-    RmagSpecRecs, RmagResRecs = [], []
-    SpecRecs, SpecRecs3 = [], []
-    while specimen < len(sids):
-        s = sids[specimen]
-        RmagSpecRec = {}
-        RmagResRec = {}
-        # get old specrec here if applicable
-        if data_model_num == 3:
-            if spec_data:
-                try:
-                    RmagResRec = pmag.get_dictitem(
-                        spec_data, 'er_specimen_name', s, 'T')[0]
-                    RmagSpecRec = pmag.get_dictitem(
-                        spec_data, 'er_specimen_name', s, 'T')[0]
-                except IndexError:
-                    pass
-
-        data = []
-        method_codes = []
-    #
-    # find the data from the meas_data file for this sample
-    #
-        data = pmag.get_dictitem(meas_data, 'er_specimen_name', s, 'T')
-    #
-    # find out the number of measurements (9, 12 or 15)
-    #
-        npos = int(len(data) / 2)
-        if npos == 9:
-            #
-            # get dec, inc, int and convert to x,y,z
-            #
-            # B matrix made from design matrix for positions
-            B, H, tmpH = pmag.designAARM(npos)
-            X = []
-            for rec in data:
-                Dir = []
-                Dir.append(float(rec["measurement_dec"]))
-                Dir.append(float(rec["measurement_inc"]))
-                Dir.append(float(rec["measurement_magn_moment"]))
-                X.append(pmag.dir2cart(Dir))
-        #
-        # subtract baseline and put in a work array
-        #
-            work = np.zeros((npos, 3), 'f')
-            for i in range(npos):
-                for j in range(3):
-                    work[i][j] = X[2 * i + 1][j] - X[2 * i][j]
-        #
-        # calculate tensor elements
-        # first put ARM components in w vector
-        #
-            w = np.zeros((npos * 3), 'f')
-            index = 0
-            for i in range(npos):
-                for j in range(3):
-                    w[index] = work[i][j]
-                    index += 1
-            s = np.zeros((6), 'f')  # initialize the s matrix
-            for i in range(6):
-                for j in range(len(w)):
-                    s[i] += B[i][j] * w[j]
-            trace = s[0] + s[1] + s[2]   # normalize by the trace
-            for i in range(6):
-                s[i] = s[i] / trace
-            a = pmag.s2a(s)
-        # ------------------------------------------------------------
-        #  Calculating dels is different than in the Kappabridge
-        #  routine. Use trace normalized tensor (a) and the applied
-        #  unit field directions (tmpH) to generate model X,Y,Z
-        #  components. Then compare these with the measured values.
-        # ------------------------------------------------------------
-            S = 0.
-            comp = np.zeros((npos * 3), 'f')
-            for i in range(npos):
-                for j in range(3):
-                    index = i * 3 + j
-                    compare = a[j][0] * tmpH[i][0] + a[j][1] * \
-                        tmpH[i][1] + a[j][2] * tmpH[i][2]
-                    comp[index] = compare
-            for i in range(npos * 3):
-                d = (w[i] / trace) - comp[i]  # del values
-                S += d * d
-            nf = float(npos * 3 - 6)  # number of degrees of freedom
-            if S > 0:
-                sigma = np.sqrt(S / nf)
-            else:
-                sigma = 0
-            RmagSpecRec["rmag_anisotropy_name"] = data[0]["er_specimen_name"]
-            RmagSpecRec["er_location_name"] = data[0].get(
-                "er_location_name", "")
-            RmagSpecRec["er_specimen_name"] = data[0]["er_specimen_name"]
-            if "er_sample_name" not in RmagSpecRec:
-                RmagSpecRec["er_sample_name"] = data[0].get(
-                    "er_sample_name", "")
-            RmagSpecRec["er_site_name"] = data[0].get("er_site_name", "")
-            RmagSpecRec["magic_experiment_names"] = RmagSpecRec["rmag_anisotropy_name"] + ":AARM"
-            RmagSpecRec["er_citation_names"] = "This study"
-            RmagResRec["rmag_result_name"] = data[0]["er_specimen_name"] + ":AARM"
-            RmagResRec["er_location_names"] = data[0].get(
-                "er_location_name", "")
-            RmagResRec["er_specimen_names"] = data[0]["er_specimen_name"]
-            if not "er_sample_name" not in RmagResRec:
-                RmagResRec["er_sample_names"] = data[0].get(
-                    "er_sample_name", "")
-            RmagResRec["er_site_names"] = data[0].get("er_site_name", "")
-            RmagResRec["magic_experiment_names"] = RmagSpecRec["rmag_anisotropy_name"] + ":AARM"
-            RmagResRec["er_citation_names"] = "This study"
-            if "magic_instrument_codes" in list(data[0].keys()):
-                RmagSpecRec["magic_instrument_codes"] = data[0]["magic_instrument_codes"]
-            else:
-                RmagSpecRec["magic_instrument_codes"] = ""
-            RmagSpecRec["anisotropy_type"] = "AARM"
-            RmagSpecRec["anisotropy_description"] = "Hext statistics adapted to AARM"
-            if coord != '-1':  # need to rotate s
-                # set orientation priorities
-                SO_methods = []
-                for rec in samp_data:
-                    if "magic_method_codes" not in rec:
-                        rec['magic_method_codes'] = 'SO-NO'
-                    if "magic_method_codes" in rec:
-                        methlist = rec["magic_method_codes"]
-                        for meth in methlist.split(":"):
-                            if "SO" in meth and "SO-POM" not in meth.strip():
-                                if meth.strip() not in SO_methods:
-                                    SO_methods.append(meth.strip())
-                SO_priorities = pmag.set_priorities(SO_methods, 0)
-# continue here
-                redo, p = 1, 0
-                if len(SO_methods) <= 1:
-                    az_type = SO_methods[0]
-                    orient = pmag.find_samp_rec(
-                        RmagSpecRec["er_sample_name"], samp_data, az_type)
-                    if orient["sample_azimuth"] != "":
-                        method_codes.append(az_type)
-                    redo = 0
-                while redo == 1:
-                    if p >= len(SO_priorities):
-                        print("no orientation data for ", s)
-                        orient["sample_azimuth"] = ""
-                        orient["sample_dip"] = ""
-                        method_codes.append("SO-NO")
-                        redo = 0
-                    else:
-                        az_type = SO_methods[SO_methods.index(
-                            SO_priorities[p])]
-                        orient = pmag.find_samp_rec(
-                            RmagSpecRec["er_sample_name"], samp_data, az_type)
-                        if orient["sample_azimuth"] != "":
-                            method_codes.append(az_type)
-                            redo = 0
-                    p += 1
-                az, pl = orient['sample_azimuth'], orient['sample_dip']
-                s = pmag.dosgeo(s, az, pl)  # rotate to geographic coordinates
-                if coord == '100':
-                    sample_bed_dir, sample_bed_dip = orient['sample_bed_dip_direction'], orient['sample_bed_dip']
-                    # rotate to geographic coordinates
-                    s = pmag.dostilt(s, sample_bed_dir, sample_bed_dip)
-            hpars = pmag.dohext(nf, sigma, s)
-        #
-        # prepare for output
-        #
-            RmagSpecRec["anisotropy_s1"] = '%8.6f' % (s[0])
-            RmagSpecRec["anisotropy_s2"] = '%8.6f' % (s[1])
-            RmagSpecRec["anisotropy_s3"] = '%8.6f' % (s[2])
-            RmagSpecRec["anisotropy_s4"] = '%8.6f' % (s[3])
-            RmagSpecRec["anisotropy_s5"] = '%8.6f' % (s[4])
-            RmagSpecRec["anisotropy_s6"] = '%8.6f' % (s[5])
-            RmagSpecRec["anisotropy_mean"] = '%8.3e' % (trace / 3)
-            RmagSpecRec["anisotropy_sigma"] = '%8.6f' % (sigma)
-            RmagSpecRec["anisotropy_unit"] = "Am^2"
-            RmagSpecRec["anisotropy_n"] = '%i' % (npos)
-            RmagSpecRec["anisotropy_tilt_correction"] = coord
-            # used by thellier_gui - must be taken out for uploading
-            RmagSpecRec["anisotropy_F"] = '%7.1f ' % (hpars["F"])
-            # used by thellier_gui - must be taken out for uploading
-            RmagSpecRec["anisotropy_F_crit"] = hpars["F_crit"]
-            RmagResRec["anisotropy_t1"] = '%8.6f ' % (hpars["t1"])
-            RmagResRec["anisotropy_t2"] = '%8.6f ' % (hpars["t2"])
-            RmagResRec["anisotropy_t3"] = '%8.6f ' % (hpars["t3"])
-            RmagResRec["anisotropy_v1_dec"] = '%7.1f ' % (hpars["v1_dec"])
-            RmagResRec["anisotropy_v2_dec"] = '%7.1f ' % (hpars["v2_dec"])
-            RmagResRec["anisotropy_v3_dec"] = '%7.1f ' % (hpars["v3_dec"])
-            RmagResRec["anisotropy_v1_inc"] = '%7.1f ' % (hpars["v1_inc"])
-            RmagResRec["anisotropy_v2_inc"] = '%7.1f ' % (hpars["v2_inc"])
-            RmagResRec["anisotropy_v3_inc"] = '%7.1f ' % (hpars["v3_inc"])
-            RmagResRec["anisotropy_ftest"] = '%7.1f ' % (hpars["F"])
-            RmagResRec["anisotropy_ftest12"] = '%7.1f ' % (hpars["F12"])
-            RmagResRec["anisotropy_ftest23"] = '%7.1f ' % (hpars["F23"])
-            RmagResRec["result_description"] = 'Critical F: ' + \
-                hpars["F_crit"] + ';Critical F12/F13: ' + hpars["F12_crit"]
-            if hpars["e12"] > hpars["e13"]:
-                RmagResRec["anisotropy_v1_zeta_semi_angle"] = '%7.1f ' % (
-                    hpars['e12'])
-                RmagResRec["anisotropy_v1_zeta_dec"] = '%7.1f ' % (
-                    hpars['v2_dec'])
-                RmagResRec["anisotropy_v1_zeta_inc"] = '%7.1f ' % (
-                    hpars['v2_inc'])
-                RmagResRec["anisotropy_v2_zeta_semi_angle"] = '%7.1f ' % (
-                    hpars['e12'])
-                RmagResRec["anisotropy_v2_zeta_dec"] = '%7.1f ' % (
-                    hpars['v1_dec'])
-                RmagResRec["anisotropy_v2_zeta_inc"] = '%7.1f ' % (
-                    hpars['v1_inc'])
-                RmagResRec["anisotropy_v1_eta_semi_angle"] = '%7.1f ' % (
-                    hpars['e13'])
-                RmagResRec["anisotropy_v1_eta_dec"] = '%7.1f ' % (
-                    hpars['v3_dec'])
-                RmagResRec["anisotropy_v1_eta_inc"] = '%7.1f ' % (
-                    hpars['v3_inc'])
-                RmagResRec["anisotropy_v3_eta_semi_angle"] = '%7.1f ' % (
-                    hpars['e13'])
-                RmagResRec["anisotropy_v3_eta_dec"] = '%7.1f ' % (
-                    hpars['v1_dec'])
-                RmagResRec["anisotropy_v3_eta_inc"] = '%7.1f ' % (
-                    hpars['v1_inc'])
-            else:
-                RmagResRec["anisotropy_v1_zeta_semi_angle"] = '%7.1f ' % (
-                    hpars['e13'])
-                RmagResRec["anisotropy_v1_zeta_dec"] = '%7.1f ' % (
-                    hpars['v3_dec'])
-                RmagResRec["anisotropy_v1_zeta_inc"] = '%7.1f ' % (
-                    hpars['v3_inc'])
-                RmagResRec["anisotropy_v3_zeta_semi_angle"] = '%7.1f ' % (
-                    hpars['e13'])
-                RmagResRec["anisotropy_v3_zeta_dec"] = '%7.1f ' % (
-                    hpars['v1_dec'])
-                RmagResRec["anisotropy_v3_zeta_inc"] = '%7.1f ' % (
-                    hpars['v1_inc'])
-                RmagResRec["anisotropy_v1_eta_semi_angle"] = '%7.1f ' % (
-                    hpars['e12'])
-                RmagResRec["anisotropy_v1_eta_dec"] = '%7.1f ' % (
-                    hpars['v2_dec'])
-                RmagResRec["anisotropy_v1_eta_inc"] = '%7.1f ' % (
-                    hpars['v2_inc'])
-                RmagResRec["anisotropy_v2_eta_semi_angle"] = '%7.1f ' % (
-                    hpars['e12'])
-                RmagResRec["anisotropy_v2_eta_dec"] = '%7.1f ' % (
-                    hpars['v1_dec'])
-                RmagResRec["anisotropy_v2_eta_inc"] = '%7.1f ' % (
-                    hpars['v1_inc'])
-            if hpars["e23"] > hpars['e12']:
-                RmagResRec["anisotropy_v2_zeta_semi_angle"] = '%7.1f ' % (
-                    hpars['e23'])
-                RmagResRec["anisotropy_v2_zeta_dec"] = '%7.1f ' % (
-                    hpars['v3_dec'])
-                RmagResRec["anisotropy_v2_zeta_inc"] = '%7.1f ' % (
-                    hpars['v3_inc'])
-                RmagResRec["anisotropy_v3_zeta_semi_angle"] = '%7.1f ' % (
-                    hpars['e23'])
-                RmagResRec["anisotropy_v3_zeta_dec"] = '%7.1f ' % (
-                    hpars['v2_dec'])
-                RmagResRec["anisotropy_v3_zeta_inc"] = '%7.1f ' % (
-                    hpars['v2_inc'])
-                RmagResRec["anisotropy_v3_eta_semi_angle"] = '%7.1f ' % (
-                    hpars['e13'])
-                RmagResRec["anisotropy_v3_eta_dec"] = '%7.1f ' % (
-                    hpars['v1_dec'])
-                RmagResRec["anisotropy_v3_eta_inc"] = '%7.1f ' % (
-                    hpars['v1_inc'])
-                RmagResRec["anisotropy_v2_eta_semi_angle"] = '%7.1f ' % (
-                    hpars['e12'])
-                RmagResRec["anisotropy_v2_eta_dec"] = '%7.1f ' % (
-                    hpars['v1_dec'])
-                RmagResRec["anisotropy_v2_eta_inc"] = '%7.1f ' % (
-                    hpars['v1_inc'])
-            else:
-                RmagResRec["anisotropy_v2_zeta_semi_angle"] = '%7.1f ' % (
-                    hpars['e12'])
-                RmagResRec["anisotropy_v2_zeta_dec"] = '%7.1f ' % (
-                    hpars['v1_dec'])
-                RmagResRec["anisotropy_v2_zeta_inc"] = '%7.1f ' % (
-                    hpars['v1_inc'])
-                RmagResRec["anisotropy_v3_eta_semi_angle"] = '%7.1f ' % (
-                    hpars['e23'])
-                RmagResRec["anisotropy_v3_eta_dec"] = '%7.1f ' % (
-                    hpars['v2_dec'])
-                RmagResRec["anisotropy_v3_eta_inc"] = '%7.1f ' % (
-                    hpars['v2_inc'])
-                RmagResRec["anisotropy_v3_zeta_semi_angle"] = '%7.1f ' % (
-                    hpars['e13'])
-                RmagResRec["anisotropy_v3_zeta_dec"] = '%7.1f ' % (
-                    hpars['v1_dec'])
-                RmagResRec["anisotropy_v3_zeta_inc"] = '%7.1f ' % (
-                    hpars['v1_inc'])
-                RmagResRec["anisotropy_v2_eta_semi_angle"] = '%7.1f ' % (
-                    hpars['e23'])
-                RmagResRec["anisotropy_v2_eta_dec"] = '%7.1f ' % (
-                    hpars['v3_dec'])
-                RmagResRec["anisotropy_v2_eta_inc"] = '%7.1f ' % (
-                    hpars['v3_inc'])
-            RmagResRec["tilt_correction"] = '-1'
-            RmagResRec["anisotropy_type"] = 'AARM'
-            RmagResRec["magic_method_codes"] = 'LP-AN-ARM:AE-H'
-            RmagSpecRec["magic_method_codes"] = 'LP-AN-ARM:AE-H'
-            RmagResRec["magic_software_packages"] = pmag.get_version()
-            RmagSpecRec["magic_software_packages"] = pmag.get_version()
-            specimen += 1
-            RmagSpecRecs.append(RmagSpecRec)
-            RmagResRecs.append(RmagResRec)
-            if data_model_num == 3:
-                SpecRec = RmagResRec.copy()
-                SpecRec.update(RmagSpecRec)
-                SpecRecs.append(SpecRec)
-
-        else:
-            print('skipping specimen ', s,
-                  ' only 9 positions supported', '; this has ', npos)
-            specimen += 1
-
-    if data_model_num == 3:
-        # translate records
-        for rec in SpecRecs:
-            rec3 = map_magic.convert_aniso('magic3', rec)
-            SpecRecs3.append(rec3)
-
-        # write output to 3.0 specimens file
-        res, ofile = pmag.magic_write(output_spec_file, SpecRecs3, 'specimens')
-        print("specimen data stored in {}".format(output_spec_file))
-        if not res:
-            return False, "Something went wrong and no records were created.  Are you sure your measurement file has the method code 'LP-AN-ARM'?"
-        return True, output_spec_file
-
-    else:
-        if rmag_anis == "":
-            rmag_anis = "rmag_anisotropy.txt"
-        pmag.magic_write(rmag_anis, RmagSpecRecs, 'rmag_anisotropy')
-        print("specimen tensor elements stored in ", rmag_anis)
-        if rmag_res == "":
-            rmag_res = "rmag_results.txt"
-        pmag.magic_write(rmag_res, RmagResRecs, 'rmag_results')
-        print("specimen statistics and eigenparameters stored in ", rmag_res)
-        return True, rmag_anis
-
 def get_matrix(n_pos=6):
     """
     returns design matrix for anisotropy experiments
@@ -11182,7 +10801,8 @@ def get_matrix(n_pos=6):
     return Matrices
 
 def aarm_magic(meas_file, dir_path=".", input_dir_path="",
-               input_spec_file='specimens.txt', output_spec_file='specimens.txt'):
+               input_spec_file='specimens.txt', output_spec_file='specimens.txt',
+               samp_file='samples.txt', coord='s'):
     """
     Converts AARM  data to best-fit tensor (6 elements plus sigma)
 
@@ -11197,6 +10817,17 @@ def aarm_magic(meas_file, dir_path=".", input_dir_path="",
             input specimen file name, default "specimens.txt"
         output_spec_file (str): 
             output specimen file name, default "specimens.txt"
+        samp_file (str):
+            MagIC 3 samples table with orientation data, required for g or t
+        coord (str):
+            's' (default), 'g' (geographic), or 't' (tilt-corrected).
+            The equivalent MagIC correction values '-1', '0', and '100'
+            are also accepted.
+            The requested rotated tensor is written in addition to the
+            specimen-coordinate tensor. AARM tensors already in the
+            specimens table in geographic or tilt-corrected coordinates
+            are recalculated from the new specimen-coordinate tensor, so
+            the samples file is needed for them too.
 
     Returns:
         Tuple : (True or False indicating if conversion was successful, output file name written
@@ -11206,7 +10837,11 @@ def aarm_magic(meas_file, dir_path=".", input_dir_path="",
         Input for is a series of baseline, ARM pairs.
         The baseline should be the AF demagnetized state (3 axis demag is
         preferable) for the following ARM acquisition. The order of the
-        measurements is:
+        measurements is determined by complete, unique numeric treat_step_num
+        or sequence values. If both are present they must agree; if neither
+        is present, file order is used. Each specimen must have at most one
+        experiment and each LT-AF-I step must follow an LT-AF-Z baseline.
+        Within the experiment, the in-field positions must be in this order:
             for 6 positions (AF demag before each step):
                 1) labfield parallel to X
                 2) labfield parallel to Y
@@ -11224,6 +10859,26 @@ def aarm_magic(meas_file, dir_path=".", input_dir_path="",
     meas_file = pmag.resolve_file_name(meas_file, input_dir_path)
     input_spec_file = pmag.resolve_file_name(input_spec_file, input_dir_path)
     output_spec_file = pmag.resolve_file_name(output_spec_file, dir_path)
+    coordinates = {'s': 's', '-1': 's', 'g': 'g', '0': 'g', 't': 't', '100': 't'}
+    if str(coord) not in coordinates:
+        return False, "Invalid coordinate system {!r}; choose s, g, or t".format(coord)
+    coord = coordinates[str(coord)]
+    # Orientations are needed for a rotated frame that is requested, and for
+    # one already in the specimens table, which is recalculated.
+    sample_df, sample_problem = None, ""
+    sample_path = pmag.resolve_file_name(samp_file, input_dir_path)
+    if os.path.isfile(sample_path):
+        sample_recs, file_type = pmag.magic_read(sample_path)
+        if file_type != 'samples':
+            sample_problem = "{} is not a valid samples file".format(sample_path)
+        else:
+            sample_df = pd.DataFrame.from_records(sample_recs)
+            if 'sample' not in sample_df:
+                sample_df, sample_problem = None, "{} has no sample column".format(sample_path)
+    else:
+        sample_problem = "samples file {} not found".format(sample_path)
+    if coord != 's' and sample_df is None:
+        return False, sample_problem
     aniso_spec_columns=['aniso_alt','aniso_ftest','aniso_ftest12','aniso_ftest23','aniso_ftest_quality','aniso_p',
                         'aniso_s','aniso_s_n_measurements','aniso_s_sigma','aniso_tilt_correction','aniso_type',
                         'aniso_v1','aniso_v2','aniso_v3','citations','description','method_codes','sample','software_packages','specimen']
@@ -11235,14 +10890,12 @@ def aarm_magic(meas_file, dir_path=".", input_dir_path="",
                 "-E- {} is not a valid measurements file, {}".format(meas_file, file_type))
             print ('if you are using data model 2.0 please upgrade to data model 3.0')
             return False, "{} is not a valid measurements file".format(meas_file)
-    old_specs=False
     old_spec_recs, file_type = pmag.magic_read(input_spec_file)
     if file_type != 'specimens':
             print("-W- {} is not a valid specimens file ".format(input_spec_file))
             old_spec_df=pd.DataFrame(columns=aniso_spec_columns)
             print ('creating new specimens.txt file')
     else:
-        old_specs=True
         old_spec_df=pd.DataFrame.from_dict(old_spec_recs)
     # check format of output specimens table
     for col in aniso_spec_columns:
@@ -11250,7 +10903,8 @@ def aarm_magic(meas_file, dir_path=".", input_dir_path="",
             old_spec_df[col]=np.nan
     old_spec_df[aniso_spec_columns] = old_spec_df[aniso_spec_columns].astype(object)
     df=pd.DataFrame.from_dict(meas_data)
-    df=df[df['method_codes'].str.contains('LP-AN-ARM')]
+    df = df[df['method_codes'].fillna('').str.split(':').apply(
+        lambda codes: 'LP-AN-ARM' in [code.strip() for code in codes])]
     if not len(df):
         print("-E- No measurement records found with code LP-AN-ARM")
         return False, "No measurement records found with code LP-AN-ARM"
@@ -11264,17 +10918,44 @@ def aarm_magic(meas_file, dir_path=".", input_dir_path="",
     # work on each specimen
     #
     for spec in sids:
-        meas_df=df[df['specimen']==spec]
+        meas_df = df[df['specimen'] == spec]
+        if 'experiment' in meas_df:
+            experiments = meas_df['experiment'].fillna('').astype(str).str.strip()
+            if (experiments != '').any() and ((experiments == '').any() or experiments.nunique() != 1):
+                return False, "{} has missing or multiple AARM experiments".format(spec)
+
+        order = None
+        for column in ('treat_step_num', 'sequence'):
+            if column not in meas_df:
+                continue
+            values = meas_df[column].fillna('').astype(str).str.strip()
+            if not (values != '').any():
+                continue
+            numeric = pd.to_numeric(values, errors='coerce')
+            if not np.isfinite(numeric.to_numpy(dtype=float)).all() or numeric.duplicated().any():
+                return False, "{} has missing, invalid, or duplicate {} values".format(spec, column)
+            column_order = numeric.sort_values(kind='stable').index.tolist()
+            if order is not None and order != column_order:
+                return False, "{} has conflicting treat_step_num and sequence order".format(spec)
+            order = column_order
+        if order is not None:
+            meas_df = meas_df.loc[order]
+        treatments = meas_df['method_codes'].fillna('').str.split(':').apply(
+            lambda codes: {code.strip() for code in codes})
         # first determine n_pos
-        aarm_df=meas_df[meas_df['method_codes'].str.contains('LT-AF-I')]
-        n_pos=len(aarm_df)
+        n_pos = sum('LT-AF-I' in codes for codes in treatments)
 
         if n_pos!= 6 and n_pos != 9 and n_pos != 15:
             print( 'aarm_magic only available for n=6,9,15')
             return False, "{} has {} in-field (LT-AF-I) steps; aarm_magic is only available for n=6,9,15".format(spec, n_pos)
         else:
-            aarm_df=meas_df[meas_df['method_codes'].str.contains('LP-AN-ARM')]
-            aarm_df['treat_step_num']=range(len(aarm_df))
+            expected = [{'LT-AF-Z'}, {'LT-AF-I'}] * n_pos
+            actual = [{'LT-AF-Z' if code.startswith('LT-AF-Z-') else code
+                        for code in codes if code.startswith('LT-')}
+                       for codes in treatments]
+            if actual != expected:
+                return False, "{} must have one LT-AF-Z baseline before each LT-AF-I step".format(spec)
+            aarm_df = meas_df
             # subtract baseline
             M=[]
             aarm_dirs=aarm_df[['dir_dec','dir_inc','magn_moment']].astype('float').values
@@ -11305,19 +10986,74 @@ def aarm_magic(meas_file, dir_path=".", input_dir_path="",
                 new_spec_df['aniso_type']='AARM'
                 new_spec_df['software_packages']=pmag.get_version()
                 new_spec_df['citations']='This study'
-                if old_specs and 'aniso_s' in old_spec_df.columns and not old_spec_df.loc[(old_spec_df['specimen']==spec)&
-                    (old_spec_df['aniso_type']=='AARM')].empty: # there is a previous record of AARM for this specimen
-                        print ('replacing existing AARM data for ',spec)
-                        for col in ['aniso_ftest','aniso_ftest12','aniso_ftest23','aniso_p','aniso_s','aniso_s_n_measurements','aniso_s_sigma','aniso_type','aniso_v1','aniso_v2','aniso_v3','aniso_ftest_quality','aniso_tilt_correction','description','software_packages','citations']:
-                            old_spec_df.loc[(old_spec_df['specimen']==spec)&(old_spec_df['aniso_type']=='AARM')&
-                                (old_spec_df[col].notnull()),col]=new_spec_df[col].values[0] # replace existing AARM data for this specimen
-                elif old_specs and 'aniso_s' in old_spec_df.columns and not old_spec_df.loc[old_spec_df['specimen']==spec].empty: # there is a no previous record of AARM for this specimen
-                    print ('adding AARM data for ',spec)
-                    for col in ['aniso_ftest','aniso_ftest12','aniso_ftest23','aniso_p','aniso_s','aniso_s_n_measurements','aniso_s_sigma','aniso_type','aniso_v1','aniso_v2','aniso_v3','aniso_ftest_quality','aniso_tilt_correction','description','software_packages','citations']:
-                        old_spec_df.loc[old_spec_df['specimen']==spec,col]=new_spec_df[col].values[0] # add AARM data for this specimen
-                else: # no record of this specimen, just append to the end of the existing data frame
-                    print ('creating new record for specimen ',spec)
-                    old_spec_df=pd.concat([old_spec_df,new_spec_df]) # add in new record
+                samples = old_spec_df.loc[old_spec_df['specimen'] == spec, 'sample'].dropna()
+                if 'sample' in meas_df:
+                    samples = pd.concat([samples, meas_df['sample'].dropna()])
+                samples = samples.astype(str).str.strip()
+                samples = samples[samples != ''].unique()
+                existing_frames = pd.to_numeric(
+                    old_spec_df.loc[(old_spec_df['specimen'] == spec) &
+                                    (old_spec_df['aniso_type'] == 'AARM'),
+                                    'aniso_tilt_correction'], errors='coerce')
+                rotated_frames = {int(frame) for frame in existing_frames.dropna() if frame in (0, 100)}
+                if coord != 's':
+                    rotated_frames.add(0 if coord == 'g' else 100)
+                if rotated_frames and len(samples) != 1:
+                    return False, "Missing or conflicting sample for specimen {}".format(spec)
+                if len(samples) == 1:
+                    new_spec_df['sample'] = samples[0]
+
+                new_records = [new_spec_df]
+                for correction in sorted(rotated_frames):
+                    if sample_df is None:
+                        return False, "AARM records for {} in coordinate frame {} cannot be recalculated: {}".format(
+                            spec, correction, sample_problem)
+                    rotated, problem = _aniso_rotate_specimen_tensors(new_spec_df, sample_df, correction)
+                    if rotated is None:
+                        return False, "Cannot rotate the AARM tensor of specimen {} into coordinate frame {}: {}".format(
+                            spec, correction, problem)
+                    tensor = [float(value) for value in rotated.iloc[0]['aniso_s'].split(':')]
+                    taus, vectors = np.linalg.eigh(pmag.s2a(tensor))
+                    for index, eigen_index in enumerate((2, 1, 0), 1):
+                        direction = pmag.cart2dir(vectors[:, eigen_index])
+                        if direction[1] < 0:
+                            direction[0] = (direction[0] + 180) % 360
+                            direction[1] = -direction[1]
+                        rotated['aniso_v{}'.format(index)] = "{:f}:{:.1f}:{:.1f}".format(
+                            taus[eigen_index], direction[0], direction[1])
+                    new_records.append(rotated)
+
+                for new_record in new_records:
+                    correction = new_record.iloc[0]['aniso_tilt_correction']
+                    existing_correction = pd.to_numeric(old_spec_df['aniso_tilt_correction'], errors='coerce')
+                    matching = ((old_spec_df['specimen'] == spec) &
+                                (old_spec_df['aniso_type'] == 'AARM') &
+                                ((existing_correction == correction) |
+                                 ((correction == -1) &
+                                  old_spec_df['aniso_tilt_correction'].fillna('').eq(''))))
+                    if matching.sum() > 1:
+                        return False, "Multiple AARM records for specimen {} in coordinate frame {}".format(
+                            spec, correction)
+                    if not matching.any() and correction == -1:
+                        matching = ((old_spec_df['specimen'] == spec) &
+                                    old_spec_df['aniso_type'].fillna('').eq('') &
+                                    old_spec_df['aniso_s'].fillna('').eq(''))
+                        if matching.any():
+                            matching.loc[matching[matching].index[1:]] = False
+                    if matching.any():
+                        for col in new_record.columns:
+                            if col not in ('specimen', 'sample', 'method_codes'):
+                                old_spec_df.loc[matching, col] = new_record.iloc[0][col]
+                        for index, value in old_spec_df.loc[matching, 'method_codes'].items():
+                            codes = [] if pd.isna(value) else [code.strip() for code in str(value).split(':') if code.strip()]
+                            if 'LP-AN-ARM' not in codes:
+                                codes.append('LP-AN-ARM')
+                            old_spec_df.at[index, 'method_codes'] = ':'.join(codes)
+                        if 'sample' in new_record:
+                            missing_sample = old_spec_df['sample'].fillna('').eq('')
+                            old_spec_df.loc[matching & missing_sample, 'sample'] = new_record.iloc[0]['sample']
+                    else:
+                        old_spec_df = pd.concat([old_spec_df, new_record], ignore_index=True)
             else:
                 print ('something wrong with measurements for: ',spec)
     old_spec_df = old_spec_df.astype(object).fillna("")
