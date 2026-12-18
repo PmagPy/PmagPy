@@ -5,15 +5,19 @@ and how well are they known (Eigenvectors), what shape is the fabric (Shape),
 the tensors themselves (Specimens), and the tensors from the measurements
 that have not been reduced yet (Reduce).
 
-Each view is a Panel layout over ``pmagpy.anisotropy``: the widgets are the
-arguments of ``group_statistics``, and the view's "show code" block is the
-call it is making. A view is built from a :class:`Session`, or — in a
-notebook — straight from a specimens DataFrame::
+Each view is a Panel layout over ``pmag``'s anisotropy functions
+(``aniso_tensor_table``, ``aniso_group_statistics`` ...), drawn with
+``pmagplotlib_interactive``: the widgets are their arguments, and the view's
+"Show code" is a script that makes the same calls on the study's tables and
+draws the same figures with PmagPy alone. A view is built from a
+:class:`Session`, or — in a notebook — straight from a specimens DataFrame::
 
     EigenvectorsView(specimens).panel()
 """
 from __future__ import annotations
 
+import os
+import sys
 from typing import Optional
 
 import numpy as np
@@ -21,13 +25,12 @@ import pandas as pd
 import panel as pn
 
 from pmagpy import anisotropy
+from pmagpy import pmagplotlib_interactive as pmagplotlib_i
 from pmagpy_panel import code
 from pmagpy_panel.chooser import DirectoryChooser
 from pmagpy_panel.results import TableSave
-from pmagpy.pmagplotlib_interactive import eigenvector_net
 from pmagpy_panel.theme import MUTED_STYLE, SECTION_STYLE, kpi
 from pmagpy_panel.widgets import LayoutHold
-from . import plots
 from .session import ALL, APP, LEVELS, RECENT_FILE, Session, as_session, env
 
 MEAN_TABLES = {"site": "sites", "sample": "samples"}      # where a group mean is written
@@ -44,27 +47,53 @@ def muted(text: str) -> str:
     return f'<div style="{MUTED_STYLE}">{text}</div>'
 
 
-def preamble(session: Session) -> list:
-    """The lines that get the tensors into a notebook: the tables, then ``tensor_table`` in the session's frame."""
-    lines = ["import pandas as pd", "import pmagpy.anisotropy as aniso", "import pmagpy.contribution_builder as cb", ""]
+def study_lines(session: Session, *tables: str) -> list:
+    """The script's start: the study folder, the imports, and the tables read from it.
+
+    ``directory`` is the folder the session reads (in the browser, a
+    placeholder: its files are in the page); a working copy of a study that
+    ships with PmagPy says what it was copied from.
+    """
+    lines = []
     if session.directory:
-        lines += [code.assign("contribution", code.call("cb.Contribution", session.directory)),
-                  "specimens = contribution.tables['specimens'].df",
-                  "samples = contribution.tables['samples'].df if 'samples' in contribution.tables else None"]
-    else:
-        lines += ["# specimens, samples: the DataFrames this view was given"]
-    lines.append(code.assign("tensors", code.call("aniso.tensor_table", code.Name("specimens"), code.Name("samples"),
-                                                  coordinates=session.coordinates)))
+        directory = None if sys.platform == "emscripten" else session.directory
+        lines.append(code.directory_line(directory))
+        source = getattr(session, "source_directory", "")
+        if directory and source and os.path.abspath(source) != os.path.abspath(directory):
+            lines.append(f"# a working copy of {source}")
+        lines.append("")
+    lines += ["import pandas as pd", "import pmagpy.contribution_builder as cb", "import pmagpy.pmag as pmag",
+              "from pmagpy import pmagplotlib_interactive as pmagplotlib_i",
+              "from bokeh.io import show", "from bokeh.layouts import row", ""]
+    if not session.directory:
+        return lines + [f"# {', '.join(tables)}: the DataFrame{'s' if len(tables) > 1 else ''} this view was given"]
+    lines.append("contribution = cb.Contribution(directory)")
+    for table in tables:
+        if table == "samples":
+            lines.append("samples = contribution.tables['samples'].df if 'samples' in contribution.tables else None")
+        else:
+            lines.append(f"{table} = contribution.tables['{table}'].df")
     return lines
 
 
+def preamble(session: Session) -> list:
+    """The lines that get the tensors into a notebook: the tables, then ``pmag.aniso_tensor_table`` in the
+    session's frame, narrowed to the session's selection (:meth:`Session.selection`)."""
+    lines = study_lines(session, "specimens", "samples")
+    lines.append(code.assign("tensors", code.call("pmag.aniso_tensor_table", code.Name("specimens"),
+                                                  code.Name("samples"), coordinates=session.coordinates)))
+    return lines + selection_lines(session)
+
+
 def selection_lines(session: Session) -> list:
-    """The filter that picks the session's group (and type) out of ``tensors``."""
+    """The filter that picks the session's group (and type) out of ``tensors``, as :meth:`Session.selection`."""
     lines = []
     if session.group != ALL:
-        lines.append(f"tensors = tensors[tensors[{session.level!r}] == {session.group!r}]")
+        lines.append(f"tensors = tensors[tensors[{session.level!r}].astype(str) == {session.group!r}]")
     if session.aniso_type:
-        lines.append(f"tensors = tensors[tensors['aniso_type'] == {session.aniso_type!r}]")
+        lines.append(f"tensors = tensors[tensors['aniso_type'].astype(str) == {session.aniso_type!r}]")
+    if lines:
+        lines.append("tensors = tensors.reset_index(drop=True)")
     return lines
 
 
@@ -277,13 +306,25 @@ class EigenvectorsView:
             getattr(self, name).value = value
         self.refresh()
 
+    def net_options(self) -> dict:
+        """``pmagplotlib_interactive.aniso_mean_net``'s options, as the widgets set them."""
+        comparison = (float(self.compare_dec.value), float(self.compare_inc.value)) if self.compare.value else None
+        return dict(show_hext=bool(self.hext.value), show_bootstrap=bool(self.bootstrap.value),
+                    cloud=bool(self.cloud.value), comparison=comparison)
+
+    def statistics_options(self) -> dict:
+        """``pmag.aniso_group_statistics``'s options, as the widgets set them."""
+        options = dict(hext=bool(self.hext.value), bootstrap=bool(self.bootstrap.value))
+        if self.bootstrap.value:
+            options.update(parametric=bool(self.parametric.value), n_bootstraps=int(self.n_bootstraps.value),
+                           random_seed=int(self.seed.value))
+        return options
+
     # ----- the statistics ---------------------------------------------------------
     def statistics(self, tensors: pd.DataFrame) -> Optional[dict]:
         """``group_statistics`` of the selection; one specimen's own Hext statistics when it is alone."""
         if len(tensors) >= 2:
-            return anisotropy.group_statistics(list(tensors["s"]), hext=self.hext.value, bootstrap=self.bootstrap.value,
-                                               parametric=self.parametric.value, n_bootstraps=self.n_bootstraps.value,
-                                               random_seed=self.seed.value)
+            return anisotropy.group_statistics(list(tensors["s"]), **self.statistics_options())
         if len(tensors) == 1:
             row = tensors.iloc[0]
             stats = {"n": 1, "s": np.asarray(row["s"], float), "hext": None, "bootstrap": None}
@@ -301,13 +342,12 @@ class EigenvectorsView:
         with LayoutHold.batch():        # two nets replaced, eight visibilities: one layout
             self.tensors = t = self.s.selection()
             self.stats = stats = self.statistics(t)
-            comparison = (self.compare_dec.value, self.compare_inc.value) if self.compare.value else None
-            self.specimen_net.object = eigenvector_net(t)
-            self.mean_net.object = plots.mean_net(stats, show_hext=self.hext.value, show_bootstrap=self.bootstrap.value,
-                                                  cloud=self.cloud.value, comparison=comparison)
+            self.specimen_net.object = pmagplotlib_i.eigenvector_net(t)
+            self.mean_net.object = pmagplotlib_i.aniso_mean_net(stats, **self.net_options())
             boot = stats.get("bootstrap") if stats else None
             if boot is not None:
-                self.cdf.object = plots.eigenvalue_cdf(boot["taus"], anisotropy.bootstrap_eigenvalue_bounds(boot["taus"]))
+                self.cdf.object = pmagplotlib_i.aniso_eigenvalue_cdf(
+                    boot["taus"], anisotropy.bootstrap_eigenvalue_bounds(boot["taus"]))
             self.cdf_box.visible = boot is not None
             self.parametric.visible = self.n_bootstraps.visible = self.seed.visible = self.cloud.visible = \
                 self.bootstrap.value
@@ -346,9 +386,9 @@ class EigenvectorsView:
         parents = self.tensors[parent_column].dropna().astype(str).unique() if parent_column in self.tensors else []
         parent = {parent_column: str(parents[0])} if len(parents) == 1 else None
         level, group, table = s.level, s.group, self.save.table
-        lines = [code.assign("record", code.call("aniso.mean_record", code.Name("stats"), aniso_type, s.coordinates,
-                                                 specimens=code.Name("list(tensors['specimen'])"))),
-                 code.assign(table, code.call("aniso.add_mean_to_table", code.Name(table), level, group,
+        lines = [code.assign("record", code.call("pmag.aniso_mean_record", code.Name("stats"), aniso_type,
+                                                 s.coordinates, specimens=code.Name("list(tensors['specimen'])"))),
+                 code.assign(table, code.call("pmag.aniso_add_mean_to_table", code.Name(table), level, group,
                                               code.Name("record"), parent=parent))]
         self.save.offer(lambda df: anisotropy.add_mean_to_table(df, level, group, record, parent=parent),
                         lines, self.code.text.splitlines())
@@ -398,27 +438,32 @@ class EigenvectorsView:
         self.table.object = html
 
     def _emit(self, stats: Optional[dict]) -> None:
-        lines = preamble(self.s) + selection_lines(self.s)
-        if stats is None or stats["n"] < 2:
-            if stats is not None and stats.get("specimen_hext"):
-                lines += ["row = tensors.iloc[0]",
-                          "params = aniso.eigenparameters(row['s'])",
-                          "hext = aniso.specimen_hext(row['s'], row['aniso_s_sigma'], row['aniso_s_n_measurements'], "
-                          "row['aniso_type'])"]
-            self.code.set(lines)
-            return
-        kwargs = dict(hext=self.hext.value, bootstrap=self.bootstrap.value)
-        if self.bootstrap.value:
-            kwargs.update(parametric=self.parametric.value, n_bootstraps=self.n_bootstraps.value,
-                          random_seed=self.seed.value)
-        lines.append(code.assign("stats", code.call("aniso.group_statistics", code.Name("list(tensors['s'])"), **kwargs)))
-        if self.hext.value:
-            lines.append("hext_ellipses = aniso.hext_ellipses(stats['hext'])       # (dec, inc) points about V1, V2, V3")
-        if self.bootstrap.value:
-            lines.append("boot_ellipses = aniso.bootstrap_ellipses(stats['hext'], stats['bootstrap']['params'])"
-                         if self.hext.value else
-                         "# bootstrap ellipses need the mean eigenvectors: rerun with hext=True")
-            lines.append("tau_bounds = aniso.bootstrap_eigenvalue_bounds(stats['bootstrap']['taus'])")
+        """The script: the selection's statistics as computed here, and the two nets (and the bootstrap
+        distributions) as drawn here."""
+        lines = preamble(self.s)
+        if stats is not None and stats["n"] >= 2:
+            lines.append(code.assign("stats", code.call("pmag.aniso_group_statistics", code.Name("list(tensors['s'])"),
+                                                        **self.statistics_options())))
+        elif stats is not None:
+            lines += ["# one specimen: its tensor, with the Hext statistics of its own measurement scatter"
+                      if stats.get("specimen_hext") else "# one specimen: its tensor",
+                      "specimen = tensors.iloc[0]",
+                      "stats = {'n': 1, 's': specimen['s'], 'bootstrap': None, **pmag.aniso_eigenparameters(specimen['s'])}",
+                      "stats['hext'] = pmag.aniso_specimen_hext(specimen['s'], specimen['aniso_s_sigma'], "
+                      "specimen['aniso_s_n_measurements'], specimen['aniso_type'])" if stats.get("specimen_hext")
+                      else "stats['hext'] = None"]
+        else:
+            lines.append("stats = None                     # nothing selected in this frame")
+        lines += [code.assign("specimen_net", code.call("pmagplotlib_i.eigenvector_net", code.Name("tensors"))),
+                  code.assign("mean_net", code.call("pmagplotlib_i.aniso_mean_net", code.Name("stats"),
+                                                    **self.net_options()))]
+        figures = ["specimen_net", "mean_net"]
+        if stats is not None and stats.get("bootstrap") is not None:
+            lines += ["taus = stats['bootstrap']['taus']",
+                      code.assign("cdf", code.call("pmagplotlib_i.aniso_eigenvalue_cdf", code.Name("taus"),
+                                                   code.Name("pmag.aniso_bootstrap_eigenvalue_bounds(taus)")))]
+            figures.append("cdf")
+        lines.append(f"show(row({', '.join(figures)}))")
         self.code.set(lines)
 
     def panel(self) -> pn.Column:
@@ -457,8 +502,8 @@ class ShapeView:
             self.mean = anisotropy.eigenparameters(t.iloc[0]["s"])
         else:
             self.mean = None
-        self.jelinek.object = plots.jelinek_plot(t, self.mean)
-        self.flinn.object = plots.flinn_plot(t, self.mean)
+        self.jelinek.object = pmagplotlib_i.jelinek_plot(t, self.mean)
+        self.flinn.object = pmagplotlib_i.flinn_plot(t, self.mean)
         label = self.s.selection_label()
         if self.mean is None:
             self.summary.object = kpi([label, ("specimens", 0)])
@@ -483,10 +528,17 @@ class ShapeView:
             self.table.object = _table(head, rows) + muted(
                 "Shape parameters of the mean tensor (not the mean of the specimens' parameters); "
                 "min/max across the selected specimens. MagIC columns: " + ", ".join(names))
-        lines = preamble(self.s) + selection_lines(self.s)
+        lines = preamble(self.s)
         if len(t) >= 2:
-            lines.append("mean = aniso.group_statistics(list(tensors['s']), hext=False)   # shape parameters of the mean tensor")
-        lines.append("shape = tensors[['specimen'] + aniso.SHAPE_COLUMNS]")
+            lines.append("mean = pmag.aniso_group_statistics(list(tensors['s']), hext=False)   # the mean tensor's shape")
+        elif len(t) == 1:
+            lines.append("mean = pmag.aniso_eigenparameters(tensors.iloc[0]['s'])")
+        else:
+            lines.append("mean = None")
+        lines += ["shape = tensors[['specimen'] + pmag.ANISO_SHAPE_COLUMNS]",
+                  "jelinek = pmagplotlib_i.jelinek_plot(tensors, mean)",
+                  "flinn = pmagplotlib_i.flinn_plot(tensors, mean)",
+                  "show(row(jelinek, flinn))"]
         self.code.set(lines)
 
     def panel(self) -> pn.Column:
@@ -534,9 +586,10 @@ class SpecimensView:
         if rotated:
             items.append(("rotated here", rotated))
         self.summary.object = kpi(items)
-        lines = preamble(self.s) + selection_lines(self.s)
-        lines.append("table = tensors[['specimen', 'sample', 'site', 'aniso_type', 'source'] + aniso.EIGEN_COLUMNS "
-                     "+ aniso.SHAPE_COLUMNS]")
+        lines = preamble(self.s)
+        lines += ["table = tensors[['specimen', 'sample', 'site', 'aniso_type', 'source'] + pmag.ANISO_EIGEN_COLUMNS "
+                  "+ pmag.ANISO_SHAPE_COLUMNS]",
+                  "table"]
         self.code.set(lines)
 
     def panel(self) -> pn.Column:
@@ -612,12 +665,7 @@ class ReduceView:
     def refresh(self) -> None:
         s = self.s
         kind = self.protocol.value
-        lines = ["import pandas as pd", "import pmagpy.anisotropy as aniso", "import pmagpy.contribution_builder as cb", ""]
-        if s.directory:
-            lines += [code.assign("contribution", code.call("cb.Contribution", s.directory)),
-                      "measurements = contribution.tables['measurements'].df"]
-        else:
-            lines.append("# measurements: the DataFrame this view was given")
+        lines = study_lines(s, "measurements")
         if not kind or s.measurements is None:
             self.tensors, self.failed = pd.DataFrame(), {}
             self.table.value = pd.DataFrame(columns=self.COLUMNS)
@@ -631,8 +679,8 @@ class ReduceView:
         self.baseline.disabled = kind == "AMS"          # a Kappabridge position has no zero-field step
         kwargs = {} if kind == "AMS" else {"baseline": bool(self.baseline.value)}
         self.tensors, self.failed = anisotropy.reduce_measurements(s.measurements, kind, **kwargs)
-        lines.append(code.assign("tensors, problems", code.call("aniso.reduce_measurements", code.Name("measurements"),
-                                                                 kind, **kwargs)))
+        lines.append(code.assign("tensors, problems", code.call("pmag.aniso_reduce_measurements",
+                                                                 code.Name("measurements"), kind, **kwargs)))
         self.code.set(lines)
         shown = self.tensors.copy()
         for i in (1, 2, 3):
@@ -660,8 +708,9 @@ class ReduceView:
             return
         tensors, samples = self.tensors, s.samples
         save_lines = ["samples = contribution.tables['samples'].df if 'samples' in contribution.tables else None",
-                      code.assign("specimens", code.call("aniso.add_tensors_to_specimens_table", code.Name("specimens"),
-                                                         code.Name("tensors"), code.Name("samples")))]
+                      code.assign("specimens", code.call("pmag.aniso_add_tensors_to_specimens_table",
+                                                         code.Name("specimens"), code.Name("tensors"),
+                                                         code.Name("samples")))]
         self.save.offer(lambda df: anisotropy.add_tensors_to_specimens_table(df, tensors, samples), save_lines,
                         self.code.text.splitlines())
 

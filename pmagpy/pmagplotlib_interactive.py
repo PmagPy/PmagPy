@@ -1059,6 +1059,146 @@ def eigenvector_net(tensors: pd.DataFrame, size: int = TENSOR_NET_SIZE, title: s
     return fig
 
 
+#: the comparison direction marked on a net of mean eigenvectors
+COMPARISON_COLOR = "#1a7f5a"
+
+
+def _ellipse_segments(points: np.ndarray):
+    """Split an ellipse's (dec, inc) points where it crosses the horizon; each run drawn on the lower hemisphere."""
+    if len(points) == 0:
+        return [], []
+    upper = points[:, 1] < 0
+    breaks = np.flatnonzero(np.diff(upper.astype(int)) != 0) + 1
+    xs, ys = [], []
+    for run in np.split(np.arange(len(points)), breaks):
+        x, y = axes_xy(points[run, 0], points[run, 1])
+        xs.append(list(x))
+        ys.append(list(y))
+    return xs, ys
+
+
+def aniso_mean_net(stats: Optional[dict], size: int = TENSOR_NET_SIZE, show_hext: bool = True,
+                   show_bootstrap: bool = True, cloud: bool = False, comparison: Optional[tuple] = None,
+                   title: str = "mean eigenvectors"):
+    """The mean tensor's eigenvectors with their Hext (solid) and bootstrap (dashed) ellipses.
+
+    PmagPy's markers (``ipmag.plot_aniso``): V1 red squares, V2 blue triangles,
+    V3 black circles, every axis in the lower hemisphere; an ellipse that
+    crosses the horizon continues at its antipode.
+
+    Args:
+        stats: ``pmag.aniso_group_statistics``'s result, or None for an empty net.
+        show_hext, show_bootstrap: draw the ellipses the statistics contain
+            (``pmag.aniso_hext_ellipses``, ``pmag.aniso_bootstrap_ellipses``).
+        cloud: also scatter the bootstrap eigenvectors.
+        comparison: a ``(dec, inc)`` direction to mark (a field direction, a
+            structural axis), drawn as a green star.
+    """
+    fig = net_figure(title, size, tools="pan,wheel_zoom,reset,save")
+    if stats is None:
+        return fig
+    hpars = stats.get("hext")
+    boot = stats.get("bootstrap")
+    colors = {a[0]: a[2] for a in TENSOR_AXES}
+    if cloud and boot is not None:
+        vectors = boot["vectors"]
+        for i, (key, marker, color, label) in enumerate(TENSOR_AXES):
+            x, y = axes_xy(vectors[:, i, 0], vectors[:, i, 1])
+            fig.scatter(x, y, marker=marker, size=3, color=color, alpha=0.15, line_color=None)
+    if show_hext and hpars is not None:
+        for key, ell in pmag.aniso_hext_ellipses(hpars).items():
+            xs, ys = _ellipse_segments(ell)
+            fig.multi_line(xs, ys, color=colors[key], line_width=1.5)
+    if show_bootstrap and boot is not None and hpars is not None:
+        for key, ell in pmag.aniso_bootstrap_ellipses(hpars, boot["params"]).items():
+            xs, ys = _ellipse_segments(ell)
+            fig.multi_line(xs, ys, color=colors[key], line_width=1.5, line_dash="dashed")
+    for key, marker, color, label in TENSOR_AXES:
+        x, y = axes_xy([stats[f"{key}_dec"]], [stats[f"{key}_inc"]])
+        src = ColumnDataSource(dict(x=x, y=y, dec=[stats[f"{key}_dec"]], inc=[abs(stats[f"{key}_inc"])],
+                                    tau=[stats[f"tau{key[1]}"]]))
+        r = fig.scatter("x", "y", source=src, marker=marker, size=13, color=color, line_color="white", line_width=1.2,
+                        legend_label=label)
+        fig.add_tools(HoverTool(renderers=[r], tooltips=[(label, "@dec{0.0} / @inc{0.0}"), ("τ", "@tau{0.0000}")]))
+    if comparison is not None:
+        x, y = axes_xy([comparison[0]], [comparison[1]])
+        fig.scatter(x, y, marker="star", size=16, color=COMPARISON_COLOR, line_color="white",
+                    legend_label="comparison")
+    fig.legend.location = "bottom_left"
+    fig.legend.label_text_font_size = "8pt"
+    fig.legend.glyph_height = 12
+    fig.legend.glyph_width = 12
+    fig.legend.spacing = 0
+    fig.legend.padding = 4
+    fig.legend.background_fill_alpha = 0.7
+    return fig
+
+
+def aniso_eigenvalue_cdf(taus: np.ndarray, bounds: Optional[dict] = None, width: int = 420, height: int = 300):
+    """Cumulative distributions of bootstrapped eigenvalues (``pmag.aniso_group_statistics``'s
+    ``bootstrap['taus']``), with ``pmag.aniso_bootstrap_eigenvalue_bounds`` as dashed vertical lines."""
+    fig = figure(width=width, height=height, tools="pan,wheel_zoom,reset,save", x_axis_label="eigenvalue τ",
+                 y_axis_label="cumulative fraction", title="bootstrap eigenvalue distributions")
+    style_figure(fig)
+    fig.title.text_font_size = "10pt"
+    taus = np.asarray(taus, float)
+    if taus.size == 0:
+        return fig
+    frac = np.arange(1, len(taus) + 1) / len(taus)
+    for i, (key, marker, color, label) in enumerate(TENSOR_AXES):
+        fig.line(np.sort(taus[:, i]), frac, color=color, line_width=1.8, legend_label=f"τ{i + 1}")
+        if bounds is not None:
+            for edge in bounds[f"tau{i + 1}"]:
+                fig.add_layout(Span(location=edge, dimension="height", line_color=color, line_dash="dashed",
+                                    line_width=1))
+    fig.legend.location = "bottom_right"
+    fig.legend.label_text_font_size = "8pt"
+    fig.legend.background_fill_alpha = 0.7
+    return fig
+
+
+def _shape_figure(tensors, mean, xcol, ycol, x_label, y_label, title, width, height):
+    fig = figure(width=width, height=height, tools="pan,wheel_zoom,box_zoom,reset,save", x_axis_label=x_label,
+                 y_axis_label=y_label, title=title)
+    style_figure(fig)
+    fig.title.text_font_size = "10pt"
+    if len(tensors):
+        src = ColumnDataSource(dict(x=tensors[xcol], y=tensors[ycol], specimen=tensors["specimen"].astype(str)))
+        r = fig.scatter("x", "y", source=src, marker="circle", size=8, color="#8c8c8c", line_color="#2b2b2b",
+                        alpha=0.85)
+        fig.add_tools(HoverTool(renderers=[r], tooltips=[("specimen", "@specimen"), (x_label, "@x{0.000}"),
+                                                         (y_label, "@y{0.000}")]))
+    if mean is not None:
+        fig.scatter([mean[xcol]], [mean[ycol]], marker="diamond", size=14, color="#e76f51", line_color="white",
+                    legend_label="mean tensor")
+        fig.legend.location = "top_left"
+        fig.legend.label_text_font_size = "8pt"
+        fig.legend.background_fill_alpha = 0.7
+    return fig
+
+
+def jelinek_plot(tensors: pd.DataFrame, mean: Optional[dict] = None, width: int = 420, height: int = 360):
+    """Jelinek (1981) plot of a ``pmag.aniso_tensor_table``: shape factor T against corrected
+    anisotropy degree P′ (oblate above T = 0), with the mean tensor's (``aniso_group_statistics``)."""
+    fig = _shape_figure(tensors, mean, "aniso_pp", "aniso_t", "P′", "T", "Jelinek plot", width, height)
+    fig.add_layout(Span(location=0, dimension="width", line_color="#9aa1ab", line_dash="dotted"))
+    fig.y_range.start, fig.y_range.end = -1.05, 1.05
+    if len(tensors):
+        fig.x_range.start = 1.0
+    return fig
+
+
+def flinn_plot(tensors: pd.DataFrame, mean: Optional[dict] = None, width: int = 420, height: int = 360):
+    """Flinn diagram of a ``pmag.aniso_tensor_table``: lineation L = τ1/τ2 against foliation
+    F = τ2/τ3; the diagonal separates prolate from oblate."""
+    fig = _shape_figure(tensors, mean, "aniso_f", "aniso_l", "F = τ₂/τ₃", "L = τ₁/τ₂", "Flinn diagram",
+                        width, height)
+    if len(tensors):
+        top = float(max(tensors["aniso_f"].max(), tensors["aniso_l"].max(), 1.0)) * 1.02
+        fig.line([1, top], [1, top], color="#9aa1ab", line_dash="dotted")
+        fig.x_range.start = fig.y_range.start = 1.0
+    return fig
+
 # ---------------------------------------------------------------------------
 # Measured curves: hysteresis, backfield, IRM, thermomagnetic runs
 # ---------------------------------------------------------------------------
@@ -1160,12 +1300,15 @@ def figure_data(fig) -> dict:
     renderer with a data source (named by its glyph and position), numbers rounded to 10
     significant figures. Two figures drawn from the same data compare equal, which is how the
     apps check that their "Show code" draws what they show."""
+    def plain(value):
+        if isinstance(value, (list, tuple, np.ndarray, pd.Series)):
+            return [plain(v) for v in value]
+        if isinstance(value, (int, float, np.number)) and not isinstance(value, (bool, np.bool_)):
+            return float(f"{float(value):.10g}")
+        return value.item() if isinstance(value, np.generic) else value
+
     out = {}
     for k, renderer in enumerate(r for r in fig.renderers if getattr(r, "data_source", None) is not None):
-        columns = {}
-        for column, values in renderer.data_source.data.items():
-            values = list(np.asarray(values).ravel()) if not isinstance(values, list) else values
-            columns[column] = [float(f"{float(v):.10g}") if isinstance(v, (int, float, np.number))
-                               and not isinstance(v, bool) else v for v in values]
-        out[f"{k}:{type(renderer.glyph).__name__}"] = columns
+        out[f"{k}:{type(renderer.glyph).__name__}"] = {column: plain(values)
+                                                       for column, values in renderer.data_source.data.items()}
     return out
