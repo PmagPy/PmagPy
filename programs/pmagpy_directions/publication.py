@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 import math
 import os
+from collections import Counter
 from typing import Iterable, Optional
 
 import matplotlib
@@ -479,9 +480,10 @@ def directions_figure(directions, mean: Optional[dict] = None, title: str = "", 
     stats_lines, stats_colors = [], []
     if means is None:
         means = [(mean, mean_color)] if mean else []
+    means = [(m, color) for m, color in means if m and not np.isnan(m.get("dir_dec", np.nan))]
+    several = len(means) > 1
+    n_modes = Counter(str(m.get("dir_comp_name", "")) for m, _ in means if m.get("mode"))
     for m, color in means:
-        if not m or np.isnan(m.get("dir_dec", np.nan)):
-            continue
         mx, my = pmag.dimap_V([m["dir_dec"]], [m["dir_inc"]]).T
         if m["dir_inc"] >= 0:            # lower hemisphere: filled; upper: open, edged in its colour
             ax.scatter(mx, my, marker="s", s=95, c=color, edgecolors=POINT_EDGE, linewidths=0.6, zorder=6)
@@ -501,24 +503,28 @@ def directions_figure(directions, mean: Optional[dict] = None, title: str = "", 
             parts.append(f"k = {k:.1f}")
         if n != "":
             parts.append(f"n = {n}")
-        if len(means) > 1:            # several components: one compact line each, in the component's colour
-            stats_lines.append(f"{m.get('dir_comp_name', '')}: " + ", ".join(parts))
+        if several:                   # several components or polarity modes: one compact line each, in its color
+            name = str(m.get("dir_comp_name", ""))
+            if m.get("mode") and n_modes[name] > 1:
+                name = f"{name}, mode {m['mode']}" if name else f"mode {m['mode']}"
+            stats_lines.append(f"{name}: " + ", ".join(parts))
             stats_colors.append(color)
         else:
             stats_lines = parts
             stats_colors = ["#222"] * len(parts)
     if title:
         x, y, ha, va = _CORNERS[corners[0]]
-        text = ax.text(x, y, title, ha=ha, va=va, fontsize=11, fontweight="bold", zorder=8)
+        # the caption always goes under the title: in a bottom corner the caption takes the corner
+        # and the title sits above it, so that neither reaches in over the net
+        title_y, caption_y = (y, y - 0.17) if va == "top" else (y + 0.13 if caption else y, y)
+        ax.text(x, title_y, title, ha=ha, va=va, fontsize=11, fontweight="bold", zorder=8)
         if caption:
-            dy = -0.17 if va == "top" else 0.17
-            ax.text(x, y + dy + (0.0 if va == "top" else 0.0), caption, ha=ha, va=va, fontsize=8.5, color="#333",
-                    zorder=8)
+            ax.text(x, caption_y, caption, ha=ha, va=va, fontsize=8.5, color="#333", zorder=8)
     if legend and stats_lines and legend_position == "below":
-        _stats_below(fig, ax, stats_lines, stats_colors, mean_label)
+        _stats_below(fig, ax, stats_lines, stats_colors, mean_label, several)
     elif legend and stats_lines:
         x, y, ha, va = _CORNERS[corners[1] if title else corners[0]]
-        if len(set(stats_colors)) <= 1:
+        if not several:
             ax.text(x, y, mean_label + "\n" + "\n".join(stats_lines), ha=ha, va=va, fontsize=8.5, zorder=8,
                     linespacing=1.35, color="#222")
         else:
@@ -533,13 +539,13 @@ def directions_figure(directions, mean: Optional[dict] = None, title: str = "", 
 STATS_LINE_HEIGHT = 0.17       # inches: one line of the statistics under the net (8–8.5 pt)
 
 
-def _stats_below(fig, ax, lines, colors, mean_label):
+def _stats_below(fig, ax, lines, colors, mean_label, several=False):
     """Grow ``fig`` downwards by a strip and write the statistics in it, left-aligned with the net.
 
     One mean: a single line, "Fisher mean: dec = …, inc = …, …". Several (one per
     component or polarity mode): a heading, then a line each in the mean's colour.
     """
-    single = len(set(colors)) <= 1
+    single = not several
     rows = [(f"{mean_label}: " + ", ".join(lines), "#222", 8.5)] if single else \
         [((mean_label + "s" if mean_label.endswith("mean") else mean_label), "#222", 8.5)] + \
         [(line, color, 8.0) for line, color in zip(lines, colors)]
