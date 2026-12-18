@@ -1703,6 +1703,116 @@ def lat_from_pole(ref_loc_lon, ref_loc_lat, pole_plon, pole_plat):
     return float(90 - angle((pole_plon, pole_plat), (ref_loc_lon, ref_loc_lat))[0])
 
 
+#: the present geographic north pole, (latitude, longitude): the default reference for polarity
+PRESENT_NORTH_POLE = (90., 0.)
+
+
+def polarity_axis(directions):
+    """
+    The common axis of a set of directions or VGPs: the principal eigenvector
+    of their orientation tensor (doprinc), pointed toward the majority.
+
+    Unlike a Fisher mean of a set of mixed polarity, the axis does not depend
+    on how many of the directions are reversed.
+
+    Parameters
+    ----------
+    directions : list of [dec, inc] (or [lon, lat]) pairs in degrees
+
+    Returns
+    -------
+    [dec, inc] of the axis; [0, 90] for an empty set, the direction itself
+    for a single one
+    """
+    block = [[float(d), float(i)] for d, i in directions]
+    if not block:
+        return [0., 90.]
+    if len(block) == 1:
+        return block[0]
+    principal = doprinc(block)
+    axis = [float(principal['dec']), float(principal['inc'])]
+    angles = np.array([angle([d, i], axis)[0] for d, i in block], dtype=float)
+    if (angles > 90.).sum() * 2 > len(block):
+        axis = list(antipode(*axis))
+    return axis
+
+
+def vgp_polarity_axis(vgps, reference_pole=PRESENT_NORTH_POLE):
+    """
+    The axis a set of VGPs is brought to a common polarity about: their
+    principal axis (polarity_axis), pointed at the hemisphere of a reference
+    north pole.
+
+    Which end of the principal axis is the north pole the VGPs record is not
+    the majority's to say but the reference pole's: the present geographic
+    north pole by default, or a pole given for the age of the rocks. VGPs more
+    than 90 degrees from the axis are the reversed ones.
+
+    Parameters
+    ----------
+    vgps : list of [lon, lat] pairs in degrees
+    reference_pole : (latitude, longitude) of the reference north pole
+
+    Returns
+    -------
+    [lon, lat] of the axis
+    """
+    axis = [float(v) for v in polarity_axis(vgps)]
+    if angle(axis, [float(reference_pole[1]), float(reference_pole[0])])[0] > 90.:
+        axis = list(antipode(*axis))
+    return axis
+
+
+def polarity_flips(directions, reference=None):
+    """
+    Which directions (or VGPs) are on the far side of a reference axis: those
+    more than 90 degrees from it, to be replaced by their antipodes to bring
+    the set to a common polarity.
+
+    Parameters
+    ----------
+    directions : list of [dec, inc] (or [lon, lat]) pairs in degrees
+    reference : [dec, inc] of the axis; default the set's own polarity_axis
+
+    Returns
+    -------
+    boolean array, True for the directions to be inverted
+    """
+    block = [[float(d), float(i)] for d, i in directions]
+    if not block:
+        return np.zeros(0, dtype=bool)
+    axis = [float(v) for v in (reference if reference is not None else polarity_axis(block))]
+    return np.array([angle([d, i], axis)[0] > 90. for d, i in block], dtype=bool)
+
+
+def vgp_polarity(vgp_lat, vgp_lon=None, reference_pole=PRESENT_NORTH_POLE):
+    """
+    The polarity of a VGP or pole relative to a reference north pole, as MagIC's
+    dir_polarity records it: 'n' within 55 degrees of the reference pole, 'r'
+    within 55 degrees of its antipode, otherwise 't' (the thresholds of the
+    Demag GUI, which used the present geographic north pole).
+
+    Parameters
+    ----------
+    vgp_lat, vgp_lon : the VGP or pole in degrees; the longitude may be left out
+        only when the reference is the present north pole
+    reference_pole : (latitude, longitude) of the reference north pole
+
+    Returns
+    -------
+    'n', 'r' or 't'; '' when the VGP is not given
+    """
+    if vgp_lat is None or np.isnan(float(vgp_lat)):
+        return ''
+    ref_lat, ref_lon = float(reference_pole[0]), float(reference_pole[1])
+    if vgp_lon is None or np.isnan(float(vgp_lon)):
+        if ref_lat != 90.:
+            return ''
+        vgp_lon = 0.
+    distance = angle([float(vgp_lon), float(vgp_lat)], [ref_lon, ref_lat])[0]
+    return 'n' if distance <= 55. else ('r' if distance >= 125. else 't')
+
+
 def antipode(dec, inc):
     """
     The antipode of a direction (or of a pole, as longitude and latitude).
