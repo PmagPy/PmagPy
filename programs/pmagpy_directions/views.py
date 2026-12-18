@@ -960,8 +960,8 @@ class SpecimenView:
             self.comp_table,
             self.mad_note,
             # the current specimen among its sample, site or location, the page's width under the fits
-            self.code.panel(),
             self.levels.panel(self.LEVELS),
+            self.code.panel(),
             # min-width 0: the plots' minimum width would otherwise be every tab's (the tabs share one
             # box), and the other tabs could not wrap their rows in a narrow window
             styles={"min-width": "0"},
