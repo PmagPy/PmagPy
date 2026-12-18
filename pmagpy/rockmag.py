@@ -878,7 +878,177 @@ def calc_verwey_estimate(temps, mags,
     return dM_dT_df, verwey_estimate, remanence_loss, r_squared, temps_background, temps_dM_dT_background, mgt_dM_dT, dM_dT_polyfit, background_curve_adjusted, mgt_curve
 
 
-def verwey_estimate(temps, mags, 
+def _verwey_peak_indices(dM_dT_temps, mgt_dM_dT, excluded_t_min, excluded_t_max,
+                         min_prominence, noise_prominence=4):
+    """Positions of the magnetite dM/dT peaks kept as Verwey transitions."""
+    temps = np.asarray(dM_dT_temps, dtype=float)
+    dM_dT = np.asarray(mgt_dM_dT, dtype=float)
+    in_window_mask = (temps > excluded_t_min) & (temps < excluded_t_max)
+    in_window = np.flatnonzero(in_window_mask)
+    window_dM_dT = dM_dT[in_window]
+    residual_steps = np.concatenate([np.diff(dM_dT[temps <= excluded_t_min]),
+                                     np.diff(dM_dT[temps >= excluded_t_max])])
+    if len(residual_steps) > 0:
+        noise = (1.4826 * np.median(np.abs(residual_steps - np.median(residual_steps)))
+                 / np.sqrt(2))
+    else:
+        noise = 0.0
+    peaks, _ = find_peaks(window_dM_dT)
+    if len(peaks) == 0:
+        return []
+    tallest = peaks[np.argmax(window_dM_dT[peaks])]
+    kept = {tallest}
+    if window_dM_dT[tallest] > 0:
+        prominence = max(min_prominence * window_dM_dT[tallest],
+                         noise_prominence * noise)
+        prominent, _ = find_peaks(window_dM_dT, prominence=prominence)
+        kept.update(prominent)
+    return sorted(int(in_window[p]) for p in kept)
+
+
+def calc_verwey_transitions(dM_dT_temps, mgt_dM_dT,
+                            excluded_t_min=75,
+                            excluded_t_max=150,
+                            min_prominence=0.08,
+                            noise_prominence=4):
+    """
+    Estimate the temperatures of one or more Verwey transitions from the
+    background-subtracted (magnetite) dM/dT curve.
+
+    Peaks of the magnetite dM/dT are sought between excluded_t_min and
+    excluded_t_max, the interval excluded from the background fit. The
+    tallest peak in that interval is always kept, and any other peak whose
+    prominence is at least min_prominence times the height of the tallest
+    peak and at least noise_prominence times the noise of the curve. The noise
+    is estimated from the magnetite dM/dT outside the interval (the residuals
+    of the background fit) as the robust standard deviation (1.4826 times the
+    median absolute deviation) of the differences between successive
+    residuals, divided by sqrt(2). Using differences keeps a smooth misfit of
+    the background from raising the noise estimate. Each peak is refined to the zero crossing of the second derivative,
+    as calc_zero_crossing does for the single maximum.
+
+    More than one transition can arise from magnetite populations that differ
+    in stoichiometry or cation substitution. A poorly fit background can also
+    produce peaks, especially near the ends of the interval, so check each
+    transition against the plotted curves.
+
+    Parameters
+    ----------
+    dM_dT_temps : pd.Series
+        Temperatures of the magnetite dM/dT curve (temps_dM_dT_background
+        returned by calc_verwey_estimate).
+    mgt_dM_dT : pd.Series
+        Background-subtracted dM/dT (mgt_dM_dT returned by
+        calc_verwey_estimate).
+    excluded_t_min : int or float, optional
+        Lower bound of the interval searched for transitions. Default is 75.
+    excluded_t_max : int or float, optional
+        Upper bound of the interval searched for transitions. Default is 150.
+    min_prominence : float, optional
+        Smallest prominence of an additional peak, as a fraction of the
+        height of the tallest peak in the interval. Default is 0.08.
+    noise_prominence : float, optional
+        Smallest prominence of an additional peak, as a multiple of the
+        noise of the magnetite dM/dT outside the interval. Default is 4.
+
+    Returns
+    -------
+    list of float
+        Transition temperatures (K), lowest first. Empty if the magnetite
+        dM/dT has no peak inside the interval.
+    """
+    dM_dT_temps = pd.Series(dM_dT_temps).reset_index(drop=True)
+    mgt_dM_dT = pd.Series(mgt_dM_dT).reset_index(drop=True)
+    peak_indices = _verwey_peak_indices(dM_dT_temps, mgt_dM_dT, excluded_t_min,
+                                        excluded_t_max, min_prominence,
+                                        noise_prominence)
+    return sorted(float(calc_zero_crossing(dM_dT_temps, mgt_dM_dT, peak_index=i)[-1])
+                  for i in peak_indices)
+
+
+def _plot_verwey_fit(ax0, ax1, temps, mags, fit, transitions,
+                     excluded_t_min, excluded_t_max, plot_title=None,
+                     measurement_marker='o', measurement_color='FireBrick',
+                     background_fit_marker='s', background_fit_color='Teal',
+                     magnetite_marker='d', magnetite_color='RoyalBlue',
+                     verwey_marker='*', verwey_color='Pink',
+                     verwey_size=10,
+                     markersize=3.5):
+    """
+    Plot magnetization and dM/dT with the background fit, the magnetite curve
+    and the Verwey transition estimates.
+
+    Parameters
+    ----------
+    ax0, ax1 : matplotlib.axes.Axes
+        Axes for the magnetization and dM/dT plots.
+    temps, mags : pd.Series
+        Measured temperatures and magnetizations.
+    fit : tuple
+        The values returned by calc_verwey_estimate.
+    transitions : list of float
+        Transition temperatures (K) to mark.
+    excluded_t_min, excluded_t_max : float
+        Interval excluded from the background fit, shaded on the dM/dT plot.
+    plot_title : str, optional
+        Title for both plots.
+    Remaining parameters are as in verwey_estimate.
+    """
+    (dM_dT_df, _, _, r_squared, temps_background, temps_dM_dT_background,
+     mgt_dM_dT, dM_dT_polyfit, background_curve_adjusted, mgt_curve) = fit
+    transitions = np.atleast_1d(np.asarray(transitions, dtype=float))
+    if len(transitions) == 1:
+        verwey_label = f'Verwey estimate ({transitions[0]:.1f} K)'
+    else:
+        verwey_label = ('Verwey estimates ('
+                        + ', '.join(f'{t:.1f}' for t in transitions) + ' K)')
+
+    ax0.plot(temps, mags, marker=measurement_marker, markersize=markersize, color=measurement_color,
+             label='measurement')
+    ax0.plot(temps_background, background_curve_adjusted, marker=background_fit_marker, markersize=markersize, color=background_fit_color,
+             label='background fit')
+    ax0.plot(temps_background, mgt_curve, marker=magnetite_marker, markersize=markersize, color=magnetite_color,
+             label='magnetite (meas. minus background)')
+    if len(transitions):
+        ax0.plot(transitions, np.interp(transitions, temps_background, mgt_curve),
+                 verwey_marker, color=verwey_color, markersize=verwey_size,
+                 markeredgecolor='black', markeredgewidth=1, label=verwey_label)
+    ax0.set_ylabel('M (Am$^2$/kg)')
+    ax0.set_xlabel('T (K)')
+    ax0.legend(loc='upper right')
+    ax0.grid(True)
+    ax0.ticklabel_format(axis='y', style='scientific', scilimits=(0,0))
+    if plot_title is not None:
+        ax0.set_title(plot_title)
+
+    ax1.plot(dM_dT_df['T'], dM_dT_df['dM_dT'], marker=measurement_marker, markersize=markersize, color=measurement_color,
+             label='measurement')
+    ax1.plot(temps_dM_dT_background, dM_dT_polyfit, marker=background_fit_marker, markersize=markersize, color=background_fit_color,
+             label='background fit'+ ' (r$^2$ = ' + str(round(r_squared,3)) + ')' )
+    ax1.plot(temps_dM_dT_background, mgt_dM_dT, marker=magnetite_marker, markersize=markersize, color=magnetite_color,
+             label='magnetite (background fit minus measurement)')
+    if len(transitions):
+        ax1.plot(transitions, np.interp(transitions, temps_dM_dT_background, mgt_dM_dT),
+                 verwey_marker, color=verwey_color, markersize=verwey_size,
+                 markeredgecolor='black', markeredgewidth=1, label=verwey_label)
+    rectangle = patches.Rectangle((excluded_t_min, ax1.get_ylim()[0]), excluded_t_max - excluded_t_min,
+                                  ax1.get_ylim()[1] - ax1.get_ylim()[0],
+                                  linewidth=0, edgecolor=None, facecolor='gray',
+                                  alpha=0.3)
+    ax1.add_patch(rectangle)
+    rect_legend_patch = patches.Patch(color='gray', alpha=0.3, label='excluded from background fit')
+    handles, labels = ax1.get_legend_handles_labels()
+    handles.append(rect_legend_patch)  # Add the rectangle legend patch
+    ax1.legend(handles=handles, loc='lower right')
+    ax1.set_ylabel('dM/dT (Am$^2$/kg/K)')
+    ax1.set_xlabel('T (K)')
+    ax1.grid(True)
+    ax1.ticklabel_format(axis='y', style='scientific', scilimits=(0,0))
+    if plot_title is not None:
+        ax1.set_title(plot_title)
+
+
+def verwey_estimate(temps, mags,
                     t_range_background_min=50,
                     t_range_background_max=250,
                     excluded_t_min=75,
@@ -891,11 +1061,20 @@ def verwey_estimate(temps, mags,
                     magnetite_marker='d', magnetite_color='RoyalBlue',
                     verwey_marker='*', verwey_color='Pink',
                     verwey_size=10,
-                    markersize=3.5):
+                    markersize=3.5,
+                    multiple_transitions=False,
+                    min_prominence=0.08,
+                    noise_prominence=4):
     """
     Estimate the Verwey transition temperature and remanence loss of magnetite from MPMS data.
-    Plots the magnetization data, background fit, and resulting magnetite curve, and 
+    Plots the magnetization data, background fit, and resulting magnetite curve, and
     optionally the zero-crossing.
+
+    By default the estimate is the zero crossing of the second derivative at the maximum
+    of the background-subtracted dM/dT. With multiple_transitions=True, every peak of the
+    background-subtracted dM/dT between excluded_t_min and excluded_t_max that meets
+    min_prominence and noise_prominence is returned (see calc_verwey_transitions), so that a sample with more
+    than one Verwey transition (e.g. a double Verwey) is not reduced to its largest peak.
 
     Parameters
     ----------
@@ -937,13 +1116,26 @@ def verwey_estimate(temps, mags,
         Size of the marker used for the Verwey transition estimate. Default is 10.
     markersize : float, optional
         Size of the markers. Default is 3.5.
+    multiple_transitions : bool, optional
+        If True, look for more than one transition within the interval excluded from
+        the background fit and return a list of estimates. Default is False.
+    min_prominence : float, optional
+        With multiple_transitions=True, the smallest prominence of an additional peak,
+        as a fraction of the height of the tallest peak in the excluded interval.
+        Default is 0.08.
+    noise_prominence : float, optional
+        With multiple_transitions=True, the smallest prominence of an additional peak,
+        as a multiple of the noise of the background-subtracted dM/dT outside the
+        excluded interval. Default is 4.
 
     Returns
     -------
-    verwey_estimate : float
-        Estimated Verwey transition temperature.
+    verwey_estimate : float or list of float
+        Estimated Verwey transition temperature. With multiple_transitions=True, a
+        list of transition temperatures (K), lowest first.
     remanence_loss : float
-        Estimated remanence loss.
+        Estimated remanence loss, integrated over the whole magnetite dM/dT curve
+        (all transitions together).
 
     Examples
     --------
@@ -952,64 +1144,51 @@ def verwey_estimate(temps, mags,
     >>> verwey_estimate(temps, mags)
     (75.0, 0.5)
     """
-    dM_dT_df, verwey_estimate, remanence_loss, r_squared, temps_background, temps_dM_dT_background, mgt_dM_dT, dM_dT_polyfit, background_curve_adjusted, mgt_curve = calc_verwey_estimate(temps, mags,
+    fit = calc_verwey_estimate(temps, mags,
                     t_range_background_min=t_range_background_min,
                     t_range_background_max=t_range_background_max,
                     excluded_t_min=excluded_t_min,
                     excluded_t_max=excluded_t_max,
                     poly_deg=poly_deg)
-        
+    verwey_estimate, remanence_loss = fit[1], fit[2]
+    temps_dM_dT_background, mgt_dM_dT = fit[5], fit[6]
+
+    if multiple_transitions:
+        peak_indices = _verwey_peak_indices(temps_dM_dT_background, mgt_dM_dT,
+                                            excluded_t_min, excluded_t_max,
+                                            min_prominence, noise_prominence)
+        crossings = [calc_zero_crossing(temps_dM_dT_background, mgt_dM_dT, peak_index=i)
+                     for i in peak_indices]
+        crossings.sort(key=lambda crossing: crossing[-1])
+        transitions = [float(crossing[-1]) for crossing in crossings]
+    else:
+        transitions = [verwey_estimate]
+
     fig = plt.figure(figsize=(12,5))
     fig.canvas.header_visible = False
     ax0 = fig.add_subplot(1,2,1)
-    ax0.plot(temps, mags, marker=measurement_marker, markersize=markersize, color=measurement_color, 
-             label='measurement')
-    ax0.plot(temps_background, background_curve_adjusted, marker=background_fit_marker, markersize=markersize, color=background_fit_color, 
-             label='background fit')
-    ax0.plot(temps_background, mgt_curve, marker=magnetite_marker, markersize=markersize, color=magnetite_color, 
-             label='magnetite (meas. minus background)')
-    verwey_y_value = np.interp(verwey_estimate, temps_background, mgt_curve)
-    ax0.plot(verwey_estimate, verwey_y_value, verwey_marker, color=verwey_color, markersize=verwey_size,
-         markeredgecolor='black', markeredgewidth=1,
-         label='Verwey estimate' + ' (' + str(round(verwey_estimate,1)) + ' K)')
-    ax0.set_ylabel('M (Am$^2$/kg)')
-    ax0.set_xlabel('T (K)')
-    ax0.legend(loc='upper right')
-    ax0.grid(True)
-    ax0.ticklabel_format(axis='y', style='scientific', scilimits=(0,0))
-    if plot_title is not None:
-        ax0.set_title(plot_title)
-
     ax1 = fig.add_subplot(1,2,2)
-    ax1.plot(dM_dT_df['T'], dM_dT_df['dM_dT'], marker=measurement_marker, markersize=markersize, color=measurement_color, 
-             label='measurement')
-    ax1.plot(temps_dM_dT_background, dM_dT_polyfit, marker=background_fit_marker, markersize=markersize, color=background_fit_color, 
-             label='background fit'+ ' (r$^2$ = ' + str(round(r_squared,3)) + ')' )
-    ax1.plot(temps_dM_dT_background, mgt_dM_dT, marker=magnetite_marker, markersize=markersize, color=magnetite_color, 
-             label='magnetite (background fit minus measurement)')
-    verwey_y_value = np.interp(verwey_estimate, temps_dM_dT_background, mgt_dM_dT)
-    ax1.plot(verwey_estimate, verwey_y_value, verwey_marker, color=verwey_color, markersize=verwey_size,
-         markeredgecolor='black', markeredgewidth=1,
-         label='Verwey estimate' + ' (' + str(round(verwey_estimate,1)) + ' K)')
-    rectangle = patches.Rectangle((excluded_t_min, ax1.get_ylim()[0]), excluded_t_max - excluded_t_min, 
-                                  ax1.get_ylim()[1] - ax1.get_ylim()[0], 
-                                  linewidth=0, edgecolor=None, facecolor='gray', 
-                                  alpha=0.3)
-    ax1.add_patch(rectangle)
-    rect_legend_patch = patches.Patch(color='gray', alpha=0.3, label='excluded from background fit')
-    handles, labels = ax1.get_legend_handles_labels()
-    handles.append(rect_legend_patch)  # Add the rectangle legend patch
-    ax1.legend(handles=handles, loc='lower right')
-    ax1.set_ylabel('dM/dT (Am$^2$/kg/K)')
-    ax1.set_xlabel('T (K)')
-    ax1.grid(True)
-    ax1.ticklabel_format(axis='y', style='scientific', scilimits=(0,0))
-    if plot_title is not None:
-        ax1.set_title(plot_title)
-    
-    if plot_zero_crossing:
-        ax2 = zero_crossing(temps_dM_dT_background, mgt_dM_dT, make_plot=True)
+    _plot_verwey_fit(ax0, ax1, temps, mags, fit, transitions,
+                     excluded_t_min, excluded_t_max, plot_title=plot_title,
+                     measurement_marker=measurement_marker, measurement_color=measurement_color,
+                     background_fit_marker=background_fit_marker, background_fit_color=background_fit_color,
+                     magnetite_marker=magnetite_marker, magnetite_color=magnetite_color,
+                     verwey_marker=verwey_marker, verwey_color=verwey_color,
+                     verwey_size=verwey_size, markersize=markersize)
 
+    if plot_zero_crossing:
+        if multiple_transitions:
+            d2M_dT2 = thermomag_derivative(temps_dM_dT_background, mgt_dM_dT)
+            _plot_zero_crossings(d2M_dT2, [crossing[1:] for crossing in crossings],
+                                 verwey_marker=verwey_marker, verwey_color=verwey_color,
+                                 verwey_size=verwey_size)
+        else:
+            zero_crossing(temps_dM_dT_background, mgt_dM_dT, make_plot=True,
+                          verwey_marker=verwey_marker, verwey_color=verwey_color,
+                          verwey_size=verwey_size)
+
+    if multiple_transitions:
+        return transitions, remanence_loss
     return verwey_estimate, remanence_loss
 
 
@@ -1043,6 +1222,9 @@ def verwey_estimate_interactive(measurements, specimen, method, figsize=(11, 5))
     - The function uses `ipywidgets` for interactive controls and `matplotlib` for visualization.
     - The background fit and excluded temperature ranges can be adjusted using sliders.
     - The polynomial degree of the background fit is also adjustable.
+    - A checkbox looks for more than one transition within the excluded range, keeping
+      peaks whose prominence meets the minimum relative prominence slider and
+      the noise floor (see `calc_verwey_transitions`).
     - A reset button restores the default slider values.
     - The function relies on supporting functions such as `extract_mpms_data_dc`, `thermomag_derivative`, and `calc_verwey_estimate`.
 
@@ -1100,11 +1282,25 @@ def verwey_estimate_interactive(measurements, specimen, method, figsize=(11, 5))
         layout=slider_layout, style=description_style
     )
 
+    multiple_transitions_checkbox = Checkbox(
+        value=False, description='Find multiple transitions',
+        indent=False
+    )
+
+    min_prominence_slider = FloatSlider(
+        value=0.08, min=0.01, max=1.0, step=0.01,
+        description='Minimum Relative Prominence:',
+        disabled=True,
+        layout=slider_layout, style=description_style
+    )
+
     # Function to reset sliders to initial values
     def reset_sliders(b):
         background_temp_range_slider.value = (60, 250)
         excluded_temp_range_slider.value = (75, 150)
         poly_deg_slider.value = 3
+        multiple_transitions_checkbox.value = False
+        min_prominence_slider.value = 0.08
 
     # Create reset button
     reset_button = widgets.Button(description="Reset to Default Values", layout=widgets.Layout(width='200px'))
@@ -1118,6 +1314,8 @@ def verwey_estimate_interactive(measurements, specimen, method, figsize=(11, 5))
         background_temp_range_slider, 
         excluded_temp_range_slider, 
         poly_deg_slider,
+        multiple_transitions_checkbox,
+        min_prominence_slider,
         reset_button
     ])
 
@@ -1136,60 +1334,33 @@ def verwey_estimate_interactive(measurements, specimen, method, figsize=(11, 5))
         excluded_t_min = excluded_temp_range_slider.value[0]
         excluded_t_max = excluded_temp_range_slider.value[1]
         poly_deg = poly_deg_slider.value
+        multiple_transitions = multiple_transitions_checkbox.value
+        min_prominence_slider.disabled = not multiple_transitions
 
         # recalculate verwey estimate
-        dM_dT_df, verwey_estimate, remanence_loss, r_squared, temps_background, temps_dM_dT_background, mgt_dM_dT, dM_dT_polyfit, background_curve_adjusted, mgt_curve = calc_verwey_estimate(temps, mags,
+        fit = calc_verwey_estimate(temps, mags,
                     t_range_background_min=t_range_background_min,
                     t_range_background_max=t_range_background_max,
                     excluded_t_min=excluded_t_min,
                     excluded_t_max=excluded_t_max,
                     poly_deg=poly_deg)
-    
-        ax0.plot(temps, mags, marker='o', markersize=3.5, color='FireBrick', 
-                label='measurement')
-        ax0.plot(temps_background, background_curve_adjusted, marker='s', markersize=3.5, color='Teal', 
-                label='background fit')
-        ax0.plot(temps_background, mgt_curve, marker='d', markersize=3.5, color='RoyalBlue', 
-                label='magnetite (meas. minus background)')
-        verwey_y_value = np.interp(verwey_estimate, temps_background, mgt_curve)
-        ax0.plot(verwey_estimate, verwey_y_value, '*', color='Pink', markersize=10,
-            markeredgecolor='black', markeredgewidth=1,
-            label='Verwey estimate' + ' (' + str(round(verwey_estimate,1)) + ' K)')
-        ax0.set_ylabel('M (Am$^2$/kg)')
-        ax0.set_xlabel('T (K)')
-        ax0.legend(loc='upper right')
-        ax0.grid(True)
-        ax0.ticklabel_format(axis='y', style='scientific', scilimits=(0,0))
-        
-        ax1.plot(dM_dT_df['T'], dM_dT_df['dM_dT'], marker='o', markersize=3.5, color='FireBrick', 
-                label='measurement')
-        ax1.plot(temps_dM_dT_background, dM_dT_polyfit, marker='s', markersize=3.5, color='Teal', 
-                label='background fit'+ ' (r$^2$ = ' + str(round(r_squared,3)) + ')' )
-        ax1.plot(temps_dM_dT_background, mgt_dM_dT, marker='d', markersize=3.5, color='RoyalBlue', 
-                label='magnetite (background fit minus measurement)')
-        verwey_y_value = np.interp(verwey_estimate, temps_dM_dT_background, mgt_dM_dT)
-        ax1.plot(verwey_estimate, verwey_y_value, '*', color='Pink', markersize=10,
-            markeredgecolor='black', markeredgewidth=1,
-            label='Verwey estimate' + ' (' + str(round(verwey_estimate,1)) + ' K)')
-        rectangle = patches.Rectangle((excluded_t_min, ax1.get_ylim()[0]), excluded_t_max - excluded_t_min, 
-                                    ax1.get_ylim()[1] - ax1.get_ylim()[0], 
-                                    linewidth=0, edgecolor=None, facecolor='gray', 
-                                    alpha=0.3)
-        ax1.add_patch(rectangle)
-        rect_legend_patch = patches.Patch(color='gray', alpha=0.3, label='excluded from background fit')
-        handles, labels = ax1.get_legend_handles_labels()
-        handles.append(rect_legend_patch)  # Add the rectangle legend patch
-        ax1.legend(handles=handles, loc='lower right')
-        ax1.set_ylabel('dM/dT (Am$^2$/kg/K)')
-        ax1.set_xlabel('T (K)')
-        ax1.grid(True)
-        ax1.ticklabel_format(axis='y', style='scientific', scilimits=(0,0))
+        if multiple_transitions:
+            transitions = calc_verwey_transitions(fit[5], fit[6],
+                                                  excluded_t_min=excluded_t_min,
+                                                  excluded_t_max=excluded_t_max,
+                                                  min_prominence=min_prominence_slider.value)
+        else:
+            transitions = [fit[1]]
+        _plot_verwey_fit(ax0, ax1, temps, mags, fit, transitions,
+                         excluded_t_min, excluded_t_max)
 
 
     # Attach observers
     background_temp_range_slider.observe(update_plot, names='value')
     excluded_temp_range_slider.observe(update_plot, names='value')
     poly_deg_slider.observe(update_plot, names='value')
+    multiple_transitions_checkbox.observe(update_plot, names='value')
+    min_prominence_slider.observe(update_plot, names='value')
     reset_button.on_click(update_plot)
 
     update_plot()
@@ -1410,31 +1581,38 @@ def thermomag_derivative(temps, mags, drop_first=False, drop_last=False):
     return dM_dT_df
 
 
-def calc_zero_crossing(dM_dT_temps, dM_dT):
+def calc_zero_crossing(dM_dT_temps, dM_dT, peak_index=None):
     """
-    Calculate the temperature at which the second derivative of magnetization with respect to 
-    temperature crosses zero. This value provides an estimate of the peak of the derivative 
+    Calculate the temperature at which the second derivative of magnetization with respect to
+    temperature crosses zero. This value provides an estimate of the peak of the derivative
     curve that is more precise than the maximum value.
 
-    The function computes the second derivative of magnetization (dM/dT) with respect to 
-    temperature, identifies the nearest points around the maximum value of the derivative, 
-    and then calculates the temperature at which this second derivative crosses zero using 
+    The function computes the second derivative of magnetization (dM/dT) with respect to
+    temperature, identifies the nearest points around the maximum value of the derivative,
+    and then calculates the temperature at which this second derivative crosses zero using
     linear interpolation.
 
     Parameters:
         dM_dT_temps (pd.Series): A pandas Series representing temperatures corresponding to
                                  the first derivation of magnetization with respect to temperature.
-        dM_dT (pd.Series): A pandas Series representing the first derivative of 
+        dM_dT (pd.Series): A pandas Series representing the first derivative of
                            magnetization with respect to temperature.
+        peak_index (int, optional): Position of the dM/dT peak to refine. Defaults to None,
+                                    which refines the maximum of dM/dT.
     Returns:
-        float: The estimated temperature at which the second derivative of magnetization 
-               with respect to temperature crosses zero.
+        tuple: The second derivative (pd.DataFrame with columns 'T' and 'dM_dT'), the
+               temperatures and values of the second derivative on either side of the
+               peak, and the estimated temperature at which the second derivative
+               crosses zero (last element).
 
     Note:
-        The function assumes that the input series `dM_dT_temps` and `dM_dT` are related to 
+        The function assumes that the input series `dM_dT_temps` and `dM_dT` are related to
         each other and are of equal length.
-    """    
-    max_dM_dT_temp = dM_dT_temps[dM_dT.idxmax()]
+    """
+    if peak_index is None:
+        max_dM_dT_temp = dM_dT_temps[dM_dT.idxmax()]
+    else:
+        max_dM_dT_temp = dM_dT_temps.iloc[peak_index]
     
     d2M_dT2 = thermomag_derivative(dM_dT_temps, dM_dT)
     d2M_dT2_T_array = d2M_dT2['T'].to_numpy()
@@ -1485,28 +1663,48 @@ def zero_crossing(dM_dT_temps, dM_dT, make_plot=False, xlim=None,
         each other and are of equal length.
     """    
     
-    d2M_dT2, d2M_dT2_T_before, d2M_dT2_before, d2M_dT2_T_after, d2M_dT2_after, zero_cross_temp = calc_zero_crossing(dM_dT_temps, dM_dT)
-    
+    crossing = calc_zero_crossing(dM_dT_temps, dM_dT)
+
     if make_plot:
-        fig = plt.figure(figsize=(12,4))
-        ax0 = fig.add_subplot(1,1,1)
-        ax0.plot(d2M_dT2['T'], d2M_dT2['dM_dT'], '.-', color='purple', label='magnetite (background fit minus measurement)')
-        ax0.plot(d2M_dT2_T_before, d2M_dT2_before, marker='o', markerfacecolor='none', markeredgecolor='red')
-        ax0.plot(d2M_dT2_T_after, d2M_dT2_after, marker='o', markerfacecolor='none', markeredgecolor='red')
+        _plot_zero_crossings(crossing[0], [crossing[1:]], xlim=xlim,
+                             verwey_marker=verwey_marker, verwey_color=verwey_color,
+                             verwey_size=verwey_size)
+
+    return crossing[-1]
+
+
+def _plot_zero_crossings(d2M_dT2, crossings, xlim=None,
+                         verwey_marker='*', verwey_color='Pink', verwey_size=10):
+    """
+    Plot the second derivative of magnetization with one or more zero crossings.
+
+    Parameters:
+        d2M_dT2 (pd.DataFrame): Second derivative, with columns 'T' and 'dM_dT', as
+                                returned first by calc_zero_crossing.
+        crossings (list of tuple): For each crossing, the remaining elements returned by
+                                   calc_zero_crossing: (T_before, d2M_dT2_before, T_after,
+                                   d2M_dT2_after, zero_cross_temp).
+        xlim (tuple, optional): x-axis limits.
+        verwey_marker, verwey_color, verwey_size: Style of the zero-crossing markers.
+    """
+    fig = plt.figure(figsize=(12,4))
+    ax0 = fig.add_subplot(1,1,1)
+    ax0.plot(d2M_dT2['T'], d2M_dT2['dM_dT'], '.-', color='purple', label='magnetite (background fit minus measurement)')
+    for T_before, d2_before, T_after, d2_after, zero_cross_temp in crossings:
+        ax0.plot(T_before, d2_before, marker='o', markerfacecolor='none', markeredgecolor='red')
+        ax0.plot(T_after, d2_after, marker='o', markerfacecolor='none', markeredgecolor='red')
         ax0.plot(zero_cross_temp, 0, verwey_marker, color=verwey_color, markersize=verwey_size, markeredgecolor='black')
         label = f'{zero_cross_temp:.1f} K'
-        ax0.text(zero_cross_temp+2, 0, label, color='black', 
+        ax0.text(zero_cross_temp+2, 0, label, color='black',
                 verticalalignment='center', horizontalalignment='left',
                 bbox=dict(facecolor='white', alpha=0.7, edgecolor='none'))
-        ax0.set_ylabel('d$^2$M/dT$^2$')
-        ax0.set_xlabel('T (K)')
-        ax0.grid(True)
-        ax0.ticklabel_format(axis='y', style='scientific', scilimits=(0,0))
-        if xlim is not None:
-            ax0.set_xlim(xlim)
-        plt.show()
-        
-    return zero_cross_temp
+    ax0.set_ylabel('d$^2$M/dT$^2$')
+    ax0.set_xlabel('T (K)')
+    ax0.grid(True)
+    ax0.ticklabel_format(axis='y', style='scientific', scilimits=(0,0))
+    if xlim is not None:
+        ax0.set_xlim(xlim)
+    plt.show()
 
 
 def goethite_removal(rtsirm_warm_data, 
