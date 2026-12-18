@@ -32,8 +32,8 @@ from playwright.sync_api import expect, sync_playwright
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path[:0] = [ROOT, os.path.join(ROOT, "programs")]
-from pmagpy import magic_metadata as mm  # noqa: E402
-from pmagpy import magic_project as mp  # noqa: E402
+from pmagpy_app_magic_tools import magic_metadata as mm  # noqa: E402
+from pmagpy_app_magic_tools import magic_project as mp  # noqa: E402
 
 DATA = os.path.join(ROOT, "data_files")
 EXAMPLE_FOLDERS = ("convert_2_magic", "iodp_magic", "orientation_magic", "azdip_magic")
@@ -66,7 +66,7 @@ def site_workbook() -> bytes:
 #: runs in this process and in the page: every example through its converter, the tables as text
 CONVERT_ALL = '''
 import contextlib, io, json, os, tempfile
-from pmagpy import convert_registry as reg
+from pmagpy_app_magic_tools import convert_registry as reg
 
 def convert_all(data):
     out = {}

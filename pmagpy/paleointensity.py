@@ -3,7 +3,7 @@ MagIC 3-native core for Thellier-type paleointensity analysis.
 
 This is the UI-independent heart of PmagPy Intensity, the fresh-start
 replacement for ``programs/thellier_gui.py``. It reads a MagIC 3 contribution
-with :mod:`pmagpy.magic_project` (shared with PmagPy Directions), builds one
+with :mod:`pmagpy_app_magic_tools.magic_project` (shared with PmagPy Directions), builds one
 tidy step table and one Arai data set per specimen, computes the full
 Standard Paleointensity Definitions suite with :mod:`pmagpy.pint_stats`,
 applies the anisotropy, non-linear TRM and cooling-rate corrections, averages
@@ -40,9 +40,9 @@ import pandas as pd
 
 import pmagpy.contribution_builder as cb
 import pmagpy.pmag as pmag
-from pmagpy import magic_project as mp
+from pmagpy_app_magic_tools import magic_project as mp
 from pmagpy import pint_stats as ps
-from pmagpy.magic_project import (COORD_GEOGRAPHIC, COORD_SPECIMEN, COORD_TILT, KELVIN_OFFSET, is_null,
+from pmagpy_app_magic_tools.magic_project import (COORD_GEOGRAPHIC, COORD_SPECIMEN, COORD_TILT, KELVIN_OFFSET, is_null,
                                   carry_metadata, is_metadata_column, split_codes, join_codes,
                                   natural_key, to_float, trim_to_model, validate_directory)
 
@@ -1578,7 +1578,7 @@ class PintData:
     """A MagIC 3 contribution prepared for interactive paleointensity analysis.
 
     Attributes:
-        project: the shared :class:`pmagpy.magic_project.MagicProject`.
+        project: the shared :class:`pmagpy_app_magic_tools.magic_project.MagicProject`.
         specimens: ordered dict specimen name -> :class:`PintSpecimen`.
         interpretations: dict specimen -> :class:`Interpretation`.
         criteria: the active :class:`CriteriaSet`.
@@ -2860,11 +2860,11 @@ class PintData:
 
         Only the flags changed in this session are changed, in the file as it
         is (``source``, default the study's own; see
-        :func:`pmagpy.magic_project.write_measurement_flags`), so the rest is
+        :func:`pmagpy_app_magic_tools.magic_project.write_measurement_flags`), so the rest is
         written byte for byte and flags another application wrote are kept.
         Nothing is written, and None returned with the reason in ``warnings``,
         when the file's rows are no longer the rows read
-        (:func:`pmagpy.magic_project.measurement_rows_changed`).
+        (:func:`pmagpy_app_magic_tools.magic_project.measurement_rows_changed`).
         """
         table = self.contribution.tables.get("measurements")
         if table is None:

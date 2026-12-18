@@ -13,7 +13,7 @@ import pytest
 pn = pytest.importorskip("panel")
 
 from pmagpy_panel import datasets  # noqa: E402
-from pmagpy import magic_project as mp  # noqa: E402
+from pmagpy_app_magic_tools import magic_project as mp  # noqa: E402
 from pmagpy_apps import APP, app, convert, download, home, inspector, launch, metadata, upload, validation  # noqa: E402
 from pmagpy_apps.inventory import take_inventory  # noqa: E402
 
@@ -35,7 +35,7 @@ def page_html(tmpl) -> str:
 def small_study(tmp_path) -> str:
     """A MagIC directory with the gaps the Metadata page exists to fill."""
     import pandas as pd
-    from pmagpy import magic_project as mp
+    from pmagpy_app_magic_tools import magic_project as mp
     d = tmp_path / "study"
     d.mkdir()
 
@@ -252,7 +252,7 @@ class TestDownloadFromMagic:
 
     def _dialog(self, session, versions=1):
         from pmagpy.test.test_magic_project import AS_SERVED
-        from pmagpy import magic_project as mp
+        from pmagpy_app_magic_tools import magic_project as mp
         fetched = []
 
         def fetch(magic_id):
@@ -285,7 +285,7 @@ class TestDownloadFromMagic:
 
     def test_a_download_records_where_its_tables_came_from(self, tmp_path):
         import datetime
-        from pmagpy import convert_registry as reg
+        from pmagpy_app_magic_tools import convert_registry as reg
         folder = tmp_path / "Downloaded"
         folder.mkdir()
         session = home.HubSession(str(folder))
@@ -330,7 +330,7 @@ class TestDownloadFromMagic:
                 if os.path.isfile(os.path.join(folder, n))}
 
     def test_into_a_folder_with_tables_it_asks_first_and_a_dated_folder_is_the_default(self, tmp_path):
-        from pmagpy import convert_registry as reg
+        from pmagpy_app_magic_tools import convert_registry as reg
         study = self.study(tmp_path)
         before = self.digest(study)
         session = home.HubSession(study)
@@ -356,7 +356,7 @@ class TestDownloadFromMagic:
         assert dialog.download_btn.name == "Download" and dialog.download_btn.button_type == "success"
 
     def test_replacing_keeps_the_old_tables_in_the_backup(self, tmp_path):
-        from pmagpy import convert_registry as reg
+        from pmagpy_app_magic_tools import convert_registry as reg
         study = self.study(tmp_path)
         before = self.digest(study)
         session = home.HubSession(study)
@@ -563,7 +563,7 @@ class TestConvert:
 
     def test_home_reads_the_conversion_log_left_by_a_script(self, tmp_path):
         """A log written by convert_files outside the hub is provenance all the same."""
-        from pmagpy import convert_registry as reg
+        from pmagpy_app_magic_tools import convert_registry as reg
         d = tmp_path / "study"
         d.mkdir()
         for name in ("measurements", "specimens", "sites"):
@@ -583,7 +583,7 @@ class TestConvert:
 
     def test_home_says_a_contribution_came_from_magic_and_what_was_added(self, tmp_path):
         """The log knows only the files PmagPy added to a downloaded contribution; Home says where the rest came from."""
-        from pmagpy import convert_registry as reg
+        from pmagpy_app_magic_tools import convert_registry as reg
         d = tmp_path / "MagIC_13436"
         d.mkdir()
         for name in ("contribution", "measurements", "specimens", "sites"):
@@ -677,7 +677,7 @@ class TestConvert:
     def test_unpacking_into_a_folder_with_tables_asks_first(self, tmp_path):
         from datetime import date
         from pmagpy.test.test_magic_project import AS_SERVED
-        from pmagpy import convert_registry as reg
+        from pmagpy_app_magic_tools import convert_registry as reg
         lab = tmp_path / "lab"
         lab.mkdir()
         (lab / "magic_contribution_20549.txt").write_text(AS_SERVED)
@@ -725,7 +725,7 @@ class TestConvert:
 
     def test_an_unpacked_contribution_is_worked_on_in_place(self, tmp_path, monkeypatch):
         from pmagpy.test.test_magic_project import AS_SERVED
-        from pmagpy import convert_registry as reg
+        from pmagpy_app_magic_tools import convert_registry as reg
         for var in datasets.OUTPUT_BASE_VARS:
             monkeypatch.delenv(var, raising=False)
         monkeypatch.setenv("PMAGPY_APPS_OUTPUT", str(tmp_path / "PmagPy"))
@@ -811,7 +811,7 @@ def jr6_lab(tmp_path) -> str:
 
 
 def rows(path) -> int:
-    from pmagpy import magic_project as mp
+    from pmagpy_app_magic_tools import magic_project as mp
     return mp.table_rows(str(path))
 
 
@@ -833,7 +833,7 @@ class TestDoorsForWhatTheApplicationsRead:
 
     def test_an_arm_study_gets_none_and_a_thellier_one_keeps_it(self, tmp_path):
         import pandas as pd
-        from pmagpy import magic_project as mp
+        from pmagpy_app_magic_tools import magic_project as mp
         meas = pd.read_csv(os.path.join(MCMURDO, "measurements.txt"), sep="\t", header=1, dtype=str,
                            keep_default_na=False)
         d = tmp_path / "arm"
@@ -873,7 +873,7 @@ class TestConvertAgain:
         assert "skipped, already in these tables: AF.jr6" in view.message.object
         both = rows(os.path.join(d, "measurements.txt"))
         assert both > af
-        from pmagpy import convert_registry as reg
+        from pmagpy_app_magic_tools import convert_registry as reg
         assert [e["files"] for e in reg.read_conversions(d)] == [["AF.jr6"], ["TRM.jr6"]]
         # the same files again: refused, nothing written
         view.files.value = ["AF.jr6", "TRM.jr6"]
@@ -911,7 +911,7 @@ class TestConvertAgain:
         assert session.directory == target and session.inventory.is_magic
         assert f"written into {new}/" in view.message.object and view.run_btn.name == "Convert"
         assert open(os.path.join(d, "measurements.txt")).read() == before          # nothing overwritten
-        from pmagpy import convert_registry as reg
+        from pmagpy_app_magic_tools import convert_registry as reg
         assert reg.read_conversions(target)[0]["files"] == ["TRM.jr6"] and datasets.working_directory(target) == target
         # a second one the same day: -2
         session.load(d)
@@ -924,7 +924,7 @@ class TestConvertAgain:
 
     def test_a_progress_line_arriving_late_does_not_replace_the_result(self, tmp_path, monkeypatch):
         """In the browser the converter's last line ("Combining the tables …") could land after the result."""
-        from pmagpy import convert_registry as reg
+        from pmagpy_app_magic_tools import convert_registry as reg
         queued = []
         monkeypatch.setattr(pn.state, "execute", lambda callback: queued.append(callback))
 
@@ -942,7 +942,7 @@ class TestConvertAgain:
         assert "AF.jr6 converted" in view.message.object and "Combining" not in view.message.object
 
     def test_a_dated_folder_takes_further_batches_from_its_lab_folder(self, tmp_path):
-        from pmagpy import convert_registry as reg
+        from pmagpy_app_magic_tools import convert_registry as reg
         d, session, view = self.first(tmp_path)
         lab_tables = open(os.path.join(d, "measurements.txt")).read()
         view.append.value = False
@@ -974,7 +974,7 @@ class TestConvertAgain:
         assert not [n for n in os.listdir(dated) if n.startswith("MagIC_")]
 
     def test_a_directory_format_converts_only_the_new_files(self, tmp_path):
-        from pmagpy import convert_registry as reg
+        from pmagpy_app_magic_tools import convert_registry as reg
         tdt_dir = os.path.join(os.path.dirname(CIT), "..", "tdt_magic")
         lab = tmp_path / "tdt_lab"
         lab.mkdir()
@@ -1641,7 +1641,7 @@ class TestInspect:
     COL = os.path.join(os.path.dirname(CIT), "..", "col_magic")
 
     def converted(self, tmp_path):
-        from pmagpy import convert_registry as reg
+        from pmagpy_app_magic_tools import convert_registry as reg
         out = tmp_path / "study"
         out.mkdir()
         result = reg.convert_files(reg.FORMATS["col"], [os.path.join(self.COL, "28E.col")], {}, str(out))
@@ -1698,7 +1698,7 @@ class TestInspect:
         ("tdt", [inspector.ONE, inspector.ALL]), ("agm", [inspector.CURVES]), ("vftb", [inspector.CURVES]),
         ("s_magic", [inspector.ANISOTROPY]), ("k15", [inspector.ANISOTROPY]), ("orient", [])])
     def test_every_kind_of_data_has_its_view(self, key, modes, tmp_path):
-        from pmagpy import convert_registry as reg
+        from pmagpy_app_magic_tools import convert_registry as reg
         fmt = reg.FORMATS[key]
         source = os.path.normpath(os.path.join(os.path.dirname(MCMURDO), "..", "convert_2_magic", fmt.examples[0][0]))
         assert reg.convert_files(fmt, [source], fmt.examples[0][1], str(tmp_path)).ok

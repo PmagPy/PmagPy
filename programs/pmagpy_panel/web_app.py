@@ -31,7 +31,7 @@ from typing import Callable, Optional, Tuple
 
 import panel as pn
 
-from pmagpy import magic_upload as mu
+from pmagpy_app_magic_tools import magic_upload as mu
 from . import runtime, shell
 from . import AppInfo, FAMILY_COLOR, text_on
 

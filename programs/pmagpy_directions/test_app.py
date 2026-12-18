@@ -513,7 +513,7 @@ class TestExportView:
 
     def test_criteria_are_opt_in_and_reach_the_written_tables(self, tmp_path):
         from pmagpy_directions.views import ExportView
-        from pmagpy.magic_project import magic_write
+        from pmagpy_app_magic_tools.magic_project import magic_write
         src = tmp_path / "data"
         shutil.copytree(_DMAG, src)
         out = tmp_path / "out"

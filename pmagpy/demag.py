@@ -39,8 +39,8 @@ import pandas as pd
 
 import pmagpy.pmag as pmag
 import pmagpy.contribution_builder as cb
-from pmagpy import magic_project as mp
-from pmagpy.magic_project import (      # shared MagIC 3 project infrastructure
+from pmagpy_app_magic_tools import magic_project as mp
+from pmagpy_app_magic_tools.magic_project import (      # shared MagIC 3 project infrastructure
     PMAGPY_VERSION, Orientation, build_orientation, carry_metadata,
     is_metadata_column, merge_results, trim_to_model, validate_directory,
     display_value, step_label, KELVIN_OFFSET, INTENSITY_COLUMNS,
@@ -110,7 +110,7 @@ EXCLUDED_PROTOCOL_CODES = ("LP-AN-ARM", "LP-AN-TRM", "LP-ARM-AFD", "LP-ARM2-AFD"
 
 
 # ---------------------------------------------------------------------------
-# Small helpers (shared implementations live in pmagpy.magic_project)
+# Small helpers (shared implementations live in pmagpy_app_magic_tools.magic_project)
 # ---------------------------------------------------------------------------
 # ---------------------------------------------------------------------------
 # Data classes
@@ -1553,7 +1553,7 @@ class DemagData:
         (``dir_alpha95`` on a line fit, ``dir_mad_free`` on a Fisher mean)
         does not bite - the rows of the specimens table mix fit types that
         have different statistics, so a blank is read there as "not
-        applicable" (:func:`pmagpy.magic_metadata.passing_rows` with
+        applicable" (:func:`pmagpy_app_magic_tools.magic_metadata.passing_rows` with
         ``blank_fails=False``). A sample or site mean without the statistic
         a DE-SAMP or DE-SITE criterion judges (the alpha95 and k of a mean of
         one specimen) fails it, as in :func:`pmagpy.pmag.grade`.
@@ -1561,7 +1561,7 @@ class DemagData:
         Returns:
             The number of criteria rows judging specimens, samples or sites.
         """
-        from pmagpy import magic_metadata as mm
+        from pmagpy_app_magic_tools import magic_metadata as mm
         self._criteria_cache.clear()
         if criteria is None or len(criteria) == 0:
             self.criteria = None
@@ -1605,7 +1605,7 @@ class DemagData:
         """Which rows of a level's table fail its criterion (all False without criteria)."""
         if self.criteria is None or len(rows) == 0:
             return pd.Series(False, index=rows.index)
-        from pmagpy import magic_metadata as mm
+        from pmagpy_app_magic_tools import magic_metadata as mm
         return ~pmag.rows_passing_criteria(rows, self.criteria, level + "s", criterion=self.CRITERION_NAMES[level],
                                 blank_fails=level != "specimen")
 
@@ -1620,7 +1620,7 @@ class DemagData:
         """
         if self.criteria is None:
             return set()
-        from pmagpy import magic_metadata as mm
+        from pmagpy_app_magic_tools import magic_metadata as mm
         key = tuple((c.specimen, c.name, c.imin, c.imax, c.fit_type) for c in self.components)
         if key not in self._criteria_cache:
             results = self.fit_all(COORD_SPECIMEN)
@@ -2247,13 +2247,13 @@ class DemagData:
         """Write the measurements table with the current good/bad (``quality``) flags.
 
         Only the flags changed in this session are changed in the file, which is
-        otherwise written as it was (:func:`pmagpy.magic_project.write_measurement_flags`);
+        otherwise written as it was (:func:`pmagpy_app_magic_tools.magic_project.write_measurement_flags`);
         ``source`` is the file to start from (default: the study's own). The
         table read when the study was opened is left as it was, so the flags
         remain changes relative to it (and the autosave keeps carrying them).
         Nothing is written, and None returned with the reason in ``warnings``,
         when the file's rows are no longer the rows read
-        (:func:`pmagpy.magic_project.measurement_rows_changed`).
+        (:func:`pmagpy_app_magic_tools.magic_project.measurement_rows_changed`).
         """
         table = self.contribution.tables.get("measurements")
         if table is None:

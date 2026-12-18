@@ -21,11 +21,11 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from pmagpy import magic_project as mp
+from pmagpy_app_magic_tools import magic_project as mp
 from pmagpy import paleointensity as pi
 from pmagpy import pint_stats as ps
 from pmagpy import pmag
-from pmagpy import convert_registry as reg
+from pmagpy_app_magic_tools import convert_registry as reg
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
@@ -975,7 +975,7 @@ class TestPersistence:
 # Data model 2 must never appear (issue #789)
 # ---------------------------------------------------------------------------
 class TestNoDataModel2:
-    MODULES = ("pmagpy.paleointensity", "pmagpy.pint_stats", "pmagpy.magic_project")
+    MODULES = ("pmagpy.paleointensity", "pmagpy.pint_stats", "pmagpy_app_magic_tools.magic_project")
     #: Data Model 2 machinery: not at all, anywhere.
     FORBIDDEN = ("builder2", "validate_upload2", "controlled_vocabularies2",
                  "map_magic", "convert_2_magic2")

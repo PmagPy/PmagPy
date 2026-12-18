@@ -2,7 +2,7 @@
 pmagpy-convert: the converter registry on the command line.
 
 The same source the hub's Convert page is generated from
-(:mod:`pmagpy.convert_registry`) drives one command for every format, so a
+(:mod:`pmagpy_app_magic_tools.convert_registry`) drives one command for every format, so a
 conversion typed in a shell, run from a script and clicked in the app are the
 same call with the same names::
 
@@ -30,8 +30,8 @@ import os
 import sys
 from typing import List, Optional, Sequence
 
-from pmagpy import convert_registry as reg
-from pmagpy.magic_project import removed_note
+from pmagpy_app_magic_tools import convert_registry as reg
+from pmagpy_app_magic_tools.magic_project import removed_note
 
 #: where a replace keeps the tables it replaced, as the applications do
 BACKUP_DIR = "backup_before_pmagpy_apps"

@@ -30,7 +30,7 @@ from matplotlib.patches import FancyArrowPatch
 
 import pmagpy.demag as dc
 from . import geo
-from pmagpy import magic_project as mp
+from pmagpy_app_magic_tools import magic_project as mp
 from pmagpy import pmag
 from pmagpy.pmagplotlib_interactive import NET_COLOR, POINT_EDGE
 from pmagpy_panel.theme import COMPONENT_PALETTE, LAND_COLOR, LAND_EDGE, MEAN_COLOR, OCEAN_COLOR, POINT_FILL, SITE_COLOR

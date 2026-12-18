@@ -17,7 +17,7 @@ import pandas as pd
 import pytest
 
 from pmagpy import paleointensity as pi
-from pmagpy import convert_registry as reg
+from pmagpy_app_magic_tools import convert_registry as reg
 from pmagpy_intensity import tdt_check as tdt
 
 

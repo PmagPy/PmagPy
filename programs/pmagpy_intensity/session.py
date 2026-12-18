@@ -13,7 +13,7 @@ import numpy as np
 import param
 
 import pmagpy.paleointensity as pint
-from pmagpy import magic_project as mp
+from pmagpy_app_magic_tools import magic_project as mp
 from pmagpy import pint_stats as ps
 
 from pmagpy_panel import AppInfo, autosave as guard, datasets, runtime
@@ -650,7 +650,7 @@ class Session(param.Parameterized):
                       only_accepted: bool = False, weighted: bool = False) -> list:
         """Write the MagIC 3 tables to ``output_dir``; returns the paths written.
 
-        All or nothing (:class:`pmagpy.magic_project.StagedExport`): a failure
+        All or nothing (:class:`pmagpy_app_magic_tools.magic_project.StagedExport`): a failure
         part way leaves the output directory as it was. Every file replaced is
         kept in ``backup_before_pmagpy_intensity/previous/``, and in place the
         tables as they were before this application first wrote there are

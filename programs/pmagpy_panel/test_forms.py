@@ -6,7 +6,7 @@ import pytest
 
 pn = pytest.importorskip("panel")
 
-from pmagpy.convert_registry import FORMATS, Field, build_kwargs  # noqa: E402
+from pmagpy_app_magic_tools.convert_registry import FORMATS, Field, build_kwargs  # noqa: E402
 from pmagpy_panel.forms import Form  # noqa: E402
 
 

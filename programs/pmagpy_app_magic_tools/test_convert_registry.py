@@ -12,8 +12,8 @@ import shutil
 import pandas as pd
 import pytest
 
-from pmagpy import convert_registry as reg
-from pmagpy.magic_project import magic_write
+from pmagpy_app_magic_tools import convert_registry as reg
+from pmagpy_app_magic_tools.magic_project import magic_write
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(os.path.dirname(os.path.dirname(HERE)), "data_files", "convert_2_magic")

@@ -2,7 +2,7 @@
 The Upload page: check the tables, build the one file MagIC takes, ask MagIC to validate it.
 
 What Pmag GUI's box 3 and Export menu did. Every step is a call into
-:mod:`pmagpy.magic_upload`; the page's job is to run the slow ones (the
+:mod:`pmagpy_app_magic_tools.magic_upload`; the page's job is to run the slow ones (the
 offline check of a large measurements table, MagIC's validator over the
 network) off the event loop and say what came back — findings by table for
 the offline check, MagIC's own messages with row numbers for the online one.
@@ -21,8 +21,8 @@ from typing import Dict, List
 
 import panel as pn
 
-from pmagpy import magic_metadata as mm
-from pmagpy import magic_upload as mu
+from pmagpy_app_magic_tools import magic_metadata as mm
+from pmagpy_app_magic_tools import magic_upload as mu
 from pmagpy_panel.theme import MUTED_STYLE
 from pmagpy_panel.widgets import LayoutHold
 from .home import CSS, fmt, shorten_home

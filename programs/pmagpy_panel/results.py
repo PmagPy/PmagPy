@@ -6,7 +6,7 @@ puts what was measured or computed on a row of a MagIC table (a specimen's
 hysteresis parameters on ``specimens.txt``, a site's mean anisotropy tensor
 on ``sites.txt``) and the table is written back into the directory it was
 read from. :class:`TableSave` is that step as a button under a view's result:
-it hands the writer to :class:`pmagpy.magic_project.MagicProject`, which
+it hands the writer to :class:`pmagpy_app_magic_tools.magic_project.MagicProject`, which
 copies the original table once into ``backup_before_<app>/`` and writes the
 new one, and records the save two ways — the rows it touched carry the
 application's software tag, and the calls that made them are appended to

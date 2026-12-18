@@ -15,7 +15,7 @@ see how many rows each criterion lets through.
 
 Everything about a column comes from the MagIC 3 data model and its
 controlled vocabularies, both read from the copies bundled with PmagPy
-(:func:`pmagpy.magic_project.data_model`), so nothing here waits on
+(:func:`pmagpy_app_magic_tools.magic_project.data_model`), so nothing here waits on
 earthref.org.
 """
 from __future__ import annotations
@@ -28,7 +28,7 @@ from typing import Dict, Iterable, List, Optional, Tuple
 
 import pandas as pd
 
-from pmagpy import magic_project as mp
+from pmagpy_app_magic_tools import magic_project as mp
 from pmagpy import pmag
 from pmagpy.pmag import CRITERIA_COLUMNS, CRITERIA_TABLES, criterion_mask, split_table_column
 
@@ -714,7 +714,7 @@ def save_table(directory: str, table: str, df: pd.DataFrame, backup: bool = True
     none of its four required cells). The original file is copied into
     ``backup_before_pmagpy_apps/`` the first time it is rewritten. With
     ``keep_protected``, a write-protected file
-    (:func:`pmagpy.magic_project.is_write_protected`) is not replaced:
+    (:func:`pmagpy_app_magic_tools.magic_project.is_write_protected`) is not replaced:
     :class:`ProtectedTableError` says so and nothing is written.
     """
     if keep_protected and mp.is_write_protected(table_path(directory, table)):
@@ -1028,7 +1028,7 @@ class Need:
 def needs(directory: str, problems: Optional[pd.DataFrame] = None) -> List[Need]:
     """What stands between the study and MagIC, one :class:`Need` per table and column.
 
-    The validator's errors (:func:`pmagpy.magic_project.validation_problems`)
+    The validator's errors (:func:`pmagpy_app_magic_tools.magic_project.validation_problems`)
     gathered by column. An undated row fails three rules at once (``age``,
     ``age_low`` and ``age_high`` each stand in for the others): it is one need,
     for ``age``.

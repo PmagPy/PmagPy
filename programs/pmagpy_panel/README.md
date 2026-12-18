@@ -22,7 +22,7 @@ anisotropy applications — is in [HUB_PLAN.md](HUB_PLAN.md).
 | layer | where | rule |
 |---|---|---|
 | science | `pmagpy/demag.py`, and the paleointensity core beside it | no UI import at all; usable from a notebook or a script |
-| MagIC tables | `pmagpy/magic_project.py` | reading, merging and writing contributions: `MagicProject`, `merge_results`, `trim_to_model`, `validate_directory`, taken out of `demag.py`. Shared by both cores; this branch is its home, the intensity branch adopts it from here |
+| MagIC tables | `programs/pmagpy_app_magic_tools/magic_project.py` | reading, merging and writing contributions: `MagicProject`, `merge_results`, `trim_to_model`, `validate_directory`, taken out of `demag.py`. Shared by both cores; this branch is its home, the intensity branch adopts it from here |
 | presentation | `programs/pmagpy_panel/` (**here**) | how a PmagPy Panel application looks and behaves |
 | the application | `programs/<app>/` | only what is specific to that subject: its panes, its plots, its session |
 
@@ -91,7 +91,7 @@ demagnetization step or a Thellier step *is*, it does not belong here.
   `directory`, `status` and `load(path) -> bool`; `require_measurements=False`
   for the hub, which opens empty directories too. Began as Yiming Zhang's on
   the intensity branch.
-* **`forms.py`** — `Form`: widgets generated from `pmagpy.convert_registry.Field`
+* **`forms.py`** — `Form`: widgets generated from `pmagpy_app_magic_tools.convert_registry.Field`
   descriptions and read back as one dict (`values()`, `missing()` for required
   fields left blank). The Convert page is built from it, so a converter added to
   the registry gets its form without any UI code; Orientation will use it for
@@ -138,7 +138,7 @@ contribution file, and no MagIC 3 tables, is described on Home as "MagIC 2.5
 tables, which PmagPy no longer reads — upgrade them with MagIC's own tool
 (https://earthref.org/MagIC/upgrade) and open the result", with no Convert
 offer for them (`Inventory.magic_2_5`; a file is known by its first line,
-`pmagpy.magic_project.is_magic_2_5_file`). 2.5 files beside MagIC 3 tables
+`pmagpy_app_magic_tools.magic_project.is_magic_2_5_file`). 2.5 files beside MagIC 3 tables
 are passed over, not listed as lab files; unpacking a 2.5 contribution file is
 refused, and reading a 2.5 table says the same as Home.
 
@@ -152,13 +152,13 @@ the second; the tables are written all or nothing, and a replace leaves exactly
 the contribution's tables (see below). On a working copy the
 folder offered is the study's own, and a folder that ships with PmagPy is not
 written into. The
-EarthRef calls are in `pmagpy.magic_project` (`find_contributions`,
+EarthRef calls are in `pmagpy_app_magic_tools.magic_project` (`find_contributions`,
 `fetch_contribution`, `unpack_contribution`, `download_contribution`) and work
 from a script too; a download is recorded in the folder's conversion log (see
 below), as the dialog's is:
 
 ```python
-from pmagpy import magic_project as mp
+from pmagpy_app_magic_tools import magic_project as mp
 mp.download_contribution("10.1130/G53450.1", "~/MagIC/Ordovician_Eastern_Laurentia", report=print)
 ```
 
@@ -168,11 +168,11 @@ like, from their content, is only a hint under the selector), the files that for
 is generated from the registry's `fields`. The run
 happens off the event loop; the converters' output sits under the result, and
 Home fills in when the tables are written. Every converter is described once in
-`pmagpy/convert_registry.py` — the function, its keywords, what to ask, an
+`programs/pmagpy_app_magic_tools/convert_registry.py` — the function, its keywords, what to ask, an
 example file — and the same call works from a script:
 
 ```python
-from pmagpy import convert_registry as reg
+from pmagpy_app_magic_tools import convert_registry as reg
 result = reg.convert_files(reg.FORMATS["jr6_jr6"], ["AF.jr6", "TRM.jr6"],
                            {"location": "Negev", "samp_con": "1"}, dir_path="~/MagIC/Negev", report=print)
 result.ok, result.tables      # True, {'measurements': 1154, 'specimens': 98, 'samples': 30, 'sites': 10, 'locations': 1}
@@ -244,7 +244,7 @@ folder that has tables already:
   `magic3/` is such a folder too.
 
 The same registry is a command. `pmagpy-convert` (installed by `setup.py`; or
-`python -m pmagpy.convert_cli`) lists the formats, `pmagpy-convert sio --help`
+`python -m pmagpy_app_magic_tools.convert_cli`) lists the formats, `pmagpy-convert sio --help`
 prints SIO's fields as options — dashes for underscores, `--no-<name>` to turn
 off a flag that defaults on, naming codes and choices spelled out, the shipped
 example as an `Example:` line — and
@@ -258,12 +258,12 @@ pmagpy-convert cit PI47-.sam --samp-con 2 --specnum 1 --append --log
 is the same `convert_files` call the page makes, so it leaves the same tables
 and the same log entry (`--no-record` to leave none; exit 0 converted, 1 the
 conversion failed, 2 bad usage). The older `programs/conversion_scripts/`
-keep their own flags and are untouched. `pmagpy/test/test_convert_cli.py`
+keep their own flags and are untouched. `programs/pmagpy_app_magic_tools/test_convert_cli.py`
 builds a parser for every format and runs SIO, TDT and a failing JR6.
 
 To add an instrument: write its converter in `pmagpy/convert_2_magic.py`, put an
 example file under `data_files/convert_2_magic/`, and register one `Format` —
-`pmagpy/test/test_convert_registry.py` converts every example, and the Convert
+`programs/pmagpy_app_magic_tools/test_convert_registry.py` converts every example, and the Convert
 page offers the format the next time it loads.
 
 ## Starting the second application

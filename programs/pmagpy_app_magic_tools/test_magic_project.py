@@ -1,6 +1,6 @@
-"""Tests for the MagIC download layer in pmagpy.magic_project.
+"""Tests for the MagIC download layer in pmagpy_app_magic_tools.magic_project.
 
-    pytest pmagpy/test/test_magic_project.py -q
+    pytest programs/pmagpy_app_magic_tools/test_magic_project.py -q
 
 Everything runs offline against a small contribution file written here, in the
 shape EarthRef serves (a byte-order mark, CRLF line ends, ``tab delimited``
@@ -12,7 +12,7 @@ import os
 import pandas as pd
 import pytest
 
-from pmagpy import magic_project as mp
+from pmagpy_app_magic_tools import magic_project as mp
 
 CONTRIBUTION = (
     "tab delimited\tcontribution\n"
@@ -182,7 +182,7 @@ class TestTalkingToMagic:
         assert "2 versions; taking the latest" in said[1]
         assert said[-1] == "MagIC contribution 20614 (version 1): 4 tables written."
         assert os.path.exists(tmp_path / "measurements.txt")
-        from pmagpy import convert_registry as reg
+        from pmagpy_app_magic_tools import convert_registry as reg
         (entry,) = reg.read_conversions(str(tmp_path))
         assert entry["format"] == "magic" and entry["files"] == [] and entry["label"] == mp.DOWNLOAD_LABEL
         assert entry["values"] == {"id": 20614, "version": 1, "doi": "10.1029/2025TC009333"}

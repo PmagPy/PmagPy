@@ -2,7 +2,7 @@
 The Validation page: the study's tables as MagIC's validator sees them, at a glance.
 
 Every MagIC table in the directory is checked with the rules of the MagIC
-website, offline (:func:`pmagpy.magic_project.validation_problems`, which runs
+website, offline (:func:`pmagpy_app_magic_tools.magic_project.validation_problems`, which runs
 :mod:`pmagpy.magic_validation`), and the page draws what comes back: the
 problems in MagIC's words, grouped, with the rows they name, and, folded away,
 a line per table (its rows, the rows with errors, the warnings) and a grid of
@@ -23,7 +23,7 @@ from typing import Callable, List, Optional
 import pandas as pd
 import panel as pn
 
-from pmagpy import magic_project as mp
+from pmagpy_app_magic_tools import magic_project as mp
 from pmagpy_panel.theme import MUTED_STYLE
 from pmagpy_panel.widgets import LayoutHold, fold
 from .home import CSS, shorten_home

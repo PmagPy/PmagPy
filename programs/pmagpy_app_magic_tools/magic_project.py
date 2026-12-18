@@ -2049,7 +2049,7 @@ def record_download(directory: str, ref: ContributionRef, tables: list) -> str:
     files, and the contribution's ``id``, ``version`` and reference ``doi`` as
     its values; its ``when`` is the date of the download. Returns the log's path.
     """
-    from pmagpy.convert_registry import record_conversion
+    from pmagpy_app_magic_tools.convert_registry import record_conversion
     values = {"id": ref.id, "version": ref.version, "doi": ref.doi}
     return record_conversion(directory, "magic", [], values=values, label=DOWNLOAD_LABEL,
                              tables={t: table_rows(os.path.join(directory, f"{t}.txt")) for t in tables})

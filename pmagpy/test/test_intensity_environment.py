@@ -24,17 +24,17 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 
 #: everything the new paleointensity work adds to pmagpy
-NEW_MODULES = ("pmagpy.magic_project", "pmagpy.pint_stats", "pmagpy.paleointensity")
+NEW_MODULES = ("pmagpy.pint_stats", "pmagpy.paleointensity")
 #: what setup.py promises will be installed alongside
 DECLARED = {"numpy", "scipy", "matplotlib", "pandas", "pytz", "packaging"}
 #: the standard library and pmagpy's own packages are always fair game
-OURS = {"pmagpy", "pmag_env", "SPD", "programs", "dialogs", "locator"}
+OURS = {"pmagpy", "pmag_env", "SPD", "programs", "dialogs", "locator", "pmagpy_app_magic_tools"}
 
 
 def _run(code: str, env=None):
     environment = dict(os.environ)
     environment.pop("PYTHONPATH", None)
-    environment["PYTHONPATH"] = REPO
+    environment["PYTHONPATH"] = os.pathsep.join([REPO, os.path.join(REPO, "programs")])
     if env:
         environment.update(env)
     return subprocess.run([sys.executable, "-c", textwrap.dedent(code)], cwd=REPO,
@@ -180,8 +180,9 @@ class TestNoLegacyDependency:
         for banned in self.FORBIDDEN_CALLS:
             assert banned not in called, f"{module} calls {banned}"
 
-    def test_the_application_is_free_of_them_too(self):
-        app = os.path.join(REPO, "programs", "pmagpy_intensity")
+    @pytest.mark.parametrize("package", ["pmagpy_intensity", "pmagpy_app_magic_tools"])
+    def test_the_application_is_free_of_them_too(self, package):
+        app = os.path.join(REPO, "programs", package)
         for name in sorted(os.listdir(app)):
             if not name.endswith(".py"):
                 continue

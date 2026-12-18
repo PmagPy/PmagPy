@@ -1,5 +1,5 @@
 """
-pmagpy.magic_upload: the UI-free layer under the hub's Upload page.
+pmagpy_app_magic_tools.magic_upload: the UI-free layer under the hub's Upload page.
 
 A small MagIC directory is built in ``tmp_path`` for every test; MagIC's
 validator is stood in for by a fake response except in one live test that
@@ -11,8 +11,8 @@ import pandas as pd
 import pytest
 
 from pmagpy import ipmag
-from pmagpy import magic_project as mp
-from pmagpy import magic_upload as mu
+from pmagpy_app_magic_tools import magic_project as mp
+from pmagpy_app_magic_tools import magic_upload as mu
 
 
 def write(directory, table, rows):

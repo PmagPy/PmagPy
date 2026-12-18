@@ -25,9 +25,9 @@ from typing import Dict, List, Optional, Tuple
 
 import pandas as pd
 
-from pmagpy.convert_registry import CONVERSION_LOG, FORMATS, conversion_sources, read_conversions, recognise_files
-from pmagpy.magic_project import is_magic_2_5_file
-from pmagpy.magic_upload import is_upload_file
+from pmagpy_app_magic_tools.convert_registry import CONVERSION_LOG, FORMATS, conversion_sources, read_conversions, recognise_files
+from pmagpy_app_magic_tools.magic_project import is_magic_2_5_file
+from pmagpy_app_magic_tools.magic_upload import is_upload_file
 from pmagpy_panel import datasets
 
 # MagIC 3 tables in the order Home lists them; contribution is read but not listed
@@ -249,7 +249,7 @@ def tensor_kind(specimens: Optional[pd.DataFrame]) -> Optional[Kind]:
 def _read_table(path: str, wanted) -> Optional[pd.DataFrame]:
     """A MagIC 3 table (``tab<TAB>name`` on line 1, header on line 2), only the wanted columns."""
     import io
-    from pmagpy.magic_project import decode_table_text
+    from pmagpy_app_magic_tools.magic_project import decode_table_text
     with open(path, "rb") as fh:
         text, _ = decode_table_text(fh.read())        # UTF-8, or the Windows code page Excel saves in
     lines = text.split("\n", 2)

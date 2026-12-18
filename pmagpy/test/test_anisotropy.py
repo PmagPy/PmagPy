@@ -424,7 +424,7 @@ K15 = os.path.join(HERE, "..", "..", "data_files", "convert_2_magic", "k15_magic
 def k15_tables(tmp_path_factory):
     """The k15 example converted by ``k15_magic``: 8 specimens × 15 Kappabridge positions in
     measurements.txt, and the tensors ``pmag.dok15_s`` wrote to specimens.txt."""
-    from pmagpy import convert_registry as reg
+    from pmagpy_app_magic_tools import convert_registry as reg
     d = str(tmp_path_factory.mktemp("k15"))
     result = reg.convert_files(reg.FORMATS["k15"], [K15], {"location": "Trinidad"}, d, record=False)
     assert result.ok, result.message

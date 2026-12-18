@@ -15,9 +15,9 @@ import pytest
 
 pn = pytest.importorskip("panel")
 
-from pmagpy import magic_metadata as mm  # noqa: E402
-from pmagpy import magic_project as mp  # noqa: E402
-from pmagpy import magic_upload as mu  # noqa: E402
+from pmagpy_app_magic_tools import magic_metadata as mm  # noqa: E402
+from pmagpy_app_magic_tools import magic_project as mp  # noqa: E402
+from pmagpy_app_magic_tools import magic_upload as mu  # noqa: E402
 from pmagpy_apps import enrich, web  # noqa: E402
 
 

@@ -69,7 +69,7 @@ jobs:
         continue-on-error: true
         run: |
           set -o pipefail
-          pytest pmagpy -q -p no:cacheprovider 2>&1 | tail -n 40 > "$RUNNER_TEMP/tests.txt"
+          pytest pmagpy programs/pmagpy_app_magic_tools -q -p no:cacheprovider 2>&1 | tail -n 40 > "$RUNNER_TEMP/tests.txt"
 
       - name: Add the test results to the summary
         if: steps.sync.outputs.changed == 'true'
@@ -79,7 +79,7 @@ jobs:
           {
             echo "## Tests"
             echo
-            echo "\`pytest pmagpy\` on the refreshed rules: **$OUTCOME** (the end of its output below)."
+            echo "\`pytest pmagpy programs/pmagpy_app_magic_tools\` on the refreshed rules: **$OUTCOME** (the end of its output below)."
             echo
             echo '```'
             cat "$RUNNER_TEMP/tests.txt"

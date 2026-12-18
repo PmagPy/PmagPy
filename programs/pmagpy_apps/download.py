@@ -6,9 +6,9 @@ the user's own: paste ``20340`` or ``10.1130/G53450.1``, and the contribution's
 tables land in the folder named below, which Home then opens, and the folder's
 conversion log (``pmagpy_conversions.json``) records where they came from: an
 entry of format ``magic`` with the contribution's id, version and reference DOI,
-dated (:func:`pmagpy.magic_project.record_download`). The work —
+dated (:func:`pmagpy_app_magic_tools.magic_project.record_download`). The work —
 finding the contribution for a DOI, fetching the file, unpacking it — is
-:mod:`pmagpy.magic_project`'s; the dialog only runs it off the event loop
+:mod:`pmagpy_app_magic_tools.magic_project`'s; the dialog only runs it off the event loop
 (the server keeps serving while a large contribution comes down) and says what
 is happening.
 
@@ -32,9 +32,9 @@ from urllib.parse import quote
 
 import panel as pn
 
-from pmagpy import magic_project as mp
-from pmagpy.convert_registry import MAGIC_TABLES, NEW_FOLDER, REPLACE, dated_folder, where_choices
-from pmagpy.magic_metadata import BACKUP_DIR
+from pmagpy_app_magic_tools import magic_project as mp
+from pmagpy_app_magic_tools.convert_registry import MAGIC_TABLES, NEW_FOLDER, REPLACE, dated_folder, where_choices
+from pmagpy_app_magic_tools.magic_metadata import BACKUP_DIR
 from pmagpy_panel import datasets, runtime
 from pmagpy_panel.theme import MUTED_STYLE
 
@@ -71,9 +71,9 @@ class DownloadDialog:
     Args:
         session: the hub's session — ``directory``, ``load(path) -> bool``,
             ``status``; its directory is the default destination.
-        fetch: replaces :func:`pmagpy.magic_project.fetch_contribution`; tests
+        fetch: replaces :func:`pmagpy_app_magic_tools.magic_project.fetch_contribution`; tests
             inject one so nothing here touches the network.
-        find: replaces :func:`pmagpy.magic_project.find_contributions` likewise.
+        find: replaces :func:`pmagpy_app_magic_tools.magic_project.find_contributions` likewise.
     """
 
     def __init__(self, session, fetch: Optional[Callable] = None, find: Optional[Callable] = None):

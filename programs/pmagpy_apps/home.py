@@ -28,7 +28,7 @@ from urllib.parse import quote
 import panel as pn
 import param
 
-from pmagpy.magic_project import MAGIC_UPGRADE_URL
+from pmagpy_app_magic_tools.magic_project import MAGIC_UPGRADE_URL
 from pmagpy_panel import app_color, datasets, runtime, text_on
 from pmagpy_panel.chooser import DirectoryChooser
 from pmagpy_panel.widgets import LayoutHold

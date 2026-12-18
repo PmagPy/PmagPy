@@ -15,9 +15,9 @@ import pandas as pd
 
 import pytest
 
-from pmagpy import convert_cli as cli
-from pmagpy import convert_registry as reg
-from pmagpy import magic_project as mp
+from pmagpy_app_magic_tools import convert_cli as cli
+from pmagpy_app_magic_tools import convert_registry as reg
+from pmagpy_app_magic_tools import magic_project as mp
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(os.path.dirname(os.path.dirname(HERE)), "data_files", "convert_2_magic")
@@ -169,5 +169,5 @@ class TestRunning:
     def test_setup_py_installs_the_command(self):
         import ast
         setup_py = os.path.join(os.path.dirname(os.path.dirname(HERE)), "setup.py")
-        assert "'pmagpy-convert=pmagpy.convert_cli:main'" in open(setup_py).read()
+        assert "'pmagpy-convert=pmagpy_app_magic_tools.convert_cli:main'" in open(setup_py).read()
         ast.parse(open(setup_py).read())

@@ -81,7 +81,7 @@ OUTPUT_BASE_VARS = ("PMAGPY_APPS_OUTPUT", "PMAGPY_DIRECTIONS_OUTPUT", "PMAGPY_IN
 WORKING_COPY_MARKER = ".pmagpy_working_copy.json"
 #: the files of a study a working copy takes (MagIC tables, legacy .redo files, session files)
 WORKING_COPY_SUFFIXES = (".txt", ".redo", ".json")
-#: the log PmagPy writes beside the tables it converted (``pmagpy.convert_registry.CONVERSION_LOG``):
+#: the log PmagPy writes beside the tables it converted (``pmagpy_app_magic_tools.convert_registry.CONVERSION_LOG``):
 #: a study that has one is PmagPy's own work, and is worked on in place
 CONVERSION_LOG = "pmagpy_conversions.json"
 #: the table MagIC serves with every contribution, and no converter writes
@@ -185,7 +185,7 @@ def _conversions(directory: str) -> list:
 
 def _since_last_replace(entries: list) -> list:
     """The log entries that account for the tables as they stand: the last one that replaced them and
-    every append since (as ``pmagpy.convert_registry.conversion_sources``)."""
+    every append since (as ``pmagpy_app_magic_tools.convert_registry.conversion_sources``)."""
     kept: list = []
     for entry in entries:
         if not entry.get("append"):
@@ -373,7 +373,7 @@ def _write_marker(target: str, source: str, stamps: Optional[dict] = None, fresh
     """
     import time
     import uuid
-    from pmagpy.magic_project import atomic_write_text
+    from pmagpy_app_magic_tools.magic_project import atomic_write_text
     old = {} if fresh else _read_marker(target)
     marker = {"source": os.path.realpath(source),
               "copied": old.get("copied") or time.strftime("%Y-%m-%dT%H:%M:%S")}
@@ -639,7 +639,7 @@ def remember_recent(path: str, directory: str, limit: int = 12) -> list:
     recent.insert(0, directory)
     recent = recent[:limit]
     try:
-        from pmagpy.magic_project import atomic_write_text
+        from pmagpy_app_magic_tools.magic_project import atomic_write_text
         atomic_write_text(path, json.dumps(recent, indent=1))
     except OSError:
         pass

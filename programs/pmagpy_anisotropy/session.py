@@ -19,7 +19,7 @@ import pandas as pd
 import param
 
 from pmagpy import anisotropy
-from pmagpy.magic_project import MagicProject, natural_key
+from pmagpy_app_magic_tools.magic_project import MagicProject, natural_key
 from pmagpy_panel import AppInfo, datasets
 
 APP = AppInfo(name="PmagPy Anisotropy", app_id="pmagpy_anisotropy", env_prefixes=("PMAGPY_ANISOTROPY_",))

@@ -201,7 +201,7 @@ def tensor_table(specimens: pd.DataFrame, samples: Optional[pd.DataFrame] = None
             orientation[column] = pd.to_numeric(orientation[column], errors='coerce') \
                 if column in orientation.columns else np.nan
 
-    from pmagpy import magic_project as mp
+    from pmagpy_app_magic_tools import magic_project as mp
     own_orientations = mp.specimen_orientation_table(specimens)
 
     wanted = COORDINATES[coordinates]

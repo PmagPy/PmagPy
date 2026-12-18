@@ -2,9 +2,9 @@
 The Convert page: the files in the directory, through one of the registry's converters, into MagIC tables.
 
 Everything about a format — which function, which questions, which files it
-takes — comes from :mod:`pmagpy.convert_registry`; this page only lays the
+takes — comes from :mod:`pmagpy_app_magic_tools.convert_registry`; this page only lays the
 questions out (with :class:`pmagpy_panel.forms.Form`), lets the analyst pick
-the files, and runs :func:`~pmagpy.convert_registry.convert_files` off the
+the files, and runs :func:`~pmagpy_app_magic_tools.convert_registry.convert_files` off the
 event loop while it reports each file. When the tables are written the
 session reloads the directory and Home fills in.
 
@@ -12,13 +12,13 @@ The tables go into the lab folder the analyst chose, beside the files they came
 from -- also when the session is on a working copy of the study
 (:func:`pmagpy_panel.datasets.working_directory`): the page then lists the
 study's own folder and converts into it. On a folder Convert made inside a lab
-folder (``MagIC_<date>/``, :func:`pmagpy.convert_registry.lab_folder`) the page
+folder (``MagIC_<date>/``, :func:`pmagpy_app_magic_tools.convert_registry.lab_folder`) the page
 lists the lab folder's files and converts into that folder's tables, whose log
 says which files are in them already. A folder that already has MagIC tables
 is not overwritten on one click: adding to them leaves out the files its
 conversion log says are in them already (unless the analyst asks for them
 again: what they gave before is then replaced, not added to a second time;
-see ``again`` in :func:`~pmagpy.convert_registry.convert_files`), and converting afresh asks first whether the new tables go into a dated
+see ``again`` in :func:`~pmagpy_app_magic_tools.convert_registry.convert_files`), and converting afresh asks first whether the new tables go into a dated
 folder of their own (``MagIC_<date>/``) or replace the old ones, which are then
 kept in ``backup_before_pmagpy_apps/``. A replace leaves exactly the new tables:
 a MagIC table the conversion (or the unpacked contribution) does not write --
@@ -40,11 +40,11 @@ from typing import Callable, Dict, List, Optional
 
 import panel as pn
 
-from pmagpy import magic_project as mp
-from pmagpy.convert_registry import (FORMATS, MAGIC_TABLES, NEW_FOLDER, REPLACE, SHAPING_FIELDS, Format, already_converted,  # noqa: F401
+from pmagpy_app_magic_tools import magic_project as mp
+from pmagpy_app_magic_tools.convert_registry import (FORMATS, MAGIC_TABLES, NEW_FOLDER, REPLACE, SHAPING_FIELDS, Format, already_converted,  # noqa: F401
                                      convert_files, dated_folder, defaults_used, directory_inputs, lab_folder, log_name,
                                      record_conversion, where_choices, printed_warnings, suggest_naming)
-from pmagpy.magic_metadata import BACKUP_DIR
+from pmagpy_app_magic_tools.magic_metadata import BACKUP_DIR
 from pmagpy_panel import datasets
 from pmagpy_panel.forms import Form
 from pmagpy_panel.theme import MUTED_STYLE
@@ -119,7 +119,7 @@ class ConvertView:
 
     Args:
         session: the hub's session — ``inventory``, ``directory``, ``load(path)``.
-        run: replaces :func:`pmagpy.convert_registry.convert_files`; tests inject one.
+        run: replaces :func:`pmagpy_app_magic_tools.convert_registry.convert_files`; tests inject one.
     """
 
     def __init__(self, session, run: Optional[Callable] = None):
@@ -393,7 +393,7 @@ class ConvertView:
         """Fill in the naming convention and the specimen characters from the chosen files' specimen names.
 
         Only fields the analyst has not set by hand are filled in, and only when the names leave no doubt
-        (:func:`pmagpy.convert_registry.suggest_naming`); the line under the form says what was read.
+        (:func:`pmagpy_app_magic_tools.convert_registry.suggest_naming`); the line under the form says what was read.
         """
         self.naming_note.object = ""
         self._named = set()

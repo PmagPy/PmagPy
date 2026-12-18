@@ -24,7 +24,7 @@ from bokeh.models.widgets.tables import HTMLTemplateFormatter
 import pmagpy.paleointensity as pint
 from pmagpy import pint_stats as ps
 from . import tdt_check as tdt_reader
-from pmagpy import convert_registry as reg
+from pmagpy_app_magic_tools import convert_registry as reg
 
 from pmagpy_panel import code, runtime
 from pmagpy_panel.autosave import COPY_REPLACED, WorkingCopyReplaced
@@ -334,10 +334,10 @@ class DataView(DirectoryChooser):
         files = self._tdt_files()
         if not files:
             return
-        from pmagpy import magic_project as mp
-        from pmagpy.convert_registry import (MAGIC_TABLES, NEW_FOLDER, REPLACE, dated_folder, record_conversion,
+        from pmagpy_app_magic_tools import magic_project as mp
+        from pmagpy_app_magic_tools.convert_registry import (MAGIC_TABLES, NEW_FOLDER, REPLACE, dated_folder, record_conversion,
                                              where_choices)
-        from pmagpy.magic_metadata import BACKUP_DIR
+        from pmagpy_app_magic_tools.magic_metadata import BACKUP_DIR
         lab = self._tdt_lab()
         out, backup = os.path.join(lab, "magic3"), None
         present = [f"{t}.txt" for t in MAGIC_TABLES if os.path.isfile(os.path.join(out, f"{t}.txt"))]
@@ -402,7 +402,7 @@ class DataView(DirectoryChooser):
     def _label_tdt_confirm(self):
         if not self._tdt_confirming:
             return
-        from pmagpy.convert_registry import REPLACE, dated_folder
+        from pmagpy_app_magic_tools.convert_registry import REPLACE, dated_folder
         if self.tdt_where.value == REPLACE:
             self.convert_btn.name, self.convert_btn.button_type = "Confirm: replace the tables", "danger"
         else:

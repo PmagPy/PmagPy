@@ -17,7 +17,7 @@ import pandas as pd
 import pytest
 
 import pmagpy.paleointensity as pint
-from pmagpy import magic_project as mp
+from pmagpy_app_magic_tools import magic_project as mp
 from pmagpy_intensity.session import SESSION_NAME, Session
 from pmagpy_intensity.views import ExportView, SpecimenView
 

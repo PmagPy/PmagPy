@@ -282,7 +282,7 @@ class TestExport:
         assert report
         # the export brings in no problem the study did not have: the study is a measurements
         # table alone (so the specimens' samples are not known), with columns MagIC does not know
-        from pmagpy import magic_project as mp
+        from pmagpy_app_magic_tools import magic_project as mp
         kinds = lambda d: {(t, c, m) for t, c, m, l in zip(*[mp.validation_problems(d)[k] for k in
                                                                ("table", "column", "message", "level")]) if l == "error"}
         new = {k for k in kinds(out) - kinds(src) if not (k[0] == "specimens" and k[1] == "sample")}

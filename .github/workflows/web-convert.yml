@@ -13,6 +13,7 @@ on:
       - 'pmagpy/**'
       - 'programs/pmagpy_apps/**'
       - 'programs/pmagpy_panel/**'
+      - 'programs/pmagpy_app_magic_tools/**'
       - 'setup_scripts/build_web_convert.py'
       - 'setup_scripts/web_convert_requirements.txt'
       - 'setup.py'
@@ -41,7 +42,7 @@ jobs:
           pip install -r setup_scripts/web_convert_requirements.txt
           playwright install --with-deps chromium firefox webkit
       - name: Test the page served from Python
-        run: pytest programs/pmagpy_apps/test_web.py pmagpy/test/test_magic_metadata.py -q
+        run: pytest programs/pmagpy_apps/test_web.py programs/pmagpy_app_magic_tools/test_magic_metadata.py -q
         env:
           PYTHONPATH: .:programs
       - name: Build the site

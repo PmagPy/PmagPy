@@ -17,7 +17,7 @@ intended. Rock magnetism and Anisotropy join by adding them to the edition
   (loading PmagPy, starting the local server) and the window turns into the
   start page a few seconds later.
 * The start page's three doors: open a MagIC directory, convert a folder of
-  measurement files (every converter of `pmagpy.convert_registry`), explore the
+  measurement files (every converter of `pmagpy_app_magic_tools.convert_registry`), explore the
   shipped McMurdo example — which has both demagnetization and Thellier
   experiments, so both applications open on it. A directory's page shows what
   it holds and opens the applications its measurements support; "← PmagPy Apps"

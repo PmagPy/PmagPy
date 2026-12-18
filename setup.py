@@ -23,6 +23,7 @@ app_packages = {
     'pmagpy_intensity': 'programs/pmagpy_intensity',
     'pmagpy_rockmag': 'programs/pmagpy_rockmag',
     'pmagpy_anisotropy': 'programs/pmagpy_anisotropy',
+    'pmagpy_app_magic_tools': 'programs/pmagpy_app_magic_tools',
 }
 packages.extend(app_packages)
 
@@ -134,7 +135,7 @@ setup(
         'console_scripts': [
             'pmagpy=pmagpy:main',
             'pmagpy-apps=pmagpy_apps.launch:main',
-            'pmagpy-convert=pmagpy.convert_cli:main',
+            'pmagpy-convert=pmagpy_app_magic_tools.convert_cli:main',
         ],
     },
 )

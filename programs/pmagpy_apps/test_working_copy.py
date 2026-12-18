@@ -241,14 +241,14 @@ class TestEveryApplicationWorksThere:
 
 def converted(directory, name="lab.dat"):
     """Mark a study as PmagPy's own work: a conversion log beside its tables, as Convert writes."""
-    from pmagpy import convert_registry as reg
+    from pmagpy_app_magic_tools import convert_registry as reg
     reg.record_conversion(directory, "sio", [name], tables={"measurements": 1})
     return directory
 
 
 class TestStudiesAreWorkedOnInPlace:
     def test_the_log_is_the_registry_s(self):
-        from pmagpy import convert_registry as reg
+        from pmagpy_app_magic_tools import convert_registry as reg
         assert datasets.CONVERSION_LOG == reg.CONVERSION_LOG
 
     def test_every_application_opens_the_study_itself(self, study, base, tmp_path):
@@ -306,7 +306,7 @@ class TestStudiesAreWorkedOnInPlace:
     def test_the_tdt_importer_logs_what_it_wrote_and_opens_it_in_place(self, study, base, tmp_path):
         from pmagpy_intensity.session import Session as Intensity
         from pmagpy_intensity.views import DataView
-        from pmagpy import convert_registry as reg
+        from pmagpy_app_magic_tools import convert_registry as reg
         session = Intensity(study)
         view = DataView(session, chooser_available=False)
         lab = tmp_path / "tdt_lab"
@@ -354,7 +354,7 @@ class TestTheTdtImportAsksBeforeReplacing:
 
     def test_again_into_a_new_dated_folder_by_default(self, study, tmp_path):
         from datetime import date
-        from pmagpy import convert_registry as reg
+        from pmagpy_app_magic_tools import convert_registry as reg
         lab = tdt_lab(tmp_path)
         session, view = self.importer(study, lab)
         view._convert_tdt()
@@ -374,7 +374,7 @@ class TestTheTdtImportAsksBeforeReplacing:
         assert view.convert_btn.name == "Convert and open" and not view.tdt_where.visible
 
     def test_or_replacing_with_the_old_tables_kept(self, study, tmp_path):
-        from pmagpy import convert_registry as reg
+        from pmagpy_app_magic_tools import convert_registry as reg
         lab = tdt_lab(tmp_path)
         session, view = self.importer(study, lab)
         view._convert_tdt()
@@ -392,7 +392,7 @@ class TestTheTdtImportAsksBeforeReplacing:
         assert len(reg.read_conversions(str(magic3))) == 2
 
     def test_a_replace_removes_the_tables_the_import_does_not_write(self, study, tmp_path):
-        from pmagpy import convert_registry as reg
+        from pmagpy_app_magic_tools import convert_registry as reg
         lab = tdt_lab(tmp_path)
         session, view = self.importer(study, lab)
         view._convert_tdt()
@@ -423,7 +423,7 @@ class TestContributionsFromMagicAreWorkedOnInPlace:
     also when its tables were unpacked by Convert or lab files were converted into it since."""
 
     def test_a_contribution_file_unpacked_by_convert(self, study, base):
-        from pmagpy import convert_registry as reg
+        from pmagpy_app_magic_tools import convert_registry as reg
         os.remove(os.path.join(study, "contribution.txt"))           # an older file, served without one
         reg.record_conversion(study, "magic", ["magic_contribution_13436.txt"], tables={"measurements": 1},
                               label="MagIC contribution file")
@@ -432,7 +432,7 @@ class TestContributionsFromMagicAreWorkedOnInPlace:
         assert reg.read_conversions(study)[0]["format"] == "magic"             # the log keeps the unpack
 
     def test_a_download_with_lab_files_converted_into_it(self, study, base, tmp_path):
-        from pmagpy import convert_registry as reg
+        from pmagpy_app_magic_tools import convert_registry as reg
         from pmagpy_apps.home import HubSession, ref_html
         from pmagpy_apps.inventory import take_inventory
         assert os.path.isfile(os.path.join(study, "contribution.txt"))         # as MagIC serves every contribution
@@ -442,7 +442,7 @@ class TestContributionsFromMagicAreWorkedOnInPlace:
         assert session.directory == study and "working copy" not in ref_html(take_inventory(study))
 
     def test_tables_a_conversion_replaced_are_pmagpy_s_own(self, study, base):
-        from pmagpy import convert_registry as reg
+        from pmagpy_app_magic_tools import convert_registry as reg
         reg.record_conversion(study, "magic", ["mc.txt"], tables={"measurements": 1})
         reg.record_conversion(study, "jr6_jr6", ["AF.jr6"], tables={"measurements": 9})      # replaced them
         assert not datasets.from_magic(study)

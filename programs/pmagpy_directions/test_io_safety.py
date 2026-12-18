@@ -16,7 +16,7 @@ import pandas as pd
 import pytest
 
 import pmagpy.demag as dc
-import pmagpy.magic_project as mp
+import pmagpy_app_magic_tools.magic_project as mp
 from pmagpy_directions import session as sess
 from pmagpy_directions.session import AUTOSAVE_NAME, Session
 from pmagpy_panel import datasets

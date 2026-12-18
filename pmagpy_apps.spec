@@ -62,8 +62,9 @@ hiddenimports = (
     collect_submodules("panel.models") + collect_submodules("bokeh.models")
     + ["pmagpy_apps", "pmagpy_apps.app", "pmagpy_apps.desktop", "pmagpy_apps.splash",
        "pmagpy_panel", "pmagpy_panel.serve",
-       "pmagpy.demag", "pmagpy.demag_geo", "pmagpy.magic_project", "pmagpy.convert_registry",
-       "pmagpy.convert_2_magic", "pmagpy.paleointensity", "pmagpy.pint_stats", "pmagpy.bicep", "pmagpy.tdt",
+       "pmagpy.demag", "pmagpy_directions.geo", "pmagpy_app_magic_tools.magic_project",
+       "pmagpy_app_magic_tools.convert_registry", "pmagpy.convert_2_magic", "pmagpy.paleointensity",
+       "pmagpy.pint_stats", "pmagpy_intensity.tdt_check",
        "pmag_env", "pmag_env.set_env",
        "scipy.special._ufuncs", "scipy.optimize", "scipy.interpolate", "scipy.stats",
        "pandas._libs.tslibs.timedeltas", "tornado", "markdown"]
@@ -74,7 +75,7 @@ excludes = [
     "wx", "tkinter", "_tkinter", "PyQt5", "PyQt6", "PySide2", "PySide6", "qtpy",
     "IPython", "ipykernel", "ipywidgets", "jupyter", "jupyter_client", "jupyter_core", "notebook",
     "cartopy", "geopandas", "fiona", "pyproj", "shapely", "osgeo", "sklearn", "skimage", "astropy",
-    "playwright", "pytest", "PyInstaller", "cmdstanpy",          # BiCEP's built-in sampler serves the build
+    "playwright", "pytest", "PyInstaller", "cmdstanpy",
     *bundle.EXCLUDE_MODULES,                                    # size: see programs/pmagpy_apps/bundle.py
 ]
 

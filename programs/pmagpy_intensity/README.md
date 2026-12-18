@@ -484,7 +484,7 @@ all_specimen_figures(data, "figures/", fmt="pdf")   # or the whole study at once
 | `pmagpy/pint_stats.py` | the SPD statistics, York regression, curvature, Hext, the corrections. No MagIC, no UI. |
 | `pmagpy/paleointensity.py` | MagIC 3: experiments, interpretations, criteria, grouping, export. |
 | `pmagpy/tdt.py` | ThellierTool files. |
-| `pmagpy/magic_project.py` | the MagIC 3 project layer, shared with PmagPy Directions. |
+| `programs/pmagpy_app_magic_tools/magic_project.py` | the MagIC 3 project layer, shared with PmagPy Directions. |
 
 ---
 

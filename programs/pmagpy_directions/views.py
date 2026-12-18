@@ -15,7 +15,7 @@ import pandas as pd
 import panel as pn
 
 import pmagpy.demag as dc
-from pmagpy import magic_project as mp
+from pmagpy_app_magic_tools import magic_project as mp
 from pmagpy.pmagplotlib_interactive import DecayPlot, StepEqualAreaPlot, ZijderveldPlot
 
 from pmagpy_panel.logger import StepLogger, step_rows, valid_widths

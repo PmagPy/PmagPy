@@ -3,7 +3,7 @@ The Metadata page: the locations, sites, samples, specimens, ages and criteria t
 
 What Pmag GUI's ErMagicBuilder did, on the shell: one table at a time in an
 editable grid whose columns, order, vocabularies and help all come from the
-MagIC data model through :mod:`pmagpy.magic_metadata`. The page adds the rows
+MagIC data model through :mod:`pmagpy_app_magic_tools.magic_metadata`. The page adds the rows
 a table is owed by the table beneath it (a site the samples name but the sites
 table lacks), lets the analyst add columns from the model, fills in what the
 other tables already know (location bounds from the site coordinates, a
@@ -26,7 +26,7 @@ from typing import Dict, List, Optional
 import pandas as pd
 import panel as pn
 
-from pmagpy import magic_metadata as mm
+from pmagpy_app_magic_tools import magic_metadata as mm
 from pmagpy_panel import datasets
 from pmagpy_panel.theme import MUTED_STYLE
 from pmagpy_panel.widgets import LayoutHold
@@ -554,7 +554,7 @@ class MetadataView:
         follow, and show the table as saved.
 
         PmagPy Directions and PmagPy Intensity may have exported into the table since it was shown: only
-        what was changed on this page is written (:func:`pmagpy.magic_metadata.merge_edits`), and the page
+        what was changed on this page is written (:func:`pmagpy_app_magic_tools.magic_metadata.merge_edits`), and the page
         says what was merged and which cells, changed on disk as well, were left as they are there.
         """
         notes = []

@@ -39,11 +39,11 @@ from urllib.parse import parse_qs, quote, urlencode
 
 import panel as pn
 
-from pmagpy import magic_metadata as mm
-from pmagpy import magic_project as mp
-from pmagpy import magic_upload as mu
+from pmagpy_app_magic_tools import magic_metadata as mm
+from pmagpy_app_magic_tools import magic_project as mp
+from pmagpy_app_magic_tools import magic_upload as mu
 from pmagpy import version
-from pmagpy.convert_registry import CONVERSION_LOG, FORMATS, record_conversion
+from pmagpy_app_magic_tools.convert_registry import CONVERSION_LOG, FORMATS, record_conversion
 from pmagpy_panel import AppInfo, runtime, shell, text_on
 from pmagpy_panel.theme import MUTED_STYLE
 from pmagpy_panel.widgets import FileDrop, LayoutHold, LeaveGuard

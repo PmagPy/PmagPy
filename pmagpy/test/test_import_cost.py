@@ -50,8 +50,8 @@ def test_get_curve_still_reaches_the_curvature_code():
 
 def test_convert_registry_defers_the_ipmag_converters():
     """The field-notebook formats live in ipmag (all of pyplot); the registry must not import it to load."""
-    modules = loaded_after("import pmagpy.convert_registry")
-    assert "pmagpy.convert_registry" in modules
+    modules = loaded_after("import pmagpy_app_magic_tools.convert_registry", PYTHONPATH=os.path.join(REPO, "programs"))
+    assert "pmagpy_app_magic_tools.convert_registry" in modules
     assert "pmagpy.ipmag" not in modules and "matplotlib.pyplot" not in modules
 
 

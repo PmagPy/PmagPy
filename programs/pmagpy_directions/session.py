@@ -13,7 +13,7 @@ import numpy as np
 import param
 
 import pmagpy.demag as dc
-from pmagpy import magic_project as mp
+from pmagpy_app_magic_tools import magic_project as mp
 
 from pmagpy_panel import AppInfo, autosave as guard, datasets, runtime
 from pmagpy_panel.theme import ComponentColors
@@ -712,7 +712,7 @@ class Session(param.Parameterized):
         geographic and tilt-corrected rows side by side, as the legacy GUI
         wrote them); ``mean_coord`` selects a single one instead.
 
-        The tables are written all or nothing (:class:`pmagpy.magic_project.StagedExport`):
+        The tables are written all or nothing (:class:`pmagpy_app_magic_tools.magic_project.StagedExport`):
         a failure part way leaves the output directory as it was. Every table
         replaced is kept in ``backup_before_pmagpy_directions/previous/``, and
         when the output directory is the data directory itself the tables as

@@ -16,7 +16,7 @@ import pandas as pd
 import pytest
 
 import pmagpy.demag as dc
-from pmagpy import magic_project as mp
+from pmagpy_app_magic_tools import magic_project as mp
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", ".."))

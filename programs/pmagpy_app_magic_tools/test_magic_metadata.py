@@ -1,5 +1,5 @@
 """
-pmagpy.magic_metadata: the UI-free layer under the hub's Metadata page.
+pmagpy_app_magic_tools.magic_metadata: the UI-free layer under the hub's Metadata page.
 
 Every test builds a small MagIC directory in ``tmp_path`` so the behaviour
 being checked is visible in the test itself; nothing depends on the shipped
@@ -10,9 +10,9 @@ import os
 import pandas as pd
 import pytest
 
-from pmagpy import magic_metadata as mm
+from pmagpy_app_magic_tools import magic_metadata as mm
 from pmagpy import pmag
-from pmagpy import magic_project as mp
+from pmagpy_app_magic_tools import magic_project as mp
 
 
 def write(directory, table, rows):

@@ -16,7 +16,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from pmagpy import magic_project as mp
+from pmagpy_app_magic_tools import magic_project as mp
 from pmagpy import paleointensity as pi
 from pmagpy import pint_stats as ps
 from pmagpy import pmag

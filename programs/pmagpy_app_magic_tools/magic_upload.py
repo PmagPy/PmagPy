@@ -18,7 +18,7 @@ import os
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
-from pmagpy import magic_metadata as mm
+from pmagpy_app_magic_tools import magic_metadata as mm
 
 #: the tables an upload carries, in the order upload_magic writes them (contribution.txt is never uploaded)
 UPLOAD_TABLES = ("locations", "sites", "samples", "specimens", "ages", "measurements", "criteria", "images")

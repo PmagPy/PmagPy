@@ -410,7 +410,7 @@ class TestReduceView:
 
     def test_kappabridge_positions_reduce_as_ams_without_a_baseline(self, tmp_path):
         """A k15 conversion with its specimens.txt taken away: fifteen susceptibilities per specimen."""
-        from pmagpy import convert_registry as reg
+        from pmagpy_app_magic_tools import convert_registry as reg
         k15 = os.path.join(REPO, "data_files", "convert_2_magic", "k15_magic", "k15_example.dat")
         d = str(tmp_path)
         assert reg.convert_files(reg.FORMATS["k15"], [k15], {"location": "Trinidad"}, d, record=False).ok

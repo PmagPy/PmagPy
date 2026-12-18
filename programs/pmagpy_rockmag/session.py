@@ -18,7 +18,7 @@ from typing import Optional
 import pandas as pd
 import param
 
-from pmagpy.magic_project import MagicProject, natural_key
+from pmagpy_app_magic_tools.magic_project import MagicProject, natural_key
 from pmagpy_panel import AppInfo, datasets
 
 APP = AppInfo(name="PmagPy Rock Magnetism", app_id="pmagpy_rockmag", env_prefixes=("PMAGPY_ROCKMAG_",))

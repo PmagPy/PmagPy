@@ -17,7 +17,7 @@ import pytest
 
 from pmagpy import convert_2_magic as convert
 from pmagpy import contribution_builder as cb
-from pmagpy import convert_registry as reg
+from pmagpy_app_magic_tools import convert_registry as reg
 from pmagpy import pmag
 
 

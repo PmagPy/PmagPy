@@ -13,7 +13,7 @@ over the example files in ``data_files/convert_2_magic``.
 
 Nothing here imports a UI. Usable from a notebook::
 
-    from pmagpy import convert_registry as reg
+    from pmagpy_app_magic_tools import convert_registry as reg
     result = reg.convert_files(reg.FORMATS["sio"], ["sio_af_example.dat"],
                                {"codelist": ["AF"], "location": "Hawaii", "specnum": 1},
                                dir_path="my_study")
@@ -385,7 +385,7 @@ def convert_files(fmt: Format, inputs: Sequence[str], values: dict, dir_path: st
     combined (rows concatenated, exact duplicates dropped) into ``dir_path``'s
     ``measurements.txt``, ``specimens.txt`` … — replacing what is there, or adding
     to it when ``append`` is set. The tables are written all or nothing
-    (:class:`~pmagpy.magic_project.StagedExport`): a failure part way leaves the
+    (:class:`~pmagpy_app_magic_tools.magic_project.StagedExport`): a failure part way leaves the
     directory as it was. A conversion that wrote tables is added to
     ``dir_path``'s :data:`CONVERSION_LOG` (:func:`record_conversion`), so the
     directory remembers which files its tables came from (and their size,
@@ -529,7 +529,7 @@ def convert_files(fmt: Format, inputs: Sequence[str], values: dict, dir_path: st
                 say(note)
                 logs.append(note)
         if any(per_table.values()):
-            from pmagpy.magic_project import StagedExport
+            from pmagpy_app_magic_tools.magic_project import StagedExport
             say("Combining the tables …")
             notes: List[str] = []
             with StagedExport(dir_path, backup=backup, originals=True, replace_tables=replace) as stage:
@@ -815,7 +815,7 @@ def _without_reconverted(existing: str, scratch: str, entries: Sequence[dict], a
     gone = old["experiment"].isin(remove)
     if not gone.any():
         return existing, notes, measured(old)
-    from pmagpy.magic_project import magic_write
+    from pmagpy_app_magic_tools.magic_project import magic_write
     kept = os.path.join(scratch, "measurements_before.txt")
     with contextlib.redirect_stdout(io.StringIO()):
         magic_write(kept, old[~gone].replace("", pd.NA), "measurements")
@@ -1238,7 +1238,7 @@ def combine_tables(per_table: Dict[str, List[str]], dir_path: str, replaces: Seq
     files give too, whose earlier rows are kept (:func:`_replace_reconverted`). What the writer had to change (a tab or a line
     break inside a value) is added to ``warnings``.
     """
-    from pmagpy.magic_project import magic_write
+    from pmagpy_app_magic_tools.magic_project import magic_write
     written = {}
     for table, paths in per_table.items():
         if not paths:
@@ -1327,7 +1327,7 @@ def result_columns(table: str) -> List[str]:
     """The columns of ``table`` that hold a result rather than a description: a direction, an intensity, a
     tensor, a hysteresis or remanence parameter, a VGP or pole, and the steps a fit used (the data model's
     groups)."""
-    from pmagpy import magic_metadata as mm
+    from pmagpy_app_magic_tools import magic_metadata as mm
     return [c.name for c in mm.columns(table).values()
             if c.group in RESULT_GROUPS or (c.group or "").startswith("Paleointensity")]
 
@@ -1531,7 +1531,7 @@ def recognise_file(path: str) -> str:
     if text.startswith("tab"):
         if _looks_like_orient(text):
             return "orient"
-        from pmagpy.magic_upload import is_upload_file
+        from pmagpy_app_magic_tools.magic_upload import is_upload_file
         return "magic" if is_upload_file(path) else ""
     lines = [line for line in text.split("\n") if line.strip()]
     if not lines:

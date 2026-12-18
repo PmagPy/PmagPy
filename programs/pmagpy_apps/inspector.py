@@ -39,8 +39,8 @@ import panel as pn
 
 from pmagpy import anisotropy, pmag
 from pmagpy import demag as dc
-from pmagpy import magic_metadata as mm
-from pmagpy import magic_project as mp
+from pmagpy_app_magic_tools import magic_metadata as mm
+from pmagpy_app_magic_tools import magic_project as mp
 from pmagpy.paleointensity import PintData
 from bokeh.models import BasicTickFormatter, ColumnDataSource, HoverTool, LogTicker, LogTickFormatter, TapTool
 from bokeh.plotting import figure

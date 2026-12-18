@@ -42,7 +42,7 @@ own, and how a change in one reaches the others.
                             chooser · datasets · runtime · launch
                                         │
                                         ▼
-   MagIC 3 project          pmagpy/magic_project.py  (805 lines)
+   MagIC 3 project          programs/pmagpy_app_magic_tools/magic_project.py  (805 lines)
                             tables · hierarchy · metadata · merge · validate
                             backup · find and download a contribution
                                         │
@@ -78,7 +78,7 @@ own.
 
 ---
 
-## Layer 1 — `pmagpy/magic_project.py`, shared verbatim
+## Layer 1 — `programs/pmagpy_app_magic_tools/magic_project.py`, shared verbatim
 
 805 lines. The first 535 were extracted from `demag.py` when the second core
 needed them — `demag.py` lost 324 lines and behaves identically — and the rest

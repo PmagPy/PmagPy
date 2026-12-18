@@ -4,7 +4,7 @@ The guided metadata page: the few things an instrument file cannot say, asked fo
 An instrument file knows nothing of the rocks, so every converted study lacks
 the same things: where the sites are, what they are made of, how old they are.
 What the study's own tables can give is filled in without asking
-(:func:`~pmagpy.magic_metadata.complete_from_tables`), each time something is
+(:func:`~pmagpy_app_magic_tools.magic_metadata.complete_from_tables`), each time something is
 saved. The rest is four topics (:data:`TOPICS`) and the methods of the field
 work, with a list that says which are complete, and two ways to give them:
 
@@ -12,14 +12,14 @@ work, with a list that says which are complete, and two ways to give them:
   change is written into every site, or those picked. Sites and locations are
   not told apart: the location is one of the things a site has;
 * *a spreadsheet* with a row per site, matched by name
-  (:func:`~pmagpy.magic_metadata.merge_sheet`), which comes first when there
+  (:func:`~pmagpy_app_magic_tools.magic_metadata.merge_sheet`), which comes first when there
   are several sites.
 
 Values that are not in MagIC's controlled vocabularies, from a site table or
 the files themselves, are listed with the terms most like them, to be replaced
-wherever they stand (:func:`pmagpy.magic_metadata.unknown_terms`).
+wherever they stand (:func:`pmagpy_app_magic_tools.magic_metadata.unknown_terms`).
 
-The validator's own findings (:func:`pmagpy.magic_metadata.needs`) are folded
+The validator's own findings (:func:`pmagpy_app_magic_tools.magic_metadata.needs`) are folded
 away below. Cell-by-cell editing is the Metadata page's (:mod:`.metadata`).
 """
 from __future__ import annotations
@@ -31,8 +31,8 @@ from typing import Callable, Dict, List, Optional
 import pandas as pd
 import panel as pn
 
-from pmagpy import magic_metadata as mm
-from pmagpy.convert_registry import ORIENTATION_CODES, SAMPLING_CODES
+from pmagpy_app_magic_tools import magic_metadata as mm
+from pmagpy_app_magic_tools.convert_registry import ORIENTATION_CODES, SAMPLING_CODES
 from pmagpy_panel.theme import MUTED_STYLE
 from pmagpy_panel.widgets import LayoutHold, fold
 from .home import CSS

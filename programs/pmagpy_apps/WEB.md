@@ -13,13 +13,13 @@ or a form improved for `pmagpy-apps` is improved here too.
 | Step | What it does | Code |
 |---|---|---|
 | 1 Files | Takes lab files, a folder of them, a .zip, MagIC tables, a contribution file, or a .zip saved from the last step | `web.py` |
-| 2 Convert | Every format of `pmagpy.convert_registry`. Recognises the format from the content of the files; when there is no doubt (one format, recognised from content or from an extension no other format uses) it is chosen with its files, otherwise it is named under the selector. The analyst can choose another. After a conversion it points out names that do not seem to be read as they are built (every specimen its own sample and site), and lists the options that shape the tables and were left at their defaults | `convert.py` |
+| 2 Convert | Every format of `pmagpy_app_magic_tools.convert_registry`. Recognises the format from the content of the files; when there is no doubt (one format, recognised from content or from an extension no other format uses) it is chosen with its files, otherwise it is named under the selector. The analyst can choose another. After a conversion it points out names that do not seem to be read as they are built (every specimen its own sample and site), and lists the options that shape the tables and were left at their defaults | `convert.py` |
 | 3 Plot | The data as measured, to see that they were read right before describing them: Zijderveld diagram, net, decay curve and steps of each specimen, the Arai plot of a paleointensity experiment, the whole study at once, hysteresis and thermomagnetic curves, anisotropy tensors. Values that look like a unit read wrongly are named. No fits are made | `inspector.py`, figures in `pmagpy/pmagplotlib_interactive.py` |
 | 4 Metadata | Asks for what an instrument file does not contain, in four topics (location, rock, position, age), in one form that shows existing values and writes changes to all sites or to selected ones. What the study's tables already contain is filled in without asking. A site table (text or Excel, including the FAIR data template) is matched by site name. "Table editor" is the Metadata grid | `enrich.py`, `metadata.py` |
 | 5 Validate | `pmagpy.magic_validation`, the port of MagIC's validator, offline | `validation.py` |
 | 6 Download | The MagIC upload file, or everything in a .zip to carry on with later | `web.py` |
 
-The work behind step 4 has no UI in it and is in `pmagpy.magic_metadata`
+The work behind step 4 has no UI in it and is in `pmagpy_app_magic_tools.magic_metadata`
 (`needs`, `complete_from_tables`, `fill_values`, `read_sheet`, `merge_sheet`),
 for a script or notebook to use as well.
 

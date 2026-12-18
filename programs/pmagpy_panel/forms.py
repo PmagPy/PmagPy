@@ -1,5 +1,5 @@
 """
-Forms generated from :class:`pmagpy.convert_registry.Field` descriptions.
+Forms generated from :class:`pmagpy_app_magic_tools.convert_registry.Field` descriptions.
 
 A converter says what it needs as Fields; this module turns them into widgets
 and reads the widgets back into the plain dict :func:`convert_registry.convert_files`
@@ -17,7 +17,7 @@ The widget for each kind:
   (or a value of the field's own ``choices``, offered first).
 
 A ``choice`` or ``codes`` field with a ``vocabulary`` offers MagIC's controlled
-values for that column (from :mod:`pmagpy.magic_metadata`, which reads the
+values for that column (from :mod:`pmagpy_app_magic_tools.magic_metadata`, which reads the
 vocabularies cached with PmagPy), after its own ``choices``.
 """
 from __future__ import annotations
@@ -26,7 +26,7 @@ from typing import Dict, List, Sequence
 
 import panel as pn
 
-from pmagpy.convert_registry import Field, NAMING_CONVENTIONS
+from pmagpy_app_magic_tools.convert_registry import Field, NAMING_CONVENTIONS
 from .widgets import fold
 
 WIDGET_WIDTH = 300
@@ -135,7 +135,7 @@ class Form:
         return w.value
 
     def values(self) -> Dict[str, object]:
-        """Field name → value, ready for :func:`pmagpy.convert_registry.convert_files`."""
+        """Field name → value, ready for :func:`pmagpy_app_magic_tools.convert_registry.convert_files`."""
         return {name: self.value_of(name) for name in self.widgets}
 
     def missing(self) -> List[str]:
@@ -150,7 +150,7 @@ def _choices(f: Field) -> tuple:
     """The (value, label) pairs a field offers: its own choices, then the vocabulary of its MagIC column."""
     if not f.vocabulary:
         return tuple(f.choices)
-    from pmagpy import magic_metadata as mm
+    from pmagpy_app_magic_tools import magic_metadata as mm
     table, name = f.vocabulary.split(".", 1)
     column = mm.column(table, name)
     own = {value for value, _ in f.choices}
