@@ -455,7 +455,7 @@ class TestDolnpGreatCircles:
         with warnings.catch_warnings():
             warnings.simplefilter('error')
             result = pmag.dolnp(records, 'dir_type')
-        assert_allclose([float(result['dec']), float(result['inc'])], [0., 45.], atol=0.1)
+        assert pmag.angle([float(result['dec']), float(result['inc'])], [0., 45.])[0] < 0.1
         assert_allclose(float(result['R']), 1 + np.sqrt(2), atol=1e-4)
         assert float(result['alpha95']) == 180.
 
