@@ -471,7 +471,7 @@ _register(CriteriaSet(
 _register(CriteriaSet(
     "TTA (modified)", "Paterson, Tauxe, Biggin, Shaar & Jonestrask (2014), Table 2",
     "10.1002/2013GC005135",
-    "TTA with thresholds relaxed to the 95th percentile of ideal single-domain behaviour. "
+    "TTA with thresholds relaxed to the 95th percentile of ideal single-domain behavior. "
     "Paterson et al. also tested adding |k'| <= 0.270, which can be added in the editor.",
     _crit([("n", ">=", 5), ("f", ">=", 0.35), ("beta", "<=", 0.1), ("q", ">=", 5),
            ("MAD_Anc", "<=", 6), ("alpha", "<=", 15), ("dCK", "<=", 7), ("delta_pal", "<=", 10),
@@ -479,7 +479,7 @@ _register(CriteriaSet(
 
 _register(CriteriaSet(
     "TTB (modified)", "Paterson et al. (2014), Table 2", "10.1002/2013GC005135",
-    "TTB with thresholds relaxed to the 99th percentile of ideal single-domain behaviour. "
+    "TTB with thresholds relaxed to the 99th percentile of ideal single-domain behavior. "
     "Paterson et al. also tested adding |k'| <= 0.270, which can be added in the editor.",
     _crit([("n", ">=", 5), ("f", ">=", 0.35), ("beta", "<=", 0.15), ("q", ">=", 0),
            ("MAD_Anc", "<=", 15), ("alpha", "<=", 15), ("dCK", "<=", 9), ("delta_pal", "<=", 18),
@@ -496,7 +496,7 @@ _register(CriteriaSet(
 
 _register(CriteriaSet(
     "PICRIT03 (modified)", "Paterson et al. (2014), Table 2", "10.1002/2013GC005135",
-    "PICRIT-03 with DRAT and CDRAT relaxed to ideal single-domain behaviour.",
+    "PICRIT-03 with DRAT and CDRAT relaxed to ideal single-domain behavior.",
     _crit([("n", ">=", 4), ("f", ">=", 0.35), ("beta", "<=", 0.1), ("q", ">=", 2),
            ("MAD_Anc", "<=", 7), ("n_pTRM", ">=", 3), ("DRAT", "<=", 10), ("CDRAT", "<=", 11)]),
     ()))
@@ -882,7 +882,7 @@ def build_arai(steps: pd.DataFrame, warnings: Optional[list] = None) -> Optional
     # a bad NRM does not stop the analysis: the first good zero-field step
     # normalises instead (issue #170, and Tauxe's comment on it)
     if labels and labels[0] != STEP_NRM and nrm_rows and all(r["quality"] == "b" for r in nrm_rows):
-        notes.append("the NRM step is flagged bad; the first good zero-field step normalises the plot")
+        notes.append("the NRM step is flagged bad; the first good zero-field step normalizes the plot")
 
     # walk the measurement sequence to attach the checks to the state they were
     # measured against

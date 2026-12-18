@@ -10,7 +10,7 @@ MagIC 3-native core:
 
 They are meant to be **one application in two subjects**, not two applications
 that resemble each other: an analyst who has used one should already know how
-the other behaves, and a fix to a shared behaviour should reach both. This
+the other behaves, and a fix to a shared behavior should reach both. This
 package is where that shared part lives, and this file is the contract between
 the two efforts. If you are working on either application — or pointing an
 agent at one — start here. The family is called **PmagPy Apps**; the plan for
@@ -39,7 +39,7 @@ demagnetization step or a Thellier step *is*, it does not belong here.
 ## What is in the toolkit
 
 * **`theme.py`** — the palette, the CSS, Bokeh figure styling, and
-  `ComponentColors`, which keeps a component's colour the same everywhere it
+  `ComponentColors`, which keeps a component's color the same everywhere it
   appears. Also `kpi()`, `SECTION_STYLE`, `lighten()`, `style_figure()`,
   `asset_data_uri()`.
 * **`widgets.py`** — the custom `JSComponent`s: `Splitter` (the vertical
@@ -297,12 +297,12 @@ sys.exit(launch.main(APP, env_prefix="PMAGPY_INTENSITY_", default_port=5101))
 
 Pick a different default port from Directions' 5100 so the two can run at once.
 
-Each application has a colour, kept in `pmagpy_panel.APP_COLORS` by `app_id`
+Each application has a color, kept in `pmagpy_panel.APP_COLORS` by `app_id`
 (Directions `#00A8C8`, Intensity `#F4633A`, Rock magnetism `#A8CF3A`, FORC
 `#FFB627`, Anisotropy `#8E6BBE`); `AppInfo.color` reads it, `shell.template`
-paints the header with it (white or dark text as the colour needs — a light
+paints the header with it (white or dark text as the color needs — a light
 header wants a dark logo, so ship one), and the hub's Analyze door for the
-application is the same colour. Buttons keep the family blue everywhere.
+application is the same color. Buttons keep the family blue everywhere.
 
 `app.py` should expose `build_body(session) -> shell.Body` and a `create_app()`
 that wraps it with `shell.template(body, logo=LOGO, hub_url=runtime.hub_url())`
@@ -324,7 +324,7 @@ These are what make the two feel like one program.
   direction that was worked out rather than measured (the best-fit vector of a
   plane). Derived symbols take the dark edge (`#2b2b2b`); the mean is drawn on
   top of what it averages.
-* **Colour carries identity, not category.** A component keeps its colour in
+* **Color carries identity, not category.** A component keeps its color in
   every table, plot and exported figure (`ComponentColors`).
 * **Layout.** A side column of controls and context, a drag handle, then the
   main pane; only a tab that plots nothing takes the full width. The main pane
@@ -408,7 +408,7 @@ Each of these was found the hard way in Directions; none is obvious.
   filter typed in the browser arrives silently — poll it while the tab is on
   show.
 * **Tabulator turns hovered and selected row text white**, which is unreadable
-  on pale row colours. `TABLE_ROW_CSS` fixes both states.
+  on pale row colors. `TABLE_ROW_CSS` fixes both states.
 * **Assets belong to an application, not to the toolkit.** `asset_data_uri()`
   takes a full path for exactly this reason.
 * **Test the assembly, not only the pieces.** Every piece of the theme was
@@ -445,7 +445,7 @@ python ui_test.py http://localhost:5100/pmagpy_directions screenshots/app
 ```
 
 The browser suite is worth writing for the second application too: it is what
-catches the things unit tests cannot — circularity, drag behaviour, a template
+catches the things unit tests cannot — circularity, drag behavior, a template
 that fails to build. Note that running it leaves a gitignored
 `*_autosave.json` in the data directory; delete it afterwards so a throwaway
 interpretation is not restored on the next load.

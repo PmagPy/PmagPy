@@ -12234,7 +12234,7 @@ COERCIVITY_COMPONENT_LIBRARY = {
         'skew': (-3.0, 1.0),
         'source': 'Roberts (2025) pp. 401, 405-406 (SD Bcr ~75 mT [60-95], '
                   'SD+MD ~45 mT, MD ~24.5 mT; saturates <0.3 T)',
-        'note': 'authigenic ferrimagnetic iron sulphide; SD SFD near-'
+        'note': 'authigenic ferrimagnetic iron sulfide; SD SFD near-'
                 'symmetric and narrow, left-skewed when SP/MD present; '
                 'overlaps magnetite (both saturate <0.3 T)'},
     'pyrrhotite': {
@@ -12416,7 +12416,7 @@ def _format_mT_axis(ax):
 # mineral family (for grouping/colouring the prior library) inferred from the
 # component name, and a colour per family
 _COERCIVITY_FAMILY_COLORS = {
-    'magnetite': '#1f77b4', 'maghemite': '#17becf', 'Fe-sulphide': '#2ca02c',
+    'magnetite': '#1f77b4', 'maghemite': '#17becf', 'Fe-sulfide': '#2ca02c',
     'hematite': '#d62728', 'other': '#7f7f7f'}
 
 
@@ -12427,7 +12427,7 @@ def _coercivity_family(name):
     if name.startswith('maghemite'):
         return 'maghemite'
     if name in ('greigite', 'pyrrhotite'):
-        return 'Fe-sulphide'
+        return 'Fe-sulfide'
     if name.startswith('hematite'):
         return 'hematite'
     return 'other'

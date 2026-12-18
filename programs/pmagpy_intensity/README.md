@@ -5,7 +5,7 @@ Model 3 and on the Standard Paleointensity Definitions. It is the successor to
 `thellier_gui.py`, and it is the paleointensity half of a pair: PmagPy
 Directions does demagnetization, this does intensity, and the two share a
 toolkit so that an analyst who knows one already knows the other. Each
-application in the family has a colour — this one is `#F4633A`, the header you
+application in the family has a color — this one is `#F4633A`, the header you
 see and its door on the PmagPy Apps hub — and they are told apart by that and
 by nothing else, which is the intention.
 
@@ -112,9 +112,9 @@ the pane's width, and no further, so the companions stay beside the Arai plot.
 * **The result block** gives B, its uncertainty, the corrections that were
   applied and the verdict of the active criteria, with the failing statistics
   named.
-* **The Arai plot** colours ZI steps red and IZ steps blue, as the legacy GUI did;
+* **The Arai plot** colors ZI steps red and IZ steps blue, as the legacy GUI did;
   steps outside the interval are drawn paler.
-* **Normalise** rescales the Arai plot by the NRM; **checks** draws the pTRM,
+* **Normalize** rescales the Arai plot by the NRM; **checks** draws the pTRM,
   tail and additivity checks as triangles, squares and diamonds anchored to
   the point they are compared with.
 

@@ -117,7 +117,7 @@ class Session(param.Parameterized):
     criteria_name = param.Selector(default=pint.DEFAULT_CRITERIA,
                                    objects=list(pint.CRITERIA_SETS), doc="active criteria set")
     add_ziggie = param.Boolean(default=False, doc="add Ziggie <= 0.1 to the active criteria")
-    normalize = param.Boolean(default=True, doc="normalise the Arai plot by the NRM")
+    normalize = param.Boolean(default=True, doc="normalize the Arai plot by the NRM")
     show_checks = param.Boolean(default=True, doc="draw pTRM, tail and additivity checks")
     version = param.Integer(default=0, doc="incremented whenever an interpretation or flag changes")
     status = param.String(default="")

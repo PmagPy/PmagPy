@@ -413,8 +413,8 @@ class Session(param.Parameterized):
         if not self.update_component(comp, name=known):
             return False
         same = sum(c.name == known for c in self.data.components) - 1
-        self.status = (f"fit {known}: given the colour of the {same} other {known} fit{'s' if same != 1 else ''} in the study"
-                       if same else f"fit {known}: a new component, coloured {self.color_of(known)}")
+        self.status = (f"fit {known}: given the color of the {same} other {known} fit{'s' if same != 1 else ''} in the study"
+                       if same else f"fit {known}: a new component, colored {self.color_of(known)}")
         return True
 
     def move_nearest_bound(self, comp: dc.Component, index: int) -> str:

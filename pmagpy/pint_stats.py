@@ -966,8 +966,8 @@ def directional_statistics(exp: Experiment, start: int, end: int) -> Dict[str, S
         s["NRM_dev"] = (ok("NRM_dev", math.sin(math.radians(dang)) * float(np.linalg.norm(center))
                            / abs(y_int) * 100.0) if y_int else undefined("NRM_dev", "Y_int is zero"))
     else:
-        s["DANG"] = undefined("DANG", "the centre of mass is at the origin")
-        s["NRM_dev"] = undefined("NRM_dev", "the centre of mass is at the origin")
+        s["DANG"] = undefined("DANG", "the center of mass is at the origin")
+        s["NRM_dev"] = undefined("NRM_dev", "the center of mass is at the origin")
 
     if exp.blab_orient is not None and np.linalg.norm(exp.blab_orient) > 0:
         s["theta"] = ok("theta", _angle(free["direction"], exp.blab_orient))
@@ -1823,7 +1823,7 @@ CATALOG: Dict[str, StatSpec] = dict([
     _spec("w", "w", "Arai fit", "Weighting factor of Prevot et al. (1985).", "w = q / sqrt(n-2)", "",
           SPD14, SPD14_DOI, "int_w", "high", 1),
     _spec("k", "k", "Arai fit", "Signed curvature of the best-fit circle to all the data.",
-          "k = 1/r, signed by the circle centre relative to the data centroid", "",
+          "k = 1/r, signed by the circle center relative to the data centroid", "",
           "Paterson (2011)", "10.1029/2011JB008369", "int_k", "low", 3),
     _spec("k_prime", "k'", "Arai fit", "Curvature of the best-fit circle to the selected segment.",
           "as k, over the selected points only", "", "Paterson (2011)", "10.1029/2011JB008369",
@@ -1853,7 +1853,7 @@ CATALOG: Dict[str, StatSpec] = dict([
           "Z = sum x_i |b~_i - |b|| / |X_int|", "", SPD14, SPD14_DOI, "int_z", "low", 1),
     _spec("Z_star", "Z*", "Arai fit", "Zig-zag parameter of Yu (2012).",
           "Z* = 100 sum x_i |b~_i - |b|| / (|Y_int| (n-1))", "", SPD14, SPD14_DOI, "", "low", 1),
-    _spec("S", "S", "Arai fit", "Goodness of fit minimised by the SMA line (York, 1966).",
+    _spec("S", "S", "Arai fit", "Goodness of fit minimized by the SMA line (York, 1966).",
           "S = sum (y_i - b x_i - Y_int)^2 / (b^2 var_x + var_y)", "", SPD14, SPD14_DOI, "", "low", 2),
     _spec("S_prime", "S'", "Arai fit", "S per degree of freedom; expectation 1.", "S' = S / (n-2)", "",
           SPD14, SPD14_DOI, "", "low", 2),
@@ -1861,7 +1861,7 @@ CATALOG: Dict[str, StatSpec] = dict([
           "Probability that the linear model fits; reject the line at p <= 0.05.",
           "p = 1 - F_chi2(S; n-2)", "", SPD14, SPD14_DOI, "", "high", 3),
     _spec("IZZI_MD", "IZZI_MD", "Arai fit",
-          "Signed zig-zag area of the whole Arai plot (every point but the first), normalised by the "
+          "Signed zig-zag area of the whole Arai plot (every point but the first), normalized by the "
           "length of the ZI curve: positive where IZ lies above ZI, as Shaar et al. (2011) define it "
           "and the legacy Thellier GUI and MagIC's int_z_md values use. The SPD document and its "
           "calibration table give the opposite sign. The legacy GUI computes it over the selected "
@@ -1889,11 +1889,11 @@ CATALOG: Dict[str, StatSpec] = dict([
     _spec("theta", "theta", "Direction", "Angle between the applied field and the NRM direction.",
           "", "deg", SPD14, SPD14_DOI, "int_theta", "", 1),
     _spec("DANG", "DANG", "Direction",
-          "Angle between the free-floating direction and the centre of mass seen from the origin.",
+          "Angle between the free-floating direction and the center of mass seen from the origin.",
           "", "deg", "Tauxe & Staudigel (2004)", "10.1029/2003GC000635", "int_dang", "low", 1),
     _spec("NRM_dev", "NRM dev", "Direction",
           "Offset of the free-floating component from the origin, as a percentage of the NRM.",
-          "NRM_dev = 100 sin(DANG) |centre| / |Y_int|", "%", "Tanaka & Kobayashi (2003)", "",
+          "NRM_dev = 100 sin(DANG) |center| / |Y_int|", "%", "Tanaka & Kobayashi (2003)", "",
           "", "low", 1),
     _spec("gamma", "gamma", "Direction",
           "Angle between the pTRM gained at Tmax and the laboratory field; a quick anisotropy check.",

@@ -487,7 +487,7 @@ class SpecimenView:
                                                      "whole study": "study"})
         self.copy_btn = pn.widgets.Button(name="Copy", width=80)
         self.copy_btn.on_click(self._copy)
-        self.normalize = pn.widgets.Checkbox(name="normalise by NRM", value=True)
+        self.normalize = pn.widgets.Checkbox(name="normalize by NRM", value=True)
         self.show_checks = pn.widgets.Checkbox(name="show checks", value=True)
         self.normalize.link(self.s, value="normalize")
         self.show_checks.link(self.s, value="show_checks")
@@ -1992,7 +1992,7 @@ class BicepView(LazyView):
 
     def _cancel(self, event=None):
         self._cancelled = True
-        self.status.object = f'<div style="{MUTED_STYLE}">cancelling…</div>'
+        self.status.object = f'<div style="{MUTED_STYLE}">canceling…</div>'
 
     def _save(self, event=None):
         result = self.s.bicep_results.get(self.site.value)
@@ -2583,7 +2583,7 @@ directory copies the original tables to a backup folder.
                           "JGR Solid Earth.", "10.1029/2025JB031608"))
             if any(c.key in ("k", "k_prime") for c in criteria.specimen):
                 used.add(("Paterson, G. A. (2011), A simple test for the presence of multidomain "
-                          "behaviour during paleointensity experiments, JGR.",
+                          "behavior during paleointensity experiments, JGR.",
                           "10.1029/2011JB008369"))
             if self.s.bicep_results:
                 used.add((bicep_core.CITATION, bicep_core.DOI))

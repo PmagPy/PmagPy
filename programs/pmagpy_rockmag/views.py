@@ -1529,7 +1529,7 @@ class UnmixingView(BackfieldBase):
                 f'<tbody class="unmix">{head}{"".join(rows)}</tbody></table>')
         notes = [f"r² <b>{stats['r_squared']:.4f}</b>", f"AIC <b>{stats['aic']:.1f}</b>", f"BIC <b>{stats['bic']:.1f}</b>"]
         if not self.result["success"]:
-            notes.append(f"the optimiser did not report convergence: {self.result['message']}")
+            notes.append(f"the optimizer did not report convergence: {self.result['message']}")
         if self.selection is not None:
             chosen = self.selection.loc[self.selection["selected"], "n_components"].iloc[0]
             gains = " · ".join(f"{int(r.n_components)}: {r.rss_improvement_fraction:.1%}"
@@ -1582,7 +1582,7 @@ class ForcView:
                                                      width=170, visible=False)
         self.Bc_max = pn.widgets.FloatSlider(name="Bc max (mT)", start=10, end=500, step=5, value=100, width=180)
         self.Bu_max = pn.widgets.FloatSlider(name="Bu range (± mT)", start=10, end=500, step=5, value=100, width=180)
-        self.color_scale = pn.widgets.RadioButtonGroup(name="Colour scale", options={"1": 1, "2": 2, "3": 3}, value=1,
+        self.color_scale = pn.widgets.RadioButtonGroup(name="Color scale", options={"1": 1, "2": 2, "3": 3}, value=1,
                                                        width=110, button_type="default", margin=(24, 5, 0, 10))
         self.show_contours = pn.widgets.Checkbox(name="contours", value=True, width=90, margin=(28, 5, 0, 10))
         self.do_regrid = pn.widgets.Checkbox(name="regrid", value=False, width=80, margin=(28, 5, 0, 10))
@@ -1788,7 +1788,7 @@ class ForcView:
 
     def panel(self) -> pn.Column:
         return pn.Column(pn.FlexBox(self.experiment, self.smoothing, self.smooth_strength, self.preset, self.smoothing_factor),
-                         pn.FlexBox(self.Bc_max, self.Bu_max, pn.pane.HTML(muted("colour scale"), margin=(28, 0, 0, 10)),
+                         pn.FlexBox(self.Bc_max, self.Bu_max, pn.pane.HTML(muted("color scale"), margin=(28, 0, 0, 10)),
                                 self.color_scale, self.show_contours, self.do_regrid),
                          self.result, pn.Row(self.curves, self.plot), self.code.panel(), sizing_mode="stretch_width")
 

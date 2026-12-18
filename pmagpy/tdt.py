@@ -354,7 +354,7 @@ def _validate_specimen(tdt: TdtFile, specimen: str) -> List[Issue]:
         issues.append(Issue("warning", "no-nrm",
                             "there is no NRM step (a treatment below 50 with code 0)",
                             specimen=specimen,
-                            hint="the first zero-field step will normalise the plot instead"))
+                            hint="the first zero-field step will normalize the plot instead"))
     elif len(nrm_rows) > 1:
         issues.append(Issue("note", "many-nrm", f"{len(nrm_rows)} NRM steps; the first is used",
                             line=nrm_rows[1].line, specimen=specimen))

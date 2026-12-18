@@ -442,7 +442,7 @@ class SpecimenView:
         self.fit_type_sel = pn.widgets.Select(name="Fit type", options=FIT_OPTIONS, value="DE-BFL", width=165, **same)
         self.comp_name = pn.widgets.TextInput(name="Component", value="A", width=75, **same)
         # the colour of the selected fit's name: every fit of that name, on every specimen, follows
-        self.color_pick = pn.widgets.ColorPicker(name="Colour", value="#2b2b2b", width=56)
+        self.color_pick = pn.widgets.ColorPicker(name="Color", value="#2b2b2b", width=56)
         self.color_pick.param.watch(self._on_color_widget, "value")
         self.tmin_sel = pn.widgets.Select(name="Lower bound", options=[], width=100, **same)
         self.tmax_sel = pn.widgets.Select(name="Upper bound", options=[], width=100, **same)
@@ -1442,9 +1442,9 @@ class PolesView(LazyView):
                                                   button_style="outline", stylesheets=[BUTTON_GROUP_CSS])
         # one above the other, each the side column's width: side by side at a fixed width the
         # latitude slider ran past the column's edge, its handle out of sight and out of reach
-        self.lon0 = pn.widgets.FloatSlider(name="centre longitude", start=-180, end=360, step=1, value=0,
+        self.lon0 = pn.widgets.FloatSlider(name="center longitude", start=-180, end=360, step=1, value=0,
                                            sizing_mode="stretch_width")
-        self.lat0 = pn.widgets.FloatSlider(name="centre latitude", start=-90, end=90, step=1, value=90,
+        self.lat0 = pn.widgets.FloatSlider(name="center latitude", start=-90, end=90, step=1, value=90,
                                            sizing_mode="stretch_width")
         self.plot = PoleMapPlot()
         self.plot.on_recentre(self._on_recentre)
@@ -1633,7 +1633,7 @@ class PolesView(LazyView):
         self.download.filename = f"vgps_{self.comp.value}_{dc.COORD_NAMES[self.s.coord]}.pdf"
 
     def _notes(self, hidden):
-        parts = [f'<span style="{MUTED_STYLE}">click a point on the globe to centre it there · open symbols: antipode used</span>']
+        parts = [f'<span style="{MUTED_STYLE}">click a point on the globe to center it there · open symbols: antipode used</span>']
         if hidden:
             parts.append(f'<span style="color:#b45309">{hidden} VGP(s) on the far hemisphere</span>')
         self.notes.object = " · ".join(parts)
@@ -1656,7 +1656,7 @@ class PolesView(LazyView):
         return pn.Column(section("Coordinates"), self.coord,
                          pn.FlexBox(self.comp, pn.Column(section("Level"), self.level, margin=(5, 10, 0, 10))),
                          self.unify, self.invert,
-                         section("Globe centre · click the globe to move it"), self.centre, self.lon0, self.lat0,
+                         section("Globe center · click globe to recenter"), self.centre, self.lon0, self.lat0,
                          self.table_head,
                          pn.pane.HTML(f'<span style="{MUTED_STYLE}">plat/plon = VGP, dec/inc = mean direction. '
                                       'The choice of sites applies to this component, and the exported '

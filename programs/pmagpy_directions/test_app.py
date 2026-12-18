@@ -1064,7 +1064,7 @@ class TestInterpretationsView:
         comp = s.add_component("zz-tmp", 0, 2)
         assert s.rename_component(comp, "MT")
         assert comp.name == "mt" and comp.color == s.color_of("mt")
-        assert "given the colour of the 1 other mt fit" in s.status
+        assert "given the color of the 1 other mt fit" in s.status
 
     def test_the_status_does_not_name_a_deleted_fit_as_current(self, tmp_path):
         s = Session(_DMAG, output_dir=str(tmp_path))

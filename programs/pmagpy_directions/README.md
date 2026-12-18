@@ -17,7 +17,7 @@ pmagpy/test/test_demag.py    core tests (regression against legacy-GUI interpret
 pmagpy/test/test_demag_geo.py
 
 programs/pmagpy_panel/         shared by this application and the paleointensity one
-├── theme.py               colours, CSS, Bokeh figure styling, ComponentColors
+├── theme.py               colors, CSS, Bokeh figure styling, ComponentColors
 ├── widgets.py             the splitters and the hotkey listener (JS components)
 ├── logger.py              the step logger (its columns are demagnetization steps)
 ├── datasets.py            choosing, remembering and validating a MagIC directory
@@ -101,7 +101,7 @@ an earlier build worked on in such a copy offers to bring that copy's work
 into it. Recently opened
 directories are remembered in `~/.pmagpy_directions_recent.json` (override with
 `PMAGPY_DIRECTIONS_RECENT`; the older `DEMAG_*` variable names are still
-honoured). The launcher's default port is `PMAGPY_DIRECTIONS_PORT` (5100).
+honored). The launcher's default port is `PMAGPY_DIRECTIONS_PORT` (5100).
 
 ## What the app does
 
@@ -111,7 +111,7 @@ navigation and the step logger on *Specimen*; an equal-area plot of the fits
 the table lists on *Fits*; the list of plotted fits
 (with *Go to specimen* and good/bad toggling) on *Means*; the plotted
 VGPs on *Poles*; only *Export* uses the full width. It is resizable —
-drag the grey handle between it and the plots (double-click resets it);
+drag the gray handle between it and the plots (double-click resets it);
 the main pane keeps at least 360 px and scrolls sideways below what its
 content wants. Re-laying out the tables and figures is too slow to follow a
 cursor, so the handle works as it does in every PmagPy application: the
@@ -172,7 +172,7 @@ logger and ringed on the Zijderveld (both projections), the net and the
 M/M₀ strip, so one measurement can be followed across the three views; `↑`
 `↓` move the selection, a second click (or a change of specimen) clears it.
 Right click toggles a measurement good/bad (struck through
-and tagged; on every plot a bad step is greyed out — it takes part in no
+and tagged; on every plot a bad step is grayed out — it takes part in no
 fit — and the connecting line joins the good steps either side of it,
 never the bad one). Fits are edited without modes or buttons: with a fit selected,
 clicking a point on the Zijderveld or equal-area plot moves its nearest bound
@@ -184,10 +184,10 @@ over all steps — named with the next free letter and selected, so the next
 taps place its bounds. With no fit selected, two tapped points also make a
 fit. `←` `→` step through specimens.
 Fit types: line, anchored line, line through the origin, plane, Fisher
-mean; the same fit name gets the same colour on every specimen and plot.
-The *Colour* picker beside the name sets that colour for every fit of the
+mean; the same fit name gets the same color on every specimen and plot.
+The *Color* picker beside the name sets that color for every fit of the
 name, and a name typed to match one the study already uses, ignoring case
-and spaces ("MT" for "mt"), takes that spelling and colour, so it is
+and spaces ("MT" for "mt"), takes that spelling and color, so it is
 averaged with the others rather than becoming a component of its own.
 Fit lines carry an arrowhead pointing the way the fitted direction does —
 the vector removed between the bounds (first step minus last, as
@@ -196,21 +196,21 @@ always in both projections (a component whose projection crosses the
 origin, as HJ-14's and SW10-1's low-temperature components in the Swedish
 dikes do), so the head is placed by the direction, never by distance to
 the origin. On the equal-area plot the fitted direction is a star in the
-component's colour, filled on the lower hemisphere and hollow when the
+component's color, filled on the lower hemisphere and hollow when the
 vector points up.
 Step labels are thinned automatically where symbols pile up ("auto"), or
 shown for every step / none. The current fit's steps are tinted in the
 logger, its line is drawn on the Zijderveld diagram, its direction (or great
-circle) on the equal-area plot, and rings in its colour mark its first and
+circle) on the equal-area plot, and rings in its color mark its first and
 last step on the Zijderveld diagram (both projections) and on the M/M₀
 curve. The fit controls and the single table of fits (dec, inc, MAD,
 DANG, α95, n, quality; click a row to select a fit) sit under the plots;
-only the selected fit's row is tinted in its colour and bold, the others
-keep a stripe of their colour on white.
+only the selected fit's row is tinted in its color and bold, the others
+keep a stripe of their color on white.
 
 The *Higher-level means* card puts the specimen among its sample, site or
 location, as the legacy GUI's fourth plot did: every good fit of the group
-on a net in its component's colour, the current fit in a darker shade of it (a
+on a net in its component's color, the current fit in a darker shade of it (a
 ring would cover the neighbours it is judged against), the mean of each
 component under the chosen statistic (Fisher, by polarity, Bingham) with
 its α95 (or η/ζ), and a compact table of those means (dec, inc, α95, k, n
@@ -254,17 +254,17 @@ Fisher mean of the raw set), so it does not depend on how many sites are
 reversed; inverted VGPs are drawn open. The axis points at the majority,
 so *flip polarity* reports the antipodes instead (VGPs, pole, paleolatitude
 sign and the location mean direction); the choice carries into the Means
-tab, the PDF map and the locations export. Centre the globe on the pole, the
+tab, the PDF map and the locations export. Center the globe on the pole, the
 sites, either geographic pole or a chosen point — click a point on the globe,
-or drag the centre longitude / latitude sliders, which turn the globe as they
-move (either one switches the centre to *custom*).
+or drag the center longitude / latitude sliders, which turn the globe as they
+move (either one switches the center to *custom*).
 VGPs on the far hemisphere are counted. The same map downloads as PDF.
 
 A pole is a location: the collection of the sites it includes. The side
 table lists every site with a VGP for the component, ticked when it is in
 the pole; untick one (the clasts of a conglomerate test, say) and the pole,
 the globe and the location's mean direction are recomputed from the sites
-still ticked, the row staying in the list, greyed. The choice belongs to the
+still ticked, the row staying in the list, grayed. The choice belongs to the
 component, holds in every coordinate system, is kept with the session, and
 is documented on export by the location row itself: its `sites` lists the
 sites chosen, `dir_n_sites` and `pole_n_sites` count them, and its
@@ -286,11 +286,11 @@ thermal bound on an AF specimen) is skipped and said so, as is a rename
 that would give a specimen two fits of one name. Clicking a row draws that
 fit's specimen in the side column's orthogonal (Zijderveld) plot, its
 bounds ringed, so fits can be reviewed down the table without leaving it.
-One colour picker per fit name:
-fits with the same name share a colour everywhere (logger, plots, tables,
+One color picker per fit name:
+fits with the same name share a color everywhere (logger, plots, tables,
 exported figures), and the choice is kept in the `.redo` file.
 The side column plots what the table shows on an equal-area net, in the
-fits' own colours: the rows ticked for a bulk action, or — with none
+fits' own colors: the rows ticked for a bulk action, or — with none
 ticked — every fit the header filters leave listed, so that filtering by
 site or component draws that set as you type. Planes are drawn as great
 circles and fits flagged bad are left out, both reported under the net.
@@ -359,7 +359,7 @@ in order: that autosave (one that cannot be read is renamed
 `*.unreadable-<time>` and set aside; one that holds no fits is passed over);
 then `specimens.txt`, and only when it holds no interpretations the legacy `demag_gui.redo` (as the legacy Demag GUI reads `specimens.txt`, not its `.redo`, on opening a study). The
 status line says which was used and names the other sources present. The
-legacy `.redo` format (specimen, fit type, bounds in K or T, name, colour,
+legacy `.redo` format (specimen, fit type, bounds in K or T, name, color,
 flag) is still written on export (`pmagpy_directions.redo`) and read by
 *Load .redo*, which changes nothing unless the file holds fits of this study.
 
@@ -385,14 +385,14 @@ source's other tables so that it is a complete contribution.
 
 `publication.py` follows Slotznick et al. (2023) and Fairchild
 et al. (2017): open circles (horizontal projection) and squares (vertical)
-joined by thin lines, least-squares fits as translucent coloured bands with
+joined by thin lines, least-squares fits as translucent colored bands with
 an arrowhead pointing away from the origin and the component name beside
 them, step labels thinned where they pile up (and kept clear of the
 origin), `N, Up` / `S, Down` / `E` / `W` axis labels, the NRM, coordinate
 system and "divisions are 10⁻ⁿ Am²" note as a title block, a
 "vector component symbols" legend, an equal-area panel with the fitted
 directions (lower hemisphere filled, upper open) and an M/NRM curve with a
-labelled bracket over the steps of every fit. The default *panel* layout
+labeled bracket over the steps of every fit. The default *panel* layout
 puts the two small plots beside the diagram so nothing ever overlaps; the
 *inset* layout reproduces the papers' compact style. `directions_figure`
 draws the "directions for all specimens" nets with the component title and
@@ -443,7 +443,7 @@ dec/inc/MAD/n.
 | dataset | interpretations | result |
 |---|---|---|
 | `data_files/3_0/McMurdo` (AF + thermal, lines + planes) | 992 | 992/992 identical |
-| Fairchild et al. 2017 (thermal, LT-LT-Z, bedding tilt, 440 `quality=b` rows) | 926 × 3 coordinate systems | identical, except fits whose bounds enclose a `b`-flagged step: the legacy v3 path ignored `quality`, the core honours it |
+| Fairchild et al. 2017 (thermal, LT-LT-Z, bedding tilt, 440 `quality=b` rows) | 926 × 3 coordinate systems | identical, except fits whose bounds enclose a `b`-flagged step: the legacy v3 path ignored `quality`, the core honors it |
 | `data_files/dmag_magic` | 330 | 84 % identical; the residuals are one step at a bound and trace to defects in the example file (see below) |
 
 Fairchild's `demag_last_session.redo` re-imports to the same bounds as its
@@ -518,7 +518,7 @@ Worth knowing before relying on the app:
 * **Not yet carried over from the legacy GUI:** the ages dialog (the hub's
   Metadata page covers it), `images.txt` records, auto-interpretation and
   LSQ import.
-* **The polarity modes are not labelled normal and reversed.** Which mode is
+* **The polarity modes are not labeled normal and reversed.** Which mode is
   which follows from the polarity of its VGP, not from the directions — in
   the southern hemisphere normal polarity is the steeply *negative* mode, as
   McMurdo shows. The modes are reported largest first; the Poles tab settles

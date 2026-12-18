@@ -751,7 +751,7 @@ def _run_mcmc(specimens, result, draws, warmup, chains, seed, sigma_b_prior_sd,
         for it in range(n_iter):
             if cancel is not None and cancel():
                 result.warnings.append(
-                    f"cancelled during chain {chain + 1} after {it} of {n_iter} steps")
+                    f"canceled during chain {chain + 1} after {it} of {n_iter} steps")
                 cancelled = True
                 break
             sigma_b = math.exp(log_sigma_b)

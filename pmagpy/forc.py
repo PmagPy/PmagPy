@@ -5541,18 +5541,18 @@ def get_forc_cmap(color_scale_version=1):
                 return getattr(cmc, matches[0])
         if cmc is None and name.lower() in _CRAMERI_NAMES:
             warnings.warn(
-                f"The {name!r} colour scale needs the optional cmcrameri package "
+                f"The {name!r} color scale needs the optional cmcrameri package "
                 "(conda install -c conda-forge cmcrameri); using 'RdBu' instead.",
                 RuntimeWarning, stacklevel=2)
             return plt.get_cmap("RdBu_r")
-        raise ValueError(f"Unknown colour scale {color_scale_version!r}; use 1, 2, 3, "
-                         "'RdBu', 'vik', a matplotlib colour map or its name, or the "
-                         "name of a Crameri colour map.")
+        raise ValueError(f"Unknown color scale {color_scale_version!r}; use 1, 2, 3, "
+                         "'RdBu', 'vik', a matplotlib color map or its name, or the "
+                         "name of a Crameri color map.")
     try:
         fn = FORC_CMAP_REGISTRY[int(color_scale_version)]
     except (KeyError, TypeError, ValueError):
         raise ValueError(f"color_scale_version must be one of "
-                         f"{sorted(FORC_CMAP_REGISTRY)}, a colour map or its name; "
+                         f"{sorted(FORC_CMAP_REGISTRY)}, a color map or its name; "
                          f"got {color_scale_version!r}.") from None
     return fn()
 

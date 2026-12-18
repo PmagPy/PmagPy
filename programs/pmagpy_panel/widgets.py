@@ -379,7 +379,7 @@ class LayoutHold(JSComponent):
     """
 
     begin = param.Integer(default=0, doc="bumped first in a batch: layout requests are collected from here")
-    end = param.Integer(default=0, doc="bumped last in a batch: the collected requests are honoured, once")
+    end = param.Integer(default=0, doc="bumped last in a batch: the collected requests are honored, once")
 
     _by_document: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
     _without_document: Optional["LayoutHold"] = None
