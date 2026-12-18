@@ -195,3 +195,35 @@ class TestStudy:
         assert pim.group_means(results, "site").empty
         listed = pim.group_means(results, "site", include_rejected=True).iloc[0]
         assert not listed["passed"] and listed["n_accepted"] == 0 and listed["n"] == 3
+
+
+class TestRows:
+    def test_specimen_rows_give_the_interpretations_back(self, tmp_path):
+        path, name, truth = corrections_study(tmp_path, "atrm")
+        specimens, aux = study(path)
+        spec = specimens[name]
+        res = pim.specimen_result(spec, 2, spec.arai.n - 1, anisotropy=aux["anisotropy"][name])
+        rows = pim.specimen_rows([res], specimens)
+        row = rows.iloc[0]
+        assert row["int_abs"] == pytest.approx(truth * 1e-6, rel=1e-9) and row["int_corr"] == "c"
+        assert "DA-AC-ATRM" in row["method_codes"] and row["int_corr_aniso"] == res.corrections["anisotropy"].factor
+        back, _ = pim.interpretations_from_specimens_table(rows, specimens)
+        again = pim.study_results(specimens, back, auxiliary=aux)[0]
+        assert (again.imin, again.imax, again.b_anc) == (2, spec.arai.n - 1, res.b_anc)
+
+    def test_a_failing_result_is_written_b_and_says_why(self, tmp_path):
+        specimens, aux = study(synth.write_study(str(tmp_path / "iso"), [synth.Specimen("Ia", 25.0)]))
+        strict = ps.CriteriaSet("strict", specimen=(ps.Criterion("n", ">=", 50),))
+        res = whole_plot(specimens, aux, "Ia", criteria=strict)
+        row = pim.specimen_rows([res], specimens, strict).iloc[0]
+        assert row["result_quality"] == "b" and "fails strict" in row["description"]
+        assert pim.specimen_rows([res], specimens, strict, criteria_set_quality=False).iloc[0]["result_quality"] == "g"
+
+    def test_group_rows_write_a_site_mean_in_tesla(self, tmp_path):
+        specs = [synth.Specimen("s1a", 20.0), synth.Specimen("s2a", 30.0)]
+        specimens, aux = study(synth.write_study(str(tmp_path / "two"), specs))
+        interps = {n: {"imin": 1, "imax": s.arai.n - 1, "quality": "g"} for n, s in specimens.items()}
+        means = pim.group_means(pim.study_results(specimens, interps, auxiliary=aux), "site", include_rejected=True)
+        row = pim.group_rows(means, "site", specimens=specimens).iloc[0]
+        assert row["int_abs"] == pytest.approx(25e-6, rel=1e-9) and row["int_n_specimens"] == 2
+        assert row["result_quality"] == "g" and row["location"] == "loc1" and row["result_type"] == "a"
