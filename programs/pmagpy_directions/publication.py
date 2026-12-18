@@ -29,7 +29,7 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import FancyArrowPatch
 
 import pmagpy.demag as dc
-import pmagpy.demag_geo as geo
+from . import geo
 from pmagpy import magic_project as mp
 from pmagpy import pmag
 from pmagpy.pmagplotlib_interactive import NET_COLOR, POINT_EDGE

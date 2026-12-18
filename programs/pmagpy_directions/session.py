@@ -98,7 +98,7 @@ def _code_stamp() -> float:
     """
     here = os.path.dirname(os.path.abspath(__file__))
     core = os.path.dirname(os.path.abspath(dc.__file__))
-    files = [os.path.join(core, "demag.py"), os.path.join(core, "demag_geo.py"), os.path.join(core, "magic_project.py")]
+    files = [os.path.join(core, "demag.py"), os.path.join(core, "magic_project.py")]
     if os.path.isdir(here):
         files += [os.path.join(here, f) for f in os.listdir(here) if f.endswith(".py")]
     stamps = [os.path.getmtime(f) for f in files if os.path.exists(f)]

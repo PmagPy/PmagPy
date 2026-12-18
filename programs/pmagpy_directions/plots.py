@@ -7,7 +7,7 @@ from bokeh.models import ColumnDataSource, HoverTool, Legend, LegendItem
 from bokeh.plotting import figure
 
 import pmagpy.demag as dc
-import pmagpy.demag_geo as geo
+from . import geo
 from pmagpy import pmag
 from pmagpy.pmagplotlib_interactive import MARK_COLOR, add_mark, keep_circular, net_figure, style_figure, zoom_tools
 

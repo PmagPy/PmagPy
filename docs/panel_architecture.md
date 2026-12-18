@@ -228,7 +228,7 @@ that it now affects both.
 
 | layer | suite | count |
 |---|---|---|
-| science, directions | `pmagpy/test/test_demag.py`, `test_demag_geo.py` | in CI |
+| science, directions | `pmagpy/test/test_demag.py`, `programs/pmagpy_directions/test_geo.py` | in CI |
 | science, intensity | `test_pint_stats.py` (69), `test_paleointensity.py` (120), `test_tdt.py` (37), `test_bicep.py` (34), `test_intensity_environment.py` (23) | 283 |
 | toolkit and hub | `programs/pmagpy_panel/`, `programs/pmagpy_apps/` | 73 |
 | application | `programs/pmagpy_directions/test_app.py` (43), `programs/pmagpy_intensity/test_app.py` (63) | 106 |

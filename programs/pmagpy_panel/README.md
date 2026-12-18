@@ -437,7 +437,7 @@ Each of these was found the hard way in Directions; none is obvious.
 ## Tests
 
 ```bash
-pytest pmagpy/test/test_demag.py pmagpy/test/test_demag_geo.py -q   # cores (run in CI)
+pytest pmagpy/test/test_demag.py programs/pmagpy_directions/test_geo.py -q   # cores (run in CI)
 pytest programs/pmagpy_panel programs/pmagpy_apps -q                # toolkit and hub (needs panel/bokeh)
 pytest programs/pmagpy_directions/test_app.py -q                    # app (needs panel/bokeh)
 # browser suite: serve the app, then
