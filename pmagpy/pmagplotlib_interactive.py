@@ -18,7 +18,13 @@ From a notebook, for one specimen of a MagIC measurements table::
     from bokeh.io import output_notebook, show
     from pmagpy import pmagplotlib_interactive as pmagplotlib_i
     output_notebook()
-    show(pmagplotlib_i.plot_zed(steps))      # a specimen's step table (dec_s, inc_s, moment, treatment ...)
+    steps = pmag.demag_step_table(measurements[measurements["specimen"] == "jm002a1"], azimuth=93, dip=-56)
+    fits = [dict(pmag.fit_demag_steps(steps, 2, 12, "DE-BFL", coord=0), name="A", color="#c8102e")]
+    show(pmagplotlib_i.plot_zed(steps, coord=0, fits=fits))
+
+A fit to draw is a dict: ``pmag.fit_demag_steps``'s (``imin``, ``imax``,
+``dir_dec``, ``dir_inc``, ``fit_type``) with its ``name`` and ``color`` and,
+for the one being edited, ``selected=True``.
 
 Bokeh is optional for PmagPy, and needed for this module alone
 (``pip install bokeh``). matplotlib's pyplot is not imported.
@@ -57,9 +63,11 @@ INTENSITY_COLUMNS = ("magn_moment", "magn_volume", "magn_mass", "magn_uncal")
 # ---------------------------------------------------------------------------
 # Drawing geometry of a step table
 # ---------------------------------------------------------------------------
-def projection_rotation(spec: "SpecimenData", coord: int, mode: str = "nrm",
+def projection_rotation(steps: pd.DataFrame, coord: int, mode: str = "nrm",
                         fit_dec: Optional[float] = None) -> float:
-    """Declination mapped onto the Zijderveld x axis for a projection mode."""
+    """Declination mapped onto the Zijderveld x axis for a projection mode: ``"ns"`` (0), ``"ew"`` (90),
+    ``"fit"`` (``fit_dec``) or ``"nrm"`` (the first step's declination) of a step table."""
+    steps = getattr(steps, "steps", steps)
     if mode == "ns":
         return 0.0
     if mode == "ew":
@@ -67,7 +75,7 @@ def projection_rotation(spec: "SpecimenData", coord: int, mode: str = "nrm",
     if mode == "fit" and fit_dec is not None and not np.isnan(fit_dec):
         return float(fit_dec)
     dec_col = COORD_COLUMNS[coord][0]
-    return float(spec.steps[dec_col].iloc[0])
+    return float(steps[dec_col].iloc[0])
 
 
 def axis_labels(coord: int, mode: str, rotation: float = 0.0) -> dict:
@@ -96,7 +104,7 @@ def cartesian(steps: pd.DataFrame, coord: int = COORD_SPECIMEN, normalize: bool 
     """Return an (n, 3) array of x, y, z for the steps in the given coordinates.
 
     Args:
-        steps: step table (or a slice of one) from ``SpecimenData.steps``.
+        steps: a step table (``pmag.demag_step_table``) or a slice of one.
         coord: -1, 0 or 100 (MagIC dir_tilt_correction code).
         normalize: divide moments by the NRM (first step of the full table),
             so that vectors are dimensionless. When ``steps`` is a slice the
@@ -170,9 +178,22 @@ def great_circle_xy(pole_dec: float, pole_inc: float, npts: int = 181,
     return x, y
 
 
-def fit_line_segment(result: DirectionResult, spec: SpecimenData, coord: int,
+def fit_value(fit, key: str, default=None):
+    """A value of a fit to draw: a dict (``pmag.fit_demag_steps``'s, with ``name``, ``color``,
+    ``selected``) or an object with those attributes."""
+    if isinstance(fit, dict):
+        return fit.get(key, default)
+    return getattr(fit, key, default)
+
+
+def is_plane(fit) -> bool:
+    """True for a plane fit (DE-BFP): its dir_dec/dir_inc are the pole of a great circle."""
+    return fit_value(fit, "fit_type") == "DE-BFP"
+
+
+def fit_line_segment(fit, steps: pd.DataFrame, coord: int,
                      rotation_dec: float = 0.0) -> Optional[pd.DataFrame]:
-    """End points of a best-fit line for drawing on a Zijderveld diagram.
+    """End points of a best-fit line (a fit dict, see the module's docstring) on a Zijderveld diagram.
 
     The line lies where ``pmag.fit_line_position`` puts it and spans the
     fitted steps projected onto it (with the origin, for a line with the origin).
@@ -183,15 +204,18 @@ def fit_line_segment(result: DirectionResult, spec: SpecimenData, coord: int,
         way ``dir_dec``/``dir_inc`` does: the vector removed between the bounds),
         so an arrowhead belongs at row 1 in both projections.
     """
-    if result.direction_type != "l":
+    steps = getattr(steps, "steps", steps)
+    if is_plane(fit):
         return None
-    fitted = spec.steps.iloc[result.imin:result.imax + 1]
+    fitted = steps.iloc[int(fit_value(fit, "imin")):int(fit_value(fit, "imax")) + 1]
     fitted = fitted[fitted["quality"] == "g"]
     if len(fitted) == 0:
         return None
+    fit_type = fit_value(fit, "fit_type")
     centre, direction, along = pmag.fit_line_position(cartesian(fitted, coord, rotation_dec=rotation_dec),
-                                                      result.dir_dec - rotation_dec, result.dir_inc, result.fit_type)
-    if result.fit_type == "DE-BFL-O":
+                                                      fit_value(fit, "dir_dec") - rotation_dec,
+                                                      fit_value(fit, "dir_inc"), fit_type)
+    if fit_type == "DE-BFL-O":
         along = np.append(along, -centre @ direction)
     ends = centre + np.outer([along.min(), along.max()], direction)
     return pd.DataFrame({"x": ends[:, 0], "y_h": -ends[:, 1], "y_v": -ends[:, 2]})
@@ -509,16 +533,20 @@ class ZijderveldPlot:
         if (frame_w, frame_h) != (self.fig.frame_width, self.fig.frame_height):
             self.set_frame(frame_w, frame_h)
 
-    def update(self, spec, fits, coord, rotation, label_every, projection, current=None):
-        """Draw ``spec``; ``current`` (a Component) is the selected fit, whose bounds are ringed."""
+    def update(self, steps, fits, coord, rotation, label_every, projection, name: str = ""):
+        """Draw a specimen's step table and its fits (dicts, see the module's docstring); the bounds
+        of the fit with ``selected`` are ringed. ``name`` (the specimen's) keeps a zoom while the
+        specimen is the same."""
         # a zoom box belongs to one view of one specimen: switching specimen,
         # coordinates, projection (or the rotation of the "best-fit dec" projection)
         # resets it, editing a fit's bounds keeps it
-        key = (spec.name, coord, projection, round(float(rotation), 3))
+        name = getattr(steps, "name", name)
+        steps = getattr(steps, "steps", steps)
+        key = (name, coord, projection, round(float(rotation), 3))
         if key != self._view_key:
             self._view_key = key
             self.reset_view()
-        z = zijderveld_xy(spec.steps, coord, rotation_dec=rotation)
+        z = zijderveld_xy(steps, coord, rotation_dec=rotation)
         good = (z["quality"] == "g").values
         text = z["label"].astype(str).copy()
         if label_every == 0:
@@ -535,19 +563,18 @@ class ZijderveldPlot:
         xs, ys, cols, names, widths = [], [], [], [], []
         hx, hy, hang, hcol = [], [], [], []
         bx, by, bcol = [], [], []
-        key = current.key() if current is not None else None
-        for comp, res, color in fits:
-            selected = key is not None and comp.key() == key
-            if selected and res is not None:
+        for fit in fits:
+            color, selected = fit_value(fit, "color"), bool(fit_value(fit, "selected", False))
+            if selected:
                 x, y_h, y_v = self._xy
-                for i in (res.imin, res.imax):
+                for i in (int(fit_value(fit, "imin")), int(fit_value(fit, "imax"))):
                     bx += [x[i], x[i]]; by += [y_h[i], y_v[i]]; bcol += [color, color]
-            seg = fit_line_segment(res, spec, coord, rotation_dec=rotation) if res is not None else None
+            seg = fit_line_segment(fit, steps, coord, rotation_dec=rotation)
             if seg is None:
                 continue
             for ycol in ("y_h", "y_v"):
                 px, py = list(seg["x"]), list(seg[ycol])
-                xs.append(px); ys.append(py); cols.append(color); names.append(comp.name)
+                xs.append(px); ys.append(py); cols.append(color); names.append(fit_value(fit, "name"))
                 widths.append(3.5 if selected else 2.5)
                 # row 0 -> row 1 of the segment runs along the fitted direction
                 theta = np.arctan2(py[1] - py[0], px[1] - px[0])
@@ -622,14 +649,14 @@ class StepEqualAreaPlot:
                 self.src.selected.indices = []
         self.src.selected.on_change("indices", handler)
 
-    def update(self, spec, fits, coord):
+    def update(self, steps, fits, coord):
+        """Draw a specimen's step table in ``coord`` and its fits (dicts, see the module's docstring)."""
         dec_col, inc_col = COORD_COLUMNS[coord]
-        steps = spec.steps
+        steps = getattr(steps, "steps", steps)
         x, y = pmag.dimap_V(steps[dec_col], steps[inc_col]).T
         fill = np.array(["#2b2b2b"] * len(steps), dtype=object)
-        for comp, res, color in fits:
-            if res is not None:
-                fill[res.imin:res.imax + 1] = color
+        for fit in fits:
+            fill[int(fit_value(fit, "imin")):int(fit_value(fit, "imax")) + 1] = fit_value(fit, "color")
         fill[(steps[inc_col] < 0).values] = "white"
         good = (steps["quality"] == "g").values
         fill[~good] = BAD_FILL
@@ -640,19 +667,18 @@ class StepEqualAreaPlot:
         self.mark(self._marked)
         dx, dy, dfill, dline, dwidth, names, dinc, gxs, gys, gcol = [], [], [], [], [], [], [], [], [], []
         uxs, uys = [], []
-        for comp, res, color in fits:
-            if res is None:
-                continue
-            fx, fy = pmag.dimap_V([res.dir_dec], [res.dir_inc]).T
-            up = res.dir_inc < 0
-            dx.append(fx[0]); dy.append(fy[0]); names.append(comp.name); dinc.append(res.dir_inc)
+        for fit in fits:
+            color, dec, inc = fit_value(fit, "color"), fit_value(fit, "dir_dec"), fit_value(fit, "dir_inc")
+            fx, fy = pmag.dimap_V([dec], [inc]).T
+            up = inc < 0
+            dx.append(fx[0]); dy.append(fy[0]); names.append(fit_value(fit, "name")); dinc.append(inc)
             dfill.append("white" if up else color)
             dline.append(color if up else "#2b2b2b")
             dwidth.append(2.0 if up else 0.6)
-            if res.direction_type == "p":
-                gx, gy = great_circle_xy(res.dir_dec, res.dir_inc)
+            if is_plane(fit):
+                gx, gy = great_circle_xy(dec, inc)
                 gxs.append(list(gx)); gys.append(list(gy)); gcol.append(color)
-                ux, uy = great_circle_xy(res.dir_dec, res.dir_inc, hemisphere="upper")
+                ux, uy = great_circle_xy(dec, inc, hemisphere="upper")
                 uxs.append(list(ux)); uys.append(list(uy))
         self.dirs.data = dict(x=dx, y=dy, fill=dfill, line=dline, width=dwidth, name=names, inc=dinc)
         self.circles.data = dict(xs=gxs, ys=gys, color=gcol)
@@ -713,15 +739,15 @@ class DecayPlot:
         self.fig.frame_height = int(frame_height)
         self.fig.height = int(frame_height) + self.TOP + self.AXIS_ROWS
 
-    def update(self, spec, fits):
-        steps = spec.steps
+    def update(self, steps, fits):
+        """Draw a specimen's step table and its fits (dicts, see the module's docstring)."""
+        steps = getattr(steps, "steps", steps)
         color = np.array(["#2b2b2b"] * len(steps), dtype=object)
         bx, by, bcol = [], [], []
-        for comp, res, col in fits:
-            if res is None:
-                continue
-            color[res.imin:res.imax + 1] = col
-            for i in (res.imin, res.imax):
+        for fit in fits:
+            col, imin, imax = fit_value(fit, "color"), int(fit_value(fit, "imin")), int(fit_value(fit, "imax"))
+            color[imin:imax + 1] = col
+            for i in (imin, imax):
                 bx.append(steps["treat_display"][i]); by.append(steps["moment_norm"][i]); bcol.append(col)
         good = (steps["quality"] == "g").values
         color[~good] = BAD_FILL
@@ -731,53 +757,52 @@ class DecayPlot:
         self._xy = (steps["treat_display"].values, steps["moment_norm"].values)
         self.mark(self._marked)
         self.bounds.data = dict(x=bx, y=by, color=bcol)
-        self.fig.xaxis.axis_label = {"T": "AF field (mT)", "K": "temperature (°C)"}.get(spec.unit,
-                                                                                         f"treatment ({spec.unit})")
+        unit = ":".join(sorted(u for u in steps["treat_unit"].unique() if u))
+        self.fig.xaxis.axis_label = {"T": "AF field (mT)", "K": "temperature (°C)"}.get(unit, f"treatment ({unit})")
 
 
-class _StepTable:
-    """A step table alone, with what the specimen plots ask of a specimen."""
-
-    def __init__(self, steps: pd.DataFrame, name: str = ""):
-        self.steps, self.name = steps, name
-
-    @property
-    def nrm(self) -> float:
-        return float(self.steps["moment"].iloc[0]) if len(self.steps) else np.nan
-
-    @property
-    def unit(self) -> str:
-        return ":".join(sorted(u for u in self.steps["treat_unit"].unique() if u))
-
-    def has_coord(self, coord: int) -> bool:
-        dec_col, _ = COORD_COLUMNS[coord]
-        return bool(dec_col in self.steps.columns and self.steps[dec_col].notna().any())
-
-    def available_coords(self) -> list:
-        return [c for c in (COORD_SPECIMEN, COORD_GEOGRAPHIC, COORD_TILT) if self.has_coord(c)]
+def available_coords(steps: pd.DataFrame) -> list:
+    """The coordinate systems (-1, 0, 100) a step table has directions in."""
+    return [c for c in (COORD_SPECIMEN, COORD_GEOGRAPHIC, COORD_TILT)
+            if COORD_COLUMNS[c][0] in steps.columns and steps[COORD_COLUMNS[c][0]].notna().any()]
 
 
-def plot_zed(spec, coord: Optional[int] = None, fits=(), projection: str = "nrm"):
+def zed_rotation(steps: pd.DataFrame, coord: int, projection: str = "nrm", fits=()) -> float:
+    """The declination on a Zijderveld diagram's x axis: :func:`projection_rotation`, with ``"fit"``
+    taking the selected line fit's declination (the NRM's when no line fit is selected)."""
+    fit_dec = next((fit_value(f, "dir_dec") for f in fits if fit_value(f, "selected") and not is_plane(f)), None)
+    return projection_rotation(steps, coord, projection, fit_dec)
+
+
+def plot_zed(steps, coord: Optional[int] = None, fits=(), projection: str = "nrm", label_every: int = -1,
+             name: str = ""):
     """One specimen's Zijderveld diagram, equal-area net and decay curve side by side, as ``pmagplotlib.plot_zed`` draws them.
 
     Args:
-        spec: a specimen with ``name``, ``steps``, ``nrm``, ``has_coord`` and ``available_coords`` (as the
-            PmagPy applications read one), or its table of steps alone.
-        coord: -1 (specimen), 0 (geographic) or 100 (tilt-corrected coordinates); the specimen's best by default.
-        fits: fits to draw, each ``(component, result, colour)`` with ``result`` from ``DemagData.fit``.
-        projection: what the horizontal axis is: ``"nrm"`` (the NRM declination), ``"ns"`` or ``"ew"``.
+        steps: the specimen's step table (``pmag.demag_step_table``).
+        coord: -1 (specimen), 0 (geographic) or 100 (tilt-corrected coordinates); the best the steps have by default.
+        fits: fits to draw, dicts as ``pmag.fit_demag_steps`` gives them with a ``name`` and a ``color``
+            (and ``selected=True`` for the one whose bounds are ringed).
+        projection: what the horizontal axis is: ``"nrm"`` (the NRM declination), ``"ns"``, ``"ew"``
+            or ``"fit"`` (the selected line fit's declination).
+        label_every: label every n-th step; -1 labels the steps that do not crowd each other, 0 none.
+        name: the specimen's name (for error messages).
     Returns:
-        a Bokeh layout, for ``bokeh.io.show``.
+        a Bokeh layout, for ``bokeh.io.show``; ``.children`` are the Zijderveld diagram and a column of
+        the net and the decay curve.
     """
-    if isinstance(spec, pd.DataFrame):
-        spec = _StepTable(spec)
-    coord = max(spec.available_coords()) if coord is None else coord
-    if not spec.has_coord(coord):
-        raise ValueError(f"{spec.name or 'the specimen'} has no {COORD_NAMES[coord]} coordinates")
+    name = getattr(steps, "name", name)
+    steps = getattr(steps, "steps", steps)
+    coords = available_coords(steps)
+    coord = max(coords) if coord is None else coord
+    if coord not in coords:
+        raise ValueError(f"{name or 'the specimen'} has no {COORD_NAMES[coord]} coordinates")
+    fits = [f for f in fits if f is not None]
     zijderveld, net, decay = ZijderveldPlot(), StepEqualAreaPlot(size=270), DecayPlot(size=270, frame_height=130)
-    zijderveld.update(spec, fits, coord, projection_rotation(spec, coord, projection), -1, projection)
-    net.update(spec, fits, coord)
-    decay.update(spec, fits)
+    zijderveld.update(steps, fits, coord, zed_rotation(steps, coord, projection, fits), label_every, projection,
+                      name=name)
+    net.update(steps, fits, coord)
+    decay.update(steps, fits)
     return layouts.row(zijderveld.fig, layouts.column(net.fig, decay.fig))
 
 

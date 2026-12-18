@@ -17,7 +17,7 @@ import numpy as np
 import param
 from panel.custom import JSComponent
 
-import pmagpy.demag as dc
+from pmagpy.pmagplotlib_interactive import COORD_COLUMNS
 
 #: the columns, in order (the keys of ``StepLogger.widths``)
 COLUMNS = ("i", "step", "dec", "inc", "M", "csd")
@@ -34,11 +34,11 @@ def valid_widths(widths) -> dict:
     return {c: int(max(MIN_WIDTH, min(MAX_WIDTH, widths[c]))) for c in COLUMNS}
 
 
-def step_rows(spec, coord: int) -> list:
-    """A :class:`pmagpy.demag.SpecimenData`'s steps as :attr:`StepLogger.rows`, in one coordinate system."""
-    dec_col, inc_col = dc.COORD_COLUMNS[coord]
+def step_rows(steps, coord: int) -> list:
+    """A step table's steps (``pmag.demag_step_table``) as :attr:`StepLogger.rows`, in one coordinate system."""
+    dec_col, inc_col = COORD_COLUMNS[coord]
     return [dict(i=int(r.sequence), step=r.label, dec=f"{r[dec_col]:.1f}", inc=f"{r[inc_col]:.1f}", M=f"{r.moment:.2e}",
-                 csd="" if np.isnan(r.csd) else f"{r.csd:.1f}", q=r.quality) for _, r in spec.steps.iterrows()]
+                 csd="" if np.isnan(r.csd) else f"{r.csd:.1f}", q=r.quality) for _, r in steps.iterrows()]
 
 
 class StepLogger(JSComponent):

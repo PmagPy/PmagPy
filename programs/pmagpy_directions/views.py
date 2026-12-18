@@ -842,13 +842,14 @@ class SpecimenView:
 
         fits = s.fits()
         rotation = s.rotation()
-        self.zij.update(spec, fits, coord, rotation, s.label_every, s.projection, current=cur)
-        self.eq.update(spec, fits, coord)
-        self.decay.update(spec, fits)
+        drawn = dc.plot_fits(fits, cur)
+        self.zij.update(spec.steps, drawn, coord, rotation, s.label_every, s.projection, name=spec.name)
+        self.eq.update(spec.steps, drawn, coord)
+        self.decay.update(spec.steps, drawn)
         self.levels.redraw()
 
         self.logger.unit = mp.INTENSITY_UNITS[spec.intensity_column]
-        self.logger.rows = step_rows(spec, coord)
+        self.logger.rows = step_rows(spec.steps, coord)
         highlight = {}
         cur_res = next((res for c, res, col in fits if cur is not None and c.key() == cur.key()), None)
         if cur is not None and cur_res is not None:
@@ -1857,8 +1858,8 @@ class InterpretationsView(LazyView):
         fits = s.fits(comp.specimen, coord)
         res = s.data.fit(comp, coord)
         fit_dec = res.dir_dec if res is not None and res.direction_type == "l" else None
-        rotation = dc.projection_rotation(spec, coord, s.projection, fit_dec)
-        self.zij.update(spec, fits, coord, rotation, -1, s.projection, current=comp)
+        rotation = dc.projection_rotation(spec.steps, coord, s.projection, fit_dec)
+        self.zij.update(spec.steps, dc.plot_fits(fits, comp), coord, rotation, -1, s.projection, name=spec.name)
         labels = spec.steps["label"]
         stats = (f" · dec {_fmt(res.dir_dec)} inc {_fmt(res.dir_inc)} · MAD {_fmt(res.dir_mad_free)} · n "
                  f"{res.dir_n_measurements}") if res is not None else ""

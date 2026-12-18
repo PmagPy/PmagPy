@@ -282,6 +282,15 @@ def plane_best_fit_vectors(records) -> List[Tuple[float, float]]:
     return [(float(dec), float(inc)) for dec, inc in pmag.dolnp(records, "dir_type", numeric=True)["bfv"]]
 
 
+def plot_fits(fits, current: Optional["Component"] = None) -> list[dict]:
+    """``[(Component, DirectionResult | None, colour)]`` as ``pmagplotlib_interactive`` draws fits: a dict per
+    fitted component (its bounds, direction, type, name and colour), ``selected`` for ``current``."""
+    key = current.key() if current is not None else None
+    return [dict(imin=res.imin, imax=res.imax, dir_dec=res.dir_dec, dir_inc=res.dir_inc, fit_type=res.fit_type,
+                 name=comp.name, color=color, selected=key is not None and comp.key() == key)
+            for comp, res, color in fits if res is not None]
+
+
 def unify_polarity(directions, reference=None) -> tuple[list, np.ndarray]:
     """Flip directions (dec/inc or VGP lon/lat pairs) to a common polarity (``pmag.polarity_flips``).
 

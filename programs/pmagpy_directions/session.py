@@ -325,7 +325,7 @@ class Session(param.Parameterized):
             res = self.data.fit(self.current, self.active_coord)
             if res is not None and res.direction_type == "l":
                 fit_dec = res.dir_dec
-        return dc.projection_rotation(self.spec, self.active_coord, self.projection, fit_dec)
+        return dc.projection_rotation(self.spec.steps, self.active_coord, self.projection, fit_dec)
 
     # ------------------------------------------------------------------ navigation
     def step_specimen(self, delta: int) -> None:
