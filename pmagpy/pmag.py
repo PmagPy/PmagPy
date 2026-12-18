@@ -7083,6 +7083,399 @@ def fit_aniso_tensor(moments, directions):
     return {'s': s, 'trace': trace, 'sigma': sigma, 'nf': nf, 'n_positions': len(H)}
 
 
+def susceptibility_design(directions):
+    """
+    Design matrix of a susceptibility anisotropy (AMS) experiment.
+
+    The susceptibility measured along a unit direction h is the scalar
+    k = h^T chi h, so each position contributes one row
+    [h1^2, h2^2, h3^2, 2 h1 h2, 2 h2 h3, 2 h1 h3] over the six elements
+    s1..s6 (s11, s22, s33, s12, s23, s13), Jelinek's design. design(15) is
+    this matrix for the fifteen positions of ANISO_POSITIONS[15].
+
+    Parameters
+    ----------
+    directions : the declination and inclination of each measurement
+        direction, in specimen coordinates, as an (n, 2) array; or 15 for the
+        fifteen-position scheme of ANISO_POSITIONS
+
+    Returns
+    -------
+    A : (n, 6) design matrix
+    B : (6, n) least-squares inverse
+    H : (n, 3) unit measurement directions
+
+    Raises
+    ------
+    ValueError : with fewer than six positions, or positions that do not
+        determine all six elements
+    """
+    if np.ndim(directions) == 0:
+        directions = ANISO_POSITIONS[int(directions)]
+    directions = np.asarray(directions, dtype=float)
+    n = len(directions)
+    if n < 6:
+        raise ValueError('a tensor has six elements: {} measurement positions cannot determine it'.format(n))
+    H = np.array([dir2cart([dec, inc, 1.]) for dec, inc in directions], dtype=float)
+    A = np.column_stack([H[:, 0] ** 2, H[:, 1] ** 2, H[:, 2] ** 2,
+                         2 * H[:, 0] * H[:, 1], 2 * H[:, 1] * H[:, 2], 2 * H[:, 0] * H[:, 2]])
+    if np.linalg.matrix_rank(A) < 6:
+        raise ValueError('the measurement positions do not determine all six tensor elements')
+    B = np.linalg.inv(A.T @ A) @ A.T
+    return A, B, H
+
+
+def fit_susceptibility_tensor(chi, directions):
+    """
+    Best-fit susceptibility anisotropy tensor of susceptibilities measured
+    along known directions (the generalization of dok15_s to any positions).
+
+    The tensor is normalized to a trace of 1, and sigma is the standard
+    deviation of the normalized fit, sqrt(sum of squared residuals / nf) with
+    nf = n - 6, one scalar per position. For the fifteen positions of
+    ANISO_POSITIONS[15] this is dok15_s: s is its sbar, sigma its sigma and
+    trace / 3 its bulk susceptibility.
+
+    Parameters
+    ----------
+    chi : the n susceptibilities
+    directions : measurement directions as susceptibility_design takes them
+
+    Returns
+    -------
+    dict with
+        s : the six elements s1..s6, normalized to a trace of 1
+        trace : the trace of the unnormalized tensor (three times the bulk
+            susceptibility), in the units of chi
+        sigma : the standard deviation of the fit (NaN when nf is 0)
+        nf : degrees of freedom, n - 6
+        n_positions : n
+
+    Raises
+    ------
+    ValueError : when the number of values does not match the positions, the
+        positions do not determine the tensor, or the trace is zero
+    """
+    A, B, H = susceptibility_design(directions)
+    chi = np.asarray(chi, dtype=float).reshape(-1)
+    if len(chi) != A.shape[0]:
+        raise ValueError('{} susceptibilities for {} measurement positions'.format(len(chi), len(H)))
+    raw = B @ chi
+    trace = float(raw[0] + raw[1] + raw[2])
+    if trace == 0:
+        raise ValueError('the fitted tensor has a trace of zero')
+    s = raw / trace
+    nf = len(H) - 6
+    residual = chi / trace - A @ s
+    sigma = float(np.sqrt(np.sum(residual ** 2) / nf)) if nf > 0 else np.nan
+    return {'s': s, 'trace': trace, 'sigma': sigma, 'nf': nf, 'n_positions': len(H)}
+
+
+#: the method codes of the remanence anisotropy experiments: the experiment,
+#: its in-field (acquisition) steps and its zero-field (baseline) steps
+ANISO_PROTOCOLS = {
+    'AARM': {'code': 'LP-AN-ARM', 'in_field': 'LT-AF-I', 'zero_field': 'LT-AF-Z'},
+    'ATRM': {'code': 'LP-AN-TRM', 'in_field': 'LT-T-I', 'zero_field': 'LT-T-Z'},
+}
+#: the measurements columns a susceptibility is read from, in order of preference
+AMS_CHI_COLUMNS = ('susc_chi_volume', 'susc_chi_mass', 'susc_chi_qdr_volume', 'susc_chi_qdr_mass')
+
+
+def _code_sets(rows):
+    """The method codes of each row of a measurements frame, as sets."""
+    if 'method_codes' not in rows.columns:
+        return pd.Series([set()] * len(rows), index=rows.index, dtype=object)
+    return rows['method_codes'].fillna('').astype(str).str.split(':').apply(
+        lambda codes: {code.strip() for code in codes if code.strip()})
+
+
+def _aniso_order(rows):
+    """
+    The rows of an anisotropy experiment in measurement order: by
+    treat_step_num and sequence where the rows give them (both, when given,
+    must agree), else as they stand. A column that is given must be complete,
+    numeric and without repeats.
+    """
+    order = None
+    for column in ('treat_step_num', 'sequence'):
+        if column not in rows.columns:
+            continue
+        values = rows[column].fillna('').astype(str).str.strip()
+        if not (values != '').any():
+            continue
+        numeric = pd.to_numeric(values, errors='coerce')
+        if not np.isfinite(numeric.to_numpy(dtype=float)).all() or numeric.duplicated().any():
+            raise ValueError('missing, invalid, or duplicate {} values'.format(column))
+        column_order = numeric.sort_values(kind='stable').index.tolist()
+        if order is not None and order != column_order:
+            raise ValueError('conflicting treat_step_num and sequence order')
+        order = column_order
+    return rows.loc[order] if order is not None else rows
+
+
+def _one_experiment(rows):
+    """Raise unless the rows name one experiment (or none at all)."""
+    if 'experiment' not in rows.columns:
+        return ''
+    experiments = rows['experiment'].fillna('').astype(str).str.strip()
+    if (experiments != '').any() and ((experiments == '').any() or experiments.nunique() != 1):
+        raise ValueError('missing or multiple experiment names in the anisotropy measurements')
+    return experiments.iloc[0] if len(experiments) else ''
+
+
+def _aniso_positions(rows, phi_column, theta_column, schemes, what):
+    """
+    The direction of each position of an anisotropy experiment: from the
+    rows' phi and theta columns where they are given and not all the same,
+    else the standard scheme for the number of rows (in measurement order).
+    """
+    if {phi_column, theta_column} <= set(rows.columns):
+        phi = pd.to_numeric(rows[phi_column], errors='coerce')
+        theta = pd.to_numeric(rows[theta_column], errors='coerce')
+        if phi.notna().all() and theta.notna().all() and phi.nunique() + theta.nunique() > 2:
+            return np.column_stack([phi.to_numpy(dtype=float), theta.to_numpy(dtype=float)])
+    n = len(rows)
+    if n not in schemes:
+        raise ValueError('{} {} without {}/{} match no standard scheme (n={})'.format(
+            n, what, phi_column, theta_column, ','.join(str(k) for k in schemes)))
+    return np.array(ANISO_POSITIONS[n], dtype=float)
+
+
+def _repeated_position(directions, tolerance=1.):
+    """The first position (dec, inc) measured more than once, or None."""
+    H = np.array([dir2cart([dec, inc, 1.]) for dec, inc in directions], dtype=float)
+    close = H @ H.T > np.cos(np.radians(tolerance))
+    for i in range(len(H)):
+        if close[i, :i].any():
+            return tuple(directions[i])
+    return None
+
+
+def _moments(rows, intensity_column):
+    """Cartesian moments of measurement rows (dir_dec, dir_inc and the intensity column)."""
+    values = rows[['dir_dec', 'dir_inc', intensity_column]].apply(pd.to_numeric, errors='coerce')
+    if values.isna().any().any():
+        raise ValueError('measurements without a direction or {}'.format(intensity_column))
+    return np.array([dir2cart(list(v)) for v in values.to_numpy(dtype=float)], dtype=float).reshape(-1, 3)
+
+
+def aniso_measurement_tensor(measurements, aniso_type, baseline=True, temperature=None,
+                             intensity_column='magn_moment'):
+    """
+    The anisotropy tensor of one specimen from its measurements: the
+    reduction ipmag.atrm_magic and ipmag.aarm_magic write to the specimens
+    table, and the PmagPy apps show.
+
+    AARM (LP-AN-ARM): each in-field step (LT-AF-I) follows the zero-field step
+    (LT-AF-Z) that AF demagnetized the specimen before it, and that step's
+    remanence is subtracted from it. The rows must alternate zero field, in
+    field, in measurement order.
+
+    ATRM (LP-AN-TRM): the in-field steps (LT-T-I) are heatings to one
+    temperature, and the zero-field heating to that temperature (LT-T-Z)
+    measures the remanence above it, which every in-field step carries: the
+    mean of the experiment's zero-field steps is subtracted from each. Without
+    one, the zero-field step at the same temperature in the specimen's other
+    experiments (the Thellier experiment) serves, as in the Thellier GUI,
+    provided nothing was heated above that temperature in between (judged by
+    sequence where the rows have it); without either, the steps are fit as
+    measured. The last LT-PTRM-I step is the alteration check: the percent
+    difference between the magnitudes of the check and of the in-field step
+    in the same position, both less the baseline, relative to their mean
+    (aniso_alt).
+
+    AMS (LP-AN-MS, in the method codes or the experiment name): one
+    susceptibility per position (the first of AMS_CHI_COLUMNS the rows give)
+    along meas_orient_phi/theta, fit by fit_susceptibility_tensor.
+
+    A remanence position's field direction is its treat_dc_field_phi/theta
+    (meas_orient_phi/theta for AMS) where the rows give them, else the
+    standard scheme of ANISO_POSITIONS for the number of positions, taken in
+    measurement order (treat_step_num, sequence). Each position is measured
+    once: a repeat of a position is the alteration check and is coded
+    LT-PTRM-I.
+
+    Parameters
+    ----------
+    measurements : the specimen's rows of the measurements table (a
+        DataFrame, any experiments: the protocol's rows are picked by method
+        code, and an ATRM may take its baseline from the others)
+    aniso_type : 'AARM', 'ATRM' or 'AMS'
+    baseline : subtract the zero-field baseline (remanence types)
+    temperature : for an ATRM measured at more than one temperature, the
+        treat_temp (K) of the run to reduce
+    intensity_column : the moment column to read (magn_moment, or magn_mass or
+        magn_volume where the table has no moment)
+
+    Returns
+    -------
+    dict with fit_aniso_tensor's (fit_susceptibility_tensor's for AMS) s,
+    trace, sigma, nf and n_positions, and
+        directions : (n, 2) dec, inc of each position
+        moments : (n, 3) the moments fit, baseline removed (AMS: the n
+            susceptibilities)
+        n_baselines : how many positions had a baseline subtracted
+        baseline_source : 'experiment', 'other experiment' (ATRM) or ''
+        alteration : aniso_alt in percent (ATRM with a check), else NaN
+        first_moment, check_moment : the magnitudes it compares (else NaN)
+        temperature : the ATRM treat_temp (K), else NaN
+        experiment : the experiment name ('' when not given)
+
+    Raises
+    ------
+    ValueError : when the specimen has no measurements of the type, or they
+        cannot be reduced (too few positions, ambiguous order or positions,
+        a missing AARM baseline, more than one ATRM temperature)
+    """
+    rows = measurements.reset_index(drop=True)
+    if 'specimen' in rows.columns and rows['specimen'].astype(str).nunique() > 1:
+        raise ValueError('measurements of more than one specimen')
+    aniso_type = str(aniso_type).upper()
+    if aniso_type == 'AMS':
+        return _ams_measurement_tensor(rows)
+    if aniso_type not in ANISO_PROTOCOLS:
+        raise ValueError('aniso_type must be AARM, ATRM or AMS, not {!r}'.format(aniso_type))
+    protocol = ANISO_PROTOCOLS[aniso_type]
+    codes = _code_sets(rows)
+    in_protocol = codes.apply(lambda c: protocol['code'] in c)
+    is_check = codes.apply(lambda c: 'LT-PTRM-I' in c)
+    in_field = in_protocol & codes.apply(lambda c: protocol['in_field'] in c) & ~is_check
+    zero_field = in_protocol & codes.apply(
+        lambda c: any(code == protocol['zero_field'] or code.startswith(protocol['zero_field'] + '-')
+                      for code in c)) & ~in_field & ~is_check
+    if not in_protocol.any():
+        raise ValueError('no {} measurements'.format(protocol['code']))
+    out = {'n_baselines': 0, 'baseline_source': '', 'alteration': np.nan, 'first_moment': np.nan,
+           'check_moment': np.nan, 'temperature': np.nan}
+    temps = pd.to_numeric(rows['treat_temp'], errors='coerce') if 'treat_temp' in rows.columns \
+        else pd.Series(np.nan, index=rows.index)
+    if aniso_type == 'ATRM':
+        at_temp = pd.Series(True, index=rows.index)
+        run_temps = np.unique(np.round(temps[in_field].dropna().to_numpy(), 1))
+        if temperature is not None:
+            run_temps = [float(temperature)]
+        elif len(run_temps) > 1:
+            raise ValueError('ATRM in-field steps at more than one temperature ({} K): '
+                             'reduce one run at a time'.format(', '.join('{:g}'.format(t) for t in run_temps)))
+        if len(run_temps):
+            out['temperature'] = float(run_temps[0])
+            at_temp = (temps - out['temperature']).abs() < 0.5
+        run = rows[in_protocol & (in_field | zero_field | is_check) & at_temp]
+    else:
+        run = rows[in_protocol]
+    out['experiment'] = _one_experiment(run)
+    run = _aniso_order(run)
+    steps = run[in_field[run.index]]
+    n = len(steps)
+    if n < 6:
+        raise ValueError('{} in-field ({}) steps: a tensor needs at least six positions '
+                         '(standard schemes n=6,9,15)'.format(n, protocol['in_field']))
+    directions = _aniso_positions(steps, 'treat_dc_field_phi', 'treat_dc_field_theta',
+                                  ANISO_POSITIONS, 'in-field ({}) steps'.format(protocol['in_field']))
+    repeated = _repeated_position(directions)
+    if repeated is not None:
+        raise ValueError('the field position {:g}, {:g} is measured more than once; a repeat of a position '
+                         'is the alteration check (LT-PTRM-I)'.format(*repeated))
+    moments = _moments(steps, intensity_column)
+    base = np.zeros(3)
+    if aniso_type == 'AARM' and baseline:
+        treatments = [{protocol['zero_field'] if code.startswith(protocol['zero_field'] + '-') else code
+                       for code in codes[i] if code.startswith('LT-')} for i in run.index]
+        if treatments != [{protocol['zero_field']}, {protocol['in_field']}] * n:
+            raise ValueError('the AARM experiment must have one {} baseline before each {} step'.format(
+                protocol['zero_field'], protocol['in_field']))
+        baselines = _moments(run[zero_field[run.index]], intensity_column)
+        moments = moments - baselines
+        out['n_baselines'], out['baseline_source'] = n, 'experiment'
+    elif aniso_type == 'ATRM' and baseline:
+        zeros = run[zero_field[run.index]]
+        if len(zeros):
+            out['baseline_source'] = 'experiment'
+        else:
+            zeros = _atrm_baseline_elsewhere(rows, codes, in_protocol, temps, out['temperature'], steps)
+            if len(zeros):
+                out['baseline_source'] = 'other experiment'
+        if len(zeros):
+            base = _moments(zeros, intensity_column).mean(axis=0)
+            moments = moments - base
+            out['n_baselines'] = n
+    fit = fit_aniso_tensor(moments, directions)
+    if aniso_type == 'ATRM':
+        checks = run[is_check[run.index]]
+        if len(checks):
+            check = checks.iloc[[-1]]
+            phi = pd.to_numeric(check.get('treat_dc_field_phi', pd.Series([np.nan])), errors='coerce').iloc[0]
+            theta = pd.to_numeric(check.get('treat_dc_field_theta', pd.Series([np.nan])), errors='coerce').iloc[0]
+            if np.isfinite(phi) and np.isfinite(theta):
+                h = dir2cart([phi, theta, 1.])
+                H = np.array([dir2cart([d, i, 1.]) for d, i in directions])
+                same = np.flatnonzero(H @ h > np.cos(np.radians(1.)))
+                if len(same):
+                    first = float(np.linalg.norm(moments[same[0]]))
+                    repeat = float(np.linalg.norm(_moments(check, intensity_column)[0] - base))
+                    out['first_moment'], out['check_moment'] = first, repeat
+                    out['alteration'] = 100 * abs(first - repeat) / np.mean([first, repeat])
+    fit.update(out)
+    fit['directions'], fit['moments'] = directions, moments
+    return fit
+
+
+def _atrm_baseline_elsewhere(rows, codes, in_protocol, temps, temperature, steps):
+    """
+    The zero-field heatings to an ATRM's temperature outside the ATRM
+    experiment, which measured the remanence above it, when nothing was heated
+    above that temperature between them and the ATRM (judged by sequence;
+    without sequence numbers, every one serves, as in the Thellier GUI).
+    """
+    if not np.isfinite(temperature):
+        return rows.iloc[0:0]
+    candidates = rows[~in_protocol & codes.apply(lambda c: 'LT-T-Z' in c) & ((temps - temperature).abs() < 0.5)]
+    if not len(candidates) or 'sequence' not in rows.columns:
+        return candidates
+    sequence = pd.to_numeric(rows['sequence'], errors='coerce')
+    if sequence[candidates.index].isna().any() or sequence[steps.index].isna().any():
+        return candidates
+    start = sequence[steps.index].min()
+    keep = []
+    for i in candidates.index:
+        between = (sequence > sequence[i]) & (sequence < start)
+        if not (temps[between] > temperature + 0.5).any() and sequence[i] < start:
+            keep.append(i)
+    return candidates.loc[keep]
+
+
+def _ams_measurement_tensor(rows):
+    """aniso_measurement_tensor for a susceptibility anisotropy (AMS)."""
+    blank = pd.Series('', index=rows.index)
+    codes = _code_sets(rows)
+    experiment = rows['experiment'] if 'experiment' in rows.columns else blank
+    chi = pd.Series(np.nan, index=rows.index, dtype=float)
+    for column in AMS_CHI_COLUMNS:
+        if column in rows.columns:
+            chi = chi.where(chi.notna(), pd.to_numeric(rows[column], errors='coerce'))
+    is_ams = codes.apply(lambda c: 'LP-AN-MS' in c) | experiment.fillna('').astype(str).str.contains(
+        'LP-AN-MS', regex=False)
+    run = rows[is_ams & chi.notna()]
+    if not len(run):
+        raise ValueError('no LP-AN-MS susceptibility measurements')
+    for column in ('treat_step_num', 'measurement'):
+        if column in run.columns:
+            order = pd.to_numeric(run[column], errors='coerce')
+            if order.notna().all():
+                run = run.iloc[np.argsort(order.to_numpy(), kind='stable')]
+                break
+    if len(run) < 6:
+        raise ValueError('{} susceptibility positions: a tensor needs at least six'.format(len(run)))
+    directions = _aniso_positions(run, 'meas_orient_phi', 'meas_orient_theta', (15,), 'susceptibility positions')
+    values = chi[run.index].to_numpy(dtype=float)
+    fit = fit_susceptibility_tensor(values, directions)
+    experiments = sorted(run['experiment'].dropna().astype(str).unique()) if 'experiment' in run.columns else []
+    fit.update({'n_baselines': 0, 'baseline_source': '', 'alteration': np.nan, 'first_moment': np.nan,
+                'check_moment': np.nan, 'temperature': np.nan, 'experiment': ':'.join(experiments),
+                'directions': directions, 'moments': values})
+    return fit
+
+
 def aniso_shape_parameters(tau):
     """
     Shape parameters of an anisotropy ellipsoid, under their MagIC column names.
