@@ -3754,6 +3754,307 @@ def domean(data, start, end, calculation_type):
     return mpars
 
 
+
+#: method codes of the zero-field steps of a demagnetization experiment (and of the NRM)
+DEMAG_STEP_CODES = ('LT-NO', 'LT-AF-Z', 'LT-T-Z', 'LT-M-Z', 'LT-LT-Z')
+#: experiments whose steps are never demagnetization data, though they may carry those codes
+DEMAG_EXCLUDED_PROTOCOLS = ('LP-AN-ARM', 'LP-AN-TRM', 'LP-ARM-AFD', 'LP-ARM2-AFD', 'LP-TRM-AFD', 'LP-TRM',
+                            'LP-TRM-TD', 'LP-X', 'LP-PI-ARM')
+#: the columns of a demagnetization step table holding each coordinate system's directions
+DEMAG_COORD_COLUMNS = {-1: ('dec_s', 'inc_s'), 0: ('dec_g', 'inc_g'), 100: ('dec_t', 'inc_t')}
+#: the method codes of a fit in each coordinate system (dir_tilt_correction)
+DEMAG_COORD_CODES = {-1: ['DA-DIR'], 0: ['DA-DIR-GEO'], 100: ['DA-DIR-GEO', 'DA-DIR-TILT']}
+
+
+def _demag_blank(value):
+    """True for None, NaN and blank text"""
+    if value is None:
+        return True
+    if isinstance(value, float) and np.isnan(value):
+        return True
+    return isinstance(value, str) and value.strip() == ''
+
+
+def _demag_number(value, default=np.nan):
+    """value as a float; default when it is blank or not a number"""
+    try:
+        return default if _demag_blank(value) else float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def demag_display_value(value, unit, treat_type=''):
+    """
+    A treatment in the units it is shown in: mT for an AF field (T), degrees C
+    for a temperature (K), as given otherwise; 0 for the NRM.
+    """
+    if treat_type == 'NRM':
+        return 0.0
+    if unit == 'T':
+        return value * 1e3
+    if unit == 'K':
+        return value - 273.
+    return value
+
+
+def demag_step_label(value, unit, treat_type=''):
+    """
+    The label of a demagnetization step: 'NRM', '10 mT', '500°C', '20 J'.
+
+    Examples
+    --------
+    >>> pmag.demag_step_label(0.01, 'T')
+    '10 mT'
+    >>> pmag.demag_step_label(773., 'K')
+    '500°C'
+    """
+    if treat_type == 'NRM':
+        return 'NRM'
+    value = demag_display_value(value, unit, treat_type)
+    if unit == 'T':
+        return '{:g} mT'.format(value)
+    if unit == 'K':
+        return '{:.0f}°C'.format(value)
+    if unit == 'J':
+        return '{:g} J'.format(value)
+    return '{:g}'.format(value)
+
+
+def demag_step_table(rows, intensity_column='magn_moment', azimuth=np.nan, dip=np.nan,
+                     bed_dip_direction=np.nan, bed_dip=np.nan, positions=None, warnings=None):
+    """
+    The demagnetization steps of one specimen from its rows of a MagIC
+    measurements table, in measurement order, with their directions in
+    specimen, geographic and tilt-corrected coordinates.
+
+    The steps are the NRM and the zero-field steps (DEMAG_STEP_CODES: AF,
+    thermal, microwave, low-temperature) of experiments that are not
+    anisotropy, TRM or ARM experiments (DEMAG_EXCLUDED_PROTOCOLS). A row
+    without a direction is left out, and so is a row without an intensity or
+    a treatment (which warnings says). Repeated steps are kept, as measured:
+    the quality column says which are flagged bad.
+
+    Parameters
+    ----------
+    rows : DataFrame of the specimen's measurement rows, or a dict of
+        their columns as lists (quicker for many specimens)
+    intensity_column : the column the moments are read from, default
+        'magn_moment' (magn_volume, magn_mass, magn_uncal)
+    azimuth, dip : the orientation of the specimen's x direction (as in a
+        MagIC samples table); without them there are no geographic or
+        tilt-corrected directions
+    bed_dip_direction, bed_dip : the bedding; without it there are no
+        tilt-corrected directions
+    positions : the rows' positions in the measurements table, default the
+        DataFrame's index or 0, 1, 2 ...
+    warnings : a list the reasons for leaving rows out are appended to
+
+    Returns
+    -------
+    DataFrame, one row per step: sequence (0, 1, 2 ...), meas_pos,
+    measurement, experiment, treat_type ('NRM', 'AF', 'T', 'MW'), treat_value
+    (SI: T, K, J), treat_unit, dec_s, inc_s, moment, csd, quality ('g' or
+    'b'), method_codes, label, treat_display (mT, degrees C), moment_norm
+    (moment / NRM), dec_g, inc_g, dec_t, inc_t (NaN where the orientation
+    does not give them); empty when there is no step
+    """
+    if isinstance(rows, pd.DataFrame):
+        if positions is None:
+            positions = rows.index.tolist()
+        rows = {name: rows[name].tolist() for name in rows.columns}
+    n = len(next(iter(rows.values()))) if rows else 0
+    if positions is None:
+        positions = list(range(n))
+
+    def column(name):
+        values = rows.get(name)
+        return list(values) if values is not None else [None] * n
+
+    method_codes, decs, incs = column('method_codes'), column('dir_dec'), column('dir_inc')
+    moments, ac_fields, temps = column(intensity_column), column('treat_ac_field'), column('treat_temp')
+    mw_powers, mw_times, step_nums = column('treat_mw_power'), column('treat_mw_time'), column('treat_step_num')
+    csds, qualities, names = column('dir_csd'), column('quality'), column('measurement')
+    experiments, specimens = column('experiment'), column('specimen')
+
+    def name_of(i):
+        return names[i] if not _demag_blank(names[i]) else positions[i]
+
+    cols = {key: [] for key in ('meas_pos', 'measurement', 'experiment', 'treat_type', 'treat_value',
+                                'treat_unit', 'dec_s', 'inc_s', 'moment', 'csd', 'quality', 'method_codes')}
+    for i in range(n):
+        codes = [c.strip() for c in str(method_codes[i] if not _demag_blank(method_codes[i]) else '').split(':')
+                 if c.strip()]
+        if any(c in DEMAG_EXCLUDED_PROTOCOLS for c in codes) or not any(c in DEMAG_STEP_CODES for c in codes):
+            continue
+        dec, inc = _demag_number(decs[i]), _demag_number(incs[i])
+        if np.isnan(dec) or np.isnan(inc):
+            continue
+        moment = _demag_number(moments[i])
+        specimen = specimens[i] if specimens[i] is not None else '?'
+        if np.isnan(moment):
+            if warnings is not None:
+                warnings.append('{}: measurement {} has no {}; step skipped'.format(
+                    specimen, name_of(i), intensity_column))
+            continue
+        if 'LT-NO' in codes:
+            treat_type, value, unit = 'NRM', 0.0, ''
+        elif 'LT-AF-Z' in codes or 'LT-T-Z' in codes or 'LT-LT-Z' in codes:
+            treat_type, unit = ('AF', 'T') if 'LT-AF-Z' in codes else ('T', 'K')
+            value = _demag_number(ac_fields[i] if treat_type == 'AF' else temps[i])
+            if np.isnan(value):
+                if warnings is not None:
+                    warnings.append('{}: measurement {} has no {}; step skipped'.format(
+                        specimen, name_of(i), 'treat_ac_field' if treat_type == 'AF' else 'treat_temp'))
+                continue
+        elif 'LT-M-Z' in codes:
+            power, time = _demag_number(mw_powers[i]), _demag_number(mw_times[i])
+            value = power * time if not (np.isnan(power) or np.isnan(time)) else _demag_number(step_nums[i], 0.0)
+            treat_type, unit = 'MW', 'J'
+        else:
+            continue
+        quality = 'g' if _demag_blank(qualities[i]) else str(qualities[i]).strip()
+        cols['meas_pos'].append(int(positions[i]))
+        cols['measurement'].append('' if _demag_blank(names[i]) else str(names[i]))
+        cols['experiment'].append('' if _demag_blank(experiments[i]) else str(experiments[i]))
+        cols['treat_type'].append(treat_type)
+        cols['treat_value'].append(value)
+        cols['treat_unit'].append(unit)
+        cols['dec_s'].append(dec)
+        cols['inc_s'].append(inc)
+        cols['moment'].append(moment)
+        cols['csd'].append(_demag_number(csds[i]))
+        cols['quality'].append('b' if quality == 'b' else 'g')
+        cols['method_codes'].append(':'.join(codes))
+    n_steps = len(cols['meas_pos'])
+    if n_steps == 0:
+        return pd.DataFrame()
+    # the NRM takes the unit of the protocol after it (or, failing that, before it)
+    units = list(cols['treat_unit'])
+    last = ''
+    for i in range(n_steps - 1, -1, -1):
+        if units[i]:
+            last = units[i]
+        else:
+            units[i] = last
+    last = ''
+    for i in range(n_steps):
+        if units[i]:
+            last = units[i]
+        else:
+            units[i] = last
+    values, types = cols['treat_value'], cols['treat_type']
+    moments = np.asarray(cols['moment'], dtype=float)
+    nrm = moments[0]
+
+    def text(key):
+        return np.array(cols[key], dtype=object)
+
+    table = {'sequence': np.arange(n_steps), 'meas_pos': np.asarray(cols['meas_pos'], dtype=np.int64),
+             'measurement': text('measurement'), 'experiment': text('experiment'),
+             'treat_type': text('treat_type'), 'treat_value': np.asarray(values, dtype=float),
+             'treat_unit': np.array(units, dtype=object),
+             'dec_s': np.asarray(cols['dec_s'], dtype=float), 'inc_s': np.asarray(cols['inc_s'], dtype=float),
+             'moment': moments, 'csd': np.asarray(cols['csd'], dtype=float), 'quality': text('quality'),
+             'method_codes': text('method_codes'),
+             'label': np.array([demag_step_label(v, u, t) for v, u, t in zip(values, units, types)], dtype=object),
+             'treat_display': np.asarray([demag_display_value(v, u, t) for v, u, t in zip(values, units, types)],
+                                         dtype=float),
+             'moment_norm': moments / nrm if nrm else moments}
+    blank = np.full(n_steps, np.nan)
+    dec_g, inc_g, dec_t, inc_t = blank, blank.copy(), blank.copy(), blank.copy()
+    azimuth, dip = _demag_number(azimuth), _demag_number(dip)
+    bed_dip_direction, bed_dip = _demag_number(bed_dip_direction), _demag_number(bed_dip)
+    if not (np.isnan(azimuth) or np.isnan(dip)):
+        geo = np.column_stack([table['dec_s'], table['inc_s'], np.full(n_steps, azimuth), np.full(n_steps, dip)])
+        dec_g, inc_g = (np.asarray(a, dtype=float) for a in dogeo_V(geo))
+        if not (np.isnan(bed_dip_direction) or np.isnan(bed_dip)):
+            tilt = np.column_stack([dec_g, inc_g, np.full(n_steps, bed_dip_direction), np.full(n_steps, bed_dip)])
+            dec_t, inc_t = (np.asarray(a, dtype=float) for a in dotilt_V(tilt))
+    table.update(dec_g=dec_g, inc_g=inc_g, dec_t=dec_t, inc_t=inc_t)
+    return pd.DataFrame(table)
+
+
+def demag_protocol_codes(steps):
+    """The MagIC codes of the demagnetization protocols of a step table (LP-DIR-AF, LP-DIR-T, LP-DIR-M)."""
+    types = set(steps['treat_type'])
+    return [code for kind, code in (('AF', 'LP-DIR-AF'), ('T', 'LP-DIR-T'), ('MW', 'LP-DIR-M'))
+            if kind in types]
+
+
+def fit_demag_steps(steps, imin, imax, fit_type, coord=-1, mad_min_steps=3):
+    """
+    A line, plane or Fisher mean fit to the steps imin to imax of a
+    demagnetization step table (demag_step_table), by domean, with the bounds
+    and statistics as a MagIC specimens table records them.
+
+    A bound on a step flagged bad moves inward to the nearest good step, and
+    the bad steps between the bounds are left out. A fit needs two good steps
+    (three for a plane). The MAD of a free line through fewer than
+    mad_min_steps steps is NaN, as two points fit a line exactly; DANG is NaN
+    for a plane and a Fisher mean.
+
+    Parameters
+    ----------
+    steps : a step table (demag_step_table)
+    imin, imax : the first and last step of the fit (positions in steps)
+    fit_type : 'DE-BFL' (line), 'DE-BFL-A' (anchored), 'DE-BFL-O' (with the
+        origin), 'DE-BFP' (plane) or 'DE-FM' (Fisher mean)
+    coord : -1 (specimen), 0 (geographic) or 100 (tilt-corrected coordinates)
+    mad_min_steps : the fewest steps a free line's MAD is given for, default 3
+
+    Returns
+    -------
+    dict with imin, imax (the bounds used), dir_dec, dir_inc,
+    dir_n_measurements, dir_mad_free, dir_dang, dir_alpha95, center_of_mass,
+    meas_step_min, meas_step_max, meas_step_unit (SI: T, K, J; the NRM is 0,
+    or 273 K in a thermal experiment), fit_type, dir_tilt_correction and
+    method_codes (the protocols of the steps fitted, the fit type and the
+    coordinate system); None when there are too few good steps, the steps have
+    no directions in coord, or domean gives no direction
+    """
+    dec_col, inc_col = DEMAG_COORD_COLUMNS[coord]
+    if dec_col not in steps.columns or not steps[dec_col].notna().any():
+        return None
+    quality = steps['quality'].to_numpy()
+    imin, imax = int(imin), int(imax)
+    while imin < imax and quality[imin] == 'b':
+        imin += 1
+    while imax > imin and quality[imax] == 'b':
+        imax -= 1
+    n_good = int((quality[imin:imax + 1] == 'g').sum())
+    if imax <= imin or n_good < 2 or (fit_type == 'DE-BFP' and n_good < 3):
+        return None
+    block = [[t, d, i, m, 0, q] for t, d, i, m, q in
+             zip(steps['treat_value'].tolist(), steps[dec_col].tolist(), steps[inc_col].tolist(),
+                 steps['moment_norm'].tolist(), steps['quality'].tolist())]
+    mpars = domean(block, imin, imax, fit_type)
+    if mpars.get('specimen_direction_type') == 'Error' or 'specimen_dec' not in mpars:
+        return None
+
+    def bound(index):
+        unit = steps['treat_unit'].iat[index]
+        if steps['treat_type'].iat[index] == 'NRM':
+            return (273. if unit == 'K' else 0.0), unit
+        return float(steps['treat_value'].iat[index]), unit
+
+    (vmin, umin), (vmax, umax) = bound(imin), bound(imax)
+    codes = set(demag_protocol_codes(steps.iloc[imin:imax + 1])) | {fit_type} | set(DEMAG_COORD_CODES[coord])
+    dang = _demag_number(mpars.get('specimen_dang'))
+    if fit_type in ('DE-FM', 'DE-BFP') or dang < 0:
+        dang = np.nan
+    mad = _demag_number(mpars.get('specimen_mad'))
+    if fit_type == 'DE-BFL' and int(mpars['specimen_n']) < mad_min_steps:
+        mad = np.nan
+    return {'imin': imin, 'imax': imax, 'dir_dec': float(mpars['specimen_dec']),
+            'dir_inc': float(mpars['specimen_inc']), 'dir_n_measurements': int(mpars['specimen_n']),
+            'dir_mad_free': mad, 'dir_dang': dang, 'dir_alpha95': _demag_number(mpars.get('specimen_alpha95')),
+            'center_of_mass': tuple(float(v) for v in mpars.get('center_of_mass', (0, 0, 0))),
+            'meas_step_min': vmin, 'meas_step_max': vmax,
+            'meas_step_unit': umin if umin == umax else '{}:{}'.format(umin, umax),
+            'fit_type': fit_type, 'dir_tilt_correction': coord,
+            'method_codes': ':'.join(sorted(codes))}
+
+
 def anchored_line_stored_as_vector_mean(data, start, end, dec, inc, tolerance=0.1):
     """
     Checks whether a direction stored as an anchored line (DE-BFL-A) is the
