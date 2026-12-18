@@ -1158,7 +1158,7 @@ def _vector(rec, intensity_column: str = "magn_moment") -> Optional[np.ndarray]:
 
 def _position_index(phi: float, theta: float, n_pos: int = 6) -> Optional[int]:
     """Which of the standard measurement positions a field direction is."""
-    for k, (d, i) in enumerate(ps.ANISOTROPY_POSITIONS.get(n_pos, [])):
+    for k, (d, i) in enumerate(pmag.ANISO_POSITIONS.get(n_pos, [])):
         if abs(((phi - d + 180) % 360) - 180) < 1.0 and abs(theta - i) < 1.0:
             return k
     return None
@@ -1223,9 +1223,8 @@ def atrm_from_measurements(meas: pd.DataFrame, specimen: str,
     if len(vectors) < 6:
         return None
     moments = np.array([vectors[k] for k in range(6)])
-    positions = ps.ANISOTROPY_POSITIONS[6]
     try:
-        s6 = ps.fit_anisotropy_tensor(moments, positions)
+        fit = pmag.fit_aniso_tensor(moments, 6)
     except (ValueError, np.linalg.LinAlgError):
         return None
     alteration = np.nan
@@ -1233,10 +1232,9 @@ def atrm_from_measurements(meas: pd.DataFrame, specimen: str,
         index, vec = check
         alteration = ps.alteration_percent(float(np.linalg.norm(moments[index])),
                                            float(np.linalg.norm(vec)))
-    s = _normalised(s6)
-    sigma, nf = ps.anisotropy_residual_sigma(moments, s, positions)
-    return {"s": s, "type": "ATRM", "alteration": alteration, "sigma": sigma, "nf": nf,
-            "hext": ps.hext_statistics(s, sigma, nf),
+    s = [float(v) for v in fit["s"]]
+    return {"s": s, "type": "ATRM", "alteration": alteration, "sigma": fit["sigma"], "nf": fit["nf"],
+            "hext": hext_statistics(s, fit["sigma"], fit["nf"]),
             "n_positions": 6, "baseline_subtracted": bool(baselines), "source": "measurements"}
 
 
@@ -1266,15 +1264,13 @@ def aarm_from_measurements(meas: pd.DataFrame, specimen: str,
     if moments is None:
         return None
     n_pos = len(moments)
-    positions = ps.ANISOTROPY_POSITIONS[n_pos]
     try:
-        s6 = ps.fit_anisotropy_tensor(np.array(moments), positions)
+        fit = pmag.fit_aniso_tensor(np.array(moments), n_pos)
     except (ValueError, np.linalg.LinAlgError):
         return None
-    s = _normalised(s6)
-    sigma, nf = ps.anisotropy_residual_sigma(np.array(moments), s, positions)
-    return {"s": s, "type": "AARM", "alteration": np.nan, "sigma": sigma, "nf": nf,
-            "hext": ps.hext_statistics(s, sigma, nf),
+    s = [float(v) for v in fit["s"]]
+    return {"s": s, "type": "AARM", "alteration": np.nan, "sigma": fit["sigma"], "nf": fit["nf"],
+            "hext": hext_statistics(s, fit["sigma"], fit["nf"]),
             "n_positions": n_pos, "baseline_subtracted": True, "source": "measurements"}
 
 
@@ -1318,7 +1314,7 @@ def _aarm_moments_by_order(rows: pd.DataFrame,
                       to_float(rec.get("treat_dc_field_theta"))))
         baseline = None
     n_pos = len(pairs)
-    if n_pos not in ps.ANISOTROPY_POSITIONS:
+    if n_pos not in pmag.ANISO_POSITIONS:
         return None
     placed = [_position_index(phi, theta, n_pos) if np.isfinite(phi) and np.isfinite(theta) else None
               for _, phi, theta in pairs]
@@ -1330,14 +1326,24 @@ def _aarm_moments_by_order(rows: pd.DataFrame,
     return [moment for moment, _, _ in pairs]
 
 
-def _normalised(s6) -> List[float]:
-    """Scale the tensor so that its trace is 1 (the correction factor is a ratio,
-    so the scale cancels; a unit trace just makes the elements comparable)."""
-    s = np.asarray(s6, dtype=float)
-    total = float(np.sum(s[:3]))
-    if total:
-        s = s / total
-    return [float(v) for v in s]
+def hext_statistics(s6, sigma: float, nf: int) -> dict:
+    """``pmag.dohext``'s tests of a tensor as numbers: ``F``, ``F12``, ``F23``, ``F_crit`` (95 %),
+    ``passes_ftest``, with the eigenvalues ``tau`` (normalized to a trace of 1, as ``pmag.doseigs``
+    gives them) and the degree ``tau1/tau3``.
+
+    The F statistics are NaN, and ``passes_ftest`` None, when there is no scatter to test
+    against (``sigma`` 0, as for an exact fit, or no degrees of freedom).
+    """
+    tau = [float(np.real(t)) for t in pmag.doseigs([float(v) for v in s6])[0]]
+    out = {"F": np.nan, "F12": np.nan, "F23": np.nan, "F_crit": np.nan, "tau": tau,
+           "degree": tau[0] / tau[2] if tau[2] else np.nan, "passes_ftest": None}
+    if not np.isfinite(sigma) or sigma <= 0 or nf <= 0:
+        return out
+    hpars = pmag.dohext(nf, float(sigma), [float(v) for v in s6])
+    for key in ("F", "F12", "F23", "F_crit"):
+        out[key] = float(np.real(float(hpars[key]) if isinstance(hpars[key], str) else hpars[key]))
+    out["passes_ftest"] = bool(out["F"] >= out["F_crit"])
+    return out
 
 
 def anisotropy_from_measurements(meas: pd.DataFrame, specimen: str,
@@ -2226,16 +2232,17 @@ class PintData:
                     "the laboratory field direction is not recorded, so the correction "
                     "cannot be computed")
             elif free[0] and free[1]:
-                chrm = ps.dir_to_cart(float(free[0]), float(free[1]), 1.0)
+                lab_dec, lab_inc, _ = pmag.cart2dir(spec.blab_dir)
                 try:
-                    out = ps.anisotropy_correction_factor(aniso["s"], chrm, spec.blab_dir)
-                    c_factor = out["c"]
+                    c_factor, _, _ = pmag.aniso_correction_factor(aniso["s"], float(free[0]), float(free[1]),
+                                                                  lab_dec, lab_inc)
+                    tau = [float(np.real(t)) for t in pmag.doseigs([float(v) for v in aniso["s"]])[0]]
                     code = CORRECTION_CODES["anisotropy_arm" if aniso["type"] == "AARM"
                                             else "anisotropy_trm"]
                     res.corrections["anisotropy"] = Correction(
                         "anisotropy", c_factor, True, code, aniso.get("source", ""),
-                        {"type": aniso["type"], "tau": list(map(float, out["tau"])),
-                         "degree": out["degree"], "alteration": aniso.get("alteration")},
+                        {"type": aniso["type"], "tau": tau,
+                         "degree": tau[0] / tau[2] if tau[2] else np.nan, "alteration": aniso.get("alteration")},
                         f"{aniso['type']} tensor from the {aniso.get('source', 'study')}")
                 except (ValueError, np.linalg.LinAlgError) as exc:
                     res.corrections["anisotropy"] = Correction(

@@ -46,25 +46,6 @@ class TestParseAndShape:
         with pytest.raises(ValueError):
             aniso.parse_s("a:b:c:d:e:f")
 
-    def test_shape_parameters_have_their_textbook_values(self):
-        tau = np.array([0.4, 0.35, 0.25])
-        p = aniso.shape_parameters(tau)
-        assert p["aniso_p"] == pytest.approx(0.4 / 0.25)
-        assert p["aniso_l"] == pytest.approx(0.4 / 0.35) and p["aniso_f"] == pytest.approx(0.35 / 0.25)
-        assert p["aniso_ll"] == pytest.approx(np.log(0.4 / 0.35)) and p["aniso_ff"] == pytest.approx(np.log(0.35 / 0.25))
-        eta = np.log(tau)
-        assert p["aniso_pp"] == pytest.approx(np.exp(np.sqrt(2 * np.sum((eta - eta.mean()) ** 2))))
-        assert p["aniso_t"] == pytest.approx((2 * eta[1] - eta[0] - eta[2]) / (eta[0] - eta[2]))
-        assert p["aniso_vg"] == pytest.approx(np.degrees(np.arcsin(np.sqrt((0.35 - 0.25) / (0.4 - 0.25)))))
-        assert p["aniso_perc"] == pytest.approx(100 * (0.4 - 0.25) / 1.0)
-        assert p["aniso_total"] == pytest.approx(100 * (0.4 - 0.25) / (1.0 / 3))
-
-    def test_a_sphere_is_neutral_and_the_shape_sign_follows_the_middle_eigenvalue(self):
-        assert aniso.shape_parameters([1 / 3, 1 / 3, 1 / 3])["aniso_p"] == pytest.approx(1.0)
-        assert aniso.shape_parameters([0.4, 0.39, 0.21])["aniso_t"] > 0        # oblate: tau2 near tau1
-        assert aniso.shape_parameters([0.4, 0.21, 0.2])["aniso_t"] < 0         # prolate: tau2 near tau3
-
-
 # ----------------------------------------------------------------------------- eigen and rotation
 class TestEigen:
     def test_a_diagonal_tensor_gives_its_diagonal_as_eigenvalues_and_the_axes_as_eigenvectors(self):
@@ -344,32 +325,19 @@ def mcmurdo_measurements():
 
 
 class TestDesign:
-    def test_the_standard_schemes_give_the_legacy_design(self):
-        from pmagpy import ipmag
-        for n in (6, 9, 15):
-            A, B, H = aniso.design_matrix(aniso.POSITION_SCHEMES[n])
-            legacy = ipmag.get_matrix(n)
-            assert_allclose(A, legacy["A"], atol=1e-6)
-            assert_allclose(B, legacy["B"], atol=1e-5)
-            assert_allclose(H, legacy["tmpH"], atol=1e-6)
-
     def test_a_known_tensor_is_recovered_exactly_from_synthetic_moments(self):
         s = np.array([0.30, 0.35, 0.35, 0.01, -0.02, 0.005])
         a = np.array([[s[0], s[3], s[5]], [s[3], s[1], s[4]], [s[5], s[4], s[2]]])
         for n in (6, 9, 15):
-            A, B, H = aniso.design_matrix(aniso.POSITION_SCHEMES[n])
+            A, B, H = pmag.aniso_design(n)
             moments = 2e-6 * (H @ a.T)                                   # M_i = a · H_i, scaled
-            fit = aniso.fit_tensor(moments, aniso.POSITION_SCHEMES[n])
+            fit = aniso.fit_tensor(moments, pmag.ANISO_POSITIONS[n])
             assert_allclose(fit["s"], s, atol=1e-12)
             assert fit["s_mean"] == pytest.approx(2e-6 / 3) and fit["nf"] == 3 * n - 6
             assert fit["sigma"] == pytest.approx(0, abs=1e-12) and fit["hext"] is None   # an exact fit has no scatter
             assert fit["tau1"] == pytest.approx(max(np.linalg.eigvalsh(a)))
 
-    def test_too_few_or_coplanar_positions_are_refused(self):
-        with pytest.raises(ValueError, match="six"):
-            aniso.design_matrix(aniso.POSITION_SCHEMES[6][:5])
-        with pytest.raises(ValueError, match="determine"):
-            aniso.design_matrix([(d, 0.0) for d in (0, 30, 60, 90, 120, 150)])   # all in the horizontal plane
+    def test_a_table_without_a_standard_scheme_is_refused(self):
         with pytest.raises(ValueError, match="standard scheme"):
             aniso.field_directions(pd.DataFrame({"dir_dec": np.zeros(7)}))
 
@@ -484,13 +452,13 @@ def k15_tables(tmp_path_factory):
 
 class TestSusceptibility:
     def test_the_fifteen_position_design_is_jelineks(self):
-        A, B, H = aniso.susceptibility_design(aniso.POSITION_SCHEMES[15])
+        A, B, H = aniso.susceptibility_design(pmag.ANISO_POSITIONS[15])
         legacy_A, legacy_B = pmag.design(15)
         assert_allclose(A, legacy_A, atol=1e-12)
         assert_allclose(B, legacy_B, atol=1e-12)
         assert A.shape == (15, 6) and B.shape == (6, 15)
         with pytest.raises(ValueError, match="six"):
-            aniso.susceptibility_design(aniso.POSITION_SCHEMES[15][:5])
+            aniso.susceptibility_design(pmag.ANISO_POSITIONS[15][:5])
         with pytest.raises(ValueError, match="determine"):
             aniso.susceptibility_design([(d, 0.0) for d in (0, 30, 60, 90, 120, 150)])
 
@@ -501,8 +469,8 @@ class TestSusceptibility:
         six = [(0., 0.), (90., 0.), (0., 90.), (45., 0.), (90., 45.), (0., 45.)]
         assert_allclose(aniso.susceptibility_design(six)[0], pmag.design(6)[0], atol=1e-12)
         with pytest.raises(ValueError, match="determine"):
-            aniso.susceptibility_design(aniso.POSITION_SCHEMES[6])
-        for scheme in (aniso.POSITION_SCHEMES[15], six):
+            aniso.susceptibility_design(pmag.ANISO_POSITIONS[6])
+        for scheme in (pmag.ANISO_POSITIONS[15], six):
             A, B, H = aniso.susceptibility_design(scheme)
             chi = 3e-3 * np.einsum("ij,jk,ik->i", H, a, H)                    # k_i = h_i · a · h_i, scaled
             fit = aniso.fit_susceptibility_tensor(chi, scheme)
@@ -514,7 +482,7 @@ class TestSusceptibility:
             else:
                 assert np.isnan(fit["sigma"])                                # six positions leave no residual
         with pytest.raises(ValueError, match="15 measurement positions"):
-            aniso.fit_susceptibility_tensor(np.ones(14), aniso.POSITION_SCHEMES[15])
+            aniso.fit_susceptibility_tensor(np.ones(14), pmag.ANISO_POSITIONS[15])
 
     def test_k15_measurements_reduce_to_the_tensors_dok15_s_wrote(self, k15_tables):
         m, sp = k15_tables

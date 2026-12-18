@@ -19,6 +19,7 @@ import pytest
 from pmagpy import magic_project as mp
 from pmagpy import paleointensity as pi
 from pmagpy import pint_stats as ps
+from pmagpy import pmag
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
@@ -357,8 +358,9 @@ class TestStoredAnisotropy:
     @staticmethod
     def _aarm_block(with_step_numbers: bool, shuffle: bool = False) -> pd.DataFrame:
         """A 9-position AARM experiment of a known tensor, as a MagIC download writes it."""
-        k = ps.anisotropy_tensor(TENSOR)
-        positions = list(enumerate(ps.ANISOTROPY_POSITIONS[9]))
+        t = TENSOR
+        k = np.array([[t[0], t[3], t[5]], [t[3], t[1], t[4]], [t[5], t[4], t[2]]], dtype=float)
+        positions = list(enumerate(pmag.ANISO_POSITIONS[9]))
         if shuffle:
             positions = positions[::-1]
         rows, n = [], 0

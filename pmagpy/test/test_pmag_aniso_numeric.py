@@ -27,8 +27,10 @@ def test_moments_of_a_known_tensor_give_it_back(directions):
     assert fit["nf"] == 3 * len(H) - 6
 
 
-def test_positions_in_one_plane_cannot_determine_a_tensor():
-    with pytest.raises(ValueError):
+def test_too_few_or_coplanar_positions_cannot_determine_a_tensor():
+    with pytest.raises(ValueError, match="six"):
+        pmag.aniso_design(pmag.ANISO_POSITIONS[6][:5])
+    with pytest.raises(ValueError, match="determine"):
         pmag.aniso_design([(az, 0) for az in range(0, 360, 45)])
 
 
@@ -40,7 +42,12 @@ def test_shape_parameters_of_known_eigenvalues():
     assert p["aniso_vg"] == pytest.approx(45)
     eta = np.log([3, 2, 1])
     assert p["aniso_pp"] == pytest.approx(np.exp(np.sqrt(2 * np.sum((eta - eta.mean()) ** 2))))
-    assert np.isnan(pmag.aniso_shape_parameters([1, 1, 1])["aniso_t"])
+    assert (p["aniso_ll"], p["aniso_ff"], p["aniso_fl"]) == pytest.approx((np.log(1.5), np.log(2), 2 / 1.5))
+    assert p["aniso_perc"] == pytest.approx(100 * 2 / 6) and p["aniso_total"] == pytest.approx(100 * 2 / 2)
+    isotropic = pmag.aniso_shape_parameters([1, 1, 1])
+    assert isotropic["aniso_p"] == 1 and np.isnan(isotropic["aniso_t"]) and np.isnan(isotropic["aniso_vg"])
+    assert pmag.aniso_shape_parameters([0.4, 0.39, 0.21])["aniso_t"] > 0        # oblate
+    assert pmag.aniso_shape_parameters([0.4, 0.21, 0.2])["aniso_t"] < 0         # prolate
 
 
 def test_correction_of_a_prolate_tensor():

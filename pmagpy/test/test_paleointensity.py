@@ -24,6 +24,7 @@ import pytest
 from pmagpy import magic_project as mp
 from pmagpy import paleointensity as pi
 from pmagpy import pint_stats as ps
+from pmagpy import pmag
 from pmagpy import tdt as tdt_reader
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -586,18 +587,19 @@ class TestSpdCalibration:
             assert match, name
             data, specimen, reference = spd_results[match[0]]
             stats = data.statistics(specimen)
-            chrm = ps.dir_to_cart(float(stats["Dec_Free"]), float(stats["Inc_Free"]), 1.0)
             s6 = [row[f"s_{k}"] for k in range(1, 7)]
-            out = ps.anisotropy_correction_factor(s6, chrm, data.specimens[specimen].blab_dir)
-            assert out["c"] == pytest.approx(float(reference["c"]), abs=0.002), name
+            lab_dec, lab_inc, _ = pmag.cart2dir(data.specimens[specimen].blab_dir)
+            c, _, _ = pmag.aniso_correction_factor(s6, float(stats["Dec_Free"]), float(stats["Inc_Free"]),
+                                                   lab_dec, lab_inc)
+            assert c == pytest.approx(float(reference["c"]), abs=0.002), name
             coefficients = nlt[nlt["Specimen"].str.lower() == name.lower()]
             blab = data.specimens[specimen].blab
             if len(coefficients):
                 # SPD publishes A_2 per microtesla; the core works in tesla
                 a2 = float(coefficients.iloc[0]["A_2"]) * 1e6
-                value = ps.nlt_correction(float(stats["b"]), blab, a2, out["c"])
+                value = ps.nlt_correction(float(stats["b"]), blab, a2, c)
             else:
-                value = out["c"] * abs(float(stats["b"])) * blab
+                value = c * abs(float(stats["b"])) * blab
             assert value * 1e6 == pytest.approx(float(reference["BAnc"]), abs=0.1), name
 
 

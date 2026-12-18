@@ -20,6 +20,7 @@ import os
 
 import numpy as np
 import pytest
+from scipy.special import betainc
 
 from pmagpy import pint_stats as ps
 
@@ -445,42 +446,6 @@ class TestChecks:
 # Corrections
 # ---------------------------------------------------------------------------
 class TestCorrections:
-    def test_an_isotropic_tensor_needs_no_correction(self):
-        out = ps.anisotropy_correction_factor([1 / 3, 1 / 3, 1 / 3, 0, 0, 0],
-                                              ps.dir_to_cart(12.0, 34.0), [0, 0, -1])
-        assert out["c"] == pytest.approx(1.0)
-        assert out["degree"] == pytest.approx(1.0)
-
-    def test_the_design_matrix_matches_spd_v1_2(self):
-        a = ps.anisotropy_design_matrix()
-        p = np.array([ps.dir_to_cart(d, i, 1.0) for d, i in ps.ANISOTROPY_POSITIONS[6]])
-        # row 6 (index 5) is the corrected one: 0 0 P2,3 0 P2,2 P2,1
-        assert a[5] == pytest.approx([0.0, 0.0, p[1, 2], 0.0, p[1, 1], p[1, 0]])
-        assert a.shape == (18, 6)
-
-    def test_a_tensor_round_trips_through_the_design_matrix(self):
-        s = np.array([0.36, 0.31, 0.33, 0.02, -0.01, 0.015])
-        chi = ps.anisotropy_tensor(s)
-        positions = ps.ANISOTROPY_POSITIONS[6]
-        moments = np.array([chi @ ps.dir_to_cart(d, i, 1.0) for d, i in positions])
-        assert ps.fit_anisotropy_tensor(moments, positions) == pytest.approx(s)
-
-    def test_the_correction_follows_the_easy_axis(self):
-        # chi = diag(0.5, 0.25, 0.25): the easy axis is x. A ChRM along the easy
-        # axis means the specimen recorded more than the laboratory field would
-        # suggest, so the ancient field was weaker: c < 1. A ChRM along a hard
-        # axis with B_lab along the easy one is the other way round.
-        s = [0.5, 0.25, 0.25, 0.0, 0.0, 0.0]
-        assert ps.anisotropy_correction_factor(s, [1, 0, 0], [0, 0, -1])["c"] == pytest.approx(0.5)
-        assert ps.anisotropy_correction_factor(s, [0, 0, 1], [0, 0, -1])["c"] == pytest.approx(1.0)
-        assert ps.anisotropy_correction_factor(s, [0, 0, 1], [1, 0, 0])["c"] == pytest.approx(2.0)
-
-    def test_hext_f_grows_with_the_degree_of_anisotropy(self):
-        weak = ps.hext_statistics([0.34, 0.33, 0.33, 0, 0, 0], 0.001, 12)
-        strong = ps.hext_statistics([0.50, 0.25, 0.25, 0, 0, 0], 0.001, 12)
-        assert strong["F"] > weak["F"]
-        assert strong["passes_ftest"] is True
-
     def test_nlt_reduces_to_the_linear_estimate_when_a2_is_zero(self):
         assert ps.nlt_correction(-0.8, 40e-6, 0.0) == pytest.approx(0.8 * 40e-6)
 
@@ -575,7 +540,7 @@ class TestGroupStatistics:
                 qj = math.copysign(math.exp(log_qj), ncp) if log_qj > -700 else 0.0
                 if pj == 0.0 and qj == 0.0 and j > 5:
                     break
-                total += pj * ps._betainc(j + 0.5, dof / 2.0, x) + qj * ps._betainc(j + 1.0, dof / 2.0, x)
+                total += pj * betainc(j + 0.5, dof / 2.0, x) + qj * betainc(j + 1.0, dof / 2.0, x)
             phi = 0.5 * (1.0 + math.erf(-ncp / math.sqrt(2.0)))
             return min(1.0, max(0.0, phi + 0.5 * total))
         ncp = mean * math.sqrt(n) / sd
@@ -641,10 +606,6 @@ class TestDistributions:
         assert ps._chi2_sf(3.841, 1) == pytest.approx(0.05, abs=1e-3)
         assert ps._chi2_sf(11.070, 5) == pytest.approx(0.05, abs=1e-3)
         assert ps._chi2_sf(0.0, 4) == pytest.approx(1.0)
-
-    def test_the_f_critical_value_matches_a_table(self):
-        assert ps.f_critical(5, 12) == pytest.approx(3.106, abs=5e-3)
-        assert ps.f_critical(2, 30) == pytest.approx(3.316, abs=5e-3)
 
     def test_the_noncentral_t_matches_the_value_spd_quotes(self):
         # SPD numerical tip: for N-1 = 1 and a noncentrality parameter of 1 the

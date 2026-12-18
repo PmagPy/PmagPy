@@ -67,42 +67,6 @@ def format_s(s, precision: int = 8) -> str:
     return ':'.join(f'{float(v):.{precision}f}' for v in s)
 
 
-def shape_parameters(tau) -> dict:
-    """The anisotropy shape parameters of three eigenvalues, under their MagIC column names.
-
-    Args:
-        tau: eigenvalues ``tau1 >= tau2 >= tau3`` (any positive scale; every
-            parameter is a ratio).
-
-    Returns:
-        ``aniso_p`` (P = tau1/tau3), ``aniso_pp`` (Jelinek's corrected degree
-        P'), ``aniso_t`` (Jelinek's shape T, -1 prolate to +1 oblate),
-        ``aniso_l`` (L = tau1/tau2), ``aniso_f`` (F = tau2/tau3), ``aniso_ll``
-        and ``aniso_ff`` (ln L, ln F), ``aniso_fl`` (F/L), ``aniso_vg`` (Graham's
-        V in degrees, sin V = sqrt((tau2-tau3)/(tau1-tau3))), ``aniso_perc``
-        (100 (tau1-tau3)/(tau1+tau2+tau3)) and ``aniso_total``
-        (100 (tau1-tau3)/mean). T and V are NaN for an isotropic tensor.
-    """
-    t1, t2, t3 = (float(t) for t in tau)
-    if min(t1, t2, t3) <= 0:
-        raise ValueError(f"eigenvalues must be positive to take their ratios, got {tau}")
-    eta = np.log([t1, t2, t3])
-    L, F = t1 / t2, t2 / t3
-    params = {'aniso_p': t1 / t3,
-              'aniso_pp': float(np.exp(np.sqrt(2 * np.sum((eta - eta.mean()) ** 2)))),
-              'aniso_l': L, 'aniso_f': F, 'aniso_ll': float(np.log(L)), 'aniso_ff': float(np.log(F)),
-              'aniso_fl': F / L,
-              'aniso_perc': 100 * (t1 - t3) / (t1 + t2 + t3),
-              'aniso_total': 100 * (t1 - t3) / ((t1 + t2 + t3) / 3)}
-    if t1 > t3:
-        params['aniso_t'] = float((2 * eta[1] - eta[0] - eta[2]) / (eta[0] - eta[2]))
-        params['aniso_vg'] = float(np.degrees(np.arcsin(np.sqrt((t2 - t3) / (t1 - t3)))))
-    else:
-        params['aniso_t'] = np.nan
-        params['aniso_vg'] = np.nan
-    return params
-
-
 def eigen(s):
     """Eigenvalues (descending) and lower-hemisphere eigenvector directions of a tensor.
 
@@ -132,14 +96,15 @@ def eigenparameters(s) -> dict:
 
     Returns:
         ``tau1..tau3``, ``v1_dec``, ``v1_inc`` … ``v3_inc`` (lower hemisphere)
-        and the :func:`shape_parameters`, which are ratios and so NaN when an
+        and the shape parameters (``pmag.aniso_shape_parameters``), which are ratios and so NaN when an
         eigenvalue is not positive (the susceptibility of a diamagnetic specimen).
     """
     tau, V = eigen(s)
     out = {'tau1': float(tau[0]), 'tau2': float(tau[1]), 'tau3': float(tau[2])}
     for i, (dec, inc) in enumerate(V, start=1):
         out[f'v{i}_dec'], out[f'v{i}_inc'] = dec, inc
-    out.update(shape_parameters(tau) if min(tau) > 0 else dict.fromkeys(shape_parameters([1, 1, 1]), np.nan))
+    out.update(pmag.aniso_shape_parameters(tau) if min(tau) > 0
+               else dict.fromkeys(pmag.aniso_shape_parameters([1, 1, 1]), np.nan))
     return out
 
 
@@ -587,13 +552,6 @@ def add_mean_to_table(table: Optional[pd.DataFrame], level: str, name: str, reco
 # ----------------------------------------------------------------------------- tensors from measurements
 # the standard position schemes (Tauxe, Essentials, Appendix D.2) as (phi, theta) of the applied field
 # in specimen coordinates, in measurement order — used when a file does not say where the field was
-POSITION_SCHEMES = {
-    6: [(0., 0.), (90., 0.), (0., 90.), (180., 0.), (270., 0.), (0., -90.)],
-    9: [(315., 0.), (225., 0.), (180., 0.), (90., -45.), (270., -45.), (270., 0.), (180., 45.), (180., -45.),
-        (0., -90.)],
-    15: [(315., 0.), (225., 0.), (180., 0.), (135., 0.), (45., 0.), (90., -45.), (270., -45.), (270., 0.),
-         (270., 45.), (90., 45.), (180., 45.), (180., -45.), (0., -90.), (0., -45.), (0., 45.)],
-}
 TENSOR_COLUMNS = ['aniso_type', 'aniso_tilt_correction', 'aniso_s', 'aniso_s_mean', 'aniso_s_unit',
                   'aniso_s_n_measurements', 'aniso_s_sigma', 'aniso_v1', 'aniso_v2', 'aniso_v3', *SHAPE_COLUMNS,
                   'aniso_ftest', 'aniso_ftest12', 'aniso_ftest23', 'aniso_ftest_quality', 'aniso_alt',
@@ -608,46 +566,8 @@ CHI_COLUMNS = ('susc_chi_volume', 'susc_chi_mass', 'susc_chi_qdr_volume', 'susc_
 REDUCIBLE = ('AMS', *PROTOCOLS)          # the aniso_types reduce_measurements knows how to fit
 
 
-def design_matrix(directions) -> tuple:
-    """The least-squares design of an anisotropy experiment.
-
-    A unit field along direction ``i`` gives the moment
-    ``M_i = s · H_i`` with ``s`` the symmetric tensor, so each measured
-    vector contributes three rows to a design matrix ``A`` over the six
-    elements ``[s11, s22, s33, s12, s23, s13]`` (``pmag.design``,
-    ``ipmag.get_matrix``). The tensor is ``B · K`` with ``B = (AᵀA)⁻¹Aᵀ`` and
-    ``K`` the measured components in order.
-
-    Args:
-        directions: ``(n, 2)`` declination, inclination of the applied field
-            in each position, in specimen coordinates.
-
-    Returns:
-        ``(A, B, H)``: the ``(3n, 6)`` design matrix, its ``(6, 3n)``
-        pseudo-inverse and the ``(n, 3)`` unit field vectors.
-
-    Raises:
-        ValueError: with fewer than six positions, or with positions that do
-            not determine all six elements (e.g. all in one plane).
-    """
-    directions = np.asarray(directions, dtype=float)
-    n = len(directions)
-    if n < 6:
-        raise ValueError(f"a tensor has six elements: {n} field positions cannot determine it")
-    H = np.array([pmag.dir2cart([dec, inc, 1.0]) for dec, inc in directions], dtype=float)
-    A = np.zeros((3 * n, 6))
-    for i, (a, b, c) in enumerate(H):
-        A[3 * i] = [a, 0, 0, b, 0, c]
-        A[3 * i + 1] = [0, b, 0, a, c, 0]
-        A[3 * i + 2] = [0, 0, c, 0, b, a]
-    if np.linalg.matrix_rank(A) < 6:
-        raise ValueError("the field positions do not determine all six tensor elements")
-    B = np.linalg.inv(A.T @ A) @ A.T
-    return A, B, H
-
-
 def fit_tensor(moments, directions) -> dict:
-    """The best-fit anisotropy tensor of vector moments acquired in unit fields.
+    """The best-fit anisotropy tensor of vector moments acquired in unit fields (``pmag.fit_aniso_tensor``).
 
     Args:
         moments: ``(n, 3)`` Cartesian moments (baseline already removed).
@@ -657,28 +577,21 @@ def fit_tensor(moments, directions) -> dict:
     Returns:
         ``s`` (the six elements, normalised to trace 1), ``s_mean`` (a third
         of the raw trace: the mean moment, in the units of `moments`),
-        ``sigma`` (the standard deviation of the normalised fit; Hext 1963:
-        ``sqrt(Σ residual² / nf)``), ``nf`` (``3n − 6``), ``n_positions``,
-        the :func:`eigenparameters` and ``hext`` (:func:`specimen_hext`, or
-        None when ``nf`` is 0 or the fit is exact).
+        ``sigma`` (Hext's, of the normalised fit), ``nf`` (``3n − 6``),
+        ``n_positions``, the :func:`eigenparameters` and ``hext``
+        (:func:`specimen_hext`, or None when ``nf`` is 0 or the fit is exact).
+
+    Raises:
+        ValueError: when the positions cannot determine the tensor, or the
+            fitted trace is not positive (the moments are not an acquisition).
     """
-    moments = np.asarray(moments, dtype=float)
-    A, B, H = design_matrix(directions)
-    K = moments.reshape(-1)
-    if len(K) != A.shape[0]:
-        raise ValueError(f"{len(moments)} moments for {A.shape[0] // 3} field positions")
-    raw = B @ K
-    trace = float(raw[0] + raw[1] + raw[2])
-    if trace <= 0:
+    fit = pmag.fit_aniso_tensor(moments, directions)
+    if fit['trace'] <= 0:
         raise ValueError("the fitted tensor has a non-positive trace: the moments do not look like an acquisition")
-    s = raw / trace
-    nf = 3 * len(moments) - 6
-    residual = K / trace - A @ s
-    sigma = float(np.sqrt(np.sum(residual ** 2) / nf)) if nf > 0 else np.nan
-    out = {'s': s, 's_mean': trace / 3, 'sigma': sigma, 'nf': nf, 'n_positions': len(moments)}
+    s, sigma, nf = fit['s'], fit['sigma'], fit['nf']
+    out = {'s': s, 's_mean': fit['trace'] / 3, 'sigma': sigma, 'nf': nf, 'n_positions': fit['n_positions']}
     out.update(eigenparameters(s))
-    # an exact fit (synthetic moments) has no scatter to test against
-    out['hext'] = specimen_hext(s, sigma, len(moments)) if nf > 0 and sigma > 1e-10 else None
+    out['hext'] = specimen_hext(s, sigma, fit['n_positions']) if nf > 0 and sigma > 1e-10 else None
     return out
 
 
@@ -700,9 +613,9 @@ def field_directions(rows: pd.DataFrame) -> np.ndarray:
         theta = pd.to_numeric(rows['treat_dc_field_theta'], errors='coerce')
         if phi.notna().all() and theta.notna().all() and phi.nunique() + theta.nunique() > 2:
             return np.column_stack([phi.to_numpy(dtype=float), theta.to_numpy(dtype=float)])
-    if n not in POSITION_SCHEMES:
+    if n not in pmag.ANISO_POSITIONS:
         raise ValueError(f"{n} in-field steps without treat_dc_field_phi/theta match no standard scheme (6, 9, 15)")
-    return np.array(POSITION_SCHEMES[n], dtype=float)
+    return np.array(pmag.ANISO_POSITIONS[n], dtype=float)
 
 
 def susceptibility_design(directions) -> tuple:
@@ -713,7 +626,7 @@ def susceptibility_design(directions) -> tuple:
     ``[h1², h2², h3², 2h1h2, 2h2h3, 2h1h3]`` over the six elements
     ``[s11, s22, s33, s12, s23, s13]`` — Jelinek's (1977) design;
     ``pmag.design(15)`` is this matrix for the Kappabridge's fifteen
-    positions in their standard order (:data:`POSITION_SCHEMES`).
+    positions in their standard order (:data:`pmag.ANISO_POSITIONS`).
 
     Args:
         directions: ``(n, 2)`` declination, inclination of each measurement
@@ -806,7 +719,7 @@ def measurement_directions(rows: pd.DataFrame) -> np.ndarray:
     if len(rows) != 15:
         raise ValueError(f"{len(rows)} susceptibility positions without meas_orient_phi/theta; "
                          "only the fifteen-position Kappabridge scheme is assumed")
-    return np.array(POSITION_SCHEMES[15], dtype=float)
+    return np.array(pmag.ANISO_POSITIONS[15], dtype=float)
 
 
 def specimen_susceptibility_tensor(measurements: pd.DataFrame) -> dict:
