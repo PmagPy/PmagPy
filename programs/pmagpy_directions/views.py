@@ -1020,6 +1020,9 @@ class MeansView(LazyView):
         self._table_df = None
         self.goto_btn = pn.widgets.Button(name="Go to specimen", button_type="primary", width=140)
         self.flag_btn = pn.widgets.Button(name="Toggle good/bad", button_type="warning", width=140)
+        # the script that gives these means and this net from the session's fits (written when open)
+        self.code = code.CodePane()
+        self.code.toggle.param.watch(lambda e: self._fill_code() if e.new else None, "value")
         self.goto_btn.on_click(self._goto)
         self.flag_btn.on_click(self._flag)
         self.on_goto = None          # set by the app: switches to the Specimen tab
@@ -1334,6 +1337,23 @@ class MeansView(LazyView):
             notes.append(f"no good fits to average in this {self.level.value}")
         self.stats_note.object = "".join(f'<div style="{MUTED_STYLE}">{html.escape(n)}</div>' for n in notes)
         self.download.filename = f"{self.level.value}_{self.name.value}_{self.comp.value}.pdf"
+        if self.code.toggle.value:
+            self._fill_code()
+
+    def _fill_code(self):
+        """Write the session's fits for the script, then show it."""
+        s = self.s
+        if s.data is None or not self.name.value:
+            return
+        over = self.show.value if self.show.value in ("specimens", {"site": "samples", "location": "sites"}.get(
+            self.level.value)) else "specimens"
+        try:
+            showcode.write_fits_table(s, s.coord)
+        except OSError as exc:
+            self.code.set(f"# the session's fits could not be written for this script ({exc.strerror or exc})")
+            return
+        self.code.set(showcode.means_lines(s, self.level.value, self.name.value,
+                                           None if self.comp.value == "all" else self.comp.value, over, self.stat.value))
 
     def _selected_record(self):
         for table, records in ((self.table, self._records), (self.plane_table, self._plane_records)):
@@ -1411,7 +1431,7 @@ class MeansView(LazyView):
         # min-width 0: the tab is otherwise held as wide as the plot and its numbers side by side, and they
         # never wrap
         return pn.Column(plot_and_numbers(plot_box(self.plot.fig, 460), section("Mean"), self.stats, self.stats_note,
-                                          self.download), styles={"min-width": "0"})
+                                          self.download), self.code.panel(), styles={"min-width": "0"})
 
 
 # ===========================================================================

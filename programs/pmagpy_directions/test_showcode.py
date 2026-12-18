@@ -81,3 +81,47 @@ class TestSpecimen:
         panel = [roundtrip(pmagplotlib_i.figure_data(p.fig)) for p in (view.zij, view.eq, view.decay)]
         for mine, theirs in zip(found["figures"], panel):
             assert same(mine, theirs)
+
+
+def rows_of(data: dict) -> dict:
+    """A figure's data with each source's rows as a sorted list: the same drawing, whatever the order."""
+    out = {}
+    for key, columns in data.items():
+        names = sorted(columns)
+        rows = list(zip(*(columns[n] for n in names))) if names else []
+        out[key] = (names, sorted(rows, key=repr))
+    return out
+
+
+def same_figure(a: dict, b: dict) -> bool:
+    ra, rb = rows_of(a), rows_of(b)
+    return ra.keys() == rb.keys() and all(ra[k][0] == rb[k][0] and same(ra[k][1], rb[k][1], 1e-5) for k in ra)
+
+
+class TestMeans:
+    @pytest.mark.parametrize("level, name, over, stat, unify, flip", [
+        ("site", "jm002", "specimens", "fisher", True, False),
+        ("sample", "jm002a", "specimens", "fisher", True, False),
+        ("site", "jm004", "samples", "fisher", True, False),
+        ("location", "Jan Mayen", "specimens", "fisher", True, False),
+        ("location", "Jan Mayen", "specimens", "fisher", False, True),
+        ("location", "Jan Mayen", "sites", "fisher", True, True),
+        ("site", "jm002", "specimens", "polarity", True, False),
+        ("location", "Spitsbergen", "specimens", "bingham", True, False),
+    ])
+    def test_the_script_gives_the_means_and_the_net(self, session, level, name, over, stat, unify, flip):
+        from pmagpy_directions.views import MeansView
+        s = session
+        s.coord = dc.COORD_GEOGRAPHIC
+        s.unify_polarity, s.flip_polarity = unify, flip
+        view = MeansView(s)
+        view.level.value, view.name.value, view.show.value, view.stat.value = level, name, over, stat
+        view.redraw()
+        _dirs, _planes, means, *_ = view._collect()
+        showcode.write_fits_table(s, s.coord)
+        text = "\n".join(showcode.means_lines(s, level, name, None, over, stat))
+        found = figure_json(text, "(figure,)", "means[['dir_dec', 'dir_inc', 'dir_alpha95']].to_dict('records')")
+        assert len(means) and same(found["extra"], roundtrip(means[["dir_dec", "dir_inc", "dir_alpha95"]].to_dict("records")))
+        assert sum(len(next(iter(c.values()), [])) for c in found["figures"][0].values()) > 0
+        view.plot.mark()                                      # a fit the analyst picked is not data
+        assert same_figure(found["figures"][0], roundtrip(pmagplotlib_i.figure_data(view.plot.fig)))
