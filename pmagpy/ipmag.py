@@ -10993,7 +10993,9 @@ def aarm_magic(meas_file, dir_path=".", input_dir_path="",
             return False, "{} has {} in-field (LT-AF-I) steps; aarm_magic is only available for n=6,9,15".format(spec, n_pos)
         else:
             expected = [{'LT-AF-Z'}, {'LT-AF-I'}] * n_pos
-            actual = [{code for code in codes if code.startswith('LT-')} for codes in treatments]
+            actual = [{'LT-AF-Z' if code.startswith('LT-AF-Z-') else code
+                        for code in codes if code.startswith('LT-')}
+                       for codes in treatments]
             if actual != expected:
                 return False, "{} must have one LT-AF-Z baseline before each LT-AF-I step".format(spec)
             aarm_df = meas_df
