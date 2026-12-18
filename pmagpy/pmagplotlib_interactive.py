@@ -1059,6 +1059,146 @@ def eigenvector_net(tensors: pd.DataFrame, size: int = TENSOR_NET_SIZE, title: s
     return fig
 
 
+#: the comparison direction marked on a net of mean eigenvectors
+COMPARISON_COLOR = "#1a7f5a"
+
+
+def _ellipse_segments(points: np.ndarray):
+    """Split an ellipse's (dec, inc) points where it crosses the horizon; each run drawn on the lower hemisphere."""
+    if len(points) == 0:
+        return [], []
+    upper = points[:, 1] < 0
+    breaks = np.flatnonzero(np.diff(upper.astype(int)) != 0) + 1
+    xs, ys = [], []
+    for run in np.split(np.arange(len(points)), breaks):
+        x, y = axes_xy(points[run, 0], points[run, 1])
+        xs.append(list(x))
+        ys.append(list(y))
+    return xs, ys
+
+
+def aniso_mean_net(stats: Optional[dict], size: int = TENSOR_NET_SIZE, show_hext: bool = True,
+                   show_bootstrap: bool = True, cloud: bool = False, comparison: Optional[tuple] = None,
+                   title: str = "mean eigenvectors"):
+    """The mean tensor's eigenvectors with their Hext (solid) and bootstrap (dashed) ellipses.
+
+    PmagPy's markers (``ipmag.plot_aniso``): V1 red squares, V2 blue triangles,
+    V3 black circles, every axis in the lower hemisphere; an ellipse that
+    crosses the horizon continues at its antipode.
+
+    Args:
+        stats: ``pmag.aniso_group_statistics``'s result, or None for an empty net.
+        show_hext, show_bootstrap: draw the ellipses the statistics contain
+            (``pmag.aniso_hext_ellipses``, ``pmag.aniso_bootstrap_ellipses``).
+        cloud: also scatter the bootstrap eigenvectors.
+        comparison: a ``(dec, inc)`` direction to mark (a field direction, a
+            structural axis), drawn as a green star.
+    """
+    fig = net_figure(title, size, tools="pan,wheel_zoom,reset,save")
+    if stats is None:
+        return fig
+    hpars = stats.get("hext")
+    boot = stats.get("bootstrap")
+    colors = {a[0]: a[2] for a in TENSOR_AXES}
+    if cloud and boot is not None:
+        vectors = boot["vectors"]
+        for i, (key, marker, color, label) in enumerate(TENSOR_AXES):
+            x, y = axes_xy(vectors[:, i, 0], vectors[:, i, 1])
+            fig.scatter(x, y, marker=marker, size=3, color=color, alpha=0.15, line_color=None)
+    if show_hext and hpars is not None:
+        for key, ell in pmag.aniso_hext_ellipses(hpars).items():
+            xs, ys = _ellipse_segments(ell)
+            fig.multi_line(xs, ys, color=colors[key], line_width=1.5)
+    if show_bootstrap and boot is not None and hpars is not None:
+        for key, ell in pmag.aniso_bootstrap_ellipses(hpars, boot["params"]).items():
+            xs, ys = _ellipse_segments(ell)
+            fig.multi_line(xs, ys, color=colors[key], line_width=1.5, line_dash="dashed")
+    for key, marker, color, label in TENSOR_AXES:
+        x, y = axes_xy([stats[f"{key}_dec"]], [stats[f"{key}_inc"]])
+        src = ColumnDataSource(dict(x=x, y=y, dec=[stats[f"{key}_dec"]], inc=[abs(stats[f"{key}_inc"])],
+                                    tau=[stats[f"tau{key[1]}"]]))
+        r = fig.scatter("x", "y", source=src, marker=marker, size=13, color=color, line_color="white", line_width=1.2,
+                        legend_label=label)
+        fig.add_tools(HoverTool(renderers=[r], tooltips=[(label, "@dec{0.0} / @inc{0.0}"), ("τ", "@tau{0.0000}")]))
+    if comparison is not None:
+        x, y = axes_xy([comparison[0]], [comparison[1]])
+        fig.scatter(x, y, marker="star", size=16, color=COMPARISON_COLOR, line_color="white",
+                    legend_label="comparison")
+    fig.legend.location = "bottom_left"
+    fig.legend.label_text_font_size = "8pt"
+    fig.legend.glyph_height = 12
+    fig.legend.glyph_width = 12
+    fig.legend.spacing = 0
+    fig.legend.padding = 4
+    fig.legend.background_fill_alpha = 0.7
+    return fig
+
+
+def aniso_eigenvalue_cdf(taus: np.ndarray, bounds: Optional[dict] = None, width: int = 420, height: int = 300):
+    """Cumulative distributions of bootstrapped eigenvalues (``pmag.aniso_group_statistics``'s
+    ``bootstrap['taus']``), with ``pmag.aniso_bootstrap_eigenvalue_bounds`` as dashed vertical lines."""
+    fig = figure(width=width, height=height, tools="pan,wheel_zoom,reset,save", x_axis_label="eigenvalue τ",
+                 y_axis_label="cumulative fraction", title="bootstrap eigenvalue distributions")
+    style_figure(fig)
+    fig.title.text_font_size = "10pt"
+    taus = np.asarray(taus, float)
+    if taus.size == 0:
+        return fig
+    frac = np.arange(1, len(taus) + 1) / len(taus)
+    for i, (key, marker, color, label) in enumerate(TENSOR_AXES):
+        fig.line(np.sort(taus[:, i]), frac, color=color, line_width=1.8, legend_label=f"τ{i + 1}")
+        if bounds is not None:
+            for edge in bounds[f"tau{i + 1}"]:
+                fig.add_layout(Span(location=edge, dimension="height", line_color=color, line_dash="dashed",
+                                    line_width=1))
+    fig.legend.location = "bottom_right"
+    fig.legend.label_text_font_size = "8pt"
+    fig.legend.background_fill_alpha = 0.7
+    return fig
+
+
+def _shape_figure(tensors, mean, xcol, ycol, x_label, y_label, title, width, height):
+    fig = figure(width=width, height=height, tools="pan,wheel_zoom,box_zoom,reset,save", x_axis_label=x_label,
+                 y_axis_label=y_label, title=title)
+    style_figure(fig)
+    fig.title.text_font_size = "10pt"
+    if len(tensors):
+        src = ColumnDataSource(dict(x=tensors[xcol], y=tensors[ycol], specimen=tensors["specimen"].astype(str)))
+        r = fig.scatter("x", "y", source=src, marker="circle", size=8, color="#8c8c8c", line_color="#2b2b2b",
+                        alpha=0.85)
+        fig.add_tools(HoverTool(renderers=[r], tooltips=[("specimen", "@specimen"), (x_label, "@x{0.000}"),
+                                                         (y_label, "@y{0.000}")]))
+    if mean is not None:
+        fig.scatter([mean[xcol]], [mean[ycol]], marker="diamond", size=14, color="#e76f51", line_color="white",
+                    legend_label="mean tensor")
+        fig.legend.location = "top_left"
+        fig.legend.label_text_font_size = "8pt"
+        fig.legend.background_fill_alpha = 0.7
+    return fig
+
+
+def jelinek_plot(tensors: pd.DataFrame, mean: Optional[dict] = None, width: int = 420, height: int = 360):
+    """Jelinek (1981) plot of a ``pmag.aniso_tensor_table``: shape factor T against corrected
+    anisotropy degree P′ (oblate above T = 0), with the mean tensor's (``aniso_group_statistics``)."""
+    fig = _shape_figure(tensors, mean, "aniso_pp", "aniso_t", "P′", "T", "Jelinek plot", width, height)
+    fig.add_layout(Span(location=0, dimension="width", line_color="#9aa1ab", line_dash="dotted"))
+    fig.y_range.start, fig.y_range.end = -1.05, 1.05
+    if len(tensors):
+        fig.x_range.start = 1.0
+    return fig
+
+
+def flinn_plot(tensors: pd.DataFrame, mean: Optional[dict] = None, width: int = 420, height: int = 360):
+    """Flinn diagram of a ``pmag.aniso_tensor_table``: lineation L = τ1/τ2 against foliation
+    F = τ2/τ3; the diagonal separates prolate from oblate."""
+    fig = _shape_figure(tensors, mean, "aniso_f", "aniso_l", "F = τ₂/τ₃", "L = τ₁/τ₂", "Flinn diagram",
+                        width, height)
+    if len(tensors):
+        top = float(max(tensors["aniso_f"].max(), tensors["aniso_l"].max(), 1.0)) * 1.02
+        fig.line([1, top], [1, top], color="#9aa1ab", line_dash="dotted")
+        fig.x_range.start = fig.y_range.start = 1.0
+    return fig
+
 # ---------------------------------------------------------------------------
 # Measured curves: hysteresis, backfield, IRM, thermomagnetic runs
 # ---------------------------------------------------------------------------
@@ -1160,12 +1300,151 @@ def figure_data(fig) -> dict:
     renderer with a data source (named by its glyph and position), numbers rounded to 10
     significant figures. Two figures drawn from the same data compare equal, which is how the
     apps check that their "Show code" draws what they show."""
+    def plain(value):
+        if isinstance(value, (list, tuple, np.ndarray, pd.Series)):
+            return [plain(v) for v in value]
+        if isinstance(value, (int, float, np.number)) and not isinstance(value, (bool, np.bool_)):
+            return float(f"{float(value):.10g}")
+        return value.item() if isinstance(value, np.generic) else value
+
     out = {}
     for k, renderer in enumerate(r for r in fig.renderers if getattr(r, "data_source", None) is not None):
-        columns = {}
-        for column, values in renderer.data_source.data.items():
-            values = list(np.asarray(values).ravel()) if not isinstance(values, list) else values
-            columns[column] = [float(f"{float(v):.10g}") if isinstance(v, (int, float, np.number))
-                               and not isinstance(v, bool) else v for v in values]
-        out[f"{k}:{type(renderer.glyph).__name__}"] = columns
+        out[f"{k}:{type(renderer.glyph).__name__}"] = {column: plain(values)
+                                                       for column, values in renderer.data_source.data.items()}
     return out
+
+
+# ---------------------------------------------------------------------------
+# Low-temperature remanence: the Verwey transition and goethite removal
+# (rockmag.calc_verwey_estimate, calc_goethite_removal), and FORC curves
+# ---------------------------------------------------------------------------
+RM_MEASUREMENT_COLOR = "#b22222"      # FireBrick, as in rockmag.verwey_estimate
+RM_BACKGROUND_COLOR = "#008080"       # Teal
+RM_MAGNETITE_COLOR = "#4169e1"        # RoyalBlue
+RM_MARK_COLOR = "#ffb6c1"             # Pink star
+RM_EXCLUDED_COLOR = "#9aa1ab"
+RM_WARM_COLOR = "#d62728"             # as in rockmag.goethite_removal
+RM_COOL_COLOR = "#17becf"
+
+
+def _temperature_figure(title: str, y_label: str, height: int = 400):
+    tools = [HoverTool(tooltips=[("T", "@x{0.0}"), ("y", "@y")]), "pan,box_zoom,wheel_zoom,reset,save"]
+    fig = figure(title=title, x_axis_label="Temperature (K)", y_axis_label=y_label, tools=tools,
+                 sizing_mode="stretch_width", height=height)
+    fig.yaxis.formatter = BasicTickFormatter(precision=2)               # 3.00e-4, not 3.000e-4, on small remanences
+    return style_figure(fig)
+
+
+def _series(fig, x, y, color, label, marker, size=4):
+    fig.line(x, y, color=color, legend_label=label)
+    fig.scatter(x, y, color=color, marker=marker, size=size, legend_label=label)
+
+
+def _star(fig, x, y, label):
+    fig.scatter([x], [y], marker="star", size=16, color=RM_MARK_COLOR, line_color="black", legend_label=label)
+
+
+def _legends(figs):
+    for fig in figs:
+        fig.legend.click_policy = "hide"
+        fig.legend.label_text_font_size = "9pt"
+        fig.legend.background_fill_alpha = 0.7
+
+
+def verwey_figures(temps, mags, result, excluded: tuple, title: str = ""):
+    """The two Verwey panels of ``rockmag.calc_verwey_estimate``'s result: M(T) and dM/dT, each with
+    the background fit and the magnetite residual, and the estimate starred.
+
+    Args:
+        temps, mags: the series that went into ``calc_verwey_estimate``.
+        result: what it returned (the 10-tuple).
+        excluded: ``(t_min, t_max)``, the excluded range, shaded on the derivative panel.
+        title: put on the M(T) panel (the specimen and curve).
+    Returns:
+        ``(m_fig, dmdt_fig)``, side by side as ``gridplot([[m_fig, dmdt_fig]])``.
+    """
+    (dM_dT_df, verwey_t, remanence_loss, r_squared, temps_background, temps_dM_dT_background,
+     mgt_dM_dT, dM_dT_polyfit, background_curve, mgt_curve) = result
+    tv_label = f"Verwey estimate ({verwey_t:.1f} K)"
+
+    m_fig = _temperature_figure(title or "Remanence", "M (Am²/kg)")
+    _series(m_fig, temps, mags, RM_MEASUREMENT_COLOR, "measurement", "circle")
+    _series(m_fig, temps_background, background_curve, RM_BACKGROUND_COLOR, "background fit", "square")
+    _series(m_fig, temps_background, mgt_curve, RM_MAGNETITE_COLOR, "magnetite (meas. − background)", "diamond")
+    _star(m_fig, verwey_t, float(np.interp(verwey_t, temps_background, mgt_curve)), tv_label)
+    m_fig.legend.location = "top_right"
+
+    d_fig = _temperature_figure("Derivative", "dM/dT (Am²/kg/K)")
+    d_fig.add_layout(BoxAnnotation(left=excluded[0], right=excluded[1], fill_color=RM_EXCLUDED_COLOR,
+                                   fill_alpha=0.25, line_width=0))
+    _series(d_fig, dM_dT_df["T"], dM_dT_df["dM_dT"], RM_MEASUREMENT_COLOR, "measurement", "circle")
+    _series(d_fig, temps_dM_dT_background, dM_dT_polyfit, RM_BACKGROUND_COLOR,
+            f"background fit (r² = {r_squared:.3f})", "square")
+    _series(d_fig, temps_dM_dT_background, mgt_dM_dT, RM_MAGNETITE_COLOR, "magnetite (background − meas.)", "diamond")
+    _star(d_fig, verwey_t, float(np.interp(verwey_t, temps_dM_dT_background, mgt_dM_dT)), tv_label)
+    d_fig.legend.location = "bottom_right"
+    _legends((m_fig, d_fig))
+    return m_fig, d_fig
+
+
+def goethite_figures(result: dict, fit_range: tuple, title: str = ""):
+    """The four goethite-removal panels of ``rockmag.calc_goethite_removal``'s result.
+
+    Args:
+        result: the dict ``calc_goethite_removal`` returned.
+        fit_range: ``(t_min, t_max)``, the fit range, shaded on the measured panel.
+        title: put on the measured panel (the specimen).
+    Returns:
+        ``[[measured, corrected], [derivative, corrected derivative]]``, rows for ``gridplot``.
+    """
+    r = result
+    measured = _temperature_figure(title or "RTSIRM", "M (Am²/kg)", height=340)
+    measured.add_layout(BoxAnnotation(left=fit_range[0], right=fit_range[1], fill_color=RM_EXCLUDED_COLOR,
+                                      fill_alpha=0.25, line_width=0))
+    _series(measured, r["warm_temps"], r["warm_mags"], RM_WARM_COLOR, "RTSIRM warming", "circle")
+    _series(measured, r["cool_temps"], r["cool_mags"], RM_COOL_COLOR, "RTSIRM cooling", "circle")
+    measured.line(r["warm_temps"], r["warm_fit"], color=RM_WARM_COLOR, line_dash="dashed", line_width=2,
+                  legend_label="goethite fit")
+    measured.legend.location = "top_right"
+
+    corrected = _temperature_figure("Goethite removed", "M (Am²/kg)", height=340)
+    _series(corrected, r["warm_temps"], r["warm_corrected"], RM_WARM_COLOR, "warming − fit", "square")
+    _series(corrected, r["cool_temps"], r["cool_corrected"], RM_COOL_COLOR, "cooling − fit", "square")
+    corrected.legend.location = "top_right"
+
+    derivative = _temperature_figure("Derivative", "dM/dT (Am²/kg/K)", height=340)
+    _series(derivative, r["cool_derivative"]["T"], r["cool_derivative"]["dM_dT"], RM_COOL_COLOR, "cooling", "circle")
+    _series(derivative, r["warm_derivative"]["T"], r["warm_derivative"]["dM_dT"], RM_WARM_COLOR, "warming", "circle")
+    derivative.legend.location = "bottom_right"
+
+    corrected_derivative = _temperature_figure("Derivative, goethite removed", "dM/dT (Am²/kg/K)", height=340)
+    _series(corrected_derivative, r["cool_corrected_derivative"]["T"], r["cool_corrected_derivative"]["dM_dT"],
+            RM_COOL_COLOR, "cooling − fit", "square")
+    _series(corrected_derivative, r["warm_corrected_derivative"]["T"], r["warm_corrected_derivative"]["dM_dT"],
+            RM_WARM_COLOR, "warming − fit", "square")
+    corrected_derivative.legend.location = "bottom_right"
+
+    rows = [[measured, corrected], [derivative, corrected_derivative]]
+    _legends(rows[0] + rows[1])
+    return rows
+
+
+def forc_curves_figure(forcs, title: str = "", y_label: str = "Moment (Am²)", height: int = 420):
+    """The reversal curves of a FORC run, after the pipeline's drift and endpoint conditioning.
+
+    Args:
+        forcs: ``out["forcs_display"]`` of ``pmagpy.forc.process_forc_dataframe``: ``Segment`` objects
+            with ``H`` (T) and ``M`` arrays, one per reversal curve.
+        title: the specimen, say.
+        y_label: the moment column's unit.
+    Returns:
+        A Bokeh figure, fields in mT, one line per curve.
+    """
+    tools = [HoverTool(tooltips=[("B", "@xs{0.0} mT")], line_policy="nearest"), "pan,box_zoom,wheel_zoom,reset,save"]
+    fig = figure(title=title, x_axis_label="Field (mT)", y_axis_label=y_label, tools=tools, width=460, height=height)
+    fig.yaxis.formatter = BasicTickFormatter(precision=2)
+    fig.multi_line(xs=[1e3 * np.asarray(seg.H) for seg in forcs], ys=[np.asarray(seg.M) for seg in forcs],
+                   line_color=RM_MAGNETITE_COLOR, line_width=0.8, line_alpha=0.6)
+    fig.line([0, 0], [min(np.nanmin(seg.M) for seg in forcs), max(np.nanmax(seg.M) for seg in forcs)],
+             line_color="#9aa1ab", line_dash="dotted")
+    return style_figure(fig)

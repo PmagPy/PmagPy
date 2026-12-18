@@ -12,6 +12,8 @@ notebook — straight from a measurements DataFrame::
 from __future__ import annotations
 
 import importlib.util
+import os
+import sys
 import warnings
 from typing import Optional
 
@@ -23,10 +25,10 @@ from bokeh.layouts import gridplot
 from pmagpy import forc, rockmag
 from pmagpy_panel import code
 from pmagpy_panel.chooser import DirectoryChooser
+from pmagpy import pmagplotlib_interactive as pmagplotlib_i
 from pmagpy.pmagplotlib_interactive import style_figure
 from pmagpy_panel.theme import BUTTON_GROUP_CSS, MUTED_STYLE, SECTION_STYLE, kpi
 from pmagpy_panel.widgets import LayoutHold
-from . import plots
 from .results import SpecimenSave
 from .session import RECENT_FILE, Session, as_session, env
 
@@ -47,12 +49,30 @@ def muted(text: str) -> str:
     return f'<div style="{MUTED_STYLE}">{text}</div>'
 
 
-def preamble(session: Session) -> list:
-    """The lines that get `measurements` into a notebook the way the RockmagPy notebooks do."""
-    lines = ["import pmagpy.rockmag as rmag", "import pmagpy.contribution_builder as cb", ""]
+def preamble(session: Session, imports: tuple = (), figures: bool = False) -> list:
+    """The lines that get `measurements` into a notebook the way the RockmagPy notebooks do.
+
+    The script starts from the study folder (``directory``; in the browser a
+    placeholder, its files being in the page; a working copy of a study that
+    ships with PmagPy says what it was copied from). `imports` are further
+    import lines; `figures` adds what a view drawing with
+    ``pmagplotlib_interactive`` needs to show its figures.
+    """
+    lines = []
     if session.directory:
-        lines += [code.assign("contribution", code.call("cb.Contribution", session.directory)),
-                  "measurements = contribution.tables['measurements'].df"]
+        directory = None if sys.platform == "emscripten" else session.directory
+        lines.append(code.directory_line(directory))
+        source = getattr(session, "source_directory", "")
+        if directory and source and os.path.abspath(source) != os.path.abspath(directory):
+            lines.append(f"# a working copy of {source}")
+        lines.append("")
+    lines += ["import pmagpy.rockmag as rmag", *imports, "import pmagpy.contribution_builder as cb"]
+    if figures:
+        lines += ["from pmagpy import pmagplotlib_interactive as pmagplotlib_i", "from bokeh.io import show",
+                  "from bokeh.layouts import gridplot"]
+    lines.append("")
+    if session.directory:
+        lines += ["contribution = cb.Contribution(directory)", "measurements = contribution.tables['measurements'].df"]
     else:
         lines += ["# measurements: the DataFrame this view was given"]
     return lines
@@ -320,7 +340,7 @@ class VerweyView:
         verwey_t, loss, r2 = float(result[1]), float(result[2]), float(result[3])
         self.estimate = (verwey_t, loss, r2)
         title = f"{self.specimen.value} · {VERWEY_METHODS[self.method.value]}"
-        m_fig, d_fig = plots.verwey_figures(temps, mags, result, self.excluded.value, title=title)
+        m_fig, d_fig = pmagplotlib_i.verwey_figures(temps, mags, result, self.excluded.value, title=title)
         self.figure = gridplot([[m_fig, d_fig]], sizing_mode="stretch_width")
         self.plot.object = self.figure
         self.result.object = kpi([("T<sub>V</sub>", f"{verwey_t:.1f} K"), ("remanence loss", f"{loss:.3g} Am²/kg"),
@@ -364,13 +384,21 @@ class VerweyView:
             parameters=params))], self.code.text.splitlines())
 
     def _code(self, params: dict) -> list:
+        """The estimate as the view makes it (``calc_verwey_estimate`` on the curve), and its two panels."""
         df = "fc_data" if self.method.value == "LP-FC" else "zfc_data"
-        return preamble(self.s) + [
+        title = f"{self.specimen.value} · {VERWEY_METHODS[self.method.value]}"
+        return preamble(self.s, figures=True) + [
             code.assign(["fc_data", "zfc_data", "rtsirm_cool_data", "rtsirm_warm_data"],
                         code.call("rmag.extract_mpms_data_dc", code.Name("measurements"), self.specimen.value)),
-            f"temps, mags = {df}['meas_temp'], {df}['magn_mass']",
-            code.assign(["verwey_temperature", "remanence_loss"],
-                        code.call("rmag.verwey_estimate", code.Name("temps"), code.Name("mags"), **params)),
+            f"temps = {df}['meas_temp'].reset_index(drop=True).astype(float)",
+            f"mags = {df}['magn_mass'].reset_index(drop=True).astype(float)",
+            code.assign("result", code.call("rmag.calc_verwey_estimate", code.Name("temps.copy()"),
+                                            code.Name("mags.copy()"), **params)),
+            "verwey_temperature, remanence_loss = float(result[1]), float(result[2])",
+            code.assign(["m_fig", "d_fig"], code.call("pmagplotlib_i.verwey_figures", code.Name("temps"),
+                                                      code.Name("mags"), code.Name("result"),
+                                                      tuple(int(v) for v in self.excluded.value), title=title)),
+            "show(gridplot([[m_fig, d_fig]]))",
         ]
 
     # ----- layout -------------------------------------------------------------
@@ -475,7 +503,7 @@ class GoethiteView:
             self.result.object = f'<div style="color:#b91c1c">The fit failed: {ex}. Widen the fit range or lower the degree.</div>'
             self.code.set(self._code(params))
             return
-        rows = plots.goethite_figures(self.removal, self.fit_range.value, title=self.specimen.value)
+        rows = pmagplotlib_i.goethite_figures(self.removal, self.fit_range.value, title=self.specimen.value)
         self.figure = gridplot(rows, sizing_mode="stretch_width")
         self.plot.object = self.figure
         low = int(self.removal["warm_temps"].idxmin())                  # the warming curve's coldest point
@@ -487,12 +515,16 @@ class GoethiteView:
         self.code.set(self._code(params))
 
     def _code(self, params: dict) -> list:
-        return preamble(self.s) + [
+        """The removal as the view makes it (``calc_goethite_removal``), and its four panels."""
+        return preamble(self.s, figures=True) + [
             code.assign(["fc_data", "zfc_data", "rtsirm_cool_data", "rtsirm_warm_data"],
                         code.call("rmag.extract_mpms_data_dc", code.Name("measurements"), self.specimen.value)),
-            code.assign(["rtsirm_warm_corrected", "rtsirm_cool_corrected"],
-                        code.call("rmag.goethite_removal", code.Name("rtsirm_warm_data"), code.Name("rtsirm_cool_data"),
-                                  **params, return_data=True)),
+            code.assign("removal", code.call("rmag.calc_goethite_removal", code.Name("rtsirm_warm_data"),
+                                             code.Name("rtsirm_cool_data"), **params)),
+            "rtsirm_warm_corrected, rtsirm_cool_corrected = removal['warm_corrected'], removal['cool_corrected']",
+            code.assign("rows", code.call("pmagplotlib_i.goethite_figures", code.Name("removal"),
+                                          tuple(int(v) for v in self.fit_range.value), title=self.specimen.value)),
+            "show(gridplot(rows))",
         ]
 
     # ----- layout -------------------------------------------------------------
@@ -884,7 +916,8 @@ class CurieView(ThermomagView):
             kwargs["method_kwargs"] = method_kwargs
         try:
             self.estimates = rockmag.curie_temperature_estimates(experiment, **kwargs)
-            self.figure, _ = rockmag.plot_curie_estimates(experiment, **kwargs, figsize=(9, 3.2 * self._panels(methods)),
+            self.figure, _ = rockmag.plot_curie_estimates(experiment, **kwargs,
+                                                          figsize=(9, round(3.2 * self._panels(methods), 2)),
                                                           return_figure=True)
         except (ValueError, RuntimeError, np.linalg.LinAlgError) as ex:
             self.estimates = None
@@ -899,7 +932,8 @@ class CurieView(ThermomagView):
         self.code.set(preamble(self.s) + [
             code.assign("experiment", code.call("rmag.experiment_selection", code.Name("measurements"), self.experiment.value)),
             code.assign("estimates", code.call("rmag.curie_temperature_estimates", code.Name("experiment"), **kwargs)),
-            code.call("rmag.plot_curie_estimates", code.Name("experiment"), **kwargs),
+            code.call("rmag.plot_curie_estimates", code.Name("experiment"), **kwargs,
+                      figsize=(9, round(3.2 * self._panels(methods), 2))),
         ])
         self._offer_estimates()
 
@@ -1550,10 +1584,9 @@ FORC_DEFAULTS = dict(smoothing="loess", smooth_strength=1.0, color_scale_version
 VARIFORC_DEFAULT_FACTOR = 7
 
 
-def forc_preamble(session: Session) -> list:
+def forc_preamble(session: Session, figures: bool = False) -> list:
     """The notebook preamble with the FORC module imported as the FORCme notebooks do."""
-    lines = preamble(session)
-    return lines[:2] + ["import pmagpy.forc as forc"] + lines[2:]
+    return preamble(session, imports=("import pmagpy.forc as forc",), figures=figures)
 
 
 class ForcView:
@@ -1759,13 +1792,17 @@ class ForcView:
             self.out, column, kwargs = self.process()
         self.figure = self.out["fig_rho"]
         self.plot.object = self.figure
-        self.curves.object = plots.forc_curves_figure(
-            self.out["forcs_display"], title=f"{self.s.specimen} · {plural(len(self.out['forcs_display']), 'curve')}",
-            y_label=f"Moment ({MAGNETIZATION_COLUMNS[column]})")
+        curves_title = f"{self.s.specimen} · {plural(len(self.out['forcs_display']), 'curve')}"
+        y_label = f"Moment ({MAGNETIZATION_COLUMNS[column]})"
+        self.curves.object = pmagplotlib_i.forc_curves_figure(self.out["forcs_display"], title=curves_title,
+                                                              y_label=y_label)
         self.result.object = self._kpi(kwargs)
-        self.code.set(forc_preamble(self.s) + [
+        self.code.set(forc_preamble(self.s, figures=True) + [
             code.assign("experiment", code.call("rmag.experiment_selection", code.Name("measurements"), self.experiment.value)),
             code.assign("out", code.call("forc.process_forc_dataframe", code.Name("experiment"), **self._code_kwargs(kwargs))),
+            code.assign("curves", code.call("pmagplotlib_i.forc_curves_figure", code.Name("out['forcs_display']"),
+                                            title=curves_title, y_label=y_label)),
+            "show(curves)                     # the reversal curves; out['fig_rho'] is the FORC diagram",
         ])
 
     def _kpi(self, kwargs: dict) -> str:

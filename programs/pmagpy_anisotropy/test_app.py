@@ -2,13 +2,16 @@
 Tests for the Anisotropy application: the session, the selection pickers and
 the views against the shipped McMurdo example (``data_files/3_0/McMurdo``:
 19 AARM tensors in specimen coordinates, rotatable to geographic with the
-sample orientations). The statistics themselves are tested in
-``pmagpy/test/test_anisotropy.py``; here the views are checked to call them
-with what the widgets say and to emit code that reproduces the call. Run
+sample orientations). The statistics themselves are pmag's, tested in
+``pmagpy/test/test_aniso_tables.py``; here the views are checked to call them
+with what the widgets say, and their "Show code" scripts are run on PmagPy
+alone and compared with the views (:class:`TestShowCode`). Run
 with the apps environment::
 
     pytest programs/pmagpy_anisotropy/test_app.py -q
 """
+import io
+import json
 import os
 import shutil
 
@@ -131,9 +134,10 @@ class TestEigenvectorsView:
         assert "from the scatter of 19 tensors" in view.table.object
         assert not view.cdf_box.visible and not view.n_bootstraps.visible
         text = code_text(view)
-        assert "aniso.tensor_table(specimens, samples, coordinates='s')" in text
-        assert "aniso.group_statistics(list(tensors['s']), hext=True, bootstrap=False)" in text
-        assert "hext_ellipses = aniso.hext_ellipses(stats['hext'])" in text
+        assert "pmag.aniso_tensor_table(specimens, samples, coordinates='s')" in text
+        assert "pmag.aniso_group_statistics(list(tensors['s']), hext=True, bootstrap=False)" in text
+        assert "pmagplotlib_i.aniso_mean_net(" in text and "show(row(specimen_net, mean_net))" in text
+        assert "pmagpy_anisotropy" not in text and "pmagpy.anisotropy" not in text
         assert "tensors[tensors[" not in text                              # the whole table: no filter line
 
     def test_bootstrap_follows_the_widgets_and_is_seeded(self, session):
@@ -150,17 +154,17 @@ class TestEigenvectorsView:
         np.testing.assert_allclose(boot["taus"], again["bootstrap"]["taus"])
         assert "bootstrap ζ / η" in view.table.object and "non-parametric bootstrap of 300 draws (seed 7)" in view.table.object
         text = code_text(view)
-        assert "tensors = tensors[tensors['site'] == 'mc121']" in text
+        assert "tensors = tensors[tensors['site'].astype(str) == 'mc121']" in text
         assert "coordinates='g'" in text
         # a long call is wrapped one argument per line
-        assert ("stats = aniso.group_statistics(\n    list(tensors['s']),\n    hext=True,\n    bootstrap=True,\n"
+        assert ("stats = pmag.aniso_group_statistics(\n    list(tensors['s']),\n    hext=True,\n    bootstrap=True,\n"
                 "    parametric=False,\n    n_bootstraps=300,\n    random_seed=7,\n)") in text
-        assert "boot_ellipses = aniso.bootstrap_ellipses(stats['hext'], stats['bootstrap']['params'])" in text
-        assert "tau_bounds = aniso.bootstrap_eigenvalue_bounds(stats['bootstrap']['taus'])" in text
+        assert "pmagplotlib_i.aniso_eigenvalue_cdf(taus, pmag.aniso_bootstrap_eigenvalue_bounds(taus))" in text
+        assert "show(row(specimen_net, mean_net, cdf))" in text
         view.set_parameters(parametric=True)
         assert view.stats["bootstrap"]["parametric"] and "parametric bootstrap" in view.table.object
         view.set_parameters(hext=False)
-        assert view.stats["hext"] is None and "rerun with hext=True" in code_text(view)
+        assert view.stats["hext"] is None and "show_hext=False" in code_text(view)
 
     def test_a_single_specimen_gets_the_hext_statistics_of_its_own_scatter(self, session):
         session.group = "mc217"                                              # one specimen in the example
@@ -174,8 +178,8 @@ class TestEigenvectorsView:
         assert stats["hext"]["e12"] == pytest.approx(expected["e12"])
         assert "from this specimen's measurement scatter" in view.table.object
         text = code_text(view)
-        assert ("hext = aniso.specimen_hext(row['s'], row['aniso_s_sigma'], row['aniso_s_n_measurements'], "
-                "row['aniso_type'])") in text
+        assert ("stats['hext'] = pmag.aniso_specimen_hext(specimen['s'], specimen['aniso_s_sigma'], "
+                "specimen['aniso_s_n_measurements'], specimen['aniso_type'])") in text
         assert "group_statistics" not in text
         view.set_parameters(bootstrap=True)                                  # nothing to bootstrap from one tensor
         assert view.stats["bootstrap"] is None and not view.cdf_box.visible
@@ -191,6 +195,7 @@ class TestEigenvectorsView:
         view = EigenvectorsView(specimens[specimens["aniso_s"].notna()])
         assert view.stats["n"] == 19
         assert "# specimens, samples: the DataFrames this view was given" in code_text(view)
+        assert "directory =" not in code_text(view)
         assert isinstance(view.panel(), pn.Column)
 
 
@@ -246,8 +251,9 @@ class TestMeanSave:
             script = fh.read()
         assert "# ----- mean tensor: mc121 · geographic" in script
         text = code_text(view)
-        assert "record = aniso.mean_record(stats, 'AARM', 'g', specimens=list(tensors['specimen']))" in text
-        assert "sites = aniso.add_mean_to_table(sites, 'site', 'mc121', record, parent={'location': 'McMurdo'})" in text
+        assert "record = pmag.aniso_mean_record(stats, 'AARM', 'g', specimens=list(tensors['specimen']))" in text
+        assert ("sites = pmag.aniso_add_mean_to_table(\n    sites,\n    'site',\n    'mc121',\n    record,\n"
+                "    parent={'location': 'McMurdo'},\n)") in text
         assert "contribution.add_magic_table('sites', df=sites)" in text
         # the code, run as a notebook would on a fresh copy, writes the same row
         fresh = os.path.join(copy_dir, "fresh")
@@ -293,8 +299,8 @@ class TestShapeView:
         assert m["aniso_pp"] == pytest.approx(expected["aniso_pp"]) and "hext" in m
         assert "P′ (Jelinek)" in view.table.object and ">min</th>" in view.table.object
         assert ("oblate" if m["aniso_t"] > 0 else "prolate") in view.summary.object
-        assert "mean = aniso.group_statistics(list(tensors['s']), hext=False)" in code_text(view)
-        assert "shape = tensors[['specimen'] + aniso.SHAPE_COLUMNS]" in code_text(view)
+        assert "mean = pmag.aniso_group_statistics(list(tensors['s']), hext=False)" in code_text(view)
+        assert "shape = tensors[['specimen'] + pmag.ANISO_SHAPE_COLUMNS]" in code_text(view)
         session.group = "mc217"
         assert view.mean["aniso_p"] == pytest.approx(session.selection().iloc[0]["aniso_p"])
         assert ">min</th>" not in view.table.object and "group_statistics" not in code_text(view)
@@ -314,7 +320,7 @@ class TestSpecimensView:
         assert "rotated here" not in view.summary.object
         session.coordinates = "g"
         assert set(view.table.value["source"]) == {"rotated"} and "rotated here" in view.summary.object
-        assert "aniso.EIGEN_COLUMNS" in code_text(view)
+        assert "pmag.ANISO_EIGEN_COLUMNS" in code_text(view)
         session.coordinates = "t"
         assert view.table.value.empty and list(view.table.value.columns) == SpecimensView.COLUMNS
 
@@ -354,7 +360,7 @@ class TestReduceView:
         assert row["aniso_ftest"] == pytest.approx(stored.loc["mc121d1", "aniso_ftest"], abs=1e-3)
         assert "specimens reduced" in view.summary.object and "not reduced" not in view.summary.object
         assert view.problems.object == "" and not view.save.button.disabled
-        assert "tensors, problems = aniso.reduce_measurements(measurements, 'AARM', baseline=True)" in code_text(view)
+        assert "tensors, problems = pmag.aniso_reduce_measurements(measurements, 'AARM', baseline=True)" in code_text(view)
         assert "measurements = contribution.tables['measurements'].df" in code_text(view)
         # without the baseline the residual ARM left after each AF step is fit as if it were acquired
         # in the field: a different tensor (aarm_magic subtracts it; only the antipodal 6-position
@@ -394,7 +400,7 @@ class TestReduceView:
         assert "specimens.py" in view.save.note.object
         text = code_text(view)
         assert "samples = contribution.tables['samples'].df if 'samples' in contribution.tables else None" in text
-        assert "specimens = aniso.add_tensors_to_specimens_table(specimens, tensors, samples)" in text
+        assert "specimens = pmag.aniso_add_tensors_to_specimens_table(specimens, tensors, samples)" in text
         assert "contribution.add_magic_table('specimens', df=specimens)" in text
         # the emitted code, run on a fresh copy of the measurements, writes the same table
         fresh = os.path.join(meas_dir, "fresh")
@@ -428,7 +434,7 @@ class TestReduceView:
         view = ReduceView(s)
         assert view.protocol.options == ["AMS"] and view.protocol.value == "AMS"
         assert view.baseline.disabled                                        # no zero-field step to subtract
-        assert "tensors, problems = aniso.reduce_measurements(measurements, 'AMS')" in code_text(view)
+        assert "tensors, problems = pmag.aniso_reduce_measurements(measurements, 'AMS')" in code_text(view)
         assert "baseline" not in code_text(view)
         shown = view.table.value
         assert len(shown) == 8 and "aniso_alt" not in shown.columns
@@ -485,6 +491,92 @@ class TestReduceView:
         assert len(view.table.value) == 18 and view.protocol.options == ["AARM"]
         assert "# measurements: the DataFrame this view was given" in code_text(view)
         assert view.save.button.disabled and "in a notebook" in view.save.note.object
+
+
+# ----------------------------------------------------------------------------- Show code
+def figures_json(figures: dict) -> str:
+    """The data the figures draw (``pmagplotlib_interactive.figure_data``), as the shown script prints it."""
+    import json
+    from pmagpy import pmagplotlib_interactive
+    return json.dumps({name: pmagplotlib_interactive.figure_data(fig) for name, fig in figures.items()},
+                      sort_keys=True)
+
+
+def run_shown(view, figures: list, *values: str) -> dict:
+    """Run the view's script on PmagPy alone; ``{"FIGS": the figures' data, name: each value printed}``."""
+    import json
+    from pmagpy_panel import code
+    names = ", ".join(repr(f) for f in figures)
+    tail = ["import json as _json", "from pmagpy import pmagplotlib_interactive as _pi",
+            f"print('FIGS=' + _json.dumps({{n: _pi.figure_data(globals()[n]) for n in ({names},)}}, sort_keys=True))"]
+    tail += [f"print({v!r} + '=' + _json.dumps({v}))" for v in values]
+    out = code.run_core_script(view.code.text, tail)
+    found = {}
+    for line in out.splitlines():
+        key, _, value = line.partition("=")
+        if key == "FIGS":
+            found[key] = value
+        elif key in values:
+            found[key] = json.loads(value)
+    return found
+
+
+@pytest.fixture
+def quiet_show(monkeypatch):
+    """bokeh's show() in the script writes its page without opening a browser."""
+    monkeypatch.setenv("BOKEH_BROWSER", "none")
+
+
+class TestShowCode:
+    """Each view's script, run on PmagPy alone, gives the view's numbers and draws its figures."""
+
+    STATS = "{k: float(stats[k]) for k in ('tau1', 'tau2', 'tau3', 'v1_dec', 'v1_inc', 'v3_dec', 'v3_inc', 'aniso_pp')}"
+
+    def test_the_mean_of_a_site_in_geographic_coordinates_with_a_bootstrap(self, session, quiet_show):
+        session.group, session.coordinates = "mc121", "g"
+        view = EigenvectorsView(session)
+        view.set_parameters(bootstrap=True, n_bootstraps=200, seed=3, cloud=True, compare=True, compare_dec=20.0)
+        found = run_shown(view, ["specimen_net", "mean_net", "cdf"], self.STATS, "float(stats['hext']['F'])")
+        assert found["FIGS"] == figures_json({"specimen_net": view.specimen_net.object,
+                                              "mean_net": view.mean_net.object, "cdf": view.cdf.object})
+        for key, value in found[self.STATS].items():
+            assert value == pytest.approx(float(view.stats[key]), rel=1e-12)
+        assert found["float(stats['hext']['F'])"] == pytest.approx(float(view.stats["hext"]["F"]), rel=1e-12)
+
+    def test_one_specimen_with_its_own_hext_statistics(self, session, quiet_show):
+        session.group = "mc217"
+        view = EigenvectorsView(session)
+        found = run_shown(view, ["specimen_net", "mean_net"], "float(stats['hext']['e12'])")
+        assert found["FIGS"] == figures_json({"specimen_net": view.specimen_net.object,
+                                              "mean_net": view.mean_net.object})
+        assert found["float(stats['hext']['e12'])"] == pytest.approx(float(view.stats["hext"]["e12"]), rel=1e-12)
+
+    def test_the_shape_plots(self, session, quiet_show):
+        session.coordinates = "g"
+        view = ShapeView(session)
+        found = run_shown(view, ["jelinek", "flinn"], "float(mean['aniso_t'])")
+        assert found["FIGS"] == figures_json({"jelinek": view.jelinek.object, "flinn": view.flinn.object})
+        assert found["float(mean['aniso_t'])"] == pytest.approx(float(view.mean["aniso_t"]), rel=1e-12)
+
+    def test_the_specimen_table(self, session):
+        session.group = "mc121"
+        view = SpecimensView(session)
+        from pmagpy_panel import code
+        out = code.run_core_script(view.code.text, ["print(table[['specimen', 'tau1', 'v1_dec', 'aniso_t']].to_json(double_precision=15))"])
+        shown = pd.read_json(io.StringIO(out.strip().splitlines()[-1]))
+        expected = session.selection()[["specimen", "tau1", "v1_dec", "aniso_t"]]
+        assert list(shown["specimen"]) == list(expected["specimen"])
+        np.testing.assert_allclose(shown[["tau1", "v1_dec", "aniso_t"]].to_numpy(float),
+                                   expected[["tau1", "v1_dec", "aniso_t"]].to_numpy(float), rtol=1e-12)
+
+    def test_tensors_reduced_from_the_measurements(self, session):
+        view = ReduceView(session)
+        assert view.protocol.value == "AARM"
+        from pmagpy_panel import code
+        out = code.run_core_script(view.code.text, ["import json",
+                                                    "print(json.dumps([list(tensors['aniso_s']), problems]))"])
+        aniso_s, problems = json.loads(out.strip().splitlines()[-1])
+        assert aniso_s == list(view.tensors["aniso_s"]) and problems == view.failed
 
 
 # ----------------------------------------------------------------------------- the application

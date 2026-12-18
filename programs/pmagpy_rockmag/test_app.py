@@ -41,6 +41,30 @@ def session():
     return rs.Session(EXAMPLE)
 
 
+def after_preamble(text: str) -> list:
+    """A script's lines after its preamble (the study folder, the imports, the measurements table)."""
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if line.startswith("measurements = contribution.tables") or \
+                line == "# measurements: the DataFrame this view was given":
+            return lines[i + 1:]
+    raise AssertionError("no preamble in:\n" + text)
+
+
+def forc_out_lines(text: str) -> list:
+    """The lines of a FORC script's ``process_forc_dataframe`` call."""
+    calls = after_preamble(text)
+    return calls[1:next(i for i, line in enumerate(calls) if line.startswith("curves = "))]
+
+
+def figure_namespace(**names) -> dict:
+    """What a script drawing with ``pmagplotlib_interactive`` imports, with ``show`` a no-op."""
+    from bokeh.layouts import gridplot
+    from pmagpy import pmagplotlib_interactive
+    return {"rmag": rockmag, "pmagplotlib_i": pmagplotlib_interactive, "gridplot": gridplot,
+            "show": lambda *args, **kwargs: None, **names}
+
+
 def magnetite_curve(t_v=120.0, loss=0.3, width=4.0):
     """An FC warming curve: a linear background plus a `loss` Am²/kg step down at `t_v`."""
     temps = np.arange(10.0, 301.0, 2.0)
@@ -94,9 +118,10 @@ class TestMpmsDcView:
         assert [pos for _, *pos in view.figure.children] == [[0, 0], [0, 1], [1, 0], [1, 1]]
         assert "FC <b>59</b>" in view.series.object and "RTSIRM warming <b>59</b>" in view.series.object
         lines = view.code.text.splitlines()
-        assert lines[0] == "import pmagpy.rockmag as rmag"
         from pmagpy_panel import datasets
-        assert f"contribution = cb.Contribution('{datasets.working_directory(EXAMPLE)}')" in lines   # the example's copy
+        assert lines[0] == f"directory = '{datasets.working_directory(EXAMPLE)}'"           # the example's copy
+        assert lines[1] == f"# a working copy of {EXAMPLE}"
+        assert "import pmagpy.rockmag as rmag" in lines and "contribution = cb.Contribution(directory)" in lines
         assert ("fc_data, zfc_data, rtsirm_cool_data, rtsirm_warm_data = "
                 f"rmag.extract_mpms_data_dc(measurements, '{FOUR_CURVES}')") in lines
         assert "    plot_derivative=True," in lines and "drop_first" not in view.code.text
@@ -145,9 +170,10 @@ class TestVerweyView:
         assert abs(t_v - 120.0) < 0.5 and abs(loss - 0.3) < 0.01
         assert view.method.options == {"FC": "LP-FC"}                    # no ZFC curve to offer
         assert "120.0 K" in view.result.object and "no clear loss" not in view.result.object
-        namespace = {"rmag": rockmag, "measurements": magnetite_curve()}
-        exec("\n".join(view.code.text.splitlines()[3:]), namespace)     # past the preamble: the calls themselves
+        namespace = figure_namespace(measurements=magnetite_curve())
+        exec("\n".join(after_preamble(view.code.text)), namespace)       # past the preamble: the calls themselves
         assert abs(namespace["verwey_temperature"] - t_v) < 1e-6
+        assert "rmag.calc_verwey_estimate(" in view.code.text and "pmagplotlib_i.verwey_figures(" in view.code.text
         assert "t_range_background_min=60," in view.code.text and "poly_deg=3," in view.code.text
 
     def test_the_sliders_are_the_functions_arguments(self):
@@ -191,10 +217,10 @@ class TestGoethiteView:
         assert set(view.removal) >= {"fit", "warm_corrected", "cool_corrected"}
         assert "warming remanence at 10 K" in view.result.object and "removed" in view.result.object
         last = view.code.text.splitlines()
-        assert "rtsirm_warm_corrected, rtsirm_cool_corrected = rmag.goethite_removal(" in last
-        assert "    t_min=150," in last and "    poly_deg=2," in last and "    return_data=True," in last
-        namespace = {"rmag": rockmag, "measurements": session.measurements}
-        exec("\n".join(last[5:]), namespace)                             # runs the matplotlib function, no window
+        assert "removal = rmag.calc_goethite_removal(" in last
+        assert "    t_min=150," in last and "    poly_deg=2," in last and "show(gridplot(rows))" in last
+        namespace = figure_namespace(measurements=session.measurements)
+        exec("\n".join(after_preamble(view.code.text)), namespace)
         assert len(namespace["rtsirm_warm_corrected"]) == 59
 
     def test_parameters_reach_the_function_and_a_bad_range_is_reported(self, session):
@@ -229,7 +255,7 @@ class TestAcSusceptibilityView:
         assert [pos for _, *pos in view.figure.children] == [[0, 0], [0, 1]]
         assert view.code.text.endswith("rmag.plot_mpms_ac(experiment, phase='both', interactive=True, frequency=997.34)")
         namespace = {"rmag": rockmag, "measurements": session.measurements}
-        exec("\n".join(view.code.text.splitlines()[5:-1]), namespace)
+        exec("\n".join(after_preamble(view.code.text)[:-1]), namespace)
         assert len(namespace["experiment"]) == 150
 
     def test_changing_experiment_follows_the_specimen_and_reoffers_frequencies(self, session):
@@ -276,13 +302,13 @@ class TestChiTView:
         assert [pos for _, *pos in view.figure.children] == [[0, 0], [1, 0], [1, 1]]
         assert [f[0].yaxis.axis_label for f in view.figure.children] == ["χ (m³ kg⁻¹)", "dχ/dT", "1/χ"]
         view.set_parameters(temp_unit="K", smooth_window=10, remove_holder=False)
-        lines = view.code.text.splitlines()
-        assert lines[5] == f"experiment = rmag.experiment_selection(measurements, '{CHI_T}')"
-        assert lines[6:] == ["rmag.plot_chi_T(", "    experiment,", "    magnetic_column='susc_chi_mass',",
+        lines = after_preamble(view.code.text)
+        assert lines[0] == f"experiment = rmag.experiment_selection(measurements, '{CHI_T}')"
+        assert lines[1:] == ["rmag.plot_chi_T(", "    experiment,", "    magnetic_column='susc_chi_mass',",
                              "    temp_unit='K',", "    smooth_window=10,", "    remove_holder=False,",
                              "    plot_derivative=True,", "    plot_inverse=True,", "    interactive=True,", ")"]
         namespace = {"rmag": rockmag, "measurements": session.measurements}
-        exec("\n".join(lines[5:]) .replace("interactive=True,", "interactive=True, show_plot=False,"), namespace)
+        exec("\n".join(lines).replace("interactive=True,", "interactive=True, show_plot=False,"), namespace)
 
     def test_an_in_field_magnetization_run_is_plotted_from_its_own_column(self, session):
         session.specimen = FOUR_CURVES
@@ -297,7 +323,7 @@ class TestChiTView:
     def test_a_dataframe_and_nothing_to_plot(self):
         view = ChiTView(ms_curve())
         assert view.experiment.value == "syn_MST" and len(view.figure.children) == 2
-        assert view.code.text.splitlines()[3] == "# measurements: the DataFrame this view was given"
+        assert "# measurements: the DataFrame this view was given" in view.code.text.splitlines()
         empty = ChiTView(pd.DataFrame({"specimen": ["a"], "method_codes": ["LP-FC"], "experiment": ["e"],
                                        "meas_temp": [10.0], "magn_mass": [1.0]}))
         assert empty.experiment.options == {} and empty.figure is None
@@ -315,14 +341,14 @@ class TestCurieView:
         assert (abs(heating - 580.0) < 5).all(), heating
         assert len(view.figure.axes) == 2                                        # curve + derivative panel
         assert "580" in view.table.object or "58" in view.table.object
-        lines = view.code.text.splitlines()
-        assert lines[4] == "experiment = rmag.experiment_selection(measurements, 'syn_MST')"
-        assert lines[5:9] == ["estimates = rmag.curie_temperature_estimates(", "    experiment,",
+        lines = after_preamble(view.code.text)
+        assert lines[0] == "experiment = rmag.experiment_selection(measurements, 'syn_MST')"
+        assert lines[1:5] == ["estimates = rmag.curie_temperature_estimates(", "    experiment,",
                               "    methods=['inflection', 'max_curvature', 'two_tangent', 'landau', 'ms_squared_extrapolation'],",
                               "    magnetic_column='magn_mass',"]
         namespace = {"rmag": rockmag, "measurements": ms_curve()}
         plot_line = lines.index("rmag.plot_curie_estimates(")
-        exec("\n".join(lines[4:plot_line]), namespace)                             # the estimate call only
+        exec("\n".join(lines[:plot_line]), namespace)                              # the estimate call only
         assert len(namespace["estimates"]) == 10
 
     def test_susceptibility_offers_the_curie_weiss_method_and_switches_defaults(self, session):
@@ -402,18 +428,18 @@ class TestHysteresisView:
         assert "B<sub>c</sub> <b>14.3 mT</b>" in view.result.object
         assert "F<sub>NL</sub>" in view.quality.object and "non-linear high-field fit" in view.quality.object
         assert view.figure is r["plot"] and view.plot.object is view.figure
-        lines = view.code.text.splitlines()
-        assert lines[5:] == [f"experiment = rmag.experiment_selection(measurements, '{ECMB_LOOP}')",
-                             "results = rmag.process_hyst_loop(experiment['meas_field_dc'], experiment['magn_mass'], 'NED1-5c')"]
+        lines = after_preamble(view.code.text)
+        assert lines == [f"experiment = rmag.experiment_selection(measurements, '{ECMB_LOOP}')",
+                         "results = rmag.process_hyst_loop(experiment['meas_field_dc'], experiment['magn_mass'], 'NED1-5c')"]
         namespace = {"rmag": rockmag, "measurements": ecmb.measurements}
-        exec("\n".join(lines[5:]), namespace)
+        exec("\n".join(lines), namespace)
         assert namespace["results"]["Bc"] == pytest.approx(r["Bc"])
 
     def test_the_controls_are_the_functions_arguments(self, ecmb):
         view = HysteresisView(ecmb)
         legacy_bc = view.results["Bc"]
         view.set_parameters(centering_protocol="iterative", NL_fit=True, fit_linear_loop=True)
-        assert view.code.text.splitlines()[6:] == [
+        assert after_preamble(view.code.text)[1:] == [
             "results = rmag.process_hyst_loop(", "    experiment['meas_field_dc'],", "    experiment['magn_mass'],",
             "    'NED1-5c',", "    NL_fit=True,", "    centering_protocol='iterative',",
             "    fit_linear_loop=True,", ")"]
@@ -435,7 +461,7 @@ class TestHysteresisView:
         assert r["Ms"] == pytest.approx(1.0, rel=0.02)
         assert r["Bc"] == pytest.approx(0.02, rel=0.05)
         assert r["chi_HF"] == pytest.approx(2e-7, rel=0.05)
-        assert view.code.text.splitlines()[3] == "# measurements: the DataFrame this view was given"
+        assert "# measurements: the DataFrame this view was given" in view.code.text.splitlines()
 
     def test_a_loop_in_volume_magnetization_is_labelled_and_saved_as_one(self):
         loop = hysteresis_loop(ms=1.0, bc=0.02, chi_hf=2e-7).rename(columns={"magn_mass": "magn_volume"})
@@ -503,12 +529,12 @@ class TestBackfieldView:
         assert view.Bcr == pytest.approx(0.02636, abs=5e-5) and "B<sub>cr</sub> <b>26.4 mT</b>" in view.result.object
         assert len(view.processed) == 99 and view.drop_first.value and view.drop_first.disabled
         assert len(view.figure.children) == 3 and view.plot.object is view.figure
-        lines = view.code.text.splitlines()
-        assert lines[5:] == [f"experiment = rmag.experiment_selection(measurements, '{ECMB_BACKFIELD}')",
+        lines = after_preamble(view.code.text)
+        assert lines == [f"experiment = rmag.experiment_selection(measurements, '{ECMB_BACKFIELD}')",
                              "experiment, Bcr = rmag.process_backfield_data(experiment, smooth_mode='spline', drop_first=True)",
                              "rmag.plot_backfield_data(experiment, Bcr=Bcr, interactive=True)"]
         namespace = {"rmag": rockmag, "measurements": ecmb.measurements}
-        exec("\n".join(lines[5:-1]), namespace)
+        exec("\n".join(lines[:-1]), namespace)
         assert namespace["Bcr"] == pytest.approx(view.Bcr)
         assert list(namespace["experiment"]["smoothed_magn_mass_shift"]) == list(view.processed["smoothed_magn_mass_shift"])
 
@@ -516,7 +542,7 @@ class TestBackfieldView:
         view = BackfieldView(ecmb)
         raw = view.processed["smoothed_magn_mass_shift"].to_numpy()
         view.set_parameters(smooth_frac=0.2)
-        assert view.code.text.splitlines()[6:12] == ["experiment, Bcr = rmag.process_backfield_data(", "    experiment,",
+        assert after_preamble(view.code.text)[1:7] == ["experiment, Bcr = rmag.process_backfield_data(", "    experiment,",
                                                      "    smooth_mode='spline',", "    smooth_frac=0.2,",
                                                      "    drop_first=True,", ")"]
         assert not np.allclose(view.processed["smoothed_magn_mass_shift"].to_numpy(), raw)
@@ -536,7 +562,7 @@ class TestBackfieldView:
         expected = 10 ** brentq(lambda log_b: remanence_left(log_b) - 0.5, -0.5, 3.0) / 1e3
         assert view.Bcr == pytest.approx(expected, rel=2e-3)
         assert len(view.processed) == 80 and np.isfinite(view.processed["log_dc_field"]).all()
-        assert view.code.text.splitlines()[3] == "# measurements: the DataFrame this view was given"
+        assert "# measurements: the DataFrame this view was given" in view.code.text.splitlines()
 
     def test_nothing_to_plot_is_said_not_raised(self):
         view = BackfieldView(pd.DataFrame({"specimen": ["a"], "method_codes": ["LP-FC"], "experiment": ["e"],
@@ -572,10 +598,10 @@ class TestUnmixingView:
         assert synthetic.n_components.value == 2
         assert list(synthetic.selection["selected"]) == [False, True, False, False]
         assert "2 components chosen by the parsimony rule" in synthetic.table.object
-        lines = synthetic.code.text.splitlines()
-        assert lines[5:7] == ["experiment, Bcr = rmag.process_backfield_data(experiment, smooth_mode='spline', drop_first=True)",
+        lines = after_preamble(synthetic.code.text)
+        assert lines[1:3] == ["experiment, Bcr = rmag.process_backfield_data(experiment, smooth_mode='spline', drop_first=True)",
                               "x, M = experiment['log_dc_field'], experiment['magn_mass_shift']"]
-        assert lines[7] == ("n_components, selection, fits = rmag.select_n_components(x, M, method='spectrum', "
+        assert lines[3] == ("n_components, selection, fits = rmag.select_n_components(x, M, method='spectrum', "
                             "max_components=4, vary_skew=False)")
         assert "    n_components=n_components," in lines and lines[-1] == \
             "rmag.plot_coercivity_unmixing(result, title='syn · 2 components')"
@@ -588,10 +614,10 @@ class TestUnmixingView:
         import matplotlib
         matplotlib.use("Agg")
         synthetic.set_unmixing(method="curve", n_components=2, vary_skew=True)
-        lines = synthetic.code.text.splitlines()
+        lines = after_preamble(synthetic.code.text)
         assert lines[-2] == "result = rmag.unmix_coercivity(x, M, method='curve', n_components=2, vary_skew=True)"
         namespace = {"rmag": rockmag, "measurements": synthetic.s.measurements}
-        exec("\n".join(lines[4:-1]), namespace)
+        exec("\n".join(lines[:-1]), namespace)
         assert namespace["result"]["params"]["B_mean_mT"].to_numpy() == \
             pytest.approx(synthetic.result["params"]["B_mean_mT"].to_numpy())
         synthetic.set_unmixing(method="spectrum", vary_skew=False)
@@ -643,12 +669,14 @@ class TestForcView:
         assert view._window == {"Bu_max": pytest.approx(0.218, abs=1e-3), "Bc_max": pytest.approx(0.2372, abs=1e-3)}
         assert view.Bu_max.value == view.Bc_max.value == 120.0
         assert view.out["plot_limits"] == {"Bu_min_lim": -0.12, "Bu_max_lim": 0.12, "Bc_min_lim": 0.0, "Bc_max_lim": 0.12}
-        lines = view.code.text.splitlines()
-        assert lines[2] == "import pmagpy.forc as forc" and lines[6:] == [
+        lines = after_preamble(view.code.text)
+        assert "import pmagpy.forc as forc" in view.code.text.splitlines() and lines[:2] == [
             f"experiment = rmag.experiment_selection(measurements, '{FORC_EXPERIMENT}')",
             "out = forc.process_forc_dataframe(experiment, Bu_min=-0.12, Bu_max=0.12, Bc_max=0.12)"]
-        namespace = {"rmag": rockmag, "forc": forc, "measurements": session.measurements}
-        exec("\n".join(lines[6:]).replace("(experiment,", "(experiment, plot_rho=False, verbose=False,"), namespace)
+        assert lines[-1].startswith("show(curves)")
+        namespace = figure_namespace(forc=forc, measurements=session.measurements)
+        exec("\n".join(lines).replace("(experiment,", "(experiment, plot_rho=False, verbose=False,"), namespace)
+        assert namespace["curves"] is not None
         np.testing.assert_allclose(namespace["out"]["rho"], view.out["rho"], rtol=1e-6, equal_nan=True)
 
     def test_the_controls_are_the_pipelines_arguments_off_their_defaults(self, example):
@@ -657,20 +685,21 @@ class TestForcView:
         view.set_parameters(smoothing="variforc", preset="central_ridge", smoothing_factor=9, Bc_max=100, Bu_max=100,
                             color_scale_version=2, show_contours=False)
         assert not view.smooth_strength.visible and view.preset.visible and view.smoothing_factor.visible
-        lines = view.code.text.splitlines()
-        assert lines[7:] == ["out = forc.process_forc_dataframe(", "    experiment,", "    smoothing='variforc',",
+        lines = forc_out_lines(view.code.text)
+        assert lines == ["out = forc.process_forc_dataframe(", "    experiment,", "    smoothing='variforc',",
                              "    variforc=forc.variforc_settings('central_ridge', smoothing_factor=9),",
                              "    Bu_min=-0.1,", "    Bu_max=0.1,", "    Bc_max=0.1,", "    color_scale_version=2,", "    show_contours=False,", ")"]
         assert "VARIFORC <b>central ridge · sf 9</b>" in view.result.object
         assert view.out["plot_limits"]["Bc_max_lim"] == pytest.approx(0.1) and view.out["plot_limits"]["Bu_min_lim"] == pytest.approx(-0.1)
         assert not np.allclose(view.out["rho"], loess_rho, equal_nan=True)
         namespace = {"rmag": rockmag, "forc": forc, "measurements": view.s.measurements}
-        exec("\n".join(lines[6:]).replace("    experiment,", "    experiment, plot_rho=False, verbose=False,"), namespace)
+        exec("\n".join([after_preamble(view.code.text)[0]] + lines).replace(
+            "    experiment,", "    experiment, plot_rho=False, verbose=False,"), namespace)
         np.testing.assert_allclose(namespace["out"]["rho"], view.out["rho"], rtol=1e-6, equal_nan=True)
         # the default factor and the header window are not written; a moved LOESS strength is
         view.set_parameters(smoothing="loess", smooth_strength=1.5, Bc_max=view._window["Bc_max"] * 1e3,
                             Bu_max=view._window["Bu_max"] * 1e3, color_scale_version=1, show_contours=True)
-        assert view.code.text.splitlines()[7] == "out = forc.process_forc_dataframe(experiment, smooth_strength=1.5)"
+        assert forc_out_lines(view.code.text) == ["out = forc.process_forc_dataframe(experiment, smooth_strength=1.5)"]
         assert view.smooth_strength.visible and not view.preset.visible
         assert view.out["plot_limits"]["Bc_max_lim"] == pytest.approx(view._window["Bc_max"])
         view.set_parameters(smooth_strength=1.0, Bc_max=120, Bu_max=120)
@@ -678,7 +707,7 @@ class TestForcView:
     def test_a_synthetic_run_gives_back_its_known_distribution(self, synthetic):
         view = ForcView(synthetic)
         assert view.experiment.value == "LP-FORC-synthetic_specimen" and view.s.specimen == "synthetic_specimen"
-        assert view.code.text.splitlines()[4] == "# measurements: the DataFrame this view was given"
+        assert "# measurements: the DataFrame this view was given" in view.code.text.splitlines()
         assert "curves <b>40</b>" in view.result.object and "field step <b>5.00 mT</b>" in view.result.object
         rho = view.out["rho"]
         finite = np.isfinite(rho)
@@ -689,14 +718,14 @@ class TestForcView:
         view.set_parameters(smoothing="variforc", preset="both_ridges")
         rho = view.out["rho"]
         assert np.nanmedian(rho) == pytest.approx(-0.35e-6, rel=1e-2)
-        assert view.code.text.splitlines()[-5:] == ["    variforc=forc.variforc_settings('both_ridges'),", "    Bu_min=-0.22,",
+        assert forc_out_lines(view.code.text)[-5:] == ["    variforc=forc.variforc_settings('both_ridges'),", "    Bu_min=-0.22,",
                                                    "    Bu_max=0.22,", "    Bc_max=0.22,", ")"]
 
     def test_nothing_to_plot_is_said_not_raised(self):
         view = ForcView(pd.DataFrame({"specimen": ["a"], "method_codes": ["LP-FC"], "experiment": ["e"],
                                       "meas_temp": [10.0], "magn_mass": [1.0]}))
         assert view.experiment.options == {} and view.out is None and "no FORC run" in view.result.object
-        assert view.code.text.splitlines()[2] == "import pmagpy.forc as forc"
+        assert "import pmagpy.forc as forc" in view.code.text.splitlines()
 
 
 
@@ -917,3 +946,61 @@ class TestApp:
         present = app.present_types(session)
         assert body.idle == [key for key, _, _, types in TABS if not present & set(types)]
         assert body.info.app_id == "pmagpy_rockmag"
+
+
+# ----------------------------------------------------------------------------- Show code on PmagPy alone
+def shown_figures(view, figures: list, *values: str) -> dict:
+    """Run the view's script with the apps unimportable; ``{"FIGS": its figures' data, value: what it printed}``."""
+    import json
+    from pmagpy_panel import code
+    names = ", ".join(repr(f) for f in figures)
+    tail = ["import json as _json", "from pmagpy import pmagplotlib_interactive as _pi",
+            f"print('FIGS=' + _json.dumps({{n: _pi.figure_data(eval(n)) for n in ({names},)}}, sort_keys=True))"]
+    tail += [f"print({v!r} + '=' + _json.dumps({v}))" for v in values]
+    found = {}
+    for line in code.run_core_script(view.code.text, tail).splitlines():
+        key, _, value = line.partition("=")
+        if key == "FIGS":
+            found[key] = value
+        elif key in values:
+            found[key] = json.loads(value)
+    return found
+
+
+def figures_json(figures: dict) -> str:
+    import json
+    from pmagpy import pmagplotlib_interactive
+    return json.dumps({n: pmagplotlib_interactive.figure_data(f) for n, f in figures.items()}, sort_keys=True)
+
+
+class TestShowCode:
+    """The Verwey, goethite and FORC scripts, run on PmagPy alone, give the views' numbers and figures."""
+
+    @pytest.fixture(autouse=True)
+    def quiet_show(self, monkeypatch):
+        monkeypatch.setenv("BOKEH_BROWSER", "none")              # the script's show() writes its page, opens nothing
+
+    def test_verwey(self, session):
+        view = VerweyView(session)
+        view.method.value = "LP-ZFC"
+        found = shown_figures(view, ["m_fig", "d_fig"], "verwey_temperature", "remanence_loss")
+        (m_fig, _, _), (d_fig, _, _) = view.figure.children
+        assert found["FIGS"] == figures_json({"m_fig": m_fig, "d_fig": d_fig})
+        assert found["verwey_temperature"] == pytest.approx(view.estimate[0], rel=1e-12)
+        assert found["remanence_loss"] == pytest.approx(view.estimate[1], rel=1e-12)
+
+    def test_goethite(self, session):
+        view = GoethiteView(session)
+        panels = ["rows[0][0]", "rows[0][1]", "rows[1][0]", "rows[1][1]"]
+        found = shown_figures(view, panels, "float(rtsirm_warm_corrected.iloc[0])")
+        app = {f"rows[{row}][{col}]": fig for fig, row, col in view.figure.children}
+        assert found["FIGS"] == figures_json(app)
+        assert found["float(rtsirm_warm_corrected.iloc[0])"] == pytest.approx(
+            float(view.removal["warm_corrected"].iloc[0]), rel=1e-12)
+
+    def test_forc_curves(self):
+        view = ForcView(rs.Session(FORC))
+        rho = "float(__import__('numpy').nansum(out['rho']))"
+        found = shown_figures(view, ["curves"], rho)
+        assert found["FIGS"] == figures_json({"curves": view.curves.object})
+        assert found[rho] == pytest.approx(float(np.nansum(view.out["rho"])), rel=1e-9)
