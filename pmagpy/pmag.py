@@ -7901,7 +7901,10 @@ def aniso_measurement_tensor(measurements, aniso_type, baseline=True, temperatur
     if aniso_type == 'AARM' and baseline:
         treatments = [{protocol['zero_field'] if code.startswith(protocol['zero_field'] + '-') else code
                        for code in codes[i] if code.startswith('LT-')} for i in run.index]
-        if treatments != [{protocol['zero_field']}, {protocol['in_field']}] * n:
+        pairs = [{protocol['zero_field']}, {protocol['in_field']}] * n
+        if treatments == pairs + [{protocol['zero_field']}]:
+            run = run.iloc[:-1]                  # a last baseline whose in-field step was not measured
+        elif treatments != pairs:
             raise ValueError('the AARM experiment must have one {} baseline before each {} step'.format(
                 protocol['zero_field'], protocol['in_field']))
         baselines = _moments(run[zero_field[run.index]], intensity_column)
