@@ -94,7 +94,7 @@ class TestExportScript:
         assert "data.load_session" in text and SESSION_NAME in text
         assert "auto_interpret" not in text
         target = str(tmp_path / "again")
-        env = dict(os.environ, PYTHONPATH=REPO, MPLBACKEND="Agg")
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join([REPO, os.path.join(REPO, "programs")]), MPLBACKEND="Agg")
         run = subprocess.run([sys.executable, script, target], capture_output=True, text=True,
                              env=env, timeout=600)
         assert run.returncode == 0, run.stderr[-2000:]

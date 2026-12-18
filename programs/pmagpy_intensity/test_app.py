@@ -1308,7 +1308,7 @@ class TestShowCode:
         view.redraw()
         script = tmp_path / "shown.py"
         script.write_text(view.code.text + "\nprint('B=%.4f' % result.b_anc)\n")
-        env = dict(os.environ, PYTHONPATH=REPO, MPLBACKEND="Agg")
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join([REPO, os.path.join(REPO, "programs")]), MPLBACKEND="Agg")
         out = subprocess.run([sys.executable, str(script)], capture_output=True, text=True,
                              env=env, timeout=600)
         assert out.returncode == 0, out.stderr[-2000:]

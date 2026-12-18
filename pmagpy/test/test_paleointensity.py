@@ -13,6 +13,7 @@ The regression targets are real, published results:
 ``docs/scientific_validation.md`` records the deltas and the reason for each.
 """
 import math
+import importlib.util
 import os
 import shutil
 import tempfile
@@ -975,7 +976,8 @@ class TestPersistence:
 # Data model 2 must never appear (issue #789)
 # ---------------------------------------------------------------------------
 class TestNoDataModel2:
-    MODULES = ("pmagpy.paleointensity", "pmagpy.pint_stats", "pmagpy_app_magic_tools.magic_project")
+    MODULES = ("pmagpy.paleointensity", "pmagpy.pint_stats", "pmagpy.pint_measurements",
+               "pmagpy_app_magic_tools.magic_project")
     #: Data Model 2 machinery: not at all, anywhere.
     FORBIDDEN = ("builder2", "validate_upload2", "controlled_vocabularies2",
                  "map_magic", "convert_2_magic2")
@@ -1012,7 +1014,7 @@ class TestNoDataModel2:
 
     def test_the_new_core_imports_no_data_model_2_helper(self):
         for module in self.MODULES:
-            path = os.path.join(REPO, *module.split(".")) + ".py"
+            path = importlib.util.find_spec(module).origin
             every, at_import = self._imports(path)
             for banned in self.FORBIDDEN:
                 assert not any(banned in name for name in every), f"{module} imports {banned}"
@@ -1024,7 +1026,7 @@ class TestNoDataModel2:
         legacy = ("er_specimen_name", "magic_method_codes", "measurement_magn_moment",
                   "pmag_specimens", "magic_measurements", "specimen_int_uT", "treatment_temp")
         for module in self.MODULES:
-            path = os.path.join(REPO, *module.split(".")) + ".py"
+            path = importlib.util.find_spec(module).origin
             text = open(path, encoding="utf-8").read()
             for name in legacy:
                 # the name may appear in prose explaining the legacy behaviour, but
