@@ -1153,3 +1153,19 @@ def curve_figure(curve: Curve, width: int = 620, height: int = 430):
     points = fig.scatter(curve.x, curve.y, color="#1f4e9c", size=4 if len(curve.x) < 400 else 2)
     fig.add_tools(HoverTool(renderers=[points], tooltips=[(curve.x_label, "@x{0.000}"), (curve.y_label, "@y{0.000e+0}")]))
     return fig
+
+
+def figure_data(fig) -> dict:
+    """The data a Bokeh figure draws, as plain lists: ``{name: {column: values}}`` for each
+    renderer with a data source (named by its glyph and position), numbers rounded to 10
+    significant figures. Two figures drawn from the same data compare equal, which is how the
+    apps check that their "Show code" draws what they show."""
+    out = {}
+    for k, renderer in enumerate(r for r in fig.renderers if getattr(r, "data_source", None) is not None):
+        columns = {}
+        for column, values in renderer.data_source.data.items():
+            values = list(np.asarray(values).ravel()) if not isinstance(values, list) else values
+            columns[column] = [float(f"{float(v):.10g}") if isinstance(v, (int, float, np.number))
+                               and not isinstance(v, bool) else v for v in values]
+        out[f"{k}:{type(renderer.glyph).__name__}"] = columns
+    return out
