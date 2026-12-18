@@ -460,13 +460,6 @@ class TestExactValues:
         assert first["dir_n_specimens"] == "11" and first["dir_k"] == "12.0"
 
 
-class TestLinesAndPlanesK:
-    def test_k_keeps_its_precision(self):
-        import pmagpy.demag as dc
-        assert dc._lnp_k({"n_lines": "4", "n_planes": "0", "R": "3.1176"}) == pytest.approx(3 / (4 - 3.1176))
-        assert dc._lnp_k({"n_lines": "2", "n_planes": "2", "R": "3.9"}) == pytest.approx(2.0 / 0.1)
-
-
 class TestMeasurementFlagWriter:
     def lines(self, tmp_path, text):
         path = os.path.join(str(tmp_path), "measurements.txt")

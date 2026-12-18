@@ -1288,7 +1288,7 @@ class TestMeansView:
     def test_one_plane_sample_means_are_planes_in_the_site_view(self, tmp_path):
         """McMurdo mc42: five samples of one plane each are great circles, not points at their poles.
 
-        The Fisher mean combines them as planes (330.0/−68.5, as before); Bingham
+        The Fisher mean combines them as planes (330.3/−68.2, as from the specimens' own planes); Bingham
         and by polarity average directions, and have none here: they say so
         instead of averaging the poles (261.0/8.1 and 264.8/9.3 before).
         """
@@ -1305,7 +1305,7 @@ class TestMeansView:
         assert len(means.plot.circles.data["xs"]) == 5 and len(means.plot.src.data["x"]) == 0
         assert len(vectors) == 5 and all(r["bfv dec"] != "–" for r in plane_rows)
         row = fisher.iloc[0]
-        assert (round(row["dir_dec"], 1), round(row["dir_inc"], 1)) == (330.0, -68.5)
+        assert (round(row["dir_dec"], 1), round(row["dir_inc"], 1)) == (330.3, -68.2)
         assert len(means.stats.object) == 1
         for stat in ("polarity", "bingham"):
             means.stat.value = stat
@@ -1313,7 +1313,7 @@ class TestMeansView:
             assert "5 sample means based on a single plane are not included" in means.stats_note.object
             assert "there are no directions to average, only planes" in means.stats_note.object
         means.stat.value = "fisher"
-        assert means.stats.object.iloc[0]["dec"] == 330.0 and means.stats.object.iloc[0]["inc"] == -68.5
+        assert means.stats.object.iloc[0]["dec"] == 330.3 and means.stats.object.iloc[0]["inc"] == -68.2
 
         means.level.value, means.name.value = "site", "mc01"     # sample means that are directions stay points
         means.show.value = "samples"

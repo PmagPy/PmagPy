@@ -397,9 +397,11 @@ def plane_best_fit_vectors(records) -> List[Tuple[float, float]]:
     """Best-fit vectors of the planes in a set of directions (McFadden & McElhinny, 1988).
 
     Combining lines and planes places every plane's direction at the point of
-    its great circle that lies closest to the mean of the whole set, found by
-    the iteration of MM88. ``pmag.dolnp`` computes those points to reach the
-    mean but does not report them; this repeats its set-up to return them.
+    its great circle that lies closest to the mean of the whole set
+    (``pmag.dolnp``'s ``bfv``). A plane alone has no mean to converge on: its
+    vector is the point of its circle closest to the start ``pmag.dolnp``
+    takes (``pmag.lnp_start_vector``: its last demagnetization step, or its
+    stored best-fit vector).
 
     Args:
         records: dicts as ``mean_directions`` builds them — ``dir_dec``,
@@ -407,74 +409,30 @@ def plane_best_fit_vectors(records) -> List[Tuple[float, float]]:
 
     Returns:
         (dec, inc) per plane, in the order the planes appear in ``records``;
-        empty when the set holds no plane. A set of planes alone has no mean
-        to converge on: the iteration starts where ``pmag.dolnp`` starts it,
-        from the planes' last demagnetization steps (``end_dec``/``end_inc``)
-        where this PmagPy's dolnp reads them (``pmag.lnp_start_vector``),
-        else from a fixed direction.
+        empty when the set holds no plane.
     """
     if not records:
         return []
-    _, vectors = _lnp_vectors(records)
-    out = []
-    for vec in vectors:
-        dec, inc = pmag.cart2dir(list(vec))[:2]
-        out.append((float(dec), float(inc)))
-    return out
-
-
-def _lnp_vectors(records) -> tuple[np.ndarray, np.ndarray]:
-    """The sum of the lines' unit vectors and the planes' best-fit vectors (MM88), as ``pmag.dolnp`` finds them.
-
-    Returns:
-        (sum of the line unit vectors, array of one unit vector per plane in
-        the order the planes appear in ``records``).
-    """
-    _, n_lines, poles, n_planes, lines_sum = pmag.process_data_for_mean(records, "dir_type")
-    lines_sum = np.asarray(lines_sum, dtype=float)
-    if not n_planes:
-        return lines_sum, np.zeros((0, 3))
-    if hasattr(pmag, "lnp_start_vector"):
-        # without lines, from the planes' last demagnetization steps (end_dec/end_inc), as pmag.dolnp starts
-        start = list(np.asarray(pmag.lnp_start_vector(records, lines_sum if n_lines else None), dtype=float))
-    elif n_lines == 0:
-        start = list(np.asarray(pmag.dir2cart([180., -45., 1.]), dtype=float).ravel())
-    else:
-        start = list(lines_sum / np.linalg.norm(lines_sum))
-    # calculate_best_fit_vectors returns one vector per pole, in the order of `poles`
-    vectors = pmag.calculate_best_fit_vectors(list(poles), list(lines_sum), start, n_planes)
-    return lines_sum, np.asarray(vectors, dtype=float).reshape(-1, 3)
+    if len(records) == 1:
+        rec = records[0]
+        if rec.get("dir_type") != "p":
+            return []
+        pole = pmag.dir2cart([float(rec["dir_dec"]), float(rec["dir_inc"]), 1.0])
+        dec, inc = pmag.cart2dir(pmag.vclose(pole, pmag.lnp_start_vector(records)))[:2]
+        return [(float(dec), float(inc))]
+    return [(float(dec), float(inc)) for dec, inc in pmag.dolnp(records, "dir_type", numeric=True)["bfv"]]
 
 
 def _end_direction(records) -> tuple[float, float]:
-    """The direction of the resultant of the planes' end directions (``end_dec``/``end_inc``); NaN without any."""
-    total = np.zeros(3)
-    for rec in records:
-        if rec.get("dir_type") != "p":
-            continue
-        dec, inc = _to_float(rec.get("end_dec")), _to_float(rec.get("end_inc"))
-        if np.isfinite(dec) and np.isfinite(inc):
-            total += np.asarray(pmag.dir2cart([dec, inc, 1.0]), dtype=float).ravel()
-    if not total.any():
+    """The direction ``pmag.dolnp`` starts a mean of these planes from (``pmag.lnp_start_vector``):
+    the resultant of their last demagnetization steps or stored best-fit vectors; NaN when no plane has either."""
+    planes = [rec for rec in records if rec.get("dir_type") == "p" and any(
+        np.isfinite(_to_float(rec.get(dec))) and np.isfinite(_to_float(rec.get(inc)))
+        for dec, inc in (("end_dec", "end_inc"), ("dir_bfv_dec", "dir_bfv_inc")))]
+    if not planes:
         return np.nan, np.nan
-    dec, inc = pmag.cart2dir(list(total))[:2]
+    dec, inc = pmag.cart2dir(pmag.lnp_start_vector(planes))[:2]
     return float(dec), float(inc)
-
-
-def lnp_resultant(records) -> float:
-    """The resultant length R of a lines-and-planes set (McFadden & McElhinny, 1988) at full precision.
-
-    ``pmag.dolnp`` reports R to four decimals, and the precision parameter
-    k = (N' - 1) / (N - R) of a well-grouped set (N - R of order 1e-4) taken
-    from that R is off by up to tens of percent.
-
-    Args:
-        records: dicts with ``dir_dec``, ``dir_inc`` and ``dir_type`` ('l' or 'p').
-    """
-    if not records:
-        return np.nan
-    lines_sum, vectors = _lnp_vectors(records)
-    return float(np.linalg.norm(lines_sum + vectors.sum(axis=0)))
 
 
 def polarity_axis(directions) -> list:
@@ -858,23 +816,6 @@ def _protocol_codes(steps: pd.DataFrame) -> list[str]:
 VGP_CODE = "DE-DI"
 POLE_CODE = "DE-VGP"
 PCA_CODE = "LP-DC4"        # IAGA DC4: principal component analysis (written to means built from PCA fits)
-
-
-def _lnp_k(lnp: dict, r: float) -> float:
-    """The precision parameter of a lines-and-planes mean, at full precision.
-
-    ``pmag.dolnp`` formats K as a whole number (k = 3.4 was written 3) and R to
-    four decimals; this is its formula, K = (N' - 1) / (N - R) with
-    N' = lines + planes / 2 (at least 1.1), from the unrounded R
-    (:func:`lnp_resultant`).
-    """
-    n_lines = _to_float(lnp.get("n_lines"), 0.0)
-    n_planes = _to_float(lnp.get("n_planes"), 0.0)
-    n_total = n_lines + n_planes
-    if np.isnan(r) or n_total < 2:
-        return np.nan
-    n_prime = max(n_lines + 0.5 * n_planes, 1.1)
-    return float((n_prime - 1.0) / (n_total - r)) if n_total - r > 0 else np.inf
 
 
 def _is_lone_plane(mean) -> bool:
@@ -2100,18 +2041,16 @@ class DemagData:
             reversed_perc = 0.0
             if level == "location" and (common_polarity or flip):
                 recs, reversed_perc = _unify_records(recs, common_polarity, flip, axes.get(comp_name))
-            lnp = pmag.dolnp(recs, "dir_type")
+            lnp = pmag.dolnp(recs, "dir_type", numeric=True)
             if not lnp:
                 continue
-            r_full = lnp_resultant(recs) if len(recs) > 1 else np.nan
             rec = {level: group, "dir_comp_name": comp_name, "dir_tilt_correction": coord,
                    "reversed_perc": reversed_perc,
-                   "dir_dec": _to_float(lnp.get("dec")), "dir_inc": _to_float(lnp.get("inc")),
-                   "dir_alpha95": _to_float(lnp.get("alpha95")), "dir_k": _lnp_k(lnp, r_full),
-                   "dir_r": r_full,
-                   "dir_n_specimens": int(_to_float(lnp.get("n_total"), 0)),
-                   "dir_n_specimens_lines": int(_to_float(lnp.get("n_lines"), 0)),
-                   "dir_n_specimens_planes": int(_to_float(lnp.get("n_planes"), 0)),
+                   "dir_dec": lnp["dec"], "dir_inc": lnp["inc"],
+                   "dir_alpha95": lnp["alpha95"], "dir_k": lnp["K"], "dir_r": lnp["R"],
+                   "dir_n_specimens": lnp["n_total"],
+                   "dir_n_specimens_lines": lnp["n_lines"],
+                   "dir_n_specimens_planes": lnp["n_planes"],
                    "specimens": ":".join(grp["specimen"]),
                    "dir_n_samples": len(set(grp["sample"])),
                    "stored_specimens": ":".join(grp.loc[grp["stored"], "specimen"]),
@@ -2166,16 +2105,12 @@ class DemagData:
     def _vgp(rec: dict, lat: float, lon: float) -> dict:
         """The VGP of a mean direction.
 
-        dp and dm are blank where the mean has no alpha95 (one direction) and
-        where alpha95 is 90 degrees or more: the dipole formula behind them
-        holds for a cone about the mean, not for one that takes in half the
-        sphere (and ``pmag.fisher_mean`` writes any alpha95 above 90 as 180).
+        dp and dm are NaN where the mean has no alpha95 (one direction) and
+        where alpha95 is 90 degrees or more (``pmag.dia_vgp``).
         """
-        a95 = rec["dir_alpha95"]
-        known = not np.isnan(a95) and a95 < 90.0
-        plon, plat, dp, dm = pmag.dia_vgp(rec["dir_dec"], rec["dir_inc"], a95 if known else 0.0, lat, lon)
+        plon, plat, dp, dm = pmag.dia_vgp(rec["dir_dec"], rec["dir_inc"], rec["dir_alpha95"], lat, lon)
         return {"lat": lat, "lon": lon, "vgp_lat": float(plat), "vgp_lon": float(plon),
-                "vgp_dp": float(dp) if known else np.nan, "vgp_dm": float(dm) if known else np.nan}
+                "vgp_dp": float(dp), "vgp_dm": float(dm)}
 
     def best_fit_vectors(self, coord: int = COORD_GEOGRAPHIC, level: str = "site",
                          include_bad: bool = False) -> dict:
@@ -2280,13 +2215,12 @@ class DemagData:
             reversed_perc = 0.0
             if level == "location" and (common_polarity or flip):
                 recs, reversed_perc = _unify_records(recs, common_polarity, flip, axes.get(comp_name))
-            lnp = pmag.dolnp(recs, "dir_type")
-            r_full = lnp_resultant(recs) if len(recs) > 1 else np.nan
+            lnp = pmag.dolnp(recs, "dir_type", numeric=True)
             rec = {level: group, "dir_comp_name": comp_name, "dir_tilt_correction": coord,
                    "reversed_perc": reversed_perc,
-                   "dir_dec": _to_float(lnp.get("dec")), "dir_inc": _to_float(lnp.get("inc")),
-                   "dir_alpha95": _to_float(lnp.get("alpha95")), "dir_k": _lnp_k(lnp, r_full),
-                   "dir_r": r_full, n_col: int(_to_float(lnp.get("n_total"), len(recs))),
+                   "dir_dec": lnp["dec"], "dir_inc": lnp["inc"],
+                   "dir_alpha95": lnp["alpha95"], "dir_k": lnp["K"], "dir_r": lnp["R"],
+                   n_col: lnp["n_total"],
                    "dir_n_specimens_lines": int(grp["dir_n_specimens_lines"].sum()),
                    "dir_n_specimens_planes": int(grp["dir_n_specimens_planes"].sum()),
                    "dir_n_specimens": int(grp["dir_n_specimens"].sum()),

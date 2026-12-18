@@ -656,8 +656,6 @@ class TestBestFitVectors:
 
     def test_planes_alone_meet_on_the_side_their_paths_end(self, study):
         """Two circles cross twice; the last demagnetization steps choose the intersection (pmag.dolnp, PR #1130)."""
-        if not hasattr(pmag, "lnp_start_vector"):
-            pytest.skip("this pmag.dolnp starts planes alone from a fixed direction")
         planes = [{"dir_dec": 90.0, "dir_inc": 0.0, "dir_type": "p", "end_dec": 10.0, "end_inc": 50.0},
                   {"dir_dec": 0.0, "dir_inc": -30.0, "dir_type": "p", "end_dec": 340.0, "end_inc": 55.0}]
         for dec, inc in plane_best_fit_vectors(planes):
