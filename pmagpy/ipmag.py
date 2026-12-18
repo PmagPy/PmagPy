@@ -12917,7 +12917,7 @@ def site_means_magic(dir_path=".", input_dir_path="", spec_file="specimens.txt",
 
 def location_means_magic(dir_path=".", input_dir_path="", site_file="sites.txt", loc_file="locations.txt",
                          out_file="", coords=(0, 100), components=None, common_polarity=True,
-                         include_bad=False, write=True):
+                         include_bad=False, write=True, reference_pole=pmag.PRESENT_NORTH_POLE):
     """
     Average the site means of the sites table into the mean directions and poles of the locations table.
 
@@ -12944,13 +12944,22 @@ def location_means_magic(dir_path=".", input_dir_path="", site_file="sites.txt",
     components : sequence of str
         the components (dir_comp_name) averaged, default None: every component
     common_polarity : bool
-        bring the directions (and VGPs) to a common polarity before averaging,
-        about their principal axis (pmag.flip), default True. The share of
-        VGPs inverted is written to pole_reversed_perc.
+        bring the sites to a common polarity before averaging, default True.
+        A site's polarity is decided once, from its VGP: the VGPs' principal
+        axis is pointed at the hemisphere of reference_pole
+        (pmag.vgp_polarity_axis), and a site whose VGP is more than 90 degrees
+        from it is reversed, its direction and its VGP inverted together, so
+        that the mean direction and the pole rest on the same choice. A site
+        without a VGP follows the mean of those with one or, when none has
+        one, the principal axis of the directions. The share of VGPs inverted
+        is written to pole_reversed_perc.
     include_bad : bool
         include site means with result_quality "b", default False
     write : bool
         write the locations table, default True
+    reference_pole : tuple
+        (latitude, longitude) of the north pole polarity is decided against,
+        default the present geographic north pole (pmag.PRESENT_NORTH_POLE)
 
     Returns
     -------
@@ -12998,19 +13007,34 @@ def location_means_magic(dir_path=".", input_dir_path="", site_file="sites.txt",
         print('-W- no site means to average in', site_file)
         return pd.DataFrame()
 
-    def unify(block):
-        """the directions brought to the polarity of the majority, and the number inverted"""
-        if not common_polarity or len(block) < 2:
-            return block, 0
-        normal, reverse = pmag.flip(block)
-        if len(reverse) > len(normal):  # pmag.flip takes the sign of the principal axis
-            return [[(d + 180.) % 360., -i] for d, i in normal + reverse], len(normal)
-        return normal + reverse, len(reverse)
+    def unify(group):
+        """the group's directions and VGPs brought to a common polarity, and how many VGPs were inverted"""
+        dirs = [list(d) for d in group['dir']]
+        vgps = [list(v) if v[0] is not None and v[1] is not None else None for v in group['vgp']]
+        flipped = np.zeros(len(dirs), dtype=bool)
+        if common_polarity:
+            known = [i for i, v in enumerate(vgps) if v is not None]
+            if known:
+                axis = pmag.vgp_polarity_axis([vgps[i] for i in known], reference_pole)
+                flipped[known] = pmag.polarity_flips([vgps[i] for i in known], axis)
+            rest = [i for i, v in enumerate(vgps) if v is None]
+            if rest:
+                reference = None
+                if known:
+                    decided = [list(pmag.antipode(*dirs[i])) if flipped[i] else dirs[i] for i in known]
+                    mean = pmag.fisher_mean(decided) if len(decided) > 1 else {'dec': decided[0][0], 'inc': decided[0][1]}
+                    reference = [mean['dec'], mean['inc']]
+                if reference is not None or len(rest) > 1:
+                    flipped[rest] = pmag.polarity_flips([dirs[i] for i in rest], reference)
+        dirs = [list(pmag.antipode(*d)) if f else d for d, f in zip(dirs, flipped)]
+        vgps = [list(pmag.antipode(*v)) if f else v for v, f in zip(vgps, flipped) if v is not None]
+        inverted = int(sum(f for v, f in zip(group['vgp'], flipped) if v[0] is not None and v[1] is not None))
+        return dirs, vgps, inverted
 
     means = []
     frame = pd.DataFrame(rows).drop_duplicates(subset=['location', 'component', 'tilt', 'site'])
     for (location, component, tilt), group in frame.groupby(['location', 'component', 'tilt'], sort=False):
-        block, _ = unify([list(d) for d in group['dir']])
+        block, vgps, inverted = unify(group)
         fpars = pmag.fisher_mean(block)
         mean = {'location': location, 'dir_tilt_correction': str(tilt),
                 'dir_dec': round(fpars['dec'], 1), 'dir_inc': round(fpars['inc'], 1),
@@ -13024,9 +13048,7 @@ def location_means_magic(dir_path=".", input_dir_path="", site_file="sites.txt",
             if k is not None and np.isfinite(k):
                 mean['dir_k'] = round(k, 1)
         codes = _mean_codes([':'.join(c) for c in group['codes']]) + ['DE-FM']
-        vgps = [list(v) for v in group['vgp'] if v[0] is not None and v[1] is not None]
         if len(vgps) > 1:
-            vgps, inverted = unify(vgps)
             ppars = pmag.fisher_mean(vgps)
             mean.update(pole_lat=round(ppars['inc'], 1), pole_lon=round(ppars['dec'] % 360., 1),
                         pole_alpha95=round(ppars['alpha95'], 1), pole_r=round(ppars['r'], 4),
