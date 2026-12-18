@@ -182,23 +182,6 @@ class TestStatistics:
         stats = aniso.group_statistics(["0.34:0.33:0.33:0:0:0", "0.35:0.33:0.32:0.001:0:0"], hext=True)
         assert stats["n"] == 2 and stats["bootstrap"] is None and "F" in stats["hext"]
 
-    def test_the_ellipse_is_plot_ells(self):
-        pars = dict(pdec=40.0, pinc=30.0, beta=12.0, bdec=130.0, binc=0.0, gamma=6.0, gdec=220.0, ginc=60.0)
-        ours = aniso.ellipse(**pars, n=201)
-        from pmagpy import pmagplotlib
-        pmag_pts = np.array(pmagplotlib.plot_ell(0, [pars[k] for k in ("pdec", "pinc", "beta", "bdec", "binc",
-                                                                       "gamma", "gdec", "ginc")], plot=False))
-        rad = np.pi / 180
-        assert ours.shape == pmag_pts.shape == (201, 2)
-        assert_allclose(ours[:, 1], pmag_pts[:, 1], atol=1e-9)
-        assert_allclose(np.cos(ours[:, 0] * rad), np.cos(pmag_pts[:, 0] * rad), atol=1e-9)
-        # a folded (over-wide) ellipse too
-        wide = dict(pars, beta=120.0, gamma=100.0)
-        ours = aniso.ellipse(**wide, n=201)
-        pmag_pts = np.array(pmagplotlib.plot_ell(0, [wide[k] for k in ("pdec", "pinc", "beta", "bdec", "binc",
-                                                                       "gamma", "gdec", "ginc")], plot=False))
-        assert_allclose(ours[:, 1], pmag_pts[:, 1], atol=1e-9)
-
     def test_hext_and_bootstrap_ellipses_have_their_semi_axes_along_the_other_eigenvectors(self):
         # orthogonal axes: V1 north-horizontal, V2 east-horizontal, V3 down
         hpars = {"v1_dec": 0.0, "v1_inc": 0.0, "v2_dec": 90.0, "v2_inc": 0.0, "v3_dec": 0.0, "v3_inc": 90.0,

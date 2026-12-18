@@ -557,11 +557,6 @@ def bingham_mean(directions) -> dict:
             "zeta": float(b["Zeta"]), "zeta_dec": float(b["Zdec"]), "zeta_inc": float(b["Zinc"])}
 
 
-def antipode(dec, inc) -> tuple[float, float]:
-    """The antipode of a direction or of a VGP (lon/lat)."""
-    return (float(dec) + 180.0) % 360.0, -float(inc)
-
-
 def _unify_records(recs: list, common_polarity: bool = True, flip: bool = False,
                    vgp_axis=None) -> tuple[list, float]:
     """Bring dir_dec/dir_inc records to a common polarity and optionally invert the set.
@@ -595,7 +590,7 @@ def _unify_records(recs: list, common_polarity: bool = True, flip: bool = False,
         if len(rest):
             reference = None
             if decided.any():
-                known = [list(antipode(recs[i]["dir_dec"], recs[i]["dir_inc"])) if flipped[i]
+                known = [list(pmag.antipode(recs[i]["dir_dec"], recs[i]["dir_inc"])) if flipped[i]
                          else [recs[i]["dir_dec"], recs[i]["dir_inc"]] for i in np.flatnonzero(decided)]
                 mean = pmag.fisher_mean(known) if len(known) > 1 else {"dec": known[0][0], "inc": known[0][1]}
                 reference = [float(mean["dec"]), float(mean["inc"])]
@@ -607,14 +602,9 @@ def _unify_records(recs: list, common_polarity: bool = True, flip: bool = False,
     for r, f in zip(recs, flipped):
         r = dict(r)
         if f:
-            r["dir_dec"], r["dir_inc"] = antipode(r["dir_dec"], r["dir_inc"])
+            r["dir_dec"], r["dir_inc"] = pmag.antipode(r["dir_dec"], r["dir_inc"])
         out.append(r)
     return out, float(100.0 * flipped[lines].mean()) if lines.any() else 0.0
-
-
-def paleolatitude(pole_lon: float, pole_lat: float, site_lon: float, site_lat: float) -> float:
-    """Paleolatitude of a site given a (north) pole: 90° minus the site–pole distance."""
-    return 90.0 - float(pmag.angle([site_lon, site_lat], [pole_lon, pole_lat])[0])
 
 
 # ---------------------------------------------------------------------------
@@ -873,7 +863,7 @@ def oriented_polarity_axis(vgps, reference_pole: tuple = PRESENT_NORTH_POLE) -> 
     """
     axis = [float(v) for v in polarity_axis(vgps)]
     if pmag.angle(axis, [float(reference_pole[1]), float(reference_pole[0])])[0] > 90:
-        axis = list(antipode(*axis))
+        axis = list(pmag.antipode(*axis))
     return axis
 
 
@@ -2290,7 +2280,7 @@ class DemagData:
         if common_polarity:
             block, flipped = unify_polarity(block, axis)
         if flip:
-            block = [list(antipode(lon, lat)) for lon, lat in block]
+            block = [list(pmag.antipode(lon, lat)) for lon, lat in block]
             flipped = ~flipped
         vgps["vgp_lon"], vgps["vgp_lat"] = [b[0] for b in block], [b[1] for b in block]
         vgps["flipped"] = flipped
@@ -2304,7 +2294,7 @@ class DemagData:
                                                              np.ones(len(sites))])), dtype=float).reshape(-1, 3)
             centre = pmag.cart2dir(cart.sum(axis=0))
             pole["site_lon"], pole["site_lat"] = float(centre[0]), float(centre[1])
-            pole["paleolat"] = paleolatitude(pole["plon"], pole["plat"], pole["site_lon"], pole["site_lat"])
+            pole["paleolat"] = pmag.lat_from_pole(pole["site_lon"], pole["site_lat"], pole["plon"], pole["plat"])
         return pole
 
     # ----- export ----------------------------------------------------------

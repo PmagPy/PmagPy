@@ -362,36 +362,6 @@ def bootstrap_eigenvalue_bounds(taus, level: float = 0.95) -> dict:
 
 
 # ----------------------------------------------------------------------------- ellipses
-def ellipse(pdec, pinc, beta, bdec, binc, gamma, gdec, ginc, n: int = 201) -> np.ndarray:
-    """Points (dec, inc) on the confidence ellipse about a direction.
-
-    Args:
-        pdec, pinc: the direction at the centre.
-        beta, bdec, binc: the semi-angle (degrees) and direction of one axis.
-        gamma, gdec, ginc: the semi-angle and direction of the other axis.
-        n: number of points around the ellipse.
-
-    Returns:
-        An ``(n, 2)`` array of declination, inclination; the inclination is
-        negative where the ellipse crosses into the upper hemisphere.
-    """
-    rad = np.pi / 180
-    if beta > 90 or gamma > 90:                     # as pmagplotlib.plot_ell: fold an over-wide ellipse
-        beta, gamma, pdec, pinc = 180 - beta, 180 - gamma, pdec - 180, -pinc
-    axes = []
-    for dec, inc in ((bdec, binc), (gdec, ginc), (pdec, pinc)):
-        x = np.asarray(pmag.dir2cart([dec, inc, 1.0]), dtype=float)
-        if x[2] < 0:
-            x = -x
-        axes.append(x)
-    t = np.column_stack(axes)                       # columns: beta axis, gamma axis, centre
-    psi = np.linspace(0, 2 * np.pi, n)
-    v = np.column_stack([np.sin(beta * rad) * np.cos(psi), np.sin(gamma * rad) * np.sin(psi)])
-    v = np.column_stack([v, np.sqrt(np.clip(1 - v[:, 0] ** 2 - v[:, 1] ** 2, 0, None))])
-    xyz = v @ t.T
-    return np.asarray(pmag.cart2dir(xyz), dtype=float)[:, :2]
-
-
 def hext_ellipses(hpars: dict) -> dict:
     """The Hext confidence ellipses about V1, V2 and V3 as (dec, inc) point arrays.
 
@@ -400,9 +370,9 @@ def hext_ellipses(hpars: dict) -> dict:
     pairing ``ipmag.plot_aniso`` draws.
     """
     h = hpars
-    return {'v1': ellipse(h['v1_dec'], h['v1_inc'], h['e12'], h['v2_dec'], h['v2_inc'], h['e13'], h['v3_dec'], h['v3_inc']),
-            'v2': ellipse(h['v2_dec'], h['v2_inc'], h['e23'], h['v3_dec'], h['v3_inc'], h['e12'], h['v1_dec'], h['v1_inc']),
-            'v3': ellipse(h['v3_dec'], h['v3_inc'], h['e13'], h['v1_dec'], h['v1_inc'], h['e23'], h['v2_dec'], h['v2_inc'])}
+    return {'v1': np.asarray(pmag.ellipse_points([h['v1_dec'], h['v1_inc'], h['e12'], h['v2_dec'], h['v2_inc'], h['e13'], h['v3_dec'], h['v3_inc']])),
+            'v2': np.asarray(pmag.ellipse_points([h['v2_dec'], h['v2_inc'], h['e23'], h['v3_dec'], h['v3_inc'], h['e12'], h['v1_dec'], h['v1_inc']])),
+            'v3': np.asarray(pmag.ellipse_points([h['v3_dec'], h['v3_inc'], h['e13'], h['v1_dec'], h['v1_inc'], h['e23'], h['v2_dec'], h['v2_inc']]))}
 
 
 def bootstrap_ellipses(hpars: dict, bpars: dict) -> dict:
@@ -414,8 +384,9 @@ def bootstrap_ellipses(hpars: dict, bpars: dict) -> dict:
     """
     out = {}
     for v in ('v1', 'v2', 'v3'):
-        out[v] = ellipse(hpars[f'{v}_dec'], hpars[f'{v}_inc'], bpars[f'{v}_zeta'], bpars[f'{v}_zeta_dec'],
-                         bpars[f'{v}_zeta_inc'], bpars[f'{v}_eta'], bpars[f'{v}_eta_dec'], bpars[f'{v}_eta_inc'])
+        out[v] = np.asarray(pmag.ellipse_points([hpars[f'{v}_dec'], hpars[f'{v}_inc'], bpars[f'{v}_zeta'],
+                                                 bpars[f'{v}_zeta_dec'], bpars[f'{v}_zeta_inc'], bpars[f'{v}_eta'],
+                                                 bpars[f'{v}_eta_dec'], bpars[f'{v}_eta_inc']]))
     return out
 
 
