@@ -6635,6 +6635,185 @@ def check_F(AniSpec):
 
 
 
+#: field directions (declination, inclination in specimen coordinates) of the standard
+#: remanence anisotropy schemes, in the order they are measured
+ANISO_POSITIONS = {
+    6: [(0., 0.), (90., 0.), (0., 90.), (180., 0.), (270., 0.), (0., -90.)],
+    9: [(315., 0.), (225., 0.), (180., 0.), (90., -45.), (270., -45.), (270., 0.),
+        (180., 45.), (180., -45.), (0., -90.)],
+    15: [(315., 0.), (225., 0.), (180., 0.), (135., 0.), (45., 0.), (90., -45.), (270., -45.),
+         (270., 0.), (270., 45.), (90., 45.), (180., 45.), (180., -45.), (0., -90.), (0., -45.),
+         (0., 45.)],
+}
+
+
+def aniso_design(directions):
+    """
+    Design matrix of a remanence anisotropy experiment (ATRM, AARM, AIRM).
+
+    A unit field along the direction of position i gives the moment
+    M_i = chi H_i, with chi the symmetric tensor of elements s1..s6
+    (s11, s22, s33, s12, s23, s13). Each position contributes three rows to the
+    design matrix A, and the least-squares tensor of the measured components K
+    (in the order of the positions) is B K, with B = (A^T A)^-1 A^T.
+
+    Parameters
+    ----------
+    directions : the declination and inclination of the field in each position,
+        in specimen coordinates, as an (n, 2) array; or 6, 9 or 15 for the
+        standard schemes of ANISO_POSITIONS
+
+    Returns
+    -------
+    A : (3n, 6) design matrix
+    B : (6, 3n) least-squares inverse
+    H : (n, 3) unit field vectors
+
+    Raises
+    ------
+    ValueError : with fewer than six positions, or positions that do not
+        determine all six elements (e.g. all in one plane)
+    """
+    if np.ndim(directions) == 0:
+        directions = ANISO_POSITIONS[int(directions)]
+    directions = np.asarray(directions, dtype=float)
+    n = len(directions)
+    if n < 6:
+        raise ValueError('a tensor has six elements: {} field positions cannot determine it'.format(n))
+    H = np.array([dir2cart([dec, inc, 1.]) for dec, inc in directions], dtype=float)
+    A = np.zeros((3 * n, 6))
+    for i, (a, b, c) in enumerate(H):
+        A[3 * i] = [a, 0, 0, b, 0, c]
+        A[3 * i + 1] = [0, b, 0, a, c, 0]
+        A[3 * i + 2] = [0, 0, c, 0, b, a]
+    if np.linalg.matrix_rank(A) < 6:
+        raise ValueError('the field positions do not determine all six tensor elements')
+    B = np.linalg.inv(A.T @ A) @ A.T
+    return A, B, H
+
+
+def fit_aniso_tensor(moments, directions):
+    """
+    Best-fit remanence anisotropy tensor of moments acquired in unit fields.
+
+    The tensor is normalized to a trace of 1, and sigma is the standard
+    deviation of the normalized fit, sqrt(sum of squared residuals / nf) with
+    nf = 3n - 6 (Hext, 1963), the sigma that dohext takes.
+
+    Parameters
+    ----------
+    moments : the Cartesian moment acquired in each position, baseline removed,
+        as an (n, 3) array or the 3n components in order
+    directions : field directions as aniso_design takes them: an (n, 2) array
+        of declination, inclination, or 6, 9 or 15 for a standard scheme
+
+    Returns
+    -------
+    dict with
+        s : the six elements s1..s6, normalized to a trace of 1
+        trace : the trace of the unnormalized tensor, in the units of moments
+        sigma : the standard deviation of the fit (NaN when nf is 0)
+        nf : degrees of freedom, 3n - 6
+        n_positions : n
+
+    Raises
+    ------
+    ValueError : when the number of moments does not match the positions, the
+        positions do not determine the tensor, or the trace is zero
+    """
+    A, B, H = aniso_design(directions)
+    K = np.asarray(moments, dtype=float).reshape(-1)
+    if len(K) != A.shape[0]:
+        raise ValueError('{} moment components for {} field positions'.format(len(K), len(H)))
+    raw = B @ K
+    trace = float(raw[0] + raw[1] + raw[2])
+    if trace == 0:
+        raise ValueError('the fitted tensor has a trace of zero')
+    s = raw / trace
+    nf = 3 * len(H) - 6
+    residual = K / trace - A @ s
+    sigma = float(np.sqrt(np.sum(residual ** 2) / nf)) if nf > 0 else np.nan
+    return {'s': s, 'trace': trace, 'sigma': sigma, 'nf': nf, 'n_positions': len(H)}
+
+
+def aniso_shape_parameters(tau):
+    """
+    Shape parameters of an anisotropy ellipsoid, under their MagIC column names.
+
+    Parameters
+    ----------
+    tau : eigenvalues tau1 >= tau2 >= tau3, on any positive scale (every
+        parameter is a ratio)
+
+    Returns
+    -------
+    dict with
+        aniso_p : P = tau1/tau3
+        aniso_pp : Jelinek's (1981) corrected degree P'
+        aniso_t : Jelinek's shape T, -1 (prolate) to +1 (oblate)
+        aniso_l, aniso_f : lineation L = tau1/tau2 and foliation F = tau2/tau3
+        aniso_ll, aniso_ff : ln L and ln F
+        aniso_fl : F/L
+        aniso_vg : Graham's V in degrees, sin V = sqrt((tau2-tau3)/(tau1-tau3))
+        aniso_perc : 100 (tau1-tau3)/(tau1+tau2+tau3)
+        aniso_total : 100 (tau1-tau3)/mean
+        T and V are NaN for an isotropic tensor.
+
+    Raises
+    ------
+    ValueError : if an eigenvalue is not positive
+    """
+    t1, t2, t3 = (float(t) for t in tau)
+    if min(t1, t2, t3) <= 0:
+        raise ValueError('eigenvalues must be positive to take their ratios, got {}'.format(tau))
+    eta = np.log([t1, t2, t3])
+    L, F = t1 / t2, t2 / t3
+    params = {'aniso_p': t1 / t3,
+              'aniso_pp': float(np.exp(np.sqrt(2 * np.sum((eta - eta.mean()) ** 2)))),
+              'aniso_l': L, 'aniso_f': F, 'aniso_ll': float(np.log(L)), 'aniso_ff': float(np.log(F)),
+              'aniso_fl': F / L,
+              'aniso_perc': 100 * (t1 - t3) / (t1 + t2 + t3),
+              'aniso_total': 100 * (t1 - t3) / ((t1 + t2 + t3) / 3)}
+    if t1 > t3:
+        params['aniso_t'] = float((2 * eta[1] - eta[0] - eta[2]) / (eta[0] - eta[2]))
+        params['aniso_vg'] = float(np.degrees(np.arcsin(np.sqrt((t2 - t3) / (t1 - t3)))))
+    else:
+        params['aniso_t'] = np.nan
+        params['aniso_vg'] = np.nan
+    return params
+
+
+def aniso_correction_factor(s, dec, inc, lab_field_dec=0., lab_field_inc=-90.):
+    """
+    Remanence anisotropy correction of a paleointensity (Selkin et al., 2000).
+
+    The inverse tensor applied to the remanence gives the direction of the
+    ancient field; the intensity is scaled by the ratio of the tensor's response
+    along the laboratory field to its response along that ancient field. The
+    factor does not depend on the scale of the tensor.
+
+    Parameters
+    ----------
+    s : the six tensor elements s1..s6 (s11, s22, s33, s12, s23, s13)
+    dec, inc : direction of the remanence, in the coordinates of the tensor
+    lab_field_dec, lab_field_inc : direction of the laboratory field, in the
+        same coordinates; default along -z (0, -90)
+
+    Returns
+    -------
+    factor : the factor that multiplies the intensity
+    ancient_dec, ancient_inc : direction of the ancient field
+    """
+    s = [float(v) for v in s]
+    chi = np.array([[s[0], s[3], s[5]], [s[3], s[1], s[4]], [s[5], s[4], s[2]]])
+    ancient = np.linalg.solve(chi, dir2cart([dec, inc, 1.]))
+    ancient_dir = cart2dir(ancient)
+    ancient_unit = ancient / ancient_dir[2]
+    lab_unit = dir2cart([lab_field_dec, lab_field_inc, 1.])
+    factor = np.linalg.norm(chi @ lab_unit) / np.linalg.norm(chi @ ancient_unit)
+    return float(factor), float(ancient_dir[0] % 360.), float(ancient_dir[1])
+
+
 def doaniscorr(spec_rec, aniso_rec=None, lab_field_dec=0., lab_field_inc=-90.):
     """
     Correct a specimen's paleointensity direction and intensity for remanence
@@ -6708,16 +6887,7 @@ def doaniscorr(spec_rec, aniso_rec=None, lab_field_dec=0., lab_field_inc=-90.):
         new_dec, new_inc, factor = dec, inc, 1.
         aniso_code = 'DA-AC-NN'
     else:
-        remanence = dir2cart([dec, inc, 1.])
-        ancient = np.dot(chi_inv, remanence)  # unit tensor applied to the NRM gives the field
-        ancient_dir = cart2dir(ancient)
-        ancient_unit = ancient / ancient_dir[2]
-        lab_unit = dir2cart([lab_field_dec, lab_field_inc, 1.])
-        # magnitude of the TRM acquired along each field direction
-        ancient_response = cart2dir(np.dot(chi, ancient_unit))[2]
-        lab_response = cart2dir(np.dot(chi, lab_unit))[2]
-        factor = lab_response / ancient_response
-        new_dec, new_inc = ancient_dir[0] % 360., ancient_dir[1]
+        factor, new_dec, new_inc = aniso_correction_factor(s, dec, inc, lab_field_dec, lab_field_inc)
         aniso_code = 'DA-AC-' + aniso_type
     out['dir_dec'] = new_dec
     out['dir_inc'] = new_inc
