@@ -9,11 +9,41 @@ itself"). A view builds the text with :func:`call` and keeps it in a
 beside the file they produce with :func:`write_beside`, so a figure or a
 results table always comes with the lines that made it.
 
+What a view shows must hold to this contract, so that an analyst can get the
+same value and the same figure from their own data in a notebook:
+
+1. **Core only.** The script imports ``pmagpy`` and nothing of the apps
+   (``pmag``, ``ipmag``, ``contribution_builder``, ``pint_measurements``,
+   ``pint_stats``, ``rockmag``, ``pmagplotlib_interactive`` ...): it runs
+   with ``pip install pmagpy``.
+2. **The analyst's data.** It starts by naming the study folder,
+   ``directory = "..."`` (:func:`directory_line`), and reads the MagIC tables
+   there, never a session file of the app's. In the browser the path is a
+   placeholder to replace.
+3. **Every choice written out.** What changes the number is an argument:
+   bounds, flagged steps, coordinate system, fit type, criteria, corrections,
+   polarity options. A view of a whole study, whose choices are many (every
+   fit), reads them from the MagIC table that records them
+   (``specimens.txt``); while the session holds changes the tables do not,
+   the app writes a MagIC table of them for the script to read.
+4. **The same number.** The script calls the core function the app called:
+   the apps do no science of their own.
+5. **The same figure.** A figure is a function of ``pmagplotlib_interactive``
+   that takes plain data (a DataFrame, arrays); the app draws with it, and
+   the script calls it.
+6. **Checked.** A test runs each view's script with :func:`run_core_script`
+   (a fresh interpreter in which the apps cannot be imported) and compares
+   what it prints, and ``pmagplotlib_interactive.figure_data`` of its figure,
+   with the panel's.
+
 Nothing here knows about any particular science; the views supply the names.
 """
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
+import tempfile
 from typing import Iterable, Optional
 
 import numpy as np
@@ -124,3 +154,45 @@ class CodePane:
     def panel(self) -> pn.Column:
         return pn.Column(pn.Row(self.toggle, self.copy_note), self.code, sizing_mode="stretch_width",
                          visible=self.visible)
+
+
+def directory_line(directory: Optional[str]) -> str:
+    """The script's first line: the study folder, as a variable the analyst can point elsewhere."""
+    if not directory:
+        return 'directory = "path/to/your/study"   # the folder holding the MagIC tables'
+    return assign("directory", literal(str(directory)))
+
+
+#: run before a shown script by :func:`run_core_script`: the apps cannot be imported
+_CORE_ONLY = """
+import sys
+class _CoreOnly:
+    def find_spec(self, name, path=None, target=None):
+        top = name.split(".")[0]
+        if top == "programs" or top.startswith("pmagpy_"):
+            raise ImportError("Show code may only use PmagPy's core, not " + name)
+sys.meta_path.insert(0, _CoreOnly())
+"""
+
+
+def run_core_script(text: str, tail: Iterable[str] = (), timeout: int = 600) -> str:
+    """Run a shown script as an analyst would, and return what it prints.
+
+    A fresh interpreter with this checkout's ``pmagpy`` first on the path, in
+    which no app package (``programs``, ``pmagpy_*``) can be imported, even
+    where they are installed. ``tail`` lines are run after the script (to
+    print a value or :func:`pmagplotlib_interactive.figure_data`).
+
+    Raises:
+        AssertionError: with the end of the error output, when the script fails.
+    """
+    repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    with tempfile.TemporaryDirectory() as work:
+        path = os.path.join(work, "shown.py")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(_CORE_ONLY + "\n" + text + "\n" + "\n".join(tail) + "\n")
+        env = dict(os.environ, PYTHONPATH=repo, MPLBACKEND="Agg")
+        out = subprocess.run([sys.executable, path], capture_output=True, text=True, env=env,
+                             cwd=work, timeout=timeout)
+    assert out.returncode == 0, out.stderr[-3000:]
+    return out.stdout
