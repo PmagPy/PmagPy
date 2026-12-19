@@ -25,9 +25,10 @@ import pmagpy.paleointensity as pint
 from pmagpy import pint_measurements as pim
 from pmagpy import pint_stats as ps
 from pmagpy_panel import code
+from pmagpy_app_magic_tools import magic_project as mp
 
 #: the imports every script starts with
-IMPORTS = ["import os", "", "import numpy as np", "import pandas as pd", "",
+IMPORTS = ["import dataclasses", "import os", "", "import numpy as np", "import pandas as pd", "",
            "from pmagpy import pint_measurements as pim", "from pmagpy import pint_stats as ps"]
 #: and a script that draws
 FIGURE_IMPORTS = ["from bokeh.io import show            # in a notebook, call bokeh.io.output_notebook() first",
@@ -212,6 +213,16 @@ def study_lines(session, interpretations_file: Optional[str], why: List[str]) ->
               code.assign("results", code.call("pim.study_results", code.Name("specimens"),
                                                code.Name("interpretations"), code.Name("criteria"),
                                                code.Name("aux"), **policy_kwargs(data)))]
+    stored = {i.specimen: float((i.stored or {}).get("int_abs")) for i in data.interpretations.values()
+              if data.uses_stored(i) and np.isfinite(mp.to_float((i.stored or {}).get("int_abs")))}
+    if stored:
+        lines += ["# the means take these imported results as stored in specimens.txt (tesla): their recomputed",
+                  "# values differ, and the stored values were kept",
+                  code.assign("stored_int_abs", code.literal(dict(sorted(stored.items())))),
+                  "means_results = [dataclasses.replace(r, b_anc=stored_int_abs[r.specimen] * 1e6)",
+                  "                 if r.specimen in stored_int_abs else r for r in results]"]
+    else:
+        lines.append("means_results = results")
     return lines
 
 
@@ -223,7 +234,7 @@ def means_call(level: str, only_accepted: bool = True, weighted: bool = False, c
         kwargs["include_rejected"] = True
     if not scatter_bound:
         kwargs["scatter_bound"] = False
-    return code.call("pim.group_means", code.Name("results"), level, code.Name("criteria"), **kwargs,
+    return code.call("pim.group_means", code.Name("means_results"), level, code.Name("criteria"), **kwargs,
                      site_coords=code.Name("pim.site_positions(sites, samples)"),
                      sample_coords=code.Name("pim.sample_positions(samples)"),
                      site_incs=code.Name("pim.site_inclinations(sites)" if level == "site" else "None"))

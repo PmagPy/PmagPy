@@ -29,6 +29,7 @@ from pmagpy_app_magic_tools import convert_registry as reg
 from pmagpy_panel import code, runtime
 from pmagpy_panel.autosave import COPY_REPLACED, WorkingCopyReplaced
 from pmagpy_panel.chooser import DirectoryChooser, shorten
+from pmagpy_panel.export_plan import ExportQuestions, StoredDifferences
 from pmagpy_panel.widgets import HeightSplitter, Hotkeys, LayoutHold
 from pmagpy_panel.theme import (ACCENT, BUTTON_GROUP_CSS, CHECKBOX_CSS, INPUT_CSS, KPI_ITEM,
                                 MUTED_STYLE, SECTION_STYLE, STATS_TABLE_CSS, TABLE_ROW_CSS, kpi)
@@ -1755,6 +1756,18 @@ class GroupView(LazyView):
 # ---------------------------------------------------------------------------
 # Export
 # ---------------------------------------------------------------------------
+def stored_differences_notice(session: Session) -> StoredDifferences:
+    """The imported interpretations whose recomputed result differs from their stored rows
+    (``PintData.stored_differences``), with the choice of the stored values (the default) or the
+    recomputed ones (``Session.apply_stored_choice``)."""
+    notice = StoredDifferences(lambda: session.data.stored_differences(), session.apply_stored_choice,
+                               what="interpretations",
+                               columns={"specimen": "specimen", "difference": "difference", "using": "using"})
+    session.param.watch(lambda e: notice.update(), ["version", "directory"])
+    notice.update()
+    return notice
+
+
 class ExportView(LazyView):
     """Preview, merge policy, validation, figures and persistence.
 
@@ -1763,21 +1776,25 @@ class ExportView(LazyView):
     """
 
     POLICY = """
-The intensity results of the specimens this study has measurements for are
-replaced by the current interpretations. Everything else is inherited: the
-directional and rock-magnetic rows of the same specimens, the anisotropy
-tensors, and all descriptive metadata (locations, ages, lithologies). Only
-MagIC 3 columns are written. Every site with an interpreted specimen gets a
-row: the mean of the accepted specimens, its scatter, the numbers of
-specimens and samples and, where the site has coordinates, a VADM (and a VDM
-where the sites table holds a mean inclination). A site that fails the site
-criteria, or has no accepted specimen, is written with result_quality 'b'
-rather than left out; a published mean of a site with no interpretation here
-is kept as it was. In criteria.txt only the intensity criteria this
-application tests are replaced; directional, sample and pole criteria are
-kept. Every row records the software, the analyst, the criteria set and the
-correction method codes it was produced under. The first export into the data
-directory copies the original tables to a backup folder.
+A row is replaced only when this session produced a replacement for it: the
+rows of interpretations you changed or deleted, and rows this application
+wrote earlier for the same name. Interpretations imported from specimens.txt
+that you did not change keep their stored rows. Before writing, the export
+lists every other row it would replace or leave out (published sample and
+site means, results whose recomputed value differs from the stored one) and
+keeps them unless you choose otherwise. Directional and rock-magnetic rows,
+anisotropy tensors, stored results that could not be read, and all
+descriptive metadata are kept, and rows the export does not change are
+written exactly as they were. Every site with an interpreted specimen gets a
+mean where none is published: the mean of the accepted specimens, its
+scatter, the numbers of specimens and samples and, where the site has
+coordinates, a VADM (and a VDM where the sites table holds a mean
+inclination); a site that fails the site criteria, or has no accepted
+specimen, is written with result_quality 'b' rather than left out. In
+criteria.txt only the intensity criteria this application tests are
+replaced, and a criterion the study states already is kept as written. The
+first export into the data directory copies the original tables to a backup
+folder.
 """
 
     def __init__(self, session: Session, active: bool = True):
@@ -1797,6 +1814,7 @@ directory copies the original tables to a backup folder.
         self.export_btn = pn.widgets.Button(name="Write MagIC tables", button_type="success",
                                             width=200)
         self.validate_btn = pn.widgets.Button(name="Validate", button_type="primary", width=130)
+        self.questions = ExportQuestions()
         self.preview = pn.widgets.Tabulator(pd.DataFrame(), show_index=False, disabled=True,
                                             pagination="local", page_size=12, height=360,
                                             sizing_mode="stretch_width", theme="simple")
@@ -1908,35 +1926,55 @@ directory copies the original tables to a backup folder.
             frame = self.s.data.merged_criteria_table()
         self.preview.value = _front(frame).head(400)
 
+    def _export_settings(self) -> dict:
+        return dict(analysts=self.analysts.value, levels=tuple(self.levels.value),
+                    only_accepted=self.only_accepted.value, weighted=self.weighted.value)
+
+    def _in_place_note(self) -> str:
+        present = [n for n in ("specimens.txt", "samples.txt", "sites.txt", "measurements.txt",
+                               "criteria.txt") if os.path.exists(os.path.join(self.s.output_dir, n))]
+        backup = self.s.data.project.backup_dir_name()
+        return (f'<b>This writes into the data directory itself</b> and replaces '
+                f'{", ".join(present) or "its tables"}. Each is kept in {backup}/previous/ '
+                f'(and the originals, once, in {backup}/).')
+
     def _export(self, event=None, confirmed: bool = False):
         if self.s.data is None:
             return
         source = self.s.source_directory
         # a working copy is written at once (its tables are kept in the backup all the same); the study's own
-        # tables are replaced only on a second click
+        # tables are replaced only once the analyst has confirmed
         in_copy = (self.s.writes_in_place() and bool(source)
                    and os.path.realpath(source) != os.path.realpath(self.s.directory))
-        if self.s.writes_in_place() and not in_copy and not (confirmed or self._confirm_in_place):
+        own_tables = self.s.writes_in_place() and not in_copy
+        settings = self._export_settings()
+        try:
+            groups = self.s.export_questions(**settings)
+        except Exception as exc:
+            self.message.object = f'<div style="color:{FAIL_COLOR}">{html.escape(str(exc))}; nothing was written</div>'
+            return
+        if groups:
+            # the questions are the confirmation: answered, the tables are written
+            self._reset_confirmation()
+            self.message.object = ""
+            note = self._in_place_note().replace("<b>", "**").replace("</b>", "**") if own_tables else ""
+            self.questions.ask(groups, lambda choices: self._write_tables(settings, choices, in_copy, source),
+                               note=note, danger=own_tables)
+            return
+        if own_tables and not (confirmed or self._confirm_in_place):
             # the study's own tables are about to be replaced: say so once, and ask
-            present = [n for n in ("specimens.txt", "samples.txt", "sites.txt", "measurements.txt",
-                                   "criteria.txt") if os.path.exists(os.path.join(self.s.output_dir, n))]
             self._confirm_in_place = True
             self.export_btn.name, self.export_btn.button_type = "Confirm: replace the tables", "danger"
-            backup = self.s.data.project.backup_dir_name()
-            where = '<b>This writes into the data directory itself</b>'
-            self.message.object = (
-                f'<div style="color:{FAIL_COLOR}">{where} '
-                f'and replaces {", ".join(present) or "its tables"}. Each is kept in {backup}/previous/ '
-                f'(and the originals, once, in {backup}/). Click again to write.</div>')
+            self.message.object = f'<div style="color:{FAIL_COLOR}">{self._in_place_note()} Click again to write.</div>'
             return
         self._reset_confirmation()
+        self._write_tables(settings, {}, in_copy, source)
+
+    def _write_tables(self, settings: dict, choices: dict, in_copy: bool, source: str) -> None:
         n_before = len(self.s.data.warnings)
         try:
-            written = self.s.export_tables(analysts=self.analysts.value,
-                                           levels=tuple(self.levels.value),
-                                           write_measurements=self.measurements.value,
-                                           only_accepted=self.only_accepted.value,
-                                           weighted=self.weighted.value)
+            written = self.s.export_tables(write_measurements=self.measurements.value, choices=choices,
+                                           **settings)
         except Exception as exc:
             self.message.object = (f'<div style="color:{FAIL_COLOR}">{html.escape(str(exc))}; nothing '
                                    f'in {html.escape(self.s.output_dir)} was changed (the tables are '
@@ -2212,7 +2250,7 @@ directory copies the original tables to a backup folder.
             pn.FlexBox(self.only_accepted, self.weighted, self.measurements,
                        stylesheets=[CHECKBOX_CSS]),
             self.quality_note,
-            pn.Row(self.export_btn, self.validate_btn), self.message, self.report,
+            pn.Row(self.export_btn, self.validate_btn), self.questions.panel(), self.message, self.report,
             pn.pane.HTML(f'<div style="{SECTION_STYLE}">Messages</div>'), self.messages,
             pn.pane.HTML(f'<div style="{SECTION_STYLE}">Merge policy</div>'
                          f'<div style="{MUTED_STYLE}">{self.POLICY}</div>'),

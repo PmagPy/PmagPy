@@ -9,7 +9,7 @@ from pmagpy_panel import datasets, runtime, shell
 from pmagpy_panel.theme import TABS_CSS
 from .session import APP, Session, session_directory
 from .views import (CorrectionsView, CriteriaView, DataView, ExportView, GroupView,
-                    InterpretationsView, SpecimenView)
+                    InterpretationsView, SpecimenView, stored_differences_notice)
 
 shell.setup()
 
@@ -63,8 +63,10 @@ def build_body(session: Session) -> shell.Body:
     header = shell.status_line(session, status)
     session.param.watch(lambda e: header.refresh(), "version")
 
+    differences = stored_differences_notice(session)
+    main = pn.Column(differences.panel(), tabs, margin=0, sizing_mode="stretch_both", styles={"min-width": "0"})
     body = shell.Body(
-        info=APP, main=tabs, header=header, modal=dataview.modal(), side_width=SIDE_WIDTH,
+        info=APP, main=main, header=header, modal=dataview.modal(), side_width=SIDE_WIDTH,
         side=pn.Column(dataview.sidebar(), side.column, sizing_mode="stretch_width"))
 
     def _on_tab(event):

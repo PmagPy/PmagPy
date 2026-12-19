@@ -782,7 +782,7 @@ class TablePlan:
             if resolved.get(i, "keep") == "keep":
                 published[self.existing_keys[i][0]] = True
         return [j for j, k in enumerate(self.new_keys) if k not in existing_keys and published.get(k[0])
-                and j not in tied]
+                and _blank_component(k) not in existing_keys and j not in tied]
 
     def apply(self, choices: Optional[Dict[str, bool]] = None) -> pd.DataFrame:
         """The table as the export writes it, with the analyst's answers (default: keep everything)."""
@@ -832,8 +832,10 @@ class TablePlan:
             if sid in new_by_source:
                 candidates = new_by_source[sid]
             else:
-                candidates = [j for j in new_by_key.get(self.existing_keys[i], [])
-                              if self.new_keys[j] not in kept_keys and not new_sources[j]]
+                key = self.existing_keys[i]
+                candidates = [j for j, k in enumerate(self.new_keys)
+                              if (k == key or (_blank_component(k) == key and key != k)) and k not in kept_keys
+                              and not new_sources[j]]
             for j in candidates:
                 if j not in placed:
                     pieces.append(("new", j))
@@ -908,6 +910,11 @@ class TablePlan:
         if beside:
             self.warnings.append(f"{self.table}: {len(beside)} new results not written, because their names already "
                                  "have published results under another component or coordinate system")
+
+
+def _blank_component(key: tuple) -> tuple:
+    """A result key (name, component, system) with its component left blank."""
+    return (key[0], "") + tuple(key[2:]) if len(key) >= 2 else key
 
 
 def _is_int_text(text) -> bool:

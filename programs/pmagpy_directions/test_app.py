@@ -498,7 +498,13 @@ class TestExportView:
         view = ExportView(s)
         view.analysts.value = "Tester"
         view._write()
-        assert "Wrote:" in view.status.object
+        # the published means and the refits that differ are asked about first; nothing is written yet
+        assert view.questions.layout.visible and not (tmp_path / "specimens.txt").exists()
+        assert {g.name for g in view.questions.groups} >= {"refits", "published"}
+        for radio in view.questions.choices.values():
+            radio.value = True
+        view.questions._confirm()
+        assert "Wrote:" in view.status.object and not view.questions.layout.visible
         for name in ("specimens.txt", "samples.txt", "sites.txt", "locations.txt", "measurements.txt", "pmagpy_directions.redo"):
             assert (tmp_path / name).exists(), name
         assert "specimens" in view.report.object and ("✓" in view.report.object or "✗" in view.report.object)
@@ -534,7 +540,15 @@ class TestExportView:
         failing = s.data.failing_components()
         assert len(failing) > 20 and f"{len(failing)} fits fail DE-SPEC" in view.criteria_note.object
         assert "included in the means as published" in view.criteria_note.object         # Spitsbergen, stored only
+        # the fits loaded from a .redo replace the imported ones: every fit is written with its verdict
+        redo = str(tmp_path / "fits.redo")
+        s.save_redo(redo)
+        s.load_redo(redo)
         view._write()
+        if view.questions.layout.visible:
+            for radio in view.questions.choices.values():
+                radio.value = True
+            view.questions._confirm()
         spec = pd.read_csv(out / "specimens.txt", sep="\t", skiprows=1, dtype=str)
         mine = spec[spec["software_packages"].fillna("").str.contains(dc.APP_ID)]
         bad = mine[mine["result_quality"] == "b"]
@@ -1350,6 +1364,7 @@ class TestMeansView:
         assert means.stats.object.iloc[0]["n_spec"] == 8
         assert "A: 8 stored interpretations" in means.stats_note.object
         means.stat.value = "fisher"
+        s.apply_refit_choice(True)                       # jm002h1's fit is bounded on a repeated step
         means.name.value = "jm002"                       # re-fitted: nothing stored, no note column
         assert "note" not in means.table.value.columns and "stored" not in means.stats_note.object
 

@@ -1392,6 +1392,23 @@ class DemagData:
             return False
         return comp.use_stored or not self.specimens[comp.specimen].has_coord(coord)
 
+    def fit_for_means(self, comp: Component, coord: int) -> Optional[DirectionResult]:
+        """The direction ``comp`` enters a mean in ``coord`` with: its stored values where it uses them
+        (:meth:`uses_stored`), else its refit."""
+        if not self.uses_stored(comp, coord):
+            return self.fit(comp, coord)
+        info = comp.stored[coord]
+        refit = self.fit(comp, coord)
+        return DirectionResult(
+            specimen=comp.specimen, dir_comp=comp.name, dir_tilt_correction=coord, dir_dec=info["dec"],
+            dir_inc=info["inc"], dir_n_measurements=int(info["n"]) if not np.isnan(info["n"]) else
+            (refit.dir_n_measurements if refit is not None else 0),
+            meas_step_min=refit.meas_step_min if refit is not None else np.nan,
+            meas_step_max=refit.meas_step_max if refit is not None else np.nan,
+            meas_step_unit=refit.meas_step_unit if refit is not None else "", method_codes=info.get("codes", ""),
+            result_quality=comp.quality, fit_type=comp.fit_type, dir_mad_free=info["mad"],
+            imin=comp.imin, imax=comp.imax)
+
     def _fits_for_means(self, coord: int, comps=None) -> list:
         """The refits a mean in ``coord`` takes: every fit's but those that enter it with their stored values."""
         comps = self.components if comps is None else comps
