@@ -380,26 +380,27 @@ def add_mark(fig, size=17, name="step_mark"):
 class ZijderveldPlot:
     """Orthogonal projection with box/tap selection of steps."""
 
-    # outer height = frame + legend strip + toolbar row + borders (measured in the browser).
+    # outer height = frame + legend strip + borders (measured in the browser); the toolbar
+    # is inside the frame, shown while the pointer is over the plot.
     # 430 keeps the whole Specimen pane — plots, fit controls and the first rows of the
     # fit table — above the fold of a standard laptop window (~800 px viewport).
     FRAME = 430
     TOP = 2              # min_border_top: the frame starts at the top of the canvas
-    CHROME = 70
+    CHROME = 34
     SIDE = 320           # width of the net / M/M₀ column plots
 
     def __init__(self, frame=FRAME):
         # a fixed square frame at the very top of the canvas; the outer width/height
         # are given explicitly so the layout reserves the right space. No title (the
-        # information line under the plots has it) and the toolbar *below* the
-        # frame next to the legend, so nothing sits above the diagram and no strip
-        # separates it from the side plots. drag = zoom box (as in the legacy GUI);
-        # tap picks a step; box-select stays in the toolbar.
+        # information line under the plots has it) and the toolbar inside the frame
+        # (on show while the pointer is over the plot), so nothing sits above the
+        # diagram and no strip separates it from the side plots. drag = zoom box (as
+        # in the legacy GUI); tap picks a step; box-select stays in the toolbar.
         self.fig = figure(frame_width=frame, frame_height=frame, width=frame + 16, height=frame + self.CHROME,
                           match_aspect=True, tools="box_zoom,box_select,tap,pan,wheel_zoom,reset,save",
                           active_drag="box_zoom", active_tap="tap", sizing_mode="fixed",
-                          min_border_left=8, min_border_right=8, min_border_top=self.TOP, toolbar_location="below",
-                          frame_align=False, name="zijderveld")
+                          min_border_left=8, min_border_right=8, min_border_top=self.TOP, toolbar_location="right",
+                          toolbar_inner=True, frame_align=False, name="zijderveld")
         self.frame = frame
         self._view_key = None
         # a change of the figure's tags makes the client run the plot's own reset
