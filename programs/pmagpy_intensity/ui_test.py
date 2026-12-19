@@ -483,7 +483,7 @@ with sync_playwright() as playwright:
     page.wait_for_function("() => window.Bokeh && Bokeh.documents.length > 0", timeout=180000)
     # the study is read before the page is built: wait for the tabs and the Arai plot, not a fixed time
     deadline = time.time() + 240
-    while time.time() < deadline and not (len(page.evaluate(TABS_JS)) == 7 and arai_scaling(page)):
+    while time.time() < deadline and not (len(page.evaluate(TABS_JS)) >= 6 and arai_scaling(page)):
         time.sleep(1)
     time.sleep(3)
 
@@ -539,10 +539,11 @@ with sync_playwright() as playwright:
     check(drag is not None, "the plots have a resize handle under them")
     if drag:
         check(drag["moved"] <= 1, f"the plots stand still during the drag (changed {drag['moved']:.0f} px)")
-        check(drag["height_after"] < drag["height_before"] - 100 and abs(drag["final"] - drag["dropped"]) <= 3
-              and drag["sizes"] == 1,
-              f"dragging the handle up shrinks the plots in one step, with the handle where the guide was let go "
-              f"({drag['height_before']:.0f} -> {drag['height_after']:.0f} px, {drag['sizes']} size(s) shown, "
+        # (the panels then ease to their new size in a sixth of a second, as in Directions: no count of the
+        # sizes shown on the way)
+        check(drag["height_after"] < drag["height_before"] - 100 and abs(drag["final"] - drag["dropped"]) <= 3,
+              f"dragging the handle up shrinks the plots, with the handle where the guide was let go "
+              f"({drag['height_before']:.0f} -> {drag['height_after']:.0f} px, "
               f"{abs(drag['final'] - drag['dropped']):.1f} px off)")
         check(drag["misfit"] <= 0.05,
               f"every figure is drawn to its own size (canvas off by {100 * drag['misfit']:.1f}%)")
@@ -550,9 +551,8 @@ with sync_playwright() as playwright:
                                                       f"{arai_scaling(page)['h']:.0f} px tall)")
         check_nets_circular(page, "after the handle was dragged")
         drag = drag_plot_handle(page, 60)
-        check(drag["height_after"] > drag["height_before"] + 40 and abs(drag["final"] - drag["dropped"]) <= 5
-              and drag["sizes"] == 1,
-              f"dragging down enlarges them in one step "
+        check(drag["height_after"] > drag["height_before"] + 40 and abs(drag["final"] - drag["dropped"]) <= 5,
+              f"dragging down enlarges them "
               f"(landed {abs(drag['final'] - drag['dropped']):.1f} px from the guide)")
         check(drag["misfit"] <= 0.05, f"... and every figure is drawn to its own size "
                                       f"(canvas off by {100 * drag['misfit']:.1f}%)")

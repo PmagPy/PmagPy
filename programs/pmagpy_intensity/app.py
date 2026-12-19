@@ -138,7 +138,8 @@ def build_body(session: Session) -> shell.Body:
                 f' · {summary["sites_accepted"]}/{summary["sites"]} sites with a mean')
         if summary["lab_field_differs"]:
             used = summary["lab_field_used"]
-            line += (f' · lab-field direction ≠ pTRMs: {summary["lab_field_differs"]} specimens'
+            line += (f' · lab-field direction ≠ pTRMs: {summary["lab_field_differs"]} '
+                     f'specimen{"s" if summary["lab_field_differs"] != 1 else ""}'
                      + (f' ({used} using the pTRMs\')' if used else ""))
         return f"{line} · {note}" if note else line
 

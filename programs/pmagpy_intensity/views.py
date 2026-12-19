@@ -277,7 +277,8 @@ class DataView(DirectoryChooser):
         colour = PASS_COLOR if counts["ok"] else FAIL_COLOR
         listed = ", ".join(f"{k} ({v})" for k, v in list(protocols.items())[:6])
         self.tdt_report.object = (
-            f'<div style="color:{colour}"><b>{len(files)} file(s)</b>: {counts["errors"]} errors, '
+            f'<div style="color:{colour}"><b>{len(files)} file{"s" if len(files) != 1 else ""}</b>: '
+            f'{counts["errors"]} error{"s" if counts["errors"] != 1 else ""}, '
             f'{counts["warnings"]} warnings, {counts["notes"]} notes</div>'
             f'<div style="{MUTED_STYLE}">{listed}</div>')
         self.convert_btn.disabled = not counts["ok"]
@@ -2136,7 +2137,7 @@ class CorrectionsView(LazyView):
         if res is not None:
             for kind, correction in res.corrections.items():
                 colour = PASS_COLOR if correction.applied else NA_COLOR
-                blocks.append(f'<div style="color:{colour}">{kind}: '
+                blocks.append(f'<div style="color:{colour}">{SpecimenView.CORRECTION_NAMES.get(kind, kind)}: '
                               f'{"applied ×%.4f" % correction.factor if correction.applied else correction.message}'
                               + (f' <span style="{MUTED_STYLE}">({correction.method_code})</span>'
                                  if correction.method_code else "") + "</div>")
