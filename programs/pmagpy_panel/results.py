@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import html
 import os
+from collections import Counter
 from typing import Callable, Optional
 
 import numpy as np
@@ -35,32 +36,36 @@ OK_COLOR = "#2e7d32"
 FAIL_COLOR = "#b00"
 
 
+def _row_keys(table: pd.DataFrame, columns) -> list:
+    """Each row of `table` over `columns` as a tuple of comparable cells: a number to 12 significant
+    figures, otherwise the stripped text, every kind of blank as ''."""
+    cells = []
+    for column in columns:
+        values = table[column] if column in table.columns else pd.Series([np.nan] * len(table), index=table.index)
+        numbers = pd.to_numeric(values, errors="coerce").to_numpy(dtype=float)
+        text = values.astype(object).where(values.notna(), "").astype(str).str.strip().to_numpy()
+        cells.append([f"{x:.12g}" if np.isfinite(x) else s for x, s in zip(numbers, text)])
+    return list(zip(*cells)) if cells else [()] * len(table)
+
+
 def changed_rows(before: pd.DataFrame, after: pd.DataFrame) -> np.ndarray:
     """Boolean mask over `after`: the rows a writer added or altered.
 
     A table read from disk holds text; a writer coerces the columns it fills
     to numbers, so cells are compared as numbers where both sides parse as
     one (``'0.0500'`` and ``0.05`` are the same value) and as stripped text
-    otherwise, with every kind of blank counted as equal. Rows beyond the end
-    of `before` are new.
+    otherwise, with every kind of blank counted as equal. A row of `after`
+    equal to a row of `before` not already matched is untouched wherever it
+    stands, so a writer that removes a row does not mark every row below it.
     """
-    n = len(before)
     touched = np.ones(len(after), dtype=bool)
-    if n == 0:
+    if len(before) == 0:
         return touched
-    head = after.iloc[:n]
-    same = np.ones(n, dtype=bool)
-    for column in after.columns:
-        b = head[column]
-        a = before[column] if column in before.columns else pd.Series([np.nan] * n, index=before.index)
-        a_num, b_num = pd.to_numeric(a, errors="coerce").to_numpy(dtype=float), \
-            pd.to_numeric(b, errors="coerce").to_numpy(dtype=float)
-        a_txt = a.astype(object).where(a.notna(), "").astype(str).str.strip().to_numpy()
-        b_txt = b.astype(object).where(b.notna(), "").astype(str).str.strip().to_numpy()
-        numeric = np.isfinite(a_num) & np.isfinite(b_num)
-        equal = np.where(numeric, np.isclose(a_num, b_num, rtol=1e-9, atol=0, equal_nan=True), a_txt == b_txt)
-        same &= equal
-    touched[:n] = ~same
+    waiting = Counter(_row_keys(before, after.columns))
+    for i, key in enumerate(_row_keys(after, after.columns)):
+        if waiting[key]:
+            waiting[key] -= 1
+            touched[i] = False
     return touched
 
 
@@ -175,10 +180,25 @@ class TableSave:
                 code.call(f"contribution.tables['{t}'].write_magic_file", dir_path=self.project.directory)]
 
     def save(self) -> Optional[str]:
-        """Write the result into the table; returns the path written, or None with the note saying why not."""
-        if self.update is None or self.problem() is not None:
+        """Write the result into the table; returns the path written, or None with the note saying why not.
+
+        The table is read again from the directory first, and the result is
+        merged into it as it is now: another application open on the same
+        study (PmagPy Directions exporting its interpretations, say) may have
+        written it since this one read it.
+        """
+        if self.update is None or self.project is None:
             return None
         project = self.project
+        try:
+            project.reload_table(self.table)
+        except (OSError, ValueError) as ex:
+            self._say(f"Not saved: {self.table}.txt could not be read again ({html.escape(str(ex))})", FAIL_COLOR)
+            return None
+        problem = self.problem()
+        if problem is not None:
+            self._say(f"Not saved: {html.escape(problem)}", FAIL_COLOR)
+            return None
         before = project.table(self.table)
         if before is None:
             before = pd.DataFrame(columns=[self.table[:-1]])
@@ -202,10 +222,13 @@ class TableSave:
         self.append_script(lines)
         self.code.set(lines)
         self.written = path
-        n_new = int(touched[len(before):].sum())
-        n_changed = int(touched[:len(before)].sum())
+        n_touched = int(touched.sum())
+        n_gone = len(before) - (len(after) - n_touched)
+        n_changed = min(n_touched, n_gone)
+        n_new, n_removed = n_touched - n_changed, n_gone - n_changed
         parts = [f"{n_changed} row{'s' if n_changed != 1 else ''} updated"] if n_changed else []
         parts += [f"{n_new} row{'s' if n_new != 1 else ''} added"] if n_new else []
+        parts += [f"{n_removed} row{'s' if n_removed != 1 else ''} removed"] if n_removed else []
         text = (f"{self.what} written to {self.table}.txt ({', '.join(parts) or 'nothing changed'}) · "
                 f"calls appended to {self.script}")
         if backed_up:

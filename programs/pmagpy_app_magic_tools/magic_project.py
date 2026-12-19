@@ -498,8 +498,9 @@ def carry_annotations(new: pd.DataFrame, existing: Optional[pd.DataFrame], key: 
 def directional_rows(existing: pd.DataFrame) -> pd.Series:
     """Boolean mask of rows that hold a *directional* result."""
     mask = pd.Series(False, index=existing.index)
-    if "dir_dec" in existing.columns:
-        mask |= pd.to_numeric(existing["dir_dec"], errors="coerce").notna()
+    for col in ("dir_dec", "vgp_lat", "pole_lat"):        # a direction, a VGP or a pole
+        if col in existing.columns:
+            mask |= pd.to_numeric(existing[col], errors="coerce").notna()
     if "method_codes" in existing.columns:
         codes = existing["method_codes"].fillna("").astype(str)
         # an interpretation code; an LP-DIR-* protocol code alone describes the
@@ -508,27 +509,578 @@ def directional_rows(existing: pd.DataFrame) -> pd.Series:
     return mask
 
 
+#: the columns whose value makes a row a paleointensity result
+INTENSITY_VALUE_COLUMNS = ("int_abs", "int_rel", "int_abs_sigma", "int_b", "vadm", "vdm", "pint", "padm", "pdm")
+
+
 def intensity_rows(existing: pd.DataFrame) -> pd.Series:
-    """Boolean mask of rows that hold a *paleointensity* result.
+    """Boolean mask of rows that hold a *paleointensity* result: an intensity value.
 
     Paleointensity specimen rows also carry ``dir_dec`` (the direction of the
     NRM segment) and a ``DE-BFL`` code, so a directional application must not
-    mistake them for its own rows -- and vice versa. A row that only names a
-    specimen and its lab protocols (an ``LP-PI`` code, but no value, direction or
-    step range) holds no result, and is no application's.
+    mistake them for its own rows. The reverse holds as well: a direction
+    fitted to the zero-field steps of a Thellier experiment carries ``LP-PI``
+    codes and a step range but no intensity, and is a directional result. A
+    row that only names a specimen and its lab protocols holds no result, and
+    is no application's.
     """
     mask = pd.Series(False, index=existing.index)
-    for col in ("int_abs", "int_rel", "int_abs_sigma", "int_b", "vadm", "vdm"):
+    for col in INTENSITY_VALUE_COLUMNS:
         if col in existing.columns:
             mask |= pd.to_numeric(existing[col], errors="coerce").notna()
-    if "method_codes" in existing.columns:
-        codes = existing["method_codes"].fillna("").astype(str)
-        holds = pd.Series(False, index=existing.index)
-        for col in ("dir_dec", "meas_step_min", "meas_step_max"):
-            if col in existing.columns:
-                holds |= pd.to_numeric(existing[col], errors="coerce").notna()
-        mask |= codes.str.contains("LP-PI", regex=False) & holds
     return mask
+
+
+# ---------------------------------------------------------------------------
+# Export plan: which existing rows an export may replace, and which it must ask about
+# ---------------------------------------------------------------------------
+#
+# A row is replaced only when the application produced a replacement for it:
+#   * a row it wrote itself earlier (its tag in software_packages, cited "This study") for the same
+#     name, component and coordinate system is replaced without asking;
+#   * a row the analyst's own edits replace (an imported fit whose bounds, type, name, verdict or
+#     steps were changed) or remove (a fit they deleted) -- the application says which
+#     (``decided``);
+#   * every other row the export would replace -- a published mean of other software or another
+#     citation, a stored fit whose refit differs -- is a question for the analyst
+#     (:class:`ExportGroup`), and the default answer keeps the row as it is.
+# Rows the application cannot recompute are never removed. A row that also holds results of
+# another kind (an intensity beside a direction, a susceptibility, a field test) is not removed
+# either: its own result is taken off it and the rest of the row stays (see :func:`remnant_rows`),
+# while the new result is written as a row of its own.
+
+#: what each question is about, as the export dialog lists it
+EXPORT_GROUPS = {
+    "refits": "Stored fits whose refit here differs from the stored values",
+    "published": "Published results (other software or another citation) with the same name, component "
+                 "and coordinate system as a result of this export",
+    "beside": "New results for names that already have published results under another component or "
+              "coordinate system",
+    "stale": "Rows this application wrote earlier that this export does not produce again",
+}
+#: what keeping and replacing mean for each question
+EXPORT_GROUP_CHOICES = {
+    "refits": ("Keep the stored values", "Write the refits"),
+    "published": ("Keep the published rows (the new results are not written)", "Replace them"),
+    "beside": ("Do not write them", "Write them beside the published rows"),
+    "stale": ("Keep them", "Remove them"),
+}
+
+
+@dataclass
+class ExportGroup:
+    """One question of the export: rows the export would replace, delete or add beside published ones.
+
+    ``rows`` lists them for the analyst (``table``, ``name``, ``component``,
+    ``system``, ``stored``, ``new``, ``source``); ``replace`` is the answer
+    (False, the default, keeps the tables as they are).
+    """
+    name: str
+    table: str
+    rows: pd.DataFrame
+    replace: bool = False
+
+    @property
+    def title(self) -> str:
+        return EXPORT_GROUPS.get(self.name, self.name)
+
+    @property
+    def choices(self) -> tuple:
+        return EXPORT_GROUP_CHOICES.get(self.name, ("Keep", "Replace"))
+
+    def __len__(self) -> int:
+        return len(self.rows)
+
+
+def written_by(df: pd.DataFrame, app_id: str) -> pd.Series:
+    """Rows an application wrote itself: its id in ``software_packages`` and cited "This study" (or not cited).
+
+    A row of a published contribution downloaded from MagIC cites the
+    publication, so it is no longer the application's to replace without
+    asking, whatever software made it.
+    """
+    if len(df) == 0 or "software_packages" not in df.columns:
+        return pd.Series(False, index=df.index)
+    tagged = df["software_packages"].fillna("").astype(str).str.contains(app_id, regex=False)
+    if "citations" in df.columns:
+        cited = df["citations"].fillna("").astype(str).str.strip()
+        tagged &= cited.isin(["", "This study", "this study"])
+    return tagged
+
+
+def _cell_text(value) -> str:
+    return "" if is_null(value) else str(value).strip()
+
+
+def _system_text(value) -> str:
+    number = to_float(value)
+    return "" if np.isnan(number) else str(int(number)) if float(number).is_integer() else str(number)
+
+
+#: the columns that name the component of a result, in the order they are looked for
+COMPONENT_COLUMNS = ("dir_comp", "dir_comp_name", "pole_comp_name")
+
+
+def result_keys(df: pd.DataFrame, key: str, match=("component", "dir_tilt_correction")) -> pd.Series:
+    """The identity of each row's result: its name and, per ``match``, its component and coordinate system.
+
+    ``component`` is the first of :data:`COMPONENT_COLUMNS` the row fills, and
+    for a location row without one, the component its description names
+    ("A component; ..."), as PmagPy Directions writes a location without a pole.
+    """
+    parts = [df[key].map(_cell_text) if key in df.columns else pd.Series("", index=df.index)]
+    for m in match:
+        if m == "component":
+            comp = pd.Series("", index=df.index)
+            for c in COMPONENT_COLUMNS:
+                if c in df.columns:
+                    text = df[c].map(_cell_text)
+                    comp = comp.where(comp != "", text)
+            if "_component" in df.columns:
+                comp = comp.where(comp != "", df["_component"].map(_cell_text))
+            if "description" in df.columns:
+                named = df["description"].fillna("").astype(str).str.extract(r"^(.+?) component(?:;|$)")[0].fillna("")
+                comp = comp.where(comp != "", named)
+            parts.append(comp)
+        elif m == "dir_tilt_correction":
+            parts.append(df[m].map(_system_text) if m in df.columns else pd.Series("", index=df.index))
+        else:
+            parts.append(df[m].map(_cell_text) if m in df.columns else pd.Series("", index=df.index))
+    return pd.Series(list(zip(*parts)), index=df.index, dtype=object)
+
+
+def holds_other_results(df: pd.DataFrame, app_column: Callable[[str], bool]) -> pd.Series:
+    """Rows that hold a result outside the application's columns: a number in a result column (an
+    intensity, a susceptibility, a hysteresis parameter, an anisotropy tensor ...) or a field test.
+
+    Qualifiers of a result (``int_corr``, units, step ranges, verdicts) are not results by themselves:
+    an ``int_corr`` 'u' left on a directional row by old software holds no intensity.
+    """
+    mask = pd.Series(False, index=df.index)
+    for c in df.columns:
+        if app_column(c) or c.startswith(("meas_", "treat_", "result_")) or c.endswith("_unit"):
+            continue
+        values = df[c]
+        if c in FIELD_TEST_COLUMNS or c in ("aniso_s", "aniso_v1", "aniso_v2", "aniso_v3"):
+            mask |= values.notna() & (values.astype(str).str.strip() != "")
+        elif c.startswith(("int_", "vadm", "vdm", "pint", "padm", "pdm")):
+            if c in INTENSITY_VALUE_COLUMNS:
+                mask |= pd.to_numeric(values, errors="coerce").notna()
+        elif c.startswith(_RESULT_PREFIXES):
+            mask |= pd.to_numeric(values, errors="coerce").notna()
+    return mask
+
+
+def remnant_rows(rows: pd.DataFrame, app_column: Callable[[str], bool], app_code: Callable[[str], bool],
+                 fallback_codes: str = "", other: Optional[pd.Series] = None) -> pd.DataFrame:
+    """What is left of rows once an application's result is taken off them.
+
+    The application's columns are blanked and its interpretation codes taken
+    out of ``method_codes``; everything else stays. A row with no other result
+    left becomes the minimal row MagIC requires of a name in the hierarchy:
+    its verdict and member lists go too, and it keeps a citation ("This
+    study" when it had none) and method codes (``fallback_codes`` when none
+    are left).
+    """
+    out = rows.copy()
+    if other is None:
+        other = holds_other_results(rows, app_column)
+    for c in out.columns:
+        if app_column(c):
+            out[c] = np.nan
+    bare = ~other.reindex(out.index, fill_value=False)
+    for c in ("result_quality", "result_type") + LIST_COLUMNS:
+        if c in out.columns:
+            out[c] = out[c].astype(object).where(~bare, np.nan)
+    codes = out["method_codes"] if "method_codes" in out.columns else pd.Series("", index=out.index)
+    left = codes.map(lambda mc: join_codes([c for c in split_codes(mc) if not app_code(c)]))
+    out["method_codes"] = left.where(left != "", fallback_codes or np.nan)
+    cited = out["citations"] if "citations" in out.columns else pd.Series(np.nan, index=out.index)
+    out["citations"] = cited.where(cited.map(_cell_text) != "", "This study")
+    return out
+
+
+@dataclass
+class TablePlan:
+    """How an export merges its rows into one table, and what it asks first.
+
+    Built by :func:`plan_results`; :meth:`apply` writes the answers in.
+    """
+    table: str
+    key: str
+    existing: Optional[pd.DataFrame]
+    new: pd.DataFrame
+    actions: Dict[int, str]               # existing row -> "keep", "remove", "replace" or a question's name
+    new_keys: list
+    existing_keys: Optional[pd.Series]
+    kind: Optional[pd.Series]             # existing rows holding the application's kind of result
+    own: Optional[pd.Series]
+    app_column: Callable[[str], bool]
+    app_code: Callable[[str], bool]
+    fallback_codes: Dict[str, str]
+    sources: Dict[int, str] = field(default_factory=dict)   # existing row -> the result it stores (``_source``)
+    extra_groups: list = field(default_factory=list)
+    #: ask before writing new results beside published ones (means); off where every new row is the
+    #: analyst's own work (a fit they made)
+    ask_beside: bool = True
+    warnings: Optional[list] = None
+
+    # ----- the questions --------------------------------------------------------
+    def groups(self) -> list:
+        """The questions this table's export asks (:class:`ExportGroup`), with the rows of each."""
+        out = list(self.extra_groups)
+        by_group: Dict[str, list] = {}
+        for i, action in self.actions.items():
+            if action in EXPORT_GROUPS:
+                by_group.setdefault(action, []).append(i)
+        new_by_key: Dict[tuple, list] = {}
+        for j, k in enumerate(self.new_keys):
+            new_by_key.setdefault(k, []).append(j)
+        for name in ("published", "stale"):
+            if name in by_group:
+                rows = [self._describe(i, new_by_key.get(self.existing_keys[i], [])) for i in by_group[name]]
+                out.append(ExportGroup(name, self.table, pd.DataFrame(rows)))
+        beside = self._beside({})
+        if beside:
+            rows = [self._describe_new(j) for j in beside]
+            out.append(ExportGroup("beside", self.table, pd.DataFrame(rows)))
+        return out
+
+    def _describe(self, i: int, new_rows: list) -> dict:
+        row = self.existing.loc[i]
+        key = self.existing_keys[i]
+        new = self.new.iloc[new_rows[0]] if new_rows else None
+        return {"table": self.table, "name": key[0], "component": key[1] if len(key) > 1 else "",
+                "system": COORD_NAMES.get(int(key[2]), key[2]) if len(key) > 2 and key[2] not in ("",) and
+                _is_int_text(key[2]) else (key[2] if len(key) > 2 else ""),
+                "stored": result_summary(row), "new": result_summary(new) if new is not None else "",
+                "source": source_summary(row)}
+
+    def _describe_new(self, j: int) -> dict:
+        row = self.new.iloc[j]
+        key = self.new_keys[j]
+        return {"table": self.table, "name": key[0], "component": key[1] if len(key) > 1 else "",
+                "system": COORD_NAMES.get(int(key[2]), key[2]) if len(key) > 2 and _is_int_text(key[2])
+                else (key[2] if len(key) > 2 else ""),
+                "stored": "", "new": result_summary(row), "source": ""}
+
+    # ----- resolving ------------------------------------------------------------
+    def _resolved(self, choices: Dict[str, bool]) -> Dict[int, str]:
+        out = {}
+        for i, action in self.actions.items():
+            if action in EXPORT_GROUPS:
+                replace = bool(choices.get(action, False))
+                if action == "stale":
+                    action = "remove" if replace else "keep"
+                else:
+                    action = "replace" if replace else "keep"
+            out[i] = action
+        return out
+
+    def _beside(self, choices: Dict[str, bool]) -> list:
+        """New rows for keys that have no existing row, of names that keep published rows of the same kind."""
+        if not self.ask_beside or self.existing is None or self.kind is None or not len(self.new):
+            return []
+        resolved = self._resolved(choices)
+        stored = set(self.sources.values())
+        tied = {j for j, sid in enumerate(self.new["_source"].map(_cell_text)) if sid in stored} \
+            if "_source" in self.new.columns else set()
+        existing_keys = set(self.existing_keys[self.kind])
+        published = {}
+        for i in self.existing.index[self.kind & ~self.own]:
+            if resolved.get(i, "keep") == "keep":
+                published[self.existing_keys[i][0]] = True
+        return [j for j, k in enumerate(self.new_keys) if k not in existing_keys and published.get(k[0])
+                and _blank_component(k) not in existing_keys and j not in tied]
+
+    def apply(self, choices: Optional[Dict[str, bool]] = None) -> pd.DataFrame:
+        """The table as the export writes it, with the analyst's answers (default: keep everything)."""
+        choices = dict(choices or {})
+        new = self.new.drop(columns=[c for c in self.new.columns if c.startswith("_")]) if len(self.new) \
+            else self.new
+        if self.existing is None or len(self.existing) == 0:
+            return new.reset_index(drop=True)
+        existing = self.existing
+        resolved = self._resolved(choices)
+        new_by_key: Dict[tuple, list] = {}
+        for j, k in enumerate(self.new_keys):
+            new_by_key.setdefault(k, []).append(j)
+        kept_keys = {self.existing_keys[i] for i, a in resolved.items() if a == "keep" and self.kind[i]}
+        # a kept row that names no component stands for every component of its name and system
+        kept_keys |= {k for k in self.new_keys if _blank_component(k) in kept_keys}
+        beside = set(self._beside(choices)) if not choices.get("beside", False) else set()
+        placed: set = set()
+        pieces = []
+        other = holds_other_results(existing, self.app_column)
+        removed_names: Dict[str, list] = {}
+        names = existing[self.key].map(_cell_text) if self.key in existing.columns else \
+            pd.Series("", index=existing.index)
+        # a new row the application ties to stored rows (its ``_source``) stands or falls with them: it is
+        # written in place of the first of them it replaces, and not at all when every one is kept
+        new_sources = self.new["_source"].map(_cell_text).tolist() if "_source" in self.new.columns \
+            else [""] * len(self.new)
+        by_source: Dict[str, list] = {}
+        for i, sid in self.sources.items():
+            by_source.setdefault(sid, []).append(i)
+        new_by_source: Dict[str, list] = {}
+        for j, sid in enumerate(new_sources):
+            if sid and sid in by_source:
+                new_by_source.setdefault(sid, []).append(j)
+        for sid, rows in by_source.items():
+            if sid in new_by_source and all(resolved.get(i, "keep") == "keep" for i in rows):
+                placed.update(new_by_source[sid])           # the stored rows stand
+        for i in existing.index:
+            action = resolved.get(i, "keep")
+            if action == "keep":
+                pieces.append(("old", i))
+                continue
+            pieces.append(("remnant", i) if other[i] else ("removed", i))
+            if not other[i]:
+                removed_names.setdefault(names[i], []).append(i)
+            if action != "replace":
+                continue
+            sid = self.sources.get(i, "")
+            if sid in new_by_source:
+                candidates = new_by_source[sid]
+            else:
+                key = self.existing_keys[i]
+                candidates = [j for j, k in enumerate(self.new_keys)
+                              if (k == key or (_blank_component(k) == key and key != k)) and k not in kept_keys
+                              and not new_sources[j]]
+            for j in candidates:
+                if j not in placed:
+                    pieces.append(("new", j))
+                    placed.add(j)
+        for j, k in enumerate(self.new_keys):
+            if j in placed:
+                continue
+            tied = new_sources[j] in new_by_source
+            if not tied and (k in kept_keys or j in beside):
+                continue
+            pieces.append(("new", j))
+            placed.add(j)
+        # a name whose every row went keeps the first of them, as a bare row (the hierarchy stays whole)
+        present = {names[i] for kind, i in pieces if kind in ("old", "remnant")} | \
+                  {self.new_keys[j][0] for kind, j in pieces if kind == "new"}
+        bare = {rows[0] for name, rows in removed_names.items() if name not in present}
+        remnants = {}
+        ids = sorted(bare | {i for kind, i in pieces if kind == "remnant"})
+        if ids:
+            remnant = remnant_rows(existing.loc[ids], self.app_column, self.app_code, other=other.loc[ids])
+            for i in ids:
+                if _cell_text(remnant.at[i, "method_codes"]) == "":
+                    fallback = self.fallback_codes.get(names[i], "") or self.fallback_codes.get("", "")
+                    remnant.at[i, "method_codes"] = fallback or np.nan
+                remnants[i] = remnant.loc[i]
+        frames, seen_remnants = [], set()
+        for position, (kind, i) in enumerate(pieces):
+            if kind == "old":
+                frames.append(("old", i, position))
+            elif kind == "new":
+                frames.append(("new", i, position))
+            elif kind == "remnant" or (kind == "removed" and i in bare):
+                sig = (names[i],) + tuple(_cell_text(v) for v in remnants[i].values)
+                if sig not in seen_remnants:
+                    seen_remnants.add(sig)
+                    frames.append(("remnant", i, position))
+        parts = []
+        old = [(i, p) for k, i, p in frames if k == "old"]
+        if old:
+            parts.append(existing.loc[[i for i, _ in old]].assign(_order=[p for _, p in old]))
+        added = [(j, p) for k, j, p in frames if k == "new"]
+        if added:
+            parts.append(new.iloc[[j for j, _ in added]].assign(_order=[p for _, p in added]))
+        left = [(i, p) for k, i, p in frames if k == "remnant"]
+        if left:
+            parts.append(pd.DataFrame([remnants[i] for i, _ in left]).assign(_order=[p for _, p in left]))
+        if self.warnings is not None:
+            self._report(resolved, other, choices)
+        if not parts:
+            out = existing.iloc[:0].copy()
+        else:
+            out = pd.concat(parts, ignore_index=True, sort=False).sort_values("_order", kind="stable") \
+                .drop(columns="_order").reset_index(drop=True)
+        out.attrs.update(existing.attrs)
+        return out
+
+    def _report(self, resolved: Dict[int, str], other: pd.Series, choices: Dict[str, bool]) -> None:
+        split = [i for i, a in resolved.items() if a in ("replace", "remove") and other[i]]
+        if split:
+            self.warnings.append(f"{self.table}: {len(split)} replaced rows also held other results "
+                                 "(intensity, susceptibility, field tests ...); those stay in their rows and the new "
+                                 "result is written as a row of its own")
+        n_published = sum(a == "published" for a in self.actions.values())
+        if n_published and not choices.get("published", False):
+            self.warnings.append(f"{self.table}: {n_published} published rows kept as they are; the results this "
+                                 "export computed for them were not written")
+        n_stale = sum(a == "stale" for a in self.actions.values())
+        if n_stale and not choices.get("stale", False):
+            self.warnings.append(f"{self.table}: {n_stale} rows this application wrote earlier, which this export "
+                                 "does not produce again, kept as they are")
+        beside = self._beside(choices) if not choices.get("beside", False) else []
+        if beside:
+            self.warnings.append(f"{self.table}: {len(beside)} new results not written, because their names already "
+                                 "have published results under another component or coordinate system")
+
+
+def _blank_component(key: tuple) -> tuple:
+    """A result key (name, component, system) with its component left blank."""
+    return (key[0], "") + tuple(key[2:]) if len(key) >= 2 else key
+
+
+def _is_int_text(text) -> bool:
+    try:
+        int(str(text))
+        return True
+    except ValueError:
+        return False
+
+
+def result_summary(row) -> str:
+    """A short text of what a result row holds (direction, pole, intensity), for the export questions."""
+    if row is None:
+        return ""
+    get = row.get if hasattr(row, "get") else (lambda k, d=None: d)
+    parts = []
+    dec, inc = to_float(get("dir_dec")), to_float(get("dir_inc"))
+    if not (np.isnan(dec) or np.isnan(inc)):
+        text = f"{dec:.1f}/{inc:.1f}"
+        a95 = to_float(get("dir_alpha95"))
+        mad = to_float(get("dir_mad_free"))
+        if np.isnan(mad):
+            mad = to_float(get("dir_mad_anc"))
+        if not np.isnan(a95):
+            text += f" a95 {a95:.1f}"
+        elif not np.isnan(mad):
+            text += f" MAD {mad:.1f}"
+        for c in ("dir_n_specimens", "dir_n_samples", "dir_n_sites", "dir_n_measurements"):
+            n = to_float(get(c))
+            if not np.isnan(n):
+                text += f" n {int(n)}"
+                break
+        parts.append(text)
+    plat, plon = to_float(get("pole_lat")), to_float(get("pole_lon"))
+    if not (np.isnan(plat) or np.isnan(plon)):
+        parts.append(f"pole {plat:.1f}/{plon:.1f}")
+    b = to_float(get("int_abs"))
+    if not np.isnan(b):
+        text = f"{b * 1e6:.2f} µT"
+        n = to_float(get("int_n_specimens"))
+        if not np.isnan(n):
+            text += f" n {int(n)}"
+        parts.append(text)
+    quality = _cell_text(get("result_quality"))
+    if quality:
+        parts.append(quality)
+    return "; ".join(parts)
+
+
+def source_summary(row) -> str:
+    """The citation and software of a row, for the export questions."""
+    parts = [_cell_text(row.get("citations")), _cell_text(row.get("software_packages"))]
+    return "; ".join(p for p in parts if p)
+
+
+def plan_results(existing: Optional[pd.DataFrame], new: pd.DataFrame, table: str, *, app_id: str,
+                 kind: Callable[[pd.DataFrame], pd.Series], app_column: Callable[[str], bool],
+                 app_code: Callable[[str], bool], match=("component", "dir_tilt_correction"),
+                 decided: Optional[Dict[int, str]] = None, produced: Optional[dict] = None,
+                 fallback_codes: Optional[Dict[str, str]] = None, extra_groups=(), ask_beside: bool = True,
+                 warnings: Optional[list] = None) -> TablePlan:
+    """Plan how an export merges ``new`` rows into the ``existing`` table (see the rules above).
+
+    Args:
+        existing: the table as it is on disk now (None when there is none).
+        new: the rows the application produced, each identified by its name,
+            component and coordinate system (:func:`result_keys`; a hidden
+            ``_component`` column names the component of a row that has none).
+        table: 'specimens', 'samples', 'sites' or 'locations'.
+        app_id: the application's id (``software_packages``), see :func:`written_by`.
+        kind: the existing rows that hold the application's kind of result.
+        app_column / app_code: the application's columns and interpretation codes
+            (what is taken off a row that also holds other results).
+        decided: existing row -> "keep", "remove" or "replace", where the
+            application knows what the analyst did (imported fits), or a
+            pair (action, source id) tying the row to the new rows whose
+            hidden ``_source`` column holds that id: those new rows replace
+            it, and are not written when all their stored rows are kept.
+        produced: ``{name: coordinate system codes}`` this export recomputes; an
+            earlier row of the application's own outside them is not stale.
+        fallback_codes: ``{name: method codes}`` for a name left with a bare row
+            and no codes ('' for every name).
+        extra_groups: questions the application asks itself (:class:`ExportGroup`).
+        ask_beside: ask before writing a new result for a name that keeps
+            published results of the same kind (the 'beside' question).
+    """
+    key = table[:-1]
+    decided = dict(decided or {})
+    new = new.reset_index(drop=True) if len(new) else pd.DataFrame(columns=[key])
+    new_keys = list(result_keys(new, key, match)) if len(new) else []
+    plan = TablePlan(table=table, key=key, existing=existing, new=new, actions={}, new_keys=new_keys,
+                     existing_keys=None, kind=None, own=None, app_column=app_column, app_code=app_code,
+                     fallback_codes=dict(fallback_codes or {}), extra_groups=list(extra_groups),
+                     ask_beside=ask_beside, warnings=warnings)
+    if existing is None or len(existing) == 0:
+        return plan
+    if key not in existing.columns:
+        existing = existing.assign(**{key: np.nan})
+        plan.existing = existing
+    keys = result_keys(existing, key, match)
+    is_kind = kind(existing).reindex(existing.index, fill_value=False)
+    own = written_by(existing, app_id) & is_kind
+    plan.existing_keys, plan.kind, plan.own = keys, is_kind, own
+    wanted = set(new_keys)
+    if "component" in match:
+        # a published row that names no component is the mean of the name and system whatever its component
+        at = list(match).index("component") + 1
+        wanted |= {k[:at] + ("",) + k[at + 1:] for k in new_keys}
+    for i in existing.index:
+        if i in decided:
+            action = decided[i]
+            if isinstance(action, tuple):
+                action, plan.sources[i] = action[0], str(action[1])
+            plan.actions[i] = action
+        elif not is_kind[i]:
+            plan.actions[i] = "keep"
+        elif keys[i] in wanted:
+            plan.actions[i] = "replace" if own[i] else "published"
+        elif own[i] and _produced(produced, keys[i]):
+            plan.actions[i] = "stale"
+        else:
+            plan.actions[i] = "keep"
+    return plan
+
+
+def _produced(produced: Optional[dict], key: tuple) -> bool:
+    if produced is None:
+        return True
+    systems = produced.get(key[0])
+    if not systems:
+        return False
+    if len(key) < 3 or key[2] == "":
+        return True
+    return _is_int_text(key[2]) and int(key[2]) in {int(s) for s in systems}
+
+
+def apply_choices(plans: Dict[str, TablePlan], choices: Optional[Dict[str, bool]] = None) -> Dict[str, pd.DataFrame]:
+    """Every planned table with the analyst's answers."""
+    return {table: plan.apply(choices) for table, plan in plans.items()}
+
+
+def export_groups(plans: Iterable[TablePlan]) -> list:
+    """The questions of several tables, one per kind of question (their rows together)."""
+    merged: Dict[str, ExportGroup] = {}
+    for plan in plans:
+        for g in plan.groups():
+            if not len(g):
+                continue
+            if g.name in merged:
+                merged[g.name] = ExportGroup(g.name, "", pd.concat([merged[g.name].rows, g.rows], ignore_index=True),
+                                             merged[g.name].replace or g.replace)
+            else:
+                merged[g.name] = ExportGroup(g.name, g.table, g.rows, g.replace)
+    order = list(EXPORT_GROUPS)
+    return sorted(merged.values(), key=lambda g: order.index(g.name) if g.name in order else len(order))
 
 
 def merge_results(existing: Optional[pd.DataFrame], new: pd.DataFrame, key: str, owned,
@@ -1073,6 +1625,8 @@ def read_table_file(path: str, expected: Optional[str] = None,
     for col in dtypes:
         if col in df.columns:
             df[col] = df[col].where(df[col].isna(), df[col].astype(str).str.strip())
+    # where the rows came from: a writer gives back the text of every row it did not change
+    df.attrs["magic_source"] = os.path.abspath(path)
     return table, df
 
 
@@ -1740,11 +2294,18 @@ def mark_flags_written(baseline: np.ndarray, steps_by_specimen) -> None:
             baseline[pos] = "b" if quality == "b" else "g"
 
 
-def magic_table_text(df: pd.DataFrame, table: str, warnings: Optional[list] = None) -> str:
-    """A DataFrame as the text of a MagIC 3 table file (columns in data-model order).
+def magic_table_text(df: pd.DataFrame, table: str, warnings: Optional[list] = None,
+                     source: Optional[str] = None) -> str:
+    """A DataFrame as the text of a MagIC 3 table file.
 
     Text is written as it was read, unquoted, as MagIC tables are; see
-    :func:`_text_as_read` for the values that cannot be.
+    :func:`_text_as_read` for the values that cannot be. When the rows came
+    from a table file (``source``, by default the file :func:`read_table_file`
+    read them from), every row that holds the same values as a row of that
+    file is written as the file has it -- ``0.30`` stays ``0.30``, ``-1``
+    stays ``-1`` -- the file's columns keep their order and line endings, and
+    only new columns are added after them (:func:`_rows_as_written`).
+    Otherwise the columns are in data-model order.
     """
     if table == "measurements" and "measurement" not in df.columns:
         df = _name_measurements(df)
@@ -1755,10 +2316,119 @@ def magic_table_text(df: pd.DataFrame, table: str, warnings: Optional[list] = No
     out = out.drop(columns=[c for c in ("num", name + "_name") if c in out.columns])
     if name in out.columns:
         out[name] = out[name].astype(str)
+    out = out.reset_index(drop=True)
+    source = source or df.attrs.get("magic_source")
+    written = _source_text(source, table) if source else None
+    if written is not None:
+        columns = list(written["header"]) + [c for c in out.columns if c not in written["header"]]
+        values = out.reindex(columns=columns)
+        formatted = _text_as_read(_integers_as_integers(values, table), table, warnings)
+        lines = formatted.to_csv(sep="\t", index=False, header=False, lineterminator="\n",
+                                 quoting=csv.QUOTE_NONE, quotechar="\0").split("\n")[:len(formatted)]
+        lines = _rows_as_written(values, lines, written, columns)
+        header = written["header_line"] if columns == list(written["header"]) else "\t".join(columns)
+        newline = written["newline"]
+        return newline.join([written["first_line"], header] + lines) + newline
     out = _integers_as_integers(out, table)
     out = _text_as_read(out, table, warnings)
     text = out.to_csv(sep="\t", index=False, lineterminator="\n", quoting=csv.QUOTE_NONE, quotechar="\0")
     return f"tab\t{table}\n" + text
+
+
+#: the cells pandas reads as missing (its default ``na_values``)
+_MISSING_TEXT = frozenset(["", "#N/A", "#N/A N/A", "#NA", "-1.#IND", "-1.#QNAN", "-NaN", "-nan", "1.#IND",
+                           "1.#QNAN", "<NA>", "N/A", "NA", "NULL", "NaN", "None", "n/a", "nan", "null"])
+
+
+def _cell_value(value):
+    """A cell as a comparable value: None when missing, a float for a number, else its text."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        text = value.strip()
+        if text in _MISSING_TEXT:
+            return None
+        try:
+            return float(text)
+        except ValueError:
+            return text
+    if isinstance(value, (bool, np.bool_)):
+        return str(bool(value))
+    try:
+        if pd.isna(value):
+            return None
+    except (TypeError, ValueError):
+        pass
+    if isinstance(value, (int, float, np.number)):
+        return float(value)
+    return _cell_value(str(value))
+
+
+def _source_text(path: str, table: str) -> Optional[dict]:
+    """The rows of a table file as text, for :func:`_rows_as_written`; None when it cannot be used."""
+    try:
+        if not path or not os.path.isfile(path):
+            return None
+        with open(path, "rb") as fh:
+            text, _ = decode_table_text(fh.read())
+    except OSError:
+        return None
+    newline = "\r\n" if "\r\n" in text else ("\r" if "\r" in text and "\n" not in text else "\n")
+    lines = text.splitlines()
+    if not lines:
+        return None
+    first = [f.strip() for f in lines[0].split("\t")]
+    if len(first) < 2 or first[1] != table:
+        return None
+    rest = [line for line in lines[1:] if line.strip()]
+    if not rest:
+        return None
+    header_line = rest[0]
+    header = [c.strip() for c in header_line.split("\t")]
+    if len(set(header)) != len(header) or any(not c for c in header):
+        return None
+    rows = [line.split("\t") for line in rest[1:]]
+    values = rows
+    if any(cell.startswith('"') for cells in rows for cell in cells):
+        values = []
+        for cells in rows:
+            unquoted = []
+            for cell in cells:
+                if cell.startswith('"'):
+                    if len(cell) < 2 or not cell.endswith('"'):
+                        return None       # a quoted cell spanning a tab or a line: left to the writer
+                    cell = cell[1:-1].replace('""', '"')
+                unquoted.append(cell)
+            values.append(unquoted)
+    return {"values": values, "first_line": lines[0], "header_line": header_line, "header": header, "rows": rows,
+            "lines": rest[1:], "newline": newline}
+
+
+def _rows_as_written(values: pd.DataFrame, formatted: list, written: dict, columns: list) -> list:
+    """Each row's line: the source file's own line for a row that holds the same values, else ``formatted``."""
+    header = written["header"]
+    width = len(header)
+    pool: Dict[tuple, list] = {}
+    for n, cells in enumerate(written["values"]):
+        cells = (cells + [""] * width)[:width]
+        sig = tuple(_cell_value(c) for c in cells) + (None,) * (len(columns) - width)
+        pool.setdefault(sig, []).append(n)
+    same_columns = columns == list(header)
+    arrays = [values[c].to_numpy(dtype=object) for c in columns]
+    out = []
+    for r in range(len(values)):
+        sig = tuple(_cell_value(a[r]) for a in arrays)
+        hits = pool.get(sig)
+        if not hits:
+            out.append(formatted[r])
+            continue
+        n = hits.pop(0)
+        if same_columns and written["lines"][n].count("\t") == width - 1:
+            out.append(written["lines"][n])
+        else:
+            cells = (written["rows"][n] + [""] * width)[:width]
+            out.append("\t".join(cells + [""] * (len(columns) - width)))
+    return out
 
 
 def _text_as_read(df: pd.DataFrame, table: str, warnings: Optional[list] = None) -> pd.DataFrame:
@@ -1831,9 +2501,10 @@ def _integers_as_integers(df: pd.DataFrame, table: str) -> pd.DataFrame:
     return df
 
 
-def magic_write(path: str, df: pd.DataFrame, table: str, warnings: Optional[list] = None) -> str:
+def magic_write(path: str, df: pd.DataFrame, table: str, warnings: Optional[list] = None,
+                source: Optional[str] = None) -> str:
     """Write a MagIC 3 tab-delimited table (UTF-8, atomically); see :func:`magic_table_text`."""
-    return atomic_write_text(path, magic_table_text(df, table, warnings))
+    return atomic_write_text(path, magic_table_text(df, table, warnings, source))
 
 
 def table_rows(path: str) -> int:

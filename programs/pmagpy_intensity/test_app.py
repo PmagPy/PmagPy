@@ -1136,7 +1136,7 @@ class TestExportView:
         src, out = workdir
         view = ExportView(Session(src, out))
         panel = view.panel()
-        assert "inherited" in ExportView.POLICY
+        assert "replaced only when this session produced a replacement" in ExportView.POLICY
         assert panel is not None
 
     def test_the_citations_follow_what_was_used(self, study):
@@ -1348,7 +1348,8 @@ class TestShowCode:
             text = view.code.text
             assert text.startswith(f"directory = {study.directory!r}"), type(view).__name__
             imports = [line for line in text.splitlines() if line.startswith(("import ", "from "))]
-            assert all(line.split()[1].split(".")[0] in ("os", "numpy", "pandas", "pmagpy", "bokeh", "sys")
+            assert all(line.split()[1].split(".")[0] in ("os", "numpy", "pandas", "pmagpy", "bokeh", "sys",
+                                                         "dataclasses")
                        for line in imports), imports
             assert not any("paleointensity" in line for line in imports)
             compile(text, "<show code>", "exec")
@@ -1475,6 +1476,10 @@ class TestShowCode:
     def test_exported_tables_come_with_a_script_that_writes_their_intensities(self, edited):
         view = ExportView(edited)
         view._export(confirmed=True)
+        if view.questions.layout.visible:                 # published site means: written as the analyst chooses
+            for radio in view.questions.choices.values():
+                radio.value = True
+            view.questions._confirm()
         beside = os.path.join(edited.output_dir, "specimens_export.py")
         text = open(beside).read()
         assert "pim.specimen_rows" in text
@@ -1561,7 +1566,7 @@ class TestApp:
         from pmagpy_intensity.app import create_app
         src, out = workdir
         template = create_app(src, out)
-        tabs = template.main[0][1][0]
+        tabs = template.main[0][1][0][1]               # below the notice of stored results that differ
         names = list(tabs._names)
         assert names[:3] == ["Specimen", "Interpretations", "Criteria"]
         assert names[-1] == "Export"

@@ -55,24 +55,29 @@ reduce_measurements = pmag.aniso_reduce_measurements
 add_tensors_to_specimens_table = pmag.aniso_add_tensors_to_specimens_table
 
 
-def specimen_index(specimens: pd.DataFrame) -> pd.DataFrame:
+def specimen_index(specimens: pd.DataFrame, samples: Optional[pd.DataFrame] = None,
+                   sites: Optional[pd.DataFrame] = None) -> pd.DataFrame:
     """One row per specimen with a tensor: ``specimen``, ``sample``, ``site``, ``location``, ``aniso_type``
-    and ``frames`` — the frames its rows are in, as ``'s'``, ``'g'``, ``'t'`` letters joined (``'sg'``)."""
+    and ``frames`` — the frames its rows are in, as ``'s'``, ``'g'``, ``'t'`` letters joined (``'sg'``).
+    The site and location are ``pmag.specimen_hierarchy``'s: from the samples and sites tables where the
+    specimens table does not give them, as a MagIC 3 specimens table does not."""
     columns = ['specimen', 'sample', 'site', 'location', 'aniso_type', 'frames']
     if specimens is None or 'aniso_s' not in specimens.columns:
         return pd.DataFrame(columns=columns)
     rows = specimens[specimens['aniso_s'].notna() & (specimens['aniso_s'].astype(str).str.strip() != '')]
     if not len(rows):
         return pd.DataFrame(columns=columns)
-    rows = rows.reindex(columns=['specimen', 'sample', 'site', 'location', 'aniso_type', 'aniso_tilt_correction'])
+    hierarchy = pmag.specimen_hierarchy(specimens, samples, sites).set_index('specimen')
+    rows = rows.reindex(columns=['specimen', 'sample', 'aniso_type', 'aniso_tilt_correction'])
     frame = pd.to_numeric(rows['aniso_tilt_correction'], errors='coerce').fillna(COORDINATES['s'])
     letters = {value: key for key, value in COORDINATES.items()}
     rows = rows.assign(_letter=frame.map(letters).fillna(''))
     out = []
     for specimen, group in rows.groupby('specimen', sort=False):
         first = group.iloc[0]
-        out.append({'specimen': specimen, 'sample': first['sample'], 'site': first['site'],
-                    'location': first['location'], 'aniso_type': first['aniso_type'],
+        place = hierarchy.loc[str(specimen)]
+        out.append({'specimen': specimen, 'sample': place['sample'], 'site': place['site'],
+                    'location': place['location'], 'aniso_type': first['aniso_type'],
                     'frames': ''.join(key for key in COORDINATES if key in set(group['_letter']))})
     return pd.DataFrame(out, columns=columns)
 

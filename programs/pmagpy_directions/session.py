@@ -693,12 +693,58 @@ class Session(param.Parameterized):
         """Fit the anchored lines that store vector means as anchored lines; an export replaces their directions."""
         self.anchored_vector_means = []
 
+    def export_questions(self, coords=(dc.COORD_SPECIMEN, dc.COORD_GEOGRAPHIC, dc.COORD_TILT),
+                         levels=("sample", "site", "location"), mean_coord: Optional[int] = None,
+                         site_over: str = "specimens", analysts: Optional[str] = None,
+                         common_polarity: Optional[bool] = None, flip: Optional[bool] = None, mean_coords=None,
+                         output_dir: Optional[str] = None, polarity_pole: Optional[tuple] = None,
+                         write_measurements: bool = True) -> list:
+        """What an export with these settings would replace, delete or add beside published rows, before
+        anything is written: the questions (:class:`pmagpy_app_magic_tools.magic_project.ExportGroup`) the
+        analyst answers in :meth:`export_tables` ``choices``. Empty when the export changes no row it was
+        not asked to.
+        """
+        if mean_coords is None:
+            mean_coords = (mean_coord,) if mean_coord is not None else self.default_mean_coords()
+        common_polarity = self.unify_polarity if common_polarity is None else common_polarity
+        flip = self.flip_polarity if flip is None else flip
+        target = os.path.abspath(os.path.expanduser(output_dir)) if output_dir else self.output_dir
+        warnings = list(self.data.warnings)
+        mp.refresh_tables(self.data.contribution, target, ("specimens", "samples", "sites", "locations"),
+                          self.data.warnings)
+        saved = self.data.export_choices
+        self.data.export_choices, self.data.last_plans = {}, {}
+        try:
+            self.data.merged_specimens_table(coords, analysts)
+            for level in levels:
+                over = {"site": site_over, "location": "sites"}.get(level, "specimens")
+                if level == "location":
+                    self.data.locations_table(coords=tuple(mean_coords), over=over, analysts=analysts,
+                                              common_polarity=common_polarity, flip=flip,
+                                              polarity_pole=polarity_pole, site_over=site_over)
+                else:
+                    self.data.means_table(level, coords=tuple(mean_coords), over=over, analysts=analysts,
+                                          polarity_pole=polarity_pole)
+            return mp.export_groups(self.data.last_plans.values())
+        finally:
+            self.data.export_choices = saved
+            self.data.warnings[:] = warnings         # the export itself reports
+
+    def apply_refit_choice(self, use_refits: bool) -> int:
+        """Use the refits (or the stored values) of the imported fits that differ from their stored rows and
+        that the analyst has not changed: the means follow, and the export replaces (or keeps) their rows."""
+        comps = [c for c in self.data.components if c.difference and not self.data.fit_edited(c)]
+        n = self.data.use_stored_values(comps, not use_refits)
+        if n:
+            self._changed()
+        return n
+
     def export_tables(self, coords=(dc.COORD_SPECIMEN, dc.COORD_GEOGRAPHIC, dc.COORD_TILT),
                       levels=("sample", "site", "location"), mean_coord: Optional[int] = None,
                       site_over: str = "specimens", write_measurements: bool = True,
                       analysts: Optional[str] = None, common_polarity: Optional[bool] = None,
                       flip: Optional[bool] = None, mean_coords=None, output_dir: Optional[str] = None,
-                      polarity_pole: Optional[tuple] = None) -> list[str]:
+                      polarity_pole: Optional[tuple] = None, choices: Optional[dict] = None) -> list[str]:
         """Write MagIC tables (and a .redo) to ``output_dir``; returns the paths written.
 
         ``output_dir`` defaults to the session's; another one receives the
@@ -713,7 +759,12 @@ class Session(param.Parameterized):
         wrote them); ``mean_coord`` selects a single one instead.
 
         The tables are written all or nothing (:class:`pmagpy_app_magic_tools.magic_project.StagedExport`):
-        a failure part way leaves the output directory as it was. Every table
+        a failure part way leaves the output directory as it was. A row is
+        replaced only when this session produced a replacement for it
+        (:func:`pmagpy_app_magic_tools.magic_project.plan_results`); ``choices``
+        answers the questions :meth:`export_questions` lists (``{group name:
+        True to replace}``), and every question left out keeps the rows as
+        they are. Every table
         replaced is kept in ``backup_before_pmagpy_directions/previous/``, and
         when the output directory is the data directory itself the tables as
         they were before this application first wrote there are kept once in
@@ -722,7 +773,11 @@ class Session(param.Parameterized):
         ...) so that it is a complete contribution.
         """
         guard.guard_of(self.data).check(self.directory)
+        choices = dict(choices or {})
+        if "refits" in choices:
+            self.apply_refit_choice(bool(choices["refits"]))
         self.flush_autosave()
+        self.data.export_choices = choices
         if mean_coords is None:
             mean_coords = (mean_coord,) if mean_coord is not None else self.default_mean_coords()
         common_polarity = self.unify_polarity if common_polarity is None else common_polarity
@@ -736,15 +791,18 @@ class Session(param.Parameterized):
         stage = mp.StagedExport(target, backup=os.path.join(target, self.BACKUP_DIR),
                                 originals=self._originals() if in_place else False,
                                 keep_protected=in_place and not self._in_working_copy())
-        with stage:
-            self.data.write_specimens(stage.dir, coords=coords, analysts=analysts)
-            measurements = self.data.write_measurements(stage.dir) if write_measurements else None
-            for level in levels:
-                over = {"site": site_over, "location": "sites"}.get(level, "specimens")
-                self.data.write_means(level, stage.dir, coords=tuple(mean_coords), over=over, analysts=analysts,
-                                      common_polarity=common_polarity, flip=flip, polarity_pole=polarity_pole,
-                                      site_over=site_over)
-            self.data.write_redo(os.path.join(stage.dir, REDO_NAME), current_specimen=self.specimen)
+        try:
+            with stage:
+                self.data.write_specimens(stage.dir, coords=coords, analysts=analysts)
+                measurements = self.data.write_measurements(stage.dir) if write_measurements else None
+                for level in levels:
+                    over = {"site": site_over, "location": "sites"}.get(level, "specimens")
+                    self.data.write_means(level, stage.dir, coords=tuple(mean_coords), over=over, analysts=analysts,
+                                          common_polarity=common_polarity, flip=flip, polarity_pole=polarity_pole,
+                                          site_over=site_over)
+                self.data.write_redo(os.path.join(stage.dir, REDO_NAME), current_specimen=self.specimen)
+        finally:
+            self.data.export_choices = {}
         written = list(stage.written)
         if stage.protected:
             self.data.warnings.append(mp.protected_message(stage.protected))

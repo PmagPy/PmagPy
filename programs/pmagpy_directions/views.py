@@ -26,6 +26,7 @@ from .plots import DirectionsPlot, PoleMapPlot
 from .session import REDO_NAME, AUTOSAVE_NAME, LAYOUT_FILE, RECENT_FILE, Session, env
 from pmagpy_panel import runtime, shell
 from pmagpy_panel.chooser import DirectoryChooser
+from pmagpy_panel.export_plan import ExportQuestions, StoredDifferences
 from pmagpy_panel.theme import (BUTTON_GROUP_CSS, CHECKBOX_CSS, INPUT_CSS, KPI_ITEM, MUTED_STYLE, SECTION_STYLE,
                     STATS_TABLE_CSS, TABLE_ROW_CSS, kpi, lighten)
 
@@ -180,6 +181,8 @@ def orientation_html(orient) -> str:
 
 PLANE_FITS = ("plane fit", "plane fits")
 STORED_NOTE = "stored without measurements here; used as published, without criteria"
+#: a measured specimen's fit that enters the means with its stored values (``DemagData.uses_stored``)
+STORED_VALUES_NOTE = "stored values used (the refit differs); without criteria"
 
 
 def stored_records(session, level, name, coord, comp=None):
@@ -1072,7 +1075,7 @@ class MeansView(LazyView):
                 for c in s.data.components_for(spec_name):
                     if comp and c.name != comp:
                         continue
-                    res = s.data.fit(c, coord)
+                    res = s.data.fit_for_means(c, coord)
                     color = s.color_of(c.name)
                     is_plane = c.fit_type == "DE-BFP"
                     # a plane's own dec/inc is the pole to it, not a direction: it is
@@ -1084,6 +1087,8 @@ class MeansView(LazyView):
                     else:
                         rec = dict(specimen=spec_name, fit=c.name, dec="–", inc="–", MAD="–", n=0,
                                    q=c.quality, _comp=c, _color=color)
+                    if s.data.uses_stored(c, coord):
+                        rec["_stored_values"] = True
                     if res is not None:
                         key = ("pole dec", "pole inc") if is_plane else ("dec", "inc")
                         rec.update({key[0]: _fmt(res.dir_dec), key[1]: _fmt(res.dir_inc)})
@@ -1111,9 +1116,10 @@ class MeansView(LazyView):
                         {"dir_dec": rec["_dec"], "dir_inc": rec["_inc"], "dir_type": "p" if rec["_plane"] else "l",
                          "specimen": rec["specimen"], "color": rec["_color"]})
                     stored_items.append((rec["fit"], rec["_plane"], [rec["specimen"]]))
-            if any(r.get("_stored") for r in records + plane_records):
+            if any(r.get("_stored") or r.get("_stored_values") for r in records + plane_records):
                 for rec in records + plane_records:
-                    rec["note"] = STORED_NOTE if rec.get("_stored") else ""
+                    rec["note"] = STORED_NOTE if rec.get("_stored") else \
+                        STORED_VALUES_NOTE if rec.get("_stored_values") else ""
         else:
             lower = over[:-1]
             lower_means = s.data.mean_directions(lower, coord, comp)
@@ -2026,16 +2032,17 @@ class ExportView:
     """Write MagIC tables (validated), save/load .redo, export publication figures."""
 
     POLICY = ('Writes <code>specimens</code>, <code>samples</code>, <code>sites</code>, <code>locations</code> and '
-              '<code>measurements</code> tables into the output directory. The directional results of the '
-              'specimens, samples, sites and locations of this dataset are replaced by the current '
-              'interpretations (a fit deleted here is removed from the tables). All other rows (intensity '
-              'results, specimens and sites without demagnetization data) and all descriptive metadata '
-              '(coordinates, ages, lithologies …) are kept. Means, VGPs and poles are written for every '
-              'coordinate system checked below, in the polarity chosen on the Poles tab (one polarity axis for the whole study). Only MagIC 3 '
-              'columns are written, and the result is checked with the MagIC validator. Rows in a coordinate system '
-              'this export does not recompute are kept. The tables are written all or nothing, as UTF-8; each '
-              'table replaced is kept in <code>backup_before_pmagpy_directions/previous/</code>, and when the '
-              'output directory is the data directory itself the original tables are also kept, once, in '
+              '<code>measurements</code> tables into the output directory. A row is replaced only when this session '
+              'produced a replacement for it: the rows of fits you changed or deleted, and rows this application '
+              'wrote earlier for the same name, component and coordinate system. Fits imported from specimens.txt '
+              'that you did not change keep their stored rows. Before writing, the export lists every other row it '
+              'would replace or leave out (published means and poles, refits that differ from the stored fits) and '
+              'keeps them unless you choose otherwise; rows it cannot recompute are always kept, and rows it does '
+              'not change are written exactly as they were. Means, VGPs and poles are written for every coordinate '
+              'system checked below, in the polarity chosen on the Poles tab (one polarity axis for the whole '
+              'study), and the result is checked with the MagIC validator. The tables are written all or nothing, '
+              'as UTF-8; each table replaced is kept in <code>backup_before_pmagpy_directions/previous/</code>, and '
+              'when the output directory is the data directory itself the original tables are also kept, once, in '
               '<code>backup_before_pmagpy_directions/</code>.')
 
     def __init__(self, session: Session):
@@ -2079,6 +2086,7 @@ class ExportView:
         self._describe_polarity()
         self._describe_criteria()
         self.write_btn = pn.widgets.Button(name="Write MagIC tables", button_type="primary", width=180)
+        self.questions = ExportQuestions()
         self.validate_btn = pn.widgets.Button(name="Validate output tables", width=180)
         self.write_btn.on_click(self._write)
         self.validate_btn.on_click(lambda e: self._validate())
@@ -2183,34 +2191,54 @@ class ExportView:
         self._confirm_in_place = False
         self.write_btn.name, self.write_btn.button_type = "Write MagIC tables", "primary"
 
+    def _export_settings(self, target: str) -> dict:
+        return dict(coords=tuple(self.coords.value), levels=tuple(self.levels.value),
+                    mean_coords=tuple(self.mean_coords.value) or None, site_over=self.site_over.value,
+                    write_measurements=self.write_meas.value, analysts=self.analysts.value.strip() or None,
+                    output_dir=target, polarity_pole=self.polarity_pole())
+
+    def _in_place_note(self, target: str) -> str:
+        present = [n for n in ("specimens.txt", "samples.txt", "sites.txt", "locations.txt", "measurements.txt")
+                   if os.path.exists(os.path.join(target, n))]
+        return ("**This writes to the data directory itself** and replaces "
+                f"{', '.join(f'`{n}`' for n in present) or 'its tables'}. Each table is backed up in "
+                f"`{self.s.BACKUP_DIR}/previous/` (and the originals are kept once in `{self.s.BACKUP_DIR}/`).")
+
     def _write(self, event=None, confirmed: bool = False):
         target = self._target()
         source = self.s.source_directory
         # a working copy is written at once (its tables are kept in the backup all the same); the study's own
-        # tables are replaced only on a second click
+        # tables are replaced only once the analyst has confirmed
         in_copy = self.s.writes_in_place(target) and bool(source) and os.path.realpath(source) != os.path.realpath(target)
-        if self.s.writes_in_place(target) and not in_copy and not (confirmed or self._confirm_in_place):
+        own_tables = self.s.writes_in_place(target) and not in_copy
+        settings = self._export_settings(target)
+        try:
+            groups = self.s.export_questions(**settings)
+        except Exception as exc:
+            self.status.object = f"**Export failed:** {exc}\n\nNothing in `{target}` was changed."
+            return
+        if groups:
+            # the questions are the confirmation: answered, the tables are written
+            self._reset_confirmation()
+            self.status.object = ""
+            self.questions.ask(groups, lambda choices: self._write_tables(settings, choices, in_copy, source),
+                               note=self._in_place_note(target) if own_tables else "", danger=own_tables)
+            return
+        if own_tables and not (confirmed or self._confirm_in_place):
             # the study's own tables are about to be replaced: say so once, and ask
-            present = [n for n in ("specimens.txt", "samples.txt", "sites.txt", "locations.txt", "measurements.txt")
-                       if os.path.exists(os.path.join(target, n))]
             self._confirm_in_place = True
             self.write_btn.name, self.write_btn.button_type = "Confirm: replace the tables", "danger"
-            where = "**This writes to the data directory itself** and replaces "
-            self.status.object = (where +
-                                  f"{', '.join(f'`{n}`' for n in present) or 'its tables'}. Each table is backed up in "
-                                  f"`{self.s.BACKUP_DIR}/previous/` (and the originals are kept once in "
-                                  f"`{self.s.BACKUP_DIR}/`). Click again to write, or enter another output "
+            self.status.object = (self._in_place_note(target) + " Click again to write, or enter another output "
                                   "directory above.")
             return
         self._reset_confirmation()
+        self._write_tables(settings, {}, in_copy, source)
+
+    def _write_tables(self, settings: dict, choices: dict, in_copy: bool, source: str) -> None:
+        target = settings["output_dir"]
         n_before = len(self.s.data.warnings)
         try:
-            written = self.s.export_tables(coords=tuple(self.coords.value), levels=tuple(self.levels.value),
-                                           mean_coords=tuple(self.mean_coords.value) or None,
-                                           site_over=self.site_over.value,
-                                           write_measurements=self.write_meas.value,
-                                           analysts=self.analysts.value.strip() or None, output_dir=target,
-                                           polarity_pole=self.polarity_pole())
+            written = self.s.export_tables(choices=choices, **settings)
         except Exception as exc:
             self.status.object = (f"**Export failed:** {exc}\n\nNothing in `{target}` was changed "
                                   "(the tables are written all or nothing).")
@@ -2395,7 +2423,7 @@ class ExportView:
             pn.FlexBox(self.assign_polarity, self.polarity_reference, self.pole_lat, self.pole_lon),
             self.polarity_note,
             pn.FlexBox(self.write_btn, self.validate_btn),
-            self.status, self.report,
+            self.questions.panel(), self.status, self.report,
             section("Fits (.redo)"),
             pn.pane.HTML(f'<div style="{MUTED_STYLE}">Fits and step flags are saved automatically to '
                          f'<code>{AUTOSAVE_NAME}</code> in the dataset folder after every change and restored the next '
@@ -2434,6 +2462,15 @@ class DataView(DirectoryChooser):
             count=lambda s: f"{len(s.data.specimens) if s.data else 0} specimens",
             note="Fits are saved automatically for each dataset; switching datasets restores your earlier work on it.")
 
+
+
+def stored_differences_notice(session: Session) -> StoredDifferences:
+    """The imported fits whose refit differs from their stored rows (``DemagData.refit_differences``), with the
+    choice of the stored values (the default) or the refits (``Session.apply_refit_choice``)."""
+    notice = StoredDifferences(lambda: session.data.refit_differences(), session.apply_refit_choice, what="fits")
+    session.param.watch(lambda e: notice.update(), ["version", "directory"])
+    notice.update()
+    return notice
 
 
 class AnchoredLinesNotice:

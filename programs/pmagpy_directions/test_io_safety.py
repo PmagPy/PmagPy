@@ -295,6 +295,13 @@ class TestOutputFolders:
         assert datasets.default_output_dir(a, base) == oa           # and the same one every time
 
 
+def write_through(view, confirmed=False):
+    """Click Write, and answer the export's questions with their defaults (keep what is there)."""
+    view._write(confirmed=confirmed)
+    if view.questions.layout.visible:
+        view.questions._confirm()
+
+
 class TestExportPane:
     def test_an_in_place_export_asks_first(self, tmp_path):
         from pmagpy_directions.views import ExportView
@@ -302,9 +309,13 @@ class TestExportPane:
         before = digest(src)
         view = ExportView(Session(src))
         view._write()
-        assert "writes to the data directory itself" in view.status.object
-        assert digest(src) == before                                   # nothing written yet
-        view._write()
+        # the questions about the published rows come with the warning; nothing is written before they are answered
+        assert "writes to the data directory itself" in view.status.object + view.questions.note.object
+        assert digest(src) == before
+        if view.questions.layout.visible:
+            view.questions._confirm()
+        else:
+            view._write()
         assert "Wrote:" in view.status.object
         assert os.path.exists(os.path.join(src, Session.BACKUP_DIR, "specimens.txt"))
 
@@ -321,7 +332,7 @@ class TestExportPane:
         s = Session(src)
         view = ExportView(s)
         before_copy = digest(s.directory)
-        view._write()
+        write_through(view)
         assert "Wrote to the working copy of" in view.status.object and src in view.status.object
         assert "Confirm" not in view.write_btn.name and "data directory itself" not in view.status.object
         assert os.path.exists(os.path.join(s.directory, "specimens.txt"))
@@ -392,7 +403,7 @@ class TestExportPane:
         s = Session(src)
         view = ExportView(s)
         view.output_dir.value = str(tmp_path / "elsewhere")
-        view._write()
+        write_through(view)
         assert os.path.exists(tmp_path / "elsewhere" / "specimens.txt")
         assert s.output_dir == src and s.autosave_path.startswith(src)
 
@@ -616,7 +627,7 @@ class TestMeasurementsChangedOnDisk:
         s = Session(src)
         view = ExportView(s)
         self.rows_added(os.path.join(src, "measurements.txt"))
-        view._write(confirmed=True)
+        write_through(view, confirmed=True)
         assert "measurements.txt was not written: it changed on disk since the study was opened " \
                "(2 rows added, 0 removed)" in view.status.object
 

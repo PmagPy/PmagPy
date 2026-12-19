@@ -187,7 +187,8 @@ class Session(param.Parameterized):
         """Every specimen's tensor in a frame (``anisotropy.tensor_table``), cached per frame."""
         coordinates = coordinates or self.coordinates
         if coordinates not in self._tensors:
-            self._tensors[coordinates] = anisotropy.tensor_table(self.specimens, self.samples, coordinates)
+            self._tensors[coordinates] = anisotropy.tensor_table(self.specimens, self.samples, coordinates,
+                                                                 sites=self.sites)
         return self._tensors[coordinates]
 
     def frames(self) -> dict:
@@ -201,7 +202,7 @@ class Session(param.Parameterized):
     def index(self) -> pd.DataFrame:
         """One row per specimen with a tensor, whatever frame it is in (``anisotropy.specimen_index``)."""
         if "index" not in self._tensors:
-            self._tensors["index"] = anisotropy.specimen_index(self.specimens)
+            self._tensors["index"] = anisotropy.specimen_index(self.specimens, self.samples, self.sites)
         return self._tensors["index"]
 
     def n_specimens(self) -> int:

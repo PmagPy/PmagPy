@@ -335,13 +335,17 @@ def export_in_place(page):
         if "Confirm: replace the tables" in text:
             asked = True
             break
+        if "Write the tables" in text:          # the export's questions, answered with their defaults
+            asked = True
+            click_button(page, "Write the tables")
+            break
         found = re.search(WROTE, text)
         if found and fresh(found):
             written = found
             break
         time.sleep(0.5)
     if asked:
-        click_button(page, "Confirm: replace the tables")
+        click_button(page, "Confirm: replace the tables", timeout=5)
         deadline = time.time() + 300
         while time.time() < deadline:
             found = wait_for_text(page, WROTE, 300)

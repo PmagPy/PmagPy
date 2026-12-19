@@ -175,9 +175,48 @@ class Component:
     fit_type: str = "DE-BFL"
     quality: str = "g"
     color: Optional[str] = None
+    #: for a fit imported from specimens.txt: what it was when imported (name, bounds, type, verdict),
+    #: so an export can tell whether the analyst changed it
+    origin: Optional[dict] = field(default=None, compare=False, repr=False)
+    #: for a fit imported from specimens.txt: its stored rows, ``{coordinate system: {dec, inc, mad,
+    #: n, row}}`` (``row`` identifies the row, :func:`stored_row_key`)
+    stored: Optional[dict] = field(default=None, compare=False, repr=False)
+    #: use the stored values (in the means, and keep the stored rows on export) rather than the refit
+    use_stored: bool = field(default=False, compare=False)
+    #: how the refit differs from the stored values (empty when it agrees within their rounding)
+    difference: str = field(default="", compare=False, repr=False)
 
     def key(self) -> tuple:
         return (self.specimen, self.name)
+
+    def signature(self) -> dict:
+        return {"name": self.name, "imin": int(self.imin), "imax": int(self.imax), "fit_type": self.fit_type,
+                "quality": self.quality}
+
+    @property
+    def imported(self) -> bool:
+        return self.origin is not None
+
+    def changed_since_import(self) -> bool:
+        """True when the analyst changed the fit's name, bounds, type or verdict since it was imported."""
+        return self.origin is not None and self.signature() != self.origin
+
+
+def _bound_text(value) -> str:
+    number = _to_float(value)
+    return "" if np.isnan(number) else repr(float(f"{number:.9g}"))
+
+
+def stored_row_key(row) -> tuple:
+    """The identity of a stored directional row of specimens.txt: specimen, component, coordinate system,
+    fit code and step bounds (each as text), which stays the same however the table is reordered."""
+    get = row.get
+    codes = _codes(get("method_codes"))
+    fit = next((c for c in codes if c in FIT_TYPES), "")
+    tilt = _to_float(get("dir_tilt_correction"))
+    return (str(get("specimen", "")).strip(), "" if _is_null(get("dir_comp")) else str(get("dir_comp")).strip(),
+            "" if np.isnan(tilt) else str(int(tilt)), fit, _bound_text(get("meas_step_min")),
+            _bound_text(get("meas_step_max")))
 
 
 # ---------------------------------------------------------------------------
@@ -461,6 +500,12 @@ class DemagData:
         self._criteria_cache: dict = {}
         # the sites chosen for each component's pole: {component: (included, considered)}, see set_pole_sites
         self.pole_choices: dict[str, tuple[frozenset, frozenset]] = {}
+        #: the stored rows of specimens.txt fits were imported from (:func:`stored_row_key`), and those of
+        #: measured specimens that cannot be refit here (kept as stored, used in the means as published)
+        self.imported_rows: set = set()
+        self.unrefittable_rows: set = set()
+        #: the analyst's answers to the export's questions (:class:`magic_project.ExportGroup`), by name
+        self.export_choices: dict = {}
         self._build()
 
     def invalidate(self) -> None:
@@ -930,7 +975,12 @@ class DemagData:
         spec_df = self._table("specimens")
         if spec_df is None or not {"specimen", "dir_dec", "dir_inc", "method_codes"} <= set(spec_df.columns):
             return empty
-        rows = spec_df[~spec_df["specimen"].astype(str).isin(self.specimens)].copy()
+        measured = spec_df["specimen"].astype(str).isin(self.specimens)
+        take = ~measured
+        if self.unrefittable_rows and measured.any():
+            keys = spec_df[measured].apply(stored_row_key, axis=1)
+            take |= keys.isin(self.unrefittable_rows).reindex(spec_df.index, fill_value=False)
+        rows = spec_df[take].copy()
         rows["dir_dec"] = pd.to_numeric(rows["dir_dec"], errors="coerce")
         rows["dir_inc"] = pd.to_numeric(rows["dir_inc"], errors="coerce")
         rows = rows[rows["dir_dec"].notna() & rows["dir_inc"].notna()]
@@ -1053,6 +1103,9 @@ class DemagData:
         missing.
         """
         stored = self.stored_only_interpretations()
+        in_use = self._stored_in_use(coord, component)
+        if len(in_use):
+            stored = pd.concat([stored, in_use], ignore_index=True, sort=False) if len(stored) else in_use
         if len(stored) == 0:
             return stored
         stored = stored[stored["dir_tilt_correction"] == int(coord)]
@@ -1086,87 +1139,318 @@ class DemagData:
         return parent_of
 
     def load_components_from_specimens_table(self, coord: Optional[int] = None) -> int:
-        """Import prior interpretations stored in the contribution's specimens table.
+        """Import the interpretations stored in the contribution's specimens table.
 
         MagIC 3 stores one row per (specimen, dir_comp, dir_tilt_correction).
-        Step bounds are coordinate independent, so each component is taken
-        from the first coordinate system that stores it (specimen, then
-        geographic, then tilt-corrected) unless ``coord`` restricts the import
-        to one system. Rows without a recognised ``DE-*`` fit code or without
-        step bounds are ignored, as are paleointensity rows.
+        Rows of a specimen that differ only in their coordinate system are one
+        fit; rows with the same component name but other bounds or another fit
+        type are fits of their own, and every one is imported: the first (a 'g'
+        one before a 'b' one) keeps the name and the others are named
+        "<name> (2)" ..., which ``warnings`` lists. A fit's verdict is 'b' when
+        any of its rows says 'b'. ``coord`` restricts the import to one system.
+
+        Each fit keeps what it was when imported (:attr:`Component.origin`)
+        and its stored rows (:attr:`Component.stored`), and is compared with
+        its refit in every system the measurements give: a refit that differs
+        from the stored values beyond their rounding, or a fit bounded on a
+        treatment measured more than once (whose bound a MagIC row cannot
+        place), uses the stored values -- in the means, and its rows are kept
+        on export -- until the analyst chooses the refit
+        (:meth:`refit_differences`).
+
+        Rows that cannot be refit here -- no step bounds, no fit code, fewer
+        than two good steps between the bounds, no coordinate system -- are
+        not lost: they stay in specimens.txt as they are and enter the means
+        as published (:meth:`stored_only_interpretations`), and ``warnings``
+        says how many and why. Paleointensity results are not read.
 
         Returns:
             number of components imported.
         """
         spec_df = self._table("specimens")
-        if spec_df is None:
+        if spec_df is None or not {"specimen", "method_codes"} <= set(spec_df.columns):
             return 0
-        needed = {"specimen", "meas_step_min", "meas_step_max", "meas_step_unit", "method_codes"}
-        if not needed <= set(spec_df.columns):
+        rows = spec_df[spec_df["specimen"].astype(str).isin(self.specimens)]
+        if "dir_dec" not in rows.columns:
             return 0
-        rows = spec_df.copy()
-        # Only directional results: paleointensity rows also carry meas_step_min/max
-        # (the Thellier temperature range) and often a DE-BFL code, but no dir_dec.
-        if "dir_dec" in rows.columns:
-            rows = rows[pd.to_numeric(rows["dir_dec"], errors="coerce").notna()]
+        rows = rows[pd.to_numeric(rows["dir_dec"], errors="coerce").notna()
+                    & pd.to_numeric(rows.get("dir_inc", pd.Series(np.nan, index=rows.index)),
+                                    errors="coerce").notna()]
+        rows = rows[~mp.intensity_rows(rows)]
+        codes = rows["method_codes"].map(_codes)
+        rows = rows[~codes.map(lambda cs: "DE-BLANKET" in cs or any(c.startswith("LP-PI") for c in cs))]
         tilt = pd.to_numeric(rows["dir_tilt_correction"], errors="coerce") if "dir_tilt_correction" in rows.columns \
             else pd.Series(np.nan, index=rows.index)
-        # named components first, so that an unnamed row repeating one of them is recognised as it
-        unnamed = rows["dir_comp"].isna() | (rows["dir_comp"].astype(str).str.strip() == "") \
-            if "dir_comp" in rows.columns else pd.Series(True, index=rows.index)
         if coord is not None:
-            keep = (tilt == coord) | tilt.isna()
-            rows = rows[keep].assign(_unnamed=unnamed[keep]).sort_values("_unnamed", kind="stable")
-        else:
-            rank = tilt.map({COORD_SPECIMEN: 0, COORD_GEOGRAPHIC: 1, COORD_TILT: 2}).fillna(3)
-            rows = rows.assign(_rank=rank, _unnamed=unnamed).sort_values(["_unnamed", "_rank"], kind="stable")
-        seen = set()
-        seen_as: dict = {}
-        conflicting: set = set()
-        bounds_seen = {(c.specimen, c.imin, c.imax, c.fit_type) for c in self.components}
-        parsed: list[Component] = []
-        taken_names: dict = {}
-        for _, row in rows.iterrows():
+            rows = rows[(tilt == coord) | tilt.isna()]
+            tilt = tilt[rows.index]
+        rank = tilt.map({COORD_SPECIMEN: 0, COORD_GEOGRAPHIC: 1, COORD_TILT: 2}).fillna(3)
+        unnamed = rows["dir_comp"].map(_is_null) | (rows["dir_comp"].astype(str).str.strip() == "") \
+            if "dir_comp" in rows.columns else pd.Series(True, index=rows.index)
+        quality = rows["result_quality"].astype(str).str.strip() if "result_quality" in rows.columns \
+            else pd.Series("g", index=rows.index)
+        rows = rows.assign(_rank=rank, _unnamed=unnamed, _bad=(quality == "b")) \
+            .sort_values(["_unnamed", "_rank"], kind="stable")
+        unrefittable: dict = {}
+        groups: dict = {}                           # (specimen, stored name, imin, imax, fit) -> rows
+        warnings_before = len(self.warnings)
+        for idx, row in rows.iterrows():
             spec = str(row["specimen"])
-            if spec not in self.specimens:
+            row_codes = _codes(row["method_codes"])
+            fit_types = [c for c in row_codes if c in FIT_TYPES]
+            key = stored_row_key(row)
+            if not fit_types:
+                unrefittable.setdefault("no fit code (DE-BFL, DE-BFL-A, DE-BFL-O, DE-BFP, DE-FM)", []).append(key)
                 continue
-            codes = _codes(row["method_codes"])
-            fit_types = [c for c in codes if c in FIT_TYPES]
-            if not fit_types or "DE-BLANKET" in codes or any(c.startswith("LP-PI") for c in codes):
+            if np.isnan(_to_float(row.get("meas_step_min"))) or np.isnan(_to_float(row.get("meas_step_max"))):
+                unrefittable.setdefault("no step bounds", []).append(key)
                 continue
-            unit = str(row["meas_step_unit"]).strip()
+            unit = "" if _is_null(row.get("meas_step_unit")) else str(row.get("meas_step_unit")).strip()
             imin = self.step_index_for_value(spec, row["meas_step_min"], unit)
             imax = self.step_index_for_value(spec, row["meas_step_max"], unit)
             if imin is None or imax is None:
+                unrefittable.setdefault("bounds that name no step", []).append(key)
                 continue
-            name = row.get("dir_comp") if "dir_comp" in rows.columns else None
-            key = (spec, str(name).strip()) if not _is_null(name) else (spec, imin, imax, fit_types[0])
-            if key in seen:            # the same component in another coordinate system
-                if not _is_null(name) and seen_as.get(key) != (imin, imax, fit_types[0]):
-                    conflicting.add(key)
+            imin, imax = sorted((imin, imax))
+            name = "" if row["_unnamed"] else str(row["dir_comp"]).strip()
+            groups.setdefault((spec, name, imin, imax, fit_types[0]), []).append((idx, row, key))
+        self._bound_warnings = self.warnings[warnings_before:]
+        # an unnamed row with the steps and fit of a named fit of its specimen is that fit
+        named_bounds = {(k[0], k[2], k[3], k[4]): k for k in groups if k[1]}
+        for k in [k for k in groups if not k[1]]:
+            target = named_bounds.get((k[0], k[2], k[3], k[4]))
+            if target is not None:
+                groups[target].extend(groups.pop(k))
+        # several fits of one name: a 'g' one keeps the name, in table order
+        ordered = sorted(groups.items(), key=lambda item: (bool(item[0][1] == ""), any(r["_bad"] for _, r, _ in item[1]),
+                                                           min(r["_rank"] for _, r, _ in item[1])))
+        existing = {(c.specimen, c.imin, c.imax, c.fit_type) for c in self.components}
+        taken: dict = {}
+        renamed, parsed, too_few = [], [], []
+        for (spec, name, imin, imax, fit_type), members in ordered:
+            used = taken.setdefault(spec, {c.name for c in self.components_for(spec)})
+            if not name:
+                if (spec, imin, imax, fit_type) in existing:
+                    continue                        # an unnamed copy of a fit already here
+                name = next((ch for ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" if ch not in used), f"F{len(used) + 1}")
+            elif name in used and any(c.name == name for c in parsed if c.specimen == spec):
+                base, n = name, 2
+                while f"{base} ({n})" in used:
+                    n += 1
+                name = f"{base} ({n})"
+                renamed.append(f"{spec} {base} -> {name}")
+            used.add(name)
+            quality = "b" if any(r["_bad"] for _, r, _ in members) else "g"
+            comp = self._make_component(spec, name, imin, imax, fit_type, quality)
+            if self.fit(comp, COORD_SPECIMEN) is None and not any(self.fit(comp, c) for c in (COORD_GEOGRAPHIC, COORD_TILT)):
+                too_few.extend(key for _, _, key in members)
+                used.discard(name)
                 continue
-            seen_as[key] = (imin, imax, fit_types[0])
-            seen.add(key)
-            bounds = (spec, imin, imax, fit_types[0])
-            if _is_null(name) and bounds in bounds_seen:
-                # an unnamed row with the steps and fit of a component already taken (a row an
-                # export kept in a system it did not recompute): the same fit, not another one
-                continue
-            bounds_seen.add(bounds)
-            taken = taken_names.setdefault(spec, {c.name for c in self.components_for(spec)})
-            if _is_null(name):
-                # unnamed component: pick the first free letter for this specimen
-                name = next((ch for ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" if ch not in taken), f"F{len(taken) + 1}")
-            taken.add(str(name))
-            quality = "b" if str(row.get("result_quality", "g")).strip() == "b" else "g"
-            parsed.append(self._make_component(spec, str(name), imin, imax, fit_types[0], quality))
+            comp.origin = comp.signature()
+            comp.stored = self._stored_snapshot(members)
+            self._compare_with_stored(comp, members)
+            parsed.append(comp)
+        if too_few:
+            unrefittable.setdefault("fewer than two good steps between the bounds", []).extend(too_few)
         self._set_components(parsed, replace=False)
-        if conflicting:
-            examples = ", ".join(f"{s} {c}" for s, c in sorted(conflicting)[:5])
-            self._warn_once(f"specimens.txt: {len(conflicting)} interpretations have different bounds or fit types "
-                            f"in different coordinate systems; the specimen-coordinate one (else geographic) was "
-                            f"imported: {examples}" + (" ..." if len(conflicting) > 5 else ""))
+        for comp in parsed:
+            for info in comp.stored.values():
+                self.imported_rows.update(tuple(k) for k in info["rows"])
+        self.unrefittable_rows.update(k for keys in unrefittable.values() for k in keys)
+        self._stored_cache = None
+        if renamed:
+            self._warn_once(f"specimens.txt: {len(renamed)} fits share a component name with another fit of their "
+                            "specimen (other bounds or fit type) and were imported under a name of their own; their "
+                            "rows keep the stored name: " + ", ".join(renamed[:6]) + (" ..." if len(renamed) > 6 else ""))
+        if unrefittable:
+            n = sum(len(v) for v in unrefittable.values())
+            why = "; ".join(f"{reason}: {len(keys)}" for reason, keys in unrefittable.items())
+            names = sorted({k[0] for keys in unrefittable.values() for k in keys}, key=_natural_key)
+            self._warn_once(f"specimens.txt: {n} stored interpretation rows of measured specimens cannot be refit "
+                            f"here ({why}). They are kept as stored and enter the means as published: "
+                            + ", ".join(names[:6]) + (" ..." if len(names) > 6 else ""))
+        if parsed and not self.pole_choices:
+            chosen = self.pole_sites_from_tables()
+            for name, (included, considered) in chosen.items():
+                self.set_pole_sites(name, included, considered)
+            if chosen:
+                self._warn_once("locations.txt: the poles of " + ", ".join(
+                    f"{name} ({len(inc)} of {len(con)} sites)" for name, (inc, con) in sorted(chosen.items()))
+                    + " take the sites the published location rows list, without the sites flagged 'b' "
+                    "(change on the Poles tab)")
+        differing = [c for c in parsed if c.difference]
+        if differing:
+            self._warn_once(f"specimens.txt: {len(differing)} imported fits differ from their stored values or are "
+                            "bounded on a repeated treatment; they use the stored values (Import → differences)")
         return len(parsed)
+
+    @staticmethod
+    def _stored_snapshot(members) -> dict:
+        """``{coordinate system: stored values}`` of the rows of one imported fit."""
+        out: dict = {}
+        for _, row, key in members:
+            tilt = _to_float(row.get("dir_tilt_correction"))
+            system = COORD_SPECIMEN if np.isnan(tilt) else int(tilt)
+            info = out.get(system)
+            if info is not None:
+                info["rows"].append(list(key))
+                continue
+            mad = _to_float(row.get("dir_mad_free"))
+            if np.isnan(mad):
+                mad = _to_float(row.get("dir_mad_anc"))
+            out[system] = {"dec": _to_float(row["dir_dec"]), "inc": _to_float(row["dir_inc"]), "mad": mad,
+                           "n": _to_float(row.get("dir_n_measurements")),
+                           "bfv_dec": _to_float(row.get("dir_bfv_dec")), "bfv_inc": _to_float(row.get("dir_bfv_inc")),
+                           "codes": "" if _is_null(row.get("method_codes")) else str(row.get("method_codes")),
+                           "placed": not np.isnan(tilt), "rows": [list(key)]}
+        return out
+
+    @staticmethod
+    def _decimals(value: float) -> int:
+        for d in range(7):
+            if abs(round(value, d) - value) < 1e-9:
+                return d
+        return 7
+
+    def _bound_repeated(self, spec: SpecimenData, index: int) -> bool:
+        """True when the treatment of step ``index`` was measured more than once (a bound cannot say which)."""
+        steps = spec.steps
+        types, units = steps["treat_type"].to_numpy(), steps["treat_unit"].to_numpy()
+        values = steps["treat_value"].to_numpy(dtype=float)
+        same = (types == types[index]) & (units == units[index]) & \
+            (np.abs(values - values[index]) <= self._tolerance(values[index], units[index]))
+        return int(same.sum()) > 1
+
+    def _compare_with_stored(self, comp: Component, members) -> None:
+        """Set ``comp.difference`` (and ``use_stored``) where its refit differs from the stored rows."""
+        spec = self.specimens[comp.specimen]
+        notes = []
+        for system, info in sorted(comp.stored.items()):
+            if not info.get("placed") or not spec.has_coord(system):
+                continue
+            result = self.fit(comp, system)
+            if result is None:
+                continue
+            dec, inc = info["dec"], info["inc"]
+            angle = float(pmag.angle([dec, inc], [result.dir_dec, result.dir_inc])[0])
+            if comp.fit_type == "DE-BFP":
+                angle = min(angle, 180.0 - angle)     # the sign of a plane's pole is a convention
+            places = min(self._decimals(dec), self._decimals(inc))
+            tolerance = max(0.15, 0.75 * 10 ** -places)
+            what = []
+            if angle > 179.0:
+                what.append("antipode of the stored direction")
+            elif angle > tolerance:
+                what.append(f"{angle:.1f}° from the stored direction")
+            mad = info["mad"]
+            if not np.isnan(mad) and not np.isnan(result.dir_mad_free) and \
+                    abs(mad - result.dir_mad_free) > max(0.15, 0.6 * 10 ** -self._decimals(mad)):
+                what.append(f"MAD {result.dir_mad_free:.1f} (stored {mad:g})")
+            n = info["n"]
+            if not np.isnan(n) and int(n) != int(result.dir_n_measurements):
+                what.append(f"n {int(result.dir_n_measurements)} (stored {int(n)})")
+            if what:
+                notes.append((COORD_NAMES.get(system, system), ", ".join(what)))
+        # the same difference in every system is said once
+        if len(notes) > 1 and len({what for _, what in notes}) == 1:
+            notes = [("every coordinate system", notes[0][1])]
+        notes = [f"{system}: {what}" for system, what in notes]
+        if self._bound_repeated(spec, comp.imin) or self._bound_repeated(spec, comp.imax):
+            notes.insert(0, "bounded on a treatment measured more than once")
+        if notes:
+            comp.difference = "; ".join(notes)
+            comp.use_stored = True
+
+    def refit_differences(self) -> pd.DataFrame:
+        """The imported fits whose refit differs from the stored values (or whose bounds fall on a repeated
+        treatment): ``specimen``, ``component``, ``fit_type``, ``difference``, ``use_stored``."""
+        rows = [{"specimen": c.specimen, "component": c.name, "fit_type": c.fit_type, "difference": c.difference,
+                 "use_stored": c.use_stored, "edited": self.fit_edited(c)}
+                for c in self.components if c.difference]
+        return pd.DataFrame(rows, columns=["specimen", "component", "fit_type", "difference", "use_stored", "edited"])
+
+    def use_stored_values(self, comps, use: bool = True) -> int:
+        """Use the stored values (``use``) or the refits of imported fits that differ from them."""
+        n = 0
+        for comp in comps:
+            if comp.stored and comp.use_stored != bool(use):
+                comp.use_stored = bool(use)
+                n += 1
+        if n:
+            self._criteria_cache.clear()
+        return n
+
+    def fit_edited(self, comp: Component) -> bool:
+        """True when the analyst changed an imported fit: its name, bounds, type or verdict, or the flag of a
+        step between its bounds (against the measurements table on disk)."""
+        if comp.origin is None:
+            return False
+        if comp.changed_since_import():
+            return True
+        spec = self.specimens.get(comp.specimen)
+        if spec is None:
+            return False
+        positions = spec.steps["meas_pos"].to_numpy()[comp.imin:comp.imax + 1]
+        quality = spec.steps["quality"].to_numpy()[comp.imin:comp.imax + 1]
+        base = self._flag_base
+        return any(p < len(base) and q != base[p] for p, q in zip(positions, quality))
+
+    def uses_stored(self, comp: Component, coord: int) -> bool:
+        """True when ``comp`` enters a mean in ``coord`` with its stored values rather than its refit: an
+        imported fit the analyst has not changed whose stored values are chosen, or which is stored in a
+        coordinate system the measurements here do not give."""
+        if not comp.stored or coord not in comp.stored or not comp.stored[coord].get("placed", True):
+            return False
+        if self.fit_edited(comp):
+            return False
+        return comp.use_stored or not self.specimens[comp.specimen].has_coord(coord)
+
+    def fit_for_means(self, comp: Component, coord: int) -> Optional[DirectionResult]:
+        """The direction ``comp`` enters a mean in ``coord`` with: its stored values where it uses them
+        (:meth:`uses_stored`), else its refit."""
+        if not self.uses_stored(comp, coord):
+            return self.fit(comp, coord)
+        info = comp.stored[coord]
+        refit = self.fit(comp, coord)
+        return DirectionResult(
+            specimen=comp.specimen, dir_comp=comp.name, dir_tilt_correction=coord, dir_dec=info["dec"],
+            dir_inc=info["inc"], dir_n_measurements=int(info["n"]) if not np.isnan(info["n"]) else
+            (refit.dir_n_measurements if refit is not None else 0),
+            meas_step_min=refit.meas_step_min if refit is not None else np.nan,
+            meas_step_max=refit.meas_step_max if refit is not None else np.nan,
+            meas_step_unit=refit.meas_step_unit if refit is not None else "", method_codes=info.get("codes", ""),
+            result_quality=comp.quality, fit_type=comp.fit_type, dir_mad_free=info["mad"],
+            imin=comp.imin, imax=comp.imax)
+
+    def _fits_for_means(self, coord: int, comps=None) -> list:
+        """The refits a mean in ``coord`` takes: every fit's but those that enter it with their stored values."""
+        comps = self.components if comps is None else comps
+        results = []
+        for comp in comps:
+            if self.uses_stored(comp, coord):
+                continue
+            result = self.fit(comp, coord)
+            if result is not None:
+                results.append(result)
+        return results
+
+    def _stored_in_use(self, coord: int, component: Optional[str] = None) -> pd.DataFrame:
+        """The imported fits that enter means in ``coord`` with their stored values, as stored-only rows."""
+        rows = []
+        for comp in self.components:
+            if (component is not None and comp.name != component) or not self.uses_stored(comp, coord):
+                continue
+            spec = self.specimens[comp.specimen]
+            info = comp.stored[coord]
+            rows.append({"specimen": comp.specimen, "sample": spec.sample or "", "site": spec.site or "",
+                         "location": spec.location or "", "dir_comp": comp.name, "dir_tilt_correction": int(coord),
+                         "dir_dec": info["dec"], "dir_inc": info["inc"],
+                         "dir_type": "p" if comp.fit_type == "DE-BFP" else "l",
+                         "method_codes": info.get("codes", comp.fit_type), "result_quality": comp.quality,
+                         "dir_mad_free": info["mad"], "dir_dang": np.nan, "dir_alpha95": np.nan,
+                         "dir_n_measurements": info["n"], "dir_bfv_dec": info.get("bfv_dec", np.nan),
+                         "dir_bfv_inc": info.get("bfv_inc", np.nan)})
+        return pd.DataFrame(rows)
 
     def anchored_lines_stored_as_vector_means(self) -> list[tuple[Component, float]]:
         """Anchored lines whose rows in the specimens table store the vector mean of their steps.
@@ -1422,6 +1706,63 @@ class DemagData:
         else:
             self.pole_choices[str(component)] = (included & considered, considered)
 
+    def pole_sites_from_tables(self) -> dict:
+        """The sites the study's published poles rest on: ``{component: (included, considered)}``.
+
+        A location row of the locations table lists its sites (``sites``) and
+        names its component (``dir_comp_name``, ``pole_comp_name``, or "component
+        A" in its ``result_name`` or description); a component's pole takes the
+        sites its location rows list, without those
+        the sites table flags 'b' for the component, among the sites this study
+        has for the component in those locations. A row that names no component
+        speaks for the study's only component. Components whose published rows
+        take every site are left out (nothing was chosen), and so are the rows
+        this application wrote itself.
+        """
+        locations, sites = self._table("locations"), self._table("sites")
+        if locations is None or "sites" not in locations.columns or "location" not in locations.columns:
+            return {}
+        # what this application wrote is its own earlier choice, kept with its session, not a publication's
+        locations = locations[~mp.written_by(locations, APP_ID)]
+        if sites is not None:
+            sites = sites[~mp.written_by(sites, APP_ID)]
+        names = set(self.component_names())
+        comp = pd.Series("", index=locations.index)
+        for c in ("dir_comp_name", "pole_comp_name"):
+            if c in locations.columns:
+                comp = comp.where(comp != "", locations[c].fillna("").astype(str).str.strip())
+        for c in ("result_name", "description"):         # "Koman, component A"
+            if c in locations.columns:
+                named = locations[c].fillna("").astype(str).str.extract(r"\bcomponent (\S+?)[,;.]?(?:\s|$)")[0]
+                comp = comp.where(comp != "", named.fillna(""))
+        if len(names) == 1:
+            comp = comp.replace("", next(iter(names)))
+        listed: dict = {}
+        for name, location, members in zip(comp, locations["location"].astype(str), locations["sites"]):
+            if name in names and not _is_null(members):
+                entry = listed.setdefault(name, (set(), set()))
+                entry[0].update(m.strip() for m in str(members).split(":") if m.strip())
+                entry[1].add(location)
+        bad: dict = {}
+        if sites is not None and {"site", "result_quality"} <= set(sites.columns):
+            site_comp = sites["dir_comp_name"].fillna("").astype(str).str.strip() if "dir_comp_name" in sites.columns \
+                else pd.Series("", index=sites.index)
+            for site, name, quality in zip(sites["site"].astype(str), site_comp, sites["result_quality"]):
+                if str(quality).strip() == "b" and (name in names or (not name and len(names) == 1)):
+                    bad.setdefault(name or next(iter(names)), set()).add(site)
+        location_of = self.parent_names("site", "location")
+        have: dict = {}
+        for c in self.components:
+            spec = self.specimens[c.specimen]
+            have.setdefault(c.name, set()).add(str(spec.site))
+        out = {}
+        for name, (included, locs) in listed.items():
+            considered = {site for site in have.get(name, set()) if str(location_of.get(site, "")) in locs}
+            chosen = (included & considered) - bad.get(name, set())
+            if considered and chosen and not considered <= chosen:
+                out[name] = (frozenset(chosen), frozenset(considered))
+        return out
+
     def in_pole(self, site, component) -> bool:
         """True when ``site`` is among the sites of ``component``'s pole (every site, unless chosen)."""
         choice = self.pole_choices.get(str(component))
@@ -1494,10 +1835,9 @@ class DemagData:
         if group is not None and level != "location":
             # only the fits of the group's specimens (a location's polarity axis needs the whole study)
             members = {name for name, spec in self.specimens.items() if str(getattr(spec, level)) == str(group)}
-            results = [r for r in (self.fit(c, coord) for c in self.components if c.specimen in members)
-                       if r is not None]
+            results = self._fits_for_means(coord, [c for c in self.components if c.specimen in members])
         else:
-            results = self.fit_all(coord)
+            results = self._fits_for_means(coord)
         failing = self.failing_components() if not include_bad else set()
         failing_sites = self.failing_groups("site", coord, site_over) if level == "location" and not include_bad \
             else set()
@@ -1654,7 +1994,7 @@ class DemagData:
             raise ValueError(level)
         groups: dict = {}
         failing = self.failing_components() if not include_bad else set()
-        for r in self.fit_all(coord):
+        for r in self._fits_for_means(coord):
             if (r.result_quality == "b" and not include_bad) or (r.specimen, r.dir_comp) in failing:
                 continue
             spec = self.specimens[r.specimen]
@@ -1832,10 +2172,13 @@ class DemagData:
     #   * new rows inherit the descriptive metadata (geology, ages, coordinates,
     #     names ...) of the rows they replace (``carry_metadata``), so a site
     #     keeps its lat/lon and lithology when its mean is rewritten;
-    #   * the app owns the directional results of every specimen/sample/site/
-    #     location it has measurements for: those rows are replaced, all other
-    #     rows (intensity results, other studies' entities) are kept
-    #     (``merge_results``).
+    #   * a row is replaced only when the analyst's work here replaces it
+    #     (``magic_project.plan_results``): the rows of fits they changed or
+    #     deleted, and rows this application wrote earlier for the same name,
+    #     component and coordinate system. Unchanged imported fits keep their
+    #     stored rows; published means, refits that differ and new means beside
+    #     published ones are questions whose default keeps the tables as they
+    #     are; rows that cannot be recomputed and rows of other kinds are kept.
     def produced_coords(self, level: str, coords) -> dict:
         """``{name: coordinate systems}`` an export in ``coords`` recomputes for each entity at ``level``.
 
@@ -1864,22 +2207,31 @@ class DemagData:
             self.warnings.append(text)
 
     def _report_stored(self, table: str, means: pd.DataFrame) -> None:
-        """Say how many stored-only interpretations the written means of ``table`` rest on."""
+        """Say how many stored interpretations the written means of ``table`` rest on: those of specimens
+        without measurements here, and the stored values of measured specimens' fits (chosen over the
+        refit, or not refittable here)."""
         if len(means) == 0 or "stored_specimens" not in means.columns:
             return
-        pairs, used = set(), 0
-        for names, comp in zip(means["stored_specimens"].fillna("").astype(str), means["dir_comp_name"]):
-            found = [n for n in names.split(":") if n]
-            pairs.update((n, str(comp)) for n in found)
-            used += bool(found)
-        if not pairs:
-            return
-        specimens = sorted({n for n, _ in pairs}, key=_natural_key)
-        means_text = "1 written mean includes" if used == 1 else f"{used} written means include"
-        self._warn_once(f"{table}: {means_text} {len(pairs)} stored interpretation{'s' if len(pairs) != 1 else ''} "
-                        f"of {len(specimens)} specimen{'s' if len(specimens) != 1 else ''} with no measurements "
-                        "here, as published in specimens.txt (not re-fitted; criteria not applied): " + ", ".join(specimens[:8])
-                        + (" ..." if len(specimens) > 8 else ""))
+        for measured in (False, True):
+            pairs, used = set(), 0
+            for names, comp in zip(means["stored_specimens"].fillna("").astype(str), means["dir_comp_name"]):
+                found = [n for n in names.split(":") if n and (n in self.specimens) == measured]
+                pairs.update((n, str(comp)) for n in found)
+                used += bool(found)
+            if not pairs:
+                continue
+            specimens = sorted({n for n, _ in pairs}, key=_natural_key)
+            means_text = "1 written mean includes" if used == 1 else f"{used} written means include"
+            listed = ", ".join(specimens[:8]) + (" ..." if len(specimens) > 8 else "")
+            n_pairs, n_specs = len(pairs), len(specimens)
+            if not measured:
+                self._warn_once(f"{table}: {means_text} {n_pairs} stored interpretation{'s' if n_pairs != 1 else ''} "
+                                f"of {n_specs} specimen{'s' if n_specs != 1 else ''} with no measurements "
+                                "here, as published in specimens.txt (not re-fitted; criteria not applied): " + listed)
+            else:
+                self._warn_once(f"{table}: {means_text} the stored values of {n_pairs} fit{'s' if n_pairs != 1 else ''} "
+                                f"of measured specimens, as published in specimens.txt (their stored values are "
+                                "chosen over the refit, or they cannot be refit here; criteria not applied): " + listed)
 
     def _stamp(self, df: pd.DataFrame, analysts: Optional[str] = None) -> pd.DataFrame:
         if len(df) == 0:
@@ -1938,14 +2290,19 @@ class DemagData:
         existing specimen rows, failing that from the samples table.
         """
         new = self.specimens_table(coords, analysts)
-        existing = self._name_stored_rows(self._table("specimens"))
+        existing = self._table("specimens")
         new = mp.carry_annotations(new, existing, "specimen")
         new = carry_metadata(new, existing, "specimen")
         samples = self._table("samples")
         if samples is not None and len(new):
             new = carry_metadata(new, samples, "sample", columns=("geologic_classes", "geologic_types", "lithologies"))
-        merged = merge_results(existing, new, "specimen", owned=self.specimen_names,
-                               produced=self.produced_coords("specimen", coords), warnings=self.warnings)
+        decided, extra = self._specimen_decisions(existing)
+        if len(new):
+            by_key = {c.key(): c for c in self.components}
+            new["_source"] = [self._source_id(by_key.get((str(spec), str(name))))
+                              for spec, name in zip(new["specimen"], new["dir_comp"])]
+        merged = self._plan("specimens", existing, new, decided=decided, extra=extra,
+                            produced=self.produced_coords("specimen", coords), ask_beside=False)
         # every measured specimen must appear in the specimens table (MagIC
         # checks measurements.specimen against it): add a minimal row for the
         # ones without an interpretation and without any existing row
@@ -1960,31 +2317,133 @@ class DemagData:
             if samples is not None:
                 stub = carry_metadata(stub, samples, "sample",
                                       columns=("geologic_classes", "geologic_types", "lithologies"))
+            attrs = dict(merged.attrs)
             merged = pd.concat([merged, stub], ignore_index=True, sort=False)
+            merged.attrs.update(attrs)
         unplaced = [n for n in self.specimen_names if not self.specimens[n].sample]
         if unplaced:
             self._warn_once(f"{len(unplaced)} specimens have no sample (in specimens.txt or measurements.txt), "
                             f"so no sample, site or location means include them: {', '.join(unplaced[:5])}"
                             + (" ..." if len(unplaced) > 5 else ""))
-        return trim_to_model(_tilt_codes_as_integers(merged), "specimens", self.warnings)
+        return _tilt_codes_as_integers(merged)
 
-    def _name_stored_rows(self, existing: Optional[pd.DataFrame]) -> Optional[pd.DataFrame]:
-        """The specimens table with the component names given to its unnamed stored-only rows written in,
-        so that specimens.txt names the component its interpretation enters the means as."""
-        given = self.stored_names_given()
-        if existing is None or not given:
-            return existing
-        existing = existing.copy()
-        if "dir_comp" not in existing.columns:
-            existing["dir_comp"] = np.nan
-        existing["dir_comp"] = existing["dir_comp"].astype(object)
-        rows = [i for i in given if i in existing.index]
-        existing.loc[rows, "dir_comp"] = [given[i] for i in rows]
-        listed = sorted({f"{existing.at[i, 'specimen']} {given[i]}" for i in rows}, key=_natural_key)
-        self._warn_once(f"specimens.txt: {len(rows)} stored interpretation{'s' if len(rows) != 1 else ''} of "
-                        "specimens without measurements here written with the component name they were given "
-                        "(dir_comp was blank): " + ", ".join(listed[:8]) + (" ..." if len(listed) > 8 else ""))
-        return existing
+    # ----- the export plan ------------------------------------------------------
+    #: the columns a directional result fills, which a row holding other results gives up when it is replaced
+    @staticmethod
+    def _app_column(column: str) -> bool:
+        return column.startswith(("dir_", "vgp_", "pole_", "paleolat")) or \
+            column in ("meas_step_min", "meas_step_max", "meas_step_unit")
+
+    @staticmethod
+    def _app_code(code: str) -> bool:
+        # the interpretation, its coordinate transformation and the orientation it rests on
+        return code.startswith(("DE-", "DA-DIR", "SO-"))
+
+    @staticmethod
+    def _specimen_kind(df: pd.DataFrame) -> pd.Series:
+        return mp.directional_rows(df) & ~mp.intensity_rows(df)
+
+    def _fallback_codes(self, level: str) -> dict:
+        """``{name: lab protocol codes of its specimens}``: the method codes of a bare row MagIC requires."""
+        out: dict = {}
+        for spec in self.specimens.values():
+            name = spec.name if level == "specimen" else getattr(spec, level)
+            if name:
+                out.setdefault(str(name), set()).update(spec.protocol_codes)
+        return {name: _join_codes(codes) or "LP-DIR" for name, codes in out.items()} | {"": "LP-DIR"}
+
+    @staticmethod
+    def _source_id(comp: Optional[Component]) -> str:
+        """The id tying an imported fit's new rows to its stored rows in an export plan ('' for a new fit)."""
+        return f"fit{id(comp)}" if comp is not None and comp.stored else ""
+
+    def _plan(self, table: str, existing: Optional[pd.DataFrame], new: pd.DataFrame, decided=None, extra=(),
+              produced=None, ask_beside: bool = True) -> pd.DataFrame:
+        """Plan the merge of ``new`` into ``existing`` (:func:`magic_project.plan_results`), keep the plan for
+        the export's questions (:attr:`last_plans`) and apply the analyst's answers (:attr:`export_choices`)."""
+        level = table[:-1]
+        if len(new):
+            hidden = {c: new[c] for c in new.columns if c.startswith("_")}
+            new = trim_to_model(new, table)
+            for c, values in hidden.items():
+                new[c] = values
+        kind = self._specimen_kind if table == "specimens" else mp.directional_rows
+        plan = mp.plan_results(existing, new, table, app_id=APP_ID, kind=kind, app_column=self._app_column,
+                               app_code=self._app_code, decided=decided, produced=produced,
+                               fallback_codes=self._fallback_codes(level), extra_groups=extra,
+                               ask_beside=ask_beside, warnings=self.warnings)
+        if not hasattr(self, "last_plans"):
+            self.last_plans = {}
+        self.last_plans[table] = plan
+        return plan.apply(self.export_choices)
+
+    def _specimen_decisions(self, existing: Optional[pd.DataFrame]) -> tuple[dict, list]:
+        """What the analyst did to each stored row of specimens.txt fits were imported from.
+
+        A row of an imported fit the analyst has not changed is kept as it is
+        -- unless its refit differs and the analyst chose the refit, then it is
+        replaced; a row of a fit they changed is replaced (in a coordinate
+        system this study cannot compute it is kept, and said so); a row of a
+        fit they deleted is removed. Returns ``(decisions, questions)``, the
+        questions being the fits whose refit differs (:class:`ExportGroup`
+        'refits').
+        """
+        if existing is None or len(existing) == 0 or "specimen" not in existing.columns:
+            return {}, []
+        claimed: dict = {}
+        for comp in self.components:
+            for system, info in (comp.stored or {}).items():
+                for k in info["rows"]:
+                    claimed[tuple(k)] = (comp, system, info)
+        candidates = existing[existing["specimen"].astype(str).isin(self.specimens) & self._specimen_kind(existing)]
+        decided, kept_stale = {}, []
+        if len(candidates) and (claimed or self.imported_rows):
+            for i, key in candidates.apply(stored_row_key, axis=1).items():
+                hit = claimed.get(key)
+                if hit is None:
+                    if key in self.imported_rows:
+                        decided[i] = "remove"          # the analyst deleted the fit
+                    continue
+                comp, system, info = hit
+                sid = self._source_id(comp)
+                computable = info.get("placed", True) and self.specimens[comp.specimen].has_coord(system)
+                if self.fit_edited(comp):
+                    decided[i] = ("replace", sid) if computable else "keep"
+                    if not computable:
+                        kept_stale.append(f"{comp.specimen} {comp.name}")
+                elif computable and comp.difference and not comp.use_stored:
+                    decided[i] = ("replace", sid)       # the analyst chose the refit
+                else:
+                    decided[i] = ("keep", sid)
+        if kept_stale:
+            self._warn_once(f"specimens: {len(kept_stale)} stored rows of changed fits are in a coordinate system "
+                            "this study cannot compute (no orientation or bedding) and are kept as stored: "
+                            + ", ".join(sorted(set(kept_stale))[:6]) + (" ..." if len(kept_stale) > 6 else ""))
+        return decided, self._refit_questions()
+
+    def _refit_questions(self) -> list:
+        rows = []
+        for comp in self.components:
+            if not comp.difference or self.fit_edited(comp):
+                continue
+            for system, info in sorted(comp.stored.items()):
+                if not info.get("placed", True) or not self.specimens[comp.specimen].has_coord(system):
+                    continue
+                result = self.fit(comp, system)
+                stored = f"{info['dec']:.1f}/{info['inc']:.1f}" + \
+                    (f" MAD {info['mad']:.1f}" if not np.isnan(info["mad"]) else "") + \
+                    (f" n {int(info['n'])}" if not np.isnan(info["n"]) else "")
+                refit = "" if result is None else f"{result.dir_dec:.1f}/{result.dir_inc:.1f}" + \
+                    (f" MAD {result.dir_mad_free:.1f}" if not np.isnan(result.dir_mad_free) else "") + \
+                    f" n {result.dir_n_measurements}"
+                rows.append({"table": "specimens", "name": comp.specimen, "component": comp.name,
+                             "system": COORD_NAMES.get(system, system), "stored": stored, "new": refit,
+                             "source": comp.difference})
+        if not rows:
+            return []
+        differing = [c for c in self.components if c.difference and not self.fit_edited(c)]
+        return [mp.ExportGroup("refits", "specimens", pd.DataFrame(rows),
+                               replace=bool(differing) and not any(c.use_stored for c in differing))]
 
     def write_specimens(self, dir_path: str, coords=(COORD_SPECIMEN, COORD_GEOGRAPHIC, COORD_TILT),
                         custom_name: Optional[str] = None, analysts: Optional[str] = None) -> Optional[str]:
@@ -2105,10 +2564,9 @@ class DemagData:
             new.loc[has, ["lat", "lon"]] = np.nan
         new = mp.carry_annotations(new, existing, level)
         new = carry_metadata(new, existing, level)
-        merged = merge_results(existing, new, level, owned=self.mean_group_names(level),
-                               produced=self.produced_coords(level, self._coords_arg(coord, coords)),
-                               warnings=self.warnings)
-        return trim_to_model(_tilt_codes_as_integers(merged), table, self.warnings)
+        merged = self._plan(table, existing, new,
+                            produced=self.produced_coords(level, self._coords_arg(coord, coords)))
+        return _tilt_codes_as_integers(merged)
 
     def write_means(self, level: str, dir_path: str, coord: Optional[int] = None,
                     custom_name: Optional[str] = None, over: str = "specimens",
@@ -2162,9 +2620,10 @@ class DemagData:
             return pd.DataFrame()
         means = pd.concat(parts, ignore_index=True, sort=False)
         self._report_stored("locations", means)
-        rows = []
+        rows, components = [], []
         for _, m in means.iterrows():
             loc, comp, coord = m["location"], m["dir_comp_name"], int(m["dir_tilt_correction"])
+            components.append(comp)
             rev = float(m.get("reversed_perc", 0.0) or 0.0)
             rec = {"location": loc, "dir_tilt_correction": coord, "result_type": "a", "result_quality": "g",
                    "description": f"{comp} component" + (f"; directions brought to a common polarity "
@@ -2202,10 +2661,12 @@ class DemagData:
         new = carry_metadata(new, existing, "location")
         new = self._fill_location_extent(new)
         new = self._aggregate_site_geology(new)
-        merged = merge_results(existing, new, "location", owned=self.mean_group_names("location"),
-                               produced=self.produced_coords("location", self._coords_arg(coord, coords)),
-                               warnings=self.warnings)
-        return trim_to_model(_tilt_codes_as_integers(merged), "locations", self.warnings)
+        if len(new):
+            new["_component"] = [r["pole_comp_name"] if not _is_null(r.get("pole_comp_name")) else comp
+                                 for r, comp in zip(new.to_dict("records"), components)]
+        merged = self._plan("locations", existing, new,
+                            produced=self.produced_coords("location", self._coords_arg(coord, coords)))
+        return _tilt_codes_as_integers(merged)
 
     def _fill_location_extent(self, locations: pd.DataFrame) -> pd.DataFrame:
         """Fill a location's lat_s/lat_n/lon_w/lon_e from its sites where the table does not give them.
@@ -2332,9 +2793,16 @@ class DemagData:
                             # read by earlier builds
                             "step_min_label": columns["label"][c.imin],
                             "step_max_label": columns["label"][c.imax]})
+            if c.origin is not None:             # an imported fit: what it was, and its stored rows
+                payload[-1].update({"origin": c.origin, "use_stored": bool(c.use_stored),
+                                    "difference": c.difference,
+                                    "stored": {str(k): v for k, v in (c.stored or {}).items()}})
         session = {"format": self.SESSION_FORMAT, "version": 2, "software": SOFTWARE_TAG,
                    "directory": self.contribution.directory, "current": current_specimen,
                    "components": payload, "step_flags": self.step_flag_changes()}
+        if self.imported_rows or self.unrefittable_rows:
+            session["imported_rows"] = sorted(list(k) for k in self.imported_rows)
+            session["unrefittable_rows"] = sorted(list(k) for k in self.unrefittable_rows)
         if self.pole_choices:                    # read by builds that know it; others ignore the key
             session["pole_sites"] = {comp: {"included": sorted(inc), "considered": sorted(con)}
                                      for comp, (inc, con) in sorted(self.pole_choices.items())}
@@ -2400,9 +2868,15 @@ class DemagData:
                 imax = self._resolve_bound(spec, c.get("imax"), c.get("max"))
                 if imin is None or imax is None:
                     continue
-                parsed.append(self._make_component(spec.name, str(c.get("name") or "A"), imin, imax,
-                                                   c.get("fit_type", "DE-BFL"), c.get("quality", "g"),
-                                                   _redo_color(c.get("color"))))
+                comp = self._make_component(spec.name, str(c.get("name") or "A"), imin, imax,
+                                            c.get("fit_type", "DE-BFL"), c.get("quality", "g"),
+                                            _redo_color(c.get("color")))
+                if isinstance(c.get("origin"), dict) and isinstance(c.get("stored"), dict):
+                    comp.origin = dict(c["origin"])
+                    comp.stored = {int(k): v for k, v in c["stored"].items()}
+                    comp.use_stored = bool(c.get("use_stored", False))
+                    comp.difference = str(c.get("difference") or "")
+                parsed.append(comp)
             if data.get("components") and not parsed and not flags:
                 raise ValueError("the session holds no fits of specimens in this study")
         except Exception:
@@ -2412,6 +2886,11 @@ class DemagData:
         if flags:
             self._fit_cache.clear()
         self._set_components(parsed, replace)
+        if replace:
+            self.imported_rows, self.unrefittable_rows = set(), set()
+        self.imported_rows.update(tuple(k) for k in data.get("imported_rows", []) or [])
+        self.unrefittable_rows.update(tuple(k) for k in data.get("unrefittable_rows", []) or [])
+        self._stored_cache = None
         choices = data.get("pole_sites")
         if replace:
             self.pole_choices = {}

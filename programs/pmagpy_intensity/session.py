@@ -240,6 +240,10 @@ class Session(param.Parameterized):
                 notes.append(f"the autosave could not be read ({exc}) and was set aside as "
                              f"{os.path.basename(moved)}")
         n, problems = data.import_from_specimens_table()
+        if problems:
+            data.warnings.extend(f"specimens.txt: {p}" for p in problems)
+            notes.append(f"{len(problems)} message{'s' if len(problems) != 1 else ''} about the stored "
+                         "interpretations (Export → Messages)")
         if n:
             if legacy:
                 notes.append(f"{legacy[0]} was not used: the stored interpretations come first, as the legacy "
@@ -636,9 +640,44 @@ class Session(param.Parameterized):
         return out
 
     # ------------------------------------------------------------------ export
+    def export_questions(self, analysts: str = "", levels=("site",), only_accepted: bool = False,
+                         weighted: bool = False) -> list:
+        """What an export with these settings would replace, delete or add beside published rows, before
+        anything is written (:class:`pmagpy_app_magic_tools.magic_project.ExportGroup`); the analyst
+        answers them in :meth:`export_tables` ``choices``. Empty when the export changes no row it was not
+        asked to."""
+        self.data.project.refresh_tables(self.output_dir, ("specimens", "samples", "sites", "locations", "criteria"))
+        warnings = list(self.data.warnings)
+        saved = self.data.export_choices
+        self.data.export_choices, self.data.last_plans = {}, {}
+        try:
+            self.data.merged_specimens_table(analysts, only_accepted)
+            for level in levels:
+                self.data.merged_group_table(level, analysts, weighted)
+            return mp.export_groups(self.data.last_plans.values())
+        finally:
+            self.data.export_choices = saved
+            self.data.warnings[:] = warnings
+
+    def apply_stored_choice(self, use_recomputed: bool) -> int:
+        """Use the recomputed (or the stored) results of the imported interpretations that differ from their
+        stored rows and that the analyst has not changed."""
+        names = [i.specimen for i in self.data.interpretations.values()
+                 if i.difference and not self.data.interpretation_edited(i)]
+        n = self.data.use_stored_values(names, not use_recomputed)
+        if n:
+            self.version += 1
+        return n
+
     def export_tables(self, analysts: str = "", levels=("site",), write_measurements: bool = True,
-                      only_accepted: bool = False, weighted: bool = False) -> list:
+                      only_accepted: bool = False, weighted: bool = False, choices: Optional[dict] = None) -> list:
         """Write the MagIC 3 tables to ``output_dir``; returns the paths written.
+
+        A row is replaced only when this session produced a replacement for it
+        (:func:`pmagpy_app_magic_tools.magic_project.plan_results`); ``choices``
+        answers the questions :meth:`export_questions` lists (``{group name:
+        True to replace}``), and every question left out keeps the rows as
+        they are.
 
         All or nothing (:class:`pmagpy_app_magic_tools.magic_project.StagedExport`): a failure
         part way leaves the output directory as it was. Every file replaced is
@@ -648,6 +687,9 @@ class Session(param.Parameterized):
         directory also receives the source's other tables.
         """
         guard.guard_of(self.data).check(self.directory)
+        choices = dict(choices or {})
+        if "refits" in choices:
+            self.apply_stored_choice(bool(choices["refits"]))
         self.flush_autosave()
         # merge into the tables as they are now, not as they were when the study
         # was opened: PmagPy Directions (or another browser session) may have
@@ -662,14 +704,18 @@ class Session(param.Parameterized):
                                                                      self.data.project.backup_dir_name()),
                                 originals=self._originals() if in_place else False,
                                 keep_protected=in_place and not self._in_working_copy())
-        with stage:
-            self.data.write_specimens(stage.dir, analysts=analysts, only_accepted=only_accepted)
-            for level in levels:
-                self.data.write_group(stage.dir, level=level, analysts=analysts, weighted=weighted)
-            measurements = self.data.write_measurements(stage.dir) if write_measurements else None
-            self.data.write_criteria(stage.dir)
-            self.data.save_session(os.path.join(stage.dir, SESSION_NAME))
-            self.data.write_redo(os.path.join(stage.dir, REDO_NAME))
+        self.data.export_choices = choices
+        try:
+            with stage:
+                self.data.write_specimens(stage.dir, analysts=analysts, only_accepted=only_accepted)
+                for level in levels:
+                    self.data.write_group(stage.dir, level=level, analysts=analysts, weighted=weighted)
+                measurements = self.data.write_measurements(stage.dir) if write_measurements else None
+                self.data.write_criteria(stage.dir)
+                self.data.save_session(os.path.join(stage.dir, SESSION_NAME))
+                self.data.write_redo(os.path.join(stage.dir, REDO_NAME))
+        finally:
+            self.data.export_choices = {}
         written = list(stage.written)
         if stage.protected:
             self.data.warnings.append(mp.protected_message(stage.protected))

@@ -123,14 +123,15 @@ FITS_COLUMNS = ["specimen", "sample", "site", "location", "dir_comp", "dir_tilt_
 
 
 def fits_table(session, coord: int) -> pd.DataFrame:
-    """The session's fits in ``coord`` as the means average them: one row per fit (and per stored-only
-    interpretation), at full precision, in the session's order, with the specimen's sample, site and
+    """The session's fits in ``coord`` as the means average them: one row per fit (and per stored
+    interpretation the means take as published: of a specimen without measurements, that cannot be refit,
+    or whose stored values are chosen over its refit), at full precision, in the session's order, with the specimen's sample, site and
     location, the site's position (``lat``/``lon``), ``dir_type`` ('l' or 'p'), the direction a plane
     mean starts from (``end_dec``/``end_inc``) and whether the fit fails the DE-SPEC criteria."""
     data = session.data
     failing = data.failing_components()
     rows = []
-    for res in data.fit_all(coord):
+    for res in data._fits_for_means(coord):
         spec = data.specimens[res.specimen]
         end_dec, end_inc = data._end_of(res, coord)
         lat, lon = data.site_coords.get(spec.site, (np.nan, np.nan))
