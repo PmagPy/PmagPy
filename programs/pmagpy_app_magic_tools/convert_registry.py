@@ -1157,7 +1157,8 @@ NAMING_FIELDS = ("samp_con", "specnum", "sample_nc_how", "sample_nc_n", "site_nc
                  "samp_name_chars", "samp_num_chars", "site_name_con", "site_name_chars", "site_num_chars")
 #: the fields whose defaults shape the tables: the grouping, the place, what the steps are, the orientation and the units
 SHAPING_FIELDS = NAMING_FIELDS + ("location", "or_con", "codelist", "experiment", "meth_code", "demag", "volume", "actual_volume",
-                                  "norm", "mass_or_vol", "units", "moment_units")
+                                  "norm", "mass_or_vol", "units", "moment_units", "azimuth_declination",
+                                  "bedding_declination", "dec_corr")
 
 
 def _hierarchy(levels: Dict[str, pd.DataFrame]) -> Optional[pd.DataFrame]:
