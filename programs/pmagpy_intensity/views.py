@@ -499,7 +499,8 @@ class SpecimenView:
         self.flag_step = pn.widgets.Button(name="Flag step bad/good", width=160, align="center")
         self.flag_step.on_click(self._flag_step)
         self.notes = pn.pane.HTML("", sizing_mode="stretch_width")
-        self.header = pn.pane.HTML("", sizing_mode="stretch_width")
+        # (it may shrink beside the revert button, so that its items wrap rather than run off the pane)
+        self.header = pn.pane.HTML("", sizing_mode="stretch_width", styles={"min-width": "0", "flex": "1 1 0"})
         self.revert_btn = pn.widgets.Button(name="Revert to published", width=170, visible=False,
                                             description="put the bounds, flag and corrections back as they "
                                                         "were imported from specimens.txt")
@@ -991,7 +992,7 @@ class InterpretationsView(LazyView):
             formatters={"verdict": HTMLTemplateFormatter(template=self.VERDICT_FORMAT),
                         "origin": HTMLTemplateFormatter(template=self.ORIGIN_FORMAT)},
             stylesheets=[TABLE_ROW_CSS, STATS_TABLE_CSS])
-        self.probe = PlotRoom(room_below=40, least_height=self.MIN_ROWS * self.ROW_PX + self.TABLE_CHROME)
+        self.probe = PlotRoom(room_below=72, least_height=self.MIN_ROWS * self.ROW_PX + self.TABLE_CHROME)
         self.probe.on_size(self._on_room)
         self.goto_btn = pn.widgets.Button(name="Go to specimen", button_type="primary", width=150)
         self.flag_btn = pn.widgets.Button(name="Flag interpretations bad", button_type="warning", width=200)
