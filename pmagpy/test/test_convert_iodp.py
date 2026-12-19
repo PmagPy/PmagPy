@@ -14,6 +14,7 @@ conversions, naming conventions, method codes) rather than copied from the
 converter output. Every converter writes into a temporary directory, never
 into data_files.
 """
+import csv
 import os
 import shutil
 import subprocess
@@ -55,6 +56,34 @@ def write_subset(src, dest, keep):
         lines = f.readlines()
     with open(dest, 'w', encoding='utf-8') as f:
         f.writelines([lines[0]] + [line for line in lines[1:] if keep(line)])
+    return dest
+
+
+def add_ccsf_column(src, dest, depth, label, offset=1.5):
+    """
+    Copy an IODP export with a composite depth column added: label, after the
+    column named depth, with that column's depth plus offset (blank where it is
+    blank). Every field is written quoted, as LIMS writes them.
+
+    Args:
+        src (str): input file
+        dest (str): file to write
+        depth (str): label of the depth column (CSF-A) the composite depth follows
+        label (str): label of the composite depth column
+        offset (float): composite depth minus the depth of column depth, m
+
+    Returns:
+        str: dest
+    """
+    with open(src, encoding='utf-8', newline='') as f:
+        rows = list(csv.reader(f))
+    k = rows[0].index(depth)
+    out = [rows[0][:k + 1] + [label] + rows[0][k + 1:]]
+    for row in rows[1:]:
+        depth = '{:.3f}'.format(float(row[k]) + offset) if row[k].strip() else ''
+        out.append(row[:k + 1] + [depth] + row[k + 1:])
+    with open(dest, 'w', encoding='utf-8', newline='') as f:
+        csv.writer(f, quoting=csv.QUOTE_ALL, lineterminator='\n').writerows(out)
     return dest
 
 
@@ -288,13 +317,34 @@ class TestIodpSrm:
         samples = read_table(os.path.join(out, names['samp_file']))
         locations = read_table(os.path.join(out, names['loc_file']))
         assert set(meas.specimen) == set(specimens.specimen)
-        assert len(samples) == raw[['Core', 'Type']].drop_duplicates().shape[0]
-        sites = read_table(os.path.join(out, names['site_file']))
-        assert list(sites.site) == ['312-U1256D']
-        # a hole has no single depth
-        assert not {'core_depth', 'composite_depth'} & set(sites.columns)
+        # each interval is a sample and a site, with the depth CSF-A of the file
+        assert set(samples['sample']) == set(specimens.specimen)
+        sites = read_table(os.path.join(out, names['site_file'])).set_index('site')
+        assert set(sites.index) == set(specimens.specimen)
+        for row in (nrm_row, af_row):
+            site = '{}-{}{}-{}{}_{}{}-{}'.format(row['Exp'], row['Site'], row['Hole'], row['Core'].zfill(3),
+                                                row['Type'], row['Sect'], row['A/W'], row['Offset (cm)'])
+            assert sites.loc[site, 'core_depth'] == pytest.approx(float(row['Depth CSF-A (m)']))
+        assert 'composite_depth' not in sites.columns
         assert list(locations.location) == ['U1256D']
         assert locations.lat_n[0] == pytest.approx(HOLE_LAT)
+
+    def test_composite_depth(self, tmp_path):
+        """a CCSF column of a LIMS section export is the composite depth of each interval"""
+        subset = write_subset(os.path.join(SRM_DIR, 'IODP_Janus_312_U1256.csv'), str(tmp_path / 'janus.csv'),
+                              lambda line: line.startswith('"312","U1256","D","222","R","2",'))
+        add_ccsf_column(subset, str(tmp_path / 'ccsf.csv'), 'Depth CSF-A (m)', 'Depth CCSF-A (m)')
+        out = tmp_path / 'out'
+        out.mkdir()
+        ran, _ = convert.iodp_srm(csv_file='ccsf.csv', input_dir_path=str(tmp_path), dir_path=str(out))
+        assert ran
+        raw = pd.read_csv(subset, dtype=str)
+        sites = read_table(out / 'sites.txt').set_index('site')
+        for _, row in raw.iloc[[0, -1]].iterrows():
+            site = '{}-{}{}-{}{}_{}{}-{}'.format(row['Exp'], row['Site'], row['Hole'], row['Core'].zfill(3),
+                                                row['Type'], row['Sect'], row['A/W'], row['Offset (cm)'])
+            assert sites.loc[site, 'core_depth'] == pytest.approx(float(row['Depth CSF-A (m)']))
+            assert sites.loc[site, 'composite_depth'] == pytest.approx(float(row['Depth CSF-A (m)']) + 1.5)
 
     def test_amp_escaped_headers(self, tmp_path):
         """
@@ -411,6 +461,14 @@ class TestIodpSrm:
             assert rec.dir_inc == pytest.approx(row['Inclination background tray corrected (deg)'])
             assert rec.timestamp == row['Timestamp (UTC)'].replace(' ', 'T') + 'Z'
             assert rec.method_codes.split(':')[0] == ('LT-NO' if row['Demag level (mT)'] == 0 else 'LT-AF-Z')
+        # each interval is a site with the depth of the file
+        sites = read_table(os.path.join(tmp_path, 'sites.txt')).set_index('site')
+        positions = raw.drop_duplicates('Offset (cm)')
+        assert len(sites) == len(positions) == 3
+        for _, row in positions.iterrows():
+            site = '352-U1439C-019R_3A-{}'.format(row['Offset (cm)'])
+            assert sites.loc[site, 'core_depth'] == pytest.approx(row['Depth CSF-A (m)'])
+        assert set(read_table(os.path.join(tmp_path, 'samples.txt'))['sample']) == set(sites.index)
 
     @pytest.mark.parametrize('label, expected', [
         ('Declination background and drift corrected (deg)', 'Declination background & drift corrected (deg)'),
@@ -658,7 +716,13 @@ class TestIodpSamples:
         assert spec.volume == pytest.approx(float(row['Volume (cc)']) * 1e-6)
         site = sites.iloc[0]
         assert site.site == rec['sample']
-        assert site.core_depth == pytest.approx(float(row['Top Depth (m)']))
+        # the Depth Method of the row is CCSF-A: Top Depth (m) is the composite depth
+        assert row['Depth Method'] == 'CCSF-A'
+        assert site.composite_depth == pytest.approx(float(row['Top Depth (m)']))
+        assert np.isnan(site.core_depth)
+        # 318-U1359B-11H-1-W 75/77 names no depth method: 93.95 m is the core depth
+        blank = sites.set_index('site').loc['318-U1359B-011H-1-W-75']
+        assert blank.core_depth == pytest.approx(93.95) and np.isnan(blank.composite_depth)
         assert site.location == 'U1359B'
         assert list(locations.location) == ['U1359B']
         assert locations.expedition_name[0] == 318
@@ -721,14 +785,58 @@ class TestIodpSamples:
         assert {'old-site', '318-U1359B-002H-1-W-40'} <= set(sites.site)
 
     def test_quoted_headers(self, tmp_path):
-        """the composite depth of a LORE export with quoted headers reaches the sites"""
+        """
+        the composite depth (CCSF) of a LORE export with quoted headers reaches
+        the sites; without a CCSF column none is written, CSF-B is not taken
+        """
         ran, _ = convert.iodp_samples('samples_17_5_2019.csv', input_dir_path=U999A_DIR,
                                       output_dir_path=str(tmp_path))
         assert ran
         raw = pd.read_csv(os.path.join(U999A_DIR, 'samples_17_5_2019.csv'))
         sites = read_table(tmp_path / 'sites.txt')
         assert len(sites) == len(raw)
-        assert sites.composite_depth.values == pytest.approx(raw['Top depth CSF-B (m)'].values)
+        assert sites.core_depth.values == pytest.approx(raw['Top depth CSF-A (m)'].values)
+        assert 'composite_depth' not in sites.columns or sites.composite_depth.isna().all()
+        add_ccsf_column(os.path.join(U999A_DIR, 'samples_17_5_2019.csv'), str(tmp_path / 'ccsf.csv'),
+                        'Top depth CSF-A (m)', 'Top depth CCSF-A (m)')
+        out = tmp_path / 'ccsf'
+        out.mkdir()
+        ran, _ = convert.iodp_samples('ccsf.csv', input_dir_path=str(tmp_path), output_dir_path=str(out))
+        assert ran
+        sites = read_table(out / 'sites.txt')
+        assert sites.core_depth.values == pytest.approx(raw['Top depth CSF-A (m)'].values)
+        assert sites.composite_depth.values == pytest.approx(raw['Top depth CSF-A (m)'].values + 1.5)
+
+
+# ---------------------------------------------------------- composite depth
+
+class TestIodpCompositeDepthKey:
+
+    @pytest.mark.parametrize('columns, key, expected, warned', [
+        # the top depth of the CCSF scale, not the bottom, CSF-A or CSF-B
+        (['Top depth CSF-A (m)', 'Top depth CSF-B (m)', 'Bottom depth CCSF-A (m)', 'Top depth CCSF-A (m)'],
+         '', 'Top depth CCSF-A (m)', ''),
+        # a CSF-B column given is a core depth, set aside for the CCSF column
+        (['Depth CSF-A (m)', 'Depth CSF-B (m)', 'Depth CCSF-A (m)'], 'Depth CSF-B (m)', 'Depth CCSF-A (m)',
+         'not a composite depth'),
+        (['Depth CSF-A (m)', 'Depth CSF-B (m)'], 'Depth CSF-B (m)', '', 'not a composite depth'),
+        (['CSF-A Top (m)', 'CSF-B Top (m)'], 'CSF-A Top (m)', '', 'not a composite depth'),
+        # no CCSF column: no composite depth
+        (['Depth CSF-A (m)', 'Depth CSF-B (m)'], '', '', ''),
+        # two CCSF scales: the first, with a warning naming the other, or the one named
+        (['Depth CSF-A (m)', 'Depth CCSF-A (m)', 'Depth CCSF-D (m)'], '', 'Depth CCSF-A (m)', 'Depth CCSF-D (m)'),
+        (['Depth CSF-A (m)', 'Depth CCSF-A (m)', 'Depth CCSF-D (m)'], 'Depth CCSF-D (m)', 'Depth CCSF-D (m)', ''),
+        # a column the file does not have
+        (['Depth CSF-A (m)', 'Depth CCSF-A (m)'], 'Depth MCD (m)', 'Depth CCSF-A (m)', 'no column'),
+    ])
+    def test_column(self, columns, key, expected, warned):
+        """the composite depth is a CCSF column, never CSF-A or CSF-B"""
+        found, warnings = convert.iodp_composite_depth_key(columns, key)
+        assert found == expected
+        if warned:
+            assert any(warned in warning for warning in warnings)
+        else:
+            assert warnings == []
 
 
 # --------------------------------------------------------- the LORE workflow
@@ -758,12 +866,27 @@ class TestIodpSamplesCsv:
         assert list(sites.site) == names
         assert specimens.volume.values == pytest.approx(complete['Volume (cm3)'].values * 1e-6)
         assert sites.core_depth.values == pytest.approx(complete['Top depth CSF-A (m)'].values)
-        assert sites.composite_depth.values == pytest.approx(complete['Top depth CSF-B (m)'].values)
+        # comp_depth_key='Top depth CSF-B (m)' is a core depth of the hole, not a composite depth, and the
+        # file has no CCSF column: no composite depth is written
+        assert sites.composite_depth.isna().all()
         assert list(sites.lat) == pytest.approx([HOLE_LAT] * len(sites))
         assert list(sites.lon) == pytest.approx([HOLE_LON] * len(sites))
         assert list(locations.location) == ['U999A']
         assert locations.lat_s[0] == pytest.approx(HOLE_LAT)
         assert list(locations.fillna('').loc[0, ['age_low', 'age_high', 'age_unit']]) == ['', '', '']
+
+    def test_composite_depth(self, tmp_path):
+        """the CCSF column of a sample export is the composite depth; CSF-A stays the core depth"""
+        add_ccsf_column(os.path.join(U999A_DIR, 'samples_17_5_2019.csv'), str(tmp_path / 'ccsf.csv'),
+                        'Top depth CSF-A (m)', 'Top depth CCSF-A (m)')
+        raw = pd.read_csv(tmp_path / 'ccsf.csv')
+        complete = raw.dropna(subset=['Hole', 'Type', 'Sect', 'Top offset (cm)', 'Top depth CSF-A (m)', 'A/W'])
+        ran, _ = convert.iodp_samples_csv('ccsf.csv', input_dir_path=str(tmp_path), dir_path=str(tmp_path))
+        assert ran
+        sites = read_table(tmp_path / 'sites.txt')
+        assert sites.core_depth.values == pytest.approx(complete['Top depth CSF-A (m)'].values)
+        assert sites.composite_depth.values == pytest.approx(complete['Top depth CCSF-A (m)'].values)
+        assert sites.composite_depth.values == pytest.approx(complete['Top depth CSF-A (m)'].values + 1.5)
 
     def test_keeps_existing_specimens(self, tmp_path):
         """
@@ -859,6 +982,40 @@ class TestIodpDscrLore:
             assert rec.treat_ac_field == pytest.approx(row['Treatment Value'] * 1e-3)
             expected_code = 'LT-AF-Z' if row['Treatment Type'] == 'IN-LINE AF DEMAG' else 'LT-NO'
             assert rec.method_codes.split(':')[0] == expected_code
+
+    def test_offline_treatments_from_the_extended_report(self, lore_out, tmp_path):
+        """
+        the extended report gives the offline treatment of each test in its comments: an ARM
+        (ARM:peak mT:DC mT) given to CUBE9790501 after its AF demagnetization, then measured and
+        demagnetized again. With offline_meas_file the name of meas_file, the offline
+        measurements are written with the others, in the order of measurement
+        """
+        raw = pd.read_csv(os.path.join(U999A_DIR, 'SRM_discrete_data', 'srmdiscrete_17_5_2019.csv'))
+        cube = raw[raw['Text ID'] == 'CUBE9790501']
+        arm = cube.iloc[[0, 2, 4]].copy()
+        arm['Treatment Type'] = ['NRM', 'IN-LINE AF DEMAG', 'IN-LINE AF DEMAG']
+        arm['Treatment Value'] = [0, 10, 20]
+        arm['Test No.'] = [913378351, 913378371, 913378391]
+        arm['Timestamp (UTC)'] = ['2019-03-26 10:00:00', '2019-03-26 10:02:00', '2019-03-26 10:04:00']
+        pd.concat([raw, arm]).to_csv(tmp_path / 'dscr.csv', index=False)
+        extended = pd.DataFrame({'test test_number': list(raw['Test No.']) + list(arm['Test No.']),
+                                 'comments': [''] * len(raw) + ['ARM:100:0.05'] * 3})
+        extended.to_csv(tmp_path / 'ex-srm.csv', index=False)
+        specimens = read_table(os.path.join(lore_out[1], 'specimens.txt'))
+        with open(tmp_path / 'specimens.txt', 'w') as f:
+            f.write('tab\tspecimens\n' + specimens.to_csv(sep='\t', index=False))
+        ran, meas_file = convert.iodp_dscr_lore('dscr.csv', dscr_ex_file='ex-srm.csv', dir_path=str(tmp_path),
+                                                offline_meas_file='measurements.txt')
+        assert ran, meas_file
+        meas = read_table(meas_file)
+        assert len(meas) == len(raw) + 3
+        offline = meas[meas.description.fillna('').str.contains('ARM:100')]
+        assert [code.split(':')[0] for code in offline.method_codes] == ['LT-AF-I', 'LT-AF-Z', 'LT-AF-Z']
+        assert offline.treat_ac_field.iloc[0] == pytest.approx(0.1)
+        assert offline.treat_dc_field.iloc[0] == pytest.approx(5e-5)
+        # the ARM steps come after the steps measured before them
+        assert list(meas.index[meas.description.fillna('').str.contains('ARM:100')]) == [len(raw), len(raw) + 1,
+                                                                                       len(raw) + 2]
 
     def test_depth_plot_of_partly_blank_moments(self, lore_out, tmp_path, capsys):
         """cubes without a moment are plotted with the magnetization, which all have"""
@@ -1092,6 +1249,35 @@ class TestIodpKly4sLore:
         assert (dec1, inc1) == pytest.approx((row['Kmax dec (deg)'], row['Kmax inc (deg)']))
         assert spec.aniso_type == 'AMS'
         assert spec.method_codes == 'LP-X:AE-H:LP-AN-MS'
+        assert spec.aniso_s_unit == 'Normalized by trace'
+
+    def test_diamagnetic_specimen(self, lore_out, tmp_path):
+        """
+        a specimen of negative bulk susceptibility whose LIMS tensor has a trace of +1 is
+        written with its sign (trace -1) and its axes in algebraic order, V1 the least negative
+        """
+        from pmagpy import pmag
+        results, out = lore_out
+        raw = pd.read_csv(os.path.join(U999A_DIR, 'KLY4S_data', 'ex-kappa_17_5_2019.csv'))
+        raw.loc[0, 'Bulk susceptibility(SI)'] = -raw.loc[0, 'Bulk susceptibility(SI)']
+        raw.to_csv(tmp_path / 'kappa.csv', index=False)
+        ran, meas_file = convert.iodp_kly4s_lore('kappa.csv', input_dir_path=str(tmp_path), dir_path=out,
+                                                 meas_out='dia_measurements.txt', spec_out='dia_specimens.txt',
+                                                 spec_infile='specimens.txt', actual_volume=7)
+        assert ran
+        spec = read_table(os.path.join(out, 'dia_specimens.txt')).iloc[0]
+        s_cols = ['K11', 'K22', 'K33', 'K12', 'K23', 'K13']
+        s = np.array([float(v) for v in spec.aniso_s.split(':')])
+        assert s == pytest.approx(-raw.loc[0, ['Normalized tensor ' + c for c in s_cols]].to_numpy(float) /
+                                  raw.loc[0, ['Normalized tensor ' + c for c in s_cols[:3]]].sum(), abs=1e-6)
+        assert spec.aniso_s_unit == 'Normalized by trace'
+        assert spec.description.startswith('diamagnetic')
+        taus = [float(spec['aniso_v{}'.format(i)].split(':')[0]) for i in (1, 2, 3)]
+        assert taus[0] > taus[1] > taus[2] and taus[0] < 0
+        # the least negative axis is the one of least magnitude, the third of the positive tensor
+        dec1, inc1 = (float(v) for v in spec.aniso_v1.split(':')[1:])
+        _, axes = pmag.doseigs(raw.loc[0, ['Normalized tensor ' + c for c in s_cols]].to_numpy(float))
+        assert pmag.angle([dec1, inc1], axes[2])[0] < 0.1
 
 
 class TestIodpSrmLore:
@@ -1146,8 +1332,28 @@ class TestIodpSrmLore:
             expected_code = 'LT-AF-Z' if row['Treatment Type'] == 'IN-LINE AF DEMAG' else 'LT-NO'
             assert rec.method_codes.split(':')[0] == expected_code
         sites = read_table(os.path.join(out, 'srm_arch_sites.txt'))
-        assert sites.composite_depth.iloc[0] == pytest.approx(raw['Depth CSF-B (m)'].iloc[0])
+        assert sites.core_depth.iloc[0] == pytest.approx(raw['Depth CSF-A (m)'].iloc[0])
+        # the file has CSF-A and CSF-B depths and no CCSF: no composite depth
+        assert sites.composite_depth.isna().all()
         assert sites.lat.iloc[0] == pytest.approx(HOLE_LAT)
+
+    def test_composite_depth(self, tmp_path):
+        """
+        the CCSF column of the file is the composite depth, whether named or
+        not; a CSF-B column given as comp_depth_key is set aside
+        """
+        subset = write_subset(SRM_ARCHIVE, str(tmp_path / 'srm.csv'), lambda line: line.startswith(ONE_POSITION))
+        add_ccsf_column(subset, str(tmp_path / 'ccsf.csv'), 'Depth CSF-A (m)', 'Depth CCSF-A (m)')
+        raw = pd.read_csv(subset)
+        for key in ('', 'Depth CCSF-A (m)', 'Depth CSF-B (m)'):
+            out = tmp_path / ('out' + str(len(key)))
+            out.mkdir()
+            ran, _ = convert.iodp_srm_lore('ccsf.csv', input_dir_path=str(tmp_path), dir_path=str(out),
+                                           comp_depth_key=key, noave=True)
+            assert ran
+            sites = read_table(out / 'srm_arch_sites.txt')
+            assert sites.core_depth.iloc[0] == pytest.approx(raw['Depth CSF-A (m)'].iloc[0])
+            assert sites.composite_depth.iloc[0] == pytest.approx(raw['Depth CSF-A (m)'].iloc[0] + 1.5)
 
     def test_older_layout(self, tmp_path):
         """

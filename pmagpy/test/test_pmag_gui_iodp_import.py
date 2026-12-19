@@ -37,7 +37,7 @@ def press_ok(monkeypatch, tmp_path, window, converter, fields):
 
 @pytest.mark.parametrize('file_format, converter, option, default', [
     ('JR6', 'iodp_jr6_lore', 'dc_field', 50e-6),
-    ('SRM section', 'iodp_srm_lore', 'comp_depth_key', 'Depth CSF-B (m)')])
+    ('SRM section', 'iodp_srm_lore', 'comp_depth_key', '')])
 def test_defaults_of_empty_fields(monkeypatch, tmp_path, file_format, converter, option, default):
     """the defaults that the labels of the window give are used when the field is left empty"""
     options = press_ok(monkeypatch, tmp_path, pmag_gui_dialogs.convert_IODP_files_to_MagIC, converter, {

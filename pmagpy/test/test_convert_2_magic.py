@@ -324,7 +324,7 @@ WITH_NAMING_CONVENTION = {
                                         input_dir_path=in_dir('k15_magic')),
     'kly4s': lambda con, out: convert.kly4s('KLY4S_magic_example.dat', samp_con=con, dir_path=out,
                                             input_dir_path=in_dir('kly4s_magic')),
-    'sio': lambda con, out: convert.sio('sio_af_example.dat', samp_con=con, dir_path=out,
+    'sio': lambda con, out: convert.sio('sio_af_example.dat', samp_con=con, dir_path=out, codelist='AF',
                                         input_dir_path=in_dir('sio_magic')),
     'sufar4': lambda con, out: convert.sufar4('sufar4-asc_magic_example.txt', sample_naming_con=con,
                                               dir_path=out, input_dir_path=in_dir('sufar_asc_magic')),

@@ -35,7 +35,8 @@ OPTIONS
     -V [1,2,3] units of IRM field in volts using ASC coil #1,2 or 3
     -spc NUM : specify number of characters to designate a  specimen, default = 0
     -loc LOCNAME : specify location
-    -dc B PHI THETA: dc lab field (in micro tesla) and phi,theta, default is none
+    -dc B [PHI THETA]: dc lab field (in micro tesla) and phi,theta; without PHI THETA the
+          direction is inferred from the pTRMs of the data
           NB: use PHI, THETA = -1 -1 to signal that it changes, i.e. in anisotropy experiment
     -ac B : peak AF field (in mT) for ARM acquisition, default is none
 
@@ -125,8 +126,10 @@ def main():
     if "-dc" in sys.argv:
         ind = sys.argv.index("-dc")
         kwargs['labfield'] = float(sys.argv[ind+1])
-        kwargs['phi'] = float(sys.argv[ind+2])
-        kwargs['theta'] = float(sys.argv[ind+3])
+        try:
+            kwargs['phi'], kwargs['theta'] = float(sys.argv[ind+2]), float(sys.argv[ind+3])
+        except (IndexError, ValueError):
+            pass
     if "-ac" in sys.argv:
         ind = sys.argv.index("-ac")
         kwargs['peakfield'] = sys.argv[ind+1]

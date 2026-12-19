@@ -43,8 +43,9 @@ OPTIONS
          of a name, so longer names are cut and can be shared by specimens)
     -exp EXP: experiment type: Demag [default], PI, ATRM 6, AARM 6 or CR
          (put ATRM 6 and AARM 6 in quotes); see the step labels below
-    -dc B PHI THETA: lab field in microtesla, and its declination and
-         inclination in specimen coordinates (PI, ATRM, AARM, CR)
+    -dc B [PHI THETA]: lab field in microtesla, and its declination and
+         inclination in specimen coordinates (PI, ATRM, AARM, CR); without PHI THETA
+         the direction is inferred from the pTRMs of the data
     -cr RATES: cooling rates in K/min separated by commas, in the order of the
          in-field steps XXX.1, XXX.2, ... (CR)
 
@@ -164,8 +165,10 @@ def main():
     if "-dc" in sys.argv:
         ind = sys.argv.index("-dc")
         kwargs['labfield'] = float(sys.argv[ind+1])
-        kwargs['labfield_phi'] = float(sys.argv[ind+2])
-        kwargs['labfield_theta'] = float(sys.argv[ind+3])
+        try:
+            kwargs['labfield_phi'], kwargs['labfield_theta'] = float(sys.argv[ind+2]), float(sys.argv[ind+3])
+        except (IndexError, ValueError):
+            pass
     if "-cr" in sys.argv:
         ind = sys.argv.index("-cr")
         kwargs['cooling_times_list'] = sys.argv[ind+1]

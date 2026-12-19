@@ -45,9 +45,12 @@ OPTIONS
     -loc LOCNAME : specify location/study name, must have either LOCNAME or SAMPFILE or be a synthetic
     -syn INST TYPE: sets these specimens as synthetics created at institution INST and of type TYPE
     -ins INST : specify which demag instrument was used (e.g, SIO-Suzy or SIO-Odette),default is ""
-    -dc B PHI THETA: dc lab field (in micro tesla) and phi,theta, default is none
+    -dc B [PHI THETA]: dc lab field (in micro tesla) and phi,theta; without PHI THETA the
+          direction is inferred from the pTRMs of the data
           NB: use PHI, THETA = -1 -1 to signal that it changes, i.e. in anisotropy experiment
     -ac B : peak AF field (in mT) for ARM acquisition, default is none
+    -ARM_dc B : DC field (in micro tesla) of the ARM steps of a Shaw experiment (-LP S)
+    -ARM_temp T : temperature (in C) of the total TRM step of a Shaw experiment (-LP S)
     -ncn NCON:  specify naming convention: default is #1 below
     -A: don't average replicate measurements
     -lat: site latitude (will also be used for bounding lattitudes of location)
@@ -156,11 +159,19 @@ def main():
     if "-dc" in sys.argv:
         ind = sys.argv.index("-dc")
         kwargs['labfield'] = float(sys.argv[ind+1])
-        kwargs['phi'] = float(sys.argv[ind+2])
-        kwargs['theta'] = float(sys.argv[ind+3])
+        try:
+            kwargs['phi'], kwargs['theta'] = float(sys.argv[ind+2]), float(sys.argv[ind+3])
+        except (IndexError, ValueError):
+            pass
     if "-ac" in sys.argv:
         ind = sys.argv.index("-ac")
         kwargs['peakfield'] = float(sys.argv[ind+1])
+    if "-ARM_dc" in sys.argv:
+        ind = sys.argv.index("-ARM_dc")
+        kwargs['arm_labfield'] = float(sys.argv[ind+1])
+    if "-ARM_temp" in sys.argv:
+        ind = sys.argv.index("-ARM_temp")
+        kwargs['trm_peakT'] = float(sys.argv[ind+1])
     if "-spc" in sys.argv:
         ind = sys.argv.index("-spc")
         kwargs['specnum'] = int(sys.argv[ind+1])

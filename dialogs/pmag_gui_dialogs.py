@@ -1816,7 +1816,7 @@ class convert_IODP_files_to_MagIC(convert_files_to_MagIC):
         self.bSizer3 = pw.labeled_text_field(pnl, 'Volume in cc, default is the volume in the file(s).')
 
         #---sizer 4 ---
-        self.bSizer4 = pw.labeled_text_field(pnl, 'Depth Key, default is "Depth CSF-B (m)"')
+        self.bSizer4 = pw.labeled_text_field(pnl, 'Composite depth column (CCSF), default is the CCSF column of the file')
 
         #---sizer 5 ---
         self.bSizer5 = pw.choose_file(pnl, 'add', method = self.on_add_samples_button,
@@ -1895,7 +1895,7 @@ class convert_IODP_files_to_MagIC(convert_files_to_MagIC):
         except ValueError:
             pw.simple_warning("You must provide a valid quantity for volume, or no volume")
             return
-        comp_depth_key = self.bSizer4.return_value() or 'Depth CSF-B (m)'
+        comp_depth_key = self.bSizer4.return_value()
         dc_field = self.bSizer4.return_value() or 50e-6
         instrument = self.bSizer4.return_value()
         samp_infile = self.bSizer5.return_value()
@@ -1953,11 +1953,11 @@ class convert_IODP_files_to_MagIC(convert_files_to_MagIC):
     def on_switch_format(self, event):
         fmt = self.bSizer0a.return_value()
         if fmt == "SRM section":
-            self.bSizer0b.static_text.SetLabel("Please provide Depth key and Volume below.\nYou may optionally provide a samples data file.")
+            self.bSizer0b.static_text.SetLabel("Please provide the composite depth column and Volume below.\nYou may optionally provide a samples data file.")
             self.bSizer3.label.SetLabel('Volume in cc, default is the volume in the file(s).')
             self.bSizer3.text_field.Enable()
             self.bSizer3.label.SetForegroundColour(wx.BLACK)
-            self.bSizer4.label.SetLabel('Depth Key, default is "Depth CSF-B (m)"')
+            self.bSizer4.label.SetLabel('Composite depth column (CCSF), default is the CCSF column of the file')
             self.bSizer4.text_field.Enable()
             self.bSizer4.label.SetForegroundColour(wx.BLACK)
         elif fmt == "SRM discrete":

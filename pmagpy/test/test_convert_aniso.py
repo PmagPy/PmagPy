@@ -351,12 +351,31 @@ class TestSMagic:
                                    [0.33455709, 0.33192658, 0.33351630,
                                     -0.00043562, 0.00092779, 0.00105006])
         assert set(specimens['aniso_type']) == {'AMS'}
-        assert set(specimens['specimen']) == {'abcd-efg'}
+        # eight lines without names: eight specimens, numbered after the name given
+        assert list(specimens['specimen']) == ['abcd-efg_{}'.format(n) for n in range(1, 9)]
         samples = read_table(os.path.join(out, 'samples.txt'))
         # one character off the specimen name, then the site name up to the '-'
         assert set(zip(samples['sample'], samples['site'])) == {('abcd-ef', 'abcd')}
         sites = read_table(os.path.join(out, 'sites.txt'))
         assert list(sites['location']) == ['place']
+
+    def test_one_line_without_a_name(self, run, tmp_path):
+        (tmp_path / 'one.s').write_text('0.33455709 0.33192658 0.33351630 -0.00043562 0.00092779 0.00105006\n')
+        out = run('s_magic_one', lambda out: convert.s_magic('one.s', input_dir_path=str(tmp_path), dir_path=out,
+                                                             spec='tg001a1', specnum=1))
+        specimens = read_table(os.path.join(out, 'specimens.txt'))
+        assert list(specimens['specimen']) == ['tg001a1']
+
+    def test_site_name_given_is_used(self, run, tmp_path):
+        """a site name given puts every specimen in it, whatever the naming convention"""
+        (tmp_path / 'named.s').write_text(''.join(
+            '{} 0.334 0.332 0.334 0.0 0.0 0.0\n'.format(name) for name in ('tg001a', 'tg002b')))
+        for sitename, sites in (('', {'tg001', 'tg002'}), ('LS1', {'LS1'})):
+            out = run('s_magic_site', lambda out: convert.s_magic(
+                'named.s', input_dir_path=str(tmp_path), dir_path=out, name_in_file=True, samp_con='1',
+                sitename=sitename))
+            samples = read_table(os.path.join(out, 'samples.txt'))
+            assert set(samples['site']) == sites
 
     def test_coordinates_and_method_codes(self, run):
         """the coordinate system, unit and method codes are written also without sigma"""
@@ -691,6 +710,215 @@ class TestSufar4FiducialMark:
             'block.asc', input_dir_path=str(tmp_path), dir_path=out))
         assert result[0] is False
         assert 'O.P.' in result[1]
+
+
+# ALB2810 of ALB28.asc (Feriozzi et al., Zenodo, https://doi.org/10.5281/zenodo.17975895,
+# CC BY 4.0): a diamagnetic limestone specimen, mean susceptibility -1.890E-06
+SAFYR7_ALB2810 = """ALB2810          ANISOTROPY OF SUSCEPTIBILITY    Program Safyr7
+*******
+
+Azi   125      O.P. :  12   0  12   0                 Nom. vol. 10.00
+
+Dip    71      Demag. fac. :  NO   Holder  10.3E-06   Act. vol.  9.50
+
+
+T1          F1          L1                T2          F2          L2
+
+B0        38/30        0/0                00         0/0         0/0
+
+  Field         Mean      Standard              Tests for anisotropy
+
+  [A/m]         susc.     err. [%]             F        F12        F23
+
+ 400 F1      -1.890E-06    1.4739            2.0        1.7        0.8
+
+
+          Normed principal                     95% confidence angles
+
+          susceptibilities                   Ax1        Ax2        Ax3
+
+  -0.9701     -1.0032     -1.0267           43.9       51.6       28.3
+
++- 0.0104      0.0107      0.0111           28.3       43.8       51.5
+
+           Anisotropy factors (principal values positive)
+
+       L       F       P      Pj           T       U       Q       E
+
+   1.023   1.034   1.058   1.059       0.185  -0.171   0.828   1.011
+
+
+
+                  Principal directions             Normed tensor
+
+Specimen  D          4     267     128       -0.9749  -1.0063  -1.0188
+system    I         16      22      62        0.0048  -0.0070   0.0150
+
+Geograph  D        312      55     152       -1.0106  -1.0006  -0.9887
+system    I         54       9      34        0.0011  -0.0168   0.0201
+
+Paleo 1   D        345     236     129       -0.9919  -1.0103  -0.9978
+system    I         43      19      41        0.0022  -0.0133   0.0232
+
+Tecto 1   D        345     236     129       -0.9919  -1.0103  -0.9978
+system    I         43      19      41        0.0022  -0.0133   0.0232
+"""
+
+
+def test_sufar4_diamagnetic_specimen(tmp_path_factory):
+    """
+    The tensor of a diamagnetic specimen is AGICO's normed tensor / 3 (trace -1), and
+    pmag.doseigs gives the axes AGICO prints, Ax1 the least negative, in each coordinate
+    system; the record says that the specimen is diamagnetic
+    """
+    from pmagpy import pmag
+    out = convert_block(tmp_path_factory, SAFYR7_ALB2810)
+    specimens = read_table(os.path.join(out, 'specimens.txt'))
+    printed = {-1: [(4, 16), (267, 22), (128, 62)], 0: [(312, 54), (55, 9), (152, 34)],
+               100: [(345, 43), (236, 19), (129, 41)]}
+    for tilt_correction, axes in printed.items():
+        row = ams_row(specimens, 'ALB2810', tilt_correction)
+        s = tensor(row['aniso_s'])
+        assert sum(s[:3]) == pytest.approx(-1, abs=0.001)
+        tau, V = pmag.doseigs(s)
+        assert tau[0] > tau[1] > tau[2] and tau[0] < 0
+        for (dec, inc), v in zip(axes, V):
+            assert pmag.angle([dec, inc], v)[0] < 1.5 or pmag.angle([dec, inc], [v[0] + 180, -v[1]])[0] < 1.5
+        assert row['aniso_s_unit'] == 'Normalized by trace'
+        assert row['description'] == (
+            "diamagnetic: mean susceptibility -1.89e-06 SI; tensor normalized by the absolute value of its trace "
+            "(trace -1); principal axes in algebraic order, V1 the least negative susceptibility (AGICO Ax1); "
+            "P, P', L, F, T from the absolute principal values ordered by magnitude, as AGICO prints them")
+
+
+# 4203_Im of ALB42_Im.asc (Feriozzi et al., as above): the out-of-phase susceptibility of a
+# specimen, whose normed principal values have both signs (AGICO norms them by the mean of their
+# absolute values)
+SAFYR7_4203_IM = """4203_Im          ANISOTROPY OF SUSCEPTIBILITY    Program Safyr7
+****
+
+Azi   190      O.P. :  12   0  12   0                 Nom. vol. 10.00
+
+Dip    69      Demag. fac. :  NO   Holder  1.25E-06   Act. vol.  9.00
+
+
+T1          F1          L1                T2          F2          L2
+
+B0        71/30        0/0                00         0/0         0/0
+
+  Field         Mean      Standard              Tests for anisotropy
+
+  [A/m]         susc.     err. [%]             F        F12        F23
+
+ 400 F1      -19.18E-09  143.0579            0.3        0.3        0.1
+
+
+          Normed principal                     95% confidence angles
+
+          susceptibilities                   Ax1        Ax2        Ax3
+
+   0.5781     -0.7494     -1.6725           66.5       73.4       49.1
+
++- 1.1196      0.9830      1.1096           49.2       66.5       73.4
+
+           Anisotropy factors (principal values positive)
+
+       L       F       P      Pj           T       U       Q       E
+
+  -0.771   0.448  -0.346                      -0.180   0.837  -0.581
+
+
+
+                  Principal directions             Normed tensor
+
+Specimen  D        289     189      94       -0.6982  -0.8604  -0.2852
+system    I         51       7      38       -0.1209  -1.0589   0.2369
+
+Geograph  D        154      45     245        0.1527  -1.1928  -0.8036
+system    I          5      74      15       -0.8533   0.2691  -0.0090
+
+Paleo 1   D        152      61     243        0.1879  -0.8172  -1.2144
+system    I          1      45      45       -0.7374   0.4200   0.1931
+
+Tecto 1   D        152      61     243        0.1879  -0.8172  -1.2144
+system    I          1      45      45       -0.7374   0.4200   0.1931
+"""
+
+
+def test_sufar4_mixed_sign_tensor_in_si(tmp_path_factory):
+    """
+    A tensor whose principal values have both signs is written in SI: AGICO's normed tensor
+    times the mean susceptibility over the mean of its normed principal values, so that its
+    trace is three times the mean; the description says so, in every coordinate system
+    """
+    from pmagpy import pmag
+    out = convert_block(tmp_path_factory, SAFYR7_4203_IM)
+    specimens = read_table(os.path.join(out, 'specimens.txt'))
+    normed = np.array([-0.6982, -0.8604, -0.2852, -0.1209, -1.0589, 0.2369])
+    printed = {-1: [(289, 51), (189, 7), (94, 38)], 0: [(154, 5), (45, 74), (245, 15)]}
+    for tilt_correction, axes in printed.items():
+        row = ams_row(specimens, '4203_Im', tilt_correction)
+        assert row['aniso_s_unit'] == 'SI'
+        s = tensor(row['aniso_s'])
+        assert sum(s[:3]) == pytest.approx(3 * -19.18e-9, rel=1e-4)
+        tau, V = pmag.doseigs(s)
+        for (dec, inc), v in zip(axes, V):
+            assert pmag.angle([dec, inc], v)[0] < 1.5 or pmag.angle([dec, inc], [v[0] + 180, -v[1]])[0] < 1.5
+        assert 'principal susceptibilities of both signs' in row['description']
+        assert 'tensor in SI, not normalized' in row['description']
+    np.testing.assert_allclose(tensor(ams_row(specimens, '4203_Im', -1)['aniso_s']),
+                               normed * -19.18e-9 / (normed[:3].sum() / 3), rtol=1e-5)
+    assert np.linalg.eigvalsh(tensor_matrix(tensor(ams_row(specimens, '4203_Im', -1)['aniso_s']))) \
+        == pytest.approx(np.array([-1.6725, -0.7494, 0.5781]) * -19.18e-9 / (normed[:3].sum() / 3), rel=2e-3)
+
+
+def test_k15_diamagnetic_specimen(tmp_path):
+    """
+    Negative susceptibilities give a tensor of trace -1 whose first axis is the least negative:
+    the third axis of the same susceptibilities with their sign reversed
+    """
+    from pmagpy import pmag
+    values = np.array(TestK15.TR245F)
+    for name, sign in (('pos', 1), ('neg', -1)):
+        lines = ['{} 80 -46 204 25'.format(name)] + [' '.join(str(sign * v) for v in values[i:i + 5])
+                                                     for i in (0, 5, 10)]
+        (tmp_path / (name + '.k15')).write_text('\n'.join(lines) + '\n')
+        out = tmp_path / (name + '_out')
+        out.mkdir()
+        assert convert.k15(name + '.k15', input_dir_path=str(tmp_path), dir_path=str(out))[0]
+    pos = read_table(str(tmp_path / 'pos_out' / 'specimens.txt'))
+    neg = read_table(str(tmp_path / 'neg_out' / 'specimens.txt'))
+    for tilt_correction in (-1, 0, 100):
+        p, n = ams_row(pos, 'pos', tilt_correction), ams_row(neg, 'neg', tilt_correction)
+        np.testing.assert_allclose(tensor(n['aniso_s']), -tensor(p['aniso_s']), atol=1e-9)
+        assert n['aniso_s_unit'] == 'Normalized by trace'
+        assert n['description'].startswith('diamagnetic: mean susceptibility -0.0009987 SI')
+        tau_p, V_p = pmag.doseigs(tensor(p['aniso_s']))
+        tau_n, V_n = pmag.doseigs(tensor(n['aniso_s']))
+        np.testing.assert_allclose(tau_n, -np.array(tau_p)[::-1], atol=1e-6)
+        assert pmag.angle(V_n[0], V_p[2])[0] < 1e-3
+    assert ams_row(neg, 'neg', -1)['aniso_s_mean'] == pytest.approx(-np.mean(values) * 1e-6)
+
+
+def test_kly4s_diamagnetic_specimen(tmp_path):
+    """
+    A KLY4S line of negative bulk susceptibility whose tensor was divided by the signed trace
+    (trace +1) is written with its sign, trace -1
+    """
+    from pmagpy import pmag
+    line = open(os.path.join(in_dir('kly4s_magic'), 'KLY4S_magic_example.dat')).readline().split()
+    line[8] = '-' + line[8]
+    (tmp_path / 'dia.dat').write_text(' '.join(line) + '\n')
+    out = tmp_path / 'out'
+    out.mkdir()
+    assert convert.kly4s('dia.dat', input_dir_path=str(tmp_path), dir_path=str(out))[0]
+    row = ams_row(read_table(str(out / 'specimens.txt')), line[0], -1)
+    s = [0.3415264, 0.3403534, 0.3181202, -0.0006608, 0.0000948, 0.0023186]
+    np.testing.assert_allclose(tensor(row['aniso_s']), -np.array(s), atol=1e-9)
+    assert row['aniso_s_unit'] == 'Normalized by trace'
+    assert row['description'].startswith('diamagnetic: mean susceptibility -0.0001267 SI')
+    tau, V = pmag.doseigs(tensor(row['aniso_s']))
+    assert tau[0] > tau[1] > tau[2] and tau[0] < 0
 
 
 def test_sufar4_orientation_convention(tmp_path_factory):
