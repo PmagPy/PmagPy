@@ -807,7 +807,7 @@ class TestAdvice:
             ("Steps labelled with a number alone", "stop: the file does not give their type")]
         # a form's values hold the defaults too: what was set by hand is told apart
         values = {f.name: f.default for f in fmt.fields}
-        assert [label for label, _ in reg.defaults_used(fmt, values, given={"samp_con", "volume", "meth_code"})] == [
+        assert [label for label, _ in reg.defaults_used(fmt, values, given={"samp_con", "volume", "unlabelled_steps"})] == [
             "Location name", "Specimen characters"]
 
 
@@ -1118,3 +1118,100 @@ class TestTheFormsQuestions:
         assert reg.tables_written(reg.FORMATS["orient"]) == ["samples", "sites"]
         assert reg.tables_written(reg.FORMATS["azdip"]) == ["samples"]
         assert reg.tables_written(reg.FORMATS["cit"]) == ["measurements", "specimens", "samples", "sites", "locations"]
+
+
+# ----- companion files and protocols the converters read now ----------------------------------------
+
+class TestCompanionFiles:
+    def test_kly4s_reads_the_azdip_file_beside_it(self, tmp_path):
+        """the AzDip file beside a KLY4S file gives the sample orientations (convention 5: dip = plunge − 90)"""
+        folder = tmp_path / "in"
+        folder.mkdir()
+        shutil.copy(example_path("kly4s_magic/KLY4S_magic_example.dat"), folder / "kly4s.dat")
+        (folder / "azdip.txt").write_text("318-U1359B-011H-1-W-75  120.0  30.0  40.0  10.0\n"
+                                          "318-U1359B-011H-2-W-76  200.0  20.0  40.0  10.0\n"
+                                          "318-U1359B-011H-3-W-77  210.0  25.0  60.0  12.0\n")
+        fmt = reg.FORMATS["kly4s"]
+        result = reg.convert_files(fmt, [str(folder / "kly4s.dat")], {}, str(tmp_path / "out"))
+        assert result.ok, result.log
+        assert "AzDip file beside it: azdip.txt" in result.log
+        samples = read_table(tmp_path / "out" / "samples.txt").set_index("sample")
+        row = samples.loc["318-U1359B-011H-1-W-75"]
+        assert (float(row["azimuth"]), float(row["dip"])) == (120.0, -60.0)
+        assert (float(row["bed_dip_direction"]), float(row["bed_dip"])) == (130.0, 10.0)
+        # asked not to, it reads none
+        result = reg.convert_files(fmt, [str(folder / "kly4s.dat")], {"azdip_infile": False}, str(tmp_path / "none"))
+        samples = read_table(tmp_path / "none" / "samples.txt")
+        assert "azimuth" not in samples or (samples["azimuth"] == "").all()
+
+    def test_iodp_discrete_reads_the_extended_report_beside_it(self, tmp_path):
+        """the extended report gives an ARM (100 mT, 50 μT) given offline: its steps are in the measurements"""
+        d = str(tmp_path)
+        rel, values = reg.FORMATS["iodp_samples"].examples[0]
+        assert reg.convert_files(reg.FORMATS["iodp_samples"], [example_path(rel)], values, d).ok
+        raw = pd.read_csv(example_path(reg.FORMATS["iodp_dscr"].examples[0][0]))
+        cube = raw[raw["Text ID"] == "CUBE9790501"]
+        arm = cube.iloc[[0, 2, 4]].copy()
+        arm["Treatment Type"] = ["NRM", "IN-LINE AF DEMAG", "IN-LINE AF DEMAG"]
+        arm["Treatment Value"] = [0, 10, 20]
+        arm["Test No."] = [913378351, 913378371, 913378391]
+        arm["Timestamp (UTC)"] = ["2019-03-26 10:00:00", "2019-03-26 10:02:00", "2019-03-26 10:04:00"]
+        folder = tmp_path / "lore"
+        folder.mkdir()
+        pd.concat([raw, arm]).to_csv(folder / "srmdiscrete.csv", index=False)
+        pd.DataFrame({"test test_number": list(raw["Test No."]) + list(arm["Test No."]),
+                      "comments": [""] * len(raw) + ["ARM:100:0.05"] * 3}).to_csv(folder / "ex-srm.csv", index=False)
+        result = reg.convert_files(reg.FORMATS["iodp_dscr"], [str(folder / "srmdiscrete.csv")], {}, d, append=True)
+        assert result.ok, result.log
+        assert "extended report beside it: ex-srm.csv" in result.log
+        meas = read_table(tmp_path / "measurements.txt")
+        assert len(meas) == len(raw) + 3
+        assert (meas["method_codes"].str.startswith("LT-AF-I")).sum() == 1
+
+    def test_starmac_files_are_recognised(self):
+        key, roles, certain = reg.recognise_files(["24QLL_Burgos.txt", "24QLL_Rennes.txt", "README.md"],
+                                                  example_path("starmac_magic"))
+        assert key == "starmac" and certain and sorted(roles) == ["24QLL_Burgos.txt", "24QLL_Rennes.txt"]
+
+
+class TestProtocols:
+    def test_sio_af_with_thermal_from_files_that_give_each_unit(self, tmp_path):
+        """the newest SIO format gives each step's unit: AF with thermal is read, step by step"""
+        (tmp_path / "both.dat").write_text("".join(
+            f"ab1a {treat} 0.2 {moment} 10.0 45.0 11/09/15;15:41;{unit};0.000;microT;shelby;G34; 1\n"
+            for treat, moment, unit in [("0.00", "1.0E-2", "mT"), ("20.00", "8.0E-3", "mT"),
+                                        ("300.00", "5.0E-3", "C")]))
+        result = reg.convert_files(reg.FORMATS["sio"], [str(tmp_path / "both.dat")], {"codelist": ["AF", "T"]},
+                                   str(tmp_path / "out"))
+        assert result.ok, result.message
+        codes = read_table(tmp_path / "out" / "measurements.txt")["method_codes"].str.split(":").str[0]
+        assert list(codes) == ["LT-NO", "LT-AF-Z", "LT-T-Z"]
+
+    def test_sio_shaw_asks_for_its_fields(self):
+        fmt = reg.FORMATS["sio"]
+        shaw = {f.name for f in fmt.fields if reg.applies(fmt, f, {"codelist": ["S"]})}
+        assert {"labfield", "peakfield", "arm_labfield", "trm_peakT"} <= shaw
+        assert not {"arm_labfield", "trm_peakT"} & {f.name for f in fmt.fields
+                                                     if reg.applies(fmt, f, {"codelist": ["T"]})}
+        kwargs = reg.build_kwargs(fmt, {"codelist": ["S"], "labfield": 40, "peakfield": 100, "arm_labfield": 50,
+                                        "trm_peakT": 600}, "/x/shaw.dat", "/out")
+        assert (kwargs["arm_labfield"], kwargs["trm_peakT"]) == (50.0, 600.0)
+
+    def test_jr6_unlabelled_steps_and_orientation_codes_are_apart(self):
+        fmt = reg.FORMATS["jr6_jr6"]
+        kwargs = reg.build_kwargs(fmt, {"unlabelled_steps": "AF", "meth_code": ["SO-SUN"]}, "/x/a.jr6", "/out")
+        assert (kwargs["step_type"], kwargs["meth_code"]) == ("AF", "SO-SUN")
+
+    def test_tdt_direction_left_blank_is_inferred(self, tmp_path):
+        result = reg.convert_files(reg.FORMATS["tdt"], [example_path("tdt_magic/garrotxa")], {}, str(tmp_path))
+        assert result.ok, result.message
+        meas = read_table(tmp_path / "measurements.txt")
+        infield = meas[meas["method_codes"].str.startswith("LT-T-I")]
+        assert set(zip(infield["treat_dc_field_phi"], infield["treat_dc_field_theta"])) == {("0", "-90")}
+
+    def test_s_magic_site_name(self, tmp_path):
+        rel, values = reg.FORMATS["s_magic"].examples[0]
+        result = reg.convert_files(reg.FORMATS["s_magic"], [example_path(rel)], {"sitename": "LS1"}, str(tmp_path))
+        assert result.ok, result.message
+        assert set(read_table(tmp_path / "samples.txt")["site"]) == {"LS1"}
+        assert read_table(tmp_path / "specimens.txt")["specimen"].nunique() == 8
