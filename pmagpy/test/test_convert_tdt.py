@@ -353,6 +353,24 @@ class TestTdtRows(unittest.TestCase):
         self.assertFalse(res)
         self.assertIn('moment_units', message)
 
+    def test_unreadable_file_left_out(self):
+        """a file that cannot be read is left out with a warning, and the other files are converted"""
+        good = HEADER + '\n'.join('AB1\t' + '\t'.join(s) for s in STEPS) + '\n'
+        bad = HEADER + 'AB2\tNRM\t1.0\t10\t40\n'
+        res, df, printed = _convert_text({'AB1.tdt': good, 'AB2.tdt': bad})
+        self.assertTrue(res, df)
+        self.assertEqual(sorted(df['specimen'].unique()), ['AB1'])
+        self.assertIn('AB2.tdt: data row not understood', printed)
+        self.assertIn('the file is left out', printed)
+
+    def test_specimen_name_choice_as_text(self):
+        """spec_name_con given as the text '1' or '2', as a form gives it"""
+        text = HEADER + '\n'.join('AB1\t' + '\t'.join(s) for s in STEPS) + '\n'
+        res, df, _ = _convert_text({'file_name.tdt': text}, spec_name_con='1')
+        self.assertEqual(sorted(df['specimen'].unique()), ['AB1'])
+        res, df, _ = _convert_text({'file_name.tdt': text}, spec_name_con='2')
+        self.assertEqual(sorted(df['specimen'].unique()), ['file_name'])
+
     def test_specimen_in_two_files(self):
         text = HEADER + '\n'.join('AB1\t' + '\t'.join(s) for s in STEPS) + '\n'
         res, df, printed = _convert_text({'AB1.tdt': text, 'AB1_copy.tdt': text})
