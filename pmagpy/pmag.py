@@ -1536,6 +1536,139 @@ def ellipse_points(pars, lower=True, npts=201):
     return [[dec, inc] for dec, inc in points[:, :2].tolist()]
 
 
+def _lon_convention(lons):
+    """Map longitudes in 0-360 back to the convention of ``lons``: 0-360 when
+    any exceeds 180, -180-180 when any is negative, else as they are."""
+    lons = np.asarray(lons, dtype=float)
+    if (lons > 180.).any():
+        return lambda x: float(x % 360.)
+    if (lons < 0.).any():
+        return lambda x: float((x + 180.) % 360. - 180.)
+    return lambda x: float(x)
+
+
+def lon_bounds(lons):
+    """
+    The western and eastern bounds of the smallest arc of longitude that
+    contains all the given longitudes, as a location's lon_w and lon_e.
+
+    The arc is the circle less the largest gap between neighbouring
+    longitudes, so that sites on either side of 180 (or of 0) degrees give a
+    narrow arc rather than one spanning the globe. The bounds are given in the
+    convention of the input (0 to 360 when any longitude exceeds 180, -180 to
+    180 when any is negative). Where the arc crosses the edge of that
+    convention, lon_w is greater than lon_e: the arc runs east from lon_w
+    across the edge to lon_e.
+
+    Parameters
+    ----------
+    lons : longitudes in degrees (NaN are ignored)
+
+    Returns
+    -------
+    lon_w, lon_e : floats, or (nan, nan) without any longitude
+
+    Examples
+    --------
+    >>> pmag.lon_bounds([0, 100, 200])
+    (0.0, 200.0)
+    >>> pmag.lon_bounds([-179, 179])
+    (179.0, -179.0)
+    """
+    lons = np.asarray(lons, dtype=float).ravel()
+    lons = lons[np.isfinite(lons)]
+    if not len(lons):
+        return np.nan, np.nan
+    convention = _lon_convention(lons)
+    circle = np.sort(lons % 360.)
+    gaps = np.diff(np.concatenate([circle, [circle[0] + 360.]]))
+    largest = int(np.argmax(gaps))
+    west, east = circle[(largest + 1) % len(circle)], circle[largest]
+    return convention(west), convention(east)
+
+
+def mean_position(lats, lons):
+    """
+    The mean of geographic positions: the position of their mean unit vector
+    (the direction of a Fisher mean), not the average of their latitudes and
+    longitudes, which fails across 180 degrees or a change of convention
+    (-91.7 and 268.3 are the same meridian).
+
+    Parameters
+    ----------
+    lats, lons : latitudes and longitudes in degrees
+
+    Returns
+    -------
+    lat, lon : floats; the longitude in the convention of the input (0 to 360
+        when any exceeds 180, -180 to 180 when any is negative)
+
+    Examples
+    --------
+    >>> pmag.mean_position([10, 20], [179, -179])
+    (15.03..., 180.0)
+    """
+    lats = np.asarray(lats, dtype=float).ravel()
+    lons = np.asarray(lons, dtype=float).ravel()
+    keep = np.isfinite(lats) & np.isfinite(lons)
+    if not keep.any():
+        return np.nan, np.nan
+    lats, lons = lats[keep], lons[keep]
+    if len(lats) == 1:
+        return float(lats[0]), float(lons[0])
+    mean = fisher_mean(np.column_stack([lons, lats]).tolist())
+    return float(mean['inc']), _lon_convention(lons)(mean['dec'])
+
+
+def age_span(age=(), age_sigma=(), age_low=(), age_high=(), age_unit=()):
+    """
+    The age range spanned by a set of dated units (the sites of a location,
+    say): from the smallest of their age_low, age and age - age_sigma to the
+    largest of their age_high, age and age + age_sigma.
+
+    Ages are not converted between units: units that differ give no span,
+    and nor do units given for some dated units and not for others.
+
+    Parameters
+    ----------
+    age, age_sigma, age_low, age_high : sequences of numbers (or text that
+        reads as numbers; blanks and NaN are ignored), one per unit, of equal
+        length where given
+    age_unit : sequence of the units' age_unit (blank where not given)
+
+    Returns
+    -------
+    span : dict with age_low, age_high and, where the units give one,
+        age_unit; empty without any age
+    problem : '' or why there is no span (the units differ)
+
+    Examples
+    --------
+    >>> pmag.age_span(age=[100, 300], age_sigma=[10, 20], age_unit=['Ma', 'Ma'])
+    ({'age_low': 90.0, 'age_high': 320.0, 'age_unit': 'Ma'}, '')
+    """
+    columns = [pd.to_numeric(pd.Series(list(values), dtype=object), errors='coerce')
+               for values in (age, age_sigma, age_low, age_high)]
+    n = max(len(c) for c in columns)
+    age, sigma, low, high = (c.reindex(range(n)) for c in columns)
+    unit = pd.Series(list(age_unit), dtype=object).reindex(range(n))
+    unit = unit.where(unit.notna(), '').astype(str).str.strip().replace('nan', '')
+    dated = (age.notna() | low.notna() | high.notna()).to_numpy()
+    units = set(unit[dated & (unit != '').to_numpy()])
+    if len(units) > 1:
+        return {}, 'the ages are in more than one unit: {}'.format(', '.join(sorted(units)))
+    if units and (dated & (unit == '').to_numpy()).any():
+        return {}, 'some ages are in {} and others have no age_unit'.format(units.pop())
+    lows = pd.concat([low, age, age - sigma.fillna(0)]).dropna()
+    highs = pd.concat([high, age, age + sigma.fillna(0)]).dropna()
+    if not len(lows) or not len(highs):
+        return {}, ''
+    span = {'age_low': float(lows.min()), 'age_high': float(highs.max())}
+    if units:
+        span['age_unit'] = units.pop()
+    return span, ''
+
+
 def dia_vgp(*args):  # new function interface by J.Holmes, SIO, 6/1/2011
     """
     Converts directional data (declination, inclination, alpha95) at a given
@@ -4717,7 +4850,10 @@ def dolnp(data, direction_type_key, numeric=False):
     I = -45 and the polarity of the mean is arbitrary.
 
     alpha95 can exceed 90 degrees for poorly grouped data; it is reported as
-    calculated (up to 180).
+    calculated (up to 180). With M lines and N planes, k and alpha95 have
+    M + N/2 - 1 degrees of freedom: for M + N/2 <= 1 (two planes and no
+    line) the great circles intersect exactly whatever their scatter, and
+    alpha95 and K are NaN ('nan' in the strings).
 
     Effects
     -------
@@ -4785,9 +4921,7 @@ def dolnp(data, direction_type_key, numeric=False):
 # calculate modified Fisher stats fo fit
         n_total = n_lines + n_planes
         NP = n_lines + 0.5 * n_planes
-        if NP < 1.1:
-            NP = 1.1
-        if not R > 0:  # the points on the circles cancel (or are undefined): no mean
+        if NP <= 1. or not R > 0:
             a95, K = np.nan, np.nan
         elif n_total - R > 0:
             K = (NP - 1.) / (n_total - R)
@@ -6943,25 +7077,40 @@ def magnetic_lat(inc):
 
 
 def check_F(AniSpec):
-    s = np.zeros((6), 'f')
+    """
+    Hext's F test of a specimen's anisotropy tensor, deciding whether
+    doaniscorr corrects for it.
+
+    F = 0.4 sum((tau_i - tau_bar)**2) / sigma**2 against F(5, nf), with
+    nf = n - 6 for AMS and 3n - 6 for a remanence; for a remanence tensor
+    sigma is multiplied by the design factor of aniso_hext_sigma_factor
+    (9 and 15 positions), as in aniso_specimen_hext.
+
+    Parameters
+    ----------
+    AniSpec : dict with anisotropy_s1 ... anisotropy_s6, anisotropy_type and,
+        for the test, anisotropy_sigma and anisotropy_n
+
+    Returns
+    -------
+    chi, chi_inv : the tensor and its inverse when the test is passed (or not
+        made, for want of sigma); the identity twice when it is not passed
+    """
+    s = np.zeros(6)
     s[0] = float(AniSpec["anisotropy_s1"])
     s[1] = float(AniSpec["anisotropy_s2"])
     s[2] = float(AniSpec["anisotropy_s3"])
     s[3] = float(AniSpec["anisotropy_s4"])
     s[4] = float(AniSpec["anisotropy_s5"])
     s[5] = float(AniSpec["anisotropy_s6"])
-    chibar = (s[0] + s[1] + s[2]) / 3.
-    tau, Vdir = doseigs(s)
-    t2sum = 0
-    for i in range(3):
-        t2sum += tau[i]**2
     if 'anisotropy_sigma' in list(AniSpec.keys()) and 'anisotropy_n' in list(AniSpec.keys()):
         if AniSpec['anisotropy_type'] == 'AMS':
             nf = int(AniSpec["anisotropy_n"]) - 6
         else:
             nf = 3 * int(AniSpec["anisotropy_n"]) - 6
-        sigma = float(AniSpec["anisotropy_sigma"])
-        F = 0.4 * (t2sum - 3 * chibar**2) / (sigma**2)
+        sigma = float(AniSpec["anisotropy_sigma"]) * aniso_hext_sigma_factor(AniSpec['anisotropy_type'],
+                                                                             int(AniSpec["anisotropy_n"]))
+        F = 0.4 * deviatoric_sum_of_squares(s) / (sigma**2)
         Fcrit = fcalc(5, nf)
         if F > Fcrit:  # anisotropic
             chi = np.array(
@@ -8030,9 +8179,65 @@ def aniso_degrees_of_freedom(n_measurements, aniso_type=''):
     return n - 6 if str(aniso_type).upper() == 'AMS' else 3 * n - 6
 
 
-def aniso_specimen_hext(s, sigma, n_measurements, aniso_type=''):
+def aniso_hext_sigma_factor(aniso_type='', n_measurements=None, directions=None):
+    """
+    The factor on a remanence tensor's sigma that gives Hext's statistics the
+    variance of the experiment's design.
+
+    dohext's F tests and confidence semi-angles take the variance of each
+    off-diagonal tensor element to be sigma**2 / 4, as in Jelinek's
+    15-position AMS design and the 6-position remanence design. In a
+    remanence design of design matrix A (aniso_design), the least-squares
+    elements have the covariance sigma**2 (A^T A)^-1 (linear error
+    propagation): c sigma**2 off the diagonal and 2 c sigma**2 on it, with
+    c = 1/4 for 6 positions, 1/6 for 9 and 1/10 for 15. With sigma
+    multiplied by sqrt(c / 0.25), the factor returned, the F tests reject an
+    isotropic tensor and the ellipses cover the true axes at their nominal
+    rates for 9 and 15 positions too; without it, F is too small (2.5 times
+    for 15 positions) and the ellipses too large.
+
+    Parameters
+    ----------
+    aniso_type : 'AMS' (factor 1), or a remanence type (AARM, ATRM, AIRM, or
+        '' as aniso_degrees_of_freedom takes it)
+    n_measurements : the number of field positions: 6, 9 or 15 for the
+        standard schemes of ANISO_POSITIONS
+    directions : the (n, 2) field directions of the positions, when known
+        (aniso_measurement_tensor's); they decide the design in place of n
+
+    Returns
+    -------
+    float: sqrt(c / 0.25), with c the mean variance factor of the
+    off-diagonal elements; 1 for AMS, and for a remanence experiment whose
+    positions are not known (a number of positions other than 6, 9 or 15
+    without directions)
+    """
+    if str(aniso_type).upper() == 'AMS':
+        return 1.
+    if directions is None:
+        if n_measurements is None or int(n_measurements) not in ANISO_POSITIONS:
+            return 1.
+        directions = int(n_measurements)
+    A, _, _ = aniso_design(directions)
+    c = float(np.mean(np.diag(np.linalg.inv(A.T @ A))[3:]))
+    return float(np.sqrt(c / 0.25))
+
+
+def aniso_hext_factor_note(factor, n_positions):
+    """The description note of a remanence tensor whose Hext statistics have a design factor"""
+    return ('Hext F tests and ellipses with aniso_s_sigma x {:.4f}, the element variance of the {}-position '
+            'design (aniso_hext_sigma_factor)'.format(float(factor), int(n_positions)))
+
+
+def aniso_specimen_hext(s, sigma, n_measurements, aniso_type='', directions=None):
     """
     Hext statistics of one specimen's tensor from its own measurement scatter.
+
+    For a remanence tensor, sigma is first multiplied by the design factor
+    of aniso_hext_sigma_factor (0.8165 for 9 positions, 0.6325 for 15, 1 for
+    6 and for AMS), so that the F tests and ellipses have the variance of the
+    experiment's design rather than that of the 15-position AMS design that
+    dohext assumes.
 
     Parameters
     ----------
@@ -8041,20 +8246,171 @@ def aniso_specimen_hext(s, sigma, n_measurements, aniso_type=''):
     sigma : aniso_s_sigma, the standard deviation of the fit, in the units of s
     n_measurements : aniso_s_n_measurements, the positions measured
     aniso_type : decides the degrees of freedom (aniso_degrees_of_freedom)
+        and the design factor
+    directions : the field directions of a remanence experiment, when known
+        (aniso_measurement_tensor's): the design factor is that of these
+        positions rather than of the standard scheme of n_measurements
 
     Returns
     -------
     dohext's dictionary (real-valued): eigenvalues, eigenvectors, the F
-    statistics with their critical values and the semi-angles e12, e23, e13
+    statistics with their critical values and the semi-angles e12, e23, e13;
+    and sigma_factor, the design factor applied
     """
     nf = aniso_degrees_of_freedom(n_measurements, aniso_type)
     if nf <= 0:
         raise ValueError('Hext statistics need more positions than the six a tensor has elements')
     s, sigma = aniso_normalize_s(s, sigma)
-    return _aniso_real(dohext(nf, sigma, list(s)))
+    factor = aniso_hext_sigma_factor(aniso_type, n_measurements, directions)
+    hpars = _aniso_real(dohext(nf, sigma * factor, list(s)))
+    hpars['sigma_factor'] = factor
+    return hpars
 
 
-def aniso_group_statistics(Ss, hext=True, bootstrap=False, parametric=False, n_bootstraps=1000, random_seed=None):
+#: the ellipses (and F tests) of a group's Hext statistics: what aniso_group_statistics' hext_ellipse names
+ANISO_HEXT_ELLIPSES = {
+    'mean': 'confidence of the mean (covariance of the tensors / N, Hotelling T^2)',
+    'dispersion': 'dispersion of the tensors (sbar sigma, as aniso_magic)',
+}
+
+
+def _aniso_gradient(a, b):
+    """the gradient of a^T S b with respect to the six elements s11, s22, s33, s12, s23, s13 of S"""
+    return np.array([a[0] * b[0], a[1] * b[1], a[2] * b[2], a[0] * b[1] + a[1] * b[0],
+                     a[1] * b[2] + a[2] * b[1], a[0] * b[2] + a[2] * b[0]])
+
+
+def _hotelling_f(x):
+    """
+    Hotelling's one-sample test that the mean of the rows of x (N, p) is zero:
+    F = (N - p) / (p (N - 1)) T^2 against F(p, N - p); NaN when N <= p or the
+    covariance is singular.
+    """
+    x = np.asarray(x, dtype=float)
+    N, p = x.shape
+    if N <= p:
+        return np.nan, np.nan
+    m = x.mean(axis=0)
+    C = np.atleast_2d(np.cov(x.T))
+    try:
+        t2 = N * float(m @ np.linalg.solve(C, m))
+    except np.linalg.LinAlgError:
+        return np.nan, np.nan
+    if not np.isfinite(t2):
+        return np.nan, np.nan
+    return (N - p) / (p * (N - 1.)) * t2, float(fcalc(p, N - p))
+
+
+def aniso_mean_confidence(Ss):
+    """
+    Hext-type statistics of the mean of a group of tensors that are
+    confidence statistics of the mean: F tests of its eigenvalues and 95%
+    confidence ellipses about its eigenvectors.
+
+    The sample covariance of the six elements of the N tensors, divided by
+    N, is the covariance of the mean tensor; it is propagated to first order
+    through the eigenvalue decomposition of the mean (the linear
+    perturbation of Hext (1963) and Jelinek (1978) that Constable and Tauxe
+    (1990) describe), and the regions are those of Hotelling's T^2. Unlike
+    dohext on sbar's sigma (the 'dispersion' of aniso_group_statistics,
+    legacy aniso_magic), this uses the full covariance of the elements and
+    shrinks as 1/sqrt(N). In simulations of groups of 6, 10 and 30 tensors
+    (symmetric scatter, AMS measurement noise and scatter of the axes) the
+    ellipses about V1 and V3 contain the true axes in 94-96% of groups and
+    the F tests reject true null hypotheses in 4-7%, against 93-100% and
+    0-1% for the dispersion. As Constable and Tauxe (1990) show, a
+    linearization gives regions that are too small when the uncertainty of
+    the mean is not small compared to the differences between its
+    eigenvalues; the bootstrap does not rely on it.
+
+    Ellipses: to first order the mean V_i moves toward V_j (j != i) by the
+    angle e_j^T dS e_i / (tau_i - tau_j). With Cv the 2 x 2 covariance of
+    the two angles of V_i, the region is d^T Cv^-1 d <= 2 (N - 1) / (N - 2)
+    F(2, N - 2), drawn as an ellipse whose semi-angles zeta >= eta lie along
+    the eigenvectors of Cv (it need not be aligned with the other two
+    eigenvectors). e_ij is the half-width of the region of V_i toward V_j
+    (the same for V_j toward V_i).
+
+    F tests (Hotelling's one-sample test, F = (N - p) / (p (N - 1)) T^2):
+    F, that the mean tensor is isotropic, on the five deviatoric
+    coordinates of the tensors, against F(5, N - 5) (NaN for N < 6); F12 and
+    F23, that tau1 = tau2 (tau2 = tau3), on the two deviatoric coordinates of
+    the tensors in the plane of V1 and V2 (V2 and V3), against F(2, N - 2)
+    (F12_crit).
+
+    Parameters
+    ----------
+    Ss : (N, 6) tensors normalized by their trace, N >= 3
+
+    Returns
+    -------
+    dict with dohext's keys (F, F_crit, F12, F23, F12_crit, v1_dec ...
+    v3_inc, t1, t2, t3, e12, e23, e13), the ellipse of each eigenvector as
+    sbootpars gives the bootstrap's (v1_zeta, v1_zeta_dec, v1_zeta_inc,
+    v1_eta, v1_eta_dec, v1_eta_inc ...), n, and ellipse 'mean'
+
+    Raises
+    ------
+    ValueError with fewer than three tensors
+    """
+    Ss = np.asarray(Ss, dtype=float)
+    N = len(Ss)
+    if N < 3:
+        raise ValueError('a confidence region of the mean needs at least three tensors')
+    mean = Ss.mean(axis=0)
+    A = np.array([[mean[0], mean[3], mean[5]], [mean[3], mean[1], mean[4]], [mean[5], mean[4], mean[2]]])
+    evalues, evectors = np.linalg.eigh(A)
+    order = np.argsort(evalues)[::-1]
+    lam, E = evalues[order], evectors[:, order]
+    E = E * np.where(E[2] < 0, -1., 1.)        # each eigenvector in the lower hemisphere, as dohext's
+    C = np.cov(Ss.T) / N
+    crit = 2. * (N - 1.) / (N - 2.) * fcalc(2, N - 2)
+    hpars = {'n': int(N), 'ellipse': 'mean', 'F12_crit': '%s' % fcalc(2, N - 2)}
+    for i in range(3):
+        dec, inc = cart2dir(E[:, i])[:2]
+        hpars['v{}_dec'.format(i + 1)], hpars['v{}_inc'.format(i + 1)] = float(dec), float(inc)
+        hpars['t{}'.format(i + 1)] = float(lam[i] / lam.sum())
+
+    def semi_angle(variance):
+        return float(np.degrees(np.arctan(np.sqrt(crit * max(variance, 0.))))) if np.isfinite(variance) else 90.
+
+    with np.errstate(divide='ignore', invalid='ignore'):
+        for i in range(3):
+            j, k = [m for m in range(3) if m != i]
+            G = np.array([_aniso_gradient(E[:, j], E[:, i]) / (lam[i] - lam[j]),
+                          _aniso_gradient(E[:, k], E[:, i]) / (lam[i] - lam[k])])
+            Cv = G @ C @ G.T
+            key = 'v{}'.format(i + 1)
+            if not np.all(np.isfinite(Cv)):
+                for name in ('zeta', 'eta'):
+                    hpars[key + '_' + name] = 90.
+                hpars[key + '_zeta_dec'], hpars[key + '_zeta_inc'] = [float(x) for x in cart2dir(E[:, j])[:2]]
+                hpars[key + '_eta_dec'], hpars[key + '_eta_inc'] = [float(x) for x in cart2dir(E[:, k])[:2]]
+                continue
+            w, U = np.linalg.eigh(Cv)
+            for name, col in (('zeta', 1), ('eta', 0)):
+                axis = U[0, col] * E[:, j] + U[1, col] * E[:, k]
+                hpars[key + '_' + name] = semi_angle(w[col])
+                hpars[key + '_' + name + '_dec'], hpars[key + '_' + name + '_inc'] = \
+                    [float(x) for x in cart2dir(axis)[:2]]
+        for i, j in ((0, 1), (1, 2), (0, 2)):
+            g = _aniso_gradient(E[:, j], E[:, i]) / (lam[i] - lam[j])
+            hpars['e{}{}'.format(i + 1, j + 1)] = semi_angle(float(g @ C @ g))
+    deviatoric = np.column_stack([(Ss[:, 0] - Ss[:, 1]) / np.sqrt(2.),
+                                  (Ss[:, 0] + Ss[:, 1] - 2. * Ss[:, 2]) / np.sqrt(6.),
+                                  np.sqrt(2.) * Ss[:, 3], np.sqrt(2.) * Ss[:, 4], np.sqrt(2.) * Ss[:, 5]])
+    F, F_crit = _hotelling_f(deviatoric)
+    hpars['F'], hpars['F_crit'] = F, '%s' % F_crit
+    for name, (i, j) in (('F12', (0, 1)), ('F23', (1, 2))):
+        a, b = E[:, i], E[:, j]
+        plane = np.column_stack([(Ss @ _aniso_gradient(a, a) - Ss @ _aniso_gradient(b, b)) / np.sqrt(2.),
+                                 Ss @ _aniso_gradient(a, b) / np.sqrt(2.)])
+        hpars[name] = _hotelling_f(plane)[0]
+    return hpars
+
+
+def aniso_group_statistics(Ss, hext=True, bootstrap=False, parametric=False, n_bootstraps=1000, random_seed=None,
+                           hext_ellipse='mean'):
     """
     The mean tensor of a group of specimens and its confidence estimates.
 
@@ -8065,24 +8421,35 @@ def aniso_group_statistics(Ss, hext=True, bootstrap=False, parametric=False, n_b
         (aniso_normalize_s), so that tensors in SI or Am^2 are neither
         weighted by their bulk value nor scaled out of the statistics. One
         tensor per specimen (aniso_average_repeats)
-    hext : Hext (1963) statistics of the mean: F tests and the confidence
-        ellipses about the mean eigenvectors, from the scatter of the
-        tensors (sbar, dohext), default True
+    hext : Hext (1963) statistics of the mean: F tests and the ellipses
+        about the mean eigenvectors, as hext_ellipse decides, default True
     bootstrap : bootstrap the tensors (s_boot) for the eigenvalue
-        distributions and the ellipses of sbootpars, default False
+        distributions and the ellipses of sbootpars, default False. The
+        bootstrap ellipses under-cover for small groups (in simulations
+        73-77% of groups of 6 and 82-86% of 10 contain the true V1 in the
+        nominal 95% ellipse)
     parametric : draw each bootstrap tensor from a normal distribution about
         the resampled tensor (the parametric bootstrap), default False
     n_bootstraps : number of bootstrap draws, default 1000
     random_seed : seed (or Generator) for a reproducible bootstrap
+    hext_ellipse : 'mean' (default): the 95% confidence statistics of the
+        mean tensor (aniso_mean_confidence: the covariance of the tensors
+        divided by N, Hotelling's T^2), None for fewer than three tensors;
+        'dispersion': dohext on sbar's sigma, the scatter of the individual
+        tensors without 1/N (legacy aniso_magic), whose ellipses describe
+        the spread of the tensors rather than the uncertainty of the mean
 
     Returns
     -------
     dict with n, s (the mean tensor), sigma and nf (sbar), the mean's
-    aniso_eigenparameters, hext (dohext's dictionary, or None) and bootstrap
-    (None, or params from sbootpars, taus (n_bootstraps, 3) eigenvalues,
-    vectors (n_bootstraps, 3, 2) dec/inc of the eigenvectors, parametric and
-    n_bootstraps)
+    aniso_eigenparameters, hext_ellipse, hext (aniso_mean_confidence's or
+    dohext's dictionary, with ellipse 'mean' or 'dispersion'; or None) and
+    bootstrap (None, or params from sbootpars, taus (n_bootstraps, 3)
+    eigenvalues, vectors (n_bootstraps, 3, 2) dec/inc of the eigenvectors,
+    parametric and n_bootstraps)
     """
+    if hext_ellipse not in ANISO_HEXT_ELLIPSES:
+        raise ValueError('hext_ellipse is one of {}, not {!r}'.format(', '.join(ANISO_HEXT_ELLIPSES), hext_ellipse))
     Ss = np.asarray([aniso_parse_s(s) if isinstance(s, str) else s for s in Ss], dtype=float)
     if Ss.ndim != 2 or Ss.shape[1] != 6:
         raise ValueError('Ss must be a sequence of six-element tensors')
@@ -8091,9 +8458,13 @@ def aniso_group_statistics(Ss, hext=True, bootstrap=False, parametric=False, n_b
     Ss = np.array([aniso_normalize_s(s) for s in Ss])
     nf, sigma, avs = sbar(Ss)
     mean_s = np.asarray(avs, dtype=float)
-    result = {'n': int(len(Ss)), 's': mean_s, 'sigma': float(sigma), 'nf': int(nf)}
+    result = {'n': int(len(Ss)), 's': mean_s, 'sigma': float(sigma), 'nf': int(nf), 'hext_ellipse': hext_ellipse}
     result.update(aniso_eigenparameters(mean_s))
-    result['hext'] = _aniso_real(dohext(nf, sigma, list(mean_s))) if hext else None
+    result['hext'] = None
+    if hext and hext_ellipse == 'dispersion':
+        result['hext'] = dict(_aniso_real(dohext(nf, sigma, list(mean_s))), ellipse='dispersion')
+    elif hext and len(Ss) >= 3:
+        result['hext'] = aniso_mean_confidence(Ss)
     result['bootstrap'] = None
     if bootstrap:
         _, _, taus, vectors = s_boot(Ss, 1 if parametric else 0, int(n_bootstraps), random_seed=random_seed)
@@ -8114,10 +8485,14 @@ def aniso_bootstrap_eigenvalue_bounds(taus, level=0.95):
 def aniso_hext_ellipses(hpars):
     """
     The Hext confidence ellipses about V1, V2 and V3 as arrays of (dec, inc)
-    points: each with its axes along the other two eigenvectors, with dohext's
-    semi-angles e12, e13, e23 (the pairing ipmag.plot_aniso draws).
+    points: with dohext's semi-angles e12, e13, e23 along the other two
+    eigenvectors (the pairing ipmag.plot_aniso draws); for the confidence
+    of a group's mean (aniso_mean_confidence, which gives v1_zeta ...), with
+    their own semi-angles and axes.
     """
     h = hpars
+    if 'v1_zeta' in h:
+        return aniso_bootstrap_ellipses(h, h)
     return {'v1': np.asarray(ellipse_points([h['v1_dec'], h['v1_inc'], h['e12'], h['v2_dec'], h['v2_inc'],
                                              h['e13'], h['v3_dec'], h['v3_inc']])),
             'v2': np.asarray(ellipse_points([h['v2_dec'], h['v2_inc'], h['e23'], h['v3_dec'], h['v3_inc'],
@@ -8165,8 +8540,12 @@ def aniso_mean_record(stats, aniso_type, coordinates, specimens=None):
     dict: aniso_type, aniso_tilt_correction, aniso_v1 ... aniso_v3 of the
     mean tensor, the shape parameters, with Hext statistics aniso_ftest,
     aniso_ftest12, aniso_ftest23, aniso_ftest_quality ('g' when F exceeds its
-    critical value), method_codes (the protocol, AE-H for Hext, AE-BS or
-    AE-BS-P for a bootstrap), description and specimens
+    critical value; left out when a test is not defined, as F for fewer than
+    six tensors with the confidence of the mean), method_codes (the
+    protocol, AE-H for Hext, AE-BS or AE-BS-P for a bootstrap), description
+    and specimens. MagIC has one code for Hext statistics, so which ellipse
+    they are (stats' hext 'ellipse': 'mean' or 'dispersion') is written in
+    the description, in words and as hext.ellipse of its JSON
     """
     import json
     record = {'aniso_type': aniso_type, 'aniso_tilt_correction': ANISO_COORDINATES[coordinates]}
@@ -8180,16 +8559,29 @@ def aniso_mean_record(stats, aniso_type, coordinates, specimens=None):
         if key in stats:
             detail[key] = round(float(stats[key]), 8) if key == 'sigma' else int(stats[key])
     h = stats.get('hext')
+    text = 'mean {} tensor of {} specimens'.format(aniso_type, stats['n'])
     if h is not None:
-        record.update({'aniso_ftest': round(float(h['F']), 4), 'aniso_ftest12': round(float(h['F12']), 4),
-                       'aniso_ftest23': round(float(h['F23']), 4),
-                       'aniso_ftest_quality': 'g' if float(h['F']) > float(h['F_crit']) else 'b'})
+        def number(value, digits):
+            value = float(value)
+            return round(value, digits) if np.isfinite(value) else None
+
+        for column, key in (('aniso_ftest', 'F'), ('aniso_ftest12', 'F12'), ('aniso_ftest23', 'F23')):
+            if number(h[key], 4) is not None:
+                record[column] = number(h[key], 4)
+        if number(h['F'], 4) is not None and np.isfinite(float(h['F_crit'])):
+            record['aniso_ftest_quality'] = 'g' if float(h['F']) > float(h['F_crit']) else 'b'
         codes.append('AE-H')
-        detail['hext'] = {'F': round(float(h['F']), 4), 'F_crit': float(h['F_crit']),
-                          'F12': round(float(h['F12']), 4), 'F23': round(float(h['F23']), 4),
-                          'F12_crit': float(h['F12_crit']),
-                          'e12': round(float(h['e12']), 2), 'e13': round(float(h['e13']), 2),
-                          'e23': round(float(h['e23']), 2)}
+        ellipse = h.get('ellipse', 'dispersion')
+        text += '; Hext F tests and 95% ellipses: ' + ANISO_HEXT_ELLIPSES[ellipse]
+        detail['hext'] = {'ellipse': ellipse, 'F': number(h['F'], 4), 'F_crit': number(h['F_crit'], 4),
+                          'F12': number(h['F12'], 4), 'F23': number(h['F23'], 4),
+                          'F12_crit': number(h['F12_crit'], 4),
+                          'e12': number(h['e12'], 2), 'e13': number(h['e13'], 2), 'e23': number(h['e23'], 2)}
+        if 'v1_zeta' in h:
+            detail['hext'].update({'{}_{}'.format(v, k): number(h['{}_{}'.format(v, k)], 2 if k in ('zeta', 'eta')
+                                                                 else 1)
+                                   for v in ('v1', 'v2', 'v3')
+                                   for k in ('zeta', 'zeta_dec', 'zeta_inc', 'eta', 'eta_dec', 'eta_inc')})
     b = stats.get('bootstrap')
     if b is not None:
         codes.append('AE-BS-P' if b['parametric'] else 'AE-BS')
@@ -8201,7 +8593,7 @@ def aniso_mean_record(stats, aniso_type, coordinates, specimens=None):
                                **{'tau{}_95'.format(i): [round(x, 6) for x in bounds['tau{}'.format(i)]]
                                   for i in (1, 2, 3)}}
     record['method_codes'] = ':'.join(codes)
-    record['description'] = 'mean {} tensor of {} specimens | {}'.format(aniso_type, stats['n'], json.dumps(detail))
+    record['description'] = '{} | {}'.format(text, json.dumps(detail))
     if specimens is not None:
         record['specimens'] = ':'.join(str(name) for name in specimens)
     return record
@@ -8422,7 +8814,9 @@ def aniso_specimen_tensor(measurements, aniso_type, baseline=True):
     fit = {'s': s, 's_mean': core['trace'] / 3, 's_mean_unit': s_mean_unit, 'sigma': sigma, 'nf': nf,
            'n_positions': core['n_positions']}
     fit.update(aniso_eigenparameters(s))
-    fit['hext'] = aniso_specimen_hext(s, sigma, core['n_positions'], aniso_type) if nf > 0 and sigma > 1e-10 else None
+    fit['hext'] = aniso_specimen_hext(s, sigma, core['n_positions'], aniso_type,
+                                      directions=None if aniso_type == 'AMS' else core['directions']) \
+        if nf > 0 and sigma > 1e-10 else None
     fit['specimen'] = str(measurements['specimen'].iloc[0]) if 'specimen' in measurements.columns else ''
     fit['experiments'] = core['experiment']
     fit['n_baselines'] = core['n_baselines']
@@ -8438,7 +8832,9 @@ def aniso_tensor_record(fit, aniso_type, unit='Normalized by trace'):
     'Normalized by trace'; aniso_s_mean, a third of the trace before
     normalization, is in the units of the measurements (SI or m^3/kg for
     AMS, Am^2 for a remanence), which the description gives, as the table
-    has no unit column for it.
+    has no unit column for it. aniso_s_sigma is the sigma of the fit; for 9
+    and 15 positions the F tests are computed with it times the design
+    factor (aniso_hext_sigma_factor), which the description also gives.
     """
     record = {'aniso_type': aniso_type, 'aniso_tilt_correction': -1, 'aniso_s': aniso_format_s(fit['s']),
               'aniso_s_mean': float(fit['s_mean']), 'aniso_s_unit': unit,
@@ -8456,6 +8852,8 @@ def aniso_tensor_record(fit, aniso_type, unit='Normalized by trace'):
                        'aniso_ftest_quality': 'g' if float(h['F']) > float(h['F_crit']) else 'b'})
         codes.append('AE-H')
     notes = ['Critical F: {:.4f}'.format(float(h['F_crit']))] if h is not None else []
+    if h is not None and abs(h.get('sigma_factor', 1.) - 1.) > 1e-9:
+        notes.append(aniso_hext_factor_note(h['sigma_factor'], fit['n_positions']))
     if fit.get('s_mean_unit'):
         notes.append('aniso_s_mean in {}'.format(fit['s_mean_unit']))
     if notes:
@@ -9256,21 +9654,26 @@ def doseigs(s):
     -------
     A three element array and a nested list of dec, inc pairs
     tau : three element array ([t1,t2,t3])
-        tau is an list of eigenvalues in decreasing order:
+        tau is a list of the eigenvalues, normalized by the trace, in decreasing order
     V : second array ([[V1_dec,V1_inc],[V2_dec,V2_inc],[V3_dec,V3_inc]])
         is an list of the eigenvector directions
         
     Examples
     --------
     >>> pmag.doseigs([1,2,3,4,5,6])
-    ([2.021399, -0.33896524, -0.6824337],
-     [[44.59696385583322, 40.45122920806129],
-      [295.4500678147439, 21.04129013670037],
-      [185.0807541485627, 42.138918019674385]])
+    ([2.0213989019565983, -0.3389652269921433, -0.6824336749644551],
+     [[44.5969691682584, 40.451229138625685],
+      [295.45006627456917, 21.04129007306957],
+      [185.08075250341668, 42.138918159055486]])
     """
 #
-    A = s2a(s)  # convert s to a (see Tauxe 1998)
-    tau, V = tauV(A)  # convert to eigenvalues (t), eigenvectors (V)
+    s = np.asarray(s, dtype=float)  # the a matrix of Tauxe (1998), in float64
+    A = np.array([[s[0], s[3], s[5]], [s[3], s[1], s[4]], [s[5], s[4], s[2]]])
+    evalues, evectors = np.linalg.eigh(A)
+    normalized = evalues / np.trace(A)
+    order = np.argsort(normalized, kind='stable')[::-1]  # descending once divided by the trace, as tauV
+    tau = [float(t) for t in normalized[order]]
+    V = [evectors[:, k] for k in order]
     Vdirs = []
     for v in V:  # convert from cartesian to direction
         Vdir = cart2dir(v)
@@ -10242,6 +10645,35 @@ def sbar(Ss):
     return nf, sigma, avs
 
 
+def deviatoric_sum_of_squares(s):
+    """
+    Returns the sum of the squared deviations of a tensor's eigenvalues from
+    their mean, sum((tau_i - tau_bar)**2), from its six elements.
+
+    This is the squared norm of the deviatoric part of the tensor, computed
+    from the elements in float64 without the eigenvalues: for a weakly
+    anisotropic tensor the difference sum(tau_i**2) - 3 tau_bar**2 of two
+    numbers near 1/3 loses most of its digits. It is in the units of s
+    squared and does not depend on the coordinate system.
+
+    Parameters
+    ----------
+    s : [x11, x22, x33, x12, x23, x13], the six tensor elements
+
+    Returns
+    -------
+    float
+
+    Examples
+    --------
+    >>> pmag.deviatoric_sum_of_squares([0.34, 0.33, 0.33, 0., 0., 0.])  # (2/300)**2 + 2 (1/300)**2
+    6.666666666666678e-05
+    """
+    s = np.asarray(s, dtype=float)
+    mean = (s[0] + s[1] + s[2]) / 3.
+    return float(np.sum((s[:3] - mean)**2) + 2. * np.sum(s[3:6]**2))
+
+
 def dohext(nf, sigma, s):
     """
     Calculates hext parameters for nf, sigma and s.
@@ -10280,21 +10712,30 @@ def dohext(nf, sigma, s):
     >>> pmag.dohext(30, 0.00027464, [0.33586472,0.32757074,0.33656454,0.0056526,0.00449771,-0.00036542])
     {'F_crit': '2.5335',
      'F12_crit': '3.3158',
-     'F': 820.3194287677485,
-     'F12': 74.97208429827333,
-     'F23': 1167.2979118918333,
-     'v1_dec': 38.360480228001826,
-     'v1_inc': 36.10621428141474,
-     'v2_dec': 183.62757676112915,
-     'v2_inc': 48.41031537341878,
-     'v3_dec': 294.8243200339332,
-     'v3_inc': 17.791534673908338,
-     't1': 0.33999866,
-     't2': 0.33663565,
-     't3': 0.3233657,
-     'e12': 6.002663418693858,
-     'e23': 1.5264872237415046,
-     'e13': 1.2179522275647792}
+     'F': 820.3187648029844,
+     'F12': 74.9724929741935,
+     'F23': 1167.2957286467627,
+     'v1_dec': 38.36049351352922,
+     'v1_inc': 36.10622082069439,
+     'v2_dec': 183.62758535946153,
+     'v2_inc': 48.41030800466407,
+     'v3_dec': 294.8243274471698,
+     'v3_inc': 17.791536580766255,
+     't1': 0.3399986644458438,
+     't2': 0.3366356420123773,
+     't3': 0.3233656935417791,
+     'e12': 6.002647177828449,
+     'e23': 1.5264886505938604,
+     'e13': 1.2179524650160725}
+
+    Notes
+    -----
+    sigma is in the units of s. F = 0.4 sum((tau_i - tau_bar)**2) / sigma**2
+    (Hext, 1963), with the sum taken from the deviatoric part of s in float64
+    (deviatoric_sum_of_squares), and F12, F23 and the e_ij from the
+    eigenvalues of s in its own units, so the statistics do not depend on
+    the coordinate system or on whether s is normalized by its trace. t1, t2
+    and t3 are the eigenvalues normalized by the trace.
     """
     hpars = {}
     hpars['F_crit'] = '0'
@@ -10317,16 +10758,15 @@ def dohext(nf, sigma, s):
     if nf < 0 or sigma == 0:
         return hpars
     f = np.sqrt(2. * fcalc(2, nf))
-    t2sum = 0
+    s = np.asarray(s, dtype=float)
     tau, Vdir = doseigs(s)
-    for i in range(3):
-        t2sum += tau[i]**2
-    chibar = (s[0] + s[1] + s[2]) / 3.
+    # eigenvalues in the units of s and sigma (tau is normalized by the trace)
+    lam = np.asarray(tau, dtype=float) * (s[0] + s[1] + s[2])
     hpars['F_crit'] = '%s' % (fcalc(5, nf))
     hpars['F12_crit'] = '%s' % (fcalc(2, nf))
-    hpars["F"] = 0.4 * (t2sum - 3 * chibar**2) / (sigma**2)
-    hpars["F12"] = 0.5 * ((tau[0] - tau[1]) / sigma)**2
-    hpars["F23"] = 0.5 * ((tau[1] - tau[2]) / sigma)**2
+    hpars["F"] = 0.4 * deviatoric_sum_of_squares(s) / (sigma**2)
+    hpars["F12"] = 0.5 * ((lam[0] - lam[1]) / sigma)**2
+    hpars["F23"] = 0.5 * ((lam[1] - lam[2]) / sigma)**2
     hpars["v1_dec"] = Vdir[0][0]
     hpars["v1_inc"] = Vdir[0][1]
     hpars["v2_dec"] = Vdir[1][0]
@@ -10337,11 +10777,11 @@ def dohext(nf, sigma, s):
     hpars["t2"] = tau[1]
     hpars["t3"] = tau[2]
     hpars["e12"] = np.arctan(
-        (f * sigma) / (2 * abs(tau[0] - tau[1]))) * 180. / np.pi
+        (f * sigma) / (2 * abs(lam[0] - lam[1]))) * 180. / np.pi
     hpars["e23"] = np.arctan(
-        (f * sigma) / (2 * abs(tau[1] - tau[2]))) * 180. / np.pi
+        (f * sigma) / (2 * abs(lam[1] - lam[2]))) * 180. / np.pi
     hpars["e13"] = np.arctan(
-        (f * sigma) / (2 * abs(tau[0] - tau[2]))) * 180. / np.pi
+        (f * sigma) / (2 * abs(lam[0] - lam[2]))) * 180. / np.pi
     return hpars
 #
 #

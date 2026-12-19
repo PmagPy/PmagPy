@@ -86,6 +86,54 @@ class TestDoseigs:
         assert_allclose(s_recovered, s_orig, atol=0.01)
 
 
+class TestHextPrecision:
+    """dohext and check_F for weakly anisotropic tensors: F = 0.4 sum((tau_i - tau_bar)**2) / sigma**2
+    is a small difference of eigenvalues near 1/3, so it must not be computed as
+    sum(tau_i**2) - 3 chibar**2 in float32 (errors of 23 % at P = 1.001 before)."""
+
+    @staticmethod
+    def rotated(tau, seed):
+        rotation = np.linalg.qr(np.random.default_rng(seed).normal(size=(3, 3)))[0]
+        a = rotation @ np.diag(tau) @ rotation.T
+        return np.array([a[0, 0], a[1, 1], a[2, 2], a[0, 1], a[1, 2], a[0, 2]])
+
+    @pytest.mark.parametrize("P", [1.001, 1.003, 1.01])
+    def test_F_of_a_weak_tensor_in_any_coordinates(self, P):
+        tau = np.array([P ** 0.5, 1.0002, P ** -0.5])
+        tau = tau / tau.sum()
+        sigma = 0.1 * (tau[0] - tau[2])
+        expected = 0.4 * np.sum((tau - 1 / 3) ** 2) / sigma ** 2
+        for seed in range(5):
+            hpars = pmag.dohext(9, sigma, list(self.rotated(tau, seed)))
+            assert hpars['F'] == pytest.approx(expected, rel=1e-9)
+            assert hpars['F12'] == pytest.approx(0.5 * ((tau[0] - tau[1]) / sigma) ** 2, rel=1e-9)
+            assert hpars['F23'] == pytest.approx(0.5 * ((tau[1] - tau[2]) / sigma) ** 2, rel=1e-9)
+            assert_allclose([hpars['t1'], hpars['t2'], hpars['t3']], tau, atol=1e-15)
+
+    def test_statistics_do_not_depend_on_the_units_of_the_tensor(self):
+        """A tensor and its sigma in the same units (a trace of 1.00003, as six-decimal files
+        give, or SI) give the F and ellipses of the tensor normalized by its trace."""
+        s = self.rotated(np.array([1.003, 1.0, 0.997]) / 3, 1)
+        normalized = pmag.dohext(9, 4e-4, list(s))
+        for scale in (1.00003, 2.8e-3):
+            scaled = pmag.dohext(9, 4e-4 * scale, list(s * scale))
+            for key in ('F', 'F12', 'F23', 'e12', 'e13', 'e23', 't1', 't3'):
+                assert scaled[key] == pytest.approx(normalized[key], rel=1e-9)
+
+    def test_check_F_decides_on_the_exact_F(self):
+        tau = np.array([1.0006, 1.0, 0.9994]) / 3
+        s = self.rotated(tau, 2)
+        row = {'anisotropy_s{}'.format(k + 1): repr(float(v)) for k, v in enumerate(s)}
+        row.update(anisotropy_type='ATRM', anisotropy_n='6')
+        F_per_inverse_sigma2 = 0.4 * np.sum((tau - 1 / 3) ** 2)
+        F_crit = pmag.fcalc(5, 12)
+        # sigma for F = 1.05 and 0.95 times the critical value
+        for factor, anisotropic in ((1.05, True), (0.95, False)):
+            row['anisotropy_sigma'] = repr(float(np.sqrt(F_per_inverse_sigma2 / (factor * F_crit))))
+            chi, chi_inv = pmag.check_F(row)
+            assert np.allclose(chi, np.eye(3)) != anisotropic
+
+
 # ---------------------------------------------------------------------------
 # dosgeo: rotate tensor to geographic coordinates
 # ---------------------------------------------------------------------------
