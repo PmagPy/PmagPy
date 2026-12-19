@@ -215,11 +215,26 @@ class TestVerweyView:
         view.specimen.value = TWO_CURVES                                 # FC and ZFC, no RTSIRM: both offered
         assert view.method.options == {"FC": "LP-FC", "ZFC": "LP-ZFC"} and view.method.value == "LP-ZFC"
         fc_only = pd.DataFrame({"specimen": ["a", "b"], "method_codes": ["LP-FC", "LP-ZFC"], "experiment": ["e1", "e2"],
-                                "meas_temp": [[10.0, 20.0]] * 2, "magn_mass": [[1.0, 0.9]] * 2}).explode(["meas_temp", "magn_mass"])
+                                "meas_temp": [[10.0, 20.0, 30.0]] * 2, "magn_mass": [[1.0, 0.9, 0.8]] * 2}).explode(["meas_temp", "magn_mass"])
         view = VerweyView(fc_only)
         assert view.specimen.options == ["a", "b"] and view.method.options == {"FC": "LP-FC"}
         view.specimen.value = "b"
         assert view.method.options == {"ZFC": "LP-ZFC"} and view.method.value == "LP-ZFC"
+
+    def test_only_fc_and_zfc_curves_measured_on_warming_are_offered(self):
+        curve = magnetite_curve()
+        temps, mags = curve["meas_temp"].to_numpy(), curve["magn_mass"].to_numpy()
+        rows = lambda spec, codes, exp, t, m: pd.DataFrame({"specimen": spec, "method_codes": codes, "experiment": exp,
+                                                           "meas_temp": t, "magn_mass": m})
+        study = pd.concat([rows("a", "LP-FC", "a-fc", temps, mags),
+                           rows("a", "LP-ZFC", "a-zfc", temps[::-1], mags[::-1]),            # measured on cooling
+                           rows("b", "LP-FC", "b-fc", temps[::-1], mags[::-1]),
+                           rows("c", "LP-CW-SIRM:LP-MW", "c-rtsirm", temps, mags)], ignore_index=True)
+        view = VerweyView(study)
+        assert view.specimen.options == ["a"] and view.method.options == {"FC": "LP-FC"}
+        assert "a-zfc (the curve was measured on cooling)" in view.left_out.object
+        only_cooling = VerweyView(study[study["specimen"] == "b"])
+        assert only_cooling.specimen.options == [] and "none of the FC and ZFC curves" in only_cooling.result.object
 
 
 class TestGoethiteView:

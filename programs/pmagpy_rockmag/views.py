@@ -283,6 +283,9 @@ class VerweyView(FitsRoom):
     excluded range where the transition is; the transition temperature is the
     peak of what remains (the zero crossing of its derivative) and the
     remanence loss its integral. The sliders are the function's arguments.
+    Only FC and ZFC remanence curves measured on warming are offered
+    (``rockmag.measured_on_warming`` in the order of measurement; RTSIRM cycling
+    curves never); FC or ZFC curves measured otherwise are named with the reason.
     """
 
     TYPE = "mpms_dc"
@@ -308,6 +311,9 @@ class VerweyView(FitsRoom):
         self.figure = None
         self._make_room()
         self.estimate = None                      # (T_v, remanence loss, r²) of what is plotted
+        self._direction = {}                      # experiment -> (measured on warming, why not)
+        self._all_cooling = False                 # the study's FC and ZFC curves were none of them measured on warming
+        self.left_out = pn.pane.HTML("", sizing_mode="stretch_width")
 
         self.specimen.param.watch(self._on_specimen, "value")
         self.method.param.watch(self._on_curve, "value")
@@ -321,16 +327,29 @@ class VerweyView(FitsRoom):
         self.reset()
 
     # ----- state --------------------------------------------------------------
-    def _curve_experiments(self, spec: str, curve: str) -> list:
-        """The experiments of a specimen whose method codes hold ``curve`` (LP-FC or LP-ZFC)."""
+    def direction(self, experiment: str) -> tuple:
+        """``(measured on warming, why not)`` for an experiment, from the order its rows were measured in."""
+        if experiment not in self._direction:
+            rows = rockmag.experiment_selection(self.s.measurements, experiment)
+            self._direction[experiment] = rockmag.measured_on_warming(
+                pd.to_numeric(rows["meas_temp"], errors="coerce"), rockmag.mpms_measurement_order(rows))
+        return self._direction[experiment]
+
+    def _curve_experiments(self, spec: str, curve: str, warming: bool = True) -> list:
+        """The experiments of a specimen whose method codes hold ``curve`` (LP-FC or LP-ZFC) but no RTSIRM cycling
+        code: those measured on warming, or (``warming=False``) the others."""
         exps = self.s.experiments
-        own = exps[(exps["specimen"] == spec) & exps["method_codes"].map(lambda c: has_codes(c, curve))]
-        return list(dict.fromkeys(own["experiment"]))
+        own = exps[(exps["specimen"] == spec)
+                   & exps["method_codes"].map(lambda c: has_codes(c, curve) and not has_codes(c, "LP-CW-SIRM"))]
+        return [e for e in dict.fromkeys(own["experiment"]) if self.direction(e)[0] == warming]
 
     def reset(self) -> None:
+        self._direction = {}
         exps = self.s.experiments
         has_curve = exps["method_codes"].map(lambda c: any(has_codes(c, m) for m in VERWEY_METHODS))
-        options = list(dict.fromkeys(exps.loc[has_curve, "specimen"]))
+        options = [spec for spec in dict.fromkeys(exps.loc[has_curve, "specimen"])
+                   if any(self._curve_experiments(spec, m) for m in VERWEY_METHODS)]
+        self._all_cooling = bool(has_curve.any()) and not options
         before = self.specimen.value
         self.specimen.options = options
         self.specimen.value = self.s.specimen if self.s.specimen in options else (options[0] if options else None)
@@ -356,6 +375,9 @@ class VerweyView(FitsRoom):
         self.s.specimen = spec
         before = self.method.value
         self.method.options = {label: m for m, label in VERWEY_METHODS.items() if self._curve_experiments(spec, m)}
+        left = [(e, self.direction(e)[1]) for m in VERWEY_METHODS for e in self._curve_experiments(spec, m, False)]
+        self.left_out.object = muted("not offered — Verwey fits use FC and ZFC curves measured on warming: " + "; ".join(
+            f"{e} ({why})" for e, why in left)) if left else ""
         if self.method.value not in self.method.options.values() and self.method.options:
             self.method.value = next(iter(self.method.options.values()))
         if self.method.value == before:                       # otherwise the change itself refreshed
@@ -384,19 +406,21 @@ class VerweyView(FitsRoom):
             return None
         fc, zfc, _, _ = rockmag.extract_mpms_data_dc(self.s.measurements, self.specimen.value)
         df = fc if self.method.value == "LP-FC" else zfc
-        if df is None or df.empty:
+        if df is None or df.empty or not self.run.value:
             return None
-        if len(self.run.options) > 1 and "experiment" in df:
+        if "experiment" in df:
             df = df[df["experiment"] == self.run.value]
         return df if len(df) else None
 
     def curve(self):
-        """``(temps, mags)`` of the chosen specimen's FC or ZFC curve, or None."""
+        """``(temps, mags, order)`` of the chosen specimen's FC or ZFC curve, or None; ``order`` is the order the
+        rows were measured in (``rockmag.mpms_measurement_order``)."""
         df = self.data()
         if df is None:
             return None
         column = rockmag.mpms_magnetization_column(df)
-        return df["meas_temp"].reset_index(drop=True).astype(float), df[column].reset_index(drop=True).astype(float)
+        return (df["meas_temp"].reset_index(drop=True).astype(float), df[column].reset_index(drop=True).astype(float),
+                rockmag.mpms_measurement_order(df))
 
     def unit(self) -> str:
         """The unit of the curve's magnetization column."""
@@ -414,13 +438,15 @@ class VerweyView(FitsRoom):
         if curve is None:
             self.figure = self.estimate = None
             self.plot.object = None
-            self.result.object = muted("no FC or ZFC warming curve for this specimen")
+            self.result.object = muted(
+                "none of the FC and ZFC curves of this study was measured on warming, and Verwey fits use curves "
+                "measured on warming" if self._all_cooling else "no FC or ZFC curve measured on warming for this specimen")
             self.code.set(preamble(self.s))
             return
-        temps, mags = curve
+        temps, mags, order = curve
         params = self.parameters()
         try:
-            result = rockmag.calc_verwey_estimate(temps.copy(), mags.copy(), **params)
+            result = rockmag.calc_verwey_estimate(temps.copy(), mags.copy(), **params, order=order)
         except Exception as ex:                                            # too few points in the ranges, usually
             self.figure = self.estimate = None
             self.plot.object = None
@@ -476,7 +502,10 @@ class VerweyView(FitsRoom):
         """The estimate as the view makes it (``calc_verwey_estimate`` on the curve), and its two panels."""
         df = "fc_data" if self.method.value == "LP-FC" else "zfc_data"
         title = f"{self.specimen.value} · {VERWEY_METHODS[self.method.value]}"
-        one_run = [f"{df} = {df}[{df}['experiment'] == {self.run.value!r}]"] if len(self.run.options) > 1 else []
+        n_runs = sum(len(self._curve_experiments(self.specimen.value, self.method.value, w)) for w in (True, False))
+        one_run = [f"{df} = {df}[{df}['experiment'] == {self.run.value!r}]"] if n_runs > 1 else []
+        order = (dict(order=code.Name(f"rmag.mpms_measurement_order({df})"))
+                 if rockmag.mpms_measurement_order(self.data()) is not None else {})
         return preamble(self.s, figures=True) + [
             code.assign(["fc_data", "zfc_data", "rtsirm_cool_data", "rtsirm_warm_data"],
                         code.call("rmag.extract_mpms_data_dc", code.Name("measurements"), self.specimen.value)),
@@ -484,7 +513,7 @@ class VerweyView(FitsRoom):
             f"temps = {df}['meas_temp'].reset_index(drop=True).astype(float)",
             f"mags = {df}[rmag.mpms_magnetization_column({df})].reset_index(drop=True).astype(float)",
             code.assign("result", code.call("rmag.calc_verwey_estimate", code.Name("temps.copy()"),
-                                            code.Name("mags.copy()"), **params)),
+                                            code.Name("mags.copy()"), **params, **order)),
             "verwey_temperature, remanence_loss, r_squared = float(result[1]), float(result[2]), float(result[3])",
             code.assign(["m_fig", "d_fig"], code.call("pmagplotlib_i.verwey_figures", code.Name("temps"),
                                                       code.Name("mags"), code.Name("result"),
@@ -494,7 +523,7 @@ class VerweyView(FitsRoom):
 
     # ----- layout -------------------------------------------------------------
     def panel(self) -> pn.Column:
-        return pn.Column(pn.FlexBox(self.specimen, self.method, self.run, self.reset_btn),
+        return pn.Column(pn.FlexBox(self.specimen, self.method, self.run, self.reset_btn), self.left_out,
                          pn.FlexBox(self.background, self.excluded, self.poly_deg),
                          self.result, self.room, self.plot, self.save.panel(), self.code.panel(),
                          sizing_mode="stretch_width")
