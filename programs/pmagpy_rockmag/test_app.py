@@ -227,7 +227,8 @@ class TestGoethiteView:
         assert view.specimen.value == FOUR_CURVES and TWO_CURVES not in view.specimen.options
         assert [pos for _, *pos in view.figure.children] == [[0, 0], [0, 1], [1, 0], [1, 1]]
         assert set(view.removal) >= {"fit", "warm_corrected", "cool_corrected"}
-        assert "warming remanence at 10 K" in view.result.object and "removed" in view.result.object
+        assert "warming remanence at 10 K" in view.result.object and "reversible gain" in view.result.object
+        assert "removed" not in view.result.object
         last = view.code.text.splitlines()
         assert "removal = rmag.calc_goethite_removal(" in last
         assert "    t_min=150," in last and "    poly_deg=2," in last and "show(gridplot(rows))" in last
@@ -292,13 +293,13 @@ CHI_T = "IRM-KappaF-LP-X-T-3413"                             # ferroxyhyte_Princ
 IN_FIELD_MT = "ferroxyhyte_Princeton-1985-M1-1-LP-MST-DC-9652"  # an MPMS in-field run, 10–300 K, magn_mass
 
 
-def ms_curve(tc_c=580.0, beta=0.5):
-    """A heating + cooling mean-field M(T) experiment with a known Curie temperature and a holder offset."""
+def ms_curve(tc_c=580.0, beta=0.5, offset=0.02):
+    """A heating + cooling mean-field M(T) experiment with a known Curie temperature and a constant offset."""
     tc = tc_c + 273.15
     temps = np.arange(300.0, 973.0, 3.0)
-    mags = np.where(temps < tc, np.clip(1 - temps / tc, 0, None) ** beta, 0.0) + 0.02
+    mags = np.where(temps < tc, np.clip(1 - temps / tc, 0, None) ** beta, 0.0) + offset
     heating = pd.DataFrame({"meas_temp": temps, "magn_mass": mags})
-    cooling = pd.DataFrame({"meas_temp": temps[::-1], "magn_mass": 0.9 * mags[::-1] + 0.002})
+    cooling = pd.DataFrame({"meas_temp": temps[::-1], "magn_mass": 0.9 * mags[::-1] + offset / 10})
     experiment = pd.concat([heating, cooling], ignore_index=True)
     experiment["specimen"], experiment["experiment"], experiment["method_codes"] = "syn", "syn_MST", "LP-MST"
     return experiment
@@ -344,7 +345,7 @@ class TestChiTView:
 
 class TestCurieView:
     def test_a_known_curie_temperature_is_recovered_by_every_magnetization_method(self):
-        view = CurieView(ms_curve(tc_c=580.0))
+        view = CurieView(ms_curve(tc_c=580.0, offset=0.0))      # the fits see the curve as measured
         assert view.data_type == "magnetization"
         assert view.methods.value == ["inflection", "max_curvature", "two_tangent", "landau"]   # the function's default
         assert "Ms² extrapolation" in view.methods.options and "Curie–Weiss 1/χ" in view.methods.options
@@ -437,9 +438,9 @@ class TestHysteresisView:
         assert view.experiment.value == ECMB_LOOP and ecmb.specimen == "NED1-5c"
         r = view.results
         assert r["loop_is_closed"] and not r["loop_is_linear"] and np.isfinite(r["Ms"])
-        assert "M<sub>r</sub>/M<sub>s</sub> <b>0.174</b>" in view.result.object
+        assert "M<sub>r</sub>/M<sub>s</sub> <b>0.178</b>" in view.result.object
         assert "B<sub>c</sub> <b>14.3 mT</b>" in view.result.object
-        assert "F<sub>NL</sub>" in view.quality.object and "non-linear high-field fit" in view.quality.object
+        assert "F<sub>NL</sub>" in view.quality.object and "· linear high-field fit" in view.quality.object
         assert view.figure is r["plot"] and view.plot.object is view.figure
         lines = after_preamble(view.code.text)
         assert lines == [f"experiment = rmag.experiment_selection(measurements, '{ECMB_LOOP}')",
@@ -808,7 +809,7 @@ class TestSpecimenSave:
         shutil.copytree(ECMB, notebook)
         exec(view.code.text.replace(ecmb_copy, notebook), {})
         nb_table = read_table(os.path.join(notebook, "specimens.txt"))
-        for column in ("hyst_bc", "hyst_ms_mass", "hyst_mr_mass", "hyst_xhf"):
+        for column in ("hyst_bc", "hyst_ms_mass", "hyst_mr_mass", "hyst_xhf_mass", "hyst_bc_offset", "hyst_mr_ms"):
             assert nb_table.loc[nb_table["experiments"] == ECMB_LOOP, column].iloc[0] == pytest.approx(
                 app_table.loc[app_table["experiments"] == ECMB_LOOP, column].iloc[0])
         assert len(nb_table) == len(app_table)

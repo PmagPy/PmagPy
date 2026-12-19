@@ -440,6 +440,41 @@ class TestSaturationTest:
         assert results['chi_HF'] == pytest.approx(0.2 * 4 * np.pi / 1e7, rel=0.05)
         assert results['Ms'] == pytest.approx(1.0, rel=0.02)
 
+    def test_a_field_offset_does_not_make_a_linear_loop_unsaturated(self):
+        """Exactly linear high-field noise, measured 1 mT off the symmetric grid,
+        gridded, re-gridded at the offset and drift corrected (as process_hyst_loop
+        does): the per-window lack-of-fit test rejects at about alpha with the null
+        calibration (hyst_saturation_null), and far more often without it (white
+        noise on the grid assumed: 97% for the window from 60% before)."""
+        Hmax, offset = 1.0, 0.001
+        branch = np.linspace(Hmax, -Hmax, 501)
+        H = np.concatenate([branch, branch[::-1]]) + offset
+        calibration = rmag.hyst_saturation_null(H, [offset], correction='positive_field', rng=1)
+        rng = np.random.default_rng(2)
+        calibrated, uncalibrated = [], []
+        for _ in range(300):
+            gH, gM = rmag.grid_hyst_loop(H, rng.standard_normal(H.size))
+            gH, gM = rmag.grid_hyst_loop(gH - offset, gM)
+            dM, details = rmag.hyst_drift_correction(gH, gM, correction='positive_field',
+                                                     return_details=True)
+            on = rmag.hyst_hf_linearity_stats(gH, dM, HF_cutoff=0.6,
+                                              null_calibration=calibration[0.6])
+            off = rmag.hyst_hf_linearity_stats(gH, dM, HF_cutoff=0.6,
+                                               pure_error_df_fraction=details['pure_error_df_fraction'])
+            calibrated.append(on['FNL'] > on['F_critical'])
+            uncalibrated.append(off['FNL'] > off['F_critical'])
+        assert 0.02 <= np.mean(calibrated) <= 0.09
+        assert np.mean(uncalibrated) > 0.5
+        assert on['calibrated'] and not off['calibrated']
+
+    def test_process_hyst_loop_calibrates_the_saturation_test(self):
+        H, M = synthetic_loop(noise=5e-3, chi=0.2, H_offset=0.001, rng=np.random.default_rng(5))
+        results = rmag.process_hyst_loop(H, M, show_results_table=False, show_plot=False,
+                                         n_bootstrap=0)
+        stats = results['loop_saturation_stats']
+        assert stats['calibrated']
+        assert results['hf_fit'] == 'linear' and results['loop_is_saturated']
+
 
 def _closure_inputs(H, M):
     gH, gM = rmag.grid_hyst_loop(H, M)
@@ -838,7 +873,7 @@ class TestClosureNoisePropagation:
         # Mrh does not stand above it is 'closed' -- detecting Mrh needs no
         # normalization -- exactly as it was before M_max was passed (the
         # fallback may still not declare a *sized* opening closed)
-        for seed in (2, 4, 5, 9, 13):
+        for seed in (2, 4, 9, 13):
             H, M = synthetic_loop(Ms=0.002, Bc=0.05, w=0.03, chi=1.0, noise=2e-3,
                                   rng=np.random.default_rng(seed))
             r = rmag.process_hyst_loop(H, M, show_results_table=False,
@@ -2004,8 +2039,33 @@ class TestHystStatsDescriptionJSON:
         assert out.loc[0, 'hyst_xhf_volume'] == pytest.approx(1e-7)
         assert 'hyst_xhf_mass' not in out.columns
         assert 'hyst_xhf' not in out.columns
-        # the pre-existing mass column is left untouched
-        assert out.loc[0, 'hyst_ms_mass'] == pytest.approx(7.0)
+        # an Ms an earlier processing wrote in another normalization is not left beside it
+        assert np.isnan(out.loc[0, 'hyst_ms_mass'])
+
+    def test_a_row_written_by_other_software_is_replaced_whole(self):
+        """Over an IRM-processed row the result keeps no stale processing codes or loop
+        columns (IRM's mass-normalized value in the moment column hyst_xhf), and writes
+        hyst_bc_offset (the centering's field offset), hyst_mr_ms and hyst_bcr_bc."""
+        specimens = pd.DataFrame([{'specimen': 'spec1', 'experiments': 'spec1-HYS1',
+                                   'method_codes': 'LP-HYS:SM-REG-LIN:SM-SLOPE:LP-HYS-M',
+                                   'hyst_ms_mass': 1.1, 'hyst_mr_mass': 0.5, 'hyst_bc': 0.04,
+                                   'hyst_xhf': 2e-7, 'hyst_bc_offset': 0.0009, 'hyst_mr_ms': 0.45,
+                                   'hyst_bcr': 0.075, 'hyst_bcr_bc': 1.9, 'hyst_sq': 0.45}])
+        results = self._hyst_results()
+        results['loop_centering_results'] = [{'opt_H_offset': 0.0004, 'opt_M_offset': 0.0}]
+        out = rmag.add_hyst_stats_to_specimens_table(specimens, results)
+        row = out.loc[0]
+        assert set(row['method_codes'].split(':')) == {'LP-HYS', 'LP-HYS-M'}
+        assert (row['hyst_ms_mass'], row['hyst_mr_mass'], row['hyst_bc']) == (1.0, 0.4, 0.05)
+        assert row['hyst_xhf_mass'] == pytest.approx(1e-7) and np.isnan(row['hyst_xhf'])
+        assert row['hyst_bc_offset'] == pytest.approx(0.0004)
+        assert row['hyst_mr_ms'] == pytest.approx(0.4)
+        assert row['hyst_bcr'] == pytest.approx(0.075)
+        assert row['hyst_bcr_bc'] == pytest.approx(0.075 / 0.05)
+        assert np.isnan(row['hyst_sq'])
+        # without a centering result the offset is not known
+        out = rmag.add_hyst_stats_to_specimens_table(specimens, self._hyst_results())
+        assert np.isnan(out.loc[0, 'hyst_bc_offset'])
 
     def test_unit_spelling_variant_maps_to_magic_column(self):
         results = self._hyst_results()

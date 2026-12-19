@@ -358,7 +358,12 @@ class EigenvectorsView:
 
     # ----- the statistics ---------------------------------------------------------
     def statistics(self, tensors: pd.DataFrame) -> Optional[dict]:
-        """``group_statistics`` of the selection; one specimen's own Hext statistics when it is alone."""
+        """``group_statistics`` of the selection, one tensor per specimen (repeated measurements averaged,
+        ``average_repeats``); one specimen's own Hext statistics when it is alone; None when the selection
+        mixes anisotropy types."""
+        if tensors["aniso_type"].dropna().astype(str).nunique() > 1 if len(tensors) else False:
+            return None
+        tensors = anisotropy.average_repeats(tensors)
         if len(tensors) >= 2:
             return anisotropy.group_statistics(list(tensors["s"]), **self.statistics_options())
         if len(tensors) == 1:
@@ -432,7 +437,8 @@ class EigenvectorsView:
         if aniso_type is None:
             self.save.decline("the selection mixes anisotropy types — pick one to save its mean")
             return
-        record = anisotropy.mean_record(stats, aniso_type, s.coordinates, specimens=list(self.tensors["specimen"]))
+        record = anisotropy.mean_record(stats, aniso_type, s.coordinates,
+                                        specimens=list(dict.fromkeys(self.tensors["specimen"])))
         parent_column = {"site": "location", "sample": "site"}[s.level]
         parents = self.tensors[parent_column].dropna().astype(str).unique() if parent_column in self.tensors else []
         parent = {parent_column: str(parents[0])} if len(parents) == 1 else None
@@ -440,7 +446,8 @@ class EigenvectorsView:
         below_name = {"site": "samples", "sample": "specimens"}[level]
         below = s.samples if level == "site" else s.specimens
         lines = [code.assign("record", code.call("pmag.aniso_mean_record", code.Name("stats"), aniso_type,
-                                                 s.coordinates, specimens=code.Name("list(tensors['specimen'])"))),
+                                                 s.coordinates,
+                                                 specimens=code.Name("list(dict.fromkeys(tensors['specimen']))"))),
                  code.assign(table, code.call("pmag.aniso_add_mean_to_table", code.Name(table), level, group,
                                               code.Name("record"), parent=parent, below=code.Name(below_name)))]
         self.save.offer(lambda df: anisotropy.add_mean_to_table(df, level, group, record, parent=parent,
@@ -450,7 +457,11 @@ class EigenvectorsView:
     def _summarize(self, stats: Optional[dict]) -> None:
         label = self.s.selection_label()
         if stats is None:
-            self.summary.object = kpi([label, ("specimens", 0)]) + muted("nothing selected in this frame")
+            mixed = len(self.tensors) and self.tensors["aniso_type"].dropna().astype(str).nunique() > 1
+            self.summary.object = kpi([label, ("specimens", int(self.tensors["specimen"].nunique())
+                                               if len(self.tensors) else 0)]) + muted(
+                "the selection mixes anisotropy types — pick one for a mean" if mixed
+                else "nothing selected in this frame")
             self.table.object = ""
             return
         items = [label, ("specimens", stats["n"]), ("P′", _fmt(stats["aniso_pp"], 3)), ("T", _fmt(stats["aniso_t"], 3))]
@@ -496,6 +507,7 @@ class EigenvectorsView:
         distributions) as drawn here."""
         lines = preamble(self.s)
         if stats is not None and stats["n"] >= 2:
+            lines.append("tensors = pmag.aniso_average_repeats(tensors)   # one tensor per specimen and type")
             lines.append(code.assign("stats", code.call("pmag.aniso_group_statistics", code.Name("list(tensors['s'])"),
                                                         **self.statistics_options())))
         elif stats is not None:
@@ -620,12 +632,12 @@ class SpecimensView:
     """The tensor table of the selection: eigenparameters and shape of every specimen, in the chosen frame."""
 
     TYPE = "specimens"
-    COLUMNS = ["specimen", "sample", "site", "aniso_type", "source", "tau1", "tau2", "tau3", "V1", "V2", "V3",
-               "aniso_p", "aniso_pp", "aniso_t", "aniso_s_sigma", "aniso_s_n_measurements"]
-    TITLES = {"aniso_type": "type", "tau1": "τ1", "tau2": "τ2", "tau3": "τ3", "V1": "V1 dec / inc",
+    COLUMNS = ["specimen", "sample", "site", "aniso_type", "repeat", "source", "tau1", "tau2", "tau3", "V1", "V2",
+               "V3", "aniso_p", "aniso_pp", "aniso_t", "aniso_s_sigma", "aniso_s_n_measurements"]
+    TITLES = {"aniso_type": "type", "repeat": "repeat", "tau1": "τ1", "tau2": "τ2", "tau3": "τ3", "V1": "V1 dec / inc",
               "V2": "V2 dec / inc", "V3": "V3 dec / inc", "aniso_p": "P", "aniso_pp": "P′", "aniso_t": "T",
               "aniso_s_sigma": "σ", "aniso_s_n_measurements": "n"}
-    WIDTHS = {"specimen": 105, "sample": 90, "site": 70, "aniso_type": 60, "source": 65, "tau1": 65, "tau2": 65,
+    WIDTHS = {"specimen": 105, "sample": 90, "site": 70, "aniso_type": 60, "repeat": 55, "source": 65, "tau1": 65, "tau2": 65,
               "tau3": 65, "V1": 105, "V2": 105, "V3": 105, "aniso_p": 65, "aniso_pp": 65, "aniso_t": 65,
               "aniso_s_sigma": 65, "aniso_s_n_measurements": 40}
 
@@ -644,14 +656,16 @@ class SpecimensView:
         t = self.s.selection().copy()
         for i in (1, 2, 3):                                     # one readable column per eigenvector
             t[f"V{i}"] = [f"{d:.1f} / {inc:.1f}" for d, inc in zip(t[f"v{i}_dec"], t[f"v{i}_inc"])]
-        cols = [c for c in self.COLUMNS if c in t.columns]
+        cols = [c for c in self.COLUMNS if c in t.columns and (c != "repeat" or (t["n_repeats"] > 1).any())]
         shown = t[cols].copy() if len(t) else pd.DataFrame(columns=cols)
         for c in shown.columns:
             if shown[c].dtype.kind == "f":
                 shown[c] = shown[c].round(4)
         self.table.value = shown
         rotated = int((t["source"] == "rotated").sum()) if len(t) else 0
-        items = [self.s.selection_label(), ("specimens", len(t))]
+        items = [self.s.selection_label(), ("specimens", int(t["specimen"].nunique()) if len(t) else 0)]
+        if len(t) and len(t) > t["specimen"].nunique():
+            items.append(("tensors", len(t)))
         if rotated:
             items.append(("rotated here", rotated))
         self.summary.object = kpi(items)
