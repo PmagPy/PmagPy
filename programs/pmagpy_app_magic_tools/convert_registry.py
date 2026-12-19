@@ -1973,6 +1973,28 @@ def _huji_orientations(paths: Sequence[str]) -> Tuple[Dict[str, object], str]:
     return {"datafile": found[0]}, f"Orientation file found beside the data: {found[0]}."
 
 
+def _agm_curves(paths: Sequence[str]) -> Tuple[Dict[str, object], str]:
+    """Whether 2900 ASCII files (old MicroMag) are backfield curves: their data lines have a third, remanence,
+    column. A current MicroMag file names its curve itself."""
+    backfield, loops = [], []
+    for path in paths:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                lines = [fh.readline() for _ in range(3)]
+        except OSError:
+            continue
+        if not lines[0].startswith('"Model 2900 ASCII Data File'):
+            continue
+        (backfield if len(lines[2].split(",")) == 3 else loops).append(os.path.basename(path))
+    if backfield and not loops:
+        return {"bak": True}, "Read from the files: backfield curves (a remanence column)."
+    if backfield and loops:
+        return {}, (f"{', '.join(backfield[:3])}{' …' if len(backfield) > 3 else ''} "
+                    f"{'is a backfield curve' if len(backfield) == 1 else 'are backfield curves'}: convert "
+                    f"{'it' if len(backfield) == 1 else 'them'} separately, with “Backfield (IRM) curve”.")
+    return ({"bak": False}, "") if loops else ({}, "")
+
+
 def _generic_naming(values: dict) -> dict:
     """``generic``'s ``sample_nc``/``site_nc`` lists from the two-part choices in the form."""
     out = {}
@@ -2539,6 +2561,7 @@ _add(Format(
                   "remanence column is written. Not needed for current MicroMag files, whose second line names "
                   "the curve (DCD or IRM acquisition).", default=False)),
     file_kw="agm_file",
+    suggest=_agm_curves,
     outputs={"measurements": "meas_outfile", "specimens": "spec_outfile", "samples": "samp_outfile",
              "sites": "site_outfile", "locations": "loc_outfile"},
     extensions=(".agm", ".irm", ".hys", ".dcd"),

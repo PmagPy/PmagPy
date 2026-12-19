@@ -1109,6 +1109,10 @@ class TestTheFormsQuestions:
         assert settings == {"name_in_file": False, "sigma": False} and "no specimen name" in note
         settings, _ = reg._huji_orientations([example_path("huji_magic/magdelkrum.txt")])
         assert settings == {"datafile": "magdelkrum_datafile.txt"}
+        assert reg._agm_curves([example_path("agm_magic/agm_magic_example.irm")])[0] == {"bak": True}
+        settings, note = reg._agm_curves([example_path("agm_magic/agm_magic_example.irm"),
+                                          example_path("agm_magic/agm_magic_example.agm")])
+        assert settings == {} and "convert it separately" in note
 
     def test_the_tables_a_format_writes(self):
         assert reg.tables_written(reg.FORMATS["orient"]) == ["samples", "sites"]

@@ -478,7 +478,7 @@ class ConvertView:
         notes = []
         if fmt.suggest and self._chosen_paths():
             settings, note = fmt.suggest(self._chosen_paths())
-            if self._fill(settings):
+            if (self._fill(settings) or not settings) and note:
                 notes.append(html.escape(note))
         if {"samp_con", "specnum"} <= set(self.form.widgets):
             settings, example = suggest_naming(fmt, self._chosen_paths())
