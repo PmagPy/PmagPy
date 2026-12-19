@@ -691,7 +691,7 @@ class TestUnmixingView:
         monkeypatch.setattr(rockmag, "unmix_coercivity", fail)
         view = UnmixingView(backfield_curve())
         assert view.result is None and "The fit failed: no convergence" in view.table.object
-        assert view.code.text.split("experiment, Bcr = rmag.process_backfield_data(")[-1].splitlines()[-1] == ")"
+        assert view.code.text.splitlines()[-1] == "x, M = experiment['log_dc_field'], experiment['magn_mass_shift']"
 
 
 FORC = os.path.join(REPO, "data_files", "3_0", "FORC_example")

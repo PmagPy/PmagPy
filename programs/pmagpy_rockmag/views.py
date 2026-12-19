@@ -1866,9 +1866,12 @@ class BackfieldBase:
     def _experiments(self):
         return self.s.experiments_of(self.TYPE)
 
+    def _label(self, row) -> str:
+        return f"{row.specimen} · {row.experiment}"
+
     def reset(self) -> None:
         exps = self._experiments()
-        options = {f"{r.specimen} · {r.experiment}": r.experiment for r in exps.itertuples()}
+        options = {self._label(r): r.experiment for r in exps.itertuples()}
         before = self.experiment.value
         self.experiment.options = options
         own = exps.loc[exps["specimen"] == self.s.specimen, "experiment"].tolist()
@@ -2136,10 +2139,16 @@ MAX_COMPONENTS = 4
 
 
 class UnmixingView(FitsRoom, BackfieldBase):
-    """Coercivity unmixing of a backfield curve: ``rockmag.unmix_coercivity`` on the processed
-    curve, tabulated and drawn by ``rockmag.plot_coercivity_unmixing``; ``select_n_components``
-    picks the number of components by its parsimony rule on request.
+    """Coercivity unmixing of a backfield or IRM acquisition curve: ``rockmag.unmix_coercivity`` on the curve,
+    tabulated and drawn by ``rockmag.plot_coercivity_unmixing``; ``select_n_components`` picks the number of
+    components by its parsimony rule on request.
+
+    A backfield curve is the one ``process_backfield_data`` makes (shifted to positive values, against log10 of
+    the field in mT); an IRM acquisition curve (LP-IRM) is fitted as measured over its positive fields, with
+    ``curve_type='acquisition'``.
     """
+
+    TYPES = ("bcr", "irm")
 
     def __init__(self, session):
         super().__init__(session)
@@ -2160,6 +2169,19 @@ class UnmixingView(FitsRoom, BackfieldBase):
         self.select_btn.on_click(lambda e: self.choose_n())
         self.reset()
 
+    def _experiments(self):
+        exps = self.s.experiments
+        return exps[exps["type"].isin(self.TYPES)].drop_duplicates("experiment")
+
+    def _label(self, row) -> str:
+        return super()._label(row) + (" (IRM acquisition)" if row.type == "irm" else "")
+
+    def curve_type(self) -> str:
+        """'acquisition' for an IRM acquisition experiment, else 'backfield'."""
+        exps = self._experiments()
+        kind = exps.loc[exps["experiment"] == self.experiment.value, "type"]
+        return "acquisition" if len(kind) and kind.iloc[0] == "irm" else "backfield"
+
     def _on_n(self, event) -> None:
         self.selection = None                                          # a hand-picked count, not the rule's
         self.refresh()
@@ -2175,18 +2197,47 @@ class UnmixingView(FitsRoom, BackfieldBase):
         self.selection = None
         self.refresh()
 
-    def unmixing(self) -> dict:
-        """The keyword arguments of ``unmix_coercivity``, in signature order."""
-        return dict(method=self.method.value, n_components=int(self.n_components.value), vary_skew=bool(self.vary_skew.value))
+    def unmixing(self, curve_type: str = "backfield") -> dict:
+        """The keyword arguments of ``unmix_coercivity``, in signature order (the curve type when not the default)."""
+        kwargs = dict(method=self.method.value, n_components=int(self.n_components.value))
+        if curve_type != "backfield":
+            kwargs["curve_type"] = curve_type
+        kwargs["vary_skew"] = bool(self.vary_skew.value)
+        return kwargs
+
+    def curve(self) -> Optional[tuple]:
+        """``(x, M, curve_type, Bcr, lines)``: log10 of the field in mT, the remanence, the curve type, B<sub>cr</sub>
+        (T; NaN for an acquisition curve) and the code that gets them; None without a curve to fit."""
+        if self.curve_type() == "backfield":
+            done = self.process()
+            if done is None:
+                return None
+            self.processed, Bcr, _, kwargs = done
+            lines = self.process_lines(kwargs) + ["x, M = experiment['log_dc_field'], experiment['magn_mass_shift']"]
+            return (self.processed["log_dc_field"].to_numpy(), self.processed["magn_mass_shift"].to_numpy(),
+                    "backfield", Bcr, lines)
+        experiment = self.data()
+        column = magnetization_column(experiment) if experiment is not None else None
+        self.drop_first.disabled = True                                # the zero-field point has no log10
+        if column is None or BACKFIELD_FIELD not in experiment:
+            return None
+        acquired = experiment[experiment[BACKFIELD_FIELD].astype(float) > 0]
+        self.processed = acquired
+        lines = preamble(self.s, imports=("import numpy as np",)) + [
+            code.assign("experiment", code.call("rmag.experiment_selection", code.Name("measurements"),
+                                                self.experiment.value)),
+            f"acquired = experiment[experiment['{BACKFIELD_FIELD}'] > 0]",
+            f"x, M = np.log10(1e3 * acquired['{BACKFIELD_FIELD}']), acquired['{column}']"]
+        return (np.log10(1e3 * acquired[BACKFIELD_FIELD].astype(float)).to_numpy(),
+                acquired[column].astype(float).to_numpy(), "acquisition", np.nan, lines)
 
     def choose_n(self) -> None:
         """Let ``select_n_components`` pick the count with the current method and skew setting."""
-        done = self.process()
-        if done is None:
+        got = self.curve()
+        if got is None:
             return
-        processed = done[0]
-        x, M = processed["log_dc_field"].to_numpy(), processed["magn_mass_shift"].to_numpy()
-        kwargs = self.unmixing()
+        x, M, curve_type = got[:3]
+        kwargs = self.unmixing(curve_type)
         del kwargs["n_components"]
         n, table, _ = rockmag.select_n_components(x, M, max_components=MAX_COMPONENTS, **kwargs)
         self.selection = table
@@ -2194,18 +2245,19 @@ class UnmixingView(FitsRoom, BackfieldBase):
         self.refresh()
 
     def refresh(self) -> None:
-        done = self.process()
+        got = self.curve()
         self.save.reset()
-        if done is None:
+        if got is None:
             self.processed = self.Bcr = self.figure = self.result = None
             self.plot.object = None
-            self.table.object = muted("no backfield curve in this directory")
+            self.table.object = muted("no backfield or IRM acquisition curve in this directory")
             self.code.set(preamble(self.s))
             return
-        self.processed, self.Bcr, column, kwargs = done
-        x, M = self.processed["log_dc_field"].to_numpy(), self.processed["magn_mass_shift"].to_numpy()
-        unmixing = self.unmixing()
+        x, M, curve_type, self.Bcr, lines = got
+        unmixing = self.unmixing(curve_type)
         title = f"{self.s.specimen} · {plural(unmixing['n_components'], 'component')}"
+        if curve_type == "acquisition":
+            title += " · IRM acquisition"
         if self.figure is not None:
             plt.close(self.figure)                                     # pyplot keeps figures until told otherwise
         try:
@@ -2215,21 +2267,24 @@ class UnmixingView(FitsRoom, BackfieldBase):
             self.result = self.figure = None
             self.plot.object = None
             self.table.object = f'<div style="color:#b00">The fit failed: {ex}</div>'
-            self.code.set(self.process_lines(kwargs))
+            self.code.set(lines)
             return
         self.show(figure)
         self.table.object = self._table_html()
-        lines = self.process_lines(kwargs) + ["x, M = experiment['log_dc_field'], experiment['magn_mass_shift']"]
         if self.selection is not None:
+            chosen = {k: v for k, v in unmixing.items() if k != "n_components"}
             lines.append(code.assign(["n_components", "selection", "fits"],
                                      code.call("rmag.select_n_components", code.Name("x"), code.Name("M"),
-                                               method=unmixing["method"], max_components=MAX_COMPONENTS,
-                                               vary_skew=unmixing["vary_skew"])))
+                                               method=chosen.pop("method"), max_components=MAX_COMPONENTS,
+                                               **chosen)))
             unmixing["n_components"] = code.Name("n_components")
         lines += [code.assign("result", code.call("rmag.unmix_coercivity", code.Name("x"), code.Name("M"), **unmixing)),
                   code.call("rmag.plot_coercivity_unmixing", code.Name("result"), title=title)]
         self.code.set(lines)
-        self.offer_save()
+        if curve_type == "backfield":
+            self.offer_save()
+        else:
+            self.save.decline("not saved: the specimens writer records the components of backfield curves only")
 
     def offer_save(self) -> None:
         """The writer for this fit: the result laid out by ``coercivity_components_table`` and recorded by
@@ -2286,9 +2341,9 @@ class UnmixingView(FitsRoom, BackfieldBase):
 
 
 class BackfieldTab(ChoiceTab):
-    """The Backfield tab: backfield curves (LP-BCR-*, LP-IRM-DCD) with B<sub>cr</sub>, their coercivity unmixing, and
-    IRM curves (LP-IRM acquisition, LP-IRM-AFD AF demagnetization of an IRM). A study with IRM curves only opens
-    on them; the unmixing opens on the curve the backfield view shows, and the other way round."""
+    """The Backfield tab: backfield curves (LP-BCR-*, LP-IRM-DCD) with B<sub>cr</sub>, the coercivity unmixing of them
+    and of IRM acquisition curves, and the IRM curves (LP-IRM acquisition, LP-IRM-AFD AF demagnetization of an IRM).
+    A study with IRM curves only opens on them; a view opens on the curve the one before it showed."""
 
     CHOICES = (("bcr", "Backfield curves"), ("unmix", "Coercivity unmixing"), ("irm", "IRM curves"))
 
@@ -2299,9 +2354,10 @@ class BackfieldTab(ChoiceTab):
 
     def available(self) -> list:
         exps = self.s.experiments
-        has_bcr = bool(len(exps[exps["type"] == "bcr"]))
-        has_irm = bool(len(exps[exps["type"].isin(IrmView.TYPES)]))
-        return ["bcr", "unmix"] * has_bcr + ["irm"] * has_irm
+        has = lambda types: bool(len(exps[exps["type"].isin(types)]))
+        if not has(("bcr",)):                         # the IRM curves first: what the tab opens on
+            return ["irm"] * has(IrmView.TYPES) + ["unmix"] * has(UnmixingView.TYPES)
+        return ["bcr", "unmix"] + ["irm"] * has(IrmView.TYPES)
 
     def shown(self, old: str, new: str) -> None:
         self.follow_experiment(old, new)
