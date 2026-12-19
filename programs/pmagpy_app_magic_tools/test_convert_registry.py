@@ -1112,5 +1112,5 @@ class TestTheFormsQuestions:
 
     def test_the_tables_a_format_writes(self):
         assert reg.tables_written(reg.FORMATS["orient"]) == ["samples", "sites"]
-        assert reg.tables_written(reg.FORMATS["mini"]) == ["measurements"]
+        assert reg.tables_written(reg.FORMATS["azdip"]) == ["samples"]
         assert reg.tables_written(reg.FORMATS["cit"]) == ["measurements", "specimens", "samples", "sites", "locations"]

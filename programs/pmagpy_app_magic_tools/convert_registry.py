@@ -1403,7 +1403,7 @@ def defaults_used(fmt: Format, values: dict, given: Optional[Sequence[str]] = No
 def tables_written(fmt: Format) -> List[str]:
     """The MagIC tables a format's converter writes, in the data model's order."""
     params = inspect.signature(fmt.function).parameters
-    return [t for t in MAGIC_TABLES if fmt.outputs.get(t) in params]
+    return [t for t in MAGIC_TABLES if t in fmt.outputs and (fmt.outputs[t] is None or fmt.outputs[t] in params)]
 
 
 def describe_tables(tables: Dict[str, int]) -> str:
@@ -2449,9 +2449,10 @@ _add(Format(
                            ("LP-NO", "NRM only"))),
             NOAVE, USER, VOLUME, INSTRUMENT),
     kwargs={"mag_file": "magfile", "instrument": "inst", "meth_code": "methcode"},
-    outputs={"measurements": "meas_file"},
+    outputs={"measurements": "meas_file", "specimens": None, "samples": None, "sites": None, "locations": None},
     examples=(("mini_magic/Peru_rev1.txt", {"meth_code": "AF"}),),
-    notes="Writes measurements only. The specimens, samples and sites tables are created afterwards."))
+    notes="Yale minispin files, one line per measurement, named location-site-specimen_step (J-99-1_50). The "
+          "location, site, sample and specimen are read from the names."))
 
 def _tdt_naming(values: dict) -> dict:
     """``tdt``'s ``spec_name_con`` as the integer it compares with 1: the form's choice is the text '1' or '2'."""
@@ -2568,9 +2569,9 @@ _add(Format(
             Field("labfield", "float", "Applied field (T)", "The field the magnetization was measured in.",
                   default=0.5)),
     file_kw="infile",
-    outputs={"measurements": "meas_file"},
+    outputs={"measurements": "meas_file", "specimens": None, "samples": None, "sites": None, "locations": None},
     examples=(("mst_magic/curie_example.dat", {"spec_name": "curie1"}),),
-    notes="Two columns: temperature (°C) and magnetization. Writes measurements only."))
+    notes="Two columns, temperature (°C) and magnetization, of one specimen per file."))
 
 _add(Format(
     "s_magic", "Anisotropy tensors (.s)", convert.s_magic,
@@ -2588,7 +2589,7 @@ _add(Format(
             SAMP_CON, SPECNUM, LOCATION, USER),
     file_kw="sfile",
     suggest=_s_layout,
-    outputs={"specimens": "anisfile"},
+    outputs={"specimens": "anisfile", "samples": None, "sites": None},
     extensions=(".s",),
     examples=(("s_magic/s_magic_example.dat", {}),),
     notes="Six tensor elements per line (X11 X22 X33 X12 X23 X13), as written by k15_s and the AGICO exports."))
