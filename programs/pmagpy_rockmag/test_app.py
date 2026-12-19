@@ -215,7 +215,8 @@ class TestGoethiteView:
         assert view.specimen.value == FOUR_CURVES and TWO_CURVES not in view.specimen.options
         assert [pos for _, *pos in view.figure.children] == [[0, 0], [0, 1], [1, 0], [1, 1]]
         assert set(view.removal) >= {"fit", "warm_corrected", "cool_corrected"}
-        assert "warming remanence at 10 K" in view.result.object and "removed" in view.result.object
+        assert "warming remanence at 10 K" in view.result.object and "reversible gain" in view.result.object
+        assert "removed" not in view.result.object
         last = view.code.text.splitlines()
         assert "removal = rmag.calc_goethite_removal(" in last
         assert "    t_min=150," in last and "    poly_deg=2," in last and "show(gridplot(rows))" in last
@@ -792,7 +793,7 @@ class TestSpecimenSave:
         shutil.copytree(ECMB, notebook)
         exec(view.code.text.replace(ecmb_copy, notebook), {})
         nb_table = read_table(os.path.join(notebook, "specimens.txt"))
-        for column in ("hyst_bc", "hyst_ms_mass", "hyst_mr_mass", "hyst_xhf"):
+        for column in ("hyst_bc", "hyst_ms_mass", "hyst_mr_mass", "hyst_xhf_mass", "hyst_bc_offset", "hyst_mr_ms"):
             assert nb_table.loc[nb_table["experiments"] == ECMB_LOOP, column].iloc[0] == pytest.approx(
                 app_table.loc[app_table["experiments"] == ECMB_LOOP, column].iloc[0])
         assert len(nb_table) == len(app_table)
