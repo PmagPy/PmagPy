@@ -17833,7 +17833,7 @@ def _is_number(text):
 def tdt(input_dir_path, experiment_name="Thellier", meas_file_name="measurements.txt",
         spec_file_name="specimens.txt", samp_file_name="samples.txt",
         site_file_name="sites.txt", loc_file_name="locations.txt",
-        user="", location="", lab_dec=0, lab_inc=90, moment_units="mA/m",spec_name_con=1,
+        user="", location="", lab_dec=None, lab_inc=None, moment_units="mA/m",spec_name_con=1,
         samp_name_con="sample=specimen", samp_name_chars=0,
         site_name_con="site=sample", site_name_chars=0, volume=12.,
         output_dir_path="",verbose=False):
@@ -17861,10 +17861,13 @@ def tdt(input_dir_path, experiment_name="Thellier", meas_file_name="measurements
         default ""
     location : str
         default ""
-    lab_dec: int
-        default: 0
-    lab_inc: int
-        default 90
+    lab_dec, lab_inc : float
+        direction of the lab field of a Thellier experiment in specimen
+        coordinates (90 inclination: along +z). The files do not record it:
+        when not given it is inferred from the data (the mean direction of
+        the pTRMs gained at the in-field steps, the nearest coordinate axis
+        when within 15 degrees of it), with a warning; when it cannot be,
+        0, 90 (+z, ThellierTool's assumption) is written
     moment_units : str
         must be one of: ["mA/m", "A/m", "emu", "Am^2"], default "mA/m".
         "mA/m" is converted to a moment (magn_moment) with the volume; "A/m" is
@@ -18031,6 +18034,10 @@ def tdt(input_dir_path, experiment_name="Thellier", meas_file_name="measurements
         print("-W- The site naming convention 'character delimited' needs a delimiter; 'site=sample' is used instead.")
         site_name_con = 'site=sample'
 
+    # not given: written as nan and inferred from the data
+    infer_direction = lab_dec in (None, "") or lab_inc in (None, "")
+    if infer_direction:
+        lab_dec, lab_inc = 'nan', 'nan'
     try:
         spec_name_con = int(spec_name_con)
     except (TypeError, ValueError):
@@ -18155,6 +18162,9 @@ def tdt(input_dir_path, experiment_name="Thellier", meas_file_name="measurements
                     tmp_data = {}
                     for i in range(min(len(this_line), len(body_codes))):
                         tmp_data[body_codes[i]] = this_line[i]
+                    # the first step labelled NRM is the step 0.00
+                    if not tmp_body and tmp_data.get('treatment', '').upper() == 'NRM':
+                        tmp_data['treatment'] = '0.00'
                     # the step is a ThellierTool treatment code (e.g. 125.00, 125.11);
                     # a label such as NRM or 125C stops the conversion with a message
                     try:
@@ -18164,6 +18174,10 @@ def tdt(input_dir_path, experiment_name="Thellier", meas_file_name="measurements
                         file_error = ("{}: data row not understood; the step should be a ThellierTool "
                                       "treatment code such as 125.00 or 125.11, and the moment, declination "
                                       "and inclination numbers: {}").format(files, line.strip())
+                        if re.match(r'^\d+(\.\d*)?\s*C$', tmp_data.get('treatment', ''), re.IGNORECASE):
+                            file_error += (" (a step labelled with a temperature and C, as a measurement session "
+                                           "labels its steps, does not say whether it is a zero-field, in-field or "
+                                           "check step)")
                         break
                     tmp_body.append(tmp_data)
 
@@ -18224,10 +18238,6 @@ def tdt(input_dir_path, experiment_name="Thellier", meas_file_name="measurements
 
                 tmp_MeasRecs = []
 
-                # IMORTANT:
-                # phi and theta of lab field are not defined
-                # defaults are defined here:
-                phi, theta = '0.', '90.'
 
                 header_line = Data[specimen][Experiment_Type]['header_data']
                 experiment_treatments = []
@@ -18352,6 +18362,7 @@ def tdt(input_dir_path, experiment_name="Thellier", meas_file_name="measurements
                         MeasRec["treat_dc_field_theta"] = '0'
                     else:
                         MeasRec["treat_dc_field"] = '%8.3e' % (labfield)
+                        # nan when not given: inferred from the data below
                         MeasRec["treat_dc_field_phi"] = Data[specimen][Experiment_Type]['labfield_DI'][0]
                         MeasRec["treat_dc_field_theta"] = Data[specimen][Experiment_Type]['labfield_DI'][1]
 
@@ -18441,10 +18452,14 @@ def tdt(input_dir_path, experiment_name="Thellier", meas_file_name="measurements
                         MeasRec["method_codes"] = "LT-T-I"
                         MeasRec["treat_temp"] = '%8.3e' % (
                             float(treatments[0])+273.)  # temp in kelvin
-                        MeasRec["treat_dc_field_phi"] = "%.2f" % (
-                            (float(Data[specimen][Experiment_Type]['labfield_DI'][0])+180.) % 360.)
-                        MeasRec["treat_dc_field_theta"] = "%.2f" % (
-                            float(Data[specimen][Experiment_Type]['labfield_DI'][1])*-1.)
+                        if infer_direction:
+                            # the field antiparallel to that of the .1 step, inferred with it
+                            MeasRec['_lab_field_sense'] = -1
+                        else:
+                            MeasRec["treat_dc_field_phi"] = "%.2f" % (
+                                (float(Data[specimen][Experiment_Type]['labfield_DI'][0])+180.) % 360.)
+                            MeasRec["treat_dc_field_theta"] = "%.2f" % (
+                                float(Data[specimen][Experiment_Type]['labfield_DI'][1])*-1.)
                         if "LP-PI-II" not in methcodes:
                             methcodes.append("LP-PI-II")
 
@@ -18643,6 +18658,10 @@ def tdt(input_dir_path, experiment_name="Thellier", meas_file_name="measurements
 
                     MeasRecs.append(MeasRec)
                     measurement_running_number += 1
+
+    if infer_direction:
+        _fill_lab_field_direction(MeasRecs, os.path.basename(os.path.normpath(input_dir_path)),
+                                  fallback=(0., 90.), fmt='%g')
 
     # -------------------------------------------
     #  measurements.txt
