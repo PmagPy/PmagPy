@@ -262,7 +262,7 @@ class UploadView:
         inv = self.s.inventory
         self.heading.object = (f'<div class="home"><div class="section">Upload</div><h1>{html.escape(inv.name)}</h1>'
                                f'<div class="path">{html.escape(shorten_home(inv.directory))}</div></div>')
-        present = mu.present_tables(inv.directory) if inv.is_magic else []
+        present = mu.present_tables(inv.directory) if inv.is_study else []
         bits = [f"{t} ({fmt(inv.tables[t].rows)})" if t in inv.tables else t for t in present]
         text = "tables to upload: " + ", ".join(bits) if bits else "no MagIC tables here"
         self.note.object = f'<div style="{MUTED_STYLE}">{html.escape(text)}</div>'
@@ -305,7 +305,7 @@ class UploadView:
                      self.export_msg, self.export_pane):
             pane.object = ""
         self.home_btn.button_type = "default"
-        if self.s.inventory.is_magic:
+        if self.s.inventory.is_study:
             self._show_readiness(readiness(self.s.directory))
 
     # ----- the steps -----------------------------------------------------------------------------

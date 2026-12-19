@@ -123,6 +123,12 @@ class Inventory:
         return "measurements" in self.tables
 
     @property
+    def is_study(self) -> bool:
+        """Holds what the applications and the Plot step open: measurements, or anisotropy tensors in the
+        specimens table without them (converted from .s files or a Kappabridge), which Anisotropy reads."""
+        return self.is_magic or ("specimens" in self.tables and self.has("aniso"))
+
+    @property
     def is_magic_2_5(self) -> bool:
         """MagIC 2.5 tables (or a 2.5 contribution file) and no MagIC 3 tables: nothing here PmagPy reads,
         and MagIC's upgrade tool is the way on."""

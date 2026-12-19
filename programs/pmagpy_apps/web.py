@@ -267,7 +267,7 @@ class Handoff:
     def refresh(self) -> None:
         """The buttons for the study as it is now; hidden when it has nothing an application reads."""
         inv = self.web.session.inventory
-        found = offers(inv, WEB_APPLICATIONS, built_only=False) if inv.is_magic else []
+        found = offers(inv, WEB_APPLICATIONS, built_only=False) if inv.is_study else []
         if [(o.app.app_id, o.what) for o in found] != [(o.app.app_id, o.what) for o in self.found]:
             self.found = found
             self.msg.object = ""

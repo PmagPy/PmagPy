@@ -889,6 +889,18 @@ class TestHandoff:
         assert [(o.app.name, o.what) for o in rock] == [
             ("Rock magnetism", "5 specimens with hysteresis, 3 with backfield, 3 with low temperature (FC, ZFC, RT-SIRM cycling)")]
 
+    def test_a_study_of_tensors_without_measurements_is_a_study(self, tmp_path):
+        """Tensors in specimens.txt (an .s file converted): Inspect, Metadata, Upload and Anisotropy are offered."""
+        shutil.copy(os.path.join(MCMURDO, "specimens.txt"), tmp_path)
+        session = home.HubSession(str(tmp_path))
+        assert session.inventory.is_study and not session.inventory.is_magic
+        body = app.build_body(session)
+        shown = {b.name for b in body.pages["home"][1][2] if b.visible}
+        assert {"Inspect…", "Metadata…", "Upload…", "Validation…"} <= shown
+        assert [o.app.name for o in home.offers(session.inventory)] == ["Anisotropy"]
+        assert body.handoffs["metadata"].pane.visible and "Open in Anisotropy →" in body.handoffs["metadata"].pane.object
+        assert "No measurements yet" not in home.ref_html(session.inventory)
+
     def test_the_convert_page_hands_off_once_tables_are_written(self, tmp_path):
         session = home.HubSession(cit_only(tmp_path))
         body = app.build_body(session)

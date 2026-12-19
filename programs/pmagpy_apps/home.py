@@ -175,7 +175,7 @@ class HubSession(param.Parameterized):
 
 
 def _status(inv: Inventory) -> str:
-    if inv.is_magic:
+    if inv.is_study:
         n = len([t for t in inv.tables if t != "contribution"])
         return f"{inv.name} loaded · {n} tables"
     if inv.is_empty:
@@ -274,7 +274,7 @@ def _esc(text: str) -> str:
 
 def title_html(inv: Inventory) -> str:
     """The directory's name, over its path and the buttons."""
-    label = "MagIC directory" if inv.is_magic else "Directory"
+    label = "MagIC directory" if inv.is_study else "Directory"
     return f'<div class="home"><div class="section">{label}</div><h1>{_esc(inv.name)}</h1></div>'
 
 
@@ -300,7 +300,7 @@ def ref_html(inv: Inventory) -> str:
         if earlier:
             lines.append(f'<div class="ref" style="color:var(--warn)">{_esc(earlier)}</div>')
     c = inv.contribution
-    if inv.is_magic and c:
+    if inv.is_study and c:
         bits = []
         if c.get("id"):
             bits.append(f"MagIC contribution {_esc(c['id'])}")
@@ -314,18 +314,18 @@ def ref_html(inv: Inventory) -> str:
             lines.append(f'<div class="ref">{" · ".join(bits)}</div>')
     elif inv.is_empty:
         lines.append('<div class="ref">Empty</div>')
-    elif inv.has_level_tables:
+    elif inv.has_level_tables and not inv.is_study:
         lines.append('<div class="ref">No measurements yet</div>')
     elif inv.is_magic_2_5:
         lines.append('<div class="ref">MagIC 2.5 tables</div>')
-    elif not inv.is_magic:
+    elif not inv.is_study:
         lines.append('<div class="ref">No MagIC tables yet</div>')
     return f'<div class="home">{"".join(lines)}</div>'
 
 
 def facts_html(inv: Inventory) -> str:
     """The count line and the experiment chips, or the paragraph that says what to do instead."""
-    if inv.is_magic:
+    if inv.is_study:
         items = [f"<span><b>{fmt(inv.counts[k])}</b> {k if inv.counts[k] != 1 else k[:-1]}</span>"
                  for k in ("locations", "sites", "samples", "specimens", "measurements") if inv.counts.get(k)]
         kpi = '<div class="kpi">' + '<span class="sep">·</span>'.join(items) + "</div>"
@@ -375,7 +375,7 @@ def stages(inv: Inventory, edition: Optional[Edition] = None) -> list:
 
 
 def _stages(inv: Inventory) -> list:
-    if not inv.is_magic:
+    if not inv.is_study:
         if inv.is_empty:
             imp = ("warn", "convert files, or download from MagIC")
         elif inv.is_magic_2_5 and not inv.files:
@@ -623,7 +623,7 @@ class OpenIn:
 
     def refresh(self) -> None:
         inv = self.s.inventory
-        found = offers(inv, self.applications) if inv.is_magic else []
+        found = offers(inv, self.applications) if inv.is_study else []
         self.pane.object = handoff_html(found, self.heading, self.note)
         self.pane.visible = bool(found)
 
@@ -652,7 +652,7 @@ def aside_html(inv: Inventory) -> str:
     Empty for a MagIC directory: the counts line already says what is in the
     tables, and the files beside them are the Convert page's business.
     """
-    if inv.is_magic:
+    if inv.is_study:
         return ""
     files = inv.files or ([FileRole(n, "MagIC 2.5, not read") for n in inv.magic_2_5] if inv.is_magic_2_5 else [])
     shown = files[:6]
@@ -868,16 +868,16 @@ class HomeView:
             # The next thing to do is the primary button: download into an empty directory, convert when it
             # holds lab files and no tables, fill the metadata when the tables have gaps, otherwise pick a directory.
             upload_due = not inv.uploads or bool(upload_out_of_date(inv))
-            self.change_btn.button_type = "primary" if inv.is_magic and not inv.gaps and not upload_due else "default"
-            self.upload_btn.button_type = "primary" if inv.is_magic and not inv.gaps and upload_due else "default"
+            self.change_btn.button_type = "primary" if inv.is_study and not inv.gaps and not upload_due else "default"
+            self.upload_btn.button_type = "primary" if inv.is_study and not inv.gaps and upload_due else "default"
             self.download_btn.button_type = "primary" if inv.is_empty else "default"
-            self.convert_btn.button_type = "primary" if (inv.files or inv.has_level_tables) and not inv.is_magic else "default"
+            self.convert_btn.button_type = "primary" if (inv.files or inv.has_level_tables) and not inv.is_study else "default"
             self.convert_btn.visible = not inv.is_empty and not (inv.is_magic_2_5 and not inv.files)
-            self.metadata_btn.button_type = "primary" if inv.is_magic and inv.gaps else "default"
-            self.metadata_btn.visible = inv.is_magic and self.edition.has_page("metadata")
-            self.upload_btn.visible = inv.is_magic and self.edition.has_page("upload")
-            self.validation_btn.visible = inv.is_magic and self.edition.has_page("validation")
-            self.inspect_btn.visible = inv.is_magic and "measurements" in inv.tables and self.edition.has_page("inspect")
+            self.metadata_btn.button_type = "primary" if inv.is_study and inv.gaps else "default"
+            self.metadata_btn.visible = inv.is_study and self.edition.has_page("metadata")
+            self.upload_btn.visible = inv.is_study and self.edition.has_page("upload")
+            self.validation_btn.visible = inv.is_study and self.edition.has_page("validation")
+            self.inspect_btn.visible = inv.is_study and self.edition.has_page("inspect")
             self.download_btn.visible = self.edition.has_page("download")
 
     def panel(self) -> pn.Column:
