@@ -41,14 +41,22 @@ demagnetization step or a Thellier step *is*, it does not belong here.
 * **`theme.py`** — the palette, the CSS, Bokeh figure styling, and
   `ComponentColors`, which keeps a component's color the same everywhere it
   appears. Also `kpi()`, `SECTION_STYLE`, `lighten()`, `style_figure()`,
-  `asset_data_uri()`.
+  `asset_data_uri()`, and `CHOICE`, the keyword arguments of a
+  `RadioButtonGroup` whose chosen option is a filled button among outlined
+  ones.
 * **`widgets.py`** — the custom `JSComponent`s: `Splitter` (the vertical
   boundary between the side column and the main pane, which moves *both*),
   `HeightSplitter` (the handle under a block of figures that resizes them;
   each application maps its `value` onto its own geometry and tells it how
   fast the block grows, `px_per_value` and optionally `width_per_value`),
   `LayoutHold` (lands a batch of layout changes in one pass; see the
-  pitfalls), `Hotkeys` (forwards key presses), and `TileCanvas` (panels tiled
+  pitfalls), `Hotkeys` (forwards key presses), `LabelClicks` (a check box's
+  words toggle it; mounted on every page by the shell), `PlotRoom` (an
+  invisible marker above a block of figures that reports the pane's width and
+  the window height left under it, so that the application sizes its figures
+  to the window: `fit_square`, `fit_grid`, `fit_bokeh_grid`, `fit_matplotlib`
+  and `size_bokeh` turn that room into figure sizes, keeping nets and loops
+  square), and `TileCanvas` (panels tiled
   over a fixed area like a tiling window manager's windows: dropped on
   another panel's middle they swap, on its edge they split it, dividers move
   on release; it reports each panel's body size in pixels, `sizes`, so the
