@@ -1688,22 +1688,22 @@ class TestExportOwnership:
 
     def test_a_refit_that_differs_keeps_the_stored_values_until_chosen(self, tmp_path):
         directory, data = self._study(tmp_path)
-        comp = next(c for c in data.components if c.specimen == "jm003h1")
-        assert comp.use_stored and "measured more than once" in comp.difference
+        comp = next(c for c in data.components if c.specimen == "jm002h1")
+        assert comp.use_stored and "includes NRM 2 times" in comp.difference     # both NRMs: n 12, stored 11
         assert data.uses_stored(comp, COORD_GEOGRAPHIC)
         stored = comp.stored[COORD_GEOGRAPHIC]
         assert data.fit_for_means(comp, COORD_GEOGRAPHIC).dir_dec == stored["dec"]
         out = str(tmp_path / "out")
         data.write_specimens(out)
         [refits] = [g for g in data.last_plans["specimens"].groups() if g.name == "refits"]
-        assert "jm003h1" in set(refits.rows["name"]) and not refits.replace
+        assert "jm002h1" in set(refits.rows["name"]) and not refits.replace
         assert self._lines(os.path.join(out, "specimens.txt")) == self._lines(os.path.join(directory, "specimens.txt"))
         data.use_stored_values([comp], False)
         data.write_specimens(out)
         written = pd.read_csv(os.path.join(out, "specimens.txt"), sep="\t", header=1, dtype=str)
-        rows = written[written["specimen"] == "jm003h1"]
+        rows = written[(written["specimen"] == "jm002h1") & written["method_codes"].str.contains("LP-DIR", na=False)]
         assert rows["software_packages"].str.contains("pmagpy_directions").all()
-        assert set(rows["dir_n_measurements"]) == {"11"}
+        assert set(rows["dir_n_measurements"]) == {"12"}
 
     def test_a_replaced_fit_leaves_the_other_results_of_its_row(self, tmp_path):
         def edit(df):
@@ -1738,7 +1738,7 @@ class TestExportOwnership:
         data.save_components(path)
         again = DemagData.from_directory(directory)
         again.load_components(path)
-        comp = next(c for c in again.components if c.specimen == "jm003h1")
+        comp = next(c for c in again.components if c.specimen == "jm002h1")
         assert comp.origin and comp.use_stored and comp.stored[COORD_GEOGRAPHIC]["rows"]
         out = str(tmp_path / "out")
         again.write_specimens(out)

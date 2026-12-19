@@ -496,9 +496,16 @@ class Session(param.Parameterized):
         if self.autosave_enabled:
             self.request_autosave()
 
+    def snap_bounds(self, specimen: str, imin: int, imax: int) -> tuple[int, int]:
+        """The bounds as the export will write them and every reader take them back: a lower bound at the
+        first measurement of its treatment, an upper bound at the last (``DemagData.step_index_for_value``)."""
+        lo, hi = sorted((int(imin), int(imax)))
+        return self.data.treatment_span(specimen, lo)[0], self.data.treatment_span(specimen, hi)[1]
+
     def add_component(self, name: str, imin: int, imax: int, fit_type: str = "DE-BFL") -> dc.Component:
         name = self.known_name(name or "A")
         self._record(f"new fit {name} on {self.specimen}")
+        imin, imax = self.snap_bounds(self.specimen, imin, imax)
         comp = self.data.add_component(self.specimen, name, imin, imax, fit_type, color=self.color_of(name))
         self.current = comp
         self._changed()
@@ -509,8 +516,7 @@ class Session(param.Parameterized):
         n = self.data.specimens[comp.specimen].n_steps
         lo = comp.imin if imin is None else max(0, min(int(imin), n - 1))
         hi = comp.imax if imax is None else max(0, min(int(imax), n - 1))
-        if lo > hi:
-            lo, hi = hi, lo
+        lo, hi = self.snap_bounds(comp.specimen, lo, hi)
         if name is not None and name != comp.name:
             if any(c.name == name for c in self.data.components_for(comp.specimen)):
                 self.status = f"a fit named {name} already exists on {comp.specimen}"
@@ -550,6 +556,19 @@ class Session(param.Parameterized):
         self.status = (f"fit {known}: given the color of the {same} other {known} fit{'s' if same != 1 else ''} in the study"
                        if same else f"fit {known}: a new component, colored {self.color_of(known)}")
         return True
+
+    def nudge_bound(self, comp: dc.Component, which: str, delta: int) -> None:
+        """Move a bound one treatment down or up (``which`` 'lower'/'upper', ``delta`` -1/+1): past every
+        measurement of the treatment it is on, as the bound takes them all."""
+        first, last = self.data.treatment_span(comp.specimen, comp.imin if which == "lower" else comp.imax)
+        target = first - 1 if delta < 0 else last + 1
+        n = self.data.specimens[comp.specimen].n_steps
+        if not 0 <= target < n:
+            return
+        if which == "lower":
+            self.update_component(comp, imin=min(target, comp.imax))
+        else:
+            self.update_component(comp, imax=max(target, comp.imin))
 
     def move_nearest_bound(self, comp: dc.Component, index: int) -> str:
         """Move whichever bound of ``comp`` is closer to ``index`` onto it; returns 'lower'/'upper'."""
@@ -630,8 +649,8 @@ class Session(param.Parameterized):
         for name in specimens:
             if name == self.specimen:
                 continue
-            imin = self.data.step_index_for_value(name, vmin, umin)
-            imax = self.data.step_index_for_value(name, vmax, umax)
+            imin = self.data.step_index_for_value(name, vmin, umin, "lower")
+            imax = self.data.step_index_for_value(name, vmax, umax, "upper")
             if imin is None or imax is None or imax <= imin:
                 continue
             self.data.add_component(name, self.current.name, imin, imax, self.current.fit_type,
@@ -660,8 +679,8 @@ class Session(param.Parameterized):
         kept = self._record("batch edit of the checked fits")
         changed, skipped = 0, []
         for comp in list(comps):
-            imin = self._bound_index(comp.specimen, lower) if lower else comp.imin
-            imax = self._bound_index(comp.specimen, upper) if upper else comp.imax
+            imin = self._bound_index(comp.specimen, lower, "lower") if lower else comp.imin
+            imax = self._bound_index(comp.specimen, upper, "upper") if upper else comp.imax
             if imin is None or imax is None:
                 skipped.append(f"{comp.specimen} {comp.name}: no step of that treatment")
                 continue
@@ -696,8 +715,8 @@ class Session(param.Parameterized):
         n, skipped = 0, []
         for spec_name in dict.fromkeys(specimens):
             last = self.data.specimens[spec_name].n_steps - 1
-            imin = self._bound_index(spec_name, lower) if lower else 0
-            imax = self._bound_index(spec_name, upper) if upper else last
+            imin = self._bound_index(spec_name, lower, "lower") if lower else 0
+            imax = self._bound_index(spec_name, upper, "upper") if upper else last
             if imin is None or imax is None:
                 skipped.append(f"{spec_name}: no step of that treatment")
                 continue
@@ -713,7 +732,7 @@ class Session(param.Parameterized):
             self._unrecord(kept)
         return n, skipped
 
-    def _bound_index(self, specimen: str, bound: tuple) -> Optional[int]:
+    def _bound_index(self, specimen: str, bound: tuple, end: str = "lower") -> Optional[int]:
         """The step of ``specimen`` a batch bound ``(value in SI, unit)`` names, or None.
 
         None when the specimen has no step of that kind of treatment (a thermal
@@ -725,7 +744,7 @@ class Session(param.Parameterized):
         is_nrm = value == 0 or (unit == "K" and abs(value - dc.KELVIN_OFFSET) < 0.6)
         if not is_nrm and not ((steps["treat_unit"] == unit) & (steps["treat_type"] != "NRM")).any():
             return None
-        return self.data.step_index_for_value(specimen, value, unit)
+        return self.data.step_index_for_value(specimen, value, unit, end)
 
     def treatment_steps(self) -> dict:
         """{label: (value in SI, unit)} of every treatment step in the study, in treatment order.

@@ -755,15 +755,19 @@ class DemagData:
         absolute, relative = self.BOUND_TOLERANCE.get(unit, self.BOUND_TOLERANCE[""])
         return max(absolute, relative * abs(value))
 
-    def step_index_for_value(self, specimen: str, value_si: float, unit: str) -> Optional[int]:
+    def step_index_for_value(self, specimen: str, value_si: float, unit: str, end: str = "lower") -> Optional[int]:
         """The step a stored bound (MagIC ``meas_step_min``/``max``, or a .redo bound) refers to.
 
-        The step with that treatment value, taken as the legacy Demag GUI takes
-        it (``demag_gui.get_indices``): the first occurrence, moved on past a
-        repeat of the same treatment when that occurrence is flagged bad -- so
-        a bound on a re-measured step lands on the good re-measurement. A
-        bound that matches no step within :data:`BOUND_TOLERANCE` takes the
-        nearest step, and ``warnings`` says so.
+        The step with that treatment value. A treatment measured more than once
+        (a re-measurement, a re-treatment, a value revisited in a later sequence)
+        is taken at its *first* occurrence for a lower bound (``end="lower"``)
+        and at its *last* occurrence for an upper bound (``end="upper"``), so
+        every measurement of the bounding treatments is inside the fit (those
+        flagged bad are left out of it, as everywhere). A fit chosen in
+        PmagPy Directions has its bounds there too (:meth:`treatment_span`),
+        and so reads back as it was exported. A bound that matches no step
+        within :data:`BOUND_TOLERANCE` takes the nearest step, and ``warnings``
+        says so.
         """
         spec = self.specimens[specimen]
         steps = spec.steps
@@ -776,7 +780,7 @@ class DemagData:
         if is_nrm_value:
             nrm = np.flatnonzero(types == "NRM")
             if len(nrm):
-                return self._past_bad_repeats(steps, int(nrm[0]))
+                return int(nrm[-1] if end == "upper" else nrm[0])
         units = steps["treat_unit"].to_numpy()
         mask = (units == unit) & (types != "NRM")
         if not mask.any():
@@ -788,19 +792,45 @@ class DemagData:
         if diffs[best] > self._tolerance(value, unit):
             self.warnings.append(f"{specimen}: no step at {step_label(value, unit)}; the nearest step "
                                  f"({steps['label'].iloc[best]}) was used as the bound")
-        return self._past_bad_repeats(steps, best)
+        first, last = self._span(steps, best)
+        return last if end == "upper" else first
 
-    def _past_bad_repeats(self, steps: pd.DataFrame, index: int) -> int:
-        """Move a bound on a bad step on to the next step while that step repeats the same treatment."""
-        quality = steps["quality"].to_numpy()
+    def _same_treatment(self, steps: pd.DataFrame, index: int) -> np.ndarray:
+        """The positions of the steps with the treatment of step ``index`` (itself included)."""
         types, units = steps["treat_type"].to_numpy(), steps["treat_unit"].to_numpy()
         values = steps["treat_value"].to_numpy(dtype=float)
-        n = len(steps)
-        while (quality[index] == "b" and index + 1 < n and types[index + 1] == types[index]
-               and units[index + 1] == units[index]
-               and abs(values[index + 1] - values[index]) <= self._tolerance(values[index], units[index])):
-            index += 1
-        return index
+        if types[index] == "NRM":
+            return np.flatnonzero(types == "NRM")
+        same = (types == types[index]) & (units == units[index]) & \
+            (np.abs(values - values[index]) <= self._tolerance(values[index], units[index]))
+        return np.flatnonzero(same)
+
+    def _span(self, steps: pd.DataFrame, index: int) -> tuple[int, int]:
+        same = self._same_treatment(steps, index)
+        return int(same[0]), int(same[-1])
+
+    def treatment_span(self, specimen: str, index: int) -> tuple[int, int]:
+        """(first, last) position of the treatment of step ``index``: a lower bound on that treatment is the
+        first, an upper bound the last (see :meth:`step_index_for_value`)."""
+        return self._span(self.specimens[specimen].steps, int(index))
+
+    def repeated_in_fit(self, comp: Component) -> list[tuple[str, list[int]]]:
+        """The treatments measured more than once among the good steps of a fit: ``[(label, [positions])]``.
+
+        Each of those measurements is in the fit. A re-measurement that should not be is flagged bad.
+        """
+        steps = self.specimens[comp.specimen].steps
+        quality = steps["quality"].to_numpy()
+        seen, out = set(), []
+        for i in range(int(comp.imin), int(comp.imax) + 1):
+            if quality[i] == "b" or i in seen:
+                continue
+            same = [int(k) for k in self._same_treatment(steps, i)
+                    if comp.imin <= k <= comp.imax and quality[k] != "b"]
+            seen.update(same)
+            if len(same) > 1:
+                out.append((str(steps["label"].iloc[i]), same))
+        return out
 
     def _si_bound(self, spec: SpecimenData, index: int) -> tuple[float, str]:
         steps = spec.steps
@@ -888,8 +918,8 @@ class DemagData:
             vmin, vmax = _to_float(parts[2]), _to_float(parts[3])
             if np.isnan(vmin) or np.isnan(vmax):
                 continue
-            imin = self.step_index_for_value(specimen, vmin, self._unit_for_redo_value(spec, vmin))
-            imax = self.step_index_for_value(specimen, vmax, self._unit_for_redo_value(spec, vmax))
+            imin = self.step_index_for_value(specimen, vmin, self._unit_for_redo_value(spec, vmin), "lower")
+            imax = self.step_index_for_value(specimen, vmax, self._unit_for_redo_value(spec, vmax), "upper")
             if imin is None or imax is None:
                 continue
             color = _redo_color(parts[5]) if len(parts) > 5 else None
@@ -1152,11 +1182,11 @@ class DemagData:
         Each fit keeps what it was when imported (:attr:`Component.origin`)
         and its stored rows (:attr:`Component.stored`), and is compared with
         its refit in every system the measurements give: a refit that differs
-        from the stored values beyond their rounding, or a fit bounded on a
-        treatment measured more than once (whose bound a MagIC row cannot
-        place), uses the stored values -- in the means, and its rows are kept
-        on export -- until the analyst chooses the refit
-        (:meth:`refit_differences`).
+        from the stored values beyond their rounding uses the stored values --
+        in the means, and its rows are kept on export -- until the analyst
+        chooses the refit (:meth:`refit_differences`). A bound on a treatment
+        measured more than once is read as its first occurrence (lower bound)
+        or its last (upper bound), :meth:`step_index_for_value`.
 
         Rows that cannot be refit here -- no step bounds, no fit code, fewer
         than two good steps between the bounds, no coordinate system -- are
@@ -1206,8 +1236,8 @@ class DemagData:
                 unrefittable.setdefault("no step bounds", []).append(key)
                 continue
             unit = "" if _is_null(row.get("meas_step_unit")) else str(row.get("meas_step_unit")).strip()
-            imin = self.step_index_for_value(spec, row["meas_step_min"], unit)
-            imax = self.step_index_for_value(spec, row["meas_step_max"], unit)
+            imin = self.step_index_for_value(spec, row["meas_step_min"], unit, "lower")
+            imax = self.step_index_for_value(spec, row["meas_step_max"], unit, "upper")
             if imin is None or imax is None:
                 unrefittable.setdefault("bounds that name no step", []).append(key)
                 continue
@@ -1280,8 +1310,8 @@ class DemagData:
                     "(change on the Poles tab)")
         differing = [c for c in parsed if c.difference]
         if differing:
-            self._warn_once(f"specimens.txt: {len(differing)} imported fits differ from their stored values or are "
-                            "bounded on a repeated treatment; they use the stored values (Import → differences)")
+            self._warn_once(f"specimens.txt: {len(differing)} imported fits differ from their stored values; "
+                            "they use the stored values (Import → differences)")
         return len(parsed)
 
     @staticmethod
@@ -1311,15 +1341,6 @@ class DemagData:
             if abs(round(value, d) - value) < 1e-9:
                 return d
         return 7
-
-    def _bound_repeated(self, spec: SpecimenData, index: int) -> bool:
-        """True when the treatment of step ``index`` was measured more than once (a bound cannot say which)."""
-        steps = spec.steps
-        types, units = steps["treat_type"].to_numpy(), steps["treat_unit"].to_numpy()
-        values = steps["treat_value"].to_numpy(dtype=float)
-        same = (types == types[index]) & (units == units[index]) & \
-            (np.abs(values - values[index]) <= self._tolerance(values[index], units[index]))
-        return int(same.sum()) > 1
 
     def _compare_with_stored(self, comp: Component, members) -> None:
         """Set ``comp.difference`` (and ``use_stored``) where its refit differs from the stored rows."""
@@ -1355,15 +1376,17 @@ class DemagData:
         if len(notes) > 1 and len({what for _, what in notes}) == 1:
             notes = [("every coordinate system", notes[0][1])]
         notes = [f"{system}: {what}" for system, what in notes]
-        if self._bound_repeated(spec, comp.imin) or self._bound_repeated(spec, comp.imax):
-            notes.insert(0, "bounded on a treatment measured more than once")
+        if notes:
+            repeated = self.repeated_in_fit(comp)
+            if repeated:                 # a likely reason: the stored fit took one of the measurements only
+                notes.append("includes " + ", ".join(f"{label} {len(where)} times" for label, where in repeated))
         if notes:
             comp.difference = "; ".join(notes)
             comp.use_stored = True
 
     def refit_differences(self) -> pd.DataFrame:
-        """The imported fits whose refit differs from the stored values (or whose bounds fall on a repeated
-        treatment): ``specimen``, ``component``, ``fit_type``, ``difference``, ``use_stored``."""
+        """The imported fits whose refit differs from the stored values: ``specimen``, ``component``,
+        ``fit_type``, ``difference``, ``use_stored``."""
         rows = [{"specimen": c.specimen, "component": c.name, "fit_type": c.fit_type, "difference": c.difference,
                  "use_stored": c.use_stored, "edited": self.fit_edited(c)}
                 for c in self.components if c.difference]
@@ -1485,8 +1508,8 @@ class DemagData:
             if not self.specimens[spec].has_coord(coord):
                 continue
             unit = str(row["meas_step_unit"]).strip()
-            bounds = (self.step_index_for_value(spec, row["meas_step_min"], unit),
-                      self.step_index_for_value(spec, row["meas_step_max"], unit))
+            bounds = (self.step_index_for_value(spec, row["meas_step_min"], unit, "lower"),
+                      self.step_index_for_value(spec, row["meas_step_max"], unit, "upper"))
             name = row.get("dir_comp")
             for comp in anchored:
                 if comp.specimen != spec or (comp.imin, comp.imax) != bounds or comp.key() in found or \
@@ -2810,7 +2833,7 @@ class DemagData:
             session["writer"] = writer
         return json.dumps(session, indent=1)
 
-    def _resolve_bound(self, spec: SpecimenData, index, ref) -> Optional[int]:
+    def _resolve_bound(self, spec: SpecimenData, index, ref, end: str = "lower") -> Optional[int]:
         steps = spec.steps
         n = len(steps)
         name = (ref or {}).get("measurement")
@@ -2822,7 +2845,7 @@ class DemagData:
             if len(hits):
                 return int(hits[0])
         if ref and "value" in ref:
-            return self.step_index_for_value(spec.name, ref["value"], ref.get("unit", ""))
+            return self.step_index_for_value(spec.name, ref["value"], ref.get("unit", ""), end)
         return None
 
     def components_from_json(self, text: str, replace: bool = True) -> tuple[int, Optional[str]]:
@@ -2864,8 +2887,8 @@ class DemagData:
                 spec = self.specimens.get(str(c.get("specimen")))
                 if spec is None or c.get("fit_type", "DE-BFL") not in FIT_TYPES:
                     continue
-                imin = self._resolve_bound(spec, c.get("imin"), c.get("min"))
-                imax = self._resolve_bound(spec, c.get("imax"), c.get("max"))
+                imin = self._resolve_bound(spec, c.get("imin"), c.get("min"), "lower")
+                imax = self._resolve_bound(spec, c.get("imax"), c.get("max"), "upper")
                 if imin is None or imax is None:
                     continue
                 comp = self._make_component(spec.name, str(c.get("name") or "A"), imin, imax,

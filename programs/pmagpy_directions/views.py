@@ -67,6 +67,28 @@ COMPACT_BUTTON_CSS = """
 """
 
 
+REPEAT_TIP = ("Flag one of them bad (right-click it in the step list) if only one is meant to be in the fit.")
+
+
+def repeats_html(found) -> str:
+    """The fits that include a treatment measured more than once, naming the steps, with what to do about it.
+
+    Args:
+        found: ``[(Component, DemagData.repeated_in_fit(component))]``.
+    """
+    lines = []
+    for comp, repeated in found:
+        if not repeated:
+            continue
+        what = "; ".join(f"{html.escape(label)} at steps {', '.join(str(i) for i in where)}" for label, where in repeated)
+        lines.append(f"Fit <b>{html.escape(comp.name)}</b> includes measurements of one treatment more than once "
+                     f"({what}); all of them are in the fit.")
+    if not lines:
+        return ""
+    return (f'<div style="color:#b45309;font-size:0.85rem">{"<br>".join(lines)} '
+            f'<span style="{MUTED_STYLE}">{REPEAT_TIP}</span></div>')
+
+
 def undo_button(session, **params) -> pn.widgets.Button:
     """An Undo button that names what it would undo, disabled when there is nothing to undo."""
     button = pn.widgets.Button(name="Undo", width=70, disabled=not session.undo_label, **params)
@@ -526,6 +548,8 @@ class SpecimenView:
         self.mad_note = pn.pane.HTML(
             f'<div style="{MUTED_STYLE}">MAD –: a free line through two steps fits them exactly, so it has '
             'no MAD; a MAD criterion rejects it.</div>', visible=False, margin=(0, 5, 4, 5))
+        # a treatment measured more than once inside a fit: every one of its measurements is in the fit
+        self.repeat_note = pn.pane.HTML("", visible=False, sizing_mode="stretch_width", margin=(0, 5, 4, 5))
         # the script that gives this specimen's fits and plots from the study's tables (written when open)
         self.code = code.CodePane()
         self.code.toggle.param.watch(lambda e: self._fill_code() if e.new else None, "value")
@@ -837,14 +861,8 @@ class SpecimenView:
         elif key == "ArrowUp":
             self.arrow_target.move_selection(-1)
         elif cur is not None and key in "[]{}":
-            if key == "[":
-                self.s.update_component(cur, imin=cur.imin - 1)
-            elif key == "]":
-                self.s.update_component(cur, imin=cur.imin + 1)
-            elif key == "{":
-                self.s.update_component(cur, imax=cur.imax - 1)
-            elif key == "}":
-                self.s.update_component(cur, imax=cur.imax + 1)
+            which, delta = {"[": ("lower", -1), "]": ("lower", 1), "{": ("upper", -1), "}": ("upper", 1)}[key]
+            self.s.nudge_bound(cur, which, delta)
 
     def _on_plot_select(self, seqs):
         if not seqs:
@@ -950,6 +968,9 @@ class SpecimenView:
         df = pd.DataFrame(rows, columns=["fit", "type", "bounds", "dec", "inc", "MAD", "DANG", "α95", "n", "q"])
         self.mad_note.visible = any(res is not None and res.fit_type == "DE-BFL" and np.isnan(res.dir_mad_free)
                                     for _, res, _ in fits)
+        repeats = repeats_html([(comp, s.data.repeated_in_fit(comp)) for comp, _, _ in fits])
+        self.repeat_note.object = repeats
+        self.repeat_note.visible = bool(repeats)
         comps = s.components()
         wanted = [comps.index(cur)] if cur in comps else []
         # Tabulator sends a table's cell styles with its data, so the styles are set
@@ -1038,6 +1059,7 @@ class SpecimenView:
                        self.add_btn, self.del_btn, self.undo_btn),
             self.comp_table,
             self.mad_note,
+            self.repeat_note,
             # the current specimen among its sample, site or location, the page's width under the fits
             self.levels.panel(self.LEVELS),
             self.code.panel(),
@@ -2240,6 +2262,8 @@ class ExportView:
         self.preview_btn = pn.widgets.Button(name="Preview current specimen", width=200)
         self.preview_btn.on_click(lambda e: self._preview())
         self.status = pn.pane.Markdown("", sizing_mode="stretch_width")        # export messages only
+        # the fits written with a treatment measured more than once inside them, listed at each export
+        self.repeats = pn.pane.HTML("", sizing_mode="stretch_width", visible=False)
         self.report = pn.pane.HTML("", sizing_mode="stretch_width")            # validator report
         self.messages = pn.pane.HTML("", sizing_mode="stretch_width")          # what reading and writing reported
         session.param.watch(lambda *events: self._show_messages(), ["version", "directory"])
@@ -2332,6 +2356,7 @@ class ExportView:
         in_copy = self.s.writes_in_place(target) and bool(source) and os.path.realpath(source) != os.path.realpath(target)
         own_tables = self.s.writes_in_place(target) and not in_copy
         settings = self._export_settings(target)
+        self._list_repeats()
         try:
             groups = self.s.export_questions(**settings)
         except Exception as exc:
@@ -2353,6 +2378,25 @@ class ExportView:
             return
         self._reset_confirmation()
         self._write_tables(settings, {}, in_copy, source)
+
+    def _list_repeats(self, limit: int = 12) -> None:
+        """Before an export: the fits that include a treatment measured more than once, each step named."""
+        data = self.s.data
+        found = [(c, r) for c in data.components for r in [data.repeated_in_fit(c)] if r]
+        self.repeats.visible = bool(found)
+        if not found:
+            return
+        items = "".join(
+            f"<li>{html.escape(c.specimen)} <b>{html.escape(c.name)}</b>: "
+            + "; ".join(f"{html.escape(label)} at steps {', '.join(str(i) for i in where)}" for label, where in r)
+            + "</li>" for c, r in found[:limit])
+        more = f"<li>… and {len(found) - limit} more</li>" if len(found) > limit else ""
+        self.repeats.object = (f'<div style="color:#b45309;font-size:0.88rem;margin:4px 0"><b>{len(found):,} fit'
+                               f'{"s include" if len(found) != 1 else " includes"} a treatment measured more than '
+                               f'once</b>, and every one of those measurements is in the fit (a bound on such a '
+                               f'treatment is written as its value, which reads back as its first measurement for '
+                               f'the lower bound and its last for the upper).<ul style="margin:2px 0 2px 18px;'
+                               f'padding:0">{items}{more}</ul><span style="{MUTED_STYLE}">{REPEAT_TIP}</span></div>')
 
     def _write_tables(self, settings: dict, choices: dict, in_copy: bool, source: str) -> None:
         target = settings["output_dir"]
@@ -2543,7 +2587,7 @@ class ExportView:
             pn.FlexBox(self.assign_polarity, self.polarity_reference, self.pole_lat, self.pole_lon),
             self.polarity_note,
             pn.FlexBox(self.write_btn, self.validate_btn),
-            self.questions.panel(), self.status, self.report,
+            self.repeats, self.questions.panel(), self.status, self.report,
             section("Fits (.redo)"),
             pn.pane.HTML(f'<div style="{MUTED_STYLE}">Fits and step flags are saved automatically to '
                          f'<code>{AUTOSAVE_NAME}</code> in the dataset folder after every change and restored the next '
