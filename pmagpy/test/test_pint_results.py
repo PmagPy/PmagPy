@@ -145,6 +145,99 @@ class TestCriteria:
                 {(c.key, c.operation, round(float(c.value), 9)) for c in criteria.at(level)}
 
 
+class TestMissingChecks:
+    """Paterson et al. (2014, p. 1182): "absence of a check is regarded as failing to pass the check
+    criteria" for PICRIT03, SELCRIT2, TTA and TTB as they apply them (validation M3)."""
+
+    PATERSON = ("TTA", "TTB", "TTA (modified)", "TTB (modified)", "PICRIT03", "PICRIT03 (modified)",
+                "SELCRIT2", "SELCRIT2 (modified)")
+
+    @pytest.fixture
+    def nochecks(self, tmp_path):
+        spec = synth.Specimen("Na", 25.0, protocol="Coe")
+        return study(synth.write_study(str(tmp_path / "nochecks"), [spec], ptrm_checks=False, tails=False))
+
+    @pytest.mark.parametrize("name", PATERSON)
+    def test_a_specimen_without_checks_fails_paterson_s_sets(self, nochecks, name):
+        specimens, aux = nochecks
+        res = whole_plot(specimens, aux, "Na", criteria=ps.CRITERIA_SETS[name])
+        assert res.passed is False and not pim.is_accepted(res)
+        checks = {c.key for c in ps.CRITERIA_SETS[name].specimen
+                  if ps.describe(c.key).category in ps.CHECK_CATEGORIES and c.key != "n_pTRM"}
+        for key in checks:
+            assert any(f.startswith(ps.describe(key).label + " ") for f in res.failures)
+        assert all("an untested check fails" in f for f in res.failures if not f.startswith("n pTRM"))
+
+    def test_the_same_specimen_with_checks_passes_tta(self, tmp_path):
+        specimens, aux = study(synth.write_study(str(tmp_path / "checks"), [synth.Specimen("Ca", 25.0)]))
+        res = whole_plot(specimens, aux, "Ca", criteria=ps.CRITERIA_SETS["TTA"])
+        assert res.passed is True and res.b_anc == pytest.approx(25.0, rel=1e-9)
+
+    def test_cromwell_s_set_is_unchanged(self, nochecks):
+        specimens, aux = nochecks
+        res = whole_plot(specimens, aux, "Na", criteria=ps.CRITERIA_SETS["Cromwell et al. (2015) Table 1"])
+        assert res.passed is True
+
+    def test_an_unavailable_statistic_is_still_not_tested(self):
+        tta = ps.CRITERIA_SETS["TTA"]
+        stats = {"delta_t_star": ps.unavailable("delta_t_star", "the laboratory field direction is not recorded"),
+                 "dTR": ps.na("dTR", "no pTRM tail checks were performed at or below Tmax")}
+        verdict = tta.evaluate(stats)
+        rows = {r["key"]: r["pass"] for r in verdict["rows"]}
+        assert rows["delta_t_star"] is None and rows["dTR"] is False
+
+    def test_the_rule_is_kept_by_an_edited_set_and_a_set_without_it_is_unchanged(self):
+        tta = ps.CRITERIA_SETS["TTA"]
+        assert tta.edited("Edited", specimen=tta.specimen[:-1]).missing_check_fails
+        assert tta.with_criterion("Ziggie", "<=", 0.1).missing_check_fails
+        own = ps.CriteriaSet("own", specimen=(ps.Criterion("dTR", "<=", 10),))
+        assert own.evaluate({"dTR": ps.na("dTR", "no tail checks")})["passed"] is True
+
+
+class TestImpossibleCriteria:
+    def test_a_negative_upper_limit_on_a_standard_deviation_is_reported_not_applied(self):
+        table = pd.DataFrame([
+            {"criterion": "IE-SITE", "table_column": "sites.int_abs_sigma", "criterion_operation": "<=",
+             "criterion_value": "-1"},
+            {"criterion": "IE-SITE", "table_column": "sites.int_abs_sigma_perc", "criterion_operation": "<=",
+             "criterion_value": "15"},
+            {"criterion": "IE-SPEC", "table_column": "specimens.int_b_beta", "criterion_operation": "<=",
+             "criterion_value": "0.1"}])
+        cs, unread = pim.criteria_from_table(table)
+        assert [(c.key, c.value) for c in cs.site] == [("dB_percent", 15.0)]
+        assert [(c.key, c.value) for c in cs.specimen] == [("beta", 0.1)]
+        assert unread == ["sites.int_abs_sigma <= -1 T (s cannot be negative, so no result can pass it)"]
+
+    def test_the_editor_refuses_one(self):
+        with pytest.raises(ValueError, match="cannot be negative"):
+            ps.criterion_from_text("sd", "<=", -1)
+        assert ps.criterion_from_text("sd", "<=", 4).value == 4.0
+        assert ps.criterion_from_text("k_prime", "<=", 0.164).value == 0.164
+
+
+class TestLocationMeans:
+    """A location mean is the mean of its site means (validation M6)."""
+
+    @staticmethod
+    def results():
+        values = {"A": [20.0, 22.0, 24.0, 26.0], "B": [40.0, 42.0]}
+        return [pim.PintResult(f"{site}{k}", sample=f"{site}{k}", site=site, location="L", b_anc=b)
+                for site, bs in values.items() for k, b in enumerate(bs)]
+
+    def test_each_site_counts_once(self):
+        row = pim.group_means(self.results(), "location").iloc[0]
+        assert row["location"] == "L" and row["n"] == row["n_sites"] == 2 and row["n_specimens"] == 6
+        assert row["int_abs"] == pytest.approx((23.0 + 41.0) / 2, rel=1e-12)
+        assert row["int_abs_sigma"] == pytest.approx(np.std([23.0, 41.0], ddof=1), rel=1e-12)
+        assert row["sites"] == "A:B" and row["passed"] is None
+
+    def test_a_site_failing_the_site_criteria_is_left_out(self):
+        cromwell = ps.CRITERIA_SETS["Cromwell et al. (2015) Table 1"]       # N >= 3 at a site
+        row = pim.group_means(self.results(), "location", cromwell).iloc[0]
+        assert row["n"] == 1 and row["int_abs"] == pytest.approx(23.0, rel=1e-12)
+        assert row["sites_left_out"] == "B"
+
+
 class TestStudy:
     @pytest.fixture
     def three(self, tmp_path):
