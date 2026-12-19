@@ -7075,6 +7075,8 @@ def orientation_magic(or_con=1, dec_correction_con=1, dec_correction=0, bed_corr
     # date of sampling, latitude (pos North), longitude (pos East)
     date, lat, lon = "", "", ""
     bed_dip, bed_dip_dir = "", ""
+    dip_dir = ""  # last recorded bedding dip direction (declination-corrected)
+    dip_dir_note = ""  # how it was corrected, for the sample description
     Lats, Lons = [], []  # list of latitudes and longitudes
     # lists of Sample records and Site records
     SampOuts, SiteOuts, ImageOuts = [], [], []
@@ -7395,14 +7397,19 @@ def orientation_magic(or_con=1, dec_correction_con=1, dec_correction=0, bed_corr
         else:
             MagRec["sample_bed_dip"] = '0'
         if "bedding_dip_direction" in list(OrRec.keys()):
-            if OrRec["bedding_dip_direction"] != "" and bedding_mode != 'none':
-                dd = (float(OrRec["bedding_dip_direction"]) + bedding_correction) % 360.
-                MagRec["sample_bed_dip_direction"] = '%7.1f' % (dd)
-                bedding_note = 'Bedding dip direction corrected for declination ({:.1f}, {})'.format(
-                    bedding_correction, 'IGRF' if bedding_mode == 'igrf' else 'supplied by user')
-                dip_dir = MagRec["sample_bed_dip_direction"]
-            else:
-                MagRec["sample_bed_dip_direction"] = OrRec['bedding_dip_direction']
+            if OrRec["bedding_dip_direction"] != "":
+                if bedding_mode != 'none':
+                    dd = (float(OrRec["bedding_dip_direction"]) + bedding_correction) % 360.
+                    dip_dir = '%7.1f' % (dd)
+                    dip_dir_note = 'Bedding dip direction corrected for declination ({:.1f}, {})'.format(
+                        bedding_correction, 'IGRF' if bedding_mode == 'igrf' else 'supplied by user')
+                else:
+                    dip_dir = OrRec['bedding_dip_direction']
+                    dip_dir_note = ""
+            # a blank inherits the last recorded (corrected) direction,
+            # as bedding_dip does
+            MagRec["sample_bed_dip_direction"] = dip_dir
+            bedding_note = dip_dir_note
         else:
             MagRec["sample_bed_dip_direction"] = '0'
         if average_bedding:
