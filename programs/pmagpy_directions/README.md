@@ -193,7 +193,9 @@ name. The status line names the fit and specimen after every edit. `←` `→`
 step through specimens.
 Fit types: line, anchored line, line with the origin (the origin taken as one
 more point), plane, Fisher mean; the same fit name gets the same color on every
-specimen and plot. An anchored line is drawn from the origin out to its steps.
+specimen and plot. An anchored line is drawn from the origin out to its steps; a
+Fisher mean is a direction, so it is drawn on the equal-area plot only (its first
+and last steps are still ringed on the Zijderveld diagram).
 The *Color* picker beside the name sets that color for every fit of the
 name, and a name typed to match one the study already uses, ignoring case
 and spaces ("MT" for "mt"), takes that spelling and color, so it is

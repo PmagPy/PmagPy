@@ -201,13 +201,14 @@ def fit_line_segment(fit, steps: pd.DataFrame, coord: int,
     its steps).
 
     Returns:
-        DataFrame with two rows (x, y_h, y_v) or None for plane fits. The
+        DataFrame with two rows (x, y_h, y_v); None for a plane fit, and for a
+        Fisher mean, which is a direction for the equal-area plot. The
         rows are ordered along the fitted direction (row 0 -> row 1 points the
         way ``dir_dec``/``dir_inc`` does: the vector removed between the bounds),
         so an arrowhead belongs at row 1 in both projections.
     """
     steps = getattr(steps, "steps", steps)
-    if is_plane(fit):
+    if is_plane(fit) or fit_value(fit, "fit_type") == "DE-FM":
         return None
     fitted = steps.iloc[int(fit_value(fit, "imin")):int(fit_value(fit, "imax")) + 1]
     fitted = fitted[fitted["quality"] == "g"]
