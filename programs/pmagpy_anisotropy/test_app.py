@@ -668,6 +668,7 @@ class TestApp:
         template = app.create_app(EXAMPLE)
         assert template.session.n_specimens() == 19
 
-    def test_a_directory_that_cannot_be_opened_gets_a_message(self, tmp_path):
+    def test_a_directory_that_cannot_be_opened_gets_the_page_with_the_reason_and_the_dialog(self, tmp_path):
         page = app.create_app(str(tmp_path))
-        assert isinstance(page, pn.pane.Markdown) and "no specimens.txt" in page.object
+        assert isinstance(page, pn.template.FastListTemplate)
+        assert "no specimens.txt" in page.body.main.objects[0].object

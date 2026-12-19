@@ -30,14 +30,25 @@ from pmagpy import pmagplotlib_interactive as pmagplotlib_i
 from pmagpy_panel import code
 from pmagpy_panel.chooser import DirectoryChooser
 from pmagpy_panel.results import TableSave
-from pmagpy_panel.theme import MUTED_STYLE, SECTION_STYLE, kpi
-from pmagpy_panel.widgets import LayoutHold
+from pmagpy_panel.theme import CHOICE, MUTED_STYLE, SECTION_STYLE, kpi
+from pmagpy_panel.widgets import Hotkeys, LayoutHold, PlotRoom, fit_square, size_bokeh
 from .session import ALL, APP, LEVELS, RECENT_FILE, Session, as_session, env
 
 MEAN_TABLES = {"site": "sites", "sample": "samples"}      # where a group mean is written
 
 WATCHED = ["version", "coordinates", "level", "group", "aniso_type"]   # session parameters every view follows
                                                                         # (version: the tables changed — load, reload)
+
+
+#: what a view keeps of the window under its plots: the table, the save button and "Show code" start there
+ROOM_BELOW = 60
+NET_GAP = 30          # between two figures side by side (their margins)
+
+
+def size_net(fig, side: int) -> None:
+    """A net ``side`` px across (its title row, when it has one, above the circle)."""
+    title = fig.title.text if fig.title is not None else ""
+    size_bokeh(fig, side, side + (28 if title else 0))
 
 
 def section(title: str) -> pn.pane.HTML:
@@ -140,8 +151,15 @@ class SelectionView:
         # side by side in the side column's starting width (app.SIDE_WIDTH), one over the other when it is narrower
         self.level = pn.widgets.Select(name="Group by", options=list(LEVELS), value=session.level, width=100)
         self.group = pn.widgets.Select(name="Group", options=[ALL], value=ALL, width=140)
-        self.coordinates = pn.widgets.RadioButtonGroup(name="Coordinates", options=[], button_type="default",
-                                                       button_style="outline", sizing_mode="stretch_width")
+        self.coordinates = pn.widgets.RadioButtonGroup(name="Coordinates", options=[], **CHOICE,
+                                                       sizing_mode="stretch_width")
+        # the groups in turn: buttons, and the ← → keys wherever the page is (the selection is every tab's)
+        self.prev_btn = pn.widgets.Button(name="◀ previous", width=110, margin=(4, 2, 4, 10))
+        self.next_btn = pn.widgets.Button(name="next ▶", width=90, margin=(4, 5, 4, 2))
+        self.prev_btn.on_click(lambda e: self.step(-1))
+        self.next_btn.on_click(lambda e: self.step(+1))
+        self.hotkeys = Hotkeys(keys=["ArrowLeft", "ArrowRight"], width=0, height=0, margin=0)
+        self.hotkeys.param.watch(lambda e: self.step({"ArrowLeft": -1, "ArrowRight": 1}[self.hotkeys.key]), "n")
         self.aniso_type = pn.widgets.Select(name="Anisotropy type", options=[""], value="", width=130, visible=False)
         self.note = pn.pane.HTML("", sizing_mode="stretch_width")
         self._quiet = False
@@ -154,6 +172,16 @@ class SelectionView:
         self.reset()
 
     # ----- widgets -> session ---------------------------------------------------
+    def step(self, delta: int) -> None:
+        """Show the group ``delta`` places on in the picker (all specimens first; clamped to the ends)."""
+        options = list(self.group.options)
+        if not options:
+            return
+        i = options.index(self.group.value) if self.group.value in options else 0
+        j = max(0, min(len(options) - 1, i + delta))
+        if j != i:
+            self.group.value = options[j]
+
     def _on_level(self, event) -> None:
         if self._quiet:
             return
@@ -188,6 +216,8 @@ class SelectionView:
             labels.append(f"{anisotropy.COORDINATE_NAMES[k]} ({counts[k]})"
                           + (f"*" if rotated else ""))
         self._quiet = True
+        # three frames side by side do not fit a side column: one under the other
+        self.coordinates.orientation = "vertical" if len(labels) > 2 else "horizontal"
         self.coordinates.options = labels
         self.level.options = list(LEVELS)
         self.aniso_type.options = [""] + self.s.types()
@@ -210,9 +240,10 @@ class SelectionView:
         self._quiet = False
 
     def panel(self) -> pn.Column:
-        return pn.Column(section("Selection"), pn.FlexBox(self.level, self.group), self.aniso_type,
+        return pn.Column(section("Selection"), pn.FlexBox(self.level, self.group),
+                         pn.Row(self.prev_btn, self.next_btn, margin=0), self.aniso_type,
                          pn.pane.HTML(muted("Coordinates"), margin=(6, 0, 0, 10)), self.coordinates, self.note,
-                         sizing_mode="stretch_width")
+                         self.hotkeys, sizing_mode="stretch_width")
 
 
 class Inventory:
@@ -295,6 +326,8 @@ class EigenvectorsView:
                               label=lambda: self.s.selection_label())
         self.stats: Optional[dict] = None
         self.tensors = pd.DataFrame()
+        self.room = PlotRoom(room_below=ROOM_BELOW, least_height=300)
+        self.room.on_size(lambda w, h: self.fit())
 
         for w in (self.hext, self.bootstrap, self.parametric, self.cloud, self.compare, self.compare_dec,
                   self.compare_inc, self.seed):
@@ -355,9 +388,24 @@ class EigenvectorsView:
             self.parametric.visible = self.n_bootstraps.visible = self.seed.visible = self.cloud.visible = \
                 self.bootstrap.value
             self.compare_dec.visible = self.compare_inc.visible = self.compare.value
+            self.fit()
             self._summarize(stats)
             self._emit(stats)
             self._offer(stats)
+
+    def fit(self) -> None:
+        """The two nets side by side, each as large a circle as the room allows (the bootstrap distributions,
+        when shown, beside or under them at the nets' height)."""
+        width, height = self.room.size
+        if not width:
+            return
+        side = fit_square((width - 2 * NET_GAP) / 2, height - 28, least=260)
+        with LayoutHold.batch():
+            for pane in (self.specimen_net, self.mean_net):
+                if pane.object is not None:
+                    size_net(pane.object, side)
+            if self.cdf_box.visible and self.cdf.object is not None:
+                size_bokeh(self.cdf.object, max(320, side), max(240, int(0.75 * side)))
 
     # ----- the save ---------------------------------------------------------------
     def mean_type(self) -> Optional[str]:
@@ -479,7 +527,7 @@ class EigenvectorsView:
             w.align = "end"                       # checkboxes sit on the baseline of the slider and inputs
         # rows that wrap in a narrow pane: the nets keep their size and go one under the other
         options = pn.FlexBox(*widgets, align_items="flex-end")
-        return pn.Column(options, self.summary, pn.FlexBox(self.specimen_net, self.mean_net, self.cdf_box),
+        return pn.Column(options, self.summary, self.room, pn.FlexBox(self.specimen_net, self.mean_net, self.cdf_box),
                          self.table, self.save.panel(), self.code.panel(), sizing_mode="stretch_width")
 
 
@@ -497,8 +545,21 @@ class ShapeView:
         self.table = pn.pane.HTML("", sizing_mode="stretch_width")
         self.code = code.CodePane()
         self.mean: Optional[dict] = None
+        self.room = PlotRoom(room_below=ROOM_BELOW, least_height=300)
+        self.room.on_size(lambda w, h: self.fit())
         self.s.param.watch(lambda e: self.refresh(), WATCHED)
         self.refresh()
+
+    def fit(self) -> None:
+        """The Jelinek and Flinn plots side by side, square, as large as the room allows."""
+        width, height = self.room.size
+        if not width:
+            return
+        side = fit_square((width - 2 * NET_GAP) / 2, height, least=280)
+        with LayoutHold.batch():
+            for pane in (self.jelinek, self.flinn):
+                if pane.object is not None:
+                    size_bokeh(pane.object, side, side)
 
     def refresh(self) -> None:
         t = self.s.selection()
@@ -508,8 +569,10 @@ class ShapeView:
             self.mean = anisotropy.eigenparameters(t.iloc[0]["s"])
         else:
             self.mean = None
-        self.jelinek.object = pmagplotlib_i.jelinek_plot(t, self.mean)
-        self.flinn.object = pmagplotlib_i.flinn_plot(t, self.mean)
+        with LayoutHold.batch():
+            self.jelinek.object = pmagplotlib_i.jelinek_plot(t, self.mean)
+            self.flinn.object = pmagplotlib_i.flinn_plot(t, self.mean)
+            self.fit()
         label = self.s.selection_label()
         if self.mean is None:
             self.summary.object = kpi([label, ("specimens", 0)])
@@ -548,7 +611,7 @@ class ShapeView:
         self.code.set(lines)
 
     def panel(self) -> pn.Column:
-        return pn.Column(self.summary, pn.FlexBox(self.jelinek, self.flinn), self.table, self.code.panel(),
+        return pn.Column(self.summary, self.room, pn.FlexBox(self.jelinek, self.flinn), self.table, self.code.panel(),
                          sizing_mode="stretch_width")
 
 

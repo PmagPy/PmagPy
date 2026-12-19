@@ -89,6 +89,18 @@ class TestExperimentIndex:
         assert rs.TYPES_BY_KEY["hys"].matches("LP-HYS-T")
 
 
+    def test_irm_curves_are_routed_by_what_was_done_to_the_remanence(self):
+        # a DC demagnetization of a saturation remanence is a backfield curve; an IRM acquired, or an IRM
+        # AF demagnetized, are IRM curves (one experiment with two sets of codes counted once)
+        m = pd.DataFrame({"specimen": ["a", "b", "c", "c", "d"],
+                          "method_codes": ["LP-IRM-DCD", "LT-IRM:LP-IRM", "LT-IRM:LP-IRM-AFD", "LT-AF-Z:LP-IRM-AFD",
+                                           "LT-T-Z:LP-IRM-3D"],
+                          "experiment": ["e1", "e2", "e3", "e3", "e4"]})
+        session = rs.Session(measurements=m)
+        assert list(session.experiments["type"]) == ["bcr", "irm", "irm_afd", "irm_afd", ""]
+        assert [(t.key, n_exp) for t, _, n_exp in session.type_counts()] == [("bcr", 1), ("irm", 1), ("irm_afd", 1)]
+
+
 class TestSession:
     def test_the_example_loads_with_its_types_counted(self, session):
         from pmagpy_panel import datasets
@@ -299,7 +311,8 @@ class TestChiTView:
         assert view.experiment.value == CHI_T
         assert [pos for _, *pos in view.figure.children] == [[0, 0], [1, 0]]          # curve over its derivative
         view.inverse.value = True
-        assert [pos for _, *pos in view.figure.children] == [[0, 0], [1, 0], [1, 1]]
+        # the curve as wide as the two panels under it
+        assert [pos for _, *pos in view.figure.children] == [[0, 0, 1, 2], [1, 0], [1, 1]]
         assert [f[0].yaxis.axis_label for f in view.figure.children] == ["χ (m³ kg⁻¹)", "dχ/dT", "1/χ"]
         view.set_parameters(temp_unit="K", smooth_window=10, remove_holder=False)
         lines = after_preamble(view.code.text)
@@ -530,9 +543,11 @@ class TestBackfieldView:
         assert len(view.processed) == 99 and view.drop_first.value and view.drop_first.disabled
         assert len(view.figure.children) == 3 and view.plot.object is view.figure
         lines = after_preamble(view.code.text)
+        # it starts with the light spline smoothing of the RockmagPy notebook, which draws the smoothed curve
         assert lines == [f"experiment = rmag.experiment_selection(measurements, '{ECMB_BACKFIELD}')",
-                             "experiment, Bcr = rmag.process_backfield_data(experiment, smooth_mode='spline', drop_first=True)",
-                             "rmag.plot_backfield_data(experiment, Bcr=Bcr, interactive=True)"]
+                         "experiment, Bcr = rmag.process_backfield_data(", "    experiment,",
+                         "    smooth_mode='spline',", "    smooth_frac=0.005,", "    drop_first=True,", ")",
+                         "rmag.plot_backfield_data(experiment, Bcr=Bcr, interactive=True)"]
         namespace = {"rmag": rockmag, "measurements": ecmb.measurements}
         exec("\n".join(lines[:-1]), namespace)
         assert namespace["Bcr"] == pytest.approx(view.Bcr)
@@ -599,9 +614,10 @@ class TestUnmixingView:
         assert list(synthetic.selection["selected"]) == [False, True, False, False]
         assert "2 components chosen by the parsimony rule" in synthetic.table.object
         lines = after_preamble(synthetic.code.text)
-        assert lines[1:3] == ["experiment, Bcr = rmag.process_backfield_data(experiment, smooth_mode='spline', drop_first=True)",
+        assert lines[1:8] == ["experiment, Bcr = rmag.process_backfield_data(", "    experiment,",
+                              "    smooth_mode='spline',", "    smooth_frac=0.005,", "    drop_first=True,", ")",
                               "x, M = experiment['log_dc_field'], experiment['magn_mass_shift']"]
-        assert lines[3] == ("n_components, selection, fits = rmag.select_n_components(x, M, method='spectrum', "
+        assert lines[8] == ("n_components, selection, fits = rmag.select_n_components(x, M, method='spectrum', "
                             "max_components=4, vary_skew=False)")
         assert "    n_components=n_components," in lines and lines[-1] == \
             "rmag.plot_coercivity_unmixing(result, title='syn · 2 components')"
@@ -636,7 +652,7 @@ class TestUnmixingView:
         monkeypatch.setattr(rockmag, "unmix_coercivity", fail)
         view = UnmixingView(backfield_curve())
         assert view.result is None and "The fit failed: no convergence" in view.table.object
-        assert view.code.text.splitlines()[-1].startswith("experiment, Bcr = rmag.process_backfield_data")
+        assert view.code.text.split("experiment, Bcr = rmag.process_backfield_data(")[-1].splitlines()[-1] == ")"
 
 
 FORC = os.path.join(REPO, "data_files", "3_0", "FORC_example")
@@ -929,18 +945,30 @@ class TestSpecimenSave:
 
 
 class TestApp:
+    def test_a_view_that_cannot_be_built_says_so_in_its_tab_and_the_rest_work(self, session, monkeypatch):
+        def broken(self, session):
+            raise ValueError("bad table")
+        monkeypatch.setattr(ChiTView, "__init__", broken)
+        body = app.build_body(session)
+        assert isinstance(body.views["chi_t"], app.FailedView)
+        assert "could not be built for this study: ValueError: bad table" in body.views["chi_t"].panel().object
+        assert isinstance(body.views["curie"], CurieView)
+
     def test_create_app_builds_the_template_with_one_tab_per_view(self):
         from pmagpy_panel import datasets
         template = app.create_app(EXAMPLE)
         assert template.session.directory == datasets.working_directory(EXAMPLE)
-        assert isinstance(app.create_app(os.path.join(EXAMPLE, "nowhere")), pn.pane.Markdown)
+        # a directory that cannot be read: the application's page, saying why, with the dialog to open another
+        missing = app.create_app(os.path.join(EXAMPLE, "nowhere"))
+        assert isinstance(missing, pn.template.FastListTemplate)
+        assert "has no measurements.txt" in missing.body.main.objects[0].object
 
     def test_the_body_has_the_index_and_the_views(self, session):
         body = app.build_body(session)
         assert list(body.views) == ["mpms_dc", "mpms_ac", "chi_t", "curie", "hys", "bcr", "unmix", "forc",
-                                    "curves", "verwey", "goethite"]
+                                    "curves", "verwey", "goethite", "hys_study", "irm"]
         assert [name for name, _ in zip(body.tabs._names, body.tabs)] == [
-            "MPMS DC", "χ AC", "χ–T", "Curie", "Hysteresis", "Backfield", "Unmixing", "FORC"]
+            "MPMS DC", "AC susceptibility", "Thermomagnetic", "Curie", "Hysteresis", "Backfield · IRM", "Unmixing", "FORC"]
         assert body.views["verwey"].specimen.value == body.views["curves"].specimen.value
         # the tabs of experiments the data does not have are greyed out
         present = app.present_types(session)

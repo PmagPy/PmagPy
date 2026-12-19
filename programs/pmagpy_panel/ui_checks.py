@@ -163,3 +163,40 @@ def drag_divider(page, index: int, delta: float, settle: float = 2.0) -> dict:
     page.mouse.up()
     time.sleep(settle)
     return tiles(page)
+
+
+# the side column's handle: where it is, and the side column's width
+_SIDE_HANDLE = r"""() => {
+  const deep = (root, pred, out = []) => {
+    for (const e of root.querySelectorAll('*')) {
+      if (pred(e)) out.push(e);
+      if (e.shadowRoot) deep(e.shadowRoot, pred, out);
+    }
+    return out;
+  };
+  const bar = deep(document, e => e.classList && e.classList.contains('side-handle'))
+    .find(e => e.getBoundingClientRect().height > 0);
+  if (!bar) return null;
+  const side = bar.getRootNode().host.previousElementSibling;
+  const r = bar.getBoundingClientRect();
+  return {x: r.left + r.width / 2, y: r.top + r.height / 2, height: r.height,
+          side: side ? side.getBoundingClientRect().width : null};
+}"""
+
+
+def drag_side_handle(page, dx: float, settle: float = 1.5) -> dict | None:
+    """Drag the handle between the side column and the main pane by ``dx`` pixels, as a hand does.
+
+    Returns the handle's height (the whole column's, when it can be grabbed anywhere along it) and the
+    side column's width before and after; None if the page has no handle.
+    """
+    start = page.evaluate(_SIDE_HANDLE)
+    if start is None:
+        return None
+    page.mouse.move(start["x"], start["y"])
+    page.mouse.down()
+    page.mouse.move(start["x"] + dx, start["y"], steps=20)
+    page.mouse.up()
+    time.sleep(settle)
+    end = page.evaluate(_SIDE_HANDLE)
+    return {"height": start["height"], "side_before": start["side"], "side_after": end["side"] if end else None}

@@ -37,6 +37,9 @@ dependencies:
   # the Panel applications (pmagpy-apps; the pip extra is pmagpy[apps])
   - panel>=1.5
   - requests
+  # Rock Magnetism: LOWESS smoothing of backfield curves and Bayesian coercivity unmixing
+  - statsmodels
+  - dynesty
   # running the test suite (pytest pmagpy/test)
   - pytest
   - pip

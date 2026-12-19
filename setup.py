@@ -121,8 +121,10 @@ setup(
     extras_require={
         'maps': ['cartopy', 'shapely'],
         # the Panel applications (PmagPy Apps, PmagPy Directions, ...);
-        # requests is what the hub's Download and Upload pages talk to MagIC with
-        'apps': ['panel>=1.5', 'bokeh>=3.4', 'param>=2.0', 'requests'],
+        # requests is what the hub's Download and Upload pages talk to MagIC with; Rock Magnetism
+        # smooths backfield curves by LOWESS with statsmodels and unmixes coercivity spectra by
+        # nested sampling with dynesty
+        'apps': ['panel>=1.5', 'bokeh>=3.4', 'param>=2.0', 'requests', 'statsmodels', 'dynesty'],
     },
 
     packages=packages,

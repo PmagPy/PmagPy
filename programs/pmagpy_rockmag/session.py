@@ -70,8 +70,10 @@ EXPERIMENT_TYPES = [
     ExperimentType("chi_t", "χ–T", ("LP-X-T",)),
     ExperimentType("ms_t", "Ms–T", ("LP-MST", "LP-IMT")),
     ExperimentType("hys", "Hysteresis", ("LP-HYS", "LP-HYS-")),
-    ExperimentType("bcr", "Backfield", ("LP-BCR", "LP-BCR-")),
-    ExperimentType("irm", "IRM acquisition", ("LP-IRM", "LP-IRM-")),
+    # a DC demagnetization (LP-IRM-DCD) of a saturation remanence is a backfield curve
+    ExperimentType("bcr", "Backfield", ("LP-BCR", "LP-BCR-", "LP-IRM-DCD")),
+    ExperimentType("irm", "IRM acquisition", ("LP-IRM",)),
+    ExperimentType("irm_afd", "AF demagnetization of IRM", ("LP-IRM-AFD",)),
     ExperimentType("forc", "FORC", ("LP-FORC",)),
 ]
 TYPES_BY_KEY = {t.key: t for t in EXPERIMENT_TYPES}
@@ -145,8 +147,7 @@ class Session(param.Parameterized):
         self.project = project
         self.set_measurements(measurements, status="")
         n_types = len(self.type_counts())
-        self.status = (f"{self.experiments['specimen'].nunique()} specimens · {len(self.experiments)} experiments"
-                       f" · {n_types} experiment type{'s' if n_types != 1 else ''}")
+        self.status = f"{self.counts()} · {n_types} experiment type{'s' if n_types != 1 else ''}"
         self.directory = directory
         self.source_directory = datasets.working_copy_source(directory) or source
         return True
@@ -162,6 +163,16 @@ class Session(param.Parameterized):
             self.status = status
 
     # ------------------------------------------------------------------ the index
+    def n_experiments(self) -> int:
+        """Experiments in the data (one whose rows carry two sets of method codes counted once)."""
+        return len(self.experiments.drop_duplicates(["specimen", "experiment"]))
+
+    def counts(self) -> str:
+        """"5 specimens · 20 experiments", in the singular where it is one."""
+        n_spec, n_exp = self.experiments["specimen"].nunique(), self.n_experiments()
+        return (f"{n_spec} specimen{'s' if n_spec != 1 else ''} · "
+                f"{n_exp} experiment{'s' if n_exp != 1 else ''}")
+
     def experiments_of(self, type_key: str) -> pd.DataFrame:
         """The experiments of one type (an :data:`EXPERIMENT_TYPES` key)."""
         return self.experiments[self.experiments["type"] == type_key]
@@ -177,7 +188,8 @@ class Session(param.Parameterized):
         for t in EXPERIMENT_TYPES:
             exps = self.experiments_of(t.key)
             if len(exps):
-                counts.append((t, exps["specimen"].nunique(), len(exps)))
+                # an experiment whose rows carry two sets of codes (the IRM given, then its AF steps) is one
+                counts.append((t, exps["specimen"].nunique(), len(exps.drop_duplicates(["specimen", "experiment"]))))
         return counts
 
     def unclaimed(self) -> pd.DataFrame:
