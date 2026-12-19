@@ -51,6 +51,26 @@ def reading(data: pint.PintData, directory: Optional[str], figures: bool = False
              '"samples", "sites"))']
     lines += flag_lines(data)
     lines += ["specimens, _ = pim.read_specimens(measurements, specimens_table, samples, sites)"]
+    lines += lab_field_lines(data)
+    return lines
+
+
+def lab_field_lines(data: pint.PintData) -> List[str]:
+    """The specimens computed against the lab-field direction their pTRMs give, not the recorded one."""
+    if not data.lab_field_used:
+        return []
+    by_direction = {}
+    for name in data.specimen_names:
+        if name in data.lab_field_used:
+            by_direction.setdefault(tuple(float(v) for v in data.lab_field_used[name]), []).append(name)
+    lines = ["# the lab-field direction (dec, inc in specimen coordinates) the pTRMs give, used in place of the",
+             "# direction the measurements record (pim.lab_field_check compares them)"]
+    for (dec, inc), names in by_direction.items():
+        if len(names) == 1:
+            lines.append(f"pim.use_lab_field_direction(specimens[{names[0]!r}], {code.literal((dec, inc))})")
+        else:
+            lines += [f"for name in {code.literal(names)}:",
+                      f"    pim.use_lab_field_direction(specimens[name], {code.literal((dec, inc))})"]
     return lines
 
 

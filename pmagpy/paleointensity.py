@@ -307,6 +307,10 @@ class PintData:
         #: the analyst's answers to the export's questions (:class:`magic_project.ExportGroup`), by name
         self.export_choices: dict = {}
         self.last_plans: dict = {}
+        #: specimens computed against the lab-field direction their pTRMs give rather than the recorded
+        #: one (:meth:`use_ptrm_field_direction`): name -> (dec, inc) in specimen coordinates
+        self.lab_field_used: Dict[str, Tuple[float, float]] = {}
+        self._field_checks: Dict[str, Optional[dict]] = {}
         self._build()
 
     # ----- construction ----------------------------------------------------
@@ -334,9 +338,11 @@ class PintData:
         """Drop cached results (after a bound, flag or correction change)."""
         if specimen is None:
             self._result_cache.clear()
+            self._field_checks.clear()
         else:
             for key in [k for k in self._result_cache if k[0] == specimen]:
                 del self._result_cache[key]
+            self._field_checks.pop(specimen, None)
 
     def _build(self) -> None:
         meas = self._table("measurements")
@@ -386,13 +392,17 @@ class PintData:
                 f"{len(bad_unit)} specimens record a laboratory field (treat_dc_field) that cannot be in "
                 f"tesla, e.g. {', '.join(bad_unit[:3])}: MagIC records it in T (40 uT is 4e-05), so "
                 f"their intensities are wrong by the unit's factor")
-        if reversed_field:
+        differs = found["lab_field_differs"]
+        if differs:
+            reversed_note = (f"; {len(reversed_field)} of them point against it (a reversed record changes "
+                             f"theta, gamma, delta_t* and CRM%, not the anisotropy correction)"
+                             if reversed_field else "")
             self.warnings.append(
-                f"{len(reversed_field)} specimens acquired their pTRM against the laboratory field "
-                f"their measurements record (treat_dc_field_phi/theta), e.g. "
-                f"{', '.join(reversed_field[:3])}: the recorded direction is probably reversed, so "
-                f"theta, gamma, delta_t*, CRM% are computed against the wrong direction for them "
-                f"(the intensity and the anisotropy correction are not affected)")
+                f"{len(differs)} specimens record a laboratory field direction (treat_dc_field_phi/theta) "
+                f"more than {pim.LAB_FIELD_TOLERANCE:g}° from the pTRMs they gained, e.g. "
+                f"{', '.join(differs[:3])}{reversed_note}. Theta, gamma, delta_t*, CRM% and the anisotropy "
+                f"correction are computed against the recorded direction until the direction the pTRMs "
+                f"give is used (Specimen tab, for one specimen or all of them)")
         if no_direction:
             self.warnings.append(
                 f"{len(no_direction)} specimens do not record the laboratory field direction "
@@ -564,6 +574,54 @@ class PintData:
     def step_quality(self, specimen: str) -> pd.Series:
         return self.specimens[specimen].steps.set_index("sequence")["quality"]
 
+    # ----- the laboratory field direction --------------------------------------
+    def lab_field_check(self, specimen: str) -> Optional[dict]:
+        """The specimen's recorded lab-field direction against its pTRMs (``pint_measurements.lab_field_check``),
+        with the Arai plot as it is now; None without a pTRM."""
+        if specimen not in self._field_checks:
+            spec = self.specimens[specimen]
+            self._field_checks[specimen] = pim.lab_field_check(spec.arai, spec.recorded_blab_dir)
+        return self._field_checks[specimen]
+
+    def lab_field_differs(self) -> List[str]:
+        """The specimens whose recorded lab-field direction is more than ``LAB_FIELD_TOLERANCE`` from their
+        pTRMs, whether or not the direction the pTRMs give is used for them."""
+        out = []
+        for name in self.specimen_names:
+            check = self.lab_field_check(name)
+            if check is not None and check["differs"]:
+                out.append(name)
+        return out
+
+    def use_ptrm_field_direction(self, specimens: Iterable[str], use: bool = True) -> List[str]:
+        """Compute ``specimens`` against the lab-field direction their pTRMs give (``use``), or against the
+        recorded one again; returns those that changed. A specimen whose pTRMs give no direction is left as
+        it is."""
+        changed = []
+        for name in specimens:
+            spec = self.specimens.get(name)
+            if spec is None:
+                continue
+            if use:
+                check = self.lab_field_check(name)
+                if check is None or self.lab_field_used.get(name) == check["direction"]:
+                    continue
+                self._set_field_direction(name, check["direction"])
+            elif name in self.lab_field_used:
+                self._set_field_direction(name, None)
+            else:
+                continue
+            changed.append(name)
+        return changed
+
+    def _set_field_direction(self, name: str, direction: Optional[Tuple[float, float]]) -> None:
+        pim.use_lab_field_direction(self.specimens[name], direction)
+        if direction is None:
+            self.lab_field_used.pop(name, None)
+        else:
+            self.lab_field_used[name] = (float(direction[0]), float(direction[1]))
+        self.invalidate(name)
+
     # ----- interpretations --------------------------------------------------
     def set_interpretation(self, specimen: str, imin: int, imax: int, **kwargs) -> Interpretation:
         spec = self.specimens[specimen]
@@ -698,7 +756,8 @@ class PintData:
     def interpretation_state(self, specimens: Iterable[str]) -> Dict[str, dict]:
         """A copy of what the analyst can change about each of ``specimens``.
 
-        Each specimen's interpretation (or the fit set aside by a bad-step flag) and its step flags;
+        Each specimen's interpretation (or the fit set aside by a bad-step flag), its step flags and the
+        lab-field direction used in place of the recorded one (:meth:`use_ptrm_field_direction`);
         :meth:`restore_interpretation_state` puts them back as they were.
         """
         state = {}
@@ -709,7 +768,8 @@ class PintData:
             state[name] = {"interpretation": copy.deepcopy(self.interpretations.get(name)),
                            "set_aside": copy.deepcopy(self._set_aside.get(name)),
                            "flags": dict(zip(spec.steps["sequence"].astype(int),
-                                             spec.steps["quality"].astype(str)))}
+                                             spec.steps["quality"].astype(str))),
+                           "lab_field": self.lab_field_used.get(name)}
         return state
 
     def restore_interpretation_state(self, state: Dict[str, dict]) -> None:
@@ -722,6 +782,8 @@ class PintData:
             for sequence, quality in saved["flags"].items():
                 if now.get(sequence) != quality:
                     self.set_step_quality(name, sequence, quality)
+            if "lab_field" in saved and saved["lab_field"] != self.lab_field_used.get(name):
+                self._set_field_direction(name, saved["lab_field"])
             self.interpretations.pop(name, None)
             self._set_aside.pop(name, None)
             if saved["interpretation"] is not None:
@@ -1423,6 +1485,8 @@ class PintData:
             # version 4: the study-wide correction choices (null: use if available, true: always,
             # false: never, "mixed"); each interpretation still carries its own use_* switches
             "correction_settings": dict(self.correction_settings),
+            # the specimens computed against the lab-field direction their pTRMs give: name -> [dec, inc]
+            "lab_field_directions": {name: list(direction) for name, direction in self.lab_field_used.items()},
             "interpretations": [asdict(i) for i in self.interpretations.values()],
             "imported_rows": sorted(list(k) for k in self.imported_rows),
             # version 3: the flags that differ from the measurements table on disk, and only
@@ -1469,6 +1533,13 @@ class PintData:
                              if isinstance(i, dict)):
             raise ValueError("the session holds no interpretations of specimens in this study")
         criteria = self._criteria_from_json(payload)
+        directions = {}
+        for name, direction in (payload.get("lab_field_directions") or {}).items():
+            try:
+                if name in self.specimens:
+                    directions[name] = (float(direction[0]), float(direction[1]))
+            except (TypeError, ValueError, IndexError) as exc:
+                raise ValueError(f"the session's lab-field direction of {name} cannot be read ({exc})") from exc
         if isinstance(payload.get("criteria_set_quality"), bool):
             self.criteria_set_quality = payload["criteria_set_quality"]
         if "step_flag_changes" in payload:
@@ -1511,6 +1582,10 @@ class PintData:
             if quality is not None and (quality != spec.steps["quality"].to_numpy(dtype=object)).any():
                 spec.steps["quality"] = quality
                 spec.arai = build_arai(spec.steps, spec.warnings)
+        for name in list(self.lab_field_used):
+            self._set_field_direction(name, None)
+        for name, direction in directions.items():
+            self._set_field_direction(name, direction)
         stored_settings = self._correction_settings_from_json(payload)
         self.interpretations.clear()
         self._set_aside.clear()
@@ -1775,11 +1850,13 @@ class PintData:
             interp.use_stored = True
 
     def interpretation_edited(self, interp: Interpretation) -> bool:
-        """True when the analyst changed an imported interpretation: its bounds, verdict or corrections, or a
-        step flag of its specimen (against the measurements table on disk)."""
+        """True when the analyst changed an imported interpretation: its bounds, verdict or corrections, a
+        step flag of its specimen (against the measurements table on disk), or the lab-field direction it is
+        computed against (:meth:`use_ptrm_field_direction`)."""
         if interp.origin is None:
             return False
-        return interp.signature() != interp.origin or bool(self.specimen_flag_changes(interp.specimen))
+        return (interp.signature() != interp.origin or bool(self.specimen_flag_changes(interp.specimen))
+                or interp.specimen in self.lab_field_used)
 
     def uses_stored(self, interp: Interpretation) -> bool:
         return bool(interp.stored) and interp.use_stored and not self.interpretation_edited(interp)
