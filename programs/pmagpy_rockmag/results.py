@@ -111,6 +111,12 @@ class SavePlan:
         """The changes that replace or remove values another program or a publication stored."""
         return [c for c in self.changes if not c.own and c.old]
 
+    @property
+    def beside_others(self) -> list:
+        """The rows of the same kind of result, for the same specimen, that another program or a publication
+        stored and the save would write beside."""
+        return [b for b in self.beside if not b.own]
+
 
 def _keys(frame: pd.DataFrame, columns: list) -> pd.DataFrame:
     """Every cell of ``columns`` as it is compared (:func:`_key`), a column at a time; a missing column is blank."""
@@ -251,6 +257,9 @@ def describe_plan(plan: SavePlan) -> str:
         text += (f". The table also holds, and keeps: {held}" + (f" and {more} more rows" if more > 0 else ""))
     if plan.others:
         text += ". Values another program stored, or values cited to a publication, are replaced only if you confirm"
+    if plan.beside_others:
+        text += (". A result written beside one another program stored, or one cited to a publication, is written "
+                 "only if you confirm")
     return text
 
 
@@ -266,12 +275,26 @@ class StoredResults(ExportGroup):
         return ("Keep the stored values (this result is not written)", "Replace them")
 
 
+class BesideStoredResults(ExportGroup):
+    """The question asked before a result is written beside results of the same kind that another program or a
+    publication stored for the specimen (as PmagPy Directions asks at export)."""
+
+    @property
+    def title(self) -> str:
+        return ("Results of the same kind for this specimen in specimens.txt, stored by another program or a "
+                "publication, that this result would be written beside")
+
+    @property
+    def choices(self) -> tuple:
+        return ("Do not write this result", "Write it beside them")
+
+
 class SaveQuestions(ExportQuestions):
     """The toolkit's export questions, worded for one result written into specimens.txt."""
 
-    INTRO = ("Saving this result would replace values below that were stored by another program or are cited to "
-             "a publication. They are kept unless you choose otherwise; results this application saved earlier are "
-             "replaced without asking.")
+    INTRO = ("Saving this result would replace values stored by another program or cited to a publication, or "
+             "write it beside such results of the same kind (listed below). The table stays as it is unless you "
+             "choose otherwise; results this application saved earlier are replaced without asking.")
 
 
 class SpecimenSave(TableSave):
@@ -288,6 +311,7 @@ class SpecimenSave(TableSave):
         self.questions = SaveQuestions()
         self.stored = pn.pane.HTML("", sizing_mode="stretch_width", margin=(0, 0, 0, 12))
         self.plan: Optional[SavePlan] = None
+        self._asked: list = []
         super().__init__(session, code_pane, what, table=TABLE, app=APP, label=lambda: session.specimen,
                          missing=_missing)
 
@@ -328,26 +352,34 @@ class SpecimenSave(TableSave):
             plan = plan_save(table, self.update, self.project.app_id) if table is not None else None
         except (OSError, ValueError, KeyError):
             plan = None                                 # the save itself reports it
-        if plan is None or not plan.others:
+        if plan is None or not (plan.others or plan.beside_others):
             return self._write()
-        rows = pd.DataFrame([{"table": self.table, "name": c.name, "stored": _values(c.old),
-                              "new": "row removed" if c.removed else _values(c.new), "source": c.source}
-                             for c in plan.others])
-        self.questions.ask([StoredResults("published", self.table, rows)], self._answered)
+        groups = []
+        if plan.others:
+            groups.append(StoredResults("published", self.table, pd.DataFrame([
+                {"table": self.table, "name": c.name, "stored": _values(c.old),
+                 "new": "row removed" if c.removed else _values(c.new), "source": c.source} for c in plan.others])))
+        if plan.beside_others:
+            groups.append(BesideStoredResults("beside", self.table, pd.DataFrame([
+                {"table": self.table, "name": b.name, "stored": _values(b.old), "new": "kept; the result is written "
+                 "in a row of its own", "source": b.source} for b in plan.beside_others])))
+        self._asked = [g.name for g in groups]
+        self.questions.ask(groups, self._answered)
         self._say("Not saved yet: answer the question below", MUTED_COLOR)
         return None
 
     def answer(self, replace: bool) -> Optional[str]:
-        """Answer an open question from code (a notebook, a test): replace the stored values, or keep them."""
+        """Answer the open questions from code (a notebook, a test): write the result (replacing stored values or
+        beside stored results, as asked), or keep the table as it is."""
         if not self.questions.groups:
             return None
         self.questions.close()
-        return self._answered({"published": bool(replace)})
+        return self._answered({name: bool(replace) for name in self._asked})
 
     def _answered(self, choices: dict) -> Optional[str]:
-        if choices.get("published"):
+        if all(choices.get(name) for name in self._asked):
             return self._write()
-        self._say("Not saved: the stored values were kept", MUTED_COLOR)
+        self._say("Not saved: the table was kept as it is", MUTED_COLOR)
         return None
 
     def _write(self) -> Optional[str]:

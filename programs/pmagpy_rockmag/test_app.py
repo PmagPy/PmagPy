@@ -819,7 +819,7 @@ class TestSpecimenSave:
         assert "hyst_ms_mass 0.03578 → " in view.save.stored.object
         assert view.save.save() is None and view.save.questions.layout.visible
         assert "Not saved yet" in view.save.note.object and not os.path.exists(os.path.join(ecmb_copy, "specimens.py"))
-        assert view.save.answer(False) is None and "stored values were kept" in view.save.note.object
+        assert view.save.answer(False) is None and "table was kept as it is" in view.save.note.object
         assert view.save.save() is None
         path = view.save.answer(True)
         assert path == os.path.join(ecmb_copy, "specimens.txt")
@@ -926,6 +926,13 @@ class TestSpecimenSave:
         assert row["critical_temp"] == pytest.approx(view.estimate[0]) and row["critical_temp_type"] == "Verwey"
         assert row["method_codes"] == "LP-FC:SM-1DMAX" and row["sample"] == "NED4-1"
         assert '"verwey_remanence_loss"' in row["description"]
+        # NED18-2c holds IRM's FC Verwey temperatures: a new one beside them is asked about, not written at once
+        s.specimen = "NED18-2c"
+        assert "The table also holds, and keeps: critical_temp 105.9" in view.save.stored.object
+        assert view.save.save() is None and view.save.questions.layout.visible
+        assert [g.name for g in view.save.questions.groups] == ["beside"]
+        view.save.answer(True)
+        assert "1 row added" in view.save.note.object
         # a curve with no transition is not offered
         view.set_parameters(background=(200, 250), excluded=(210, 240))
         assert view.save.button.disabled and "no clear Verwey transition" in view.save.note.object
