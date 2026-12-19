@@ -1658,7 +1658,8 @@ class HysteresisStudyView(FitsRoom):
                                           titles=dict(self.COLUMNS), frozen_columns=["specimen"],
                                           margin=(5, 10, 5, 0))
         self.plot = pn.pane.Bokeh(margin=(5, 0, 5, 10))
-        self.plot_kind = pn.widgets.RadioButtonGroup(options=self.PLOTS, value="day", margin=(0, 0, 0, 10), **CHOICE)
+        self.plot_kind = pn.widgets.RadioButtonGroup(options=self.PLOTS, value="day", margin=(0, 0, 0, 10),
+                                                     sizing_mode="fixed", width=200, **CHOICE)
         self.code = code.CodePane()
         self.save = SpecimenSave(self.s, self.code, "hysteresis parameters of every loop")
         self.figure = None
