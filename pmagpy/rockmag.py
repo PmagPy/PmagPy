@@ -462,8 +462,11 @@ def extract_mpms_data_dc(measurements, specimen_name):
     MagIC measurement method codes. It specifically extracts data corresponding to
     'LP-FC' (Field Cooled), 'LP-ZFC' (Zero Field Cooled), 'LP-CW-SIRM:LP-MC' (Room
     Temperature SIRM measured upon cooling), and 'LP-CW-SIRM:LP-MW' (Room Temperature
-    SIRM measured upon Warming). For each method code, if the data is not available,
-    an empty DataFrame with the same columns as the specimen data is returned.
+    SIRM measured upon Warming). A row belongs to a curve when its method codes
+    include the curve's codes, in any order. For each method code, if the data is
+    not available, an empty DataFrame with the same columns as the specimen data is
+    returned. Several experiments of one kind (two FC curves) are returned
+    together; their 'experiment' column tells them apart.
 
     Parameters:
         measurements (pd.DataFrame): DataFrame containing MPMS measurement data.
@@ -487,31 +490,19 @@ def extract_mpms_data_dc(measurements, specimen_name):
     if "method_codes" not in specimen_df.columns:
         return empty_df, empty_df, empty_df, empty_df
 
-    # Filter for each method code if available, otherwise use empty DataFrame.
-    fc_data = (
-        specimen_df[specimen_df["method_codes"].str.contains("LP-FC", na=False)]
-        if specimen_df["method_codes"].str.contains("LP-FC", na=False).any()
-        else empty_df
-    )
-    zfc_data = (
-        specimen_df[specimen_df["method_codes"].str.contains("LP-ZFC", na=False)]
-        if specimen_df["method_codes"].str.contains("LP-ZFC", na=False).any()
-        else empty_df
-    )
-    rtsirm_cool_data = (
-        specimen_df[
-            specimen_df["method_codes"].str.contains("LP-CW-SIRM:LP-MC", na=False)
-        ]
-        if specimen_df["method_codes"].str.contains("LP-CW-SIRM:LP-MC", na=False).any()
-        else empty_df
-    )
-    rtsirm_warm_data = (
-        specimen_df[
-            specimen_df["method_codes"].str.contains("LP-CW-SIRM:LP-MW", na=False)
-        ]
-        if specimen_df["method_codes"].str.contains("LP-CW-SIRM:LP-MW", na=False).any()
-        else empty_df
-    )
+    # a row belongs to a curve when its method codes include all of the
+    # curve's codes, in any order ('LP-MW:LP-CW-SIRM' is an RTSIRM warming)
+    code_sets = specimen_df["method_codes"].map(
+        lambda codes: {c.strip() for c in str(codes).split(":")} if pd.notna(codes) else set())
+
+    def rows_with(*codes):
+        mask = code_sets.map(lambda present: set(codes) <= present).astype(bool)
+        return specimen_df[mask] if mask.any() else empty_df
+
+    fc_data = rows_with("LP-FC")
+    zfc_data = rows_with("LP-ZFC")
+    rtsirm_cool_data = rows_with("LP-CW-SIRM", "LP-MC")
+    rtsirm_warm_data = rows_with("LP-CW-SIRM", "LP-MW")
 
     return fc_data, zfc_data, rtsirm_cool_data, rtsirm_warm_data
 
@@ -907,10 +898,20 @@ def calc_verwey_estimate(temps, mags,
         Maximum temperature to exclude from the background fitting range. Default is 150.
     poly_deg : int, optional
         Degree of the polynomial for background fitting. Default is 3.
+
+    The curve is put in order of increasing temperature, non-finite points
+    are dropped and magnetizations logged at the same temperature are
+    averaged before dM/dT is formed (a repeated temperature would otherwise
+    divide by zero, and a curve listed from hot to cold would reverse the
+    sign of the derivative). The returned series are on that ordered,
+    deduplicated curve; the inputs are not modified.
     """
-    
-    temps.reset_index(drop=True, inplace=True)
-    mags.reset_index(drop=True, inplace=True)
+    temps = np.asarray(temps, dtype=float)
+    mags = np.asarray(mags, dtype=float)
+    finite = np.isfinite(temps) & np.isfinite(mags)
+    unique_temps, mean_mags = _dedupe_temperatures(temps[finite], mags[finite])
+    temps = pd.Series(unique_temps)
+    mags = pd.Series(mean_mags)
 
     dM_dT_df = thermomag_derivative(temps, mags)
     temps_dM_dT = dM_dT_df['T']
