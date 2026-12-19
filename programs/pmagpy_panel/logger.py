@@ -4,6 +4,7 @@ measurement order, as a compact table that stays visible next to the plots.
 
 Interaction (mirrors the legacy Demag GUI):
 * left click on a row  -> select the step: it is ringed on every plot, ↑ ↓ move it
+* double click on a row -> the application's bound pick (Directions: the selected fit's nearest bound)
 * right click on a row -> toggle the measurement good/bad
 * drag a header's right edge -> resize that column; double click -> the default widths
 
@@ -48,7 +49,8 @@ class StepLogger(JSComponent):
     highlight = param.Dict(default={}, doc="{'imin', 'imax', 'color'} of the current fit")
     marks = param.Dict(default={}, doc="{'imin', 'imax'} pending bound selection")
     selected = param.Integer(default=-1, doc="row (step index) selected, -1 for none; drawn and scrolled into view")
-    clicked = param.Dict(default={}, doc="{'row', 'button', 'n'} last click (n increments)")
+    clicked = param.Dict(default={}, doc="{'row', 'button' ('left', 'right' or 'double'), 'n'} last click "
+                                         "(n increments)")
     widths = param.Dict(default={}, doc="{column: px} as the analyst dragged the columns; {} for the default, "
                                         "which fills the width with i and step fitted to their content")
     coord_label = param.String(default="")
@@ -148,7 +150,9 @@ class StepLogger(JSComponent):
         document.addEventListener('mouseup', onUp);
       });
       root.addEventListener('dblclick', (e) => {
-        if (e.target.closest('.grip')) model.widths = {};
+        if (e.target.closest('.grip')) { model.widths = {}; return; }
+        const tr = e.target.closest('tr[data-i]');
+        if (tr) model.clicked = { row: Number(tr.dataset.i), button: 'double', n: ++counter };
       });
       model.on('rows', draw);
       model.on('highlight', draw);
