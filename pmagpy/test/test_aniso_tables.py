@@ -534,3 +534,168 @@ class TestAddTensors:
         # a row without a frame and without a tensor (another kind of result) is left as it is
         other = old.assign(aniso_s=np.nan, aniso_type=np.nan, int_abs=4e-5)
         assert len(pmag.aniso_add_tensors_to_specimens_table(other, tensors)) == 2
+
+
+# ----------------------------------------------------------------------------- the tables around the tensors
+class TestHierarchy:
+    """A MagIC 3 specimens table names only the sample: the site and location come from samples and sites."""
+
+    def test_site_and_location_come_from_samples_and_sites(self):
+        specimens = pd.DataFrame({"specimen": ["a1", "a2", "b1", "c1"], "sample": ["a", "a", "b", "c"]})
+        samples = pd.DataFrame({"sample": ["a", "b", "c"], "site": ["S1", "S1", "S2"]})
+        sites = pd.DataFrame({"site": ["S1", "S1", "S2"], "location": [np.nan, "L1", "L2"]})
+        h = pmag.specimen_hierarchy(specimens, samples, sites).set_index("specimen")
+        assert list(h.index) == ["a1", "a2", "b1", "c1"]
+        assert list(h["site"]) == ["S1", "S1", "S1", "S2"]
+        assert list(h["location"]) == ["L1", "L1", "L1", "L2"]          # the first site row that gives one
+
+    def test_the_specimens_table_own_columns_come_first_and_blanks_are_filled(self):
+        specimens = pd.DataFrame({"specimen": ["a1", "b1"], "sample": ["a", "b"], "site": ["own", ""],
+                                  "location": [np.nan, np.nan]})
+        samples = pd.DataFrame({"sample": ["a", "b"], "site": ["S1", "S2"]})
+        h = pmag.specimen_hierarchy(specimens, samples, None).set_index("specimen")
+        assert h.loc["a1", "site"] == "own" and h.loc["b1", "site"] == "S2"
+        assert h["location"].isna().all()                               # nothing gives a location
+        assert list(pmag.specimen_hierarchy(None).columns) == ["specimen", "sample", "site", "location"]
+
+    def test_tensor_table_groups_by_site_without_site_columns_on_the_specimens(self):
+        s = "0.34:0.33:0.33:0:0:0"
+        specimens = pd.DataFrame({"specimen": ["a1", "b1", "c1"], "sample": ["a", "b", "c"], "aniso_s": [s, s, s],
+                                  "aniso_tilt_correction": [-1, -1, -1], "aniso_type": ["AMS"] * 3})
+        samples = pd.DataFrame({"sample": ["a", "b", "c"], "site": ["S1", "S1", "S2"]})
+        sites = pd.DataFrame({"site": ["S1", "S2"], "location": ["L1", "L1"]})
+        t = pmag.aniso_tensor_table(specimens, samples, "s", sites=sites)
+        assert list(t["site"]) == ["S1", "S1", "S2"] and set(t["location"]) == {"L1"}
+        assert pmag.aniso_tensor_table(specimens, None, "s")["site"].isna().all()
+
+
+@pytest.fixture
+def site_mean_record():
+    stats = pmag.aniso_group_statistics(["0.36:0.33:0.31:0:0:0", "0.35:0.34:0.31:0.01:0:0"])
+    return pmag.aniso_mean_record(stats, "AMS", "g", specimens=["a1", "b1"])
+
+
+class TestMeanMetadata:
+    """The mean's row describes the same site as the site's other rows, so it carries their metadata."""
+
+    def test_a_new_mean_row_carries_the_site_metadata_with_each_column_group_from_one_row(self, site_mean_record):
+        sites = pd.DataFrame({
+            "site": ["S1", "S1"], "location": ["L1", "L1"],
+            "age": [np.nan, 1730.0], "age_unit": ["Ma", "AD"], "age_low": [5.0, np.nan], "age_high": [7.0, np.nan],
+            "lat": [45.0, 46.0], "lon": [10.0, 11.0],
+            "geologic_classes": ["Igneous", "Igneous"], "geologic_types": [np.nan, "Lava Flow"],
+            "lithologies": ["Basalt", "Basalt"],
+            "dir_dec": [10.0, np.nan], "int_abs": [np.nan, 4e-5], "method_codes": ["DE-DI", "IE-TT"],
+            "description": ["the direction", "the intensity"], "result_quality": ["g", "g"],
+            "citations": ["Smith 2001", "Smith 2001"]})
+        out = pmag.aniso_add_mean_to_table(sites, "site", "S1", site_mean_record)
+        assert len(out) == 3
+        row = out.iloc[-1]
+        # the age group from the row that gives an age: 1730 AD, not 1730 with the other row's Ma, low and high
+        assert row["age"] == 1730.0 and row["age_unit"] == "AD"
+        assert pd.isna(row["age_low"]) and pd.isna(row["age_high"])
+        assert (row["lat"], row["lon"]) == (45.0, 10.0)
+        assert row["location"] == "L1" and row["geologic_classes"] == "Igneous" and row["lithologies"] == "Basalt"
+        assert row["geologic_types"] == "Lava Flow"                     # the first value any row gives
+        # the other rows' results are not the mean's
+        assert pd.isna(row["dir_dec"]) and pd.isna(row["int_abs"]) and pd.isna(row["result_quality"])
+        assert row["method_codes"] == site_mean_record["method_codes"] and row["citations"] == "This study"
+        assert row["description"] == site_mean_record["description"]
+
+    def test_a_site_without_rows_takes_its_metadata_from_its_samples(self, site_mean_record):
+        sites = pd.DataFrame({"site": ["S1"], "location": ["L1"], "lat": [45.0], "lon": [10.0]})
+        samples = pd.DataFrame({"sample": ["a", "b", "c"], "site": ["S2", "S2", "S3"],
+                                "lat": [np.nan, 47.5, 50.0], "lon": [np.nan, 12.5, 13.0],
+                                "geologic_classes": ["Sedimentary"] * 3, "geologic_types": ["Bed"] * 3,
+                                "lithologies": ["Limestone"] * 3, "azimuth": [100.0, 110.0, 120.0],
+                                "method_codes": ["SO-MAG"] * 3})
+        out = pmag.aniso_add_mean_to_table(sites, "site", "S2", site_mean_record, parent={"location": "L1"},
+                                           below=samples)
+        row = out.iloc[-1]
+        assert row["site"] == "S2" and row["location"] == "L1"
+        assert (row["lat"], row["lon"]) == (47.5, 12.5)
+        assert row["lithologies"] == "Limestone" and row["geologic_types"] == "Bed"
+        assert "azimuth" not in out.columns and row["method_codes"] == site_mean_record["method_codes"]
+
+    def test_a_sample_mean_takes_the_rock_type_of_its_specimens(self, site_mean_record):
+        specimens = pd.DataFrame({"specimen": ["a1", "a2"], "sample": ["a", "a"],
+                                  "geologic_classes": ["Igneous", "Igneous"], "geologic_types": ["Dike", "Dike"],
+                                  "lithologies": ["Diabase", "Diabase"], "volume": [1e-5, 1e-5]})
+        out = pmag.aniso_add_mean_to_table(None, "sample", "a", site_mean_record, parent={"site": "S1"},
+                                           below=specimens)
+        row = out.iloc[0]
+        assert row["site"] == "S1" and row["lithologies"] == "Diabase" and "volume" not in out.columns
+
+    def test_a_replaced_mean_row_keeps_its_values_and_has_only_its_blanks_filled(self, site_mean_record):
+        sites = pd.DataFrame({"site": ["S1", "S1"], "location": ["L1", "L1"], "age": [10.0, np.nan],
+                              "age_unit": ["Ma", np.nan], "lat": [45.0, np.nan], "lon": [10.0, np.nan],
+                              "lithologies": ["Basalt", "Andesite"],
+                              "aniso_type": [np.nan, "AMS"], "aniso_tilt_correction": [np.nan, 0]})
+        out = pmag.aniso_add_mean_to_table(sites, "site", "S1", site_mean_record)
+        assert len(out) == 2
+        row = out.iloc[1]
+        assert row["aniso_v1"] == site_mean_record["aniso_v1"]
+        assert (row["age"], row["age_unit"], row["lat"], row["lon"]) == (10.0, "Ma", 45.0, 10.0)
+        assert row["lithologies"] == "Andesite"
+        assert out.iloc[0][sites.columns].fillna("").astype(str).tolist() == \
+            sites.iloc[0].fillna("").astype(str).tolist()                  # the other row as it was
+
+
+class TestReReducedFrames:
+    """A re-reduced specimen's geographic and tilt-corrected rows follow its new specimen-frame tensor."""
+
+    OLD = "0.34:0.33:0.33:0:0:0"
+    NEW = "0.5:0.25:0.25:0:0:0"         # the maximum axis along the specimen x axis
+
+    def tables(self):
+        specimens = pd.DataFrame({
+            "specimen": ["a1", "a1", "a1", "b1", "b1", "c1", "c1"],
+            "sample": ["a", "a", "a", "b", "b", "c", "c"],
+            "aniso_type": ["AMS"] * 7,
+            "aniso_s": [self.OLD] * 7,
+            "aniso_tilt_correction": [-1, 0, 100, -1, 0, -1, 0],
+            "description": ["authors' tensor"] * 7,
+            "int_abs": [np.nan] * 6 + [4e-5],
+            "result_quality": ["g"] * 7,
+            "lithologies": ["Basalt"] * 7})
+        samples = pd.DataFrame({"sample": ["a", "b", "c"], "azimuth": [120.0, np.nan, np.nan],
+                                "dip": [30.0, np.nan, np.nan], "bed_dip_direction": [90.0, np.nan, np.nan],
+                                "bed_dip": [20.0, np.nan, np.nan]})
+        tensors = pd.DataFrame({"specimen": ["a1", "b1", "c1"], "aniso_type": ["AMS"] * 3,
+                                "aniso_tilt_correction": [-1] * 3, "aniso_s": [self.NEW] * 3,
+                                "aniso_s_sigma": [0.001] * 3, "method_codes": ["LP-AN-MS:AE-H"] * 3})
+        return specimens, samples, tensors
+
+    def test_geographic_and_tilt_corrected_rows_are_rotated_from_the_new_tensor(self):
+        specimens, samples, tensors = self.tables()
+        with pytest.warns(UserWarning, match="b1"):
+            out = pmag.aniso_add_tensors_to_specimens_table(specimens, tensors, samples)
+        a1 = out[out["specimen"] == "a1"].set_index("aniso_tilt_correction")
+        assert a1.loc[-1, "aniso_s"] == self.NEW
+        g = pmag.aniso_parse_s(a1.loc[0, "aniso_s"])
+        assert_allclose(g, pmag.dosgeo(pmag.aniso_parse_s(self.NEW), 120.0, 30.0), atol=1e-7)
+        tau1, dec, inc = (float(x) for x in a1.loc[0, "aniso_v1"].split(":"))
+        assert tau1 == pytest.approx(0.5, abs=1e-6)
+        ang = pmag.angle([dec, inc], [120.0, 30.0])[0]
+        assert min(ang, 180 - ang) < 0.1                                   # V1 along the specimen's x direction
+        t = pmag.aniso_parse_s(a1.loc[100, "aniso_s"])
+        assert_allclose(t, pmag.dostilt(pmag.dosgeo(pmag.aniso_parse_s(self.NEW), 120.0, 30.0), 90.0, 20.0),
+                        atol=1e-7)
+        assert a1.loc[0, "aniso_s_sigma"] == 0.001 and a1.loc[0, "method_codes"] == "LP-AN-MS:AE-H"
+        assert sorted(out.attrs["rotated"]) == [("a1", 0), ("a1", 100)]
+        # read back, every frame shows the new tensor
+        g_table = pmag.aniso_tensor_table(out, samples, "g").set_index("specimen")
+        assert_allclose(g_table.loc["a1", "s"], g, atol=1e-12)
+
+    def test_a_row_that_cannot_be_rotated_loses_its_old_tensor(self):
+        specimens, samples, tensors = self.tables()
+        with pytest.warns(UserWarning, match="could not be rotated"):
+            out = pmag.aniso_add_tensors_to_specimens_table(specimens, tensors, samples)
+        assert set(out.attrs["removed"]) == {"b1", "c1"} and "azimuth and dip" in out.attrs["removed"]["b1"]
+        # b1's geographic row held only the tensor: gone; c1's also holds an intensity: kept without the tensor
+        assert list(out.loc[out["specimen"] == "b1", "aniso_tilt_correction"]) == [-1]
+        c1 = out[(out["specimen"] == "c1") & (out["int_abs"].notna())].iloc[0]
+        assert pd.isna(c1["aniso_s"]) and pd.isna(c1["aniso_tilt_correction"]) and c1["lithologies"] == "Basalt"
+        assert c1["description"] == "authors' tensor"                     # the intensity's own columns stay
+        assert len(out) == len(specimens) - 1
+        assert pmag.aniso_tensor_table(out, samples, "g")["specimen"].tolist() == ["a1"]

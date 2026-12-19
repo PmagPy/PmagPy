@@ -7736,7 +7736,81 @@ def _sample_orientations(samples):
     return out
 
 
-def aniso_tensor_table(specimens, samples=None, coordinates='s'):
+def _is_blank(value):
+    """an empty MagIC cell: NaN, None or text that is empty, 'nan' or 'None'"""
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return value.strip() in ('', 'nan', 'None')
+    try:
+        return bool(pd.isna(value))
+    except (TypeError, ValueError):
+        return False
+
+
+def _first_given(values):
+    """the first non-blank value of a sequence, or NaN"""
+    for value in values:
+        if not _is_blank(value):
+            return value
+    return np.nan
+
+
+def specimen_hierarchy(specimens, samples=None, sites=None):
+    """
+    Each specimen's sample, site and location.
+
+    A MagIC 3 specimens table names only the sample; the site is the
+    sample's in the samples table and the location the site's in the sites
+    table. A specimens table that also carries site or location columns
+    (some older tables do) is used first, and the dedicated tables fill
+    what it leaves blank. A specimen with several rows takes the first value
+    its rows give.
+
+    Parameters
+    ----------
+    specimens : MagIC specimens table (specimen, sample)
+    samples : MagIC samples table (sample, site), default None
+    sites : MagIC sites table (site, location), default None
+
+    Returns
+    -------
+    DataFrame, one row per specimen in the order of the specimens table:
+    specimen, sample, site, location (NaN where nothing gives them)
+    """
+    columns = ['specimen', 'sample', 'site', 'location']
+    if specimens is None or 'specimen' not in specimens.columns or not len(specimens):
+        return pd.DataFrame(columns=columns)
+
+    def lookup(table, key, value):
+        if table is None or key not in table.columns or value not in table.columns:
+            return {}
+        out = {}
+        for name, given in zip(table[key].astype(str), table[value]):
+            if name not in out and not _is_blank(given):
+                out[name] = given
+        return out
+
+    rows = specimens.reindex(columns=columns)
+    rows = rows.assign(specimen=rows['specimen'].astype(str))
+    own = {column: lookup(rows, 'specimen', column) for column in columns[1:]}
+    sample_site = lookup(samples, 'sample', 'site')
+    site_location = lookup(sites, 'site', 'location')
+    sample_location = lookup(samples, 'sample', 'location')
+    out = []
+    for name in pd.unique(rows['specimen']):
+        sample, site, location = (own[column].get(name, np.nan) for column in columns[1:])
+        if _is_blank(site) and not _is_blank(sample):
+            site = sample_site.get(str(sample), np.nan)
+        if _is_blank(location) and not _is_blank(site):
+            location = site_location.get(str(site), np.nan)
+        if _is_blank(location) and not _is_blank(sample):
+            location = sample_location.get(str(sample), np.nan)
+        out.append({'specimen': name, 'sample': sample, 'site': site, 'location': location})
+    return pd.DataFrame(out, columns=columns)
+
+
+def aniso_tensor_table(specimens, samples=None, coordinates='s', sites=None):
     """
     Every specimen's anisotropy tensor in one coordinate frame, with its
     eigenparameters.
@@ -7751,16 +7825,21 @@ def aniso_tensor_table(specimens, samples=None, coordinates='s'):
     and bedding are each taken from the first of its rows in the samples
     table that gives them. Rows without aniso_s are left out; a specimen
     whose tensor cannot be put in the frame is left out with a warning, and
-    is named with the reason in the result's attrs['left_out'].
+    is named with the reason in the result's attrs['left_out']. Each
+    specimen's site and location are specimen_hierarchy's: the samples and
+    sites tables fill what the specimens table does not give (a MagIC 3
+    specimens table has no site or location column).
 
     Parameters
     ----------
     specimens : MagIC specimens table (aniso_s and, where present,
         aniso_tilt_correction, aniso_type, aniso_s_sigma,
         aniso_s_n_measurements, sample, site, location, azimuth, dip)
-    samples : MagIC samples table with azimuth, dip and, for tilt correction,
-        bed_dip_direction, bed_dip (default None)
+    samples : MagIC samples table with site, azimuth, dip and, for tilt
+        correction, bed_dip_direction, bed_dip (default None)
     coordinates : 's' specimen, 'g' geographic or 't' tilt-corrected
+    sites : MagIC sites table with location, for each specimen's location
+        (default None)
 
     Returns
     -------
@@ -7790,6 +7869,7 @@ def aniso_tensor_table(specimens, samples=None, coordinates='s'):
         if 'aniso_tilt_correction' in rows.columns else pd.Series(np.nan, index=rows.index)
     rows['_frame'] = frame.fillna(ANISO_COORDINATES['s'])
 
+    hierarchy = specimen_hierarchy(specimens, samples, sites).set_index('specimen')
     sample_orientations = _sample_orientations(samples)
     own_orientations = _specimen_orientations(specimens)
     unknown = {'azimuth': np.nan, 'dip': np.nan, 'bed_dip_direction': np.nan, 'bed_dip': np.nan}
@@ -7817,7 +7897,9 @@ def aniso_tensor_table(specimens, samples=None, coordinates='s'):
                 left_out[specimen] = str(ex)
                 continue
             source = 'rotated'
-        record = {'specimen': specimen, 'sample': row['sample'], 'site': row['site'], 'location': row['location'],
+        place = hierarchy.loc[str(specimen)]
+        sample = place['sample'] if _is_blank(row['sample']) else row['sample']
+        record = {'specimen': specimen, 'sample': sample, 'site': place['site'], 'location': place['location'],
                   'aniso_type': row['aniso_type'],
                   'aniso_s_sigma': pd.to_numeric(row['aniso_s_sigma'], errors='coerce'),
                   'aniso_s_n_measurements': pd.to_numeric(row['aniso_s_n_measurements'], errors='coerce'),
@@ -8015,7 +8097,79 @@ def aniso_mean_record(stats, aniso_type, coordinates, specimens=None):
     return record
 
 
-def aniso_add_mean_to_table(table, level, name, record, parent=None):
+#: leading parts of MagIC column names that hold a result rather than a description of the specimen,
+#: sample or site the row is about
+_MAGIC_RESULT_PREFIXES = ('dir_', 'vgp_', 'pole_', 'int_', 'aniso_', 'hyst_', 'rem_', 'meas_', 'vadm', 'vdm',
+                          'pdm', 'padm', 'paleolat', 'critical_temp', 'susc_', 'curie', 'magn_', 'treat_',
+                          'result_')
+#: columns of a result row that belong to that result: its method codes, citation, members, field tests
+_MAGIC_RESULT_COLUMNS = ('method_codes', 'citations', 'software_packages', 'description', 'analysts',
+                         'experiments', 'measurements', 'criteria', 'result_names', 'timestamp', 'row_id',
+                         'specimens', 'samples', 'sites', 'locations', 'conglomerate_test', 'contact_test',
+                         'fold_test', 'fold_test_significance', 'reversal_test', 'rock_magnetic_test')
+#: columns that mean something only together, so they are always taken from one row
+#: (an age from one row and its unit from another can turn 1730 AD into 1730 ka)
+MAGIC_COLUMN_GROUPS = (('age', 'age_unit', 'age_sigma', 'age_low', 'age_high'),
+                       ('lat', 'lon'),
+                       ('lat_s', 'lat_n', 'lon_w', 'lon_e'),
+                       ('bed_dip', 'bed_dip_direction'),
+                       ('azimuth', 'dip'))
+#: what a new mean row takes from the level below when its table has no row for the group:
+#: the columns the samples table shares with the sites table, and the specimens table with the samples table
+ANISO_MEAN_METADATA_FROM_BELOW = {
+    'site': ('geologic_classes', 'geologic_types', 'lithologies', 'lat', 'lon', 'bed_dip', 'bed_dip_direction'),
+    'sample': ('geologic_classes', 'geologic_types', 'lithologies'),
+}
+
+
+def _is_magic_metadata_column(column):
+    """True for a column that describes what a row is about (its place, age, rock) rather than a result"""
+    return not (column.startswith(_MAGIC_RESULT_PREFIXES) or column in _MAGIC_RESULT_COLUMNS)
+
+
+def _magic_rows_metadata(rows, columns):
+    """
+    The metadata of a group of rows as one record: each column's first
+    non-blank value, except that the members of each MAGIC_COLUMN_GROUPS
+    group come from one row (the first that gives the group's leading column,
+    else the first that gives any of it).
+    """
+    columns = [c for c in columns if c in rows.columns]
+    grouped = {c for group in MAGIC_COLUMN_GROUPS for c in group}
+    record = {}
+    for column in columns:
+        if column in grouped:
+            continue
+        given = [v for v in rows[column] if not _is_blank(v)]
+        if given:
+            record[column] = given[0]
+    for group in MAGIC_COLUMN_GROUPS:
+        members = [c for c in group if c in columns]
+        if not members:
+            continue
+        gives = rows[members].apply(lambda values: values.map(lambda v: not _is_blank(v))).astype(bool)
+        lead = gives[members[0]] if members[0] == group[0] else gives.any(axis=1)
+        chosen = rows[lead] if lead.any() else rows[gives.any(axis=1)]
+        if len(chosen):
+            source = chosen.iloc[0]
+            record.update({c: source[c] for c in members if not _is_blank(source[c])})
+    return record
+
+
+def _fill_blank_metadata(table, index, metadata):
+    """Write metadata into the blank cells of one row; a column group only into a row that has none of it."""
+    grouped = {c for group in MAGIC_COLUMN_GROUPS for c in group}
+    for column, value in metadata.items():
+        if column not in grouped and _is_blank(table.at[index, column]):
+            table.at[index, column] = value
+    for group in MAGIC_COLUMN_GROUPS:
+        members = [c for c in group if c in metadata]
+        if members and all(_is_blank(table.at[index, c]) for c in group if c in table.columns):
+            for column in members:
+                table.at[index, column] = metadata[column]
+
+
+def aniso_add_mean_to_table(table, level, name, record, parent=None, below=None):
     """
     Put a group's mean tensor (aniso_mean_record) on its row of a sites or
     samples table.
@@ -8023,9 +8177,18 @@ def aniso_add_mean_to_table(table, level, name, record, parent=None):
     MagIC tables hold several rows per site or sample (a direction, an
     intensity ...), so the mean has a row of its own: an existing row of the
     group with the same aniso_type and aniso_tilt_correction is replaced,
-    otherwise a row is added carrying the group's name, the parent column of
-    its first row (location for a site, site for a sample) and citations
-    'This study'. Nothing else on the table is touched.
+    otherwise a row is added with citations 'This study'.
+
+    The mean's row describes the same site or sample as the group's other
+    rows, so it carries their metadata: location or site, age, position,
+    rock type and every other column that is not a result (columns that
+    belong together, such as an age and its unit or a latitude and
+    longitude, from one row). When the table has no row for the group, the
+    metadata come from the group's rows of the table below (`below`: the
+    samples of a site, the specimens of a sample; the columns of
+    ANISO_MEAN_METADATA_FROM_BELOW), and `parent` names what is still
+    missing. A replaced row keeps what it has and gets only its blank
+    metadata cells filled. Nothing else on the table is touched.
 
     Parameters
     ----------
@@ -8033,8 +8196,11 @@ def aniso_add_mean_to_table(table, level, name, record, parent=None):
     level : 'site' or 'sample', the table's key column
     name : the group's name
     record : aniso_mean_record's columns
-    parent : identifying columns for a new row when the table has no row for
-        the group (e.g. {'location': 'McMurdo'})
+    parent : identifying columns for a new row when neither the table nor
+        `below` gives them (e.g. {'location': 'McMurdo'}), default None
+    below : the table one level down, default None: for a site mean the
+        samples table (rows with site == name), for a sample mean the
+        specimens table (rows with sample == name)
 
     Returns
     -------
@@ -8050,6 +8216,17 @@ def aniso_add_mean_to_table(table, level, name, record, parent=None):
             table[column] = np.nan
     table = table.astype(object)
     group = table[table[level].astype(str) == str(name)]
+    if len(group):
+        metadata = _magic_rows_metadata(group, [c for c in table.columns
+                                                if c != level and _is_magic_metadata_column(c)])
+    elif below is not None and level in below.columns:
+        members = below[below[level].astype(str) == str(name)]
+        metadata = _magic_rows_metadata(members, ANISO_MEAN_METADATA_FROM_BELOW[level]) if len(members) else {}
+    else:
+        metadata = {}
+    for column, value in (parent or {}).items():
+        if _is_blank(metadata.get(column)):
+            metadata[column] = value
     frame = pd.to_numeric(group['aniso_tilt_correction'], errors='coerce') if len(group) else pd.Series(dtype=float)
     same = group[(group['aniso_type'].astype(str) == str(record['aniso_type']))
                  & (frame == float(record['aniso_tilt_correction']))] if len(group) else group
@@ -8060,13 +8237,12 @@ def aniso_add_mean_to_table(table, level, name, record, parent=None):
                 table.at[index, column] = record.get(column, np.nan)
         for column, value in record.items():
             table.at[index, column] = value
+        for column in metadata:
+            if column not in table.columns:
+                table[column] = np.nan
+        _fill_blank_metadata(table, index, metadata)
         return table.reset_index(drop=True)
-    row = {level: name, 'citations': 'This study'}
-    parent_column = {'site': 'location', 'sample': 'site'}[level]
-    if len(group) and parent_column in group.columns and pd.notna(group.iloc[0][parent_column]):
-        row[parent_column] = group.iloc[0][parent_column]
-    if parent:
-        row.update(parent)
+    row = {level: name, 'citations': 'This study', **metadata}
     row.update(record)
     for column in row:
         if column not in table.columns:
@@ -8222,12 +8398,33 @@ def aniso_add_tensors_to_specimens_table(specimens, tensors, samples=None):
     specimen with rows but no such tensor gets a row of its own, copying the
     sample of its first row; a specimen the table does not know gets a new
     row with the sample the tensors carry or, failing that, the one samples
-    lists it under. New rows carry citations 'This study'. Nothing else on the
-    table is touched.
+    lists it under. New rows carry citations 'This study'.
+
+    A specimen's rows of the same aniso_type in geographic or tilt-corrected
+    coordinates hold its tensor rotated out of the specimen frame, and
+    aniso_tensor_table uses such a row in place of a rotation, so they follow
+    the new tensor: each is replaced by the new tensor rotated
+    (aniso_rotate_s) with the specimen's own azimuth and dip where the
+    specimens table gives them, else its sample's, and the sample's bedding.
+    Where samples does not give what the rotation needs, the old tensor is
+    taken off that row (the row is dropped when nothing else is on it), with
+    a warning, rather than left beside a different specimen-frame tensor.
+    Nothing else on the table is touched.
+
+    Parameters
+    ----------
+    specimens : the MagIC specimens table; None or empty starts one
+    tensors : aniso_reduce_measurements' tensors
+    samples : the MagIC samples table, for a new specimen's sample and the
+        orientation and bedding of the geographic and tilt-corrected rows
+        (default None)
 
     Returns
     -------
-    a new, object-dtype DataFrame
+    a new, object-dtype DataFrame; attrs['rotated'] lists the (specimen,
+    aniso_tilt_correction) rows given the rotated new tensor and
+    attrs['removed'] is {specimen: why its old geographic or tilt-corrected
+    tensor was taken off}
     """
     table = pd.DataFrame(columns=['specimen']) if specimens is None or not len(specimens) else specimens.copy()
     if 'specimen' not in table.columns:
@@ -8271,7 +8468,80 @@ def aniso_add_tensors_to_specimens_table(specimens, tensors, samples=None):
         new_rows.append(row)
     if new_rows:
         table = pd.concat([table, pd.DataFrame(new_rows, columns=table.columns)], ignore_index=True)
-    return table.astype(object)
+    table = table.astype(object)
+    rotated, removed, emptied = _aniso_follow_rotated_rows(table, tensors, samples)
+    table = table.drop(index=emptied).reset_index(drop=True)
+    if removed:
+        warnings.warn('{} specimen(s) had a geographic or tilt-corrected tensor that could not be rotated from '
+                      'the new one and was taken off: {}'.format(
+                          len(removed), '; '.join('{} ({})'.format(name, why) for name, why in removed.items())))
+    table.attrs['rotated'] = rotated
+    table.attrs['removed'] = removed
+    return table
+
+
+def _aniso_follow_rotated_rows(table, tensors, samples):
+    """
+    Give the geographic and tilt-corrected rows of each re-reduced specimen
+    its new tensor rotated, in place (aniso_add_tensors_to_specimens_table).
+
+    Returns
+    -------
+    rotated : [(specimen, aniso_tilt_correction)] of the rows rewritten
+    removed : {specimen: why its tensor was taken off a row}
+    emptied : the index of rows left with nothing on them once their tensor
+        was taken off
+    """
+    rotated, removed, emptied = [], {}, []
+    if not len(tensors):
+        return rotated, removed, emptied
+    frame = pd.to_numeric(table['aniso_tilt_correction'], errors='coerce')
+    names = table['specimen'].astype(str)
+    types = table['aniso_type'].astype(str)
+    sample_orientations = _sample_orientations(samples)
+    own_orientations = _specimen_orientations(table)
+    unknown = {'azimuth': np.nan, 'dip': np.nan, 'bed_dip_direction': np.nan, 'bed_dip': np.nan}
+    frame_letters = {value: key for key, value in ANISO_COORDINATES.items()}
+    others_columns = [c for c in table.columns if c not in ANISO_TENSOR_COLUMNS
+                      and c not in ('specimen', 'sample', 'citations', 'software_packages', 'result_quality',
+                                    'result_type')
+                      and not _is_magic_metadata_column(c)]
+    aniso_columns = [c for c in ANISO_TENSOR_COLUMNS if c.startswith('aniso_')]
+    for _, tensor in tensors.iterrows():
+        name, aniso_type = str(tensor['specimen']), str(tensor['aniso_type'])
+        others = table.index[(names == name) & (types == aniso_type)
+                             & frame.isin([ANISO_COORDINATES['g'], ANISO_COORDINATES['t']])]
+        if not len(others):
+            continue
+        record = {k: v for k, v in tensor.items() if k not in ('specimen', 'sample') and not _is_blank(v)}
+        sample = _first_given(table.loc[names == name, 'sample'])
+        o = sample_orientations.get(str(sample), unknown)
+        azimuth, dip = own_orientations.get(name, (o['azimuth'], o['dip']))
+        for index in others:
+            coordinates = frame_letters[int(frame[index])]
+            # a row that also holds another result keeps that result's method codes, description ...
+            shared = any(not _is_blank(table.at[index, c]) for c in others_columns)
+            columns = aniso_columns if shared else ANISO_TENSOR_COLUMNS
+            try:
+                s = aniso_rotate_s(aniso_parse_s(record['aniso_s']), azimuth, dip, o['bed_dip_direction'],
+                                   o['bed_dip'], coordinates=coordinates)
+            except ValueError as ex:
+                for column in columns:
+                    table.at[index, column] = np.nan
+                removed[name] = '{} tensor: {}'.format(ANISO_COORDINATE_NAMES[coordinates], ex)
+                if not shared:
+                    emptied.append(index)
+                continue
+            eigen = aniso_eigenparameters(s)
+            for column in columns:
+                table.at[index, column] = record.get(column, np.nan)
+            table.at[index, 'aniso_tilt_correction'] = ANISO_COORDINATES[coordinates]
+            table.at[index, 'aniso_s'] = aniso_format_s(s)
+            for i in (1, 2, 3):
+                table.at[index, 'aniso_v{}'.format(i)] = aniso_eigenparameter_cell(
+                    eigen['tau{}'.format(i)], eigen['v{}_dec'.format(i)], eigen['v{}_inc'.format(i)])
+            rotated.append((name, ANISO_COORDINATES[coordinates]))
+    return rotated, removed, emptied
 
 
 def doaniscorr(spec_rec, aniso_rec=None, lab_field_dec=0., lab_field_inc=-90.):
