@@ -128,6 +128,28 @@ class TestTensorTable:
             ang = pmag.angle([g.loc[name, "v1_dec"], g.loc[name, "v1_inc"]], [azimuth, dip])[0]
             assert min(ang, 180 - ang) < 1e-4
 
+    def test_the_orientation_comes_from_whichever_row_of_the_sample_gives_it(self):
+        """A MagIC 3 samples table can hold several rows per sample (here an intensity row without an
+        orientation first): the orientation and the bedding are each the first pair a row gives, and a
+        specimen that still cannot be rotated is named, with the reason, rather than dropped unnoticed."""
+        s = "0.5 : 0.25 : 0.25 : 0 : 0 : 0"
+        specimens = pd.DataFrame({"specimen": ["a1", "b1"], "sample": ["a", "b"], "aniso_s": [s, s],
+                                  "aniso_tilt_correction": [-1, -1]})
+        samples = pd.DataFrame({"sample": ["a", "a", "a", "b"], "azimuth": [np.nan, 120.0, 300.0, np.nan],
+                                "dip": [np.nan, 30.0, 0.0, np.nan], "bed_dip_direction": [np.nan, np.nan, 90.0, np.nan],
+                                "bed_dip": [np.nan, np.nan, 20.0, np.nan], "int_abs": [4e-5, np.nan, np.nan, np.nan]})
+        with pytest.warns(UserWarning, match="b1"):
+            g = pmag.aniso_tensor_table(specimens, samples, "g")
+        assert list(g["specimen"]) == ["a1"]
+        ang = pmag.angle([g.iloc[0]["v1_dec"], g.iloc[0]["v1_inc"]], [120, 30])[0]
+        assert min(ang, 180 - ang) < 1e-4                               # the first row with azimuth and dip
+        assert list(g.attrs["left_out"]) == ["b1"] and "azimuth and dip" in g.attrs["left_out"]["b1"]
+        with pytest.warns(UserWarning, match="b1"):
+            t = pmag.aniso_tensor_table(specimens, samples, "t")
+        expected = pmag.dostilt(pmag.dosgeo(pmag.aniso_parse_s(s), 120.0, 30.0), 90.0, 20.0)
+        assert_allclose(t.iloc[0]["s"], expected, rtol=1e-6)            # with the bedding of the third row
+        assert pmag.aniso_tensor_table(specimens, samples, "s").attrs["left_out"] == {}
+
     def test_rows_already_in_the_frame_are_preferred_over_rotation(self):
         specimens = pd.DataFrame({"specimen": ["a", "a"], "sample": ["sa", "sa"], "aniso_type": ["AMS", "AMS"],
                                   "aniso_s": ["0.34:0.33:0.33:0:0:0", "0.35:0.33:0.32:0:0:0"],
@@ -498,3 +520,17 @@ class TestAddTensors:
         assert pd.isna(alone.iloc[0]["sample"])
         with pytest.raises(ValueError):
             pmag.aniso_add_tensors_to_specimens_table(pd.DataFrame({"sample": ["a"]}), tensors)
+
+    def test_a_tensor_row_without_a_frame_is_replaced_as_the_specimen_frame(self):
+        """aniso_tensor_table reads a tensor without aniso_tilt_correction as a specimen-frame one, so a
+        new reduction replaces it rather than adding a second row the table view would not show."""
+        old = pd.DataFrame({"specimen": ["a1"], "sample": ["a"], "aniso_type": ["AMS"],
+                            "aniso_s": ["0.34:0.33:0.33:0.01:0:0"], "aniso_tilt_correction": [np.nan]})
+        tensors = pd.DataFrame({"specimen": ["a1"], "sample": ["a"], "aniso_type": ["AMS"],
+                                "aniso_s": ["0.40:0.30:0.30:0:0:0"], "aniso_tilt_correction": [-1]})
+        out = pmag.aniso_add_tensors_to_specimens_table(old, tensors)
+        assert len(out) == 1 and out.iloc[0]["aniso_tilt_correction"] == -1
+        assert_allclose(pmag.aniso_tensor_table(out, None, "s").iloc[0]["s"], [0.40, 0.30, 0.30, 0, 0, 0])
+        # a row without a frame and without a tensor (another kind of result) is left as it is
+        other = old.assign(aniso_s=np.nan, aniso_type=np.nan, int_abs=4e-5)
+        assert len(pmag.aniso_add_tensors_to_specimens_table(other, tensors)) == 2
