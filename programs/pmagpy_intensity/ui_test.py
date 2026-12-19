@@ -123,11 +123,12 @@ TABLE_DATA_JS = """(column) => {
   const doc = Bokeh.documents[0];
   const models = doc._all_models ?? doc.all_models;
   const list = models instanceof Map ? [...models.values()] : [...models];
-  for (const m of list) {
+  let longest = [];
+  for (const m of list) {                      // the longest such column: another table may share its name
     const data = m.source && m.source.data;
-    if (data && data[column]) return [...data[column]];
+    if (data && data[column] && data[column].length > longest.length) longest = [...data[column]];
   }
-  return [];
+  return longest;
 }"""
 
 #: click the table row whose text contains `needle` (a MagIC column name is
@@ -439,14 +440,18 @@ def check_picking_and_undo(page):
     if len(inner) < 2:
         check(False, f"the Arai plot has two points to pick ({len(points)} points)")
         return
-    page.mouse.click(inner[0]["x"], inner[0]["y"])
+    first, second = inner[len(inner) // 3], inner[2 * len(inner) // 3]
+    page.mouse.click(first["x"], first["y"])
     time.sleep(1.5)
-    check(bounds_shown(page) == start and wait_for_text(page, r"picked: click a second point", 10) is not None,
-          f"one click on the Arai plot picks a point and leaves the fit alone ({bounds_shown(page)})")
-    page.mouse.click(inner[-1]["x"], inner[-1]["y"])
+    picked = wait_for_text(page, r"(\S+ °C|NRM) picked\s*:\s*click a second point", 10)
+    check(bounds_shown(page) == start and picked is not None,
+          f"one click on the Arai plot picks a point and leaves the fit alone ({bounds_shown(page)}, "
+          f"{picked.group(1) if picked else 'nothing'} picked)")
+    page.mouse.click(second["x"], second["y"])
     moved = wait_for_bounds(page, lambda b: b != start)
-    check(moved != start, f"a second click sets the fit between the two points ({start} -> {moved})")
-    check(wait_for_text(page, r"edited: published as", 10) is not None or "published" not in page.evaluate(ALL_TEXT_JS),
+    check(moved == (first["label"], second["label"]),
+          f"a second click sets the fit between the two points ({start} -> {moved})")
+    check(wait_for_text(page, r"edited\s*:\s*published as", 10) is not None,
           "a published interpretation changed here is marked as edited")
     page.mouse.click(5, page.viewport_size["height"] - 5)
     page.keyboard.press("Control+z")
@@ -525,6 +530,9 @@ with sync_playwright() as playwright:
     # only a guide moves during the drag; on release the plots take the new
     # size at once, the handle lands where the guide was, and the Arai frame
     # stays square at its new size
+    # the plots open fitted to the pane: make room to drag them larger first
+    drag_plot_handle(page, -150)
+    time.sleep(2)
     frame_before = arai_scaling(page)["w"]
     drag = drag_plot_handle(page, 60)
     check(drag is not None, "the plots have a resize handle under them")
@@ -548,7 +556,7 @@ with sync_playwright() as playwright:
               f"an oversized drag stops at the pane's width, without a jump "
               f"(landed {abs(drag['final'] - drag['dropped']):.1f} px from the guide)")
         # (the companions grow in whole tiles, so a long drag lands a few pixels from the guide)
-        drag = drag_plot_handle(page, -250)
+        drag = drag_plot_handle(page, -150)
         check(drag["height_after"] < drag["height_before"] and abs(drag["final"] - drag["dropped"]) <= 5
               and drag["sizes"] == 1,
               f"dragging up shrinks the plots in one step "
