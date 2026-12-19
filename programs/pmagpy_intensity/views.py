@@ -889,7 +889,7 @@ class SpecimenView:
             self.result.object = (f'<div style="{MUTED_STYLE}">No interpretation: drag across the Arai '
                                   f'points to fit them, click two points, or press Auto.</div>')
             return
-        criteria = html.escape(self.s.data.criteria.name)
+        criteria = html.escape(self.s.criteria_label())
         flagged = res.quality == "b"
         if res.passed is None:
             verdict = ""
@@ -1148,7 +1148,7 @@ class InterpretationsView(LazyView):
                              and self.s.data.result(n).passed)
                 self.message.object = (
                     f'<div style="{MUTED_STYLE}">interpreted {len(made)} of {len(out)} specimens; '
-                    f'{passed} pass {self.s.data.criteria.name}'
+                    f'{passed} pass {html.escape(self.s.criteria_label())}'
                     + (f"; {kept} already interpreted were kept" if kept else "") + "</div>")
                 self.redraw()
             if doc is not None and getattr(doc, "session_context", None) is not None:
@@ -1192,7 +1192,7 @@ class InterpretationsView(LazyView):
         frame = pd.DataFrame(rows, columns=self.COLUMNS)
         self.table.value = frame
         accepted = sum(1 for r in self.s.data.results() if self.s.data.is_accepted(r))
-        verdicts = (f'{accepted} accepted under {html.escape(self.s.data.criteria.name)}'
+        verdicts = (f'{accepted} accepted under {html.escape(self.s.criteria_label())}'
                     if self.s.data.criteria.at("specimen") else
                     f'{accepted} not flagged bad; no specimen criteria are applied, so none has a verdict')
         self.summary.object = kpi([
@@ -1285,6 +1285,12 @@ class CriteriaView(LazyView):
         self.ziggie = pn.widgets.Checkbox(
             name=f"add Ziggie ≤ {ps.ZIGGIE_CRITERION} (Tully & Paterson, 2025)", value=False)
         self.ziggie.link(session, value="add_ziggie")
+        self.untested = pn.widgets.Checkbox(name="treat missing checks as not tested", value=False)
+        self.untested.link(session, value="missing_checks_untested")
+        session.param.watch(lambda e: setattr(self.untested, "value", e.new), "missing_checks_untested")
+        self.untested_note = pn.pane.HTML("", sizing_mode="stretch_width", margin=(0, 10, 4, 10))
+        self.untested_box = pn.Column(pn.Row(self.untested, stylesheets=[CHECKBOX_CSS]), self.untested_note,
+                                      visible=False, sizing_mode="stretch_width")
         self.search = pn.widgets.TextInput(name="Search statistics", placeholder="frac, tail, k′…",
                                            sizing_mode="stretch_width")
         self.search.param.watch(lambda e: self.redraw(), "value")
@@ -1415,6 +1421,23 @@ class CriteriaView(LazyView):
         self.add_value.value = ""
         self._apply_rows()
 
+    def _fill_untested(self) -> None:
+        """The option for missing checks, shown with a set that counts a missing check as failing."""
+        applies = self.s.rule_applies
+        self.untested_box.visible = applies
+        if not applies:
+            return
+        name = html.escape(self.s.data.criteria.name)
+        if self.s.missing_checks_untested:
+            state = (f"On: a check criterion with no check to test (no tail checks in an IZZI experiment, for "
+                     f"instance) is reported as not tested, and the verdict rests on the other criteria. The "
+                     f"criteria written to criteria.txt and Show code record it.")
+        else:
+            state = (f"{name} counts a check criterion with no check to test as failed, as Paterson et al. "
+                     f"(2014, p. 1182) apply it: a specimen without tail checks, for instance, fails the tail "
+                     f"check criteria. Tick to report such criteria as not tested instead.")
+        self.untested_note.object = f'<div style="{MUTED_STYLE}">{state}</div>'
+
     def _criteria_statement(self, criteria) -> str:
         """Where the active criteria come from, in one plain statement."""
         if criteria.is_empty:
@@ -1507,6 +1530,7 @@ class CriteriaView(LazyView):
         if self.preset.value != self.s.criteria_name and self.s.criteria_name in options:
             self.preset.value = self.s.criteria_name
         self.criteria_info.object = self._criteria_statement(criteria)
+        self._fill_untested()
         self._fill_editor()
         if self.quality.value != self.s.data.criteria_set_quality:
             self.quality.value = self.s.data.criteria_set_quality
@@ -1580,7 +1604,7 @@ class CriteriaView(LazyView):
 
     def sidebar(self):
         return pn.Column(pn.pane.HTML(f'<div style="{SECTION_STYLE}">Criteria</div>'),
-                         self.preset, self.criteria_info,
+                         self.preset, self.criteria_info, self.untested_box,
                          pn.pane.HTML(f'<div style="{SECTION_STYLE}">Thresholds</div>'
                                       f'<div style="{MUTED_STYLE}">Edit a value or test, or clear '
                                       f'"on" to switch a threshold off. Sample and site '
@@ -2019,7 +2043,7 @@ class GroupView(LazyView):
                        f'{criteria.name}: {", ".join(c.describe() for c in criteria.site)}</span>')
         averaged = int(frame["n_specimens" if level == "location" else "n"].sum()) if len(frame) else 0
         self.summary.object = kpi([
-            f"<b>{len(frame)}</b> {level}s", verdict,
+            f"<b>{len(frame)}</b> {level}{'s' if len(frame) != 1 else ''}", verdict,
             f'<span style="{MUTED_STYLE}">{averaged} specimens averaged</span>'])
         self._fill_code()
         self._redraw_plot()
@@ -2234,12 +2258,12 @@ folder.
         rejected = data.criteria_rejections(only_accepted=self.only_accepted.value)
         if not rejected:
             return (f'<div style="{MUTED_STYLE}">Every interpretation written passes the criteria '
-                    f'({html.escape(criteria.name)}).</div>')
+                    f'({html.escape(self.s.criteria_label())}).</div>')
         names = ", ".join(name for name, _ in rejected[:5]) + (", …" if len(rejected) > 5 else "")
         return (f'<div style="color:{FAIL_COLOR}"><b>{len(rejected)} specimen'
                 f'{"s" if len(rejected) != 1 else ""} will be written with result_quality \'b\' '
                 f'because {"they fail" if len(rejected) != 1 else "it fails"} the criteria '
-                f'({html.escape(criteria.name)}):</b> {html.escape(names)}. The failed criteria are '
+                f'({html.escape(self.s.criteria_label())}):</b> {html.escape(names)}. The failed criteria are '
                 f'written in description. This is set on the Criteria tab.</div>')
 
     def _show_messages(self):

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import re
+from dataclasses import replace as dc_replace
 from typing import Iterable, Optional
 
 import numpy as np
@@ -117,6 +118,9 @@ class Session(param.Parameterized):
     criteria_name = param.Selector(default=pint.DEFAULT_CRITERIA,
                                    objects=list(pint.CRITERIA_SETS), doc="active criteria set")
     add_ziggie = param.Boolean(default=False, doc="add Ziggie <= 0.1 to the active criteria")
+    missing_checks_untested = param.Boolean(default=False, doc=(
+        "treat a check criterion that has no check to test as not tested, where the set counts it as failing "
+        "(Paterson et al., 2014, p. 1182)"))
     normalize = param.Boolean(default=True, doc="normalize the Arai plot by the NRM")
     show_checks = param.Boolean(default=True, doc="draw pTRM, tail and additivity checks")
     version = param.Integer(default=0, doc="incremented whenever an interpretation or flag changes")
@@ -209,12 +213,13 @@ class Session(param.Parameterized):
         ziggie = (preset is not None and restored is not preset
                   and any(c.key == "Ziggie" for c in restored.specimen)
                   and not any(c.key == "Ziggie" for c in preset.specimen))
+        untested = preset is not None and preset.missing_check_fails and not restored.missing_check_fails
         self._opening = True
         self._undo, self._redo = [], []
         try:
             self.param.update(
                 specimen=(interpreted or names)[0], directory=directory, source_directory=source,
-                criteria_name=restored.name, add_ziggie=ziggie,
+                criteria_name=restored.name, add_ziggie=ziggie, missing_checks_untested=untested,
                 load_message=self._header_note(message, n_warnings),
                 status="; ".join(m for m in (f"{len(names)} specimens from {datasets.study_name(directory)}", message)
                                  if m),
@@ -713,13 +718,31 @@ class Session(param.Parameterized):
         """Apply the analyst's edited thresholds (see :meth:`PintData.edit_criteria`)."""
         if self.data is None:
             return
+        if self._applies_rule is not None:
+            # the edited set keeps its source's rule for missing checks; the option applies on top
+            self.data.criteria = dc_replace(self.data.criteria, missing_check_fails=self._applies_rule)
         self.data.edit_criteria(specimen=specimen, sample=sample, site=site)
         self.param.criteria_name.objects = self._criteria_options(self.data)
         if self.criteria_name != pint.EDITED_CRITERIA:
             self.criteria_name = pint.EDITED_CRITERIA          # applies it through _apply_criteria
         else:
-            self.version += 1
+            self._apply_criteria()
             self.request_autosave()
+
+    #: whether the set chosen (before the option) counts a missing check as failing; None before one is applied
+    _applies_rule = None
+
+    @property
+    def rule_applies(self) -> bool:
+        """True when the chosen set counts a check criterion with no check to test as failing."""
+        return bool(self._applies_rule)
+
+    def criteria_label(self) -> str:
+        """The active criteria's name, with the option for missing checks when it is on."""
+        if self.data is None:
+            return ""
+        name = self.data.criteria.name
+        return f"{name}, missing checks not tested" if self.missing_checks_untested and self.rule_applies else name
 
     def set_criteria_quality(self, on: bool) -> None:
         """Whether specimens failing the criteria are written with result_quality 'b'."""
@@ -729,7 +752,11 @@ class Session(param.Parameterized):
         self.version += 1
         self.request_autosave()
 
-    @param.depends("criteria_name", "add_ziggie", watch=True)
+    #: what a set's description says when the option for missing checks is on
+    UNTESTED_NOTE = (" Here a check criterion with no check to test is reported as not tested (the analyst's choice), "
+                     "not as failing as Paterson et al. (2014, p. 1182) apply this set.")
+
+    @param.depends("criteria_name", "add_ziggie", "missing_checks_untested", watch=True)
     def _apply_criteria(self) -> None:
         if self.data is None:
             return
@@ -742,6 +769,11 @@ class Session(param.Parameterized):
             return
         if self.add_ziggie:
             criteria = criteria.with_criterion("Ziggie", "<=", ps.ZIGGIE_CRITERION)
+        self._applies_rule = bool(criteria.missing_check_fails)
+        if self.missing_checks_untested and criteria.missing_check_fails:
+            criteria = dc_replace(criteria, missing_check_fails=False,
+                                  description=criteria.description.replace(ps.ABSENT_CHECK_NOTE, "")
+                                  + self.UNTESTED_NOTE)
         changed = criteria is not self.data.criteria
         self.data.set_criteria(criteria)
         self.version += 1
@@ -933,6 +965,18 @@ class Session(param.Parameterized):
     def load_session(self, path: str) -> int:
         n = self.data.load_session(path)
         self._clear_history()           # a session brings its own flags and criteria: earlier edits no longer apply
+        restored = self.data.criteria
+        preset = self.data.criteria_named(restored.name)
+        self.param.criteria_name.objects = self._criteria_options(self.data)
+        self._opening = True
+        try:
+            self.param.update(criteria_name=restored.name,
+                              missing_checks_untested=bool(preset is not None and preset.missing_check_fails
+                                                           and not restored.missing_check_fails))
+        finally:
+            self._opening = False
+        if self.data.criteria is not restored:
+            self.data.set_criteria(restored)          # the session's own criteria win over the preset of that name
         self.version += 1
         return n
 

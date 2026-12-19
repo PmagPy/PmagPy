@@ -1047,7 +1047,7 @@ class AraiPlot:
                           toolbar_location="below", frame_align=False, name="arai")
         style_figure(self.fig)
         # room beyond the last points for their step labels (a label runs to the right of its point)
-        self.fig.x_range.range_padding = 0.12
+        self.fig.x_range.range_padding = 0.2
         self.fig.y_range.range_padding = 0.08
         self.fig.xaxis.ticker.desired_num_ticks = 5
         self.fig.xaxis.axis_label = "pTRM gained"
@@ -1573,9 +1573,9 @@ class StepNetPlot:
 
 def _sparse_ticks(fig) -> None:
     """Few tick labels, and none drawn over another: a small figure's temperatures ran into one number."""
-    fig.xaxis.ticker.desired_num_ticks = 4
+    fig.xaxis.ticker.desired_num_ticks = 3
     fig.yaxis.ticker.desired_num_ticks = 5
-    fig.xaxis.major_label_policy = NoOverlap(min_distance=6)
+    fig.xaxis.major_label_policy = NoOverlap(min_distance=10)
     fig.yaxis.major_label_policy = NoOverlap(min_distance=2)
 
 
@@ -1658,7 +1658,7 @@ class ChecksPlot:
         self.fig.yaxis.axis_label = "difference (%)"
         _sparse_ticks(self.fig)
         # the differences are relative to a fit's length: without one there is nothing to draw
-        self.no_fit = Label(x=0.5 * size, y=0.5 * height, x_units="screen", y_units="screen",
+        self.no_fit = Label(x=0.5 * size, y=0.8 * height, x_units="screen", y_units="screen",
                             text="", text_align="center", text_baseline="middle",
                             text_font_size="8pt", text_color="#6b7280")
         self.fig.add_layout(self.no_fit)
@@ -1689,7 +1689,7 @@ class ChecksPlot:
     def set_size(self, size: int, height: int) -> None:
         self.fig.frame_width, self.fig.frame_height = size, height
         self.fig.width, self.fig.height = size + self.CHROME_W, height + self.CHROME_H
-        self.no_fit.x, self.no_fit.y = 0.5 * size, 0.5 * height
+        self.no_fit.x, self.no_fit.y = 0.5 * size, 0.8 * height
         _temperature_label(self.fig, size)
 
     def _show_ranges(self, shown: bool) -> None:
@@ -1711,8 +1711,8 @@ class ChecksPlot:
             arai = spec.arai if spec is not None else None
             n_checks = (len(arai.ptrm_checks) + len(arai.tail_checks) + len(arai.additivity_checks)
                         if arai is not None else 0)
-            self.no_fit.text = (f"{n_checks} check{'s' if n_checks != 1 else ''}: shown once a fit is chosen"
-                                if n_checks else "no checks")
+            self.no_fit.text = f"{n_checks} check{'s' if n_checks != 1 else ''}; shown with a fit" if n_checks \
+                else "no checks"
             self._show_ranges(False)
             return
         self.no_fit.text = ""

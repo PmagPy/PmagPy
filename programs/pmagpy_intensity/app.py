@@ -32,6 +32,22 @@ LOGO = os.path.join(ASSETS, "pmagpy_logo_white.png")
 SIDE_WIDTH = 400
 
 
+def key_handler(session: Session, specimen: SpecimenView):
+    """What a key press does: undo and redo, ← → the specimens, the rest the Specimen tab's (bounds, Esc)."""
+    def on_key(key: str) -> None:
+        if key == "undo":
+            session.undo()
+        elif key == "redo":
+            session.redo()
+        elif key == "ArrowLeft":
+            session.step_specimen(-1)
+        elif key == "ArrowRight":
+            session.step_specimen(1)
+        else:
+            specimen.on_key(key)
+    return on_key
+
+
 def folded_notice(session: Session, notice) -> pn.Card:
     """The notice of imported results that differ from their stored values, folded to one line.
 
@@ -73,18 +89,7 @@ def build_body(session: Session) -> shell.Body:
     export = ExportView(session, active=False)
     edits = EditHistoryBar(session)
 
-    def on_key(key: str) -> None:
-        if key == "undo":
-            session.undo()
-        elif key == "redo":
-            session.redo()
-        elif key == "ArrowLeft":
-            session.step_specimen(-1)
-        elif key == "ArrowRight":
-            session.step_specimen(1)
-        else:
-            specimen.on_key(key)
-    keys = EditKeys(on_key)
+    keys = EditKeys(key_handler(session, specimen))
 
     # the analysis order: interpret a specimen, review every interpretation,
     # understand why each passed or failed, correct, average, and export
@@ -118,7 +123,7 @@ def build_body(session: Session) -> shell.Body:
             loaded["status"] = session.status            # a study was (re)opened
         note = session.load_message if session.status == loaded["status"] else session.status
         accepted = (f'{summary["accepted"]} accepted' if session.data.criteria.at("specimen")
-                    else f'{summary["accepted"]} not flagged bad (no criteria)')
+                    else "no criteria applied")
         line = (f'{datasets.study_name(session.directory)} · {summary["specimens"]} specimens'
                 f' · {summary["interpreted"]} interpreted · {accepted}'
                 f' · {summary["sites_accepted"]}/{summary["sites"]} sites with a mean')

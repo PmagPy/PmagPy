@@ -447,13 +447,15 @@ class TestSpecimenView:
         marked = (view.steps.value["step"] == "●").sum()
         assert marked >= 4
 
-    def test_tapping_a_point_moves_the_nearer_bound(self, workdir):
+    def test_tapping_two_points_sets_the_fit_between_them(self, workdir):
         src, out = workdir
         session = Session(src, out)
         view = SpecimenView(session)
         session.set_bounds(2, 8)
         view._on_plot_select([3])
-        assert session.bounds() == (3, 8)
+        assert session.bounds() == (2, 8)              # one tap only picks the point
+        view._on_plot_select([6])
+        assert session.bounds() == (3, 6)
 
     def test_a_box_selection_sets_both_bounds(self, workdir):
         src, out = workdir
@@ -466,13 +468,16 @@ class TestSpecimenView:
         src, out = workdir
         session = Session(src, out)
         view = SpecimenView(session)
+        from pmagpy_intensity.app import key_handler
+        from pmagpy_intensity.keys import EditKeys
+        keys = EditKeys(key_handler(session, view))
         session.set_bounds(2, 8)
-        view.hotkeys.key = "]"
-        view.hotkeys.n += 1
+        keys.press("]")
         assert session.bounds() == (3, 8)
+        keys.press("undo")
+        assert session.bounds() == (2, 8)
         first = session.specimen
-        view.hotkeys.key = "ArrowRight"
-        view.hotkeys.n += 1
+        keys.press("ArrowRight")
         assert session.specimen != first
 
     def test_the_result_line_reports_the_verdict_and_the_reason(self, study):
@@ -663,7 +668,7 @@ class TestInterpretationsView:
         view.set_active(True)
         view.table.selection = [0]
         name = view.table.value.iloc[0]["specimen"]
-        view._flag()
+        view._flag("b")
         assert session.data.interpretations[name].quality == "b"
         view._delete()
         assert name not in session.data.interpretations

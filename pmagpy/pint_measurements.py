@@ -1962,6 +1962,16 @@ def criteria_to_table(criteria: ps.CriteriaSet) -> pd.DataFrame:
     ``description`` and ``citations``. :func:`criteria_from_table` reads it back.
     """
     rows = []
+    # how a check criterion with no check to test was treated, where it matters: the set counts it as
+    # failing (Paterson et al., 2014), or the set does but the analyst chose to report it as not tested
+    registered = ps.CRITERIA_SETS.get(criteria.name)
+    if criteria.missing_check_fails:
+        absent = " A specimen without such a check fails it (Paterson et al., 2014, p. 1182)."
+    elif registered is not None and registered.missing_check_fails:
+        absent = (" A specimen without such a check is not tested on it (the analyst's choice; Paterson et al., "
+                  "2014, p. 1182, count it as failing).")
+    else:
+        absent = ""
     for level in ("specimen", "sample", "site"):
         for crit in criteria.at(level):
             spec = ps.describe(crit.key)
@@ -1977,6 +1987,8 @@ def criteria_to_table(criteria: ps.CriteriaSet) -> pd.DataFrame:
                          "criterion_value": value,
                          "description": f"{criteria.name}: {spec.definition}"
                                         + (" Tested on the magnitude." if crit.key in ps.MAGNITUDE_CRITERIA
+                                           else "")
+                                        + (absent if level == "specimen" and spec.category in ps.CHECK_CATEGORIES
                                            else ""),
                          "citations": criteria.citation or "This study"})
     return pd.DataFrame(rows, columns=["criterion", "table_column", "criterion_operation",

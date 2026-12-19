@@ -72,8 +72,16 @@ def flag_lines(data: pint.PintData, specimen: Optional[str] = None) -> List[str]
 def criteria_lines(data: pint.PintData) -> List[str]:
     """``criteria = ...``: a published set by its name, the study's criteria table, or the set written out."""
     criteria = data.criteria
-    if criteria.name != "This study" and ps.CRITERIA_SETS.get(criteria.name) is criteria:
+    registered = ps.CRITERIA_SETS.get(criteria.name)
+    if criteria.name != "This study" and registered is criteria:
         return [f"criteria = ps.CRITERIA_SETS[{criteria.name!r}]"]
+    if (registered is not None and registered.missing_check_fails and not criteria.missing_check_fails
+            and (registered.specimen, registered.sample, registered.site)
+            == (criteria.specimen, criteria.sample, criteria.site)):
+        return ["# a check criterion with no check to test is reported as not tested, not as failing",
+                "# (as Paterson et al., 2014, p. 1182, apply this set)",
+                "import dataclasses",
+                f"criteria = dataclasses.replace(ps.CRITERIA_SETS[{criteria.name!r}], missing_check_fails=False)"]
     if criteria is data.study_criteria:
         return ["# this study's own criteria table", 'criteria, _ = pim.criteria_from_table(read("criteria"))']
     lines = ["criteria = ps.CriteriaSet(", f"    {criteria.name!r},"]
@@ -84,6 +92,8 @@ def criteria_lines(data: pint.PintData) -> List[str]:
             lines.append(f"    {level}=({items},),")
     if criteria.missing_check_fails:
         lines.append("    missing_check_fails=True,  # a check criterion fails when there is no such check")
+    elif registered is not None and registered.missing_check_fails:
+        lines.append("    missing_check_fails=False,  # a check criterion with no check to test is not tested")
     lines.append(")")
     return lines
 
