@@ -1,35 +1,46 @@
 """
-The Upload page: check the tables, build the one file MagIC takes, ask MagIC to validate it.
+The Upload page: from the study's tables to the file MagIC takes, and what to do with it at MagIC.
 
-What Pmag GUI's box 3 and Export menu did. Every step is a call into
-:mod:`pmagpy_app_magic_tools.magic_upload`; the page's job is to run the slow ones (the
-offline check of a large measurements table, MagIC's validator over the
-network) off the event loop and say what came back — findings by table for
-the offline check, MagIC's own messages with row numbers for the online one.
-The upload file lands in the study directory, where Home's inventory finds it
-and the Upload stage reports it; the file itself goes to MagIC by hand, at
-MagIC's upload page, since uploading into a private workspace needs a login
-PmagPy does not hold.
+What Pmag GUI's box 3 and Export menu did, as one path: what MagIC still needs
+(MagIC's rules, applied offline, said in words, with the way to the Metadata
+page or the Validation page to fix it), the upload file built into the study,
+MagIC's own validator over the network, and the steps of MagIC's upload page.
+The slow steps run off the event loop. The upload file lands in the study
+directory, where Home's inventory finds it and the Upload stage reports it;
+the file itself goes to MagIC by hand, at MagIC's upload page, since uploading
+into a private workspace needs a login PmagPy does not hold.
+
+:func:`readiness`, :func:`readiness_html` and :func:`magic_steps_html` are shared
+with the browser edition's Download step (:mod:`.web`).
 """
 from __future__ import annotations
 
 import asyncio
 import html
+import io
 import os
+from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Dict, List
+from typing import Callable, Dict, List, Optional
 
 import panel as pn
 
 from pmagpy_app_magic_tools import magic_metadata as mm
+from pmagpy_app_magic_tools import magic_project as mp
 from pmagpy_app_magic_tools import magic_upload as mu
 from pmagpy_panel.theme import MUTED_STYLE
 from pmagpy_panel.widgets import LayoutHold
-from .home import CSS, fmt, shorten_home
+from .enrich import NEEDS_CSS, UNNAMED, checklist_html, to_do
+from .home import CSS, fmt, shorten_home, upload_out_of_date
 from .metadata import FAIL_COLOR, OK_COLOR, WARN_COLOR
+from .validation import distinct, summary, verdict
 
+# MagIC's pages, as the deployed site draws them (read from its source, github.com/earthref/MagIC:
+# client/modules/magic/components/upload_contribution.jsx and private_contributions.jsx, 19 Dec 2026)
 MAGIC_UPLOAD_URL = "https://www2.earthref.org/MagIC/upload"
+MAGIC_PRIVATE_URL = "https://www2.earthref.org/MagIC/private"
 MAX_ITEMS = 40          # findings listed per table before "… and n more"
+MAX_EDIT = 5            # "Edit <table>" buttons offered before the rest are left to the Validation page
 
 REPORT_CSS = """
 .report { font-size:.88rem; color:#2b2b2b; line-height:1.45; max-height:340px; overflow:auto;
@@ -50,7 +61,82 @@ REPORT_CSS = """
 .files b { font-family:ui-monospace,Menlo,monospace; font-weight:600 }
 .link a { color:#1f4e9c; font-weight:600; text-decoration:none }
 .link a:hover { text-decoration:underline }
+.magic-steps { font-size:.9rem; color:#2b2b2b; line-height:1.5; margin:4px 0 0; padding-left:22px; max-width:820px }
+.magic-steps li { padding:2px 0 }
+.magic-steps a { color:#1f4e9c }
+.later { font-size:.88rem; color:#4b5563; margin:4px 0 0; max-width:820px; line-height:1.45 }
 """
+
+
+# ----- what MagIC still needs, and what to do at MagIC (shared with the browser edition) ------------
+@dataclass
+class Readiness:
+    """The study as MagIC's validator sees it (offline, with MagIC's rules).
+
+    Attributes:
+        rows: one line per table (:func:`pmagpy_apps.validation.summary`).
+        left: topic -> what it still lacks, in words (:func:`pmagpy_apps.enrich.to_do`).
+    """
+    rows: List[dict] = field(default_factory=list)
+    left: Dict[str, str] = field(default_factory=dict)
+
+    @property
+    def failing(self) -> List[str]:
+        """The tables with errors."""
+        return [r["table"] for r in self.rows if r["error_rows"] or r["table_errors"]]
+
+    @property
+    def passes(self) -> bool:
+        return bool(self.rows) and not self.failing
+
+
+def unnamed_location(directory: str) -> str:
+    """The name a converter gave a location nobody named ('unknown'), or '' when every location is named."""
+    names = mm.read_names(directory, "locations") if directory else None
+    hit = [n for n in (names.get("location", []) if names is not None else []) if n in UNNAMED]
+    return (hit[0] or "unknown") if hit else ""
+
+
+def readiness(directory: str) -> Readiness:
+    """What stands between the study's tables and a published MagIC contribution."""
+    problems = distinct(mp.validation_problems(directory, mm.STUDY_TABLES))
+    return Readiness(rows=summary(problems, directory),
+                     left=to_do(mm.needs(directory, problems), unnamed_location(directory)))
+
+
+#: said under the verdict whenever the tables have errors: they do not stop the file
+LATER_TEXT = ("These do not stop the upload file: it can be built and downloaded now, kept for later, or uploaded to "
+              "MagIC, where a contribution stays private to you until you publish it. MagIC publishes a contribution "
+              "only once it passes validation and has the study's DOI.")
+
+
+def readiness_html(ready: Readiness) -> str:
+    """The verdict in one line, then each part of the metadata with a tick or with what it lacks."""
+    color = OK_COLOR if ready.passes else WARN_COLOR
+    lines = [f'<div style="color:{color};margin:2px 0 4px">{html.escape(verdict(ready.rows))}</div>']
+    if ready.rows:
+        lines.append(checklist_html(ready.left))
+    if ready.failing:
+        lines.append(f'<div class="later">{html.escape(LATER_TEXT)}</div>')
+    return "".join(lines)
+
+
+def magic_steps_html(the_file: str) -> str:
+    """What MagIC's upload page asks, step by step, for `the_file` (HTML: what to drop on it and where it is)."""
+    return (
+        '<ol class="magic-steps">'
+        f'<li>Open <a href="{MAGIC_UPLOAD_URL}" target="_blank" rel="noopener">MagIC’s upload page</a> ↗ and log in '
+        "to EarthRef.org with “Log In” on that page (new accounts are registered with ORCID: “Join EarthRef.org”).</li>"
+        f"<li><b>Step 1. Select</b>: drop {the_file} onto the page, or click to choose it.</li>"
+        "<li><b>Step 2. Import</b>: MagIC reads the file and checks the column headers of each table.</li>"
+        "<li><b>Step 3. Upload</b>: keep “Upload To: A New Private Contribution”, give it a name, and click "
+        "“Upload to a new private contribution”. To update a contribution uploaded before, choose it under "
+        "“Upload To” and pick “Replace Tables”.</li>"
+        f'<li>In <a href="{MAGIC_PRIVATE_URL}" target="_blank" rel="noopener">your private workspace</a> ↗ '
+        "(“Manage your contributions”), validate the contribution, share it with a private link, and publish it "
+        "once it passes validation and has the study's DOI. It is private until then.</li>"
+        "</ol>")
+
 
 
 # ----- rendering ------------------------------------------------------------------------------
@@ -63,26 +149,6 @@ def _rows(rows: List[int]) -> str:
         return ""
     shown = ", ".join(str(r) for r in rows[:12]) + (f" … {len(rows) - 12} more" if len(rows) > 12 else "")
     return f' <span class="rows">row{"s" if len(rows) != 1 else ""} {html.escape(shown)}</span>'
-
-
-def findings_html(findings: Dict[str, List[mm.Finding]]) -> str:
-    """PmagPy's offline check, one heading per table; a table with nothing to say gets one green line."""
-    if not findings:
-        return ""
-    parts = []
-    for table, items in findings.items():
-        n = len(items)
-        if not items:
-            parts.append(f'<h4>{html.escape(table)} <span class="ok">passes</span></h4>')
-            continue
-        parts.append(f'<h4>{html.escape(table)} <span>{fmt(n)} finding{"s" if n != 1 else ""}</span></h4><ul>')
-        for f in items[:MAX_ITEMS]:
-            where = f"<b>{html.escape(f.row)}</b> · " if f.row else ""
-            parts.append(f"<li>{where}<b>{html.escape(f.column)}</b>: {html.escape(f.problem)}</li>")
-        if n > MAX_ITEMS:
-            parts.append(f'<li class="rows">… and {fmt(n - MAX_ITEMS)} more</li>')
-        parts.append("</ul>")
-    return f'<div class="report">{"".join(parts)}</div>'
 
 
 def report_html(report: mu.OnlineReport) -> str:
@@ -141,31 +207,41 @@ def export_html(result: mu.ExportResult, directory: str) -> str:
 
 # ----- the page -------------------------------------------------------------------------------
 class UploadView:
-    """Check → build → validate → export, each a button with its report beneath."""
+    """What MagIC still needs → build → validate with MagIC → upload at MagIC, and the publication tables.
 
-    def __init__(self, session):
+    Args:
+        session: the hub's session.
+        open_table: called with a table name for "Edit <table>" (the hub turns to the Metadata page).
+        open_validation: called for "Validation details" (the hub turns to the Validation page).
+    """
+
+    def __init__(self, session, open_table: Optional[Callable[[str], None]] = None,
+                 open_validation: Optional[Callable[[], None]] = None):
         self.s = session
+        self.open_table, self.open_validation = open_table, open_validation
+        self.ready = Readiness()
         self.heading = pn.pane.HTML("", stylesheets=[CSS], sizing_mode="stretch_width")
         self.home_btn = pn.widgets.Button(name="← Home", button_type="default", width=110, margin=(30, 0, 0, 0))
         self.note = pn.pane.HTML("", sizing_mode="stretch_width", min_height=22)
 
-        self.check_btn = pn.widgets.Button(name="Check tables", button_type="default", width=130)
+        self.check_btn = pn.widgets.Button(name="Check again", button_type="default", width=130)
         self.check_msg = pn.pane.HTML("", sizing_mode="stretch_width", min_height=24, margin=(5, 10))
-        self.check_pane = pn.pane.HTML("", stylesheets=[REPORT_CSS], sizing_mode="stretch_width")
+        self.check_pane = pn.pane.HTML("", stylesheets=[REPORT_CSS, NEEDS_CSS], sizing_mode="stretch_width")
+        self.fix_btns = pn.FlexBox(sizing_mode="stretch_width", gap="0 4px", visible=False)
 
         self.build_btn = pn.widgets.Button(name="Build upload file", button_type="success", width=160)
         self.build_msg = pn.pane.HTML("", sizing_mode="stretch_width", min_height=24, margin=(5, 10))
         self.files_pane = pn.pane.HTML("", stylesheets=[REPORT_CSS], sizing_mode="stretch_width")
+        self.copy_btn = pn.widgets.FileDownload(callback=self._file_bytes, filename="MagIC_upload.txt",
+                                                label="Download a copy", button_type="default", width=170,
+                                                visible=False, margin=(5, 10))
 
         self.file = pn.widgets.Select(name="Upload file", options=[], width=380)
         self.validate_btn = pn.widgets.Button(name="Validate with MagIC", button_type="default", width=170,
                                               margin=(23, 5, 5, 5))
         self.validate_msg = pn.pane.HTML("", sizing_mode="stretch_width", min_height=24, margin=(23, 10, 5, 10))
         self.validate_pane = pn.pane.HTML("", stylesheets=[REPORT_CSS], sizing_mode="stretch_width")
-        self.link = pn.pane.HTML(
-            f'<div class="link">Then upload it to a private workspace at '
-            f'<a href="{MAGIC_UPLOAD_URL}" target="_blank" rel="noopener">MagIC</a> ↗</div>',
-            stylesheets=[REPORT_CSS], sizing_mode="stretch_width", margin=(8, 10, 0, 10))
+        self.link = pn.pane.HTML("", stylesheets=[REPORT_CSS], sizing_mode="stretch_width", margin=(4, 10, 0, 10))
 
         self.export_kind = pn.widgets.RadioButtonGroup(options={"Excel": False, "LaTeX": True}, value=False,
                                                        button_type="default", button_style="outline")
@@ -177,6 +253,7 @@ class UploadView:
         self.build_btn.on_click(self.build)
         self.validate_btn.on_click(self.validate)
         self.export_btn.on_click(self.export)
+        self.file.param.watch(lambda e: self._show_file(), "value")
         session.param.watch(lambda e: self.refresh(), "directory")
         self.refresh()
 
@@ -193,43 +270,77 @@ class UploadView:
         self._list_files()
 
     def _list_files(self) -> None:
-        with LayoutHold.batch():        # list, selector, three visibilities: one layout
-            names = self.s.inventory.uploads
-            self.files_pane.object = upload_files_html(self.s.directory, names)
+        with LayoutHold.batch():        # list, selector, visibilities: one layout
+            inv = self.s.inventory
+            names = inv.uploads
+            listed = upload_files_html(self.s.directory, names)
+            changed = upload_out_of_date(inv)
+            if changed:
+                listed += (f'<div class="report"><span class="warn">{html.escape(names[0])} is out of date: '
+                           f'{html.escape(changed)} changed after it was built. Build it again.</span></div>')
+            self.files_pane.object = listed
             self.file.options = names
             self.file.value = names[0] if names else None
-            self.file.visible = self.validate_btn.visible = self.link.visible = bool(names)
+            self.file.visible = self.validate_btn.visible = self.copy_btn.visible = bool(names)
+            self._show_file()
+
+    def _show_file(self) -> None:
+        """The MagIC steps for the chosen file, and the copy's name."""
+        name = self.file.value
+        if name:
+            self.copy_btn.filename = name
+            where = html.escape(os.path.join(shorten_home(self.s.directory), name))
+            the_file = f"<b>{html.escape(name)}</b> (in this study's folder: {where})"
+        else:
+            the_file = "the upload file (build it above)"
+        self.link.object = magic_steps_html(the_file)
+
+    def _file_bytes(self) -> io.BytesIO:
+        with open(os.path.join(self.s.directory, self.file.value), "rb") as fh:
+            return io.BytesIO(fh.read())
 
     def reset(self) -> None:
-        """A fresh page: the directory as it is now, last time's reports cleared."""
+        """A fresh page: the directory as it is now, checked with MagIC's rules, last time's reports cleared."""
         self.refresh()
-        for pane in (self.check_msg, self.check_pane, self.build_msg, self.validate_msg, self.validate_pane,
+        for pane in (self.check_msg, self.build_msg, self.validate_msg, self.validate_pane,
                      self.export_msg, self.export_pane):
             pane.object = ""
         self.home_btn.button_type = "default"
+        if self.s.inventory.is_magic:
+            self._show_readiness(readiness(self.s.directory))
 
     # ----- the steps -----------------------------------------------------------------------------
-    async def check(self, event=None) -> Dict[str, List[mm.Finding]]:
-        """PmagPy's validator over every table (a big measurements table takes seconds)."""
+    async def check(self, event=None) -> Readiness:
+        """MagIC's rules over every table, offline (a big measurements table takes seconds)."""
         directory = self.s.directory
         self.check_btn.disabled = True
-        _say(self.check_msg, "Checking …")
+        _say(self.check_msg, "Checking with MagIC's rules …")
         try:
-            findings = await asyncio.get_running_loop().run_in_executor(None, lambda: mu.check_offline(directory))
+            ready = await asyncio.get_running_loop().run_in_executor(None, lambda: readiness(directory))
         except Exception as ex:                                   # the validator is deep; the page reports rather than dies
             _say(self.check_msg, html.escape(f"check failed: {ex}"), FAIL_COLOR)
-            return {}
+            return Readiness()
         finally:
             self.check_btn.disabled = False
-        n = sum(len(v) for v in findings.values())
-        bad = [t for t, v in findings.items() if v]
-        if n:
-            _say(self.check_msg, f"{fmt(n)} finding{'s' if n != 1 else ''} in {', '.join(bad)} · fix them on the Metadata page",
-                 WARN_COLOR)
-        else:
-            _say(self.check_msg, f"all {len(findings)} tables pass PmagPy's check", OK_COLOR)
-        self.check_pane.object = findings_html(findings)
-        return findings
+        self.check_msg.object = ""
+        self._show_readiness(ready)
+        return ready
+
+    def _show_readiness(self, ready: Readiness) -> None:
+        self.ready = ready
+        self.check_pane.object = readiness_html(ready)
+        buttons = []
+        if ready.failing and self.open_table:
+            for table in ready.failing[:MAX_EDIT]:
+                b = pn.widgets.Button(name=f"Edit {table}", button_type="default", width=150)
+                b.on_click(lambda e, t=table: self.open_table(t))
+                buttons.append(b)
+        if ready.failing and self.open_validation:
+            b = pn.widgets.Button(name="Validation details", button_type="default", width=160)
+            b.on_click(lambda e: self.open_validation())
+            buttons.append(b)
+        self.fix_btns.objects = buttons
+        self.fix_btns.visible = bool(buttons)
 
     async def build(self, event=None) -> bool:
         """Write the upload file into the directory and reload it so Home sees the file."""
@@ -246,7 +357,8 @@ class UploadView:
         if not self.s.load(directory):
             _say(self.build_msg, html.escape(self.s.status), FAIL_COLOR)
             return False
-        _say(self.build_msg, f"<b>{html.escape(up.name)}</b> · {size_text(up.size)} · {len(up.tables)} tables", OK_COLOR)
+        _say(self.build_msg, f"<b>{html.escape(up.name)}</b> · {size_text(up.size)} · {len(up.tables)} tables · "
+                             f"saved in {html.escape(shorten_home(directory))}", OK_COLOR)
         self.validate_pane.object = self.validate_msg.object = ""
         self.home_btn.button_type = "primary"
         return True
@@ -300,18 +412,22 @@ class UploadView:
         return pn.Column(
             pn.Row(self.heading, self.home_btn, sizing_mode="stretch_width"),
             self.note,
-            step("1 · Check", "PmagPy's offline check of every table against the MagIC data model."),
+            step("1 · What MagIC still needs", "The tables checked with MagIC's rules, offline. Fix what is missing "
+                                               "on the Metadata page, or in the applications for their results."),
+            self.check_pane, self.fix_btns,
             pn.Row(self.check_btn, self.check_msg, sizing_mode="stretch_width"),
-            self.check_pane,
-            step("2 · Build", "A single file with all the tables, written to this directory as "
-                              "<i>&lt;location&gt;_&lt;date&gt;.txt</i>. Columns that MagIC does not accept are dropped."),
+            step("2 · Build the upload file", "A single file with all the tables, written to this directory as "
+                                              "<i>&lt;location&gt;_&lt;date&gt;.txt</i>. Columns that MagIC does not "
+                                              "accept are dropped."),
             pn.Row(self.build_btn, self.build_msg, sizing_mode="stretch_width"),
             self.files_pane,
-            step("3 · Validate", "Runs MagIC's validator, with the current data model, on the built file."),
+            step("3 · Validate with MagIC (optional)", "Sends the file to MagIC's public validator, which uses the "
+                                                       "current data model. No account is needed."),
             pn.Row(self.file, self.validate_btn, self.validate_msg, sizing_mode="stretch_width"),
             self.validate_pane,
-            self.link,
-            step("4 · Publication tables", f"Site, specimen and criteria tables for a manuscript, written into "
+            step("4 · Upload at MagIC", "MagIC's upload page takes the file into your private workspace:"),
+            self.link, self.copy_btn,
+            step("5 · Publication tables", f"Site, specimen and criteria tables for a manuscript, written into "
                                            f"<i>{mu.EXPORT_DIR}/</i> here."),
             pn.Row(self.export_kind, self.export_btn, self.export_msg, sizing_mode="stretch_width"),
             self.export_pane,

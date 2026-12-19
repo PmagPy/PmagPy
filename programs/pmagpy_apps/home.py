@@ -245,6 +245,15 @@ a.bar:hover .open { filter:brightness(.93) }
 .recent li a:hover { background:#eef3fb }
 .recent li .n { font-weight:600 }
 .recent li .n::after { content:" →"; color:var(--muted); font-weight:400 }
+.gos { display:flex; flex-direction:column; gap:8px; margin:2px 0 0; max-width:820px }
+.go { --c:var(--accent); --c-ink:#fff; display:flex; align-items:center; gap:14px; text-decoration:none; color:inherit;
+      background:#fff; border:1px solid var(--line); border-left:5px solid var(--c); border-radius:8px; padding:7px 12px 7px 10px }
+.go .open { background:var(--c); color:var(--c-ink); font-weight:600; font-size:.86rem; padding:5px 12px; border-radius:6px;
+            white-space:nowrap; flex:none; min-width:200px; text-align:center }
+.go .fact { font-size:.9rem; color:var(--muted) }
+a.go:hover { box-shadow:0 2px 8px rgba(0,0,0,.10) }
+a.go:hover .open { filter:brightness(.93) }
+.go-note { color:var(--muted); font-size:.85rem; margin:8px 0 0; max-width:820px; line-height:1.45 }
 .recent li .p { color:var(--muted); font-size:.78rem; font-family:ui-monospace,Menlo,monospace; display:block;
                 overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 """
@@ -509,32 +518,126 @@ def bars_html(inv: Inventory, applications=APPLICATIONS) -> str:
             reasons = "; ".join(dict.fromkeys(inv.unsupported[k.key] for k in present))
             bars.append(_bar(app, f"{_qualifier(present)} · {reasons}", None, "Not yet"))
         else:
-            bars.append(_bar(app, _qualifier(present), app_link(app.app_id, inv.directory)))
+            usable = [k for k in present if k.key not in inv.unsupported]
+            bars.append(_bar(app, holds_text(usable), app_link(app.app_id, inv.directory)))
     return f'<div class="home"><div class="section">Analyze</div><div class="bars">{"".join(bars)}</div></div>'
 
 
-def _qualifier(kinds) -> str:
-    """What an application would open: 'AF and thermal demagnetization', 'Thellier experiments · IZZI, ZI'."""
-    words = []
+@dataclass(frozen=True)
+class Offer:
+    """An application the study's data can be opened in.
+
+    Attributes:
+        app: the application.
+        what: what it will show, e.g. '48 specimens with AF demagnetization'.
+        href: the link that opens it on the study (the hub's; the browser edition makes its own).
+    """
+    app: Application
+    what: str
+    href: str
+
+
+def offers(inv: Inventory, applications=APPLICATIONS, built_only: bool = True) -> List[Offer]:
+    """The applications that can open the study, for the kinds of data it holds, in the order of `applications`.
+
+    An application whose kinds are absent, or that cannot read any of them yet, is left out: the
+    hand-off offers only what leads somewhere. ``built_only=False`` keeps an application whose
+    package is not installed here (the browser edition, which builds them all, asks that).
+    """
+    out = []
+    for app in applications:
+        present = [inv.kind(k) for k in app.kinds if inv.kind(k)]
+        usable = [k for k in present if k.key not in inv.unsupported]
+        if not usable or (built_only and not app.built):
+            continue
+        out.append(Offer(app, holds_text(usable), app_link(app.app_id, inv.directory)))
+    return out
+
+
+def holds_text(kinds) -> str:
+    """What an application would open, by specimens: '639 specimens with AF and thermal demagnetization',
+    '5 specimens with hysteresis, 3 with backfield'."""
+    parts = []
     for k in kinds:
-        if k.key == "demag":
-            words.append((" and ".join(k.details) + " demagnetization") if k.details else "demagnetization")
-        elif k.key == "pi":
-            words.append(f"{k.label} experiments" + (f" · {k.detail}" if k.detail else ""))
+        words = _kind_words(k)
+        if not k.specimens:
+            parts.append(words)
+        elif not parts:
+            parts.append(f"{fmt(k.specimens)} specimen{'s' if k.specimens != 1 else ''} with {words}")
         else:
-            label = k.label
-            if label[1:] == label[1:].lower():        # a plain word reads on in the sentence; FORC, IRM, Ms–T keep their capitals
-                label = label[:1].lower() + label[1:]
-            words.append(label + (f" ({k.detail})" if k.detail else ""))
-    return ", ".join(words)
+            parts.append(f"{fmt(k.specimens)} with {words}")
+    return ", ".join(parts)
+
+
+def _kind_words(k) -> str:
+    """One kind in words: 'AF and thermal demagnetization', 'Thellier experiments (IZZI, ZI)', 'hysteresis'."""
+    if k.key == "demag":
+        return (" and ".join(k.details) + " demagnetization") if k.details else "demagnetization"
+    label = k.label
+    if label[1:] == label[1:].lower() and k.key != "pi":     # Thellier, FORC, IRM, Ms–T keep their capitals
+        label = label[:1].lower() + label[1:]
+    if k.key == "pi":
+        label = ("paleointensity" if label == "Paleointensity" else label) + " experiments"
+    return label + (f" ({k.detail})" if k.detail else "")
+
+
+#: under the hand-off on the hub's pages: where an application works and the way back
+HUB_HANDOFF_NOTE = ("Each application opens this study and saves its work in it. “← PmagPy Apps” at the top left of "
+                    "an application comes back to this study's Home page (Convert, Metadata, Upload).")
+
+
+def handoff_html(found: List[Offer], heading: str = "Analyze", note: str = HUB_HANDOFF_NOTE) -> str:
+    """'Open in Directions →' for each offer, in the application's colour, with what it will show; '' for none."""
+    if not found:
+        return ""
+    rows = "".join(
+        f'<a class="go" style="--c:{o.app.color};--c-ink:{text_on(o.app.color)}" href="{_esc(o.href)}">'
+        f'<span class="open">Open in {_esc(o.app.name)} →</span><span class="fact">{_esc(o.what)}</span></a>'
+        for o in found)
+    return (f'<div class="home"><div class="section">{_esc(heading)}</div><div class="gos">{rows}</div>'
+            + (f'<div class="go-note">{_esc(note)}</div>' if note else "") + "</div>")
+
+
+class OpenIn:
+    """The hand-off on a page other than Home: "Open in Directions →" and the rest, for the kinds of data the
+    session's study holds, each with what it will show. Hidden while there is nothing to open.
+
+    Args:
+        follow: refresh whenever the session's directory changes (False: the caller says when, as the
+            Convert page does, which shows it only once a conversion has written tables).
+    """
+
+    def __init__(self, session: HubSession, applications=APPLICATIONS, heading: str = "Analyze",
+                 note: str = HUB_HANDOFF_NOTE, follow: bool = True):
+        self.s = session
+        self.applications, self.heading, self.note = applications, heading, note
+        self.pane = pn.pane.HTML("", stylesheets=[CSS], sizing_mode="stretch_width", margin=(24, 10, 10, 10),
+                                 visible=False)
+        if follow:
+            session.param.watch(lambda e: self.refresh(), "directory")
+            self.refresh()
+
+    def refresh(self) -> None:
+        inv = self.s.inventory
+        found = offers(inv, self.applications) if inv.is_magic else []
+        self.pane.object = handoff_html(found, self.heading, self.note)
+        self.pane.visible = bool(found)
+
+    def hide(self) -> None:
+        self.pane.visible = False
+
+
+def _qualifier(kinds) -> str:
+    """What an application would open, without the counts: 'AF and thermal demagnetization, hysteresis'."""
+    return ", ".join(_kind_words(k) for k in kinds)
 
 
 def _bar(app: Application, fact: str, href: Optional[str], shut: str = "—") -> str:
-    """One door, in the application's colour: a filled "Open →" when it leads somewhere, a faint edge when shut."""
+    """One door, in the application's colour: a filled "Open in … →" when it leads somewhere, a faint edge when shut."""
     paint = f'style="--c:{app.color};--c-ink:{text_on(app.color)}"'
     if href:
         return (f'<a class="bar" {paint} href="{_esc(href)}"><h3>{_esc(app.name)}</h3><div class="fact">{_esc(fact)}</div>'
-                f'<div class="open">Open →</div></a>')
+                f'<div class="open">Open in {_esc(app.name)} →</div></a>')
     return (f'<div class="bar disabled" {paint}><h3>{_esc(app.name)}</h3><div class="fact">{_esc(fact)}</div>'
             f'<div class="open">{shut}</div></div>')
 

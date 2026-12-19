@@ -1,20 +1,38 @@
 """
-Check that a study converted in PmagPy Convert opens in PmagPy Directions on the same site.
+Check that a study in PmagPy Convert opens in each application of the same site.
 
-    python programs/pmagpy_apps/check_web_handoff.py SITE [--browser firefox]
+    python programs/pmagpy_apps/check_web_handoff.py SITE [--browser firefox] [--shots PREFIX]
 
-SITE is the folder setup_scripts/build_web_apps.py made (convert/ and directions/ in it).
-Converts the example, keeps it for Directions from the Download step, follows the
-link, and checks that Directions opens the nine specimens and can make a fit.
+SITE is the folder setup_scripts/build_web_apps.py made (convert/, directions/, intensity/,
+rockmag/ and anisotropy/ in it). First the example: converted, offered to Directions alone
+(CIT files hold demagnetization only) on the Convert and Download steps, followed into
+Directions, which opens the nine specimens and can make a fit. Then a small study cut from
+McMurdo (demagnetization, Thellier, hysteresis and AARM specimens) is dropped in as MagIC
+tables: the Download step offers all four applications, and each opens the study it is
+given.
 """
 import argparse
 import functools
 import http.server
+import os
 import sys
 import tempfile
 import threading
+import time
 
+import pandas as pd
 from playwright.sync_api import sync_playwright
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path[:0] = [ROOT, os.path.join(ROOT, "programs")]
+from pmagpy_app_magic_tools import magic_project as mp  # noqa: E402
+
+MCMURDO = os.path.join(ROOT, "data_files", "3_0", "McMurdo")
+#: the site's applications: (folder, the name on the button, the module whose PAGE holds the open study)
+APPS = (("directions", "Directions", "pmagpy_directions.web"), ("intensity", "Intensity", "pmagpy_intensity.web"),
+        ("rockmag", "Rock Magnetism", "pmagpy_rockmag.web"), ("anisotropy", "Anisotropy", "pmagpy_anisotropy.web"))
+#: McMurdo's specimens of each kind kept in the small study: method code, how many
+KINDS = (("LP-DIR-", 3), ("LP-PI-", 2), ("LP-HYS", 2), ("LP-AN-", 2))
 
 failures = []
 
@@ -33,20 +51,69 @@ def serve(folder: str) -> str:
     return f"http://127.0.0.1:{server.server_port}/"
 
 
+def small_study(folder: str) -> list:
+    """A few of McMurdo's specimens of each kind, with their samples, sites and locations: the tables' paths."""
+    def read(table):
+        return pd.read_csv(os.path.join(MCMURDO, f"{table}.txt"), sep="\t", header=1, dtype=str, keep_default_na=False)
+    meas = read("measurements")
+    chosen = []
+    for code, n in KINDS:
+        hits = meas.loc[meas["method_codes"].str.contains(code, regex=False), "specimen"].drop_duplicates()
+        chosen += [s for s in hits if s not in chosen][:n]
+    specimens = read("specimens")
+    specimens = specimens[specimens["specimen"].isin(chosen)]
+    samples = read("samples")
+    samples = samples[samples["sample"].isin(specimens["sample"])]
+    sites = read("sites")
+    sites = sites[sites["site"].isin(samples["site"])]
+    tables = {"measurements": meas[meas["specimen"].isin(chosen)], "specimens": specimens, "samples": samples,
+              "sites": sites, "locations": read("locations")}
+    paths = []
+    for table, df in tables.items():
+        path = os.path.join(folder, f"{table}.txt")
+        mp.magic_write(path, df, table)
+        paths.append(path)
+    return paths
+
+
+def opened(page, module: str, seconds: int = 420) -> str:
+    """The name of the study the application on `page` has open, once it has one ('' when it never does)."""
+    end = time.time() + seconds
+    while time.time() < end:
+        for worker in page.workers:
+            try:
+                name = worker.evaluate(f"() => String(self.pyodide.runPython(\"from {module} import PAGE; "
+                                       f"PAGE.get('name', '') if PAGE.get('session') is not None else ''\"))")
+            except Exception:
+                continue
+            if name:
+                return name
+        page.wait_for_timeout(2000)
+    return ""
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("site")
     parser.add_argument("--browser", default="chromium", choices=("chromium", "firefox", "webkit"))
+    parser.add_argument("--shots", default="", help="a path prefix for screenshots")
     args = parser.parse_args()
     root = serve(args.site)
+    work = tempfile.mkdtemp()
     with sync_playwright() as p:
         context = getattr(p, args.browser).launch_persistent_context(tempfile.mkdtemp(), viewport={"width": 1400, "height": 950})
         page = context.new_page()
         page.on("dialog", lambda d: (print("   dialog:", d.message), d.accept()))
 
+        def shot(name):
+            if args.shots:
+                page.wait_for_timeout(500)
+                page.screenshot(path=f"{args.shots}_{name}.png", full_page=True)
+
         def button(name, exact=False):
             return page.get_by_role("button", name=name, exact=exact)
 
+        # ----- the example: CIT files, demagnetization only -----
         page.goto(root + "convert/index.html")
         button("Load example files").wait_for(timeout=300_000)
         button("Load example files").click()
@@ -55,15 +122,23 @@ def main() -> int:
         button("Convert", exact=True).click()
         page.get_by_text("266 measurements").first.wait_for(timeout=120_000)
         check(True, "Convert converts the example")
-        button("6 · Download").click()
-        page.wait_for_timeout(3000)
         button("Open in Directions").wait_for(timeout=60_000)
+        check(page.get_by_text("9 specimens with thermal demagnetization").first.is_visible(),
+              "the Convert step offers Directions, with what it will show")
+        check(button("Open in Intensity").count() == 0, "and nothing the study does not hold")
+        shot("1_convert")
         button("Open in Directions").click()
-        page.wait_for_timeout(8000)
         link = page.get_by_role("link", name="in Directions")
         link.wait_for(timeout=60_000)
         href = link.get_attribute("href")
         check("../directions/?study=Slate_Islands_" in href, f"the study is kept for Directions ({href})")
+        button("6 · Download").click()
+        page.get_by_text("What MagIC still needs").first.wait_for(timeout=60_000)
+        check(page.get_by_text("Step 3. Upload").first.is_visible(), "the Download step says what MagIC's upload page asks")
+        button("Open in Directions").click()
+        page.get_by_role("link", name="in Directions").locator("visible=true").first.wait_for(timeout=60_000)
+        check(page.get_by_text("its tables replaced").count() == 0, "the tables unchanged since they were kept: not written again")
+        shot("2_download")
         page.goto(root + "convert/" + href)
         button("New fit").wait_for(timeout=300_000)
         check(True, "Directions opens the study Convert kept")
@@ -77,6 +152,29 @@ def main() -> int:
         after = page.workers[0].evaluate(
             "() => String(self.pyodide.runPython(\"from pmagpy_directions.web import PAGE; len(PAGE['session'].data.components)\"))")
         check(int(after) == int(before) + 1, f"and a fit can be made ({before} → {after})")
+
+        # ----- MagIC tables with every kind of data: all four applications -----
+        page.goto(root + "convert/index.html")
+        button("Load example files").wait_for(timeout=300_000)
+        page.locator("input[type=file]").first.set_input_files(small_study(work))
+        page.get_by_text("MagIC tables").first.wait_for(timeout=120_000)
+        button("6 · Download").click()
+        page.get_by_text("What MagIC still needs").first.wait_for(timeout=120_000)
+        hrefs = {}
+        for folder, name, module in APPS:
+            button(f"Open in {name}").wait_for(timeout=60_000)
+            button(f"Open in {name}").click()
+            link = page.get_by_role("link", name=f"in {name} →")
+            link.wait_for(timeout=60_000)
+            hrefs[folder] = link.get_attribute("href")
+            check(f"../{folder}/?study=McMurdo_" in hrefs[folder], f"the Download step offers {name} ({hrefs[folder]})")
+        shot("3_download_all")
+        study = hrefs["directions"].split("study=")[1]
+        for folder, name, module in APPS:
+            page.goto(root + "convert/" + hrefs[folder])
+            got = opened(page, module)
+            check(got == study, f"{name} opens the study Convert kept ({got or 'nothing'})")
+            shot(f"4_{folder}")
         context.close()
     print("all passed" if not failures else f"{len(failures)} failed")
     return 1 if failures else 0

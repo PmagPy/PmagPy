@@ -161,7 +161,9 @@ class TestThreeStates:
         assert "no FORC measurements in this directory" in bars
         # Intensity is built too now, so its door opens rather than saying "not built yet"
         assert 'href="/pmagpy_intensity?dir=' in bars
-        assert "Thellier experiments · IZZI, ZI, IZ" in bars
+        # each door says what the application will show, by specimens, and names the application it opens
+        assert "396 specimens with Thellier experiments (IZZI, ZI, IZ)" in bars and "Open in Intensity →" in bars
+        assert "639 specimens with AF and thermal demagnetization" in bars
         assert 'style="--c:#00A8C8;--c-ink:#ffffff" href="/pmagpy_directions' in bars   # the door is the app's colour
         assert 'style="--c:#F4633A;--c-ink:#ffffff" href="/pmagpy_intensity' in bars
         assert '--c:#FFB627;--c-ink:#1b1b1b' in bars                                    # shut doors keep theirs, faintly
@@ -864,6 +866,35 @@ class TestDoorsForWhatTheApplicationsRead:
         assert self.door(str(th))[0] == "a"
 
 
+class TestHandoff:
+    """After a conversion, and on the Inspect and Metadata pages: the applications the study's data lead to."""
+
+    def test_offers_say_what_each_application_will_show(self):
+        found = home.offers(take_inventory(MCMURDO))
+        assert [o.app.name for o in found] == ["Directions", "Intensity", "Rock magnetism", "Anisotropy"]
+        assert found[2].what == "8 specimens with hysteresis" and found[3].what == "19 specimens with anisotropy (AARM)"
+        rock = home.offers(take_inventory(datasets.example_dir("ECMB_rockmag")))
+        assert [(o.app.name, o.what) for o in rock] == [
+            ("Rock magnetism", "5 specimens with hysteresis, 3 with backfield, 3 with low temperature (FC, ZFC, RT-SIRM cycling)")]
+
+    def test_the_convert_page_hands_off_once_tables_are_written(self, tmp_path):
+        session = home.HubSession(cit_only(tmp_path))
+        body = app.build_body(session)
+        body.turn_to("convert")
+        hand = body.handoffs["convert"]
+        assert hand.pane.visible is False and not body.handoffs["metadata"].pane.visible      # no tables yet
+        choose(body.convert, "cit")
+        body.convert.form.widgets["location"].value = "Kolob"
+        assert asyncio.run(body.convert._convert()) is True
+        assert hand.pane.visible is True and "Next: analyze the converted data" in hand.pane.object
+        assert "Open in Directions →" in hand.pane.object and "9 specimens with thermal demagnetization" in hand.pane.object
+        assert f'href="{app.app_link("pmagpy_directions", session.directory)}"' in hand.pane.object
+        assert "Intensity" not in hand.pane.object                    # only what the study holds
+        assert body.handoffs["metadata"].pane.visible and body.handoffs["inspect"].pane.visible
+        body.turn_to("convert")                                       # a fresh Convert page: nothing converted yet
+        assert hand.pane.visible is False
+
+
 class TestConvertAgain:
     """A folder that has tables: a second batch is added, a file already in them is not added twice (converted
     again, it replaces what it gave),
@@ -1558,17 +1589,23 @@ class TestUpload:
         up_page[0][1].clicks += 1                                    # "← Home"
         assert home_page.visible is True and up_page.visible is False
 
-    def test_check_names_the_tables_with_findings_and_the_ones_that_pass(self, tmp_path):
+    def test_the_page_says_what_magic_still_needs_and_where_to_fix_it(self, tmp_path):
         session = home.HubSession(small_study(tmp_path))
-        view = upload.UploadView(session)
+        asked = []
+        view = upload.UploadView(session, open_table=asked.append, open_validation=lambda: asked.append("validation"))
         assert "tables to upload: locations (1), sites (2), samples (2), specimens (1), measurements (1)" in view.note.object
         assert view.file.visible is False and view.validate_btn.visible is False      # nothing to validate yet
-        findings = asyncio.run(view.check())
-        assert any(f.row == "Z12" and f.column == "lat" for f in findings["sites"])
-        assert "fix them on the Metadata page" in view.check_msg.object
-        assert '<b>Z12</b> · <b>lat</b>: The sites table column &quot;lat&quot; value &quot;95' in view.check_pane.object
-        assert "<h4>sites <span>" in view.check_pane.object
-        assert upload.findings_html({"sites": []}) == '<div class="report"><h4>sites <span class="ok">passes</span></h4></div>'
+        assert "the upload file (build it above)" in view.link.object
+        view.reset()                                                                  # checked as the page opens
+        assert "sites" in view.ready.failing and "validator finds" in view.check_pane.object
+        assert "These do not stop the upload file" in view.check_pane.object         # errors: downloadable for later
+        names = [b.name for b in view.fix_btns.objects]
+        assert "Edit sites" in names and names[-1] == "Validation details"
+        view.fix_btns.objects[names.index("Edit sites")].clicks += 1
+        view.fix_btns.objects[-1].clicks += 1
+        assert asked == ["sites", "validation"]
+        ready = asyncio.run(view.check())                                             # "Check again"
+        assert ready.failing == view.ready.failing
 
     def test_build_puts_the_file_in_the_directory_and_home_sees_it(self, tmp_path):
         session = home.HubSession(small_study(tmp_path))
@@ -1577,6 +1614,9 @@ class TestUpload:
         (name,) = session.inventory.uploads
         assert name.startswith("Zavkhan_") and name in view.build_msg.object and view.file.value == name
         assert view.file.visible is True and view.home_btn.button_type == "primary"
+        assert f"<b>{name}</b> (in this study's folder" in view.link.object and "Step 3. Upload" in view.link.object
+        assert view.copy_btn.visible and view.copy_btn.filename == name
+        assert view._file_bytes().read() == open(os.path.join(session.directory, name), "rb").read()
         assert home.stages(session.inventory)[3][1] == "ok" and name in home.stages(session.inventory)[3][2]
         assert not any(f.name == name for f in session.inventory.files)              # not a lab file to convert
         assert "MagIC contribution file" not in home.stages(session.inventory)[0][2]
