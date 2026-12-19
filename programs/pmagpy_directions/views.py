@@ -1936,8 +1936,10 @@ class PolesView(LazyView):
         else:
             level = self.level.value
             placed = means.dropna(subset=["vgp_lat", "vgp_lon"]) if len(means) and "vgp_lat" in means.columns else means
-            if not len(means):
-                why = f"No {level} means of component {self.comp.value or '–'}: a pole needs fits of it at two or more {level}s."
+            if not self.comp.value:
+                why = f"No fits yet: a pole needs fits of one component at two or more {level}s."
+            elif not len(means):
+                why = f"No {level} means of component {self.comp.value}: a pole needs fits of it at two or more {level}s."
             elif len(placed) < len(means) and len(placed) < 2:
                 why = (f"{len(placed)} of {len(means)} {level} means have a VGP: a pole needs two or more, and a VGP "
                        "needs the site's latitude and longitude (sites.txt lat, lon).")

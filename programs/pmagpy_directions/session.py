@@ -226,7 +226,7 @@ class Session(param.Parameterized):
         autosave = os.path.join(output_dir, AUTOSAVE_NAME)
         try:
             if cached is not None and cached[1] == stamp and guard.guard_of(cached[0]).may_write(autosave):
-                data, current, message = cached[0], None, f"{len(cached[0].components)} fits in memory"
+                data, current, message = cached[0], None, f"{plural(len(cached[0].components), 'fit')}, as last edited"
             else:
                 data = dc.DemagData.from_directory(directory)
                 guard.guard_of(data).read(autosave)
