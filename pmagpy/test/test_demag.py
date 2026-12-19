@@ -1742,3 +1742,17 @@ class TestExportOwnership:
         again.write_specimens(out)
         written = pd.read_csv(os.path.join(out, "specimens.txt"), sep="\t", header=1, dtype=str)
         assert written[written["specimen"] == "jm002a1"]["dir_dec"].isna().all()
+
+    def test_the_published_pole_sites_are_the_poles_choice(self, tmp_path):
+        directory = _copy_study(DMAG_DIR, tmp_path / "dmag")
+        path = os.path.join(directory, "locations.txt")
+        locations = pd.read_csv(path, sep="\t", header=1, dtype=str, keep_default_na=False)
+        locations["sites"] = "jm002:jm003:jm004"
+        locations["pole_comp_name"] = "A"
+        with open(path, "w") as fh:
+            fh.write("tab\tlocations\n" + locations.to_csv(sep="\t", index=False, lineterminator="\n"))
+        data = DemagData.from_directory(directory)
+        data.load_components_from_specimens_table()
+        included, considered = data.pole_choices["A"]
+        assert set(included) == {"jm002", "jm003", "jm004"} and len(considered) > 3
+        assert any(w.startswith("locations.txt: the poles of A (3 of") for w in data.warnings)

@@ -1269,6 +1269,15 @@ class DemagData:
             self._warn_once(f"specimens.txt: {n} stored interpretation rows of measured specimens cannot be refit "
                             f"here ({why}). They are kept as stored and enter the means as published: "
                             + ", ".join(names[:6]) + (" ..." if len(names) > 6 else ""))
+        if parsed and not self.pole_choices:
+            chosen = self.pole_sites_from_tables()
+            for name, (included, considered) in chosen.items():
+                self.set_pole_sites(name, included, considered)
+            if chosen:
+                self._warn_once("locations.txt: the poles of " + ", ".join(
+                    f"{name} ({len(inc)} of {len(con)} sites)" for name, (inc, con) in sorted(chosen.items()))
+                    + " take the sites the published location rows list, without the sites flagged 'b' "
+                    "(change on the Poles tab)")
         differing = [c for c in parsed if c.difference]
         if differing:
             self._warn_once(f"specimens.txt: {len(differing)} imported fits differ from their stored values or are "
@@ -1692,6 +1701,58 @@ class DemagData:
             self.pole_choices.pop(str(component), None)
         else:
             self.pole_choices[str(component)] = (included & considered, considered)
+
+    def pole_sites_from_tables(self) -> dict:
+        """The sites the study's published poles rest on: ``{component: (included, considered)}``.
+
+        A location row of the locations table lists its sites (``sites``) and
+        names its component (``dir_comp_name``, ``pole_comp_name``, or "component
+        A" in its ``result_name`` or description); a component's pole takes the
+        sites its location rows list, without those
+        the sites table flags 'b' for the component, among the sites this study
+        has for the component in those locations. A row that names no component
+        speaks for the study's only component. Components whose published rows
+        take every site are left out (nothing was chosen).
+        """
+        locations, sites = self._table("locations"), self._table("sites")
+        if locations is None or "sites" not in locations.columns or "location" not in locations.columns:
+            return {}
+        names = set(self.component_names())
+        comp = pd.Series("", index=locations.index)
+        for c in ("dir_comp_name", "pole_comp_name"):
+            if c in locations.columns:
+                comp = comp.where(comp != "", locations[c].fillna("").astype(str).str.strip())
+        for c in ("result_name", "description"):         # "Koman, component A"
+            if c in locations.columns:
+                named = locations[c].fillna("").astype(str).str.extract(r"\bcomponent (\S+?)[,;.]?(?:\s|$)")[0]
+                comp = comp.where(comp != "", named.fillna(""))
+        if len(names) == 1:
+            comp = comp.replace("", next(iter(names)))
+        listed: dict = {}
+        for name, location, members in zip(comp, locations["location"].astype(str), locations["sites"]):
+            if name in names and not _is_null(members):
+                entry = listed.setdefault(name, (set(), set()))
+                entry[0].update(m.strip() for m in str(members).split(":") if m.strip())
+                entry[1].add(location)
+        bad: dict = {}
+        if sites is not None and {"site", "result_quality"} <= set(sites.columns):
+            site_comp = sites["dir_comp_name"].fillna("").astype(str).str.strip() if "dir_comp_name" in sites.columns \
+                else pd.Series("", index=sites.index)
+            for site, name, quality in zip(sites["site"].astype(str), site_comp, sites["result_quality"]):
+                if str(quality).strip() == "b" and (name in names or (not name and len(names) == 1)):
+                    bad.setdefault(name or next(iter(names)), set()).add(site)
+        location_of = self.parent_names("site", "location")
+        have: dict = {}
+        for c in self.components:
+            spec = self.specimens[c.specimen]
+            have.setdefault(c.name, set()).add(str(spec.site))
+        out = {}
+        for name, (included, locs) in listed.items():
+            considered = {site for site in have.get(name, set()) if str(location_of.get(site, "")) in locs}
+            chosen = (included & considered) - bad.get(name, set())
+            if considered and chosen and not considered <= chosen:
+                out[name] = (frozenset(chosen), frozenset(considered))
+        return out
 
     def in_pole(self, site, component) -> bool:
         """True when ``site`` is among the sites of ``component``'s pole (every site, unless chosen)."""
