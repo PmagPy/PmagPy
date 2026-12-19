@@ -16516,6 +16516,448 @@ def s_magic(sfile, anisfile="specimens.txt", dir_path=".", atype="AMS",
     return True, anisfile
 
 
+### starmac conversion
+
+# a measurement line: the temperature and a code of one or two characters in the
+# first seven columns, then X, Y and Z, a flag, a magnetometer code, a reading of
+# susceptibility, and optionally three more numbers and a quoted date and time
+_STARMAC_STEP = re.compile(r'^\s*(\d+)([A-Z][A-Z0-9+\-]?)\s+(\S+)\s+(\S+)\s+(\S+)'
+                           r'\s+(-?\d+)\s+(\S+)\s+(\S+)(.*)$')
+_STARMAC_HEADER = re.compile(r'(in|az|dip|str|m|com):\s*(\S*)')
+
+
+def _starmac_read_file(path):
+    """
+    Read a Starmac text file.
+
+    Args:
+        path (str): the file
+
+    Returns:
+        list of dict: one per specimen, in file order, with the keys 'name',
+            'header' (the fields of the Id line: in, az, dip, str, m, com),
+            'site_line' (dict of the L, G and H fields of the line that can
+            follow the Id line, or None) and 'steps' (list of dicts with
+            'label', 'temp', 'code', 'x', 'y', 'z', 'time' and 'line')
+
+    Raises:
+        ValueError: if a line is neither a header nor a measurement
+    """
+    specimens = []
+    with open(path, encoding='latin-1') as f:
+        lines = f.read().splitlines()
+    for number, line in enumerate(lines, start=1):
+        if not line.strip():
+            continue
+        if line.startswith('Id:'):
+            fields = dict(_STARMAC_HEADER.findall(line))
+            specimens.append({'name': line[3:].split()[0], 'header': fields,
+                              'site_line': None, 'steps': []})
+            continue
+        if not specimens:
+            raise ValueError('%s, line %i: a measurement before the first Id line'
+                             % (path, number))
+        if line.startswith('L:'):
+            site_line = dict(re.findall(r'\b([LGH]):\s*(\S+)', line))
+            specimens[-1]['site_line'] = site_line
+            continue
+        match = _STARMAC_STEP.match(line)
+        if not match:
+            raise ValueError('%s, line %i: cannot read %r' % (path, number, line))
+        temp, code, x, y, z, flag, instrument, susc, rest = match.groups()
+        time = re.search(r'"([^"]*)"', rest)
+        specimens[-1]['steps'].append({
+            'label': line[:7].strip(), 'temp': int(temp), 'code': code,
+            'x': float(x), 'y': float(y), 'z': float(z),
+            'time': time.group(1) if time else None, 'line': number})
+    return specimens
+
+
+# the treatment of each step code of a Thellier-Thellier sequence: method codes
+# of the step and the direction (phi, theta) of the laboratory field in specimen
+# coordinates, None for a step in zero field
+_STARMAC_CODES = {
+    'N': ('LT-NO', None, 'NRM'),
+    'R': ('LT-T-I', (0, 90), 'heating and cooling in the field along +Z'),
+    'V': ('LT-T-I', (0, -90), 'heating and cooling in the field along -Z'),
+    'P': ('LT-PTRM-I', (0, 90), 'pTRM check in the field along +Z'),
+    'X+': ('LT-T-I', (0, 0), 'TRM anisotropy: field along +X'),
+    'X-': ('LT-T-I', (180, 0), 'TRM anisotropy: field along -X'),
+    'Y+': ('LT-T-I', (90, 0), 'TRM anisotropy: field along +Y'),
+    'Y-': ('LT-T-I', (270, 0), 'TRM anisotropy: field along -Y'),
+    'Z': ('LT-PTRM-I', (0, 90), 'TRM anisotropy: field along +Z again, after the other positions'),
+    'L': ('LT-T-I', (0, 90), 'cooling rate: slow cooling in the field along +Z'),
+    'Q': ('LT-T-I', (0, -90), 'cooling rate: quick cooling in the field along -Z, after the slow cooling'),
+}
+
+
+def _starmac_code(code):
+    """The key of _STARMAC_CODES for a step code, or None if it is unknown."""
+    if code in _STARMAC_CODES:
+        return code
+    if code[0] in 'NRVPZLQ':
+        return code[0]
+    return None
+
+
+def _starmac_position_check(specimen, steps, reverse_y=False):
+    """
+    Check that the TRM gained in each anisotropy position (X+, X-, Y+, Y-),
+    less the NRM left at that temperature (half the sum of the R and V steps),
+    points along the axis of its label.
+
+    Args:
+        specimen (str): the specimen name, for the messages
+        steps (list of dict): the steps of the specimen as read
+        reverse_y (bool): the Y+ and Y- steps had the field along -Y and +Y
+
+    Returns:
+        list of str: a message for each position whose TRM is more than 90
+            degrees from the axis of its label
+    """
+    messages = []
+    for temp in sorted({s['temp'] for s in steps if s['code'][0] in 'XY'}):
+        r = [s for s in steps if s['temp'] == temp and s['code'][0] == 'R']
+        v = [s for s in steps if s['temp'] == temp and s['code'][0] == 'V']
+        if not r or not v:
+            continue
+        baseline = (np.array([r[-1]['x'], r[-1]['y'], r[-1]['z']]) +
+                    np.array([v[-1]['x'], v[-1]['y'], v[-1]['z']])) / 2.
+        for step in steps:
+            if step['temp'] != temp or step['code'] not in ('X+', 'X-', 'Y+', 'Y-'):
+                continue
+            phi, theta = _STARMAC_CODES[step['code']][1]
+            if reverse_y and step['code'][0] == 'Y':
+                phi = 360 - phi
+            axis = np.array(pmag.dir2cart([phi, theta, 1.]))
+            gained = np.array([step['x'], step['y'], step['z']]) - baseline
+            cos = np.dot(gained, axis) / np.linalg.norm(gained)
+            if cos < 0:
+                messages.append('%s: the TRM gained in step %s points %.0f degrees from the axis of its '
+                                'label' % (specimen, step['label'],
+                                           np.degrees(np.arccos(np.clip(cos, -1, 1)))))
+    return messages
+
+
+def _starmac_timestamp(text, timezone):
+    """
+    The UTC timestamp of a Starmac date and time ("2024/10/22 14:29:25").
+
+    Args:
+        text (str): the date and time as written in the file
+        timezone (str): the time zone of the laboratory clock, e.g. "Europe/Paris"
+
+    Returns:
+        str: e.g. 2024-10-22T12:29:25Z
+    """
+    naive = datetime.datetime.strptime(text.strip(), "%Y/%m/%d %H:%M:%S")
+    local_dt = pytz.timezone(timezone).localize(naive, is_dst=None)
+    return local_dt.astimezone(pytz.utc).strftime("%Y-%m-%dT%H:%M:%S") + "Z"
+
+
+def starmac(mag_file, dir_path=".", input_dir_path="",
+            meas_file="measurements.txt", spec_file="specimens.txt",
+            samp_file="samples.txt", site_file="sites.txt", loc_file="locations.txt",
+            labfield=None, oriented=True, specnum=0, samp_con='1',
+            location="unknown", lat="", lon="", timezone="UTC",
+            meth_code="", user="", skip_unknown=False, az_offset=None,
+            y_positions="labelled", m_is_mass=True):
+    """
+    Convert Starmac text files of Thellier-Thellier experiments to MagIC format files.
+
+    Starmac is the paleomagnetic software of P. Roperch (Géosciences Rennes).
+    Its text files hold one specimen after another: a header line
+    (Id:<specimen> in:... az:... dip:... str:... m:... com:...), optionally a
+    line with the latitude (L:), longitude (G:) and height (H:) and other
+    fields, and one line per measurement. A measurement line starts with the
+    temperature in degrees C and a step code in its first seven columns,
+    followed by the X, Y and Z components of the moment in specimen
+    coordinates, a flag, a magnetometer code and a susceptibility reading;
+    some files add three more numbers and the date and time in quotes.
+
+    Parameters
+    ----------
+    mag_file : str or list of str
+        input file name, or a list of file names
+    dir_path : str
+        output directory, default "."
+    input_dir_path : str
+        input file directory IF different from dir_path, default ""
+    meas_file : str
+        output measurement file name, default "measurements.txt"
+    spec_file : str
+        output specimen file name, default "specimens.txt"
+    samp_file: str
+        output sample file name, default "samples.txt"
+    site_file : str
+        output site file name, default "sites.txt"
+    loc_file : str
+        output location file name, default "locations.txt"
+    labfield : float or str
+        laboratory field in microtesla, required: the files do not hold it in
+        a field of their own. "com" reads it for each specimen from the number
+        at the start of its free comment (com:45, com:40_R), as some
+        laboratories write it; a specimen whose comment does not start with a
+        number then stops the conversion
+    oriented : bool
+        if True (default), write the sample orientation of the header (see
+        Orientation below); if False, the samples are written without
+        orientation (SO-NO), for specimens that were not oriented
+    specnum : int
+        number of characters at the end of a specimen name that designate the
+        specimen, default 0 (the sample has the name of the specimen)
+    samp_con : str
+        sample/site naming convention, default '1' (see pmag.parse_site)
+    location : str
+        location name, default "unknown"
+    lat : float or str
+        latitude of the sites, used where a file has no L: field, default ""
+    lon : float or str
+        longitude of the sites, used where a file has no G: field, default ""
+    timezone : str
+        time zone of the dates and times in the files, default "UTC"
+    meth_code : str
+        colon-delimited sample orientation method codes, e.g. "SO-SUN",
+        default "" (written as SO-NO)
+    user : str
+        analyst, default ""
+    skip_unknown : bool
+        if True, leave out (with a warning) each specimen that has a step
+        code other than those listed under Steps below; if False (default),
+        such a specimen stops the conversion
+    az_offset : float
+        required when oriented is True: the angle added to the header
+        azimuth (az) to give the azimuth of the specimen X axis; -90 for the
+        files of del Río et al. (2026) (see Orientation below)
+    y_positions : str
+        "labelled" (default): the Y+ and Y- anisotropy steps had the field
+        along +Y and -Y of the measurements; "reversed": along -Y and +Y, as
+        in the Rennes files of del Río et al. (2026), whose TRM gained in the
+        Y+ step points along -Y
+    m_is_mass : bool
+        if True (default), the m: field of the header is the mass in grams,
+        written as the specimen weight (kg); if False, it is not written
+
+    Returns
+    ---------
+    Tuple : (True or False indicating if conversion was successful, file name written)
+
+    Info
+    --------
+    Steps:
+        The step code follows the temperature: N0 is the NRM; R and V are the
+        two heatings of the Thellier-Thellier protocol (Thellier and Thellier,
+        1959), with the laboratory field along +Z and -Z of the specimen; P
+        is a pTRM check, a reheating to a lower temperature with the field
+        along +Z after a V step; X+, X-, Y+ and Y- are heatings with the field
+        along the other axes, which with R and V at the same temperature make
+        the six positions of a TRM anisotropy tensor; Z is a further heating
+        with the field along +Z after them; L is a heating along +Z with slow
+        cooling and Q a heating along -Z with quick cooling, for a correction
+        of the cooling rate. A warning is printed for an X or Y step whose
+        TRM gained (less the NRM left, half the sum of R and V at that
+        temperature) points more than 90 degrees from the axis of its label,
+        as when a laboratory's Y axis is the opposite of the magnetometer's.
+        The second character of R, V, P, L and Q is a
+        letter counting the temperature steps (A, B, ...). Every measurement
+        is kept, repeated ones too, in the order of the file.
+        A step code that is not one of these stops the conversion, or leaves
+        out the specimen with skip_unknown=True. Among them are alternating
+        field steps (F0, F+, F-, FX, FY, FZ), whose field unit the files do
+        not give.
+
+    Method codes:
+        All measurements of a specimen are one experiment,
+        <specimen>_LP-PI-TRM-II. The N, R, V and P steps carry LP-PI-TRM and
+        LP-PI-TRM-II (P also LP-PI-ALT-PTRM); the X and Y steps, the Z step and
+        the R and V steps at the temperature of the X and Y steps carry
+        LP-AN-TRM; the L and Q steps carry LP-CR-TRM. pmag.sortarai makes the
+        Arai plot of the Thellier-Thellier steps from the measurements.
+
+    Orientation:
+        Tested only on files whose header has in:0 (a horizontal surface, as
+        with the plaster-cap method), with Z down: the sample azimuth written
+        is az + az_offset and the dip is 0. With az_offset = -90 this
+        reproduces the published directions in geographic coordinates of 35
+        specimens of del Río et al. (2026); the convention may depend on the
+        laboratory, so az_offset has no default. A header with in not 0 stops
+        the conversion when oriented is True, since the convention for it is
+        not known. The bedding fields (dip,
+        str) are not written; a file with bedding other than 0 stops the
+        conversion.
+
+    Units:
+        X, Y and Z are read as moments in Am^2.
+
+    Not converted (their meaning is not documented in the files):
+        the flag (0 to 3), magnetometer code (Mo, C1) and susceptibility
+        reading of each measurement; the three numbers that follow them in
+        some files (of order 1e-11 to 1e-10, perhaps holder or background
+        moments); the T: field of the second header line; azm: and azs:
+        (perhaps magnetic- and sun-compass azimuths), Or: (perhaps a code of
+        the orientation convention, e.g. A12_0_3_90) and the free text of
+        Fm:, Age:, Li: and Loc:.
+    """
+    if labfield is None:
+        print('-E- labfield (microtesla) is required')
+        return False, 'labfield (microtesla) is required'
+    if oriented and az_offset is None:
+        print('-E- az_offset is required for oriented specimens')
+        return False, 'az_offset is required for oriented specimens'
+    if y_positions not in ('labelled', 'reversed'):
+        print('-E- y_positions must be "labelled" or "reversed"')
+        return False, 'y_positions must be "labelled" or "reversed"'
+    reverse_y = y_positions == 'reversed'
+    input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, dir_path)
+    files = [mag_file] if isinstance(mag_file, str) else list(mag_file)
+    version_num = pmag.get_version()
+    MeasRecs, SpecRecs, SampRecs, SiteRecs = [], [], [], []
+    samples_done, sites_done, specimens_done = set(), set(), set()
+    site_positions = {}
+    for name in files:
+        path = pmag.resolve_file_name(name, input_dir_path)
+        try:
+            specimens = _starmac_read_file(path)
+        except (IOError, ValueError) as ex:
+            print('-E- ' + str(ex))
+            return False, str(ex)
+        for spec in specimens:
+            specimen = spec['name']
+            if specimen in specimens_done:
+                message = 'specimen %s is in more than one place' % specimen
+                print('-E- ' + message)
+                return False, message
+            sample = specimen[:-specnum] if specnum else specimen
+            site = pmag.parse_site(sample, samp_con, 0) if samp_con != '0' else sample
+            header = spec['header']
+            for key in ('dip', 'str'):
+                if float(header.get(key, '0') or 0) != 0:
+                    message = '%s: bedding (%s:%s) is not converted' % (specimen, key, header[key])
+                    print('-E- ' + message)
+                    return False, message
+            unknown = [step['label'] for step in spec['steps']
+                       if _starmac_code(step['code']) is None]
+            if unknown:
+                message = ('%s, specimen %s: unknown step code %s (line %i)'
+                           % (path, specimen, unknown[0],
+                              [s['line'] for s in spec['steps'] if s['label'] == unknown[0]][0]))
+                if not skip_unknown:
+                    print('-E- ' + message)
+                    return False, message
+                print('-W- ' + message + '; the specimen is left out')
+                continue
+            specimens_done.add(specimen)
+            experiment = specimen + '_LP-PI-TRM-II'
+            if labfield == 'com':
+                field_text = re.match(r'(\d+(?:\.\d+)?)', header.get('com', ''))
+                if not field_text:
+                    message = '%s: no laboratory field at the start of com:%s' % (specimen, header.get('com', ''))
+                    print('-E- ' + message)
+                    return False, message
+                specimen_field = float(field_text.group(1))
+            else:
+                specimen_field = float(labfield)
+            # the temperature of the anisotropy positions, whose R and V steps are
+            # also two of the six positions
+            aniso_temps = {s['temp'] for s in spec['steps'] if s['code'][0] in 'XY'}
+            codes = set()
+            for number, step in enumerate(spec['steps']):
+                key = _starmac_code(step['code'])
+                treatment, field, text = _STARMAC_CODES[key]
+                if reverse_y and key in ('Y+', 'Y-'):
+                    field = (360 - field[0], field[1])
+                    text = ('TRM anisotropy: field along %sY (y_positions="reversed")'
+                            % ('-' if key == 'Y+' else '+'))
+                methods = [treatment]
+                if key in 'NRVP':
+                    methods += ['LP-PI-TRM', 'LP-PI-TRM-II']
+                if key == 'P':
+                    methods.append('LP-PI-ALT-PTRM')
+                if key in ('X+', 'X-', 'Y+', 'Y-', 'Z') or (key in 'RV' and step['temp'] in aniso_temps):
+                    methods.append('LP-AN-TRM')
+                if key in 'LQ':
+                    methods.append('LP-CR-TRM')
+                codes.update(methods[1:])
+                dec, inc, moment = pmag.cart2dir([step['x'], step['y'], step['z']])
+                rec = {'measurement': experiment + '-' + str(number + 1),
+                       'experiment': experiment, 'specimen': specimen,
+                       'treat_step_num': str(number + 1),
+                       'method_codes': ':'.join(methods),
+                       'treat_temp': '%.2f' % (step['temp'] + 273.) if key != 'N' else '273',
+                       'meas_temp': '273', 'treat_ac_field': '0',
+                       'treat_dc_field': '%.3e' % (specimen_field * 1e-6) if field else '0',
+                       'treat_dc_field_phi': str(field[0]) if field else '0',
+                       'treat_dc_field_theta': str(field[1]) if field else '0',
+                       'magn_moment': '%.4e' % moment,
+                       'dir_dec': '%.1f' % dec, 'dir_inc': '%.1f' % inc,
+                       'quality': 'g', 'standard': 'u',
+                       'description': 'Step %s: %s' % (step['label'], text),
+                       'citations': 'This study', 'software_packages': version_num,
+                       'analysts': user}
+                if step['time']:
+                    rec['timestamp'] = _starmac_timestamp(step['time'], timezone)
+                MeasRecs.append(rec)
+            for message in _starmac_position_check(specimen, spec['steps'], reverse_y):
+                print('-W- ' + message)
+            SpecRec = {'specimen': specimen, 'sample': sample,
+                       'experiments': experiment,
+                       'method_codes': ':'.join(sorted(codes)),
+                       'citations': 'This study'}
+            if m_is_mass and header.get('m'):
+                SpecRec['weight'] = '%g' % (float(header['m']) * 1e-3)
+            SpecRecs.append(SpecRec)
+            if sample not in samples_done:
+                samples_done.add(sample)
+                SampRec = {'sample': sample, 'site': site, 'citations': 'This study',
+                           'method_codes': meth_code if meth_code else 'SO-NO'}
+                if oriented:
+                    if float(header.get('in', '0') or 0) != 0:
+                        message = ('%s: orientation with in:%s; only in:0 has been '
+                                   'tested' % (specimen, header['in']))
+                        print('-E- ' + message)
+                        return False, message
+                    SampRec['azimuth'] = '%.1f' % ((float(header['az']) + az_offset) % 360.)
+                    SampRec['dip'] = '0'
+                    SampRec['description'] = ('Orientation from the Starmac header: '
+                                              'az:%s in:%s (azimuth written = az %+g)'
+                                              % (header['az'], header['in'], az_offset))
+                else:
+                    SampRec['method_codes'] = 'SO-NO'
+                SampRecs.append(SampRec)
+            if spec['site_line']:
+                position = (spec['site_line'].get('L', ''), spec['site_line'].get('G', ''))
+            else:
+                position = (lat, lon)
+            if site in site_positions and site_positions[site] != position:
+                print('-W- site %s: specimens with different positions; the first is written' % site)
+            if site not in sites_done:
+                sites_done.add(site)
+                site_positions[site] = position
+                site_lat, site_lon = position
+                SiteRecs.append({'site': site, 'location': location,
+                                 'lat': site_lat,
+                                 'lon': '%g' % (float(site_lon) % 360.) if site_lon != '' else '',
+                                 'citations': 'This study'})
+    if not MeasRecs:
+        print('-E- no measurements')
+        return False, 'no measurements'
+    LocRecs = [{'location': location, 'citations': 'This study',
+                'sites': ':'.join(sorted(sites_done))}]
+    con = cb.Contribution(output_dir_path, read_tables=[])
+    con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
+    con.add_magic_table_from_data(dtype='samples', data=SampRecs)
+    con.add_magic_table_from_data(dtype='sites', data=SiteRecs)
+    con.add_magic_table_from_data(dtype='locations', data=LocRecs)
+    con.add_magic_table_from_data(dtype='measurements', data=MeasRecs)
+    con.tables['specimens'].write_magic_file(custom_name=spec_file, dir_path=output_dir_path)
+    con.tables['samples'].write_magic_file(custom_name=samp_file, dir_path=output_dir_path)
+    con.tables['sites'].write_magic_file(custom_name=site_file, dir_path=output_dir_path)
+    con.tables['locations'].write_magic_file(custom_name=loc_file, dir_path=output_dir_path)
+    meas_file = con.tables['measurements'].write_magic_file(custom_name=meas_file,
+                                                             dir_path=output_dir_path)
+    return True, meas_file
+
+
 ### SUFAR 4 ASC conversion
 
 def _ams_tensor_sign(s, mean=None):
