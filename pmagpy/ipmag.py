@@ -2,6 +2,7 @@
 # -*- coding: cp1252 -*-
 
 import codecs
+import datetime
 from datetime import date
 import importlib
 import os
@@ -6987,7 +6988,8 @@ def orientation_magic(or_con=1, dec_correction_con=1, dec_correction=0, bed_corr
         [1] Use the IGRF value at the lat/long and date supplied [default]
         [2] Will supply declination correction
         [3] mag_az is already corrected in file
-        [4] Correct mag_az but not bedding_dip_dir
+        [4] Correct mag_az but not bedding_dip_dir: with the value given
+            (dec_correction), or else the IGRF value as in [1]
 
     Sample naming convention:
         [1] XXXXY: where XXXX is an arbitrary length site designation and Y
@@ -7080,6 +7082,14 @@ def orientation_magic(or_con=1, dec_correction_con=1, dec_correction=0, bed_corr
     if dec_correction_con == 2 and not dec_correction:
         raise Exception(
             "If using magnetic declination convention 2, you must also provide a declincation correction in degrees")
+    if dec_correction_con == 3:
+        # azimuths and bedding are already corrected: a value given is not applied
+        dec_correction = 0
+    if dec_correction_con == 4:
+        # azimuths are corrected (with the value given, or the IGRF declination); the bedding is not
+        bed_correction = False
+    # the declination of each sample from the IGRF (convention 1, and 4 without a value)
+    use_igrf = dec_correction_con == 1 or (dec_correction_con == 4 and not dec_correction)
 
     SampRecs, SiteRecs, ImageRecs = [], [], []
     SampRecs_sorted, SiteRecs_sorted = {}, {}
@@ -7295,9 +7305,14 @@ def orientation_magic(or_con=1, dec_correction_con=1, dec_correction=0, bed_corr
                 yy = 1900 + yy
             else:
                 yy = 2000 + yy
-            decimal_year = yy + float(mmddyy[0])/12
+            try:
+                day = datetime.date(yy, int(mmddyy[0]), int(mmddyy[1]))
+                year_length = (datetime.date(yy + 1, 1, 1) - datetime.date(yy, 1, 1)).days
+                decimal_year = yy + ((day - datetime.date(yy, 1, 1)).days + 0.5) / year_length
+            except ValueError:
+                decimal_year = yy + (float(mmddyy[0]) - 0.5) / 12
             sample_date = '%i:%s:%s' % (yy, mmddyy[0], mmddyy[1])
-            time = OrRec['hhmm']
+            time = OrRec.get('hhmm', '')
             if time:
                 sample_date += (':' + time)
             MagRec["sample_date"] = sample_date.strip(':')
@@ -7316,7 +7331,7 @@ def orientation_magic(or_con=1, dec_correction_con=1, dec_correction=0, bed_corr
                 MagRec["sample_height"] = stratpos
 #
         # get magnetic declination (corrected with igrf value)
-        if dec_correction_con == 1 and MagRec['sample_azimuth'] != "":
+        if use_igrf and MagRec['sample_azimuth'] != "":
             try:
                 x, y, z, f = pmag.doigrf(lon, lat, 0, decimal_year)
             except TypeError: # see issue 617
@@ -7467,7 +7482,7 @@ def orientation_magic(or_con=1, dec_correction_con=1, dec_correction=0, bed_corr
                     ':')
                 CMDRec["sample_declination_correction"] = '%7.1f' % (
                     dec_correction)
-                if dec_correction_con == 1:
+                if use_igrf:
                     CMDRec['sample_description'] = sample_description + \
                         ':Declination correction calculated from IGRF'
                 else:
@@ -7500,7 +7515,7 @@ def orientation_magic(or_con=1, dec_correction_con=1, dec_correction=0, bed_corr
                     hours_from_gmt = 0
                 SunRec, sundata = {}, {}
                 shad_az = float(OrRec["shadow_angle"])
-                if not OrRec["hhmm"]:
+                if not OrRec.get("hhmm", ""):
                     print('If using the column shadow_angle for sun compass data, you must also provide the time for each sample.  Sample ',
                           sample, ' has shadow_angle but is missing the "hh:mm" column.')
                 else:  # calculate sun declination
