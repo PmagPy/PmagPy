@@ -1299,7 +1299,9 @@ def fit_nlt_coefficients(fields: Sequence[float], moments: Sequence[float]) -> T
     """Fit ``TRM = A1 tanh(A2 B)`` to a TRM acquisition series.
 
     Uses a simple damped Gauss-Newton so that the module keeps no SciPy
-    dependency; returns ``(A1, A2)``.
+    dependency; returns ``(A1, A2)``. ``A1 tanh(A2 B)`` and ``-A1 tanh(-A2 B)``
+    are the same curve, and the iteration can end on either; the pair is
+    returned with A2 positive, the sign of a TRM that grows with the field.
     """
     b = np.asarray(fields, dtype=float)
     m = np.asarray(moments, dtype=float)
@@ -1325,6 +1327,8 @@ def fit_nlt_coefficients(fields: Sequence[float], moments: Sequence[float]) -> T
         a2 += delta[1]
         if np.linalg.norm(delta) < 1e-12 * (abs(a1) + abs(a2) + 1e-30):
             break
+    if a2 < 0:
+        a1, a2 = -a1, -a2
     return float(a1), float(a2)
 
 
@@ -1801,6 +1805,28 @@ def describe(key: str) -> StatSpec:
 #: (PmagPy/PmagPy#246).
 MAGNITUDE_CRITERIA = ("k", "k_prime")
 
+#: statistics that cannot be negative by definition (counts, standard deviations and
+#: errors, angles, ratios of magnitudes, and the curvatures, tested on the magnitude)
+NONNEGATIVE_STATISTICS = (
+    "n", "nmax", "sigma_b", "sigma_B", "beta", "FRAC", "f_vds", "GAP_MAX", "MAD_Free", "MAD_Anc",
+    "alpha", "alpha_prime", "theta", "DANG", "gamma", "n_pTRM", "dCK", "DRAT", "maxDEV", "n_tail",
+    "DRAT_tail", "dTR", "MD_VDS", "n_add", "dAC", "Z", "N", "N_samples", "sd", "dB_percent",
+    "dBN_percent") + MAGNITUDE_CRITERIA
+
+
+def impossible_criterion(crit: "Criterion") -> str:
+    """Why no value of the statistic can pass this criterion, or '' when one can.
+
+    An upper limit below zero on a statistic that cannot be negative
+    (:data:`NONNEGATIVE_STATISTICS`), such as ``sd <= -1``, fails every result.
+    """
+    if isinstance(crit.value, bool) or crit.key not in NONNEGATIVE_STATISTICS:
+        return ""
+    value = float(crit.value)
+    if (crit.operation == "<=" and value < 0) or (crit.operation == "<" and value <= 0):
+        return f"{describe(crit.key).label} cannot be negative, so no result can pass it"
+    return ""
+
 
 @dataclass(frozen=True)
 class Criterion:
@@ -1853,6 +1879,17 @@ class CriteriaSet:
     samples, the standard deviation in microtesla and in percent). A level
     with no criteria gives no verdict (``passed`` None), which is not a
     failure.
+
+    A criterion whose statistic has no value is "not tested" and does not fail
+    the specimen, except that with ``missing_check_fails`` a criterion on a
+    check statistic (:data:`CHECK_CATEGORIES`) that is not applicable because
+    the experiment has no such check at or below Tmax (or did not record its
+    vectors) fails: Paterson et al. (2014, p. 1182) apply PICRIT03, SELCRIT2,
+    TTA and TTB that way ("absence of a check is regarded as failing to pass
+    the check criteria"), and the presets transcribed from their Table 2 set
+    it. A statistic that is unavailable (it needs data from outside the
+    experiment, such as the laboratory field direction) or undefined for the
+    selection is still reported as not tested.
     """
     name: str
     citation: str = ""
@@ -1861,6 +1898,7 @@ class CriteriaSet:
     specimen: Tuple[Criterion, ...] = ()
     site: Tuple[Criterion, ...] = ()
     sample: Tuple[Criterion, ...] = ()
+    missing_check_fails: bool = False
 
     #: group criteria of which passing either one is enough: the scatter of a
     #: mean may be small in microtesla *or* as a percentage, as the legacy
@@ -1870,7 +1908,7 @@ class CriteriaSet:
     EITHER = ("sd", "dB_percent")
 
     def at(self, level: str) -> Tuple[Criterion, ...]:
-        """The criteria of one level: 'specimen', 'sample' or 'site' (a location mean uses 'site')."""
+        """The criteria of one level: 'specimen', 'sample' or 'site' (any other level: 'site')."""
         if level == "specimen":
             return self.specimen
         if level == "sample":
@@ -1894,8 +1932,12 @@ class CriteriaSet:
         for crit in self.at(level):
             stat = stats.get(crit.key, Stat(crit.key, None, State.UNDEFINED, "not computed"))
             verdict = crit.test(stat)
-            rows.append({"key": crit.key, "criterion": crit.describe(), "value": stat,
-                         "pass": verdict})
+            row = {"key": crit.key, "criterion": crit.describe(), "value": stat, "pass": verdict}
+            if (verdict is None and self.missing_check_fails and level == "specimen"
+                    and stat.state is State.NOT_APPLICABLE and describe(crit.key).category in CHECK_CATEGORIES):
+                row["pass"] = False
+                row["note"] = "no check to test: fails, as Paterson et al. (2014) apply this set"
+            rows.append(row)
         if level != "specimen":
             either = [r for r in rows if r["key"] in self.EITHER]
             if len(either) > 1 and any(r["pass"] is True for r in either):
@@ -1904,7 +1946,10 @@ class CriteriaSet:
                         r["pass"] = True
                         r["note"] = "passes on the other scatter criterion"
         for r in rows:
-            if r["pass"] is False:
+            if r["pass"] is False and not r["value"]:
+                failures.append(f"{r['criterion']} ({r['value'].reason or 'no value'}: "
+                                f"an untested check fails under {self.name})")
+            elif r["pass"] is False:
                 failures.append(f"{r['criterion']} (got {r['value'].text()})")
             elif r["pass"] is None:
                 not_applicable.append(f"{r['criterion']} ({r['value'].reason or 'no value'})")
@@ -1916,7 +1961,8 @@ class CriteriaSet:
         """A copy with one specimen criterion added or replaced (used for the Ziggie option)."""
         kept = tuple(c for c in self.specimen if c.key != key)
         return CriteriaSet(self.name, self.citation, self.doi, self.description,
-                           kept + (Criterion(key, operation, value),), self.site, self.sample)
+                           kept + (Criterion(key, operation, value),), self.site, self.sample,
+                           self.missing_check_fails)
 
     def edited(self, name: str = "Edited", specimen=None, sample=None, site=None,
                description: str = "") -> "CriteriaSet":
@@ -1933,12 +1979,17 @@ class CriteriaSet:
             return self
         start = f"edited from {self.name}" if not self.is_empty else "set by the analyst"
         return CriteriaSet(name, "This study", "", description or f"Criteria {start}.",
-                           spec, site_, samp)
+                           spec, site_, samp, self.missing_check_fails)
 
 
 def _crit(pairs) -> Tuple[Criterion, ...]:
     return tuple(Criterion(k, op, v) for k, op, v in pairs)
 
+
+#: the catalog categories of the statistics of experimental checks: a criterion on one of
+#: them that cannot be tested because the check was not made fails under a set with
+#: ``missing_check_fails`` (:class:`CriteriaSet`)
+CHECK_CATEGORIES = ("pTRM check", "pTRM tail check", "Additivity check")
 
 #: the statistics a group-level (sample or site) criterion can test
 GROUP_CRITERION_KEYS = ("N", "N_samples", "sd", "dB_percent")
@@ -1966,14 +2017,23 @@ def criterion_from_text(key: str, operation: str, value) -> Criterion:
         raise ValueError(f"{describe(key).label}: {value!r} is not a number") from None
     if not np.isfinite(number):
         raise ValueError(f"{describe(key).label}: {value!r} is not a finite number")
-    return Criterion(key, operation, number)
+    crit = Criterion(key, operation, number)
+    impossible = impossible_criterion(crit)
+    if impossible:
+        raise ValueError(f"{crit.describe()}: {impossible}")
+    return crit
 
 
 #: Named criteria sets, each transcribed from its publication. Thresholds for
 #: PICRIT03, SELCRIT2, TTA and TTB and their modified forms are Table 2 of
 #: Paterson et al. (2014), which has no group-level criteria; Leonhardt et al.
 #: (2004a, para. 31) state that ThellierTool supports no criteria on within-site
-#: variation, so TTA and TTB have none here either.
+#: variation, so TTA and TTB have none here either. Those eight sets are applied
+#: as Paterson et al. (2014, p. 1182) applied them: a check criterion fails when
+#: the experiment has no such check (``missing_check_fails``). Cromwell et al.
+#: (2015) and Tauxe et al. (2016) do not say how a missing check is treated, and
+#: their sets have no criterion on a check statistic other than CCRIT's count of
+#: pTRM checks, which a specimen without checks fails anyway.
 CRITERIA_SETS: Dict[str, CriteriaSet] = {}
 
 #: the name of the empty set
@@ -1981,6 +2041,10 @@ NO_CRITERIA = "No criteria"
 
 #: names an earlier session may carry, and the set each now means
 CRITERIA_ALIASES = {"None": NO_CRITERIA, "CCRIT": "Cromwell et al. (2015) Table 1"}
+
+
+#: what the description of a set with ``missing_check_fails`` says about it
+ABSENT_CHECK_NOTE = " A check criterion fails when the experiment has no such check (Paterson et al., 2014, p. 1182)."
 
 
 def _register(cs: CriteriaSet) -> CriteriaSet:
@@ -2012,62 +2076,69 @@ _register(CriteriaSet(
 _register(CriteriaSet(
     "TTA", "Leonhardt, Heunemann & Krasa (2004a), ThellierTool v4.22 class A, as tabulated in "
     "Paterson et al. (2014) Table 2", "10.1029/2004GC000807",
-    "The ThellierTool class A defaults. No site criteria: ThellierTool has none.",
+    "The ThellierTool class A defaults. No site criteria: ThellierTool has none." + ABSENT_CHECK_NOTE,
     _crit([("n", ">=", 5), ("f", ">=", 0.5), ("beta", "<=", 0.1), ("q", ">=", 5),
            ("MAD_Anc", "<=", 6), ("alpha", "<=", 15), ("dCK", "<=", 5), ("delta_pal", "<=", 5),
-           ("dTR", "<=", 10), ("delta_t_star", "<=", 3)]), ()))
+           ("dTR", "<=", 10), ("delta_t_star", "<=", 3)]), (),
+    missing_check_fails=True))
 
 _register(CriteriaSet(
     "TTB", "Leonhardt, Heunemann & Krasa (2004a), ThellierTool v4.22 class B, as tabulated in "
     "Paterson et al. (2014) Table 2", "10.1029/2004GC000807",
-    "The ThellierTool class B defaults. No site criteria: ThellierTool has none.",
+    "The ThellierTool class B defaults. No site criteria: ThellierTool has none." + ABSENT_CHECK_NOTE,
     _crit([("n", ">=", 5), ("f", ">=", 0.3), ("beta", "<=", 0.15), ("q", ">=", 0),
            ("MAD_Anc", "<=", 15), ("alpha", "<=", 15), ("dCK", "<=", 7), ("delta_pal", "<=", 10),
-           ("dTR", "<=", 20), ("delta_t_star", "<=", 99)]), ()))
+           ("dTR", "<=", 20), ("delta_t_star", "<=", 99)]), (),
+    missing_check_fails=True))
 
 _register(CriteriaSet(
     "TTA (modified)", "Paterson, Tauxe, Biggin, Shaar & Jonestrask (2014), Table 2",
     "10.1002/2013GC005135",
     "TTA with thresholds relaxed to the 95th percentile of ideal single-domain behavior. "
-    "Paterson et al. also tested adding |k'| <= 0.270, which can be added in the editor.",
+    "Paterson et al. also tested adding |k'| <= 0.270, which can be added in the editor." + ABSENT_CHECK_NOTE,
     _crit([("n", ">=", 5), ("f", ">=", 0.35), ("beta", "<=", 0.1), ("q", ">=", 5),
            ("MAD_Anc", "<=", 6), ("alpha", "<=", 15), ("dCK", "<=", 7), ("delta_pal", "<=", 10),
-           ("dTR", "<=", 10), ("delta_t_star", "<=", 9)]), ()))
+           ("dTR", "<=", 10), ("delta_t_star", "<=", 9)]), (),
+    missing_check_fails=True))
 
 _register(CriteriaSet(
     "TTB (modified)", "Paterson et al. (2014), Table 2", "10.1002/2013GC005135",
     "TTB with thresholds relaxed to the 99th percentile of ideal single-domain behavior. "
-    "Paterson et al. also tested adding |k'| <= 0.270, which can be added in the editor.",
+    "Paterson et al. also tested adding |k'| <= 0.270, which can be added in the editor." + ABSENT_CHECK_NOTE,
     _crit([("n", ">=", 5), ("f", ">=", 0.35), ("beta", "<=", 0.15), ("q", ">=", 0),
            ("MAD_Anc", "<=", 15), ("alpha", "<=", 15), ("dCK", "<=", 9), ("delta_pal", "<=", 18),
-           ("dTR", "<=", 20), ("delta_t_star", "<=", 99)]), ()))
+           ("dTR", "<=", 20), ("delta_t_star", "<=", 99)]), (),
+    missing_check_fails=True))
 
 _register(CriteriaSet(
     "PICRIT03", "Kissel & Laj (2004), as tabulated in Paterson et al. (2014) Table 2",
     "10.1016/j.pepi.2004.06.010",
     "PICRIT-03, without the alpha' criterion (which needs an independent direction), as "
-    "Paterson et al. (2014) applied it.",
+    "Paterson et al. (2014) applied it." + ABSENT_CHECK_NOTE,
     _crit([("n", ">=", 4), ("f", ">=", 0.35), ("beta", "<=", 0.1), ("q", ">=", 2),
-           ("MAD_Anc", "<=", 7), ("n_pTRM", ">=", 3), ("DRAT", "<=", 7), ("CDRAT", "<=", 10)]),
-    ()))
+           ("MAD_Anc", "<=", 7), ("n_pTRM", ">=", 3), ("DRAT", "<=", 7), ("CDRAT", "<=", 10)]), (),
+    missing_check_fails=True))
 
 _register(CriteriaSet(
     "PICRIT03 (modified)", "Paterson et al. (2014), Table 2", "10.1002/2013GC005135",
-    "PICRIT-03 with DRAT and CDRAT relaxed to ideal single-domain behavior.",
+    "PICRIT-03 with DRAT and CDRAT relaxed to ideal single-domain behavior." + ABSENT_CHECK_NOTE,
     _crit([("n", ">=", 4), ("f", ">=", 0.35), ("beta", "<=", 0.1), ("q", ">=", 2),
-           ("MAD_Anc", "<=", 7), ("n_pTRM", ">=", 3), ("DRAT", "<=", 10), ("CDRAT", "<=", 11)]),
-    ()))
+           ("MAD_Anc", "<=", 7), ("n_pTRM", ">=", 3), ("DRAT", "<=", 10), ("CDRAT", "<=", 11)]), (),
+    missing_check_fails=True))
 
 _register(CriteriaSet(
     "SELCRIT2", "Biggin, Perrin & Dekkers (2007), as tabulated in Paterson et al. (2014) Table 2",
-    "10.1016/j.epsl.2007.03.017", "SELCRIT2 as used for the Thellier database compilations.",
+    "10.1016/j.epsl.2007.03.017",
+    "SELCRIT2 as used for the Thellier database compilations." + ABSENT_CHECK_NOTE,
     _crit([("n", ">=", 4), ("f", ">=", 0.15), ("beta", "<=", 0.1), ("q", ">=", 1),
            ("MAD_Anc", "<=", 15), ("alpha", "<=", 15), ("DRAT", "<=", 10),
-           ("DRAT_tail", "<=", 10)]), ()))
+           ("DRAT_tail", "<=", 10)]), (),
+    missing_check_fails=True))
 
 _register(CriteriaSet(
     "SELCRIT2 (modified)", "Paterson et al. (2014), Table 2", "10.1002/2013GC005135",
-    "SELCRIT2 with the minimum NRM fraction raised to 0.35.",
+    "SELCRIT2 with the minimum NRM fraction raised to 0.35." + ABSENT_CHECK_NOTE,
     _crit([("n", ">=", 4), ("f", ">=", 0.35), ("beta", "<=", 0.1), ("q", ">=", 1),
            ("MAD_Anc", "<=", 15), ("alpha", "<=", 15), ("DRAT", "<=", 10),
-           ("DRAT_tail", "<=", 10)]), ()))
+           ("DRAT_tail", "<=", 10)]), (),
+    missing_check_fails=True))
