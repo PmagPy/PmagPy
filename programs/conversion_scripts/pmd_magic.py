@@ -83,7 +83,7 @@ def main():
     noave = 0
     if "-A" in sys.argv:
         noave = 1
-    meth_code = pmag.get_named_arg('-mcd', "LP-NO")
+    meth_code = pmag.get_named_arg('-mcd', "")
     agico_parameters = pmag.get_named_arg('-agico', '')
     convert.pmd(mag_file, dir_path, input_dir_path, meas_file,
                 spec_file, samp_file, site_file, loc_file,
