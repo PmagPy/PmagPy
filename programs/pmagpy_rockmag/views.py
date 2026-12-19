@@ -689,7 +689,8 @@ class AcSusceptibilityView(FitsRoom):
 # ----------------------------------------------------------------------------- thermomagnetic curves
 THERMOMAG_TYPES = ("chi_t", "ms_t")
 """High-temperature runs that share the heating/cooling-branch preprocessing: χ(T) and in-field M(T)."""
-THERMOMAG_COLUMNS = ("susc_chi_mass", "susc_chi_volume", "susc_chi_qdr_mass", "magn_mass", "magn_volume", "magn_moment")
+THERMOMAG_COLUMNS = ("susc_chi_mass", "susc_chi_volume", "susc_chi_qdr_mass", "magn_mass", "magn_volume", "magn_moment",
+                     "magn_uncal")
 TEMP_UNITS = {"°C": "C", "K": "K"}
 
 

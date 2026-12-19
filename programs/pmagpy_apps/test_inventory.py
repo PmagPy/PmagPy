@@ -41,11 +41,12 @@ class TestMagicDirectory:
         """One kind per experiment, first match in Rock Magnetism's order; a curve against temperature by its range."""
         rows = [("bf", "LP-IRM-DCD", 295), ("vftb", "LP-IMT:LP-MW", 982), ("vftb", "LP-IMT:LP-MC", 315),
                 ("curie", "LP-MW-I", 970), ("curie", "LP-MW-I", 412), ("cold", "LP-MRT", 10), ("cold", "LP-MRT", 300),
-                ("mpms", "LP-CW-SIRM:LP-MC", 10), ("acq", "LT-IRM:LP-IRM", 273), ("arm", "LP-ARM", 273)]
+                ("mpms", "LP-CW-SIRM:LP-MC", 10), ("acq", "LT-IRM:LP-IRM", 273), ("arm", "LP-ARM", 273),
+                ("hot", "LP-MW-Z", 700)]
         m = pd.DataFrame(rows, columns=["specimen", "method_codes", "meas_temp"])
         kinds = {k.key: (k.label, k.specimens, k.details) for k in experiment_kinds(m)}
         assert kinds == {"bcr": ("Backfield", 1, []), "irm": ("IRM acquisition", 1, []), "arm": ("ARM acquisition", 1, []),
-                         "ms_t": ("Ms–T", 1, []), "low_t": ("Low temperature", 1, ["RT-SIRM cycling"]),
+                         "ms_t": ("Ms–T", 2, []), "low_t": ("Low temperature", 1, ["RT-SIRM cycling"]),
                          "lt_other": ("Low-temperature curve", 1, []), "thermo": ("Thermomagnetic curve", 1, ["warming"])}
         assert set(UNREAD) >= {"arm", "lt_other", "thermo"} and not set(UNREAD) & {"bcr", "irm", "ms_t", "low_t"}
 

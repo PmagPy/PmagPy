@@ -194,7 +194,7 @@ ROCK_RULES = [
     ("low_t", "Low temperature", ("LP-FC", "LP-ZFC", "LP-CW-SIRM"),
      {"LP-FC": "FC", "LP-ZFC": "ZFC", "LP-CW-SIRM": "RT-SIRM cycling"}),
     ("chi_t", "Susceptibility", ("LP-X-F", "LP-X-T"), {"LP-X-T": "vs temperature", "LP-X-F": "vs frequency"}),
-    ("ms_t", "Ms–T", ("LP-MST", "LP-IMT"), {}),
+    ("ms_t", "Ms–T", ("LP-MST", "LP-IMT", "LP-MW-I", "LP-MC-I"), {}),
     ("hys", "Hysteresis", ("LP-HYS", "LP-HYS-"), {"LP-HYS-T": "vs temperature", "LP-HYS-M": "minor loops"}),
     # a DC demagnetization of a saturation remanence (LP-IRM-DCD) is a backfield curve
     ("bcr", "Backfield", ("LP-BCR", "LP-BCR-", "LP-IRM-DCD"), {}),
@@ -219,7 +219,7 @@ UNREAD = {
     "lowrie": "not read by Rock magnetism yet (LP-IRM-3D)",
     "chi_h": "not read by Rock magnetism yet",
     "lt_other": "Rock magnetism reads FC, ZFC and RT-SIRM cycling only (LP-FC, LP-ZFC, LP-CW-SIRM)",
-    "thermo": "Rock magnetism reads these only when coded LP-MST or LP-IMT",
+    "thermo": "Rock magnetism reads these only as magnetization in a field (LP-MST, LP-IMT, LP-MW-I, LP-MC-I)",
 }
 #: a curve whose measurements reach above this (kelvin) is not a low-temperature one
 ROOM_TEMPERATURE = 320.0
