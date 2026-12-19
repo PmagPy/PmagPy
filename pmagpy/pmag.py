@@ -8895,6 +8895,29 @@ def _specimen_orientations(specimens):
             for name, rows in sub.groupby('specimen', sort=False)}
 
 
+def _sample_orientations(samples):
+    """
+    sample -> {'azimuth', 'dip', 'bed_dip_direction', 'bed_dip'}: the orientation
+    and the bedding, each pair from the first row of the samples table that gives
+    both (a MagIC 3 table can hold several rows per sample, not all of them
+    oriented); NaN where no row gives the pair
+    """
+    if samples is None or 'sample' not in samples.columns:
+        return {}
+    numbers = pd.DataFrame({'sample': samples['sample'].astype(str)})
+    for column in ('azimuth', 'dip', 'bed_dip_direction', 'bed_dip'):
+        numbers[column] = pd.to_numeric(samples[column], errors='coerce') if column in samples.columns else np.nan
+    out = {}
+    for name, rows in numbers.groupby('sample', sort=False):
+        record = {}
+        for pair in (('azimuth', 'dip'), ('bed_dip_direction', 'bed_dip')):
+            given = rows[rows[list(pair)].notna().all(axis=1)]
+            for column in pair:
+                record[column] = float(given[column].iloc[0]) if len(given) else np.nan
+        out[name] = record
+    return out
+
+
 def aniso_tensor_table(specimens, samples=None, coordinates='s'):
     """
     Every specimen's anisotropy tensor in one coordinate frame, with its
@@ -8906,8 +8929,11 @@ def aniso_tensor_table(specimens, samples=None, coordinates='s'):
     specimen with only a specimen-frame row is rotated (aniso_rotate_s) with
     its own azimuth and dip where its rows of the specimens table give them (a
     piece cut from an oriented sample in its own direction), otherwise with
-    its sample's; the bedding is always the sample's. A specimen that cannot
-    be rotated is left out, as are rows without aniso_s.
+    its sample's; the bedding is always the sample's. A sample's orientation
+    and bedding are each taken from the first of its rows in the samples
+    table that gives them. Rows without aniso_s are left out; a specimen
+    whose tensor cannot be put in the frame is left out with a warning, and
+    is named with the reason in the result's attrs['left_out'].
 
     Parameters
     ----------
@@ -8923,17 +8949,22 @@ def aniso_tensor_table(specimens, samples=None, coordinates='s'):
     DataFrame, one row per specimen: specimen, sample, site, location,
     aniso_type, aniso_s_sigma, aniso_s_n_measurements, coordinates, source
     ('table' for a row in the frame, 'rotated' for one rotated here), s (the
-    six-element array), s11 ... s13, and the aniso_eigenparameters
+    six-element array), s11 ... s13, and the aniso_eigenparameters;
+    attrs['left_out'] is {specimen: why it is not in the frame}
     """
     if coordinates not in ANISO_COORDINATES:
         raise ValueError('coordinates must be one of {}'.format(sorted(ANISO_COORDINATES)))
     columns = (['specimen', 'sample', 'site', 'location', 'aniso_type', 'aniso_s_sigma', 'aniso_s_n_measurements',
                 'coordinates', 'source', 's'] + ANISO_S_ELEMENTS + ANISO_EIGEN_COLUMNS + ANISO_SHAPE_COLUMNS)
     if specimens is None or 'aniso_s' not in specimens.columns:
-        return pd.DataFrame(columns=columns)
+        empty = pd.DataFrame(columns=columns)
+        empty.attrs['left_out'] = {}
+        return empty
     rows = specimens[specimens['aniso_s'].notna() & (specimens['aniso_s'].astype(str).str.strip() != '')].copy()
     if not len(rows):
-        return pd.DataFrame(columns=columns)
+        empty = pd.DataFrame(columns=columns)
+        empty.attrs['left_out'] = {}
+        return empty
     for column in ('sample', 'site', 'location', 'aniso_type', 'aniso_s_sigma', 'aniso_s_n_measurements'):
         if column not in rows.columns:
             rows[column] = np.nan
@@ -8941,16 +8972,12 @@ def aniso_tensor_table(specimens, samples=None, coordinates='s'):
         if 'aniso_tilt_correction' in rows.columns else pd.Series(np.nan, index=rows.index)
     rows['_frame'] = frame.fillna(ANISO_COORDINATES['s'])
 
-    orientation = None
-    if samples is not None and 'sample' in samples.columns:
-        orientation = samples.drop_duplicates('sample').set_index('sample')
-        for column in ('azimuth', 'dip', 'bed_dip_direction', 'bed_dip'):
-            orientation[column] = pd.to_numeric(orientation[column], errors='coerce') \
-                if column in orientation.columns else np.nan
+    sample_orientations = _sample_orientations(samples)
     own_orientations = _specimen_orientations(specimens)
+    unknown = {'azimuth': np.nan, 'dip': np.nan, 'bed_dip_direction': np.nan, 'bed_dip': np.nan}
 
     wanted = ANISO_COORDINATES[coordinates]
-    out = []
+    out, left_out = [], {}
     for specimen, group in rows.groupby('specimen', sort=False):
         in_frame = group[group['_frame'] == wanted]
         if len(in_frame):
@@ -8959,20 +8986,17 @@ def aniso_tensor_table(specimens, samples=None, coordinates='s'):
         else:
             own = group[group['_frame'] == ANISO_COORDINATES['s']]
             if coordinates == 's' or not len(own):
+                left_out[specimen] = ('no tensor in {} coordinates, and none in specimen coordinates to rotate'
+                                      .format(ANISO_COORDINATE_NAMES[coordinates]))
                 continue
             row = own.iloc[0]
-            if orientation is not None and row['sample'] in orientation.index:
-                o = orientation.loc[row['sample']]
-                azimuth, dip, bed_dip_direction, bed_dip = o['azimuth'], o['dip'], o['bed_dip_direction'], o['bed_dip']
-            elif str(specimen) in own_orientations:
-                azimuth = dip = bed_dip_direction = bed_dip = np.nan
-            else:
-                continue
-            azimuth, dip = own_orientations.get(str(specimen), (azimuth, dip))
+            o = sample_orientations.get(str(row['sample']), unknown)
+            azimuth, dip = own_orientations.get(str(specimen), (o['azimuth'], o['dip']))
             try:
-                s = aniso_rotate_s(aniso_parse_s(row['aniso_s']), azimuth, dip, bed_dip_direction, bed_dip,
-                                   coordinates=coordinates)
-            except ValueError:
+                s = aniso_rotate_s(aniso_parse_s(row['aniso_s']), azimuth, dip, o['bed_dip_direction'],
+                                   o['bed_dip'], coordinates=coordinates)
+            except ValueError as ex:
+                left_out[specimen] = str(ex)
                 continue
             source = 'rotated'
         record = {'specimen': specimen, 'sample': row['sample'], 'site': row['site'], 'location': row['location'],
@@ -8983,7 +9007,13 @@ def aniso_tensor_table(specimens, samples=None, coordinates='s'):
         record.update(dict(zip(ANISO_S_ELEMENTS, s)))
         record.update(aniso_eigenparameters(s))
         out.append(record)
-    return pd.DataFrame(out, columns=columns)
+    if left_out:
+        warnings.warn('{} specimen(s) left out of the {} tensors: {}'.format(
+            len(left_out), ANISO_COORDINATE_NAMES[coordinates],
+            '; '.join('{} ({})'.format(name, why) for name, why in left_out.items())))
+    table = pd.DataFrame(out, columns=columns)
+    table.attrs['left_out'] = left_out
+    return table
 
 
 def aniso_degrees_of_freedom(n_measurements, aniso_type=''):
@@ -9369,7 +9399,8 @@ def aniso_add_tensors_to_specimens_table(specimens, tensors, samples=None):
     Put reduced tensors (aniso_reduce_measurements) on a specimens table.
 
     A specimen's row that already carries a tensor of the same aniso_type in
-    specimen coordinates is replaced (its tensor columns cleared first); a
+    specimen coordinates (aniso_tilt_correction -1, or blank, as
+    aniso_tensor_table reads it) is replaced (its tensor columns cleared first); a
     specimen with rows but no such tensor gets a row of its own, copying the
     sample of its first row; a specimen the table does not know gets a new
     row with the sample the tensors carry or, failing that, the one samples
@@ -9393,9 +9424,14 @@ def aniso_add_tensors_to_specimens_table(specimens, tensors, samples=None):
                   if k not in ('specimen', 'sample') and not (isinstance(v, float) and np.isnan(v))}
         name = str(tensor['specimen'])
         mine = table[table['specimen'].astype(str) == name]
-        frame = pd.to_numeric(mine['aniso_tilt_correction'], errors='coerce') if len(mine) else pd.Series(dtype=float)
-        same = mine[(mine['aniso_type'].astype(str) == str(record['aniso_type'])) & (frame == -1)] if len(mine) \
-            else mine
+        if len(mine):
+            # a tensor row without a frame is in specimen coordinates, as aniso_tensor_table reads it
+            frame = pd.to_numeric(mine['aniso_tilt_correction'], errors='coerce')
+            has_tensor = mine['aniso_s'].notna() & (mine['aniso_s'].astype(str).str.strip() != '')
+            specimen_frame = (frame == ANISO_COORDINATES['s']) | (frame.isna() & has_tensor)
+            same = mine[(mine['aniso_type'].astype(str) == str(record['aniso_type'])) & specimen_frame]
+        else:
+            same = mine
         if len(same):
             index = same.index[0]
             for column in ANISO_TENSOR_COLUMNS:
