@@ -1697,7 +1697,7 @@ class TestInspect:
         assert list(view.net.src.data["x"]) != before
         view.next_btn.clicks += 1
         assert view.specimen.value == "28E2B"
-        view.keys.key, view.keys.n = "ArrowLeft", view.keys.n + 1
+        view.keys.press("ArrowLeft")
         assert view.specimen.value == "28E1A"
         view.logger.clicked = {"row": 4, "button": "left", "n": 1}
         assert view.selected == 4 and all(len(p.mark_src.data["x"]) for p in (view.zij, view.net, view.decay))

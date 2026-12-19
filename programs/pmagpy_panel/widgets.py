@@ -789,37 +789,91 @@ class FileDrop(JSComponent):
 
 
 class Hotkeys(JSComponent):
-    """Invisible component forwarding key presses to Python (not while typing in a field).
+    """Invisible component sending key presses to ``on_key``, each press a message of its own.
 
-    ``keys`` names the ones it takes; by default the arrows (← → specimens,
-    ↑ ↓ the selected row) and [ ] { } (fit bounds).
+    ``keys`` names the ones taken: ``KeyboardEvent.key`` values (by default ← → ↑ ↓
+    and ``[ ] { }``; ``Escape`` and others when asked for) and ``"undo"`` and
+    ``"redo"``, which stand for Ctrl/⌘+Z and Ctrl/⌘+Shift+Z or Ctrl+Y. A key
+    taken is the application's: the browser's own handling of it is suppressed.
+
+    Nothing is taken while typing in a field (an ``<input>``, a ``<textarea>``,
+    editable text), whose own keys, undo included, stay the field's. A list
+    (``<select>``) with the focus keeps the arrows, which move its choice; the
+    other keys still reach the application. Other Ctrl, ⌘ and Alt combinations
+    are left to the browser.
+
+    Presses are not merged: each is sent to Python as it happens and handled
+    in order, so ten presses of → in quick succession step ten times (a
+    property changed per press would merge presses closer together than a
+    round trip to Python). ``on_key`` is called with the key's name;
+    ``handled`` counts the presses handled.
+
+    The listener is the page's (``document``), whatever has the focus. One is
+    kept per component, however often it is drawn, and it goes when the
+    component leaves the page; set ``keys`` to ``[]`` to have the browser's
+    keys back while the component stays.
     """
 
-    keys = param.List(default=["ArrowRight", "ArrowLeft", "ArrowUp", "ArrowDown", "[", "]", "{", "}"],
-                      doc="the key values (KeyboardEvent.key) forwarded; the browser's own handling is suppressed")
-    key = param.String(default="")
-    n = param.Integer(default=0, doc="incremented on every accepted key press")
+    keys = param.List(default=["ArrowRight", "ArrowLeft", "ArrowUp", "ArrowDown", "[", "]", "{", "}", "undo", "redo"],
+                      doc="the keys taken: KeyboardEvent.key values, and 'undo'/'redo' for the modifier shortcuts")
+    handled = param.Integer(default=0, doc="incremented after each key press has been handled")
 
     _esm = """
-    export function render({ model }) {
+    export function render({ model, view }) {
       const el = document.createElement('span');
-      const editing = (e) => {
-        const t = (e.composedPath && e.composedPath()[0]) || e.target;
-        const tag = t && t.tagName;
-        return ['INPUT', 'SELECT', 'TEXTAREA'].includes(tag) || (t && t.isContentEditable);
-      };
-      document.addEventListener('keydown', (e) => {
-        if (editing(e) || e.metaKey || e.ctrlKey || e.altKey) return;
-        if (model.keys.includes(e.key)) {
-          e.preventDefault();
-          model.key = e.key;
-          model.n = model.n + 1;
+      const target = (e) => (e.composedPath && e.composedPath()[0]) || e.target;
+      const typing = (t) => !!t && (['INPUT', 'TEXTAREA'].includes(t.tagName) || t.isContentEditable);
+      const ARROWS = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'];
+      const handler = (e) => {
+        if (e.altKey || e.isComposing) return;
+        const t = target(e);
+        if (typing(t)) return;
+        let key = null;
+        if (e.metaKey || e.ctrlKey) {
+          const k = (e.key || '').toLowerCase();
+          if (k === 'z') key = e.shiftKey ? 'redo' : 'undo';
+          else if (k === 'y' && e.ctrlKey) key = 'redo';
+        } else {
+          if (ARROWS.includes(e.key) && t && t.tagName === 'SELECT') return;   // a list moves its own choice
+          key = e.key;
         }
+        if (key === null || !model.keys.includes(key)) return;
+        e.preventDefault();
+        model.send_msg({ key });
+      };
+      // one listener per component, however often it is drawn
+      const id = view.model.id;
+      const listening = window.__pmagpyHotkeys || (window.__pmagpyHotkeys = new Map());
+      if (listening.has(id)) document.removeEventListener('keydown', listening.get(id));
+      listening.set(id, handler);
+      document.addEventListener('keydown', handler);
+      model.on('remove', () => {
+        if (listening.get(id) !== handler) return;
+        document.removeEventListener('keydown', handler);
+        listening.delete(id);
       });
       return el;
     }
     """
 
+    def __init__(self, on_key: Callable[[str], object], **params):
+        params.setdefault("width", 0)
+        params.setdefault("height", 0)
+        params.setdefault("margin", 0)
+        super().__init__(**params)
+        self._on_key = on_key
+
+    def _handle_msg(self, data: dict) -> None:
+        key = data.get("key") if isinstance(data, dict) else None
+        if key:
+            try:
+                self._on_key(str(key))
+            finally:
+                self.handled += 1
+
+    def press(self, key: str) -> None:
+        """Handle ``key`` as if it had been pressed (tests)."""
+        self._handle_msg({"key": key})
 
 
 class TileCanvas(JSComponent):

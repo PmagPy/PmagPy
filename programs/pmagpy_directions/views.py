@@ -22,7 +22,7 @@ from pmagpy_panel.logger import StepLogger, step_rows, valid_widths
 from pmagpy_panel import code, tiling
 from . import showcode
 from pmagpy_panel.widgets import HeightSplitter, Hotkeys, LayoutHold, TileCanvas
-from pmagpy_panel.window import ShortcutKeys, WindowRoom
+from pmagpy_panel.window import WindowRoom
 from .plots import DirectionsPlot, PoleMapPlot
 from .session import REDO_NAME, AUTOSAVE_NAME, LAYOUT_FILE, RECENT_FILE, Session, env
 from pmagpy_panel import runtime, shell
@@ -545,8 +545,9 @@ class SpecimenView:
         self.logger_room.param.watch(self._on_logger_room, "room")
         self.logger.param.watch(self._on_logger_click, "clicked")
         self.logger.param.watch(lambda e: self._save_layout(), "widths")
-        self.hotkeys = Hotkeys(width=0, height=0, margin=0)
-        self.hotkeys.param.watch(self._on_hotkey, "n")
+        # ← → specimens, ↑ ↓ the selected row, [ ] { } bounds; Ctrl+Z / ⌘Z undo, with Shift (or Ctrl+Y)
+        # redo: anywhere on the page but in a text field
+        self.hotkeys = Hotkeys(self._on_key)
         same = dict(stylesheets=[INPUT_CSS])
         # (widths that keep the row on one line in a laptop's window)
         self.fit_type_sel = pn.widgets.Select(name="Fit type", options=FIT_OPTIONS, value="DE-BFL", width=165, **same)
@@ -561,9 +562,6 @@ class SpecimenView:
         self.add_btn.on_click(self._new_fit)
         self.del_btn.on_click(lambda e: s.delete_current())
         self.undo_btn = undo_button(session, margin=(22, 5, 5, 5))
-        # Ctrl+Z / ⌘Z undo, with Shift (or Ctrl+Y) redo: anywhere on the page but in a text field
-        self.shortcuts = ShortcutKeys(keys=["z", "y"], width=0, height=0, margin=0)
-        self.shortcuts.param.watch(self._on_shortcut, "n")
         # live edits of the selected fit
         self.tmin_sel.param.watch(self._on_bound_widget, "value")
         self.tmax_sel.param.watch(self._on_bound_widget, "value")
@@ -889,14 +887,11 @@ class SpecimenView:
             name, color = self.s.current.name, event.new
             next_tick(lambda: self.s.set_color(name, color))
 
-    def _on_shortcut(self, event):
-        key = self.shortcuts.key
-        next_tick(self.s.redo if key in ("Z", "y", "Y") else self.s.undo)
-
-    def _on_hotkey(self, event):
-        key = self.hotkeys.key
+    def _on_key(self, key: str) -> None:
         cur = self.s.current
-        if key == "ArrowRight":
+        if key in ("undo", "redo"):
+            next_tick(self.s.undo if key == "undo" else self.s.redo)
+        elif key == "ArrowRight":
             self.s.step_specimen(+1)
         elif key == "ArrowLeft":
             self.s.step_specimen(-1)

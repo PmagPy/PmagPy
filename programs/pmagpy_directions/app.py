@@ -53,7 +53,7 @@ def build_body(session: Session) -> shell.Body:
     notice = AnchoredLinesNotice(session)
     differences = stored_differences_notice(session)
     # min-width 0: not as wide as the notice's two buttons, hidden or not, in a narrow window
-    main = pn.Column(specimen.hotkeys, specimen.shortcuts, notice.panel(), differences.panel(), tabs, margin=0, sizing_mode="stretch_both",
+    main = pn.Column(specimen.hotkeys, notice.panel(), differences.panel(), tabs, margin=0, sizing_mode="stretch_both",
                      styles={"min-width": "0"})
     # a notice shown or answered above the tabs moves the plots: they are fitted to the window again
     for above in (notice.panel(), differences.panel()):

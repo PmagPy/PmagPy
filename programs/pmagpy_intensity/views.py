@@ -376,7 +376,7 @@ class DataView(DirectoryChooser):
 # ---------------------------------------------------------------------------
 class EditHistoryBar:
     """Undo and Redo for every edit of an interpretation, a flag or a correction, in any tab, and what the
-    last edit was. Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z do the same (:class:`~.keys.EditKeys`)."""
+    last edit was. Ctrl/Cmd+Z, and Ctrl/Cmd+Shift+Z or Ctrl+Y, do the same (:class:`pmagpy_panel.widgets.Hotkeys`)."""
 
     def __init__(self, session: Session):
         self.s = session
@@ -748,7 +748,7 @@ class SpecimenView:
         self.copy_msg.object = f'<div style="{MUTED_STYLE}">{text}</div>'
 
     def on_key(self, key: str) -> None:
-        """A key press from the page (:class:`EditKeys`): bounds and Esc, while this tab is shown."""
+        """A key press from the page (:class:`~pmagpy_panel.widgets.Hotkeys`): bounds and Esc, on this tab."""
         if not self.active:
             return
         if key == "Escape":

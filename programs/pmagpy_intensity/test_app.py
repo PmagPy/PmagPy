@@ -469,8 +469,8 @@ class TestSpecimenView:
         session = Session(src, out)
         view = SpecimenView(session)
         from pmagpy_intensity.app import key_handler
-        from pmagpy_intensity.keys import EditKeys
-        keys = EditKeys(key_handler(session, view))
+        from pmagpy_panel.widgets import Hotkeys
+        keys = Hotkeys(key_handler(session, view))
         session.set_bounds(2, 8)
         keys.press("]")
         assert session.bounds() == (3, 8)

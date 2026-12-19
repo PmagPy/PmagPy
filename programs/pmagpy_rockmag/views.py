@@ -1653,8 +1653,7 @@ class HysteresisTab:
         self.choice = pn.widgets.RadioButtonGroup(options={label: key for key, label in self.CHOICES}, value="hys",
                                                   margin=(6, 10, 4, 10), **CHOICE)
         self.area = pn.Column(self.panels["hys"], sizing_mode="stretch_width", margin=0)
-        self.hotkeys = Hotkeys(keys=["ArrowLeft", "ArrowRight"], width=0, height=0, margin=0)
-        self.hotkeys.param.watch(lambda e: loop.stepper.on_key(self.hotkeys.key), "n")
+        self.hotkeys = Hotkeys(lambda key: loop.stepper.on_key(key), keys=["ArrowLeft", "ArrowRight"])
         self.choice.param.watch(self._on_choice, "value")
         study = self.views["hys_study"]
         # the study's table and Day plot follow the options of the one-loop view
@@ -2009,8 +2008,8 @@ class BackfieldTab:
         self.choice = pn.widgets.RadioButtonGroup(options={label: key for key, label in self.CHOICES}, value="bcr",
                                                   margin=(6, 10, 4, 10), **CHOICE)
         self.area = pn.Column(self.panels["bcr"], sizing_mode="stretch_width", margin=0)
-        self.hotkeys = Hotkeys(keys=["ArrowLeft", "ArrowRight"], width=0, height=0, margin=0)
-        self.hotkeys.param.watch(lambda e: self.views[self.choice.value].stepper.on_key(self.hotkeys.key), "n")
+        self.hotkeys = Hotkeys(lambda key: self.views[self.choice.value].stepper.on_key(key),
+                               keys=["ArrowLeft", "ArrowRight"])
         self.choice.param.watch(lambda e: setattr(self.area, "objects", [self.panels[e.new]]), "value")
         self.s.param.watch(lambda e: self.follow_data(), "directory")
         self.follow_data()
