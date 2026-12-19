@@ -444,9 +444,9 @@ class TestHysteresisView:
         assert "· M<sub>s</sub> from the linear high-field fit" in view.quality.object
         # which fit gave Ms, and both estimates
         assert r["hf_fit"] == "linear" and r["Ms_linear"] == r["Ms"] and np.isfinite(r["Ms_nonlinear"])
-        assert "<b>M<sub>s</sub>, linear high-field fit (reported)</b>" in view.result.object
-        assert "M<sub>s</sub>, approach-to-saturation fit</td>" in view.result.object and "(95%: " in view.result.object
-        assert "M<sub>s</sub> reported from the linear high-field fit (the loop is saturated)" in view.result.object
+        assert "<b>M<sub>s</sub>, linear high-field fit (reported)</b>" in view.quality.object
+        assert "M<sub>s</sub>, approach-to-saturation fit<br>" in view.quality.object and "(95%: " in view.quality.object
+        assert "M<sub>s</sub> reported from the linear high-field fit (the loop is saturated)" in view.quality.object
         assert view.figure is r["plot"] and view.plot.object is view.figure
         lines = after_preamble(view.code.text)
         assert lines == [f"experiment = rmag.experiment_selection(measurements, '{ECMB_LOOP}')",
@@ -494,8 +494,8 @@ class TestHysteresisView:
         assert view.results["Bc"] == pytest.approx(legacy_bc, rel=0.05)     # the centering protocols agree here
         # forced, the approach-to-saturation fit gives Ms and the linear one is kept beside it
         assert view.results["hf_fit"] == "inverse_field" and view.results["Ms_nonlinear"] == view.results["Ms"]
-        assert "<b>M<sub>s</sub>, approach-to-saturation fit (reported)</b>" in view.result.object
-        assert "from 70% of the peak field" in view.result.object
+        assert "<b>M<sub>s</sub>, approach-to-saturation fit (reported)</b>" in view.quality.object
+        assert "from 70% of the peak field" in view.quality.object
         view.set_parameters(centering_protocol="legacy", NL_fit=False, fit_linear_loop=False)
         assert view.code.text.splitlines()[-3].endswith("'NED1-5c')")
 

@@ -289,7 +289,7 @@ class VerweyView(FitsRoom):
         self.s = as_session(session)
         self.specimen = pn.widgets.Select(name="Specimen", options=[], width=320)
         self.method = pn.widgets.RadioButtonGroup(name="Curve", options={v: k for k, v in VERWEY_METHODS.items()},
-                                                  **CHOICE, margin=(24, 5, 0, 10))
+                                                  **CHOICE, width=140, sizing_mode="fixed", margin=(24, 5, 0, 10))
         self.background = pn.widgets.RangeSlider(name="Background fit range (K)", start=0, end=300, step=1,
                                                  value=VERWEY_DEFAULTS["background"], width=300)
         self.excluded = pn.widgets.RangeSlider(name="Excluded from the fit (K)", start=0, end=300, step=1,
@@ -463,8 +463,8 @@ class VerweyView(FitsRoom):
 
     # ----- layout -------------------------------------------------------------
     def panel(self) -> pn.Column:
-        return pn.Column(pn.FlexBox(self.specimen, self.method, self.reset_btn),
-                         pn.FlexBox(self.background, self.excluded, self.poly_deg),
+        return pn.Column(pn.FlexBox(self.specimen, self.method),
+                         pn.FlexBox(self.background, self.excluded, self.poly_deg, self.reset_btn),
                          self.result, self.room, self.plot, self.save.panel(), self.code.panel(),
                          sizing_mode="stretch_width")
 
@@ -600,6 +600,8 @@ class GoethiteView(FitsRoom):
 
 
 # ----------------------------------------------------------------------------- AC susceptibility
+ALL_FREQUENCIES = -1.0
+"""The frequency picker's "all" (a Select shows no label for a None value)."""
 class AcSusceptibilityView(FitsRoom):
     """In-phase and quadrature AC susceptibility against temperature: ``rockmag.plot_mpms_ac``.
 
@@ -610,12 +612,14 @@ class AcSusceptibilityView(FitsRoom):
     TYPE = "mpms_ac"
     PHASES = {"in phase": "in", "out of phase": "out", "both": "both"}
 
+
     def __init__(self, session):
         self.s = as_session(session)
         self.experiment = pn.widgets.Select(name="Experiment", options={}, width=420)
         self.phase = pn.widgets.RadioButtonGroup(name="Phase", options=self.PHASES, value="in", **CHOICE,
                                                  margin=(24, 5, 0, 10))
-        self.frequency = pn.widgets.Select(name="Frequency", options={"all": None}, value=None, width=140)
+        self.frequency = pn.widgets.Select(name="Frequency", options={"all": ALL_FREQUENCIES}, value=ALL_FREQUENCIES,
+                                           width=140)
         self.plot = pn.pane.Bokeh(sizing_mode="stretch_width", min_width=PLOT_MIN_WIDTH)
         self.code = code.CodePane()
         self.figure = None
@@ -646,9 +650,9 @@ class AcSusceptibilityView(FitsRoom):
             self.s.specimen = exps.loc[exps["experiment"] == exp, "specimen"].iloc[0]
             freqs = sorted(self.data()["meas_freq"].dropna().unique().tolist())
             before = self.frequency.value
-            self.frequency.options = {"all": None, **{f"{f:g} Hz": f for f in freqs}}
+            self.frequency.options = {"all": ALL_FREQUENCIES, **{f"{f:g} Hz": f for f in freqs}}
             if self.frequency.value not in freqs:
-                self.frequency.value = None
+                self.frequency.value = ALL_FREQUENCIES
             if self.frequency.value != before:
                 return                                                    # the change refreshed
         self.refresh()
@@ -673,7 +677,7 @@ class AcSusceptibilityView(FitsRoom):
             self.code.set(preamble(self.s))
             return
         kwargs = dict(phase=self.phase.value, interactive=True, return_figure=True, show_plot=False)
-        if self.frequency.value is not None:
+        if self.frequency.value != ALL_FREQUENCIES:
             kwargs["frequency"] = self.frequency.value
         figure = rockmag.plot_mpms_ac(experiment, **kwargs)
         for fig in figure.children:
@@ -821,8 +825,8 @@ class ChiTView(ThermomagView):
 
     def __init__(self, session):
         super().__init__(session)
-        self.derivative = pn.widgets.Checkbox(name="derivative", value=True, margin=(28, 5, 0, 10))
-        self.inverse = pn.widgets.Checkbox(name="reciprocal", value=False, margin=(28, 5, 0, 10))
+        self.derivative = pn.widgets.Checkbox(name="derivative", value=True, width=100, margin=(28, 5, 0, 10))
+        self.inverse = pn.widgets.Checkbox(name="reciprocal", value=False, width=100, margin=(28, 5, 0, 10))
         self.plot = pn.pane.Bokeh(sizing_mode="stretch_width", min_width=PLOT_MIN_WIDTH)
         self.derivative.param.watch(self._changed, "value")
         self.inverse.param.watch(self._changed, "value")
@@ -866,6 +870,8 @@ CURIE_DEFAULTS = {"susceptibility": ("inflection", "max_curvature", "inverse_sus
                   "magnetization": ("inflection", "max_curvature", "two_tangent", "landau")}
 """The function's own default method sets per data type; Ms² extrapolation is magnetization-only."""
 BRANCHES = ("heating", "cooling")
+CURIE_TABLE_WIDTH = 400
+"""The estimates table beside the Curie plot."""
 CURIE_WINDOWS = {"derivative": ("derivative range", ("inflection", "max_curvature"), "t_range", (0.0, 1.0)),
                  "inverse_susceptibility": ("Curie–Weiss fit range", ("inverse_susceptibility",), "fit_range", (0.8, 1.0)),
                  "ms_squared_extrapolation": ("Ms² fit range", ("ms_squared_extrapolation",), "fit_range", (0.6, 1.0)),
@@ -1056,37 +1062,50 @@ class CurieView(ThermomagView):
                                                                     branch=branch))],
                         self.code.text.splitlines())
 
-    def fit(self, figure, width: int, height: int) -> None:
-        """The panels one over the other, each at least 230 px tall (the pane scrolls below that)."""
-        fit_matplotlib(self.plot, figure, width, max(height, 230 * len(figure.axes)))
-
     @staticmethod
     def _panels(methods) -> int:
         return 1 + int(bool({"inflection", "max_curvature"} & set(methods))) + int("inverse_susceptibility" in methods)
 
     def _table_html(self) -> str:
+        """The estimates (a ⚠ where the function warns), the warnings, then what each method is, once."""
         unit = "°C" if self.temp_unit.value == "C" else "K"
-        rows = []
+        rows, warned, described = [], [], {}
         for r in self.estimates.itertuples():
             if np.isfinite(r.curie_temp):
                 value = f"{r.curie_temp:.1f}" + (f" ± {r.curie_temp_stderr:.1f}" if np.isfinite(r.curie_temp_stderr) else "")
             else:
                 value = "—"
-            rows.append(f"<tr><td>{r.branch}</td><td>{CURIE_METHODS.get(r.method, r.method)}</td>"
-                        f'<td style="text-align:right;font-variant-numeric:tabular-nums">{value}</td>'
-                        f'<td style="{MUTED_STYLE}">{r.notes}</td></tr>')
-        head = (f"<tr><th>branch</th><th>method</th><th style='text-align:right'>T<sub>C</sub> ({unit})</th>"
-                f"<th>note</th></tr>")
+            method = CURIE_METHODS.get(r.method, r.method)
+            warning = str(getattr(r, "warning", "") or "")
+            notes = str(r.notes or "")
+            described.setdefault(method, notes[len(warning):].lstrip(". ") if warning and notes.startswith(warning)
+                                 else notes)
+            flag = ""
+            if warning:
+                warned.append(f"<li>{r.branch}, {html.escape(method)}: {html.escape(warning)}</li>")
+                flag = f'<span title="{html.escape(warning)}" style="color:#b45309">⚠</span>'
+            rows.append(f"<tr><td>{r.branch}</td><td>{html.escape(method)}</td>"
+                        f'<td style="text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap">{value}</td>'
+                        f"<td>{flag}</td></tr>")
+        head = f"<tr><th>branch</th><th>method</th><th style='text-align:right'>T<sub>C</sub> ({unit})</th><th></th></tr>"
+        small = f"{MUTED_STYLE};font-size:12px;margin:4px 0 0 0;padding-left:16px"
+        warnings_html = f'<ul style="{small}">{"".join(warned)}</ul>' if warned else ""
+        methods_html = "".join(f"<div><b>{html.escape(m)}</b>: {html.escape(d)}</div>" for m, d in described.items() if d)
         return ('<table style="border-collapse:collapse;font-size:13px;margin:6px 0">'
                 '<style>.curie td,.curie th{padding:3px 12px 3px 0;vertical-align:top;border-bottom:1px solid #eee}</style>'
-                f'<tbody class="curie">{head}{"".join(rows)}</tbody></table>')
+                f'<tbody class="curie">{head}{"".join(rows)}</tbody></table>' + warnings_html
+                + f'<div style="{MUTED_STYLE};font-size:12px;margin-top:8px">{methods_html}</div>')
+
+    def fit(self, figure, width: int, height: int) -> None:
+        """The panels one over the other beside the table, each at least 230 px tall (the pane scrolls below that)."""
+        fit_matplotlib(self.plot, figure, max(360, width - CURIE_TABLE_WIDTH - 20), max(height, 230 * len(figure.axes)))
 
     def panel(self) -> pn.Column:
         label = lambda text: pn.pane.HTML(f'<div style="{SECTION_STYLE}">{text}</div>', width=80, margin=(12, 0, 0, 0))
+        side = pn.Column(self.table, self.chosen, self.save.panel(), width=CURIE_TABLE_WIDTH, margin=(0, 0, 0, 10))
         return pn.Column(self.controls(), pn.FlexBox(label("Methods"), self.methods), pn.FlexBox(label("Branches"), self.branches),
                          pn.FlexBox(label("Windows"), *self.windows.values(), self.min_chi),
-                         self.table, self.room, self.plot, pn.Row(self.chosen, self.save.panel(), align="end"),
-                         self.code.panel(),
+                         self.room, pn.Row(self.plot, side), self.code.panel(),
                          sizing_mode="stretch_width")
 
 
@@ -1362,8 +1381,9 @@ class HysteresisView(FitsRoom):
             self.style_loop(figure)
         self.show(figure)
         self.fit_linear.visible = bool(self.results.get("loop_is_linear")) or bool(self.fit_linear.value)
-        self.result.object = self._result_html(MAGNETIZATION_COLUMNS[column], caught)
-        self.quality.object = self._quality_html()
+        unit = MAGNETIZATION_COLUMNS[column]
+        self.result.object = self._result_html(unit)
+        self.quality.object = self._ms_html(unit) + self._quality_html() + self._warnings_html(caught)
         self.code.set(preamble(self.s) + [
             code.assign("experiment", code.call("rmag.experiment_selection", code.Name("measurements"), self.experiment.value)),
             code.assign("results", code.call("rmag.process_hyst_loop", code.Name(f"experiment['{HYST_FIELD}']"),
@@ -1431,12 +1451,13 @@ class HysteresisView(FitsRoom):
             return f"{value:.3g} {chi_unit}".rstrip()
         return f"{value:.3f}"
 
-    def _result_html(self, unit, caught) -> str:
+    def _result_html(self, unit) -> str:
+        """The parameters, and what the decision tree did with a linear or open loop."""
         r = self.results
         items = [(label, self._value(kind, r.get(name), unit)) for name, label, kind in HYST_PARAMETERS]
         if all(np.isfinite(r.get(k, np.nan)) for k in ("Mr", "Ms")) and r["Ms"]:
             items.insert(2, ("M<sub>r</sub>/M<sub>s</sub>", f"{r['Mr'] / r['Ms']:.3f}"))
-        html = kpi(items) + self._ms_html(unit)
+        html = kpi(items)
         if r["loop_is_linear"] and not self.fit_linear.value:
             html += muted("the loop is statistically linear (paramagnetic or diamagnetic material dominates): only "
                           f"χ<sub>HF</sub> from the whole-loop regression is reported. Check <i>{FIT_LINEAR_LABEL}</i> "
@@ -1447,10 +1468,15 @@ class HysteresisView(FitsRoom):
         elif r.get("closure_state") == "open":
             html += muted("the loop remains open at the highest fields: M<sub>s</sub>, B<sub>c</sub> and "
                           "χ<sub>HF</sub> come from a high-field fit biased by the unsaturated fraction")
-        for w in caught:
-            if issubclass(w.category, RuntimeWarning) and "remains open" not in str(w.message):
-                html += muted(str(w.message))
         return html
+
+    @staticmethod
+    def _warnings_html(caught) -> str:
+        """What the processing warned about, under the data quality it bears on."""
+        notes = [str(w.message) for w in caught
+                 if issubclass(w.category, RuntimeWarning) and "remains open" not in str(w.message)]
+        return "".join(f'<div style="{MUTED_STYLE};font-size:12px;margin-top:6px">{html.escape(n)}</div>'
+                       for n in dict.fromkeys(notes))
 
     def _ms_html(self, unit) -> str:
         """Which fit gave M<sub>s</sub>, and both estimates: the approach-to-saturation fit (with its
@@ -1470,15 +1496,16 @@ class HysteresisView(FitsRoom):
                     "not linear)" if fit == "inverse_field" else "linear high-field fit (the loop is saturated)")
         rows = [("approach-to-saturation fit", nonlinear, fit == "inverse_field"),
                 ("linear high-field fit", linear, fit == "linear")]
-        cells = "".join(f'<tr><td>{"<b>" if bold else ""}M<sub>s</sub>, {name}{" (reported)" if bold else ""}'
-                        f'{"</b>" if bold else ""}</td><td style="padding-left:12px">{text}</td></tr>'
+        cells = "".join(f'<div style="margin-top:4px">{"<b>" if bold else ""}M<sub>s</sub>, {name}'
+                        f'{" (reported)" if bold else ""}{"</b>" if bold else ""}<br>{text}</div>'
                         for name, text, bold in rows)
         ms_nl, ms_lin = r.get("Ms_nonlinear", np.nan), r.get("Ms_linear", np.nan)
         diff = (f"; the approach-to-saturation M<sub>s</sub> is {100 * (ms_nl / ms_lin - 1):+.1f}% of the linear one"
                 if np.isfinite(ms_nl) and np.isfinite(ms_lin) and ms_lin else "")
-        return (f'<table style="border-collapse:collapse;font-size:13px;margin:4px 0">{cells}</table>'
-                + muted(f"M<sub>s</sub> reported from the {reported}{diff}. Both are written to the specimen's "
-                        "description (Ms_method, Ms_linear, Ms_nonlinear)."))
+        return (f'<div style="font-size:13px;margin:0 0 4px 0">{cells}</div>'
+                + f'<div style="{MUTED_STYLE};font-size:12px;margin-bottom:10px">M<sub>s</sub> reported from the '
+                f"{reported}{diff}. Both are written to the specimen's description (Ms_method, Ms_linear, "
+                "Ms_nonlinear).</div>")
 
     def _quality_html(self) -> str:
         r = self.results
@@ -1503,7 +1530,8 @@ class HysteresisView(FitsRoom):
 
     # ----- layout -------------------------------------------------------------
     def panel(self) -> pn.Column:
-        centering = pn.Column(pn.pane.HTML(muted("Centering"), margin=(0, 0, 0, 10)), self.centering, margin=0)
+        centering = pn.Column(pn.pane.HTML(muted("Centering"), margin=(0, 0, 0, 10)), self.centering, margin=0,
+                              width=170)
         self.centering.margin = (0, 5, 0, 10)
         return pn.Column(pn.FlexBox(self.experiment, *self.stepper.buttons(), centering, self.nl_fit, self.fit_linear),
                          self.result, self.room, pn.FlexBox(self.plot, self.quality), self.save.panel(),
@@ -1998,8 +2026,10 @@ class BackfieldView(FitsRoom, BackfieldBase):
                                y_axis_units=MAGNETIZATION_COLUMNS[column])
         figure = rockmag.plot_backfield_data(self.processed, **{**plot_kwargs, "Bcr": self.Bcr},
                                              figsize=(5, 7.5), return_figure=True, show_plot=False)
-        # the function stacks its three panels; side by side they share the room as squares
-        figure.children = [(fig, 0, i) for i, (fig, *_) in enumerate(figure.children)]
+        # the function stacks its three panels: the raw and processed curves go one over the other, and the
+        # coercivity spectrum beside them, as tall as both
+        (raw, *_), (processed, *_), (spectrum, *_) = figure.children
+        figure.children = [(raw, 0, 0), (processed, 1, 0), (spectrum, 0, 1, 2, 2)]
         for fig, *_ in figure.children:
             style_figure(fig)
         self.show(figure)
@@ -2027,6 +2057,7 @@ class BackfieldView(FitsRoom, BackfieldBase):
                          sizing_mode="stretch_width")
 
     def fit(self, figure, width: int, height: int) -> None:
+        """The curves in the first column, the spectrum in the other two: no cell taller than wide."""
         fit_bokeh_grid(figure, width, height, max_aspect=1.0)
 
 
@@ -2612,8 +2643,9 @@ class ForcView(FitsRoom):
 
     def panel(self) -> pn.Column:
         return pn.Column(pn.FlexBox(self.experiment, self.smoothing, self.smooth_strength, self.preset, self.smoothing_factor),
-                         pn.FlexBox(self.Bc_max, self.Bu_max, pn.pane.HTML(muted("color scale"), margin=(28, 0, 0, 10)),
-                                self.color_scale, self.show_contours, self.do_regrid),
+                         pn.FlexBox(self.Bc_max, self.Bu_max,
+                                    pn.pane.HTML(muted("color scale"), width=75, margin=(30, 0, 0, 10)),
+                                    self.color_scale, self.show_contours, self.do_regrid),
                          self.result, self.room, pn.Row(self.curves, self.plot), self.code.panel(),
                          sizing_mode="stretch_width")
 
