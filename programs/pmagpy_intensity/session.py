@@ -434,6 +434,8 @@ class Session(param.Parameterized):
             return
         last = self.arai.n - 1
         imin, imax = sorted((max(0, min(int(imin), last)), max(0, min(int(imax), last))))
+        if self.bounds() == (imin, imax):
+            return                              # the fit it has: nothing changes
         edit = self.begin_edit([self.specimen], self._bounds_label(imin, imax), self.specimen)
         self.data.set_interpretation(self.specimen, imin, imax)
         self.end_edit(edit)

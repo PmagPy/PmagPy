@@ -970,6 +970,9 @@ class InterpretationsView(LazyView):
     COLUMNS = ["specimen", "B (µT)", "± µT", "verdict", "why", "flag", "origin", "Tmin", "Tmax", "n",
                "β", "FRAC", "k′", "MAD", "DANG", "SCAT", "uncorrected", "corrections", "sample", "site"]
     WIDTHS = {"why": 240, "origin": 130}
+    #: where each interpretation came from, in the table's few words (Session.provenance kinds)
+    ORIGIN_SHORT = {"published": "published", "edited": "published, edited", "auto": "auto",
+                    "analyst": "analyst", "session": "session", "file": ".redo file"}
     VERDICT_FORMAT = ('<span style="font-weight:<%= value === \'fail\' ? 700 : 400 %>;color:'
                       '<%= value === \'pass\' ? \'' + PASS_COLOR + '\' : value === \'fail\' ? \''
                       + FAIL_COLOR + '\' : \'' + NA_COLOR + '\' %>"><%= value %></span>')
@@ -1049,7 +1052,7 @@ class InterpretationsView(LazyView):
 
     def _on_measure(self, width: int, top: int, window_height: int) -> None:
         """Page the table to the room the window leaves below its top."""
-        height = max(self.MIN_ROWS * self.ROW_PX + self.TABLE_CHROME, window_height - top - 16)
+        height = max(self.MIN_ROWS * self.ROW_PX + self.TABLE_CHROME, window_height - top - 40)
         rows = max(self.MIN_ROWS, (height - self.TABLE_CHROME) // self.ROW_PX)
         if self.table.page_size != rows or abs((self.table.height or 0) - height) > 4:
             self.table.param.update(page_size=rows, height=height)
@@ -1169,7 +1172,7 @@ class InterpretationsView(LazyView):
                        and spec.arai.steps and spec.arai.steps[0] == "NRM")
             rows.append({
                 "specimen": res.specimen, "sample": res.sample, "site": res.site,
-                "origin": self.s.provenance(res.specimen).get("text", ""),
+                "origin": self.ORIGIN_SHORT.get(self.s.provenance(res.specimen).get("kind"), ""),
                 "Tmin": "NRM" if nrm_low else str(round(res.tmin - pint.KELVIN_OFFSET)),
                 "Tmax": str(round(res.tmax - pint.KELVIN_OFFSET)),
                 "n": int(float(stats["n"])) if stats.get("n") else 0,
@@ -1297,6 +1300,7 @@ class CriteriaView(LazyView):
         self.editor = pn.widgets.Tabulator(
             pd.DataFrame(columns=self.EDIT_COLUMNS + ["key"]), show_index=False, height=250,
             sizing_mode="stretch_width", theme="simple", hidden_columns=["key"],
+            configuration={"columnDefaults": {"headerSort": False}},
             layout="fit_columns", widths={"level": 76, "statistic": 110, "test": 56,
                                           "value": 72, "on": 44},
             editors={"level": None, "statistic": None,
@@ -1927,7 +1931,7 @@ class GroupView(LazyView):
         self.s = session
         self.level = pn.widgets.RadioButtonGroup(name="level", options=["sample", "site",
                                                                         "location"],
-                                                 value="site", button_type="primary",
+                                                 value="site", button_type="default",
                                                  stylesheets=[BUTTON_GROUP_CSS])
         self.only_accepted = pn.widgets.Checkbox(name="accepted specimens only", value=True)
         self.corrected_only = pn.widgets.Checkbox(name="corrected specimens only", value=False)
@@ -2161,7 +2165,8 @@ folder.
                                             pagination="local", page_size=12, height=360,
                                             sizing_mode="stretch_width", theme="simple")
         self.which = pn.widgets.RadioButtonGroup(options=["specimens", "sites", "criteria"],
-                                                 value="specimens", button_type="primary")
+                                                 value="specimens", button_type="default",
+                                                 stylesheets=[BUTTON_GROUP_CSS])
         self.which.param.watch(lambda e: self._preview(), "value")
         self.report = pn.pane.HTML("", sizing_mode="stretch_width")
         self.quality_note = pn.pane.HTML("", sizing_mode="stretch_width")
@@ -2228,8 +2233,8 @@ folder.
                     f'(set on the Criteria tab).</div>')
         rejected = data.criteria_rejections(only_accepted=self.only_accepted.value)
         if not rejected:
-            return (f'<div style="{MUTED_STYLE}">Every interpretation written passes '
-                    f'{html.escape(criteria.name)}.</div>')
+            return (f'<div style="{MUTED_STYLE}">Every interpretation written passes the criteria '
+                    f'({html.escape(criteria.name)}).</div>')
         names = ", ".join(name for name, _ in rejected[:5]) + (", …" if len(rejected) > 5 else "")
         return (f'<div style="color:{FAIL_COLOR}"><b>{len(rejected)} specimen'
                 f'{"s" if len(rejected) != 1 else ""} will be written with result_quality \'b\' '
