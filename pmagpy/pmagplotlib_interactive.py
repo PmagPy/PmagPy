@@ -2353,11 +2353,11 @@ def _temperature_figure(title: str, y_label: str, height: int = 400):
 
 
 def bold_legend_swatches(fig, width: float = 3.0) -> None:
-    """Draw each legend entry of line renderers with a line ``width`` px wide in its own colour.
+    """Draw each legend entry of line renderers with a line ``width`` px wide in its own color.
 
     A legend draws an entry with its renderer's own glyph: curves drawn 1 px wide gave
     swatches too thin to tell orange from red or blue, and they read as black. An empty
-    line of the same colour, wider, is put first in each entry (it draws nothing in the
+    line of the same color, wider, is put first in each entry (it draws nothing in the
     plot, and hides with the curve when the legend hides it).
     """
     from bokeh.models import Line as LineGlyph
@@ -2569,10 +2569,9 @@ def day_figure(points: pd.DataFrame, selected: Optional[str] = None, width: int 
     r = fig.scatter("x", "y", source=src, size=9, color=DAY_POINT_COLOR, line_color="#2b2b2b", name="day_points",
                     legend_label="loops", nonselection_alpha=1.0, selection_line_color="#111111")
     fig.add_tools(HoverTool(renderers=[r], tooltips=[("", "@label"), ("Bcr/Bc", "@x{0.00}"), ("Mr/Ms", "@y{0.000}")]))
-    if selected is not None and selected in set(src.data["label"]):
-        i = list(src.data["label"]).index(selected)
-        fig.scatter([src.data["x"][i]], [src.data["y"][i]], marker="circle", size=18, fill_color=None,
-                    line_color="#111111", line_width=2)
+    ring = ColumnDataSource(dict(x=[], y=[]), name="day_ring")
+    fig.scatter("x", "y", source=ring, marker="circle", size=18, fill_color=None, line_color="#111111", line_width=2)
+    ring_day_point(fig, selected)
     fig.legend.location = "bottom_right"
     fig.legend.label_text_font_size = "8pt"
     fig.legend.background_fill_alpha = 0.8
@@ -2580,3 +2579,15 @@ def day_figure(points: pd.DataFrame, selected: Optional[str] = None, width: int 
     fig.legend.padding = 4
     bold_legend_swatches(fig, width=2)
     return fig
+
+
+def ring_day_point(fig, label: Optional[str]) -> None:
+    """Ring the point of ``label`` on a :func:`day_figure` (none when it is not there)."""
+    points = fig.select_one({"name": "day_points"}).data_source
+    ring = fig.select_one({"name": "day_ring"})
+    labels = list(points.data["label"])
+    if label in labels:
+        i = labels.index(label)
+        ring.data = dict(x=[points.data["x"][i]], y=[points.data["y"][i]])
+    else:
+        ring.data = dict(x=[], y=[])

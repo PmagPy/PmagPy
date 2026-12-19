@@ -1252,7 +1252,7 @@ class HysteresisView(FitsRoom):
         self.offer_save(column)
 
     def style_loop(self, figure) -> None:
-        """The loop's legend beside it, its entries without the specimen (the title has it) and in their colours."""
+        """The loop's legend beside it, its entries without the specimen (the title has it) and in their colors."""
         style_figure(figure)
         prefix = f"{self.s.specimen} "
         for legend in figure.legend:
@@ -1372,8 +1372,8 @@ class HysteresisStudyView(FitsRoom):
 
     TYPE = "hys"
     COLUMNS = (("specimen", "specimen"), ("Ms", "Ms"), ("Mr", "Mr"), ("Mr_Ms", "Mr/Ms"), ("Bc_mT", "Bc (mT)"),
-               ("Brh_mT", "Brh (mT)"), ("Bcr_mT", "Bcr (mT)"), ("Bcr_Bc", "Bcr/Bc"), ("chi_HF", "χHF"),
-               ("Q", "Q"), ("state", "loop"), ("unit", "unit"))
+               ("Bcr_mT", "Bcr (mT)"), ("Bcr_Bc", "Bcr/Bc"), ("Brh_mT", "Brh (mT)"), ("chi_HF", "χHF"),
+               ("Q", "Q"), ("state", "loop"))
 
     def __init__(self, session, loop_view: "HysteresisView"):
         self.s = as_session(session)
@@ -1481,8 +1481,17 @@ class HysteresisStudyView(FitsRoom):
             shown[c] = [f"{v:.4g}" if np.isfinite(v) else "" for v in shown[c].astype(float)]
         for c, digits in (("Mr_Ms", 3), ("Bc_mT", 1), ("Brh_mT", 1), ("Bcr_mT", 1), ("Bcr_Bc", 2), ("Q", 2)):
             shown[c] = shown[c].astype(float).round(digits)
+        units = sorted(set(loops["unit"]) - {""}) if "unit" in loops else []
+        unit = units[0] if len(units) == 1 else ""
+        titles = dict(self.COLUMNS)
+        if unit:                                            # one unit for the study: in the headings
+            titles.update(Ms=f"Ms ({unit})", Mr=f"Mr ({unit})",
+                          chi_HF=f"χHF ({rockmag._hyst_param_unit('chi_HF', unit)})")
+        else:                                               # several: each row says its own
+            shown["unit"] = loops["unit"]
         self._quiet = True
         try:
+            self.table.titles = titles
             self.table.value = shown
             self._select_current()
         finally:
@@ -1502,16 +1511,14 @@ class HysteresisStudyView(FitsRoom):
 
     def day_figure(self):
         points = self.loops.assign(label=[f"{s} · {e}" for s, e in zip(self.loops["specimen"], self.loops["experiment"])])
-        current = self.loop_view.experiment.value
-        selected = next((lbl for lbl, e in zip(points["label"], points["experiment"]) if e == current), None)
-        fig = pmagplotlib_i.day_figure(points, selected=selected)
+        fig = pmagplotlib_i.day_figure(points, selected=self._current_label())
         source = fig.select_one({"name": "day_points"}).data_source
         source.selected.on_change("indices", lambda attr, old, new: self._on_point(source, new))
         return fig
 
     def fit(self, figure, width: int, height: int) -> None:
         """The Day plot square beside the table, which takes the rest of the width and the room's height."""
-        side = fit_square(min(width * 0.5, width - 420), height, least=320)
+        side = fit_square(min(width * 0.45, width - 560), height, least=320)
         size_bokeh(figure, int(side), int(side))
         self.table.height = int(max(260, height))
 
@@ -1541,11 +1548,18 @@ class HysteresisStudyView(FitsRoom):
         self.code.set(lines)
 
     # ----- picking a loop ----------------------------------------------------------
+    def _current_label(self) -> Optional[str]:
+        current = self.loop_view.experiment.value
+        hits = [f"{s} · {e}" for s, e in zip(self.loops["specimen"], self.loops["experiment"]) if e == current]
+        return hits[0] if hits else None
+
     def _select_current(self) -> None:
         if self.loops is None:
             return
         hits = [i for i, e in enumerate(self.loops["experiment"]) if e == self.loop_view.experiment.value]
         self.table.selection = hits[:1]
+        if self.figure is not None:
+            pmagplotlib_i.ring_day_point(self.figure, self._current_label())
 
     def _follow(self) -> None:
         if self.loops is not None and not self._quiet:
@@ -2373,7 +2387,7 @@ class ForcView(FitsRoom):
 
     def fit(self, figure, width: int, height: int) -> None:
         """The curves and the diagram side by side, each as large a square as the room allows (the diagram's
-        colour bar beside its square)."""
+        color bar beside its square)."""
         side = fit_square((width - 40) / 2.15, height, least=300)
         if self.curves.object is not None:
             size_bokeh(self.curves.object, side, side)
