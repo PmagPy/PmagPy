@@ -41,7 +41,7 @@ try:
     from bokeh import layouts
     from bokeh.events import Reset, Tap
     from bokeh.models import (BasicTickFormatter, BoxAnnotation, BoxZoomTool, ColumnDataSource, CustomJS, FactorRange, HoverTool, Label,
-                              LabelSet, Legend, LegendItem, LogTicker, LogTickFormatter, PanTool, ResetTool, SaveTool, Span,
+                              LabelSet, Legend, LegendItem, LogTicker, LogTickFormatter, NoOverlap, PanTool, ResetTool, SaveTool, Span,
                               TapTool, Whisker, WheelZoomTool)
     from bokeh.plotting import figure
 except ImportError as err:
@@ -1026,23 +1026,30 @@ BAD_COLOR = "#c0392b"
 class AraiPlot:
     """The Arai plot: pTRM gained against NRM remaining, with the checks.
 
-    Tap picks a step (the caller moves the nearer bound); box-select sets both
-    bounds at once. The selected segment is drawn with its best-fit line, and
-    the SCAT box is shown when the statistics have one.
+    A drag selects the points it covers (box select, the active drag tool: the caller sets both
+    bounds from them); a tap picks one point (:meth:`show_pick` rings a point picked as the first
+    of two). Zooming is the wheel's, or the box zoom of the toolbar. The selected segment is drawn
+    with its best-fit line, and the SCAT box is shown when the statistics have one.
     """
 
     FRAME = 340
     CHROME = 74
+    PICK_COLOR = "#e76f51"
 
-    def __init__(self, frame: int = FRAME):
+    def __init__(self, frame: int = FRAME, active_drag: str = "box_select"):
         self.frame = frame
         self.fig = figure(frame_width=frame, frame_height=frame, width=self.outer_width(frame),
                           height=frame + self.CHROME, match_aspect=False,
-                          tools="box_zoom,box_select,tap,pan,wheel_zoom,reset,save",
-                          active_drag="box_zoom", active_tap="tap", sizing_mode="fixed",
+                          tools="box_select,box_zoom,tap,pan,wheel_zoom,reset,save",
+                          active_drag=active_drag, active_tap="tap", active_scroll="wheel_zoom",
+                          sizing_mode="fixed",
                           min_border_left=54, min_border_right=8, min_border_top=6,
                           toolbar_location="below", frame_align=False, name="arai")
         style_figure(self.fig)
+        # room beyond the last points for their step labels (a label runs to the right of its point)
+        self.fig.x_range.range_padding = 0.12
+        self.fig.y_range.range_padding = 0.08
+        self.fig.xaxis.ticker.desired_num_ticks = 5
         self.fig.xaxis.axis_label = "pTRM gained"
         self.fig.yaxis.axis_label = "NRM remaining"
         self._resets = 0
@@ -1069,6 +1076,10 @@ class AraiPlot:
                                   fill_color=None, line_color=SEGMENT_COLOR, line_width=2, **solid)
         flagged = self.fig.scatter("x", "y", source=self.bad, marker="x", size=12,
                                    line_color=BAD_COLOR, line_width=2, **solid)
+        self.pick = ColumnDataSource(dict(x=[], y=[], label=[]))
+        self.fig.scatter("x", "y", source=self.pick, marker="circle", size=17, fill_color=None,
+                         line_color=self.PICK_COLOR, line_width=3, line_dash="dashed", **solid)
+        self._xy = (np.array([]), np.array([]), [])
         self.fig.add_layout(LabelSet(x="x", y="y", text="text", source=self.src, x_offset=6,
                                      y_offset=4, text_font_size="8pt", text_color="#6b7280"))
 
@@ -1093,10 +1104,12 @@ class AraiPlot:
         # one entry per step order present, each showing that colour (index is set in update)
         self.legend_zi = LegendItem(label="ZI", renderers=[points], index=0, visible=False)
         self.legend_iz = LegendItem(label="IZ", renderers=[points], index=0, visible=False)
-        legend = Legend(items=[self.legend_zi, self.legend_iz,
-                               LegendItem(label="pTRM", renderers=[p]),
-                               LegendItem(label="tail", renderers=[t]),
-                               LegendItem(label="additivity", renderers=[a])],
+        # a check type is listed only when the specimen has such checks (update): an entry for an
+        # empty renderer is drawn without its symbol
+        self.legend_checks = {"ptrm": LegendItem(label="pTRM", renderers=[p], visible=False),
+                              "tail": LegendItem(label="tail", renderers=[t], visible=False),
+                              "add": LegendItem(label="additivity", renderers=[a], visible=False)}
+        legend = Legend(items=[self.legend_zi, self.legend_iz, *self.legend_checks.values()],
                         orientation="horizontal", location="center", click_policy="hide",
                         border_line_color=None, background_fill_alpha=0, padding=0, spacing=10,
                         label_text_font_size="8pt", label_text_color="#374151",
@@ -1117,6 +1130,18 @@ class AraiPlot:
     def reset_view(self) -> None:
         self._resets += 1
         self.fig.tags = [self._resets]
+
+    def clear_selection(self) -> None:
+        """Forget the browser's selection, so that the same point can be picked again."""
+        self.src.selected.indices = []
+
+    def show_pick(self, index: Optional[int]) -> None:
+        """Ring point ``index`` as picked (the first of two), or none."""
+        x, y, labels = self._xy
+        if index is None or not (0 <= index < len(x)):
+            self.pick.data = dict(x=[], y=[], label=[])
+        else:
+            self.pick.data = dict(x=[float(x[index])], y=[float(y[index])], label=[labels[index]])
 
     @staticmethod
     def outer_width(frame: int) -> int:
@@ -1148,8 +1173,10 @@ class AraiPlot:
         colors = [ARAI_STEP_COLORS.get(step, EXCLUDED_COLOR) for step in steps]
         alphas = [1.0 if (i in inside or not bounds) else OUTSIDE_ALPHA for i in range(arai.n)]
         text = self._thin_labels(x, y, labels, label_every)
-        self.src.data = dict(x=list(x), y=list(y), label=[f"{l}°C {s}" if s in ("ZI", "IZ") else
-                                                        f"{l}°C" for l, s in zip(labels, steps)],
+        names = [f"{l}°C" if i or l != "NRM" else "NRM" for i, l in enumerate(labels)]
+        self._xy = (x, y, names)
+        self.src.data = dict(x=list(x), y=list(y), label=[f"{n} {s}" if s in ("ZI", "IZ") else n
+                                                          for n, s in zip(names, steps)],
                              text=text, seq=list(range(arai.n)), step=steps, color=colors,
                              alpha=alphas)
         for item, kind in ((self.legend_zi, "ZI"), (self.legend_iz, "IZ")):
@@ -1158,7 +1185,7 @@ class AraiPlot:
             item.index = where[0] if where else 0
         if bounds:
             self.sel.data = dict(x=[x[bounds[0]], x[bounds[1]]], y=[y[bounds[0]], y[bounds[1]]],
-                                 label=[f"{labels[bounds[0]]}°C", f"{labels[bounds[1]]}°C"])
+                                 label=[names[bounds[0]], names[bounds[1]]])
         else:
             self.sel.data = dict(x=[], y=[], label=[])
 
@@ -1180,6 +1207,8 @@ class AraiPlot:
         else:
             for src in (self.ptrm, self.tail, self.add):
                 src.data = {k: [] for k in src.data}
+        for kind, src in (("ptrm", self.ptrm), ("tail", self.tail), ("add", self.add)):
+            self.legend_checks[kind].visible = bool(len(src.data["x"]))
 
         self.line.data = dict(x=[], y=[])
         self.scat.visible = False
@@ -1383,7 +1412,8 @@ class SpecimenZijderveldPlot:
     #: what the figure needs around its frame. Bokeh fits the frame into
     #: whatever the outer box leaves over, so an allowance that is too small
     #: silently squashes the frame instead of failing -- these are measured.
-    CHROME_W, CHROME_H = 20, 40
+    #: (the legend row below the frame takes 18 of CHROME_H)
+    CHROME_W, CHROME_H = 20, 58
 
     def __init__(self, size: int = 320):
         self.size = size
@@ -1404,6 +1434,15 @@ class SpecimenZijderveldPlot:
                              color=HORIZONTAL_COLOR)
         v = self.fig.scatter("x", "y_v", source=self.src, marker="square", size=8,
                              color=VERTICAL_COLOR)
+        # room at the frame's edges for the axis names, which stand there on the axes
+        self.fig.x_range.range_padding = 0.3
+        self.fig.y_range.range_padding = 0.3
+        self.fig.add_layout(Legend(items=[LegendItem(label="horizontal", renderers=[h]),
+                                          LegendItem(label="vertical", renderers=[v])],
+                                   orientation="horizontal", location="center", border_line_color=None,
+                                   background_fill_alpha=0, padding=0, spacing=10,
+                                   label_text_font_size="8pt", label_text_color="#374151",
+                                   glyph_height=12, glyph_width=12, label_standoff=3), "below")
         self.sel = ColumnDataSource(dict(x=[], y_h=[], y_v=[], label=[]))
         self.fig.scatter("x", "y_h", source=self.sel, marker="circle", size=12, fill_color=None,
                          line_color=SEGMENT_COLOR, line_width=2)
@@ -1532,6 +1571,19 @@ class StepNetPlot:
             self.mean.data = {k: [] for k in self.mean.data}
 
 
+def _sparse_ticks(fig) -> None:
+    """Few tick labels, and none drawn over another: a small figure's temperatures ran into one number."""
+    fig.xaxis.ticker.desired_num_ticks = 4
+    fig.yaxis.ticker.desired_num_ticks = 5
+    fig.xaxis.major_label_policy = NoOverlap(min_distance=6)
+    fig.yaxis.major_label_policy = NoOverlap(min_distance=2)
+
+
+def _temperature_label(fig, frame_width: int) -> None:
+    """The temperature axis named in full where the frame is wide enough for it."""
+    fig.xaxis.axis_label = "temperature (°C)" if frame_width >= 130 else "T (°C)"
+
+
 class AraiDecayPlot:
     """NRM remaining and pTRM gained against temperature (PmagPy Intensity)."""
 
@@ -1548,6 +1600,7 @@ class AraiDecayPlot:
         style_figure(self.fig)
         self.fig.xaxis.axis_label = "temperature (°C)"
         self.fig.yaxis.axis_label = "M / NRM"
+        _sparse_ticks(self.fig)
         self.nrm = ColumnDataSource(dict(x=[], y=[]))
         self.trm = ColumnDataSource(dict(x=[], y=[]))
         self.fig.line("x", "y", source=self.nrm, color=VERTICAL_COLOR, line_width=2)
@@ -1569,6 +1622,7 @@ class AraiDecayPlot:
     def set_size(self, size: int, height: int) -> None:
         self.fig.frame_width, self.fig.frame_height = size, height
         self.fig.width, self.fig.height = size + self.CHROME_W, height + self.CHROME_H
+        _temperature_label(self.fig, size)
 
     def update(self, spec, bounds) -> None:
         if spec is None or spec.arai is None:
@@ -1602,6 +1656,12 @@ class ChecksPlot:
         style_figure(self.fig)
         self.fig.xaxis.axis_label = "temperature (°C)"
         self.fig.yaxis.axis_label = "difference (%)"
+        _sparse_ticks(self.fig)
+        # the differences are relative to a fit's length: without one there is nothing to draw
+        self.no_fit = Label(x=0.5 * size, y=0.5 * height, x_units="screen", y_units="screen",
+                            text="", text_align="center", text_baseline="middle",
+                            text_font_size="8pt", text_color="#6b7280")
+        self.fig.add_layout(self.no_fit)
         self.fig.add_layout(Span(location=0, dimension="width", line_color=NET_COLOR,
                                  line_width=1, line_dash="dotted"))
         self.sources = {}
@@ -1614,7 +1674,8 @@ class ChecksPlot:
             renderer = self.fig.scatter("x", "y", source=src, marker=marker, size=10,
                                         fill_color=color, line_color=color)
             self.fig.segment("x", 0, "x", "y", source=src, color=color, line_width=1)
-            renderers.append(LegendItem(label=label, renderers=[renderer]))
+            renderers.append(LegendItem(label=label, renderers=[renderer], visible=False))
+        self.legend_items = dict(zip(("ptrm", "tail", "add"), renderers))
         self.fig.add_tools(HoverTool(tooltips=[("", "@label")]))
         # never drawn, but counted in the data ranges: see _show_ranges
         self.anchor = ColumnDataSource(dict(x=[], y=[]))
@@ -1628,6 +1689,8 @@ class ChecksPlot:
     def set_size(self, size: int, height: int) -> None:
         self.fig.frame_width, self.fig.frame_height = size, height
         self.fig.width, self.fig.height = size + self.CHROME_W, height + self.CHROME_H
+        self.no_fit.x, self.no_fit.y = 0.5 * size, 0.5 * height
+        _temperature_label(self.fig, size)
 
     def _show_ranges(self, shown: bool) -> None:
         """Hold the axes with an invisible pair of points while there are no checks to show.
@@ -1643,8 +1706,16 @@ class ChecksPlot:
         if spec is None or spec.arai is None or bounds is None:
             for src in self.sources.values():
                 src.data = dict(empty)
+            for item in self.legend_items.values():
+                item.visible = False
+            arai = spec.arai if spec is not None else None
+            n_checks = (len(arai.ptrm_checks) + len(arai.tail_checks) + len(arai.additivity_checks)
+                        if arai is not None else 0)
+            self.no_fit.text = (f"{n_checks} check{'s' if n_checks != 1 else ''}: shown once a fit is chosen"
+                                if n_checks else "no checks")
             self._show_ranges(False)
             return
+        self.no_fit.text = ""
         arai = spec.arai
         fit = ps.york_regression(arai.x[bounds[0]:bounds[1] + 1], arai.y[bounds[0]:bounds[1] + 1])
         length = fit.get("line_length") or 1.0
@@ -1661,11 +1732,22 @@ class ChecksPlot:
                 y.append(float(100.0 * diff / length))
                 labels.append(f"{temp:.0f}°C: {100.0 * diff / length:+.1f}%")
             self.sources[kind].data = dict(x=x, y=y, label=labels)
-        self._show_ranges(any(len(src.data["x"]) for src in self.sources.values()))
+            self.legend_items[kind].visible = bool(x)
+        shown = any(len(src.data["x"]) for src in self.sources.values())
+        self.no_fit.text = "" if shown else "no checks"
+        self._show_ranges(shown)
 
 
 class IntensityGroupPlot:
-    """Specimen intensities within a group, with the mean and its scatter."""
+    """Specimen intensities within a group, with the mean and its scatter.
+
+    The specimens are in order of intensity. Up to :attr:`NAMED` of them are named on the axis;
+    beyond that the names would run into one another, and the hover names each instead.
+    """
+
+    #: how many specimens are named on the axis
+    NAMED = 25
+    CHROME_W, CHROME_H = 80, 60
 
     def __init__(self, size: int = 460, height: int = 300):
         # a categorical x axis: one slot per specimen, named on the axis
@@ -1688,9 +1770,26 @@ class IntensityGroupPlot:
         self.fig.add_layout(self.band)
         self.fig.add_tools(HoverTool(renderers=[renderer], tooltips=[("", "@label")]))
 
+    def set_size(self, size: int, height: int) -> None:
+        self.fig.frame_width, self.fig.frame_height = size, height
+        self.fig.width, self.fig.height = size + self.CHROME_W, height + self.CHROME_H + self._label_room
+
+    _label_room = 0
+
     def update(self, results, mean=None, sd=None, accepted=None) -> None:
+        results = sorted(results, key=lambda r: (not np.isfinite(r.b_anc), r.b_anc if np.isfinite(r.b_anc) else 0.0))
         names = [r.specimen for r in results]
         self.fig.x_range.factors = names
+        named = len(names) <= self.NAMED
+        self.fig.xaxis.major_label_text_font_size = "8pt" if named else "0pt"
+        self.fig.xaxis.major_tick_line_color = "#9aa1ab" if named else None
+        self.fig.xaxis.axis_label = ("specimen, in order of intensity" if named else
+                                     f"{len(names)} specimens, in order of intensity (hover for names)")
+        # rotated names need room below the frame; without them the figure is that much shorter
+        room = 50 if named else 0
+        if room != self._label_room:
+            self.fig.height += room - self._label_room
+            self._label_room = room
         accepted = accepted or set()
         self.src.data = dict(
             x=names, y=[r.b_anc for r in results],

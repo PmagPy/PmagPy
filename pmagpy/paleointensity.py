@@ -28,6 +28,7 @@ Design conventions
 """
 from __future__ import annotations
 
+import copy
 import json
 import math
 import os
@@ -693,6 +694,41 @@ class PintData:
         self.interpretations.clear()
         self._set_aside.clear()
         self.invalidate()
+
+    def interpretation_state(self, specimens: Iterable[str]) -> Dict[str, dict]:
+        """A copy of what the analyst can change about each of ``specimens``.
+
+        Each specimen's interpretation (or the fit set aside by a bad-step flag) and its step flags;
+        :meth:`restore_interpretation_state` puts them back as they were.
+        """
+        state = {}
+        for name in specimens:
+            spec = self.specimens.get(name)
+            if spec is None:
+                continue
+            state[name] = {"interpretation": copy.deepcopy(self.interpretations.get(name)),
+                           "set_aside": copy.deepcopy(self._set_aside.get(name)),
+                           "flags": dict(zip(spec.steps["sequence"].astype(int),
+                                             spec.steps["quality"].astype(str)))}
+        return state
+
+    def restore_interpretation_state(self, state: Dict[str, dict]) -> None:
+        """Put back what :meth:`interpretation_state` copied: step flags first, then the interpretation."""
+        for name, saved in state.items():
+            spec = self.specimens.get(name)
+            if spec is None:
+                continue
+            now = dict(zip(spec.steps["sequence"].astype(int), spec.steps["quality"].astype(str)))
+            for sequence, quality in saved["flags"].items():
+                if now.get(sequence) != quality:
+                    self.set_step_quality(name, sequence, quality)
+            self.interpretations.pop(name, None)
+            self._set_aside.pop(name, None)
+            if saved["interpretation"] is not None:
+                self.interpretations[name] = copy.deepcopy(saved["interpretation"])
+            if saved["set_aside"] is not None:
+                self._set_aside[name] = copy.deepcopy(saved["set_aside"])
+            self.invalidate(name)
 
     def step_index_for_temperature(self, specimen: str, temp_k: float) -> Optional[int]:
         spec = self.specimens.get(specimen)

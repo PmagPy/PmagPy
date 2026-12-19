@@ -7,8 +7,18 @@ import panel as pn
 
 from pmagpy_panel import datasets, runtime, shell
 from pmagpy_panel.theme import TABS_CSS
+from pmagpy_panel.widgets import FOLD_CSS
+
+#: the folded notice: the notice's own colours, one line high
+NOTICE_FOLD_CSS = """
+:host(.card) { border:0; border-left:4px solid #e9a800; border-radius:0; background:rgba(233, 168, 0, 0.08);
+    padding-bottom:2px }
+.card-header { padding:4px 8px }
+.card-header h3, .card-title { font-size:0.9rem; font-weight:600 }
+"""
 from .session import APP, Session, session_directory
-from .views import (CorrectionsView, CriteriaView, DataView, ExportView, GroupView,
+from .keys import EditKeys
+from .views import (CorrectionsView, CriteriaView, DataView, EditHistoryBar, ExportView, GroupView,
                     InterpretationsView, SpecimenView, stored_differences_notice)
 
 shell.setup()
@@ -20,6 +30,32 @@ LOGO = os.path.join(ASSETS, "pmagpy_logo_white.png")
 #: it, which needs about 910 px of main pane -- what a 1440-wide laptop has
 #: left over at this width.
 SIDE_WIDTH = 400
+
+
+def folded_notice(session: Session, notice) -> pn.Card:
+    """The notice of imported results that differ from their stored values, folded to one line.
+
+    Open, it is the whole notice with its choice; folded, its title says how many differ and which
+    values are used, so that it takes one line above the tabs rather than a fifth of a laptop's screen.
+    """
+    card = pn.Card(notice.panel(), title="", collapsed=True, sizing_mode="stretch_width", margin=(2, 5, 4, 5),
+                   stylesheets=[FOLD_CSS, NOTICE_FOLD_CSS])
+
+    def follow(*events):
+        rows = session.data.stored_differences() if session.data is not None else None
+        if rows is not None and len(rows) and "edited" in rows:
+            rows = rows[~rows["edited"].astype(bool)]
+        n = 0 if rows is None else len(rows)
+        card.visible = bool(n)
+        if not n:
+            return
+        stored = int(rows["use_stored"].astype(bool).sum())
+        using = ("the stored values are used" if stored == n else "the recomputed values are used" if not stored
+                 else f"the stored values are used for {stored}")
+        card.title = (f"{n} imported interpretation{'s' if n != 1 else ''} differ from specimens.txt; {using}")
+    session.param.watch(follow, ["version", "directory"])
+    follow()
+    return card
 
 
 def build_body(session: Session) -> shell.Body:
@@ -35,6 +71,20 @@ def build_body(session: Session) -> shell.Body:
     corrections = CorrectionsView(session)
     groups = GroupView(session)
     export = ExportView(session, active=False)
+    edits = EditHistoryBar(session)
+
+    def on_key(key: str) -> None:
+        if key == "undo":
+            session.undo()
+        elif key == "redo":
+            session.redo()
+        elif key == "ArrowLeft":
+            session.step_specimen(-1)
+        elif key == "ArrowRight":
+            session.step_specimen(1)
+        else:
+            specimen.on_key(key)
+    keys = EditKeys(on_key)
 
     # the analysis order: interpret a specimen, review every interpretation,
     # understand why each passed or failed, correct, average, and export
@@ -53,25 +103,40 @@ def build_body(session: Session) -> shell.Body:
                              3: corrections.sidebar(), 4: groups.sidebar()})
     full_width_tabs = {5}          # only Export uses the whole width
 
+    loaded = {"status": session.status}
+
     def status() -> str:
+        """One line: the open study and its counts as they are now, then the last message.
+
+        The message is what reading the study said until something else is reported (an open that
+        failed names the study it could not open; the counts stay those of the study still open).
+        """
         summary = session.study_summary()
         if not summary:
             return session.status
-        return (f'{session.status} · {summary["interpreted"]} interpreted'
-                f' · {summary["accepted"]} accepted · {summary["sites"]} sites')
+        if session.status != loaded["status"] and session.status.startswith(f'{summary["specimens"]} specimens from'):
+            loaded["status"] = session.status            # a study was (re)opened
+        note = session.load_message if session.status == loaded["status"] else session.status
+        accepted = (f'{summary["accepted"]} accepted' if session.data.criteria.at("specimen")
+                    else f'{summary["accepted"]} not flagged bad (no criteria)')
+        line = (f'{datasets.study_name(session.directory)} · {summary["specimens"]} specimens'
+                f' · {summary["interpreted"]} interpreted · {accepted}'
+                f' · {summary["sites_accepted"]}/{summary["sites"]} sites with a mean')
+        return f"{line} · {note}" if note else line
 
     header = shell.status_line(session, status)
     session.param.watch(lambda e: header.refresh(), "version")
 
-    differences = stored_differences_notice(session)
-    main = pn.Column(differences.panel(), tabs, margin=0, sizing_mode="stretch_both", styles={"min-width": "0"})
+    differences = folded_notice(session, stored_differences_notice(session))
+    main = pn.Column(differences, tabs, margin=0, sizing_mode="stretch_both", styles={"min-width": "0"})
     body = shell.Body(
         info=APP, main=main, header=header, modal=dataview.modal(), side_width=SIDE_WIDTH,
-        side=pn.Column(dataview.sidebar(), side.column, sizing_mode="stretch_width"))
+        side=pn.Column(dataview.sidebar(), edits.panel(), side.column, keys, sizing_mode="stretch_width"))
 
     def _on_tab(event):
         for index, view in lazy.items():
             view.set_active(index == event.new)
+        specimen.active = event.new == 0
         show = event.new not in full_width_tabs
         body.show_side(show)
         if show:
