@@ -603,7 +603,7 @@ class EigenvectorsView:
                 size_bokeh(self.net.object, side, side + LEGEND_ROW)
             if beside >= 260:
                 plot_h = int((side + LEGEND_ROW - 10) / 2)
-                plot_w = int(min(beside - 10, 1.45 * plot_h))
+                plot_w = int(min(beside - 36, 1.45 * plot_h))     # room for the panes' margins in every browser
             else:                                    # too narrow: the plots go under the net, side by side
                 plot_w = int((width - gap) / 2)
                 plot_h = int(min(plot_w, 0.8 * side))
@@ -1403,15 +1403,18 @@ class FigureView:
     def __init__(self, session, fabric: Optional[EigenvectorsView] = None):
         self.s = as_session(session)
         self.fabric = fabric if fabric is not None else EigenvectorsView(self.s)
+        # widths of their own: in the browser edition a button group otherwise takes the whole row
         self.what = pn.widgets.RadioButtonGroup(name="Figure of", options={"this selection": "group"},
-                                                value="group", **CHOICE)
+                                                value="group", width=300, **CHOICE)
         self.panels = pn.widgets.CheckButtonGroup(name="Panels", options=FIGURE_PANEL_OPTIONS,
-                                                  value=["net", "jelinek", "flinn"], **CHOICE)
-        self.layout = pn.widgets.RadioButtonGroup(name="Layout", options=FIGURE_LAYOUTS, value="beside", **CHOICE)
-        self.width = pn.widgets.RadioButtonGroup(name="Width", options=FIGURE_WIDTHS, value=174, **CHOICE)
+                                                  value=["net", "jelinek", "flinn"], width=640, **CHOICE)
+        self.layout = pn.widgets.RadioButtonGroup(name="Layout", options=FIGURE_LAYOUTS, value="beside", width=390,
+                                                  **CHOICE)
+        self.width = pn.widgets.RadioButtonGroup(name="Width", options=FIGURE_WIDTHS, value=174, width=240, **CHOICE)
         self.columns = pn.widgets.IntInput(name="nets per row", value=3, start=1, end=8, width=110)
         self.letters = pn.widgets.Checkbox(name="panel letters", value=True, width=120)
-        self.fmt = pn.widgets.RadioButtonGroup(name="Format", options=["pdf", "svg", "png"], value="pdf", **CHOICE)
+        self.fmt = pn.widgets.RadioButtonGroup(name="Format", options=["pdf", "svg", "png"], value="pdf", width=170,
+                                               **CHOICE)
         self.save_btn = pn.widgets.Button(name="Save figure", button_type="primary", width=140)
         self.save_btn.on_click(lambda e: self.save())
         self.message = pn.pane.HTML("", sizing_mode="stretch_width")
