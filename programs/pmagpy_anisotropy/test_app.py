@@ -709,6 +709,80 @@ class TestShowCode:
         assert aniso_s == list(view.tensors["aniso_s"]) and problems == view.failed
 
 
+# ----------------------------------------------------------------------------- diamagnetic specimens
+def _write_table(path, table, rows):
+    columns = list(rows[0])
+    lines = [f"tab\t{table}", "\t".join(columns)] + ["\t".join(str(r[c]) for c in columns) for r in rows]
+    path.write_text("\n".join(lines) + "\n")
+
+
+@pytest.fixture
+def mixed_site(tmp_path):
+    """A site of four diamagnetic AMS tensors (trace -1, as sufar4 writes AGICO's) and two of positive
+    mean susceptibility, with the same principal axes"""
+    rng = np.random.default_rng(4)
+    rows = []
+    for i in range(6):
+        k = np.array([0.345, 0.335, 0.32]) + rng.normal(0, 0.002, 3)
+        s = np.array([k[0], k[1], k[2], 0.001, -0.002, 0.0015]) / k.sum()
+        if i < 4:
+            s = -s
+        rows.append({"specimen": f"lst1-{i}", "sample": f"lst1-{i}", "aniso_type": "AMS",
+                     "aniso_tilt_correction": -1, "aniso_s_unit": "Normalized by trace",
+                     "aniso_s": pmag.aniso_format_s(s), "citations": "This study"})
+    _write_table(tmp_path / "specimens.txt", "specimens", rows)
+    _write_table(tmp_path / "samples.txt", "samples",
+                 [{"sample": r["sample"], "site": "lst1", "citations": "This study"} for r in rows])
+    _write_table(tmp_path / "sites.txt", "sites", [{"site": "lst1", "location": "here", "citations": "This study"}])
+    return str(tmp_path)
+
+
+class TestDiamagnetic:
+    """Diamagnetic tensors: their note, and a site mean of one sign of mean susceptibility unless asked."""
+
+    def test_a_mixed_site_is_averaged_one_sign_at_a_time(self, mixed_site):
+        session = ss.Session(mixed_site)
+        session.group = "lst1"
+        view = EigenvectorsView(session)
+        assert view.mean_signs.visible
+        assert view.stats["n"] == 4 and view.stats["sign"] == -1 and view.stats["aniso_pp"] > 1
+        assert view.stats["tau1"] > view.stats["tau3"] and view.stats["tau1"] < 0
+        assert "mixes 4 tensors of negative mean susceptibility (diamagnetic) with 2" in view.table.object
+        assert "the diamagnetic specimens only" in view.table.object
+        assert "4 diamagnetic tensors, as AGICO gives them" in view.table.object
+        view.mean_signs.value = "positive"
+        assert session.mean_signs == "positive" and view.stats["n"] == 2 and view.stats["sign"] == 1
+        view.mean_signs.value = "together"
+        assert view.stats["n"] == 6 and view.stats["mixed_signs"]
+        assert "all of them together, as chosen" in view.table.object
+
+    def test_the_other_views_say_so(self, mixed_site):
+        session = ss.Session(mixed_site)
+        session.group = "lst1"
+        shape = ShapeView(session)
+        assert shape.mean["sign"] == -1 and shape.mean["aniso_p"] > 1
+        assert "as AGICO gives them" in shape.table.object
+        specimens = SpecimensView(session)
+        assert "4 diamagnetic tensors" in specimens.summary.object
+        session.group = ss.ALL
+        assert "mixes 4 tensors" not in specimens.summary.object       # the table view takes no mean
+
+    def test_the_script_averages_the_same_specimens(self, mixed_site, quiet_show):
+        session = ss.Session(mixed_site)
+        session.group = "lst1"
+        view = EigenvectorsView(session)
+        found = run_shown(view, ["specimen_net", "mean_net"], TestShowCode.STATS, "int(stats['n'])")
+        assert found["int(stats['n'])"] == 4
+        for key, value in found[TestShowCode.STATS].items():
+            assert value == pytest.approx(float(view.stats[key]), rel=1e-12)
+        view.mean_signs.value = "together"
+        found = run_shown(view, ["mean_net"], "int(stats['n'])")
+        assert found["int(stats['n'])"] == 6
+        shape = ShapeView(session)
+        found = run_shown(shape, ["jelinek"], "float(mean['aniso_t'])")
+        assert found["float(mean['aniso_t'])"] == pytest.approx(float(shape.mean["aniso_t"]), rel=1e-12)
+
+
 # ----------------------------------------------------------------------------- the application
 class TestApp:
     def test_the_body_has_the_side_column_and_a_tab_per_view(self, session):
