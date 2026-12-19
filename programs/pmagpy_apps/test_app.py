@@ -657,6 +657,18 @@ class TestConvert:
         assert "Fill in “Experiment”" in view.message.object                          # generic insists on the experiment
         assert not session.inventory.is_magic
 
+    def test_what_the_files_show_is_filled_in_and_taken_back_for_other_files(self, tmp_path):
+        agm = os.path.join(os.path.dirname(CIT), "..", "agm_magic")
+        for name in ("agm_magic_example.agm", "agm_magic_example.irm"):
+            shutil.copy(os.path.join(agm, name), tmp_path)
+        view = convert.ConvertView(home.HubSession(str(tmp_path)))
+        choose(view, "agm")
+        view.files.value = ["agm_magic_example.irm"]
+        assert view.form.widgets["bak"].value is True and "backfield curves" in view.naming_note.object
+        view.files.value = ["agm_magic_example.agm", "agm_magic_example.irm"]
+        assert view.form.widgets["bak"].value is False and "convert it separately" in view.naming_note.object
+        assert "Convert reads 2 files and writes the measurements" in view.plan.object
+
     def test_a_directory_format_needs_no_file_list(self, tmp_path):
         session = home.HubSession(str(tmp_path))
         view = convert.ConvertView(session)

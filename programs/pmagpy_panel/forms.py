@@ -168,6 +168,26 @@ class Form:
             return pn.widgets.FloatInput(value=float(start), step=1, **kw)
         return pn.widgets.TextInput(value="" if start is None else str(start), placeholder="—" if f.kind == "float" else "", **kw)
 
+    def reset(self, name: str) -> None:
+        """Put a field back to its default, as if nobody had set it."""
+        f = next(f for f in self.fields if f.name == name)
+        w = self.widgets[name]
+        if f.kind == "naming":
+            w.value = str(f.default if f.default is not None else "1").split("-")[0]
+            self.extras[name].value = _z_of(f.default)
+        elif f.kind == "codes":
+            w.value = list(f.default) if isinstance(f.default, (list, tuple)) else \
+                [c for c in str(f.default).split(":") if c] if f.default else []
+        elif f.kind == "bool":
+            w.value = bool(f.default)
+        elif f.kind == "int":
+            w.value = int(f.default or 0)
+        elif f.kind == "float" and f.default not in (None, ""):
+            w.value = float(f.default)
+        else:
+            w.value = "" if f.default is None else f.default
+        self.touched.discard(name)
+
     def value_of(self, name: str):
         w = self.widgets[name]
         f = next(f for f in self.fields if f.name == name)

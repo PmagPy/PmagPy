@@ -153,7 +153,7 @@ def next_step(inv: Inventory, hub: bool = True) -> str:
     if not hub:
         return "Next: check the converted data in the plots, then describe the study."
     open_in = f", and open the data in {' and '.join(apps)}" if apps else ""
-    return ("Next: on Home, check the measurements against the lab files with Inspect…, describe the sites with "
+    return ("Next: on Home, check the converted data against the lab files with Inspect…, describe the sites with "
             f"Metadata…{open_in}.")
 
 
@@ -470,6 +470,10 @@ class ConvertView:
         (:func:`pmagpy_app_magic_tools.convert_registry.suggest_naming`); the line under the form says what was read.
         """
         self.naming_note.object = ""
+        # what the files suggested before goes back to its default, unless set by hand since: other files may not
+        for name in self._named - self.form.touched:
+            if name in self.form.widgets:
+                self.form.reset(name)
         self._named = set()
         fmt = self.fmt
         if fmt is None:
@@ -522,7 +526,7 @@ class ConvertView:
             return
         source = (f"the {plural(n, fmt.label + ' file')} in the folder" if fmt.takes_directory else plural(n, "file"))
         self.plan.object = (f'<div style="{MUTED_STYLE}">Convert reads {html.escape(source)} and writes the {what} '
-                            f'tables{", adding to the tables here" if add else ""}.</div>')
+                            f'table{"s" if len(tables) != 1 else ""}{", adding to the tables here" if add else ""}.</div>')
 
     def _cancel_confirm(self) -> None:
         self._confirming = False
