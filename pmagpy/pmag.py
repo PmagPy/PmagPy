@@ -9111,7 +9111,7 @@ def _aniso_mean_susceptibility(stored, s, unit):
     return np.nan
 
 
-def aniso_tensor_table(specimens, samples=None, coordinates='s', sites=None):
+def aniso_tensor_table(specimens, samples=None, coordinates='s', sites=None, unlabelled='s'):
     """
     Every anisotropy tensor of a specimens table in one coordinate frame,
     with its eigenparameters.
@@ -9121,7 +9121,9 @@ def aniso_tensor_table(specimens, samples=None, coordinates='s', sites=None):
     one type, and each gives a row of the result, numbered by repeat within
     its specimen and type. A specimens table may also hold a tensor in
     several frames (one row each, told apart by aniso_tilt_correction; a row
-    without one is taken as the specimen frame's). Where a specimen has rows
+    without one is taken to be in the frame `unlabelled`, the specimen frame
+    unless told otherwise: some contributions store geographic tensors without
+    saying so). Where a specimen has rows
     of a type in the requested frame, those rows are used as they are;
     otherwise each of its specimen-frame rows of that type is rotated
     (aniso_rotate_s) with the specimen's own azimuth and dip where its rows
@@ -9153,6 +9155,8 @@ def aniso_tensor_table(specimens, samples=None, coordinates='s', sites=None):
     coordinates : 's' specimen, 'g' geographic or 't' tilt-corrected
     sites : MagIC sites table with location, for each specimen's location
         (default None)
+    unlabelled : the frame ('s', 'g' or 't') of tensor rows without an
+        aniso_tilt_correction, default 's'
 
     Returns
     -------
@@ -9190,7 +9194,9 @@ def aniso_tensor_table(specimens, samples=None, coordinates='s', sites=None):
             rows[column] = np.nan
     frame = pd.to_numeric(rows['aniso_tilt_correction'], errors='coerce') \
         if 'aniso_tilt_correction' in rows.columns else pd.Series(np.nan, index=rows.index)
-    rows['_frame'] = frame.fillna(ANISO_COORDINATES['s'])
+    if unlabelled not in ANISO_COORDINATES:
+        raise ValueError('unlabelled must be one of {}'.format(sorted(ANISO_COORDINATES)))
+    rows['_frame'] = frame.fillna(ANISO_COORDINATES[unlabelled])
     rows['_type'] = rows['aniso_type'].where(rows['aniso_type'].notna(), '').astype(str).str.strip()
 
     hierarchy = specimen_hierarchy(specimens, samples, sites).set_index('specimen')
