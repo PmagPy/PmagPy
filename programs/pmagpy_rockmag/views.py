@@ -892,6 +892,17 @@ CURIE_DEFAULTS = {"susceptibility": ("inflection", "max_curvature", "inverse_sus
                   "magnetization": ("inflection", "max_curvature", "two_tangent", "landau")}
 """The function's own default method sets per data type; Ms² extrapolation is magnetization-only."""
 BRANCHES = ("heating", "cooling")
+CURIE_SMOOTHING = 10
+"""The smoothing window (degrees) the Curie view starts with. Finite differences of densely measured runs are noise:
+on KLY runs logged every 0.1–0.4 °C the heating inflection without smoothing is 144–303 °C for published dk/dT
+minima of 577–622 °C, and within 2.3 K of all ten published values with 10; on runs measured every 1.6 °C or more
+it moves the estimates by 0.2 °C or less."""
+TRANSITION_TYPES = {"Curie": "Curie", "Néel": "Neel", "Morin": "Morin", "Verwey": "Verwey", "Besnus": "Besnus",
+                    "Hopkinson": "Hopkinson", "Unblocking": "Unblocking", "Phase transition": "Phase Transition",
+                    "Unknown": "Unknown"}
+"""The MagIC ``critical_temp_type`` values (vocabulary temp_type) offered for a saved estimate, Curie first."""
+THERMOMAG_PROTOCOLS = ("LP-IMT", "LP-MST", "LP-X-T")
+"""The protocol codes a thermomagnetic run may carry, the one recorded with its estimates first."""
 CURIE_WINDOWS = {"derivative": ("derivative range", ("inflection", "max_curvature"), "t_range", (0.0, 1.0)),
                  "inverse_susceptibility": ("Curie–Weiss fit range", ("inverse_susceptibility",), "fit_range", (0.8, 1.0)),
                  "ms_squared_extrapolation": ("Ms² fit range", ("ms_squared_extrapolation",), "fit_range", (0.6, 1.0)),
@@ -917,7 +928,10 @@ class CurieView(ThermomagView):
         self.estimates = None
         self.data_type = None
         self.chosen = pn.widgets.Select(name="Estimate to save", options={}, width=300, margin=(0, 5, 5, 10))
+        self.transition = pn.widgets.Select(name="Transition type", options=TRANSITION_TYPES, value="Curie", width=150,
+                                            margin=(0, 5, 5, 10))
         self.save = SpecimenSave(self.s, self.code, "Curie temperature")
+        self.smooth_window.value = CURIE_SMOOTHING
         self.windows = {key: pn.widgets.RangeSlider(name=label, start=0, end=1, step=1, value=(0, 1), width=230)
                         for key, (label, _, _, _) in CURIE_WINDOWS.items()}
         self.min_chi = pn.widgets.FloatInput(name="Curie–Weiss: min χ", value=0.0, start=0.0, width=150)
@@ -929,6 +943,7 @@ class CurieView(ThermomagView):
             slider.param.watch(self._changed, "value_throttled")
         self.min_chi.param.watch(self._changed, "value")
         self.chosen.param.watch(lambda e: self._quiet or self.offer_save(), "value")
+        self.transition.param.watch(lambda e: self._quiet or self.offer_save(), "value")
         self.reset()
 
     def adopt(self, experiment) -> None:
@@ -1072,15 +1087,32 @@ class CurieView(ThermomagView):
             return
         method, branch = self.chosen.value
         estimates, experiment = self.estimates, self.experiment.value
+        # the Curie-Weiss intercept is the paramagnetic Curie temperature: described, not a critical temperature
+        self.transition.disabled = method == "inverse_susceptibility"
+        kwargs = {}
+        if method != "inverse_susceptibility" and self.transition.value != "Curie":
+            kwargs["critical_temp_type"] = self.transition.value
+        protocol = self.protocol_code()
+        if protocol is not None:
+            kwargs["protocol_code"] = protocol
 
         def update(specimens):
             return rockmag.add_curie_estimates_to_specimens_table(specimens, experiment, estimates, method=method,
-                                                                  branch=branch)
+                                                                  branch=branch, **kwargs)
         self.save.offer(update, [code.assign("specimens", code.call("rmag.add_curie_estimates_to_specimens_table",
                                                                     code.Name("specimens"), experiment,
                                                                     code.Name("estimates"), method=method,
-                                                                    branch=branch))],
+                                                                    branch=branch, **kwargs))],
                         self.code.text.splitlines())
+
+    def protocol_code(self) -> Optional[str]:
+        """The run's own protocol code (LP-IMT for induced magnetization, LP-MST, LP-X-T), for its estimates' rows."""
+        exps = self.s.experiments
+        codes = exps.loc[exps["experiment"] == self.experiment.value, "method_codes"]
+        for protocol in THERMOMAG_PROTOCOLS:
+            if any(has_codes(c, protocol) for c in codes):
+                return protocol
+        return None
 
     def fit(self, figure, width: int, height: int) -> None:
         """The panels one over the other, each at least 230 px tall (the pane scrolls below that)."""
@@ -1111,7 +1143,8 @@ class CurieView(ThermomagView):
         label = lambda text: pn.pane.HTML(f'<div style="{SECTION_STYLE}">{text}</div>', width=80, margin=(12, 0, 0, 0))
         return pn.Column(self.controls(), pn.FlexBox(label("Methods"), self.methods), pn.FlexBox(label("Branches"), self.branches),
                          pn.FlexBox(label("Windows"), *self.windows.values(), self.min_chi),
-                         self.table, self.room, self.plot, pn.Row(self.chosen, self.save.panel(), align="end"),
+                         self.table, self.room, self.plot, pn.Row(self.chosen, self.transition, self.save.panel(),
+                                                                  align="end"),
                          self.code.panel(),
                          sizing_mode="stretch_width")
 
