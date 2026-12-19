@@ -110,6 +110,301 @@ class _TwoGBinHeaderError(ValueError):
     """a 2G binary header whose fields are not where they are in other 2G files"""
 
 
+# the directions of the six coordinate axes, along which laboratories apply their fields
+_AXIS_NAMES = {(0, 1): '+x', (0, -1): '-x', (1, 1): '+y', (1, -1): '-y', (2, 1): '+z', (2, -1): '-z'}
+
+
+def _lab_field_unknown(value):
+    """True for a lab-field direction left to be inferred: written as nan, or blank."""
+    return str(value).strip().lower() in ('nan', '')
+
+
+def _lab_field_direction_from_ptrms(ptrms, tolerance=15.):
+    """
+    The direction of a lab field from the pTRMs it gave.
+
+    Parameters
+    ----------
+    ptrms : list of array-like
+        cartesian pTRM vectors (in-field minus zero-field step at the same
+        temperature, or half the difference of an antiparallel pair), in
+        specimen coordinates
+    tolerance : float
+        largest angle (degrees) between the mean pTRM and a coordinate axis for
+        the field to be taken along that axis
+
+    Returns
+    -------
+    dict with 'direction' (dec, inc) of the field: the nearest axis (+x, -x,
+    +y, -y, +z, -z) when the mean pTRM is within tolerance of it, else the mean
+    itself; 'axis' (its name, or '' for the mean); 'mean' (dec, inc) of the
+    vector sum of the pTRMs; 'offset' (angle of the mean to the direction);
+    'n' (number of pTRMs); 'median' and 'max' (angles of the pTRMs to the
+    mean); None when there is no pTRM or their sum is zero
+
+    Notes
+    -----
+    The vector sum weights each pTRM by its size, so the small pTRMs of the
+    first steps, whose directions are the least certain, count least.
+    Anisotropy deflects a pTRM from the field by at most
+    atan((P - 1) / (2 sqrt(P))) for a degree of anisotropy P: 5 degrees for
+    P = 1.2, 11.5 for P = 1.5 and 15 for P = 1.7. The default tolerance of 15
+    degrees takes a field along an axis for all but the most anisotropic
+    specimens, and is a third of the 45 degrees that separate an axis from the
+    bisector of two axes.
+    """
+    vectors = np.array([v for v in ptrms if np.all(np.isfinite(v)) and np.any(v)], dtype=float)
+    if not len(vectors):
+        return None
+    total = vectors.sum(axis=0)
+    if not np.any(total):
+        return None
+    unit = total / np.linalg.norm(total)
+    angles = np.degrees(np.arccos(np.clip(np.dot(vectors, unit) / np.linalg.norm(vectors, axis=1), -1, 1)))
+    k = int(np.argmax(np.abs(unit)))
+    sign = 1 if unit[k] > 0 else -1
+    offset = float(np.degrees(np.arccos(min(1., abs(unit[k])))))
+    mean = pmag.cart2dir(unit)[:2]
+    if offset <= tolerance:
+        axis = np.zeros(3)
+        axis[k] = sign
+        direction, name = pmag.cart2dir(axis)[:2], _AXIS_NAMES[(k, sign)]
+    else:
+        direction, name, offset = mean, '', 0.
+    return {'direction': (float(direction[0]) % 360., float(direction[1])), 'axis': name,
+            'mean': (float(mean[0]), float(mean[1])), 'offset': offset, 'n': len(vectors),
+            'median': float(np.median(angles)), 'max': float(np.max(angles)), 'vector': unit,
+            'angles': angles}
+
+
+def _lab_field_ptrms(records):
+    """
+    The pTRMs of the in-field steps of each specimen whose lab-field direction
+    is not known (treat_dc_field_phi or _theta nan or blank).
+
+    An in-field step (LT-T-I or LT-AF-I) gives the pTRM gained at its step: the
+    difference from the zero-field step (LT-T-Z or LT-AF-Z) of the specimen at
+    the same temperature and AC field nearest to it in the file, or, for a step
+    with an antiparallel step at the same treatment (Thellier-Thellier; the
+    second flagged by _lab_field_sense -1), half their difference.
+
+    Returns
+    -------
+    dict of specimen: list of cartesian pTRM vectors, along the field of the
+    steps with _lab_field_sense 1 (the default)
+    """
+    def codes(rec):
+        return str(rec.get('method_codes', '')).replace(' ', '').split(':')
+
+    def step(rec):
+        try:
+            return (round(float(rec.get('treat_temp') or 273.), 1),
+                    round(float(rec.get('treat_ac_field') or 0.) * 1e4, 1))
+        except ValueError:
+            return None
+
+    def vector(rec):
+        for key in ('magn_moment', 'magn_volume', 'magn_mass'):
+            try:
+                moment = float(rec.get(key, ''))
+                return np.array(pmag.dir2cart([float(rec['dir_dec']), float(rec['dir_inc']), moment]))
+            except (KeyError, TypeError, ValueError):
+                continue
+        return None
+
+    by_specimen = {}
+    for index, rec in enumerate(records):
+        by_specimen.setdefault(rec.get('specimen', ''), []).append((index, rec))
+    ptrms = {}
+    for specimen, recs in by_specimen.items():
+        zero = {}
+        infield = []
+        for index, rec in recs:
+            key = step(rec)
+            if key is None:
+                continue
+            these = codes(rec)
+            if 'LT-T-Z' in these or 'LT-AF-Z' in these:
+                zero.setdefault(key, []).append((index, rec))
+            elif ('LT-T-I' in these or 'LT-AF-I' in these) and (
+                    _lab_field_unknown(rec.get('treat_dc_field_phi', '')) or
+                    _lab_field_unknown(rec.get('treat_dc_field_theta', ''))):
+                infield.append((index, rec, key))
+        used = set()
+        for index, rec, key in infield:
+            if index in used:
+                continue
+            sense = rec.get('_lab_field_sense', 1)
+            this = vector(rec)
+            if this is None:
+                continue
+            partner = [(i, r) for i, r, k in infield if k == key and i not in used and i != index and
+                       r.get('_lab_field_sense', 1) == -sense]
+            if partner:
+                other = vector(partner[0][1])
+                if other is not None:
+                    used.update((index, partner[0][0]))
+                    ptrms.setdefault(specimen, []).append(sense * (this - other) / 2.)
+                    continue
+            if key in zero:
+                z_index, z_rec = min(zero[key], key=lambda pair: abs(pair[0] - index))
+                other = vector(z_rec)
+                if other is not None:
+                    used.add(index)
+                    ptrms.setdefault(specimen, []).append(sense * (this - other))
+    return ptrms
+
+
+def _fill_lab_field_direction(records, label, fallback=None, fmt='%7.1f', tolerance=15.):
+    """
+    Infer the direction of the lab field, which the user did not give and the
+    format does not record, from the measurements, and write it to the
+    records whose direction is unknown (nan or blank in treat_dc_field_phi
+    and _theta).
+
+    The pTRMs of each specimen (_lab_field_ptrms) give its mean direction
+    (_lab_field_direction_from_ptrms). The specimens agree when the mean of
+    their directions is within tolerance of an axis that is the nearest axis
+    of every specimen (a specimen deflected further by anisotropy or
+    alteration still points to it), or, off the axes, when every specimen is
+    within tolerance of that mean. The field of the whole file is then that
+    axis or mean, also for specimens without pTRMs. Otherwise each specimen
+    takes its own (its nearest axis within tolerance, or else its mean). The
+    inferred direction, the number of steps it rests on and their spread are
+    printed as a warning.
+
+    Parameters
+    ----------
+    records : list of dict
+        measurement records, changed in place; an antiparallel step of a
+        Thellier-Thellier pair is flagged with _lab_field_sense -1 (the key is
+        removed)
+    label : str
+        name of the file or converter, for the messages
+    fallback : (phi, theta), '' or None
+        written to the steps of specimens whose direction cannot be inferred:
+        a direction, '' for blank, or None to stop the conversion
+    fmt : str
+        format of phi and theta in the records
+
+    Returns
+    -------
+    ok : bool
+        False when the direction is needed and cannot be inferred, with
+        fallback None
+    message : str
+    """
+    unknown = [rec for rec in records if _lab_field_unknown(rec.get('treat_dc_field_phi', 'x')) or
+               _lab_field_unknown(rec.get('treat_dc_field_theta', 'x'))]
+    infield_codes = ('LT-T-I', 'LT-AF-I', 'LT-PTRM-I', 'LT-IRM', 'LT-M-I')
+
+    def needs(rec):
+        these = str(rec.get('method_codes', '')).replace(' ', '').split(':')
+        return any(code in these for code in infield_codes)
+
+    def write(rec, direction):
+        sense = rec.pop('_lab_field_sense', 1)
+        if direction == '':
+            rec['treat_dc_field_phi'], rec['treat_dc_field_theta'] = '', ''
+            return
+        phi, theta = direction
+        if sense == -1:
+            phi, theta = (0. if abs(theta) == 90. else (phi + 180.) % 360.), -theta
+        rec['treat_dc_field_phi'], rec['treat_dc_field_theta'] = fmt % phi, fmt % theta
+
+    if not any(needs(rec) for rec in unknown):
+        # no step in a lab field: the direction is not used
+        for rec in unknown:
+            write(rec, (0., 0.))
+        return True, ''
+    ptrms = _lab_field_ptrms(records)
+    found = {specimen: _lab_field_direction_from_ptrms(vectors, tolerance) for specimen, vectors in ptrms.items()}
+    found = {specimen: result for specimen, result in found.items() if result is not None}
+    specimens = sorted({rec.get('specimen', '') for rec in unknown if needs(rec)})
+    directions = {}
+
+    def describe(result):
+        where = result['axis'] or 'off the coordinate axes, the mean pTRM itself'
+        return '{} (phi {:g}, theta {:g})'.format(where, round(result['direction'][0], 1),
+                                                   round(result['direction'][1], 1))
+
+    def spread(results):
+        angles = np.concatenate([result['angles'] for result in results])
+        return 'the steps a median {:.1f} degrees from the mean of their specimen, 90% within {:.1f}'.format(
+            float(np.median(angles)), float(np.percentile(angles, 90)))
+
+    def off(result, direction):
+        axis = pmag.dir2cart([direction[0], direction[1], 1.])
+        return float(np.degrees(np.arccos(np.clip(np.dot(result['vector'], axis), -1, 1))))
+
+    messages = []
+    if found:
+        study = _lab_field_direction_from_ptrms([result['vector'] for result in found.values()], tolerance)
+        if study['axis']:
+            agree = all(_lab_field_direction_from_ptrms([result['vector']], 90.)['axis'] == study['axis']
+                        for result in found.values())
+        else:
+            agree = all(off(result, study['direction']) <= tolerance for result in found.values())
+        if agree:
+            directions = {specimen: study['direction'] for specimen in specimens}
+            offsets = {specimen: off(result, study['direction']) for specimen, result in found.items()}
+            far = sorted(specimen for specimen, angle in offsets.items() if angle > tolerance)
+            message = ('the direction of the lab field was not given; it is taken from the data as {}: the pTRMs '
+                       'of {} steps of {} specimen(s), the mean of each specimen within {:.1f} degrees of it (a '
+                       'median {:.1f}), {}'.format(describe(study), sum(result['n'] for result in found.values()),
+                                                   len(found), max(offsets.values()),
+                                                   float(np.median(list(offsets.values()))),
+                                                   spread(found.values())))
+            if far:
+                message += ('; the pTRMs of {} specimen(s) are more than {:g} degrees from it (anisotropy or '
+                            'alteration?): {}'.format(len(far), tolerance, ', '.join(
+                                '{} {:.1f}'.format(specimen, offsets[specimen]) for specimen in far[:5])) +
+                            (', ...' if len(far) > 5 else ''))
+            messages.append(message)
+        else:
+            directions = {specimen: found[specimen]['direction'] for specimen in specimens if specimen in found}
+            counts = {}
+            for specimen in directions:
+                name = describe(found[specimen]) if found[specimen]['axis'] else 'off the axes'
+                counts[name] = counts.get(name, 0) + 1
+            messages.append('the direction of the lab field was not given, and the pTRMs of the specimens do not '
+                            'point to one direction: each specimen takes its own, from the pTRMs of {} steps of {} '
+                            'specimen(s) ({}), {}: {}'.format(
+                                sum(result['n'] for result in found.values()), len(found),
+                                ', '.join('{} {}'.format(count, name) for name, count in
+                                          sorted(counts.items(), key=lambda item: -item[1])),
+                                spread(found.values()),
+                                '; '.join('{} {} from {} steps, their mean {:.1f} degrees from it'.format(
+                                    specimen, describe(found[specimen]), found[specimen]['n'],
+                                    found[specimen]['offset'])
+                                          for specimen in [x for x in specimens if x in found][:10]) +
+                                ('; ...' if len(directions) > 10 else '')))
+    missing = [specimen for specimen in specimens if specimen not in directions]
+    if missing:
+        names = ', '.join(missing[:5]) + (', ...' if len(missing) > 5 else '')
+        if fallback is None:
+            message = ('the direction of the lab field in specimen coordinates is not given and cannot be '
+                       'inferred from the data of {} specimen(s) ({}: no in-field step has a zero-field step '
+                       'at the same treatment); give it, e.g. 0, -90 for a field along -z'.format(len(missing), names))
+            print('-E- {}: {}'.format(label, message))
+            return False, message
+        if fallback == '':
+            messages.append('the direction of the lab field of {} specimen(s) ({}) cannot be inferred from the data '
+                            '(no in-field step has a zero-field step at the same treatment) and is left '
+                            'blank'.format(len(missing), names))
+        else:
+            messages.append('the direction of the lab field of {} specimen(s) ({}) cannot be inferred from the data '
+                            '(no in-field step has a zero-field step at the same treatment): phi {:g}, theta {:g} '
+                            'is written'.format(len(missing), names, fallback[0], fallback[1]))
+        for specimen in missing:
+            directions[specimen] = fallback
+    for rec in unknown:
+        write(rec, directions.get(rec.get('specimen', ''), (0., 0.) if not needs(rec) else fallback or ''))
+    for message in messages:
+        print('-W- {}: {}'.format(label, message))
+    return True, '; '.join(messages)
+
+
 def _2g_bin_read(mag_file_path):
     """
     Read a 2G binary (.dat) file.
@@ -319,11 +614,14 @@ def _2g_bin(dir_path=".", mag_file="", dec_corr=True,meas_file='measurements.txt
         AARM and CR experiments
     labfield_phi : float
         declination of the lab field in specimen coordinates, 0-360
-        (PI and CR; anisotropy positions give their own). Required with
-        labfield for PI and CR: the format does not record it
+        (PI and CR; anisotropy positions give their own). The format does
+        not record it: when not given it is inferred from the data (the
+        mean direction of the pTRMs gained at the in-field steps, the
+        nearest coordinate axis when within 15 degrees of it), with a
+        warning, and a PI or CR file whose pTRMs cannot be found is not
+        converted
     labfield_theta : float
-        inclination of the lab field in specimen coordinates, -90 - 90;
-        required with labfield_phi
+        inclination of the lab field in specimen coordinates, -90 - 90
     experiment : str
         experiment type, see info below;  default is Demag
     cooling_times_list : list
@@ -443,12 +741,11 @@ def _2g_bin(dir_path=".", mag_file="", dec_corr=True,meas_file='measurements.txt
         if not cooling_times_list:
             print('the CR experiment needs cooling_times_list')
             return False, 'the CR experiment needs cooling_times_list'
-    if experiment in ('PI', 'CR') and labfield and (labfield_phi in (None, "") or labfield_theta in (None, "")):
-        # the 2G binary format does not record the direction of the lab field
-        message = ('the direction of the lab field in specimen coordinates (labfield_phi, labfield_theta) '
-                   'is required for a {} experiment, e.g. 0, 90 for a field along +z'.format(experiment))
-        print(message)
-        return False, message
+    # the 2G binary format does not record the direction of the lab field: when it is not given,
+    # it is written as nan and inferred from the data
+    infer_direction = labfield_phi in (None, "") or labfield_theta in (None, "")
+    if infer_direction:
+        labfield_phi, labfield_theta = np.nan, np.nan
     if not mag_file:
         print("mag file is required input")
         return False, "mag file is required input"
@@ -670,6 +967,10 @@ def _2g_bin(dir_path=".", mag_file="", dec_corr=True,meas_file='measurements.txt
     if not MeasRecs:
         print("no measurements in", mag_file)
         return False, "no measurements in " + mag_file
+    if infer_direction:
+        found, message = _fill_lab_field_direction(MeasRecs, os.path.basename(mag_file), fallback=None, fmt='%g')
+        if not found:
+            return False, message
 
     # each step stores its direction in geographic coordinates too. A step whose stored direction
     # does not follow from the header orientation, while most steps of the specimen do, was
@@ -2839,7 +3140,7 @@ def cit(dir_path=".", input_dir_path="", magfile="", user="", meas_file="measure
         site_file="sites.txt", loc_file="locations.txt", locname="unknown",
         sitename="", sampname="", methods="", specnum=0, samp_con='3',
         norm='cc', noave=False, meas_n_orient='8',
-        labfield=0, phi=0, theta=0, oersted=True, instrument="", lsq_file=""):
+        labfield=0, phi=None, theta=None, oersted=True, instrument="", lsq_file=""):
     """
     Converts CIT formatted Magnetometer data into MagIC format for Analysis and contribution to the MagIC database
 
@@ -2875,8 +3176,11 @@ def cit(dir_path=".", input_dir_path="", magfile="", user="", meas_file="measure
         [7-Z] [XXX]YYY:  XXX is site designation with Z characters from samples  XXXYYY
     meas_n_orient : Number of different orientations in measurement (default : 8)
     labfield : DC_FIELD in microTesla (default : 0)
-    phi : DC_PHI in degrees (default : 0)
-    theta : DC_THETA in degrees (default : 0)
+    phi : DC_PHI in degrees, the declination of the lab field in specimen coordinates
+        (default : None, inferred from the data: the mean direction of the pTRMs gained at
+        the in-field steps, the nearest coordinate axis when within 15 degrees of it, with a
+        warning; left blank when it cannot be inferred)
+    theta : DC_THETA in degrees, its inclination (default : None, with phi)
     oersted : True if AF demag step values in the .sam file are recorded in cgs units
         (Gauss; numerically equivalent to Oersted); False if they are recorded in
         milliTesla (default : True, matching the standard CIT format convention where
@@ -2939,8 +3243,11 @@ def cit(dir_path=".", input_dir_path="", magfile="", user="", meas_file="measure
     specnum = - int(specnum)
     input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, dir_path)
     DC_FIELD = float(labfield) * 1e-6
-    DC_PHI = float(phi)
-    DC_THETA = float(theta)
+    # the format does not record the direction of the lab field: when it is not given, it is
+    # written as nan and inferred from the data
+    infer_direction = phi in (None, "") or theta in (None, "")
+    DC_PHI = np.nan if infer_direction else float(phi)
+    DC_THETA = np.nan if infer_direction else float(theta)
     #try:
     #    DC_FIELD = float(labfield) * 1e-6
     #    DC_PHI = float(phi)
@@ -3375,6 +3682,8 @@ def cit(dir_path=".", input_dir_path="", magfile="", user="", meas_file="measure
         SpecRecs.extend(fit_rows)
     con = cb.Contribution(output_dir_path, read_tables=[])
 
+    if infer_direction:
+        _fill_lab_field_direction(MeasRecs, os.path.basename(magfile), fallback='', fmt='%1.2f')
     MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
     _fill_required_codes(SpecRecs, SampRecs, MeasOuts)
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
@@ -3430,8 +3739,12 @@ def generic(magfile="", dir_path=".", meas_file="measurements.txt",
         dc lab field (in micro tesla); written to the measurements in tesla
     labfield_phi : float
         declination 0-360 of the lab field in specimen coordinates (-1 with
-        labfield_theta -1: a direction that changes, left blank). Required
-        with labfield for PI and CR experiments: the file does not record it
+        labfield_theta -1: a direction that changes, left blank). The file
+        does not record it: when not given it is inferred from the data (the
+        mean direction of the pTRMs gained at the in-field steps, the
+        nearest coordinate axis when within 15 degrees of it), with a
+        warning, and a PI or CR file whose pTRMs cannot be found is not
+        converted
     labfield_theta : float
         inclination -90 - 90
     experiment : str
@@ -3726,10 +4039,13 @@ def generic(magfile="", dir_path=".", meas_file="measurements.txt",
 
     input_dir_path, dir_path = pmag.fix_directories(input_dir_path, dir_path)
     labfield = float(labfield) * 1e-6  # microtesla to tesla
-    if labfield_phi not in (None, ""):
-        labfield_phi = float(labfield_phi)
-    if labfield_theta not in (None, ""):
-        labfield_theta = float(labfield_theta)
+    # the file does not record the direction of the lab field: when it is not given, it is
+    # written as nan and inferred from the data
+    infer_direction = labfield_phi in (None, "") or labfield_theta in (None, "")
+    if infer_direction:
+        labfield_phi, labfield_theta = np.nan, np.nan
+    labfield_phi = float(labfield_phi)
+    labfield_theta = float(labfield_theta)
 
     if magfile:
         magfile = pmag.resolve_file_name(magfile, input_dir_path)
@@ -3777,15 +4093,9 @@ def generic(magfile="", dir_path=".", meas_file="measurements.txt",
         print("-E- " + message)
         return False, message
 
-    if experiment in ['PI', 'CR'] and labfield and (labfield_phi in (None, "") or labfield_theta in (None, "")):
-        message = ("the direction of the lab field in specimen coordinates (labfield_phi, labfield_theta) "
-                   "is required for a {} experiment, e.g. 0, -90 for a field along -z".format(experiment))
-        print("-E- " + message)
-        return False, message
     # PHI, THETA = -1, -1 stands for a field direction that changes (anisotropy);
     # it is not a direction, so it is left blank where the field is fixed
-    lab_field_direction_given = labfield_phi not in (None, "") and labfield_theta not in (None, "") and \
-        not (labfield_phi == -1 and labfield_theta == -1)
+    lab_field_direction_given = not (labfield_phi == -1 and labfield_theta == -1)
     if experiment in ['PI', 'CR'] and not lab_field_direction_given:
         print("-W- WARNING: lab field direction given as -1 -1; treat_dc_field_phi and "
               "treat_dc_field_theta are left blank")
@@ -4295,6 +4605,10 @@ def generic(magfile="", dir_path=".", meas_file="measurements.txt",
     # write tables to file
     # --
 
+    if infer_direction:
+        found, message = _fill_lab_field_direction(MeasRecs, os.path.basename(magfile), fallback=None, fmt='%.2f')
+        if not found:
+            return False, message
     MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
     _fill_required_codes(SpecRecs, SampRecs, MeasOuts)
     con = cb.Contribution(dir_path, read_tables=[])
@@ -5271,11 +5585,14 @@ def huji(magfile="", dir_path=".", input_dir_path="", datafile="", codelist="",
     labfield : float
         dc lab field (in micro tesla)
     phi : float
-        declination of the lab field in specimen coordinates, 0-360; default
-        0 with theta -90, a field along -z as the HUJI laboratory applies it
-        (the Tel Megiddo data of Shaar et al. and the generic_magic examples)
+        declination of the lab field in specimen coordinates, 0-360. When not
+        given it is inferred from the data (the mean direction of the pTRMs
+        gained at the in-field steps, the nearest coordinate axis when within
+        15 degrees of it), with a warning; when it cannot be, 0 with theta
+        -90, a field along -z as the HUJI laboratory applies it (the Tel
+        Megiddo data of Shaar et al. and the generic_magic examples)
     theta : float
-        inclination of the lab field, -90 - 90; default -90
+        inclination of the lab field, -90 - 90
     location : str
         location name, default "unknown"
     CR_cooling_times : list
@@ -5318,11 +5635,10 @@ def huji(magfile="", dir_path=".", input_dir_path="", datafile="", codelist="",
     # format and validate variables
     specnum = int(specnum)
     labfield = float(labfield) * 1e-6
-    if phi in (None, "") or theta in (None, ""):
-        if labfield:
-            print("-W- the direction of the lab field was not given: phi 0, theta -90 (along -z, "
-                  "as the HUJI laboratory applies it) is written")
-        phi, theta = 0, -90
+    # not given: written as nan and inferred from the data
+    infer_direction = phi in (None, "") or theta in (None, "")
+    if infer_direction:
+        phi, theta = np.nan, np.nan
     phi = float(phi)
     theta = float(theta)
     input_dir_path, dir_path = pmag.fix_directories(input_dir_path, dir_path)
@@ -5840,6 +6156,8 @@ def huji(magfile="", dir_path=".", input_dir_path="", datafile="", codelist="",
                     MeasRecs.append(MeasRec)
                     # continue
 
+    if infer_direction:
+        _fill_lab_field_direction(MeasRecs, os.path.basename(magfile), fallback=(0., -90.))
     MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
     _fill_required_codes(SpecRecs, SampRecs, MeasOuts)
     con = cb.Contribution(dir_path, read_tables=[])
@@ -11519,7 +11837,7 @@ def ldeo(magfile, dir_path=".", input_dir_path="",
          samp_file="samples.txt", site_file="sites.txt", loc_file="locations.txt",
          specnum=0, samp_con="1", location="unknown", codelist="",
          coil="", arm_labfield=50e-6, trm_peakT=873., peakfield=0,
-         labfield=0, phi=0, theta=0, mass_or_vol="v", noave=0,
+         labfield=0, phi=None, theta=None, mass_or_vol="v", noave=0,
          intensity_units="1e-4 emu"):
     """
     converts Lamont Doherty Earth Observatory measurement files to MagIC data base model 3.0
@@ -11566,7 +11884,10 @@ def ldeo(magfile, dir_path=".", input_dir_path="",
     peakfield : peak af field for ARM in tesla, default 0
     trm_peakT : peak temperature for TRM in kelvin, default 873.
     labfield : lab field in microtesla for TRM, default 0
-    phi, theta : direction of lab field, default 0, 0
+    phi, theta : direction of lab field in specimen coordinates; default None, inferred
+        from the data (the mean direction of the pTRMs gained at the in-field steps, the
+        nearest coordinate axis when within 15 degrees of it) with a warning, and left blank
+        when it cannot be
     mass_or_vol : is the parameter in the file mass 'm' or volume 'v', default "v"
     noave : boolean, if False, average replicates, default False
     intensity_units : unit of the J column, default "1e-4 emu"
@@ -11610,8 +11931,10 @@ def ldeo(magfile, dir_path=".", input_dir_path="",
     # format/organize variables
     input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, dir_path)
     labfield = float(labfield) * 1e-6  # microtesla to tesla
-    phi = float(phi)
-    theta = float(theta)
+    # not given: written as nan and inferred from the data
+    infer_direction = phi in (None, "") or theta in (None, "")
+    phi = np.nan if infer_direction else float(phi)
+    theta = np.nan if infer_direction else float(theta)
     specnum = - int(specnum)
 
     if magfile:
@@ -11894,6 +12217,8 @@ def ldeo(magfile, dir_path=".", input_dir_path="",
 
     con = cb.Contribution(output_dir_path, read_tables=[])
 
+    if infer_direction:
+        _fill_lab_field_direction(MeasRecs, os.path.basename(magfile), fallback='')
     MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
     _fill_required_codes(SpecRecs, SampRecs, MeasOuts)
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)
@@ -16018,9 +16343,12 @@ def sio(mag_file, dir_path=".", input_dir_path="",
     syntype :  sample material type, default ""
     instrument : instrument on which the measurements were made (e.g., "SIO-2G"), default ""
     labfield : lab field in microtesla for TRM, default 0
-    phi, theta : direction of lab field in specimen coordinates [-1,-1 for anisotropy experiments],
-        default 0, -90: a field along -z, the direction this converter writes for SIO files
-        that record their field in the comment (instruments SIO-bubba and SIO-flo)
+    phi, theta : direction of lab field in specimen coordinates [-1,-1 for anisotropy experiments].
+        When not given it is inferred from the data (the mean direction of the pTRMs gained
+        at the in-field steps, the nearest coordinate axis when within 15 degrees of it), with
+        a warning; when it cannot be, 0, -90: a field along -z, the direction this converter
+        writes for SIO files that record their field in the comment (instruments SIO-bubba
+        and SIO-flo)
     peakfield : peak af field in mT for ARM, default 0
     specnum : number of terminal characters distinguishing specimen from sample, default 0
     samp_con :  sample/site naming convention, default '1'
@@ -16098,11 +16426,10 @@ def sio(mag_file, dir_path=".", input_dir_path="",
     loc_file = pmag.resolve_file_name(loc_file, output_dir_path)
     mag_file = pmag.resolve_file_name(mag_file, input_dir_path)
     labfield = float(labfield) * 1e-6
-    if phi in (None, "") or theta in (None, ""):
-        if labfield:
-            print("-W- the direction of the lab field was not given: phi 0, theta -90 (along -z, "
-                  "as written for SIO files that record their field) is written")
-        phi, theta = 0, -90
+    # not given: written as nan and inferred from the data
+    infer_direction = phi in (None, "") or theta in (None, "")
+    if infer_direction:
+        phi, theta = np.nan, np.nan
     phi = float(phi)
     theta = float(theta)
     peakfield = float(peakfield) * 1e-3
@@ -16640,6 +16967,8 @@ def sio(mag_file, dir_path=".", input_dir_path="",
             # print MeasRec['treat_temp']
             MeasRecs.append(MeasRec)
 
+    if infer_direction:
+        _fill_lab_field_direction(MeasRecs, os.path.basename(mag_file), fallback=(0., -90.))
     MeasOuts = pmag.measurements_methods3(MeasRecs, noave=noave)
     _fill_required_codes(SpecRecs, SampRecs, MeasOuts)
     con = cb.Contribution(output_dir_path, read_tables=[])
@@ -18307,7 +18636,7 @@ def utrecht(mag_file, dir_path=".",  input_dir_path="", meas_file="measurements.
             spec_file="specimens.txt", samp_file="samples.txt", site_file="sites.txt",
             loc_file="locations.txt", location="unknown", lat="", lon="", dmy_flag=False,
             noave=False, meas_n_orient=8, meth_code="LP-NO", specnum=0, samp_con='2',
-            labfield=0, phi=0, theta=0):
+            labfield=0, phi=None, theta=None):
     """
     Converts Utrecht magnetometer data files to MagIC files
 
@@ -18366,9 +18695,12 @@ def utrecht(mag_file, dir_path=".",  input_dir_path="", meas_file="measurements.
     labfield : float
         DC_FIELD in microTesla (default : 0)
     phi : float
-        DC_PHI in degrees (default : 0)
+        DC_PHI in degrees, the declination of the lab field in specimen coordinates
+        (default : None, inferred from the data: the mean direction of the pTRMs gained at
+        the in-field steps, the nearest coordinate axis when within 15 degrees of it, with a
+        warning; left blank when it cannot be inferred)
     theta : float
-        DC_THETA in degrees (default : 0)
+        DC_THETA in degrees, its inclination (default : None, with phi)
 
     Returns
     ----------
@@ -18398,10 +18730,12 @@ def utrecht(mag_file, dir_path=".",  input_dir_path="", meas_file="measurements.
     if message:
         print(message)
         return False, message
+    # not given: written as nan and inferred from the data
+    infer_direction = phi in (None, "") or theta in (None, "")
     try:
         DC_FIELD = float(labfield)*1e-6
-        DC_PHI = float(phi)
-        DC_THETA = float(theta)
+        DC_PHI = np.nan if infer_direction else float(phi)
+        DC_THETA = np.nan if infer_direction else float(theta)
     except ValueError:
         raise ValueError(
             'problem with your dc parameters. please provide a labfield in microTesla and a phi and theta in degrees.')
@@ -18695,6 +19029,8 @@ def utrecht(mag_file, dir_path=".",  input_dir_path="", meas_file="measurements.
     con = cb.Contribution(output_dir_path, read_tables=[])
 
     # figures out method codes for measuremet data
+    if infer_direction:
+        _fill_lab_field_direction(MeasRecs, os.path.basename(mag_file), fallback='', fmt='%1.2f')
     MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
     _fill_required_codes(SpecRecs, SampRecs, MeasOuts)
     con.add_magic_table_from_data(dtype='specimens', data=SpecRecs)

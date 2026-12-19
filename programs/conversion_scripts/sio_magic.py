@@ -45,7 +45,8 @@ OPTIONS
     -loc LOCNAME : specify location/study name, must have either LOCNAME or SAMPFILE or be a synthetic
     -syn INST TYPE: sets these specimens as synthetics created at institution INST and of type TYPE
     -ins INST : specify which demag instrument was used (e.g, SIO-Suzy or SIO-Odette),default is ""
-    -dc B PHI THETA: dc lab field (in micro tesla) and phi,theta, default is none
+    -dc B [PHI THETA]: dc lab field (in micro tesla) and phi,theta; without PHI THETA the
+          direction is inferred from the pTRMs of the data
           NB: use PHI, THETA = -1 -1 to signal that it changes, i.e. in anisotropy experiment
     -ac B : peak AF field (in mT) for ARM acquisition, default is none
     -ncn NCON:  specify naming convention: default is #1 below
@@ -156,8 +157,10 @@ def main():
     if "-dc" in sys.argv:
         ind = sys.argv.index("-dc")
         kwargs['labfield'] = float(sys.argv[ind+1])
-        kwargs['phi'] = float(sys.argv[ind+2])
-        kwargs['theta'] = float(sys.argv[ind+3])
+        try:
+            kwargs['phi'], kwargs['theta'] = float(sys.argv[ind+2]), float(sys.argv[ind+3])
+        except (IndexError, ValueError):
+            pass
     if "-ac" in sys.argv:
         ind = sys.argv.index("-ac")
         kwargs['peakfield'] = float(sys.argv[ind+1])

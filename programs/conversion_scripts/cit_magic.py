@@ -32,7 +32,8 @@ OPTIONS
     -sampname SAMPLENAME: specify a sample for all specimens
     -mcd [FS-FD:SO-MAG,.....] colon delimited list for method codes applied to all specimens in .sam file
     -lsq FILE: PaleoMag .LSQ file of fits, written to the specimens table
-    -dc B PHI THETA: dc lab field (in microTesla), phi,and theta (in degrees) must be spaced after flag (i.e -dc 30 0 -90)
+    -dc B [PHI THETA]: dc lab field (in microTesla), phi,and theta (in degrees) must be spaced after flag (i.e -dc 30 0 -90);
+          without PHI THETA the direction is inferred from the pTRMs of the data
     -ac B : peak AF field (in mT) for ARM acquisition, default is none
     -mno: specify measurement orientation number (meas_n_orient in data model 3.0) (default = 8)
     -inst CODE: instrument code (e.g. LAB-instrument) for instrument_codes, default is blank
@@ -114,8 +115,10 @@ def main():
     if '-dc' in sys.argv:
         ind = sys.argv.index('-dc')
         kwargs['labfield'] = sys.argv[ind+1]
-        kwargs['phi'] = sys.argv[ind+2]
-        kwargs['theta'] = sys.argv[ind+3]
+        try:
+            kwargs['phi'], kwargs['theta'] = float(sys.argv[ind+2]), float(sys.argv[ind+3])
+        except (IndexError, ValueError):
+            pass
     if "-ncn" in sys.argv:
         ind = sys.argv.index("-ncn")
         kwargs['samp_con'] = sys.argv[ind+1]
