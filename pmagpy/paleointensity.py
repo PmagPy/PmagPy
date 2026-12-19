@@ -394,9 +394,9 @@ class PintData:
                 f"their intensities are wrong by the unit's factor")
         differs = found["lab_field_differs"]
         if differs:
-            reversed_note = (f"; {len(reversed_field)} of them point against it (a reversed record changes "
-                             f"theta, gamma, delta_t* and CRM%, not the anisotropy correction)"
-                             if reversed_field else "")
+            reversed_note = (f"; {len(reversed_field)} of them {'point' if len(reversed_field) != 1 else 'points'} "
+                             f"against it (a reversed record changes theta, gamma, delta_t* and CRM%, not the "
+                             f"anisotropy correction)" if reversed_field else "")
             self.warnings.append(
                 f"{len(differs)} specimens record a laboratory field direction (treat_dc_field_phi/theta) "
                 f"more than {pim.LAB_FIELD_TOLERANCE:g}° from the pTRMs they gained, e.g. "
