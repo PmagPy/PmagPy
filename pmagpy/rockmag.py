@@ -9542,6 +9542,196 @@ def add_verwey_to_specimens_table(specimens_df, experiment_name, specimen_name,
     return specimens_df
 
 
+#: where add_delta_fc_zfc_to_specimens_table writes each quantity: a MagIC specimens column, or None for the
+#: description only. MagIC's rem_dfc_* / rem_dzfc_* columns carry magnetization units although they are described
+#: as fractions; earthref/MagIC#652 proposes dimensionless rem_dfc and rem_dzfc, and once they exist the two
+#: entries below name them.
+DELTA_FC_ZFC_COLUMNS = {
+    "delta_fc": None,
+    "delta_zfc": None,
+    "ratio": "rem_delta_ratio",
+    "t_low": "rem_delta_temp_low",
+    "t_high": "rem_delta_temp_high",
+}
+
+
+def moskowitz_delta(temps, mags, t_low=80.0, t_high=150.0, order=None):
+    """
+    The fraction of remanence lost on warming through the Verwey transition,
+    the delta parameter of Moskowitz et al. (1993, eq. 1).
+
+    delta = [J(T_low) - J(T_high)] / J(T_low), with J the remanence of a
+    field-cooled (FC) or zero-field-cooled (ZFC) low-temperature SIRM measured
+    on warming (Moskowitz, Frankel and Bazylinski, 1993, Earth and Planetary
+    Science Letters 120, 283-300, doi:10.1016/0012-821X(93)90245-5). J is
+    interpolated linearly between the measured temperatures on either side of
+    T_low and T_high, not taken from the nearest point.
+
+    The rules of the Verwey estimate apply: an FC or ZFC remanence curve (not
+    a room-temperature SIRM cycling curve, which this function cannot tell
+    from the arrays; choosing the curve is the caller's part) measured on
+    warming, judged from the order of measurement (see measured_on_warming).
+    Magnetizations logged at one temperature are averaged.
+
+    Parameters
+    ----------
+    temps : array-like
+        Temperatures of the curve, in kelvin.
+    mags : array-like
+        Remanence, in any unit (delta is a ratio).
+    t_low, t_high : float, optional
+        Temperatures (K) below and above the Verwey transition (default 80
+        and 150 K, as Moskowitz et al., 1993).
+    order : array-like, optional
+        A number per point that increases in the order of measurement
+        (mpms_measurement_order); default None: the points are in that order.
+
+    Returns
+    -------
+    dict
+        ``delta``, ``J_low``, ``J_high``, ``t_low``, ``t_high``.
+
+    Raises
+    ------
+    ValueError
+        If the curve was not measured on warming, t_low is not below
+        t_high, or the curve does not span both temperatures.
+    """
+    t_low, t_high = float(t_low), float(t_high)
+    if not t_low < t_high:
+        raise ValueError(f"T_low ({t_low} K) must be below T_high ({t_high} K)")
+    warming, reason = measured_on_warming(temps, order)
+    if not warming:
+        raise ValueError(f"no delta: {reason}; delta uses FC and ZFC curves measured on warming")
+    temps = np.asarray(temps, dtype=float)
+    mags = np.asarray(mags, dtype=float)
+    finite = np.isfinite(temps) & np.isfinite(mags)
+    T, J = _dedupe_temperatures(temps[finite], mags[finite])
+    if T.size < 2 or T.min() > t_low or T.max() < t_high:
+        raise ValueError(f"the curve ({T.min() if T.size else np.nan:.1f}-{T.max() if T.size else np.nan:.1f} K) "
+                         f"does not span {t_low:g} and {t_high:g} K")
+    J_low, J_high = (float(v) for v in np.interp([t_low, t_high], T, J))
+    if J_low == 0:
+        raise ValueError(f"the remanence at {t_low:g} K is zero; delta is not defined")
+    return {"delta": (J_low - J_high) / J_low, "J_low": J_low, "J_high": J_high, "t_low": t_low, "t_high": t_high}
+
+
+def delta_fc_zfc(measurements, specimen_name, t_low=80.0, t_high=150.0, fc_experiment=None, zfc_experiment=None):
+    """
+    delta_FC, delta_ZFC and their ratio for a specimen with field-cooled and
+    zero-field-cooled remanence curves (Moskowitz et al., 1993).
+
+    Moskowitz et al. (1993, doi:10.1016/0012-821X(93)90245-5) found
+    delta_FC/delta_ZFC greater than 2 for intact chains of magnetosomes and
+    values near 1 for the inorganic magnetites, maghemite and greigite they
+    measured; mixtures and partial oxidation lower the ratio.
+
+    Parameters
+    ----------
+    measurements : pandas.DataFrame
+        MagIC measurements.
+    specimen_name : str
+        The specimen.
+    t_low, t_high : float, optional
+        Temperatures (K) of moskowitz_delta (default 80 and 150 K).
+    fc_experiment, zfc_experiment : str, optional
+        The FC (LP-FC) and ZFC (LP-ZFC) experiments, needed when the specimen
+        has more than one of either. RTSIRM cycling curves are never used.
+
+    Returns
+    -------
+    dict
+        ``delta_fc``, ``delta_zfc``, ``ratio``, ``t_low``, ``t_high``,
+        ``fc_experiment``, ``zfc_experiment``.
+
+    Raises
+    ------
+    ValueError
+        If a curve is missing, ambiguous, not measured on warming, or does
+        not span the two temperatures.
+    """
+    fc, zfc, _, _ = extract_mpms_data_dc(measurements, specimen_name)
+    result = {}
+    for key, curve, chosen in (("fc", fc, fc_experiment), ("zfc", zfc, zfc_experiment)):
+        if curve is None or curve.empty:
+            raise ValueError(f"specimen {specimen_name} has no {key.upper()} remanence curve")
+        if "experiment" in curve.columns:
+            names = list(dict.fromkeys(curve["experiment"].dropna()))
+            if chosen is None:
+                if len(names) != 1:
+                    raise ValueError(f"specimen {specimen_name} has {len(names)} {key.upper()} experiments; "
+                                     f"name the one to use ({key}_experiment)")
+                chosen = names[0]
+            curve = curve[curve["experiment"] == chosen]
+        column = mpms_magnetization_column(curve)
+        delta = moskowitz_delta(pd.to_numeric(curve["meas_temp"], errors="coerce"),
+                                pd.to_numeric(curve[column], errors="coerce"), t_low, t_high,
+                                order=mpms_measurement_order(curve))
+        result[f"delta_{key}"] = delta["delta"]
+        result[f"{key}_experiment"] = chosen
+    result["ratio"] = result["delta_fc"] / result["delta_zfc"] if result["delta_zfc"] != 0 else np.nan
+    result.update(t_low=float(t_low), t_high=float(t_high))
+    return result
+
+
+def add_delta_fc_zfc_to_specimens_table(specimens_df, specimen_name, result):
+    """
+    Return a copy of the specimens table with delta_FC/delta_ZFC (Moskowitz
+    et al., 1993) recorded.
+
+    The result of delta_fc_zfc goes to a row keyed to its two experiments
+    ('experiments' = 'FC:ZFC'): the row holding an earlier save for the same
+    pair (replaced), else a new row with the specimen's identity columns and
+    the method codes LP-FC:LP-ZFC (MagIC has no code for the delta
+    calculation). The columns are those of DELTA_FC_ZFC_COLUMNS:
+    rem_delta_ratio and rem_delta_temp_low/high (K) now; delta_FC and
+    delta_ZFC, as fractions, go to the description ('moskowitz_delta').
+
+    Parameters
+    ----------
+    specimens_df : pandas.DataFrame
+        MagIC specimens table.
+    specimen_name : str
+        The specimen.
+    result : dict
+        Output of delta_fc_zfc.
+
+    Returns
+    -------
+    pandas.DataFrame
+        A new specimens table; the input is not modified.
+    """
+    experiments = f"{result['fc_experiment']}:{result['zfc_experiment']}"
+    specimens_df = specimens_df.copy()
+    position = None
+    if "experiments" in specimens_df.columns:
+        for i, cell in enumerate(specimens_df["experiments"]):
+            if pd.notna(cell) and set(str(cell).split(":")) == set(experiments.split(":")):
+                _, data = parse_specimen_description(specimens_df["description"].iloc[i]
+                                                     if "description" in specimens_df.columns else None)
+                if "moskowitz_delta" in data:
+                    position = i
+                    break
+    if position is None:
+        specimens_df = _append_specimen_row(
+            specimens_df, _specimen_identity_row(specimens_df, specimen_name, experiments, "LP-FC:LP-ZFC"))
+        position = len(specimens_df) - 1
+    else:
+        _set_row_method_codes(specimens_df, position, "LP-FC:LP-ZFC")
+    for key, column in DELTA_FC_ZFC_COLUMNS.items():
+        if column is None:
+            continue
+        if column not in specimens_df.columns:
+            specimens_df[column] = np.nan
+        specimens_df[column] = pd.to_numeric(specimens_df[column], errors="coerce")
+        specimens_df.iloc[position, specimens_df.columns.get_loc(column)] = float(result[key])
+    record = {"moskowitz_delta": {"delta_fc": round(float(result["delta_fc"]), 5),
+                                  "delta_zfc": round(float(result["delta_zfc"]), 5),
+                                  "t_low_K": float(result["t_low"]), "t_high_K": float(result["t_high"])}}
+    _write_description_record(specimens_df, position, record, replaces=("moskowitz_delta",))
+    return specimens_df
+
+
 # window functions of smooth_moving_average as functions of u = distance /
 # half-width, for |u| <= 1 (the continuous forms of numpy's window functions)
 _SMOOTHING_WINDOWS = {
