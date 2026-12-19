@@ -209,11 +209,11 @@ UNREAD_RULES = [
 ]
 #: why each unread kind has no application yet
 UNREAD = {
-    "arm": "ARM acquisition curves are not read by Rock magnetism yet",
-    "lowrie": "3-axis IRM demagnetization (LP-IRM-3D) is not read by Rock magnetism yet",
-    "chi_h": "susceptibility against field is not read by Rock magnetism yet",
-    "lt_other": "read by Rock magnetism only as FC, ZFC or RT-SIRM cycling (LP-FC, LP-ZFC, LP-CW-SIRM)",
-    "thermo": "read by Rock magnetism only when coded LP-MST or LP-IMT",
+    "arm": "not read by Rock magnetism yet",
+    "lowrie": "not read by Rock magnetism yet (LP-IRM-3D)",
+    "chi_h": "not read by Rock magnetism yet",
+    "lt_other": "Rock magnetism reads FC, ZFC and RT-SIRM cycling only (LP-FC, LP-ZFC, LP-CW-SIRM)",
+    "thermo": "Rock magnetism reads these only when coded LP-MST or LP-IMT",
 }
 #: a curve whose measurements reach above this (kelvin) is not a low-temperature one
 ROOM_TEMPERATURE = 320.0
