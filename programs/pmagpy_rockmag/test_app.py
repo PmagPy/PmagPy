@@ -424,9 +424,9 @@ class TestHysteresisView:
         assert view.experiment.value == ECMB_LOOP and ecmb.specimen == "NED1-5c"
         r = view.results
         assert r["loop_is_closed"] and not r["loop_is_linear"] and np.isfinite(r["Ms"])
-        assert "M<sub>r</sub>/M<sub>s</sub> <b>0.174</b>" in view.result.object
+        assert "M<sub>r</sub>/M<sub>s</sub> <b>0.178</b>" in view.result.object
         assert "B<sub>c</sub> <b>14.3 mT</b>" in view.result.object
-        assert "F<sub>NL</sub>" in view.quality.object and "non-linear high-field fit" in view.quality.object
+        assert "F<sub>NL</sub>" in view.quality.object and "· linear high-field fit" in view.quality.object
         assert view.figure is r["plot"] and view.plot.object is view.figure
         lines = after_preamble(view.code.text)
         assert lines == [f"experiment = rmag.experiment_selection(measurements, '{ECMB_LOOP}')",
