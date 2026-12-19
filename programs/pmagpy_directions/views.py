@@ -654,13 +654,13 @@ class SpecimenView:
         self.hotkeys = Hotkeys(self._on_key)
         # the selected fit's editor: one line, each label beside its box (widths for the longest option)
         same = dict(stylesheets=[INPUT_CSS, INLINE_LABEL_CSS])
-        self.comp_name = pn.widgets.TextInput(name="Component", value="A", width=130, **same)
+        self.comp_name = pn.widgets.TextInput(name="Component", value="A", width=148, **same)
         # the colour of the selected fit's name: every fit of that name, on every specimen, follows
-        self.color_pick = pn.widgets.ColorPicker(name="", value="#2b2b2b", width=40, height=34, margin=(5, 10, 5, 0))
+        self.color_pick = pn.widgets.ColorPicker(name="", value="#2b2b2b", width=40, height=34, margin=(5, 4, 5, 0))
         self.color_pick.param.watch(self._on_color_widget, "value")
-        self.fit_type_sel = pn.widgets.Select(name="Fit type", options=FIT_OPTIONS, value="DE-BFL", width=272, **same)
-        self.tmin_sel = pn.widgets.Select(name="Lower bound", options=[], width=174, **same)
-        self.tmax_sel = pn.widgets.Select(name="Upper bound", options=[], width=176, **same)
+        self.fit_type_sel = pn.widgets.Select(name="Fit type", options=FIT_OPTIONS, value="DE-BFL", width=256, **same)
+        self.tmin_sel = pn.widgets.Select(name="Lower bound", options=[], width=170, **same)
+        self.tmax_sel = pn.widgets.Select(name="Upper bound", options=[], width=172, **same)
         # the fits' actions, on the heading line above the editor
         actions = dict(stylesheets=[COMPACT_BUTTON_CSS], height=24, align="center", margin=(0, 4))
         self.add_btn = pn.widgets.Button(name="New fit", button_type="success", width=80, **actions)
