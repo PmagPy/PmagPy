@@ -22,6 +22,7 @@ from pmagpy_panel.logger import StepLogger, step_rows, valid_widths
 from pmagpy_panel import code, tiling
 from . import showcode
 from pmagpy_panel.widgets import HeightSplitter, Hotkeys, LayoutHold, TileCanvas
+from pmagpy_panel.window import ShortcutKeys, WindowRoom
 from .plots import DirectionsPlot, PoleMapPlot
 from .session import REDO_NAME, AUTOSAVE_NAME, LAYOUT_FILE, RECENT_FILE, Session, env
 from pmagpy_panel import runtime, shell
@@ -154,6 +155,25 @@ class LazyView:
 def _table_height(rows: int, cap: int) -> int:
     """Height for a side table of `rows` rows: its own size, up to `cap`."""
     return int(min(cap, max(96, 46 + 28 * rows)))
+
+
+LONG_NAME = 24        # a specimen name longer than this may not show whole in the selector: it is spelled out
+
+
+def hierarchy_html(spec) -> str:
+    """'sample 01E1A · site 01E · location …' on as few lines as the column allows, each full name in its tooltip.
+
+    A long specimen name, which the selector above cuts off at its right edge (where the part that tells
+    specimens apart usually is), is given in full first, broken wherever the column needs.
+    """
+    whole = (f'<div style="word-break:break-all;margin-bottom:1px">specimen <b>{html.escape(spec.name)}</b></div>'
+             if len(spec.name) > LONG_NAME else "")
+    parts = [f'<span title="{html.escape(level)} {html.escape(str(value))}" style="white-space:nowrap;overflow:hidden;'
+             f'text-overflow:ellipsis;max-width:100%;display:inline-block;vertical-align:bottom">'
+             f'{level} <b>{html.escape(str(value))}</b></span>'
+             for level, value in (("sample", spec.sample), ("site", spec.site), ("location", spec.location)) if value]
+    return (f'<div style="font-size:0.9rem;line-height:1.45;color:#2b2b2b">{whole}<div style="display:flex;'
+            f'flex-wrap:wrap;column-gap:14px">{"".join(parts)}</div></div>')
 
 
 def orientation_html(orient) -> str:
@@ -422,8 +442,12 @@ class SpecimenView:
         # --- sidebar widgets -------------------------------------------------
         self.specimen_sel = pn.widgets.Select.from_param(s.param.specimen, name="Specimen")
         self.specimen_sel.description = None            # no "?" help icon (from_param copies the param doc)
-        self.prev_btn = pn.widgets.Button(name="◀ previous", width=120)
-        self.next_btn = pn.widgets.Button(name="next ▶", width=120)
+        self.specimen_sel.sizing_mode = "stretch_width"
+        # beside the selector: the side column's height goes to the step logger
+        self.prev_btn = pn.widgets.Button(name="◀", width=38, align="end", margin=(5, 2, 5, 2),
+                                          description="previous specimen (← key)")
+        self.next_btn = pn.widgets.Button(name="▶", width=38, align="end", margin=(5, 5, 5, 2),
+                                          description="next specimen (→ key)")
         self.prev_btn.on_click(lambda e: s.step_specimen(-1))
         self.next_btn.on_click(lambda e: s.step_specimen(+1))
         self.coord_sel = pn.widgets.RadioButtonGroup(options=COORD_OPTIONS, value=s.coord, button_type="primary", button_style="outline", stylesheets=[BUTTON_GROUP_CSS])
@@ -438,8 +462,12 @@ class SpecimenView:
                                                      height=24, margin=(0, 12, 0, 6), align="center")
         self.label_sel.param.watch(lambda e: setattr(s, "label_every", e.new), "value")
         # the column widths the analyst dragged to are kept with the plots' layout
-        self.logger = StepLogger(height=540, sizing_mode="stretch_width",
+        self.logger = StepLogger(height=self.LOGGER_MIN, sizing_mode="stretch_width",
                                  widths=valid_widths(self._saved("step_columns")))
+        # the logger reaches down to the window's bottom edge: the side column's one table, not a
+        # table scrolling inside a scrolling column
+        self.logger_room = WindowRoom(height=0, margin=0, sizing_mode="stretch_width")
+        self.logger_room.param.watch(self._on_logger_room, "room")
         self.logger.param.watch(self._on_logger_click, "clicked")
         self.logger.param.watch(lambda e: self._save_layout(), "widths")
         self.hotkeys = Hotkeys(width=0, height=0, margin=0)
@@ -493,7 +521,7 @@ class SpecimenView:
         self.levels = LevelMeansCard(session)
         self.zij.on_select(self._on_plot_select)
         self.eq.on_select(self._on_plot_select)
-        self.info = pn.pane.HTML("", sizing_mode="stretch_width")
+        self.info = pn.pane.HTML("", sizing_mode="stretch_width", margin=(0, 5, 4, 5))
         self.orientation = pn.pane.HTML("", sizing_mode="stretch_width", margin=(0, 5, 4, 5))
         self.cards = [
             pn.pane.Bokeh(self.zij.fig, name=self.ZIJ, margin=0),
@@ -515,9 +543,11 @@ class SpecimenView:
         self.canvas.param.watch(self._on_card_sizes, "sizes")
         # the handle under the canvas shares the window's height between the plots and the fits
         self.plot_size = HeightSplitter(value=self.canvas.height, default_value=self.HEIGHT, minimum=300,
-                                        maximum=1400, room_below=self.ROOM_BELOW)
+                                        maximum=1400)
         self.plot_size.param.watch(self._on_plot_size, "value")
-        self.plot_size.param.watch(self._on_window_room, "window_value")
+        # the window's height under the top of the plots, measured again whenever the window is resized
+        self.room = WindowRoom(height=0, margin=0, sizing_mode="stretch_width")
+        self.room.param.watch(self._on_window_room, "room")
         # outlined in blue as the button groups are: it reads as a button, not a label
         self.reset_layout_btn = pn.widgets.Button(name="Reset layout", width=110, height=24, button_type="primary",
                                                   button_style="outline", stylesheets=[COMPACT_BUTTON_CSS],
@@ -536,8 +566,10 @@ class SpecimenView:
     LEVELS = "Higher-level means"     # a panel of its own, under the fits
     DEFAULT_TREE = ["row", 0.62, ZIJ, ["col", 0.58, EQ, DECAY]]
     HEIGHT = 420              # the plots' height until the window is measured
-    ROOM_BELOW = 190          # window kept under the plots: the fits' heading, buttons and first rows
-    WINDOW_HEIGHTS = (300, 640)   # the range a height fitted to the window is kept in
+    ROOM_BELOW = 215          # window kept under the plots: the fits' heading, the fit editor, two rows of fits
+    WINDOW_HEIGHTS = (300, 1400)  # the range a height fitted to the window is kept in
+    HANDLE = 12               # the height handle under the plots, its margins included
+    LOGGER_MIN = 220          # the step logger's height when the side column has no more room
 
     @staticmethod
     def _saved(key: str):
@@ -593,13 +625,32 @@ class SpecimenView:
         self._set_height(event.new, chosen=int(event.new) != self.plot_size.default_value)
 
     def _on_window_room(self, event):
-        """The browser measured the window: that height is the default, and the height unless one was chosen."""
+        """The browser measured the window under the plots' top: the height that leaves the fit editor and
+        the first fits in view is the default, and the height unless one was chosen. A chosen height is kept
+        within the window, so the handle under the plots can always be reached."""
         lo, hi = self.WINDOW_HEIGHTS
-        height = int(max(lo, min(hi, event.new)))
+        room = int(event.new)
+        height = int(max(lo, min(hi, room - self.HANDLE - self.ROOM_BELOW)))
         self.plot_size.default_value = height
+        self.plot_size.maximum = int(max(height, min(hi, room - self.HANDLE - 40)))
         if not self._height_chosen:
+            if height != self.canvas.height:
+                with LayoutHold.batch():
+                    self._set_height(height, chosen=False)
+        elif self.canvas.height > self.plot_size.maximum:
             with LayoutHold.batch():
-                self._set_height(height, chosen=False)
+                self._set_height(self.plot_size.maximum, chosen=True)
+
+    def measure_window(self) -> None:
+        """Have the browser measure the window again (something above the plots was shown or hidden)."""
+        self.room.measure += 1
+        self.logger_room.measure += 1
+
+    def _on_logger_room(self, event):
+        """The side column's room under the logger's top: the logger takes it (down to the window's edge)."""
+        height = int(max(self.LOGGER_MIN, event.new - 26))
+        if height != self.logger.height:
+            self.logger.height = height
 
     def _reset_layout(self, event=None):
         with LayoutHold.batch():
@@ -914,8 +965,7 @@ class SpecimenView:
             self._syncing = False
 
         # the specimen is named in the selector just above: the line gives its place in the hierarchy
-        self.info.object = kpi([(level, value) for level, value in
-                                (("sample", spec.sample), ("site", spec.site), ("location", spec.location)) if value])
+        self.info.object = hierarchy_html(spec)
         self.orientation.object = orientation_html(spec.orientation)
         if self.code.toggle.value:
             self._fill_code()
@@ -926,16 +976,17 @@ class SpecimenView:
 
     # --- layout -----------------------------------------------------------------
     def sidebar(self):
+        # compact above the step logger, which takes the rest of the window's height
+        projection = pn.Row(pn.pane.HTML(f'<span style="{SECTION_STYLE}">Zijderveld x axis</span>',
+                                         margin=(12, 8, 0, 0), stylesheets=[shell.FIT_CONTENT]),
+                            self.proj_sel, margin=0)
         return pn.Column(
-            self.specimen_sel, pn.FlexBox(self.prev_btn, self.next_btn,
-                                          pn.pane.HTML(f'<span style="{MUTED_STYLE}">← → keys</span>',
-                                                       margin=(12, 0, 0, 4), stylesheets=[shell.FIT_CONTENT])),
+            pn.Row(self.specimen_sel, self.prev_btn, self.next_btn, sizing_mode="stretch_width", margin=0),
             self.info,
             section("Sample orientation"), self.orientation,
-            section("Coordinates"), self.coord_sel,
-            section("Zijderveld projection · x axis"), self.proj_sel,
+            section("Coordinates"), self.coord_sel, projection,
             section("Steps · click = select, right-click = good/bad"),
-            self.logger,
+            self.logger_room, self.logger,
         )
 
     def main(self):
@@ -949,6 +1000,7 @@ class SpecimenView:
             'between panels to resize them, and drag the bar below the plots to change their height. The layout '
             'is saved.">arrange the plots ⓘ</span>')
         return pn.Column(
+            self.room,
             self.canvas,
             self.plot_size,
             # left margin as the table below: the heading lines up with what it labels
