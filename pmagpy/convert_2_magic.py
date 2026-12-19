@@ -18248,16 +18248,22 @@ def vftb(vftb_file, dir_path=".", input_dir_path="",
         meas_df['meas_temp']=temperature
         meas_df['treat_dc_field']=0
         # a set warms up to its highest temperature and cools after it; one that rises (or falls) by
-        # less than 5 % of its range before (after) its highest temperature only cools (or warms)
+        # less than 5 % of its range before (after) its highest temperature only cools (or warms).
+        # The VFTB software can begin the cooling set a few points before the highest temperature
+        # (e.g. 302 C at the end of set 1, then 305, 305, 306, 305 ... in set 2): the points up
+        # to the highest temperature still warm when the set before ended below it
+        last_temperature = None
         for number in np.unique(sets):
             in_set = np.flatnonzero(sets == number)
             Ts = temperature[in_set]
             peak, margin = Ts.argmax(), 0.05*(Ts.max() - Ts.min())
             if Ts[peak] - Ts[0] < margin:
-                peak = -1
+                if peak == 0 or last_temperature is None or last_temperature >= Ts[peak]:
+                    peak = -1
             elif Ts[peak] - Ts[-1] < margin:
                 peak = len(Ts)
             meas_df.loc[in_set, 'method_codes'] = np.where(np.arange(len(Ts)) <= peak, 'LP-IMT:LP-MW', 'LP-IMT:LP-MC')
+            last_temperature = Ts[-1]
         meas_df['description'] = "Variable field temperature measurements"
     elif experiment_type == 'hysteresis':
         # magnetization measured in the field
