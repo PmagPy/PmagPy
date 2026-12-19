@@ -23,7 +23,8 @@ pn = pytest.importorskip("panel")
 
 from pmagpy import pmag  # noqa: E402
 from pmagpy_anisotropy import app, session as ss  # noqa: E402
-from pmagpy_anisotropy.views import (DataView, EigenvectorsView, FigureView, ReduceView, SelectionView,  # noqa: E402
+from pmagpy_anisotropy.views import (DataView, EigenvectorsView, FigureView, MeansView, ReduceView,  # noqa: E402
+                                      SelectionView,  # noqa: E402
                                      ShapeView, SpecimensView)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -835,7 +836,7 @@ class TestDiamagnetic:
 class TestApp:
     def test_the_body_has_the_side_column_and_a_tab_per_view(self, session):
         body = app.build_body(session)
-        assert [key for key in body.views] == ["eigenvectors", "shape", "specimens", "figure", "reduce"]
+        assert [key for key in body.views] == ["eigenvectors", "shape", "specimens", "means", "figure", "reduce"]
         assert body.views["figure"].fabric is body.views["eigenvectors"]
         assert isinstance(body.views["eigenvectors"], EigenvectorsView)
         assert isinstance(body.selection, SelectionView)
@@ -876,3 +877,21 @@ class TestFigureView:
         path = view.save()
         assert path == os.path.join(copy_dir, "figures", "sites_geographic.pdf") and os.path.exists(path)
         assert os.path.exists(os.path.join(copy_dir, "figures", "sites_geographic.py"))
+
+
+class TestMeansView:
+    def test_one_row_per_group_and_a_pick_goes_there(self, session):
+        from pmagpy_panel import code
+        view = MeansView(session)
+        frame = view.frame
+        assert list(frame["site"]) == ["mc15", "mc121", "mc142", "mc144", "mc217"] and list(frame["n"]) == [5, 5, 5, 3, 1]
+        assert view.table.selection == [0]
+        site = session.selection()
+        expected = pmag.aniso_group_statistics(list(session.tensors("g").query("site == 'mc121'")["s"]))
+        row = frame[frame["site"] == "mc121"].iloc[0]
+        assert row["P′"] == pytest.approx(round(expected["aniso_pp"], 4)) and row["V1"].startswith(f"{expected['v1_dec']:.1f}")
+        view._on_click(type("E", (), {"row": 1})())
+        assert session.group == "mc121" and view.table.selection == [1]
+        out = code.run_core_script(view.code.text, ["print('ROWS', len(means), round(float(means.set_index('site').loc['mc121', 'aniso_pp']), 4))"])
+        assert f"ROWS 4 {round(expected['aniso_pp'], 4)}" in out          # mc217 has one specimen: no mean
+        assert view._csv().getvalue().startswith("site,type,n,in mean")

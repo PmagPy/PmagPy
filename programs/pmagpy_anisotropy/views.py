@@ -1075,8 +1075,19 @@ class SpecimensView:
                                           titles=self.TITLES, widths=self.WIDTHS, text_align={"specimen": "left", "sample": "left",
                                                                           "site": "left"})
         self.code = code.CodePane()
+        self.download = pn.widgets.FileDownload(callback=self._csv, filename="tensors.csv", label="Download .csv",
+                                                button_type="default", width=150)
         self.s.param.watch(lambda *events: self.refresh(), WATCHED)
         self.refresh()
+
+    def _csv(self):
+        """Every column of the selection's tensors: the elements, eigenparameters and shape parameters."""
+        import io
+        t = self.s.selection()
+        columns = (["specimen", "sample", "site", "location", "aniso_type", "coordinates", "source", "aniso_s_mean"]
+                   + pmag.ANISO_S_ELEMENTS + pmag.ANISO_EIGEN_COLUMNS + pmag.ANISO_SHAPE_COLUMNS
+                   + pmag.ANISO_SHAPE_EXTRA)
+        return io.StringIO(t.reindex(columns=columns).to_csv(index=False))
 
     def refresh(self) -> None:
         t = self.s.selection().copy()
@@ -1103,6 +1114,116 @@ class SpecimensView:
 
     def panel(self) -> pn.Column:
         return pn.Column(self.summary, self.table, self.code.panel(), sizing_mode="stretch_width")
+
+
+def group_means(session: Session) -> pd.DataFrame:
+    """The mean tensor of every group at the session's level (its type, frame, left-out specimens and
+    mean_signs), with Jelinek's (1978) ellipses and F tests where defined: one row per group."""
+    rows = []
+    everything = session.tensors(session.coordinates)
+    for name in session.groups()[1:]:
+        t = everything[everything[session.level].astype(str) == name] if len(everything) else everything
+        if session.aniso_type and len(t):
+            t = t[t["aniso_type"].astype(str) == session.aniso_type]
+        if not len(t):
+            continue
+        row = {session.level: name, "n": int(t["specimen"].nunique())}
+        types = t["aniso_type"].dropna().astype(str).unique()
+        row["type"] = types[0] if len(types) == 1 else "mixed"
+        kept = pmag.aniso_average_repeats(t.reset_index(drop=True))
+        kept = kept[~kept["specimen"].astype(str).isin(set(session.excluded))].reset_index(drop=True)
+        kept, _ = inventory.tensors_for_mean(kept, session.mean_signs)
+        row["in mean"] = len(kept)
+        if len(types) > 1 or not len(kept):
+            rows.append(row)
+            continue
+        if len(kept) >= 2:
+            together = {"mixed_signs": True} if session.mean_signs == "together" else {}
+            stats = pmag.aniso_group_statistics(list(kept["s"]), **together)
+        else:
+            stats = pmag.aniso_eigenparameters(kept.iloc[0]["s"])
+            stats["hext"] = None
+        h = stats.get("hext")
+        for i in (1, 3):
+            row[f"V{i}"] = f"{stats[f'v{i}_dec']:.1f} / {stats[f'v{i}_inc']:.1f}"
+            row[f"V{i} ζ / η"] = (f"{h[f'v{i}_zeta']:.1f} / {h[f'v{i}_eta']:.1f}" if h is not None else "")
+        row.update({"P′": round(float(stats["aniso_pp"]), 4), "T": round(float(stats["aniso_t"]), 3),
+                    "F": round(float(h["F"]), 2) if h is not None and _finite(h["F"]) else np.nan})
+        rows.append(row)
+    columns = [session.level, "type", "n", "in mean", "V1", "V1 ζ / η", "V3", "V3 ζ / η", "P′", "T", "F"]
+    return pd.DataFrame(rows, columns=columns)
+
+
+class MeansView:
+    """Every group's mean at the level on show: one row per site, sample or location, to compare them and to
+    go to one (pick its row)."""
+
+    TYPE = "means"
+
+    def __init__(self, session):
+        self.s = as_session(session)
+        self.summary = pn.pane.HTML("", sizing_mode="stretch_width")
+        self.table = pn.widgets.Tabulator(pd.DataFrame(), show_index=False, disabled=True, selectable=1,
+                                          sizing_mode="stretch_width", layout="fit_data_table",
+                                          pagination="local", page_size=40)
+        self.table.on_click(self._on_click)
+        self.download = pn.widgets.FileDownload(callback=self._csv, filename="means.csv", label="Download .csv",
+                                                button_type="default", width=150)
+        self.code = code.CodePane()
+        self.frame = pd.DataFrame()
+        self.s.param.watch(lambda *events: self.refresh(),
+                           ["version", "coordinates", "level", "aniso_type", "mean_signs", "excluded", "unlabelled"])
+        self.s.param.watch(lambda e: self.follow(), "group")
+        self.refresh()
+
+    def refresh(self) -> None:
+        self.frame = group_means(self.s)
+        self.table.value = self.frame
+        self.download.filename = (f"{self.s.level}_means_{pmag.ANISO_COORDINATE_NAMES[self.s.coordinates]}.csv"
+                                  .replace("-", ""))
+        frame_name = pmag.ANISO_COORDINATE_NAMES[self.s.coordinates]
+        self.summary.object = kpi([f"{self.s.level} means · {frame_name}", (f"{self.s.level}s", len(self.frame))]) + muted(
+            "The mean tensor of each group (specimens left out in Fabric stay out), with Jelinek's 95% "
+            "confidence angles ζ / η of V1 and V3 and the whole-tensor F test (from 6 specimens). Pick a row to "
+            "see the group in Fabric.")
+        self.follow()
+        lines = preamble_without_selection(self.s)
+        lines += [f"# one row per {self.s.level}, as the Means view lists them",
+                  "rows = []",
+                  f"for name, group in tensors.groupby({self.s.level!r}):",
+                  "    group = pmag.aniso_average_repeats(group.reset_index(drop=True))"]
+        if self.s.aniso_type:
+            lines.append(f"    group = group[group['aniso_type'].astype(str) == {self.s.aniso_type!r}]")
+        if self.s.excluded:
+            lines.append(f"    group = group[~group['specimen'].astype(str).isin({list(self.s.excluded)!r})]")
+        lines += ["    if len(group) < 2:",
+                  "        continue",
+                  "    stats = pmag.aniso_group_statistics(list(group['s']))",
+                  f"    rows.append({{{self.s.level!r}: name, 'n': len(group), 'v1_dec': stats['v1_dec'], "
+                  "'v1_inc': stats['v1_inc'], 'v3_dec': stats['v3_dec'], 'v3_inc': stats['v3_inc'], "
+                  "'aniso_pp': stats['aniso_pp'], 'aniso_t': stats['aniso_t']})",
+                  "means = pd.DataFrame(rows)", "means"]
+        self.code.set(lines)
+
+    def follow(self) -> None:
+        """Mark the session's group in the table."""
+        if not len(self.frame):
+            self.table.selection = []
+            return
+        names = list(self.frame[self.s.level].astype(str))
+        self.table.selection = [names.index(self.s.group)] if self.s.group in names else []
+
+    def _on_click(self, event) -> None:
+        if event.row is None or event.row >= len(self.frame):
+            return
+        self.s.group = str(self.frame.iloc[event.row][self.s.level])
+
+    def _csv(self):
+        import io
+        return io.StringIO(self.frame.to_csv(index=False))
+
+    def panel(self) -> pn.Column:
+        return pn.Column(self.summary, self.table, self.download, self.code.panel(), sizing_mode="stretch_width")
 
 
 class ReduceView:
@@ -1489,4 +1610,5 @@ def preamble_without_selection(session: Session) -> list:
 
 
 TABS = [("eigenvectors", "Fabric", EigenvectorsView), ("shape", "Shape", ShapeView),
-        ("specimens", "Specimens", SpecimensView), ("figure", "Figure", FigureView), ("reduce", "Reduce", ReduceView)]
+        ("specimens", "Specimens", SpecimensView), ("means", "Means", MeansView), ("figure", "Figure", FigureView),
+        ("reduce", "Reduce", ReduceView)]
