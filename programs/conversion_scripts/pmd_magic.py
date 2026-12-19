@@ -24,8 +24,8 @@ OPTIONS
     -A: don't average replicate measurements
     -dmg TYPE: demag type ('t' for thermal, 'af' for AF demag) of every step after
                the NRM; by default the type is read from the step labels (H020, A020,
-               20mT: AF; T350, 350C: thermal), and steps labelled with a number alone
-               are read as thermal in PAL files
+               20mT: AF; T350, 350C: thermal); steps labelled with a number alone
+               need it, also in PAL files
     -ncn NCON: specify naming convention
     Sample naming convention:
         [1] XXXXY: where XXXX is an arbitrary length site designation and Y

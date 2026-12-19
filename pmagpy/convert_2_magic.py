@@ -14267,8 +14267,9 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
        type of demagnetization ('t' or 'af') of every step after the NRM, default "".
        By default the type is read from each step label (H020, A020, 20mT: alternating
        field in mT; T350, 350C: thermal in degrees C). Steps labelled with a number
-       alone need dmg, except in files whose column header begins with PAL, where
-       they are read as thermal unless dmg is given. When dmg is given it applies to
+       alone do not give the type, also in files whose column header begins with PAL
+       (PaleoMac lists thermal and AF I.P.G. .PMD files as separate import formats),
+       and need dmg; without it the file is not converted. When dmg is given it applies to
        every step after the NRM, also to steps whose labels give another type, and a
        warning names those labels; the values are kept as written (mT read as degrees C,
        or the reverse).
@@ -14470,18 +14471,12 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
 
     # The column header (STEP or PAL) is the third line, or comes after further
     # header lines (Slat=, Slon=, ... in files written as "Output from PaleoMac").
-    # PAL files label steps with numbers alone, read as thermal unless dmg is given.
     first = 2
     while first < len(data) and data[first].upper().split()[:1] not in (['STEP'], ['PAL']):
         first += 1
     if first == len(data):
         print('-W- no column header (STEP or PAL) in ' + mag_file)
         return False, 'no column header (STEP or PAL) in ' + mag_file
-    number_only_type = dmg
-    if data[first].upper().split()[0] == 'PAL' and not dmg:
-        number_only_type = 't'
-        print('-I- steps labelled with a number alone are read as thermal; '
-              "set dmg='af' if they are alternating field steps")
     # X, Y and Z (Am^2) and the magnetization (A/m) in exponential notation, with
     # one digit before the decimal point, or two where a value was rounded up
     # (10.00E-10), or a zero without exponent (0, 0.0) where a component is exactly
@@ -14490,7 +14485,7 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
     exponential = r'[-+]?\d*\.\d+E[-+]?\d+(?!\d)'
     moment = r'(' + exponential + r'|(?<=\s)[-+]?0(?:\.0*)?(?=\s|$))'
     measurement = re.compile(r'\s*'.join([moment] * 4) + r'(?!\s*' + exponential + ')', re.I)
-    overridden, cut_labels, previous = [], [], ('', 0.)
+    overridden, cut_labels, previous, untyped = [], [], ('', 0.), []
     for line in data[first + 1:]:
         line = line.strip('\x1a \t\n')
         if not line:  # blank lines and the end-of-file mark of DOS
@@ -14530,12 +14525,8 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
                     overridden.append(label)
                 step_type = dmg
             elif not step_type:
-                step_type = number_only_type
-            if not step_type:
-                message = ("step label {} does not give the type of demagnetization; "
-                           "set dmg to 'af' or 't'").format(label)
-                print('-W- ' + message)
-                return False, message
+                untyped.append((label, treat, bool(MeasRecs or untyped)))
+                continue
         scale_note = ''
         if step_type != 'NRM' and step_scale != 1:
             treat = _scaled_step(treat, step_scale)
@@ -14577,6 +14568,15 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
         if scale_note:
             MeasRec['description'] = '; '.join(x for x in (MeasRec.get('description', ''), scale_note) if x)
         MeasRecs.append(MeasRec)
+    if untyped:
+        message = ("{}: steps labelled with a number alone ({}) do not give the type of demagnetization; "
+                   "set dmg to 'af' or 't'").format(specimen, ', '.join(label for label, _, _ in untyped))
+        low = [label for label, treat, after_first in untyped if after_first and treat <= ROOM_TEMPERATURE_LIMIT]
+        if low:
+            message += (". Steps after the first at {:g} or less ({}) cannot be heating steps, so these are "
+                        "probably alternating field steps in mT").format(ROOM_TEMPERATURE_LIMIT, ', '.join(low))
+        print('-W- ' + message)
+        return False, message
     if not MeasRecs:
         print('-W- no measurements in ' + mag_file)
         return False, 'no measurements in ' + mag_file
