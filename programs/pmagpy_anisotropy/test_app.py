@@ -23,7 +23,7 @@ pn = pytest.importorskip("panel")
 
 from pmagpy import pmag  # noqa: E402
 from pmagpy_anisotropy import app, session as ss  # noqa: E402
-from pmagpy_anisotropy.views import (DataView, EigenvectorsView, ReduceView, SelectionView,  # noqa: E402
+from pmagpy_anisotropy.views import (DataView, EigenvectorsView, FigureView, ReduceView, SelectionView,  # noqa: E402
                                      ShapeView, SpecimensView)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -814,7 +814,8 @@ class TestDiamagnetic:
 class TestApp:
     def test_the_body_has_the_side_column_and_a_tab_per_view(self, session):
         body = app.build_body(session)
-        assert [key for key in body.views] == ["eigenvectors", "shape", "specimens", "reduce"]
+        assert [key for key in body.views] == ["eigenvectors", "shape", "specimens", "figure", "reduce"]
+        assert body.views["figure"].fabric is body.views["eigenvectors"]
         assert isinstance(body.views["eigenvectors"], EigenvectorsView)
         assert isinstance(body.selection, SelectionView)
         template = app.create_app(EXAMPLE)
@@ -824,3 +825,33 @@ class TestApp:
         page = app.create_app(str(tmp_path))
         assert isinstance(page, pn.template.FastListTemplate)
         assert "no specimens.txt" in page.body.main.objects[0].object
+
+
+class TestFigureView:
+    """Publication figures: the panels chosen, or one net per group; the script draws the same figure."""
+
+    def test_panels_layouts_and_the_script(self, copy_dir, quiet_show):
+        from pmagpy_panel import code
+        s = ss.Session(copy_dir)
+        s.group = "mc121"
+        fabric = EigenvectorsView(s)
+        view = FigureView(s, fabric)
+        assert view.figure is None                                  # drawn only once its tab is on show
+        view.set_active(True)
+        assert len(view.figure.axes) == 3 and [a.texts[-1].get_text() for a in view.figure.axes[1:]] == ["b", "c"]
+        out = code.run_core_script(view.code.text, ["print('AXES', len(figure.axes))"])
+        assert "AXES 3" in out
+        view.panels.value = ["net"]
+        assert len(view.figure.axes) == 1
+        view.panels.value = ["net", "cdf"]                          # no bootstrap: the panel is left out, said why
+        assert len(view.figure.axes) == 1 and "needs the bootstrap" in view.message.object
+        fabric.set_parameters(bootstrap=True, n_bootstraps=200)
+        assert len(view.figure.axes) == 2
+        view.what.value = "groups"
+        assert len(view.figure.axes) == 5 and view.what.options == {"this selection": "group",
+                                                                     "one net per site": "groups"}
+        out = code.run_core_script(view.code.text, ["print('NETS', len(groups))"])
+        assert "NETS 5" in out
+        path = view.save()
+        assert path == os.path.join(copy_dir, "figures", "sites_geographic.pdf") and os.path.exists(path)
+        assert os.path.exists(os.path.join(copy_dir, "figures", "sites_geographic.py"))

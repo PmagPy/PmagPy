@@ -439,10 +439,12 @@ class EigenvectorsView:
         self.lower = pn.pane.Bokeh()
         self.table = pn.pane.HTML("", sizing_mode="stretch_width")
         self.specimens = pn.widgets.Tabulator(pd.DataFrame(columns=SPECIMEN_COLUMNS), show_index=False,
-                                              sizing_mode="stretch_width", layout="fit_data_stretch",
-                                              titles=SPECIMEN_TITLES, height=260, selectable=False,
-                                              editors={c: None for c in SPECIMEN_COLUMNS if c != "in mean"},
-                                              text_align={"specimen": "left", "sample": "left"})
+                                              sizing_mode="stretch_width", layout="fit_data_table",
+                                              titles=SPECIMEN_TITLES, height=200, selectable=False,
+                                              formatters={"in mean": {"type": "tickCross"}},
+                                              editors={**{c: None for c in SPECIMEN_COLUMNS if c != "in mean"},
+                                                       "in mean": {"type": "tickCross"}},
+                                              text_align={"specimen": "left", "sample": "left", "in mean": "center"})
         self.specimens.on_edit(self._on_edit)
         self.code = code.CodePane()
         self.save = TableSave(self.s, self.code, "mean tensor", table="sites", app=APP,
@@ -457,6 +459,7 @@ class EigenvectorsView:
         self._needs_confirm = False
         self.room = PlotRoom(room_below=ROOM_BELOW, least_height=320)
         self.room.on_size(lambda w, h: self.fit())
+        self.after_refresh: list = []            # called after each refresh (the Figure view follows this one)
         self.mean_signs.param.watch(lambda e: setattr(self.s, "mean_signs", e.new), "value")
 
         for w in (self.hext, self.ellipse, self.bootstrap, self.parametric, self.cloud, self.compare,
@@ -559,6 +562,8 @@ class EigenvectorsView:
             self._list_specimens(t)
             self._emit(stats)
             self._offer(stats)
+        for callback in getattr(self, "after_refresh", []):
+            callback()
 
     def fit(self) -> None:
         """The net as large a square as the room allows, the two plots stacked beside it at half its height
@@ -596,6 +601,7 @@ class EigenvectorsView:
         for i in (1, 3):
             shown[f"V{i}"] = [f"{d:.1f} / {abs(inc):.1f}" for d, inc in zip(rows[f"v{i}_dec"], rows[f"v{i}_inc"])]
         self.specimens.value = shown[SPECIMEN_COLUMNS].reset_index(drop=True)
+        self.specimens.height = int(min(330, 38 + 30 * len(shown)))
 
     def _on_edit(self, event) -> None:
         if event.column != "in mean":
@@ -1195,5 +1201,239 @@ class ReduceView:
                          sizing_mode="stretch_width")
 
 
+# ----------------------------------------------------------------------------- figures
+FIGURE_PANEL_OPTIONS = {"net": "net", "P′–T": "jelinek", "Flinn": "flinn", "Ramsay": "ramsay", "P–T": "pt",
+                        "P′–U": "pj_u", "Km–P′": "km_pj", "Km–T": "km_t", "bootstrap τ": "cdf"}
+FIGURE_LAYOUTS = {"net with plots beside": "beside", "in a row": "row", "two columns": "grid"}
+FIGURE_WIDTHS = {"84 mm": 84, "129 mm": 129, "174 mm": 174}
+
+
+class FigureView:
+    """Figures for publication (matplotlib): the panels of the Fabric view chosen and arranged, or one net
+    per site, sample or location.
+
+    The figures are ``pmagplotlib_interactive.aniso_figure`` and
+    ``aniso_group_nets_figure`` on the statistics of the Fabric view (its
+    ellipses, bootstrap and the specimens left out), so the figure shows
+    what the view shows. A saved figure is written to ``figures/`` in the
+    study with the script that draws it beside it (in the browser it is
+    downloaded); "Show code" holds that script.
+    """
+
+    TYPE = "figure"
+
+    def __init__(self, session, fabric: Optional[EigenvectorsView] = None):
+        self.s = as_session(session)
+        self.fabric = fabric if fabric is not None else EigenvectorsView(self.s)
+        self.what = pn.widgets.RadioButtonGroup(name="Figure of", options={"this selection": "group"},
+                                                value="group", **CHOICE)
+        self.panels = pn.widgets.CheckButtonGroup(name="Panels", options=FIGURE_PANEL_OPTIONS,
+                                                  value=["net", "jelinek", "flinn"], **CHOICE)
+        self.layout = pn.widgets.RadioButtonGroup(name="Layout", options=FIGURE_LAYOUTS, value="beside", **CHOICE)
+        self.width = pn.widgets.RadioButtonGroup(name="Width", options=FIGURE_WIDTHS, value=174, **CHOICE)
+        self.columns = pn.widgets.IntInput(name="nets per row", value=3, start=1, end=8, width=110)
+        self.letters = pn.widgets.Checkbox(name="panel letters", value=True, width=120)
+        self.fmt = pn.widgets.RadioButtonGroup(name="Format", options=["pdf", "svg", "png"], value="pdf", **CHOICE)
+        self.save_btn = pn.widgets.Button(name="Save figure", button_type="primary", width=140)
+        self.save_btn.on_click(lambda e: self.save())
+        self.message = pn.pane.HTML("", sizing_mode="stretch_width")
+        self.preview = pn.pane.Matplotlib(None, dpi=144, tight=True, sizing_mode="scale_width", max_width=1000,
+                                          format="png")
+        self.code = code.CodePane()
+        self.panels_box = self._labelled("Panels", self.panels)
+        self.layout_box = self._labelled("Layout", self.layout)
+        self.columns_box = pn.Column(self.columns, margin=(18, 0, 0, 0), visible=False)
+        self.figure = None
+        self.active = False
+        self._dirty = True
+        for w in (self.what, self.panels, self.layout, self.width, self.columns, self.letters):
+            w.param.watch(lambda e: self.changed(), "value")
+        self.fmt.param.watch(lambda e: self._emit(), "value")
+        self.s.param.watch(lambda *events: self.changed(), WATCHED)
+        self.fabric.after_refresh.append(self.changed)
+        self.changed()
+
+    def set_active(self, active: bool) -> None:
+        """Draw only while the tab is on show (a figure takes a moment); catch up when it comes into view."""
+        self.active = active
+        if active and self._dirty:
+            self.refresh()
+
+    def changed(self) -> None:
+        level = self.s.level
+        options = {"this selection": "group", f"one net per {level}": "groups"}
+        if self.what.options != options:
+            value = self.what.value
+            self.what.options = options
+            self.what.value = value
+        self._dirty = True
+        if self.active:
+            self.refresh()
+
+    def groups(self) -> list:
+        """``(name, tensors, stats)`` of every group at the level, with the Fabric view's ellipse options
+        (no bootstrap: one per net would take long)."""
+        options = dict(self.fabric.statistics_options(), bootstrap=False)
+        options.pop("parametric", None), options.pop("n_bootstraps", None), options.pop("random_seed", None)
+        out = []
+        everything = self.s.tensors(self.s.coordinates)
+        for name in self.s.groups()[1:]:
+            t = everything[everything[self.s.level].astype(str) == name]
+            if self.s.aniso_type:
+                t = t[t["aniso_type"].astype(str) == self.s.aniso_type]
+            t = t.reset_index(drop=True)
+            if not len(t) or t["aniso_type"].dropna().astype(str).nunique() > 1:
+                continue
+            kept = pmag.aniso_average_repeats(t)
+            kept = kept[~kept["specimen"].astype(str).isin(set(self.s.excluded))].reset_index(drop=True)
+            stats = None
+            signs = {s for s in np.sign([x[0] + x[1] + x[2] for x in kept["s"]])} if len(kept) else set()
+            if len(kept) >= 2 and len(signs) == 1:
+                stats = pmag.aniso_group_statistics(list(kept["s"]), **options)
+            out.append((name, t, stats))
+        return out
+
+    def make(self):
+        """The figure the widgets ask for, or None with the reason in the message."""
+        if self.what.value == "groups":
+            groups = self.groups()
+            if not groups:
+                return None, "no group at this level has tensors in this frame"
+            return pmagplotlib_i.aniso_group_nets_figure(groups, columns=int(self.columns.value),
+                                                         width_mm=self.width.value, letters=self.letters.value,
+                                                         show_hext=bool(self.fabric.hext.value)), ""
+        panels = list(self.panels.value)
+        if not panels:
+            return None, "choose at least one panel"
+        f = self.fabric
+        if "cdf" in panels and (f.stats is None or f.stats.get("bootstrap") is None):
+            note = "the bootstrap τ panel needs the bootstrap (tick it in Fabric)"
+            panels = [p for p in panels if p != "cdf"]
+            if not panels:
+                return None, note
+        else:
+            note = ""
+        if not len(f.tensors):
+            return None, "nothing selected in this frame"
+        net = f.net_options()
+        return pmagplotlib_i.aniso_figure(f.tensors, f.stats, panels=panels, layout=self.layout.value,
+                                          width_mm=self.width.value, letters=self.letters.value,
+                                          excluded=f.left_out(), show_hext=net["show_hext"],
+                                          show_bootstrap=net["show_bootstrap"], comparison=net["comparison"]), note
+
+    def refresh(self) -> None:
+        self._dirty = False
+        self.columns_box.visible = self.what.value == "groups"
+        self.panels_box.visible = self.layout_box.visible = self.what.value == "group"
+        try:
+            figure, note = self.make()
+        except ValueError as ex:
+            figure, note = None, str(ex)
+        self.figure = figure
+        self.preview.object = figure
+        self.save_btn.disabled = figure is None
+        self.message.object = muted(note) if note else ""
+        self._emit()
+
+    def name(self) -> str:
+        """The file name of the figure: the group, the frame and the panels."""
+        frame = pmag.ANISO_COORDINATE_NAMES[self.s.coordinates].replace("-", "")
+        if self.what.value == "groups":
+            stem = f"{self.s.level}s_{frame}"
+        else:
+            group = self.s.group if self.s.group != ALL else "all"
+            stem = f"{group}_{frame}_" + "-".join(self.panels.value)
+        safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in stem)
+        return f"{safe}.{self.fmt.value}"
+
+    def _emit(self) -> None:
+        """The script that draws the figure from the study's tables and saves it."""
+        f = self.fabric
+        lines = list(f.code.text.splitlines())
+        lines = [l for l in lines if not l.startswith("show(")]
+        lines += ["", "# the figure for publication"]
+        if self.what.value == "groups":
+            options = dict(f.statistics_options(), bootstrap=False)
+            for key in ("parametric", "n_bootstraps", "random_seed"):
+                options.pop(key, None)
+            level = self.s.level
+            lines = preamble_without_selection(self.s) + [
+                "import re",
+                "groups = []",
+                "natural = lambda name: [int(p) if p.isdigit() else p.lower() for p in re.split(r'(\\d+)', name)]",
+                f"for name in sorted(tensors[{level!r}].dropna().astype(str).unique(), key=natural):",
+                f"    t = tensors[tensors[{level!r}].astype(str) == name].reset_index(drop=True)",
+            ]
+            if self.s.aniso_type:
+                lines.append(f"    t = t[t['aniso_type'].astype(str) == {self.s.aniso_type!r}].reset_index(drop=True)")
+            lines += ["    kept = pmag.aniso_average_repeats(t)"]
+            if self.s.excluded:
+                lines.append(f"    kept = kept[~kept['specimen'].astype(str).isin({list(self.s.excluded)!r})]"
+                             ".reset_index(drop=True)")
+            lines += ["    stats = " + code.call("pmag.aniso_group_statistics", code.Name("list(kept['s'])"), **options)
+                      + " if len(kept) >= 2 else None",
+                      "    groups.append((name, t, stats))",
+                      code.assign("figure", code.call("pmagplotlib_i.aniso_group_nets_figure", code.Name("groups"),
+                                                      columns=int(self.columns.value), width_mm=self.width.value,
+                                                      letters=self.letters.value,
+                                                      show_hext=bool(f.hext.value)))]
+        else:
+            net = f.net_options()
+            extra = {"excluded": code.Name("left_out")} if f.left_out() else {}
+            panels = list(self.panels.value)
+            lines.append(code.assign("figure", code.call(
+                "pmagplotlib_i.aniso_figure", code.Name("all_tensors"), code.Name("stats"), panels=panels,
+                layout=self.layout.value, width_mm=self.width.value, letters=self.letters.value, **extra,
+                show_hext=net["show_hext"], show_bootstrap=net["show_bootstrap"], comparison=net["comparison"])))
+        lines.append(code.call("figure.savefig", self.name(), bbox_inches="tight", dpi=300))
+        self.code.set(lines)
+
+    def save(self) -> Optional[str]:
+        """Write the figure (and its script beside it) to figures/ in the study; in the browser, download it."""
+        if self._dirty or self.figure is None:
+            self.refresh()
+        if self.figure is None:
+            return None
+        if not self.s.directory:
+            self.message.object = muted("in a notebook, run the code to save the figure")
+            return None
+        folder = os.path.join(self.s.directory, "figures")
+        path = os.path.join(folder, self.name())
+        try:
+            os.makedirs(folder, exist_ok=True)
+            self.figure.savefig(path, format=self.fmt.value, dpi=300, bbox_inches="tight")
+            script = code.write_beside(path, code.script(self.code.text.splitlines(), app=APP.name,
+                                                         what="this figure"))
+        except OSError as ex:
+            self.message.object = f'<div style="color:{WARN_COLOR}">not saved: {html_escape(ex)}</div>'
+            return None
+        from pmagpy_panel import runtime
+        downloaded = " (and downloaded)" if runtime.offer_download(path) else ""
+        self.message.object = (f'<div style="font-size:0.9rem">saved {html_escape(runtime.shown_path(path))}'
+                               f'{downloaded}</div>' + muted(f"and {os.path.basename(script)}, the calls that drew it"))
+        return path
+
+    @staticmethod
+    def _labelled(text, widget) -> pn.Column:
+        return pn.Column(pn.pane.HTML(muted(text), margin=(4, 0, 0, 10)), widget, margin=0)
+
+    def panel(self) -> pn.Column:
+        labelled = self._labelled
+        controls = pn.FlexBox(labelled("Figure of", self.what), self.panels_box, self.layout_box,
+                              labelled("Width", self.width), self.columns_box,
+                              pn.Column(self.letters, margin=(30, 0, 0, 10)), labelled("Format", self.fmt),
+                              pn.Column(self.save_btn, margin=(22, 0, 0, 10)), align_items="flex-start")
+        return pn.Column(controls, self.message, self.preview, self.code.panel(), sizing_mode="stretch_width")
+
+
+def preamble_without_selection(session: Session) -> list:
+    """The tables and every tensor of the frame (no group filter): what one net per group starts from."""
+    lines = study_lines(session, "specimens", "samples", "sites")
+    lines.append(code.assign("tensors", code.call("pmag.aniso_tensor_table", code.Name("specimens"),
+                                                  code.Name("samples"), coordinates=session.coordinates,
+                                                  sites=code.Name("sites"))))
+    return lines
+
+
 TABS = [("eigenvectors", "Fabric", EigenvectorsView), ("shape", "Shape", ShapeView),
-        ("specimens", "Specimens", SpecimensView), ("reduce", "Reduce", ReduceView)]
+        ("specimens", "Specimens", SpecimensView), ("figure", "Figure", FigureView), ("reduce", "Reduce", ReduceView)]
