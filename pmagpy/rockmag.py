@@ -8686,6 +8686,8 @@ def curie_temperature_estimates(
 
             if smooth_window and method in ("inflection", "max_curvature", "two_tangent", "landau"):
                 params = {**params, "smooth_window": float(smooth_window)}
+            # the branch's temperature span: the window of an estimate given no window of its own
+            params = {**params, "branch_range": (float(np.min(T)), float(np.max(T)))}
 
             notes = _CURIE_METHOD_NOTES[method]
             if is_susceptibility and method in _CURIE_CHI_METHOD_CAVEATS:
@@ -9248,6 +9250,24 @@ def _curie_method_codes(row, protocol_code=None):
     return ":".join(code for code in (protocol_code, branch_code, sm_code) if code)
 
 
+def _curie_estimate_window(row):
+    """The temperature interval (in the estimate's unit) an estimate of curie_temperature_estimates was made in:
+    its derivative range or fit range, the span of its two tangents, else its branch's span."""
+    params = row["params"] if isinstance(row["params"], dict) else {}
+    method = row["method"]
+    if method in ("inflection", "max_curvature") and params.get("t_range") is not None:
+        return tuple(params["t_range"])
+    if method == "two_tangent" and params.get("lower_range") is not None and params.get("upper_range") is not None:
+        return (min(params["lower_range"][0], params["upper_range"][0]),
+                max(params["lower_range"][1], params["upper_range"][1]))
+    if params.get("fit_range") is not None and method in ("inverse_susceptibility", "landau",
+                                                          "ms_squared_extrapolation"):
+        return tuple(params["fit_range"])
+    if params.get("branch_range") is not None:
+        return tuple(params["branch_range"])
+    return (-np.inf, np.inf)
+
+
 def add_curie_estimates_to_specimens_table(
     specimens_df,
     experiment_name,
@@ -9261,14 +9281,19 @@ def add_curie_estimates_to_specimens_table(
     Return a copy of the specimens table with a Curie temperature estimate added.
 
     The estimate is written to a row keyed to the experiment: the row of
-    the experiment that holds an earlier save of the same method and
-    branch (which is replaced), else a row of the experiment that holds no
+    the experiment that holds an earlier save of the same transition (same
+    method and branch, and each estimate inside the other's temperature
+    window), which is replaced, type included; else a row of the experiment that holds no
     critical temperature or estimation method yet, else a new row carrying
     the specimen's identity columns (specimen, sample, citations, ...) but
     none of the method codes, description or results of its other rows.
     Estimates by different methods or of different branches therefore go to
-    separate rows and never replace one another, and a row whose
-    ``critical_temp_type`` differs is not overwritten.
+    separate rows and never replace one another, and so do two transitions
+    of one run (magnetite and hematite, say) whose windows (the derivative
+    range or fit range set around each drop) do not hold each other's
+    estimate. The window is recorded in the description
+    (``curie_window_K``): the derivative range or fit range, the span of the
+    two tangents, or the branch's span.
 
     The row gets ``critical_temp`` (in Kelvin, per the MagIC data model),
     ``critical_temp_type`` and the method codes of the protocol (LP-X-T for
@@ -9354,11 +9379,18 @@ def add_curie_estimates_to_specimens_table(
         critical_temp_type = "Curie"
     method_codes = _curie_method_codes(row, protocol_code)
 
+    window_K = [float(v) for v in convert_temperature(
+        np.asarray(_curie_estimate_window(row), dtype=float), row["temp_unit"], "K")]
+
+    def same_estimate(data):
+        return (data.get("curie_method") == method and data.get("curie_branch") == branch
+                and _same_transition(data.get("curie_temp_K", data.get("curie_weiss_theta_K")),
+                                     data.get("curie_window_K"), curie_temp_K, window_K))
+
     specimens_df = specimens_df.copy()
     specimens_df, position = _critical_temp_row(
         specimens_df, experiment_name, row.get("specimen"), method_codes,
-        critical_temp_type,
-        lambda data: data.get("curie_method") == method and data.get("curie_branch") == branch)
+        critical_temp_type, same_estimate)
 
     if "critical_temp" in specimens_df.columns:
         specimens_df["critical_temp"] = pd.to_numeric(specimens_df["critical_temp"], errors="coerce")
@@ -9376,6 +9408,8 @@ def add_curie_estimates_to_specimens_table(
         "curie_method": method,
         "curie_branch": branch,
     }
+    if np.all(np.isfinite(window_K)):
+        curie_description["curie_window_K"] = [round(value, 2) for value in window_K]
     if critical_temp_type is None:
         curie_description["curie_weiss_theta_K"] = round(curie_temp_K, 2)
     else:
@@ -9420,7 +9454,10 @@ def add_verwey_to_specimens_table(specimens_df, experiment_name, specimen_name,
     The estimate (e.g. from ``verwey_estimate`` or ``calc_verwey_estimate``)
     is written to a row keyed to the experiment, chosen as for
     ``add_curie_estimates_to_specimens_table``: the row holding an earlier
-    save of a Verwey estimate from the same curve (replaced), else a row of
+    save of a Verwey estimate of the same transition (the same curve, and
+    each temperature inside the other's window, the excluded range of the
+    fit's ``parameters``, recorded as ``verwey_window_K``; a curve with two
+    transitions gives two rows), replaced, else a row of
     the experiment with no critical temperature or estimation method yet,
     else a new row carrying the specimen's identity columns. The row gets
     ``critical_temp`` (K), ``critical_temp_type`` 'Verwey' and the method
@@ -9469,11 +9506,18 @@ def add_verwey_to_specimens_table(specimens_df, experiment_name, specimen_name,
     if not (np.isfinite(verwey_temp) and verwey_temp > 0):
         raise ValueError(f"the Verwey temperature must be a positive finite value in K, not {verwey_temp}")
     method_codes = f"{curve}:SM-1DMAX"
+    parameters = dict(parameters or {})
+    window = ([float(parameters["excluded_t_min"]), float(parameters["excluded_t_max"])]
+              if "excluded_t_min" in parameters and "excluded_t_max" in parameters else None)
+
+    def same_estimate(data):
+        return (data.get("verwey_curve") == curve
+                and _same_transition(data.get("verwey_temp_K"), data.get("verwey_window_K"), verwey_temp,
+                                     window if window is not None else (-np.inf, np.inf)))
 
     specimens_df = specimens_df.copy()
     specimens_df, position = _critical_temp_row(
-        specimens_df, experiment_name, specimen_name, method_codes, "Verwey",
-        lambda data: data.get("verwey_curve") == curve)
+        specimens_df, experiment_name, specimen_name, method_codes, "Verwey", same_estimate)
     if "critical_temp" in specimens_df.columns:
         specimens_df["critical_temp"] = pd.to_numeric(specimens_df["critical_temp"], errors="coerce")
     else:
@@ -9486,6 +9530,8 @@ def add_verwey_to_specimens_table(specimens_df, experiment_name, specimen_name,
     _set_row_method_codes(specimens_df, position, method_codes)
 
     record = {"verwey_curve": curve, "verwey_temp_K": round(verwey_temp, 2)}
+    if window is not None:
+        record["verwey_window_K"] = window
     if remanence_loss is not None and np.isfinite(remanence_loss):
         record["verwey_remanence_loss"] = float(remanence_loss)
     if r_squared is not None and np.isfinite(r_squared):
@@ -14615,6 +14661,24 @@ def _write_description_record(specimens_df, position, record, replaces=()):
     specimens_df.iloc[position, col] = f'{text} | {payload}' if text else payload
 
 
+def _same_transition(old_temp, old_window, new_temp, new_window):
+    """Whether two estimates of one experiment, branch and method are of the same transition.
+
+    Each estimate was made in a temperature window (the interval searched or
+    fitted); they are of the same transition when each lies inside the
+    other's window. A run with two transitions (magnetite near 580 °C and
+    hematite near 680 °C) gives two estimates when the window of the second
+    is set around its own drop, and they are saved to two rows; refining the
+    window of one transition keeps it on its row. An earlier save that did
+    not record its window is taken to be the same transition.
+    """
+    if old_window is None or old_temp is None:
+        return True
+    old_window = [float(v) for v in old_window]
+    return (old_window[0] <= float(new_temp) <= old_window[1]
+            and float(new_window[0]) <= float(old_temp) <= float(new_window[1]))
+
+
 def _critical_temp_row(specimens_df, experiment_name, specimen_name, method_codes,
                        critical_temp_type, same_estimate):
     """Find or add the specimens row for one critical-temperature estimate.
@@ -14623,8 +14687,9 @@ def _critical_temp_row(specimens_df, experiment_name, specimen_name, method_code
     an earlier save of the same estimate (`same_estimate(description dict)`),
     or when it holds no critical temperature and no SM- estimation code yet.
     Otherwise a row is added from the specimen's identity columns, so that
-    a second estimate never replaces the first. An earlier save whose
-    critical_temp_type differs from `critical_temp_type` is not overwritten.
+    a second estimate never replaces the first. The row of an earlier save
+    of the same estimate is replaced whatever its critical_temp_type: the
+    type is the analyst's interpretation of the estimate, which may change.
 
     Returns
     -------
@@ -14643,10 +14708,6 @@ def _critical_temp_row(specimens_df, experiment_name, specimen_name, method_code
         old_type = row.get('critical_temp_type')
         old_type = None if old_type is None or pd.isna(old_type) or str(old_type).strip() == '' else str(old_type)
         if same_estimate(data):
-            if old_type is not None and critical_temp_type is not None and old_type != critical_temp_type:
-                raise ValueError(
-                    f"the row of experiment '{experiment_name}' that holds this estimate has "
-                    f"critical_temp_type '{old_type}', not '{critical_temp_type}'; it was not overwritten")
             return specimens_df, int(position)
         has_temp = pd.notna(pd.to_numeric(pd.Series([row.get('critical_temp')]), errors='coerce').iloc[0])
         has_estimate = any(code.strip().startswith('SM-')
