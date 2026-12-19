@@ -7216,6 +7216,402 @@ def fit_aniso_tensor(moments, directions):
     return {'s': s, 'trace': trace, 'sigma': sigma, 'nf': nf, 'n_positions': len(H)}
 
 
+def susceptibility_design(directions):
+    """
+    Design matrix of a susceptibility anisotropy (AMS) experiment.
+
+    The susceptibility measured along a unit direction h is the scalar
+    k = h^T chi h, so each position contributes one row
+    [h1^2, h2^2, h3^2, 2 h1 h2, 2 h2 h3, 2 h1 h3] over the six elements
+    s1..s6 (s11, s22, s33, s12, s23, s13), Jelinek's design. design(15) is
+    this matrix for the fifteen positions of ANISO_POSITIONS[15].
+
+    Parameters
+    ----------
+    directions : the declination and inclination of each measurement
+        direction, in specimen coordinates, as an (n, 2) array; or 15 for the
+        fifteen-position scheme of ANISO_POSITIONS
+
+    Returns
+    -------
+    A : (n, 6) design matrix
+    B : (6, n) least-squares inverse
+    H : (n, 3) unit measurement directions
+
+    Raises
+    ------
+    ValueError : with fewer than six positions, or positions that do not
+        determine all six elements
+    """
+    if np.ndim(directions) == 0:
+        directions = ANISO_POSITIONS[int(directions)]
+    directions = np.asarray(directions, dtype=float)
+    n = len(directions)
+    if n < 6:
+        raise ValueError('a tensor has six elements: {} measurement positions cannot determine it'.format(n))
+    H = np.array([dir2cart([dec, inc, 1.]) for dec, inc in directions], dtype=float)
+    A = np.column_stack([H[:, 0] ** 2, H[:, 1] ** 2, H[:, 2] ** 2,
+                         2 * H[:, 0] * H[:, 1], 2 * H[:, 1] * H[:, 2], 2 * H[:, 0] * H[:, 2]])
+    if np.linalg.matrix_rank(A) < 6:
+        raise ValueError('the measurement positions do not determine all six tensor elements')
+    B = np.linalg.inv(A.T @ A) @ A.T
+    return A, B, H
+
+
+def fit_susceptibility_tensor(chi, directions):
+    """
+    Best-fit susceptibility anisotropy tensor of susceptibilities measured
+    along known directions (the generalization of dok15_s to any positions).
+
+    The tensor is normalized to a trace of 1, and sigma is the standard
+    deviation of the normalized fit, sqrt(sum of squared residuals / nf) with
+    nf = n - 6, one scalar per position. For the fifteen positions of
+    ANISO_POSITIONS[15] this is dok15_s: s is its sbar, sigma its sigma and
+    trace / 3 its bulk susceptibility.
+
+    Parameters
+    ----------
+    chi : the n susceptibilities
+    directions : measurement directions as susceptibility_design takes them
+
+    Returns
+    -------
+    dict with
+        s : the six elements s1..s6, normalized to a trace of 1
+        trace : the trace of the unnormalized tensor (three times the bulk
+            susceptibility), in the units of chi
+        sigma : the standard deviation of the fit (NaN when nf is 0)
+        nf : degrees of freedom, n - 6
+        n_positions : n
+
+    Raises
+    ------
+    ValueError : when the number of values does not match the positions, the
+        positions do not determine the tensor, or the trace is zero
+    """
+    A, B, H = susceptibility_design(directions)
+    chi = np.asarray(chi, dtype=float).reshape(-1)
+    if len(chi) != A.shape[0]:
+        raise ValueError('{} susceptibilities for {} measurement positions'.format(len(chi), len(H)))
+    raw = B @ chi
+    trace = float(raw[0] + raw[1] + raw[2])
+    if trace == 0:
+        raise ValueError('the fitted tensor has a trace of zero')
+    s = raw / trace
+    nf = len(H) - 6
+    residual = chi / trace - A @ s
+    sigma = float(np.sqrt(np.sum(residual ** 2) / nf)) if nf > 0 else np.nan
+    return {'s': s, 'trace': trace, 'sigma': sigma, 'nf': nf, 'n_positions': len(H)}
+
+
+#: the method codes of the remanence anisotropy experiments: the experiment,
+#: its in-field (acquisition) steps and its zero-field (baseline) steps
+ANISO_PROTOCOLS = {
+    'AARM': {'code': 'LP-AN-ARM', 'in_field': 'LT-AF-I', 'zero_field': 'LT-AF-Z'},
+    'ATRM': {'code': 'LP-AN-TRM', 'in_field': 'LT-T-I', 'zero_field': 'LT-T-Z'},
+}
+#: the measurements columns a susceptibility is read from, in order of preference
+AMS_CHI_COLUMNS = ('susc_chi_volume', 'susc_chi_mass', 'susc_chi_qdr_volume', 'susc_chi_qdr_mass')
+
+
+def _code_sets(rows):
+    """The method codes of each row of a measurements frame, as sets."""
+    if 'method_codes' not in rows.columns:
+        return pd.Series([set()] * len(rows), index=rows.index, dtype=object)
+    return rows['method_codes'].fillna('').astype(str).str.split(':').apply(
+        lambda codes: {code.strip() for code in codes if code.strip()})
+
+
+def _aniso_order(rows):
+    """
+    The rows of an anisotropy experiment in measurement order: by
+    treat_step_num and sequence where the rows give them (both, when given,
+    must agree), else as they stand. A column that is given must be complete,
+    numeric and without repeats.
+    """
+    order = None
+    for column in ('treat_step_num', 'sequence'):
+        if column not in rows.columns:
+            continue
+        values = rows[column].fillna('').astype(str).str.strip()
+        if not (values != '').any():
+            continue
+        numeric = pd.to_numeric(values, errors='coerce')
+        if not np.isfinite(numeric.to_numpy(dtype=float)).all() or numeric.duplicated().any():
+            raise ValueError('missing, invalid, or duplicate {} values'.format(column))
+        column_order = numeric.sort_values(kind='stable').index.tolist()
+        if order is not None and order != column_order:
+            raise ValueError('conflicting treat_step_num and sequence order')
+        order = column_order
+    return rows.loc[order] if order is not None else rows
+
+
+def _one_experiment(rows):
+    """Raise unless the rows name one experiment (or none at all)."""
+    if 'experiment' not in rows.columns:
+        return ''
+    experiments = rows['experiment'].fillna('').astype(str).str.strip()
+    if (experiments != '').any() and ((experiments == '').any() or experiments.nunique() != 1):
+        raise ValueError('missing or multiple experiment names in the anisotropy measurements')
+    return experiments.iloc[0] if len(experiments) else ''
+
+
+def _aniso_positions(rows, phi_column, theta_column, schemes, what):
+    """
+    The direction of each position of an anisotropy experiment: from the
+    rows' phi and theta columns where they are given and not all the same,
+    else the standard scheme for the number of rows (in measurement order).
+    """
+    if {phi_column, theta_column} <= set(rows.columns):
+        phi = pd.to_numeric(rows[phi_column], errors='coerce')
+        theta = pd.to_numeric(rows[theta_column], errors='coerce')
+        if phi.notna().all() and theta.notna().all() and phi.nunique() + theta.nunique() > 2:
+            return np.column_stack([phi.to_numpy(dtype=float), theta.to_numpy(dtype=float)])
+    n = len(rows)
+    if n not in schemes:
+        raise ValueError('{} {} without {}/{} match no standard scheme (n={})'.format(
+            n, what, phi_column, theta_column, ','.join(str(k) for k in schemes)))
+    return np.array(ANISO_POSITIONS[n], dtype=float)
+
+
+def _repeated_position(directions, tolerance=1.):
+    """The first position (dec, inc) measured more than once, or None."""
+    H = np.array([dir2cart([dec, inc, 1.]) for dec, inc in directions], dtype=float)
+    close = H @ H.T > np.cos(np.radians(tolerance))
+    for i in range(len(H)):
+        if close[i, :i].any():
+            return tuple(directions[i])
+    return None
+
+
+def _moments(rows, intensity_column):
+    """Cartesian moments of measurement rows (dir_dec, dir_inc and the intensity column)."""
+    values = rows[['dir_dec', 'dir_inc', intensity_column]].apply(pd.to_numeric, errors='coerce')
+    if values.isna().any().any():
+        raise ValueError('measurements without a direction or {}'.format(intensity_column))
+    return np.array([dir2cart(list(v)) for v in values.to_numpy(dtype=float)], dtype=float).reshape(-1, 3)
+
+
+def aniso_measurement_tensor(measurements, aniso_type, baseline=True, temperature=None,
+                             intensity_column='magn_moment'):
+    """
+    The anisotropy tensor of one specimen from its measurements: the
+    reduction ipmag.atrm_magic and ipmag.aarm_magic write to the specimens
+    table, and the PmagPy apps show.
+
+    AARM (LP-AN-ARM): each in-field step (LT-AF-I) follows the zero-field step
+    (LT-AF-Z) that AF demagnetized the specimen before it, and that step's
+    remanence is subtracted from it. The rows must alternate zero field, in
+    field, in measurement order.
+
+    ATRM (LP-AN-TRM): the in-field steps (LT-T-I) are heatings to one
+    temperature, and the zero-field heating to that temperature (LT-T-Z)
+    measures the remanence above it, which every in-field step carries: the
+    mean of the experiment's zero-field steps is subtracted from each. Without
+    one, the zero-field step at the same temperature in the specimen's other
+    experiments (the Thellier experiment) serves, as in the Thellier GUI,
+    provided nothing was heated above that temperature in between (judged by
+    sequence where the rows have it); without either, the steps are fit as
+    measured. The last LT-PTRM-I step is the alteration check: the percent
+    difference between the magnitudes of the check and of the in-field step
+    in the same position, both less the baseline, relative to their mean
+    (aniso_alt).
+
+    AMS (LP-AN-MS, in the method codes or the experiment name): one
+    susceptibility per position (the first of AMS_CHI_COLUMNS the rows give)
+    along meas_orient_phi/theta, fit by fit_susceptibility_tensor.
+
+    A remanence position's field direction is its treat_dc_field_phi/theta
+    (meas_orient_phi/theta for AMS) where the rows give them, else the
+    standard scheme of ANISO_POSITIONS for the number of positions, taken in
+    measurement order (treat_step_num, sequence). Each position is measured
+    once: a repeat of a position is the alteration check and is coded
+    LT-PTRM-I.
+
+    Parameters
+    ----------
+    measurements : the specimen's rows of the measurements table (a
+        DataFrame, any experiments: the protocol's rows are picked by method
+        code, and an ATRM may take its baseline from the others)
+    aniso_type : 'AARM', 'ATRM' or 'AMS'
+    baseline : subtract the zero-field baseline (remanence types)
+    temperature : for an ATRM measured at more than one temperature, the
+        treat_temp (K) of the run to reduce
+    intensity_column : the moment column to read (magn_moment, or magn_mass or
+        magn_volume where the table has no moment)
+
+    Returns
+    -------
+    dict with fit_aniso_tensor's (fit_susceptibility_tensor's for AMS) s,
+    trace, sigma, nf and n_positions, and
+        directions : (n, 2) dec, inc of each position
+        moments : (n, 3) the moments fit, baseline removed (AMS: the n
+            susceptibilities)
+        n_baselines : how many positions had a baseline subtracted
+        baseline_source : 'experiment', 'other experiment' (ATRM) or ''
+        alteration : aniso_alt in percent (ATRM with a check), else NaN
+        first_moment, check_moment : the magnitudes it compares (else NaN)
+        temperature : the ATRM treat_temp (K), else NaN
+        experiment : the experiment name ('' when not given)
+
+    Raises
+    ------
+    ValueError : when the specimen has no measurements of the type, or they
+        cannot be reduced (too few positions, ambiguous order or positions,
+        a missing AARM baseline, more than one ATRM temperature)
+    """
+    rows = measurements.reset_index(drop=True)
+    if 'specimen' in rows.columns and rows['specimen'].astype(str).nunique() > 1:
+        raise ValueError('measurements of more than one specimen')
+    aniso_type = str(aniso_type).upper()
+    if aniso_type == 'AMS':
+        return _ams_measurement_tensor(rows)
+    if aniso_type not in ANISO_PROTOCOLS:
+        raise ValueError('aniso_type must be AARM, ATRM or AMS, not {!r}'.format(aniso_type))
+    protocol = ANISO_PROTOCOLS[aniso_type]
+    codes = _code_sets(rows)
+    in_protocol = codes.apply(lambda c: protocol['code'] in c)
+    is_check = codes.apply(lambda c: 'LT-PTRM-I' in c)
+    in_field = in_protocol & codes.apply(lambda c: protocol['in_field'] in c) & ~is_check
+    zero_field = in_protocol & codes.apply(
+        lambda c: any(code == protocol['zero_field'] or code.startswith(protocol['zero_field'] + '-')
+                      for code in c)) & ~in_field & ~is_check
+    if not in_protocol.any():
+        raise ValueError('no {} measurements'.format(protocol['code']))
+    out = {'n_baselines': 0, 'baseline_source': '', 'alteration': np.nan, 'first_moment': np.nan,
+           'check_moment': np.nan, 'temperature': np.nan}
+    temps = pd.to_numeric(rows['treat_temp'], errors='coerce') if 'treat_temp' in rows.columns \
+        else pd.Series(np.nan, index=rows.index)
+    if aniso_type == 'ATRM':
+        at_temp = pd.Series(True, index=rows.index)
+        run_temps = np.unique(np.round(temps[in_field].dropna().to_numpy(), 1))
+        if temperature is not None:
+            run_temps = [float(temperature)]
+        elif len(run_temps) > 1:
+            raise ValueError('ATRM in-field steps at more than one temperature ({} K): '
+                             'reduce one run at a time'.format(', '.join('{:g}'.format(t) for t in run_temps)))
+        if len(run_temps):
+            out['temperature'] = float(run_temps[0])
+            at_temp = (temps - out['temperature']).abs() < 0.5
+        run = rows[in_protocol & (in_field | zero_field | is_check) & at_temp]
+    else:
+        run = rows[in_protocol]
+    out['experiment'] = _one_experiment(run)
+    run = _aniso_order(run)
+    steps = run[in_field[run.index]]
+    n = len(steps)
+    if n < 6:
+        raise ValueError('{} in-field ({}) steps: a tensor needs at least six positions '
+                         '(standard schemes n=6,9,15)'.format(n, protocol['in_field']))
+    directions = _aniso_positions(steps, 'treat_dc_field_phi', 'treat_dc_field_theta',
+                                  ANISO_POSITIONS, 'in-field ({}) steps'.format(protocol['in_field']))
+    repeated = _repeated_position(directions)
+    if repeated is not None:
+        raise ValueError('the field position {:g}, {:g} is measured more than once; a repeat of a position '
+                         'is the alteration check (LT-PTRM-I)'.format(*repeated))
+    moments = _moments(steps, intensity_column)
+    base = np.zeros(3)
+    if aniso_type == 'AARM' and baseline:
+        treatments = [{protocol['zero_field'] if code.startswith(protocol['zero_field'] + '-') else code
+                       for code in codes[i] if code.startswith('LT-')} for i in run.index]
+        pairs = [{protocol['zero_field']}, {protocol['in_field']}] * n
+        if treatments == pairs + [{protocol['zero_field']}]:
+            run = run.iloc[:-1]                  # a last baseline whose in-field step was not measured
+        elif treatments != pairs:
+            raise ValueError('the AARM experiment must have one {} baseline before each {} step'.format(
+                protocol['zero_field'], protocol['in_field']))
+        baselines = _moments(run[zero_field[run.index]], intensity_column)
+        moments = moments - baselines
+        out['n_baselines'], out['baseline_source'] = n, 'experiment'
+    elif aniso_type == 'ATRM' and baseline:
+        zeros = run[zero_field[run.index]]
+        if len(zeros):
+            out['baseline_source'] = 'experiment'
+        else:
+            zeros = _atrm_baseline_elsewhere(rows, codes, in_protocol, temps, out['temperature'], steps)
+            if len(zeros):
+                out['baseline_source'] = 'other experiment'
+        if len(zeros):
+            base = _moments(zeros, intensity_column).mean(axis=0)
+            moments = moments - base
+            out['n_baselines'] = n
+    fit = fit_aniso_tensor(moments, directions)
+    if aniso_type == 'ATRM':
+        checks = run[is_check[run.index]]
+        if len(checks):
+            check = checks.iloc[[-1]]
+            phi = pd.to_numeric(check.get('treat_dc_field_phi', pd.Series([np.nan])), errors='coerce').iloc[0]
+            theta = pd.to_numeric(check.get('treat_dc_field_theta', pd.Series([np.nan])), errors='coerce').iloc[0]
+            if np.isfinite(phi) and np.isfinite(theta):
+                h = dir2cart([phi, theta, 1.])
+                H = np.array([dir2cart([d, i, 1.]) for d, i in directions])
+                same = np.flatnonzero(H @ h > np.cos(np.radians(1.)))
+                if len(same):
+                    first = float(np.linalg.norm(moments[same[0]]))
+                    repeat = float(np.linalg.norm(_moments(check, intensity_column)[0] - base))
+                    out['first_moment'], out['check_moment'] = first, repeat
+                    out['alteration'] = 100 * abs(first - repeat) / np.mean([first, repeat])
+    fit.update(out)
+    fit['directions'], fit['moments'] = directions, moments
+    return fit
+
+
+def _atrm_baseline_elsewhere(rows, codes, in_protocol, temps, temperature, steps):
+    """
+    The zero-field heatings to an ATRM's temperature outside the ATRM
+    experiment, which measured the remanence above it, when nothing was heated
+    above that temperature between them and the ATRM (judged by sequence;
+    without sequence numbers, every one serves, as in the Thellier GUI).
+    """
+    if not np.isfinite(temperature):
+        return rows.iloc[0:0]
+    candidates = rows[~in_protocol & codes.apply(lambda c: 'LT-T-Z' in c) & ((temps - temperature).abs() < 0.5)]
+    if not len(candidates) or 'sequence' not in rows.columns:
+        return candidates
+    sequence = pd.to_numeric(rows['sequence'], errors='coerce')
+    if sequence[candidates.index].isna().any() or sequence[steps.index].isna().any():
+        return candidates
+    start = sequence[steps.index].min()
+    keep = []
+    for i in candidates.index:
+        between = (sequence > sequence[i]) & (sequence < start)
+        if not (temps[between] > temperature + 0.5).any() and sequence[i] < start:
+            keep.append(i)
+    return candidates.loc[keep]
+
+
+def _ams_measurement_tensor(rows):
+    """aniso_measurement_tensor for a susceptibility anisotropy (AMS)."""
+    blank = pd.Series('', index=rows.index)
+    codes = _code_sets(rows)
+    experiment = rows['experiment'] if 'experiment' in rows.columns else blank
+    chi = pd.Series(np.nan, index=rows.index, dtype=float)
+    for column in AMS_CHI_COLUMNS:
+        if column in rows.columns:
+            chi = chi.where(chi.notna(), pd.to_numeric(rows[column], errors='coerce'))
+    is_ams = codes.apply(lambda c: 'LP-AN-MS' in c) | experiment.fillna('').astype(str).str.contains(
+        'LP-AN-MS', regex=False)
+    run = rows[is_ams & chi.notna()]
+    if not len(run):
+        raise ValueError('no LP-AN-MS susceptibility measurements')
+    for column in ('treat_step_num', 'measurement'):
+        if column in run.columns:
+            order = pd.to_numeric(run[column], errors='coerce')
+            if order.notna().all():
+                run = run.iloc[np.argsort(order.to_numpy(), kind='stable')]
+                break
+    if len(run) < 6:
+        raise ValueError('{} susceptibility positions: a tensor needs at least six'.format(len(run)))
+    directions = _aniso_positions(run, 'meas_orient_phi', 'meas_orient_theta', (15,), 'susceptibility positions')
+    values = chi[run.index].to_numpy(dtype=float)
+    fit = fit_susceptibility_tensor(values, directions)
+    experiments = sorted(run['experiment'].dropna().astype(str).unique()) if 'experiment' in run.columns else []
+    fit.update({'n_baselines': 0, 'baseline_source': '', 'alteration': np.nan, 'first_moment': np.nan,
+                'check_moment': np.nan, 'temperature': np.nan, 'experiment': ':'.join(experiments),
+                'directions': directions, 'moments': values})
+    return fit
+
+
 def aniso_shape_parameters(tau):
     """
     Shape parameters of an anisotropy ellipsoid, under their MagIC column names.
@@ -7292,6 +7688,723 @@ def aniso_correction_factor(s, dec, inc, lab_field_dec=0., lab_field_inc=-90.):
     lab_unit = dir2cart([lab_field_dec, lab_field_inc, 1.])
     factor = np.linalg.norm(chi @ lab_unit) / np.linalg.norm(chi @ ancient_unit)
     return float(factor), float(ancient_dir[0] % 360.), float(ancient_dir[1])
+
+
+# ----------------------------------------------------------------------------
+# Anisotropy tensors over MagIC tables: a specimens table's tensors in one
+# frame, the statistics of a group of them, and the rows they are written to
+# ----------------------------------------------------------------------------
+#: MagIC's aniso_tilt_correction of each frame: specimen, geographic, tilt-corrected
+ANISO_COORDINATES = {'s': -1, 'g': 0, 't': 100}
+ANISO_COORDINATE_NAMES = {'s': 'specimen', 'g': 'geographic', 't': 'tilt-corrected'}
+ANISO_S_ELEMENTS = ['s11', 's22', 's33', 's12', 's23', 's13']
+ANISO_SHAPE_COLUMNS = ['aniso_p', 'aniso_pp', 'aniso_t', 'aniso_l', 'aniso_f', 'aniso_ll', 'aniso_ff',
+                       'aniso_fl', 'aniso_vg', 'aniso_perc', 'aniso_total']
+ANISO_EIGEN_COLUMNS = ['tau1', 'tau2', 'tau3', 'v1_dec', 'v1_inc', 'v2_dec', 'v2_inc', 'v3_dec', 'v3_inc']
+#: the laboratory protocol of each anisotropy type, for the method codes of its rows
+ANISO_TYPE_METHOD_CODES = {'AMS': 'LP-AN-MS', 'AARM': 'LP-AN-ARM', 'ATRM': 'LP-AN-TRM', 'AIRM': 'LP-AN-IRM'}
+#: the columns a group mean writes on its sites or samples row
+ANISO_MEAN_COLUMNS = ['aniso_type', 'aniso_tilt_correction', 'aniso_v1', 'aniso_v2', 'aniso_v3',
+                      *ANISO_SHAPE_COLUMNS, 'aniso_ftest', 'aniso_ftest12', 'aniso_ftest23',
+                      'aniso_ftest_quality', 'method_codes', 'description', 'specimens']
+#: the columns a specimen's tensor writes on its specimens row
+ANISO_TENSOR_COLUMNS = ['aniso_type', 'aniso_tilt_correction', 'aniso_s', 'aniso_s_mean', 'aniso_s_unit',
+                        'aniso_s_n_measurements', 'aniso_s_sigma', 'aniso_v1', 'aniso_v2', 'aniso_v3',
+                        *ANISO_SHAPE_COLUMNS, 'aniso_ftest', 'aniso_ftest12', 'aniso_ftest23',
+                        'aniso_ftest_quality', 'aniso_alt', 'method_codes', 'description', 'experiments']
+
+
+def aniso_parse_s(text):
+    """
+    The six elements of an aniso_s cell.
+
+    Parameters
+    ----------
+    text : colon-delimited s11:s22:s33:s12:s23:s13 (spaces around the colons
+        allowed), or a sequence of six numbers
+
+    Returns
+    -------
+    float array of length 6
+
+    Raises
+    ------
+    ValueError when the cell does not hold six numbers
+    """
+    parts = [p.strip() for p in text.split(':')] if isinstance(text, str) else list(text)
+    if len(parts) != 6:
+        raise ValueError('an anisotropy tensor has six elements, got {}: {!r}'.format(len(parts), text))
+    try:
+        return np.array([float(p) for p in parts], dtype=float)
+    except (TypeError, ValueError) as ex:
+        raise ValueError('could not read the tensor {!r}: {}'.format(text, ex)) from None
+
+
+def aniso_format_s(s, precision=8):
+    """The aniso_s cell of a six-element tensor, without negative zeros."""
+    return ':'.join('{:.{}f}'.format(round(float(v), precision) + 0.0, precision) for v in s)
+
+
+def aniso_eigen(s):
+    """
+    Eigenvalues (descending) and lower-hemisphere eigenvector directions of a
+    tensor: doseigs, with the eigenvalues on the tensor's own scale rather than
+    divided by its trace, so that a tensor in SI, or a diamagnetic one (negative
+    trace), keeps its values and their order.
+
+    Parameters
+    ----------
+    s : six-element tensor (array or aniso_s string)
+
+    Returns
+    -------
+    tau : array of the three eigenvalues
+    directions : (3, 2) array of declination, inclination
+    """
+    s = aniso_parse_s(s) if isinstance(s, str) else np.asarray(s, dtype=float)
+    trace = s[0] + s[1] + s[2]
+    if trace == 0:
+        raise ValueError("the tensor's trace is zero, so it has no eigenvalues on its own scale")
+    tau, directions = doseigs(s)
+    tau = np.real(np.asarray(tau, dtype=float)) * trace
+    order = np.argsort(tau)[::-1]
+    return tau[order], np.asarray(directions, dtype=float)[order]
+
+
+def aniso_eigenparameters(s):
+    """
+    Eigenvalues, eigenvector directions and shape parameters of one tensor.
+
+    Parameters
+    ----------
+    s : six-element tensor (array or aniso_s string)
+
+    Returns
+    -------
+    dict with tau1, tau2, tau3, v1_dec, v1_inc ... v3_inc (lower hemisphere)
+    and aniso_shape_parameters' parameters, which are ratios and so NaN when
+    an eigenvalue is not positive (the susceptibility of a diamagnetic specimen)
+    """
+    tau, V = aniso_eigen(s)
+    out = {'tau1': float(tau[0]), 'tau2': float(tau[1]), 'tau3': float(tau[2])}
+    for i, (dec, inc) in enumerate(V, start=1):
+        out['v{}_dec'.format(i)], out['v{}_inc'.format(i)] = dec, inc
+    out.update(aniso_shape_parameters(tau) if min(tau) > 0
+               else dict.fromkeys(aniso_shape_parameters([1, 1, 1]), np.nan))
+    return out
+
+
+def _aniso_real(params):
+    """dohext works in complex64; the imaginary parts of a symmetric tensor's statistics are zero"""
+    out = {}
+    for key, value in params.items():
+        if isinstance(value, (complex, np.complexfloating)):
+            value = float(np.real(value))
+        elif isinstance(value, np.floating):
+            value = float(value)
+        out[key] = value
+    return out
+
+
+def aniso_rotate_s(s, azimuth, dip, bed_dip_direction=None, bed_dip=None, coordinates='g'):
+    """
+    A specimen-frame tensor in geographic or tilt-corrected coordinates
+    (dosgeo, then dostilt).
+
+    Parameters
+    ----------
+    s : six-element tensor in specimen coordinates
+    azimuth, dip : the orientation of the specimen's x axis (samples.txt azimuth, dip)
+    bed_dip_direction, bed_dip : bedding, needed for coordinates 't'
+    coordinates : 'g' geographic or 't' tilt-corrected
+
+    Returns
+    -------
+    the rotated six-element tensor
+    """
+    s = aniso_parse_s(s) if isinstance(s, str) else np.asarray(s, dtype=float)
+    if coordinates not in ('g', 't'):
+        raise ValueError("coordinates must be 'g' (geographic) or 't' (tilt-corrected)")
+    if not (np.isfinite(azimuth) and np.isfinite(dip)):
+        raise ValueError("the sample's azimuth and dip are needed to rotate a tensor out of specimen coordinates")
+    geo = np.asarray(dosgeo(list(s), float(azimuth), float(dip)), dtype=float)
+    if coordinates == 'g':
+        return geo
+    if bed_dip_direction is None or bed_dip is None or not (np.isfinite(bed_dip_direction) and np.isfinite(bed_dip)):
+        raise ValueError('bed_dip_direction and bed_dip are needed for tilt-corrected coordinates')
+    return np.asarray(dostilt(list(geo), float(bed_dip_direction), float(bed_dip)), dtype=float)
+
+
+def _specimen_orientations(specimens):
+    """specimen -> (azimuth, dip) from the specimens table rows that give both (the first, where they differ)"""
+    if specimens is None or not {'specimen', 'azimuth', 'dip'} <= set(specimens.columns):
+        return {}
+    sub = pd.DataFrame({'specimen': specimens['specimen'].astype(str),
+                        'azimuth': pd.to_numeric(specimens['azimuth'], errors='coerce'),
+                        'dip': pd.to_numeric(specimens['dip'], errors='coerce')}).dropna()
+    return {name: (float(rows['azimuth'].iloc[0]), float(rows['dip'].iloc[0]))
+            for name, rows in sub.groupby('specimen', sort=False)}
+
+
+def _sample_orientations(samples):
+    """
+    sample -> {'azimuth', 'dip', 'bed_dip_direction', 'bed_dip'}: the orientation
+    and the bedding, each pair from the first row of the samples table that gives
+    both (a MagIC 3 table can hold several rows per sample, not all of them
+    oriented); NaN where no row gives the pair
+    """
+    if samples is None or 'sample' not in samples.columns:
+        return {}
+    numbers = pd.DataFrame({'sample': samples['sample'].astype(str)})
+    for column in ('azimuth', 'dip', 'bed_dip_direction', 'bed_dip'):
+        numbers[column] = pd.to_numeric(samples[column], errors='coerce') if column in samples.columns else np.nan
+    out = {}
+    for name, rows in numbers.groupby('sample', sort=False):
+        record = {}
+        for pair in (('azimuth', 'dip'), ('bed_dip_direction', 'bed_dip')):
+            given = rows[rows[list(pair)].notna().all(axis=1)]
+            for column in pair:
+                record[column] = float(given[column].iloc[0]) if len(given) else np.nan
+        out[name] = record
+    return out
+
+
+def aniso_tensor_table(specimens, samples=None, coordinates='s'):
+    """
+    Every specimen's anisotropy tensor in one coordinate frame, with its
+    eigenparameters.
+
+    A specimens table may hold a specimen's tensor in several frames (one row
+    each, told apart by aniso_tilt_correction; a row without one is taken as
+    the specimen frame's): a row in the requested frame is used as it is. A
+    specimen with only a specimen-frame row is rotated (aniso_rotate_s) with
+    its own azimuth and dip where its rows of the specimens table give them (a
+    piece cut from an oriented sample in its own direction), otherwise with
+    its sample's; the bedding is always the sample's. A sample's orientation
+    and bedding are each taken from the first of its rows in the samples
+    table that gives them. Rows without aniso_s are left out; a specimen
+    whose tensor cannot be put in the frame is left out with a warning, and
+    is named with the reason in the result's attrs['left_out'].
+
+    Parameters
+    ----------
+    specimens : MagIC specimens table (aniso_s and, where present,
+        aniso_tilt_correction, aniso_type, aniso_s_sigma,
+        aniso_s_n_measurements, sample, site, location, azimuth, dip)
+    samples : MagIC samples table with azimuth, dip and, for tilt correction,
+        bed_dip_direction, bed_dip (default None)
+    coordinates : 's' specimen, 'g' geographic or 't' tilt-corrected
+
+    Returns
+    -------
+    DataFrame, one row per specimen: specimen, sample, site, location,
+    aniso_type, aniso_s_sigma, aniso_s_n_measurements, coordinates, source
+    ('table' for a row in the frame, 'rotated' for one rotated here), s (the
+    six-element array), s11 ... s13, and the aniso_eigenparameters;
+    attrs['left_out'] is {specimen: why it is not in the frame}
+    """
+    if coordinates not in ANISO_COORDINATES:
+        raise ValueError('coordinates must be one of {}'.format(sorted(ANISO_COORDINATES)))
+    columns = (['specimen', 'sample', 'site', 'location', 'aniso_type', 'aniso_s_sigma', 'aniso_s_n_measurements',
+                'coordinates', 'source', 's'] + ANISO_S_ELEMENTS + ANISO_EIGEN_COLUMNS + ANISO_SHAPE_COLUMNS)
+    if specimens is None or 'aniso_s' not in specimens.columns:
+        empty = pd.DataFrame(columns=columns)
+        empty.attrs['left_out'] = {}
+        return empty
+    rows = specimens[specimens['aniso_s'].notna() & (specimens['aniso_s'].astype(str).str.strip() != '')].copy()
+    if not len(rows):
+        empty = pd.DataFrame(columns=columns)
+        empty.attrs['left_out'] = {}
+        return empty
+    for column in ('sample', 'site', 'location', 'aniso_type', 'aniso_s_sigma', 'aniso_s_n_measurements'):
+        if column not in rows.columns:
+            rows[column] = np.nan
+    frame = pd.to_numeric(rows['aniso_tilt_correction'], errors='coerce') \
+        if 'aniso_tilt_correction' in rows.columns else pd.Series(np.nan, index=rows.index)
+    rows['_frame'] = frame.fillna(ANISO_COORDINATES['s'])
+
+    sample_orientations = _sample_orientations(samples)
+    own_orientations = _specimen_orientations(specimens)
+    unknown = {'azimuth': np.nan, 'dip': np.nan, 'bed_dip_direction': np.nan, 'bed_dip': np.nan}
+
+    wanted = ANISO_COORDINATES[coordinates]
+    out, left_out = [], {}
+    for specimen, group in rows.groupby('specimen', sort=False):
+        in_frame = group[group['_frame'] == wanted]
+        if len(in_frame):
+            row = in_frame.iloc[0]
+            s, source = aniso_parse_s(row['aniso_s']), 'table'
+        else:
+            own = group[group['_frame'] == ANISO_COORDINATES['s']]
+            if coordinates == 's' or not len(own):
+                left_out[specimen] = ('no tensor in {} coordinates, and none in specimen coordinates to rotate'
+                                      .format(ANISO_COORDINATE_NAMES[coordinates]))
+                continue
+            row = own.iloc[0]
+            o = sample_orientations.get(str(row['sample']), unknown)
+            azimuth, dip = own_orientations.get(str(specimen), (o['azimuth'], o['dip']))
+            try:
+                s = aniso_rotate_s(aniso_parse_s(row['aniso_s']), azimuth, dip, o['bed_dip_direction'],
+                                   o['bed_dip'], coordinates=coordinates)
+            except ValueError as ex:
+                left_out[specimen] = str(ex)
+                continue
+            source = 'rotated'
+        record = {'specimen': specimen, 'sample': row['sample'], 'site': row['site'], 'location': row['location'],
+                  'aniso_type': row['aniso_type'],
+                  'aniso_s_sigma': pd.to_numeric(row['aniso_s_sigma'], errors='coerce'),
+                  'aniso_s_n_measurements': pd.to_numeric(row['aniso_s_n_measurements'], errors='coerce'),
+                  'coordinates': coordinates, 'source': source, 's': s}
+        record.update(dict(zip(ANISO_S_ELEMENTS, s)))
+        record.update(aniso_eigenparameters(s))
+        out.append(record)
+    if left_out:
+        warnings.warn('{} specimen(s) left out of the {} tensors: {}'.format(
+            len(left_out), ANISO_COORDINATE_NAMES[coordinates],
+            '; '.join('{} ({})'.format(name, why) for name, why in left_out.items())))
+    table = pd.DataFrame(out, columns=columns)
+    table.attrs['left_out'] = left_out
+    return table
+
+
+def aniso_degrees_of_freedom(n_measurements, aniso_type=''):
+    """
+    The degrees of freedom of a specimen's tensor fit: n - 6 for AMS, whose
+    positions each measure one susceptibility (dok15_s), 3n - 6 for a
+    remanence anisotropy, whose positions each measure a moment vector.
+    """
+    n = int(n_measurements)
+    return n - 6 if str(aniso_type).upper() == 'AMS' else 3 * n - 6
+
+
+def aniso_specimen_hext(s, sigma, n_measurements, aniso_type=''):
+    """
+    Hext statistics of one specimen's tensor from its own measurement scatter.
+
+    Parameters
+    ----------
+    s : the six-element tensor
+    sigma : aniso_s_sigma, the standard deviation of the fit
+    n_measurements : aniso_s_n_measurements, the positions measured
+    aniso_type : decides the degrees of freedom (aniso_degrees_of_freedom)
+
+    Returns
+    -------
+    dohext's dictionary (real-valued): eigenvalues, eigenvectors, the F
+    statistics with their critical values and the semi-angles e12, e23, e13
+    """
+    s = aniso_parse_s(s) if isinstance(s, str) else np.asarray(s, dtype=float)
+    nf = aniso_degrees_of_freedom(n_measurements, aniso_type)
+    if nf <= 0:
+        raise ValueError('Hext statistics need more positions than the six a tensor has elements')
+    return _aniso_real(dohext(nf, float(sigma), list(s)))
+
+
+def aniso_group_statistics(Ss, hext=True, bootstrap=False, parametric=False, n_bootstraps=1000, random_seed=None):
+    """
+    The mean tensor of a group of specimens and its confidence estimates.
+
+    Parameters
+    ----------
+    Ss : sequence of six-element tensors (at least two; arrays or aniso_s strings)
+    hext : Hext (1963) statistics of the mean: F tests and the confidence
+        ellipses about the mean eigenvectors, from the scatter of the
+        tensors (sbar, dohext), default True
+    bootstrap : bootstrap the tensors (s_boot) for the eigenvalue
+        distributions and the ellipses of sbootpars, default False
+    parametric : draw each bootstrap tensor from a normal distribution about
+        the resampled tensor (the parametric bootstrap), default False
+    n_bootstraps : number of bootstrap draws, default 1000
+    random_seed : seed (or Generator) for a reproducible bootstrap
+
+    Returns
+    -------
+    dict with n, s (the mean tensor), sigma and nf (sbar), the mean's
+    aniso_eigenparameters, hext (dohext's dictionary, or None) and bootstrap
+    (None, or params from sbootpars, taus (n_bootstraps, 3) eigenvalues,
+    vectors (n_bootstraps, 3, 2) dec/inc of the eigenvectors, parametric and
+    n_bootstraps)
+    """
+    Ss = np.asarray([aniso_parse_s(s) if isinstance(s, str) else s for s in Ss], dtype=float)
+    if Ss.ndim != 2 or Ss.shape[1] != 6:
+        raise ValueError('Ss must be a sequence of six-element tensors')
+    if len(Ss) < 2:
+        raise ValueError('the statistics of a group need at least two tensors')
+    nf, sigma, avs = sbar(Ss)
+    mean_s = np.asarray(avs, dtype=float)
+    result = {'n': int(len(Ss)), 's': mean_s, 'sigma': float(sigma), 'nf': int(nf)}
+    result.update(aniso_eigenparameters(mean_s))
+    result['hext'] = _aniso_real(dohext(nf, sigma, list(mean_s))) if hext else None
+    result['bootstrap'] = None
+    if bootstrap:
+        _, _, taus, vectors = s_boot(Ss, 1 if parametric else 0, int(n_bootstraps), random_seed=random_seed)
+        taus, vectors = np.real(np.asarray(taus)).astype(float), np.real(np.asarray(vectors)).astype(float)
+        result['bootstrap'] = {'params': _aniso_real(sbootpars(taus, vectors)), 'taus': taus, 'vectors': vectors,
+                               'parametric': bool(parametric), 'n_bootstraps': int(n_bootstraps)}
+    return result
+
+
+def aniso_bootstrap_eigenvalue_bounds(taus, level=0.95):
+    """The bootstrap confidence bounds of the three eigenvalues: {'tau1': (lo, hi), ...}"""
+    taus = np.asarray(taus, dtype=float)
+    lo, hi = (1 - level) / 2, 1 - (1 - level) / 2
+    return {'tau{}'.format(i + 1): (float(np.quantile(taus[:, i], lo)), float(np.quantile(taus[:, i], hi)))
+            for i in range(3)}
+
+
+def aniso_hext_ellipses(hpars):
+    """
+    The Hext confidence ellipses about V1, V2 and V3 as arrays of (dec, inc)
+    points: each with its axes along the other two eigenvectors, with dohext's
+    semi-angles e12, e13, e23 (the pairing ipmag.plot_aniso draws).
+    """
+    h = hpars
+    return {'v1': np.asarray(ellipse_points([h['v1_dec'], h['v1_inc'], h['e12'], h['v2_dec'], h['v2_inc'],
+                                             h['e13'], h['v3_dec'], h['v3_inc']])),
+            'v2': np.asarray(ellipse_points([h['v2_dec'], h['v2_inc'], h['e23'], h['v3_dec'], h['v3_inc'],
+                                             h['e12'], h['v1_dec'], h['v1_inc']])),
+            'v3': np.asarray(ellipse_points([h['v3_dec'], h['v3_inc'], h['e13'], h['v1_dec'], h['v1_inc'],
+                                             h['e23'], h['v2_dec'], h['v2_inc']]))}
+
+
+def aniso_bootstrap_ellipses(hpars, bpars):
+    """
+    The bootstrap (Kent) ellipses about the mean eigenvectors as arrays of
+    (dec, inc) points: centred on hpars' eigenvectors (dohext) with the zeta
+    and eta semi-angles and directions of sbootpars (bpars).
+    """
+    out = {}
+    for v in ('v1', 'v2', 'v3'):
+        out[v] = np.asarray(ellipse_points([hpars[v + '_dec'], hpars[v + '_inc'], bpars[v + '_zeta'],
+                                            bpars[v + '_zeta_dec'], bpars[v + '_zeta_inc'], bpars[v + '_eta'],
+                                            bpars[v + '_eta_dec'], bpars[v + '_eta_inc']]))
+    return out
+
+
+def aniso_eigenparameter_cell(tau, dec, inc):
+    """An aniso_v1 / aniso_v2 / aniso_v3 cell: tau:dec:inc"""
+    return '{:.6f}:{:.1f}:{:.1f}'.format(tau, dec, inc)
+
+
+def aniso_mean_record(stats, aniso_type, coordinates, specimens=None):
+    """
+    The MagIC sites or samples columns of a group's mean tensor.
+
+    The tables have no column for the mean tensor itself, the number of
+    specimens or the bootstrap parameters, so those go into description as
+    'text | {json}' (the convention of the rock-magnetic writers).
+
+    Parameters
+    ----------
+    stats : aniso_group_statistics' result
+    aniso_type : AMS, AARM, ATRM ...
+    coordinates : 's', 'g' or 't', the frame of the tensors
+    specimens : names of the specimens in the mean, for the specimens column
+
+    Returns
+    -------
+    dict: aniso_type, aniso_tilt_correction, aniso_v1 ... aniso_v3 of the
+    mean tensor, the shape parameters, with Hext statistics aniso_ftest,
+    aniso_ftest12, aniso_ftest23, aniso_ftest_quality ('g' when F exceeds its
+    critical value), method_codes (the protocol, AE-H for Hext, AE-BS or
+    AE-BS-P for a bootstrap), description and specimens
+    """
+    import json
+    record = {'aniso_type': aniso_type, 'aniso_tilt_correction': ANISO_COORDINATES[coordinates]}
+    for i in (1, 2, 3):
+        record['aniso_v{}'.format(i)] = aniso_eigenparameter_cell(stats['tau{}'.format(i)], stats['v{}_dec'.format(i)],
+                                                                  stats['v{}_inc'.format(i)])
+    record.update({key: round(float(stats[key]), 6) for key in ANISO_SHAPE_COLUMNS})
+    codes = [ANISO_TYPE_METHOD_CODES[aniso_type]] if aniso_type in ANISO_TYPE_METHOD_CODES else ['LP-AN']
+    detail = {'s': [round(float(x), 8) for x in stats['s']], 'n_specimens': int(stats['n'])}
+    for key in ('nf', 'sigma'):
+        if key in stats:
+            detail[key] = round(float(stats[key]), 8) if key == 'sigma' else int(stats[key])
+    h = stats.get('hext')
+    if h is not None:
+        record.update({'aniso_ftest': round(float(h['F']), 4), 'aniso_ftest12': round(float(h['F12']), 4),
+                       'aniso_ftest23': round(float(h['F23']), 4),
+                       'aniso_ftest_quality': 'g' if float(h['F']) > float(h['F_crit']) else 'b'})
+        codes.append('AE-H')
+        detail['hext'] = {'F': round(float(h['F']), 4), 'F_crit': float(h['F_crit']),
+                          'F12': round(float(h['F12']), 4), 'F23': round(float(h['F23']), 4),
+                          'F12_crit': float(h['F12_crit']),
+                          'e12': round(float(h['e12']), 2), 'e13': round(float(h['e13']), 2),
+                          'e23': round(float(h['e23']), 2)}
+    b = stats.get('bootstrap')
+    if b is not None:
+        codes.append('AE-BS-P' if b['parametric'] else 'AE-BS')
+        p = b['params']
+        bounds = aniso_bootstrap_eigenvalue_bounds(b['taus'])
+        detail['bootstrap'] = {'n_bootstraps': int(b['n_bootstraps']), 'parametric': bool(b['parametric']),
+                               **{'{}_{}'.format(v, k): round(float(p['{}_{}'.format(v, k)]), 2)
+                                  for v in ('v1', 'v2', 'v3') for k in ('zeta', 'eta')},
+                               **{'tau{}_95'.format(i): [round(x, 6) for x in bounds['tau{}'.format(i)]]
+                                  for i in (1, 2, 3)}}
+    record['method_codes'] = ':'.join(codes)
+    record['description'] = 'mean {} tensor of {} specimens | {}'.format(aniso_type, stats['n'], json.dumps(detail))
+    if specimens is not None:
+        record['specimens'] = ':'.join(str(name) for name in specimens)
+    return record
+
+
+def aniso_add_mean_to_table(table, level, name, record, parent=None):
+    """
+    Put a group's mean tensor (aniso_mean_record) on its row of a sites or
+    samples table.
+
+    MagIC tables hold several rows per site or sample (a direction, an
+    intensity ...), so the mean has a row of its own: an existing row of the
+    group with the same aniso_type and aniso_tilt_correction is replaced,
+    otherwise a row is added carrying the group's name, the parent column of
+    its first row (location for a site, site for a sample) and citations
+    'This study'. Nothing else on the table is touched.
+
+    Parameters
+    ----------
+    table : the sites or samples DataFrame; None or empty starts one
+    level : 'site' or 'sample', the table's key column
+    name : the group's name
+    record : aniso_mean_record's columns
+    parent : identifying columns for a new row when the table has no row for
+        the group (e.g. {'location': 'McMurdo'})
+
+    Returns
+    -------
+    a new DataFrame
+    """
+    if level not in ('site', 'sample'):
+        raise ValueError('a mean belongs to a site or a sample, not {!r}'.format(level))
+    table = pd.DataFrame(columns=[level]) if table is None or not len(table) else table.copy()
+    if level not in table.columns:
+        raise ValueError('the table has no {!r} column'.format(level))
+    for column in record:
+        if column not in table.columns:
+            table[column] = np.nan
+    table = table.astype(object)
+    group = table[table[level].astype(str) == str(name)]
+    frame = pd.to_numeric(group['aniso_tilt_correction'], errors='coerce') if len(group) else pd.Series(dtype=float)
+    same = group[(group['aniso_type'].astype(str) == str(record['aniso_type']))
+                 & (frame == float(record['aniso_tilt_correction']))] if len(group) else group
+    if len(same):
+        index = same.index[0]
+        for column in ANISO_MEAN_COLUMNS:      # the whole result, so a re-save without Hext clears the F tests
+            if column in table.columns:
+                table.at[index, column] = record.get(column, np.nan)
+        for column, value in record.items():
+            table.at[index, column] = value
+        return table.reset_index(drop=True)
+    row = {level: name, 'citations': 'This study'}
+    parent_column = {'site': 'location', 'sample': 'site'}[level]
+    if len(group) and parent_column in group.columns and pd.notna(group.iloc[0][parent_column]):
+        row[parent_column] = group.iloc[0][parent_column]
+    if parent:
+        row.update(parent)
+    row.update(record)
+    for column in row:
+        if column not in table.columns:
+            table[column] = np.nan
+    return pd.concat([table, pd.DataFrame([row], columns=table.columns)], ignore_index=True).astype(object)
+
+
+def _has_method_code(series, code):
+    """which rows of a method_codes column hold code"""
+    return series.fillna('').astype(str).str.split(':').apply(lambda codes: code in [c.strip() for c in codes])
+
+
+def aniso_ams_rows(measurements):
+    """
+    The susceptibility-anisotropy rows of a measurements table: LP-AN-MS in
+    the method codes or the experiment name, with a susceptibility (a bulk
+    value without the code is not one).
+    """
+    blank = pd.Series('', index=measurements.index)
+    codes = measurements['method_codes'] if 'method_codes' in measurements.columns else blank
+    experiment = measurements['experiment'] if 'experiment' in measurements.columns else blank
+    is_ams = _has_method_code(codes, 'LP-AN-MS') | experiment.fillna('').astype(str).str.contains('LP-AN-MS',
+                                                                                                 regex=False)
+    chi = pd.Series(np.nan, index=measurements.index, dtype=float)
+    for column in AMS_CHI_COLUMNS:
+        if column in measurements.columns:
+            chi = chi.where(chi.notna(), pd.to_numeric(measurements[column], errors='coerce'))
+    return measurements[is_ams & chi.notna()]
+
+
+def aniso_specimen_tensor(measurements, aniso_type, baseline=True):
+    """
+    One specimen's anisotropy tensor from its measurements
+    (aniso_measurement_tensor), with its eigenparameters and Hext statistics.
+
+    Parameters
+    ----------
+    measurements : all the specimen's rows of the measurements table
+    aniso_type : 'AMS', 'AARM' or 'ATRM'
+    baseline : subtract the zero-field baseline (remanence protocols), default True
+
+    Returns
+    -------
+    dict with s, s_mean (a third of the raw trace), sigma, nf, n_positions,
+    the aniso_eigenparameters, hext (aniso_specimen_hext, or None when nf is
+    0 or the fit is exact), specimen, experiments, n_baselines and alteration
+    (aniso_alt, NaN without a check)
+
+    Raises
+    ------
+    ValueError when the protocol's rows are missing or cannot be fit
+    """
+    if aniso_type not in ('AMS', *ANISO_PROTOCOLS):
+        raise ValueError('tensors are reduced for AMS, AARM and ATRM, not {!r}'.format(aniso_type))
+    core = aniso_measurement_tensor(measurements, aniso_type, baseline=baseline)
+    if core['trace'] <= 0:
+        raise ValueError('the fitted tensor has a non-positive trace: the measurements do not look like '
+                         + ('susceptibilities' if aniso_type == 'AMS' else 'an acquisition'))
+    s, sigma, nf = core['s'], core['sigma'], core['nf']
+    fit = {'s': s, 's_mean': core['trace'] / 3, 'sigma': sigma, 'nf': nf, 'n_positions': core['n_positions']}
+    fit.update(aniso_eigenparameters(s))
+    fit['hext'] = aniso_specimen_hext(s, sigma, core['n_positions'], aniso_type) if nf > 0 and sigma > 1e-10 else None
+    fit['specimen'] = str(measurements['specimen'].iloc[0]) if 'specimen' in measurements.columns else ''
+    fit['experiments'] = core['experiment']
+    fit['n_baselines'] = core['n_baselines']
+    fit['alteration'] = core['alteration']
+    return fit
+
+
+def aniso_tensor_record(fit, aniso_type, unit=None):
+    """
+    The specimens table columns of one specimen's tensor (aniso_specimen_tensor);
+    unit is aniso_s_unit, by default 'SI' for AMS and 'Am^2' for a remanence.
+    """
+    if unit is None:
+        unit = 'SI' if aniso_type == 'AMS' else 'Am^2'
+    record = {'aniso_type': aniso_type, 'aniso_tilt_correction': -1, 'aniso_s': aniso_format_s(fit['s']),
+              'aniso_s_mean': float(fit['s_mean']), 'aniso_s_unit': unit,
+              'aniso_s_n_measurements': int(fit['n_positions']),
+              'aniso_s_sigma': round(float(fit['sigma']), 8) if np.isfinite(fit['sigma']) else np.nan}
+    for i in (1, 2, 3):
+        record['aniso_v{}'.format(i)] = aniso_eigenparameter_cell(fit['tau{}'.format(i)], fit['v{}_dec'.format(i)],
+                                                                  fit['v{}_inc'.format(i)])
+    record.update({key: round(float(fit[key]), 6) for key in ANISO_SHAPE_COLUMNS})
+    codes = [ANISO_TYPE_METHOD_CODES.get(aniso_type, 'LP-AN')]
+    h = fit.get('hext')
+    if h is not None:
+        record.update({'aniso_ftest': round(float(h['F']), 4), 'aniso_ftest12': round(float(h['F12']), 4),
+                       'aniso_ftest23': round(float(h['F23']), 4),
+                       'aniso_ftest_quality': 'g' if float(h['F']) > float(h['F_crit']) else 'b',
+                       'description': 'Critical F: {:.4f}'.format(float(h['F_crit']))})
+        codes.append('AE-H')
+    if np.isfinite(fit.get('alteration', np.nan)):
+        record['aniso_alt'] = round(float(fit['alteration']), 2)
+    record['method_codes'] = ':'.join(codes)
+    if fit.get('experiments'):
+        record['experiments'] = fit['experiments']
+    return record
+
+
+def aniso_reduce_measurements(measurements, aniso_type, baseline=True, specimens=None):
+    """
+    Every specimen's anisotropy tensor from a measurements table.
+
+    Parameters
+    ----------
+    measurements : the MagIC measurements table
+    aniso_type : 'AMS', 'AARM' or 'ATRM', the rows to reduce
+    baseline : subtract the zero-field baseline (remanence protocols), default True
+    specimens : names to reduce, default None: every specimen with the protocol's rows
+
+    Returns
+    -------
+    tensors : DataFrame, one aniso_tensor_record row per specimen (specimen
+        first, then sample where the measurements name it)
+    problems : {specimen: why it could not be reduced}
+    """
+    if aniso_type == 'AMS':
+        rows = aniso_ams_rows(measurements)
+    elif aniso_type in ANISO_PROTOCOLS:
+        rows = measurements[_has_method_code(measurements['method_codes'], ANISO_PROTOCOLS[aniso_type]['code'])] \
+            if 'method_codes' in measurements.columns else measurements.iloc[0:0]
+    else:
+        raise ValueError('tensors are reduced for AMS, AARM and ATRM, not {!r}'.format(aniso_type))
+    names = list(dict.fromkeys(rows['specimen'].astype(str))) if len(rows) else []
+    if specimens is not None:
+        wanted = [str(name) for name in specimens]
+        names = [name for name in names if name in wanted]
+    records, problems = [], {}
+    for name in names:
+        mine = rows[rows['specimen'].astype(str) == name]
+        try:
+            fit = aniso_specimen_tensor(measurements[measurements['specimen'].astype(str) == name], aniso_type,
+                                        baseline=baseline)
+        except ValueError as ex:
+            problems[name] = str(ex)
+            continue
+        sample = mine['sample'].dropna() if 'sample' in mine.columns else pd.Series(dtype=object)
+        records.append({'specimen': name, 'sample': str(sample.iloc[0]) if len(sample) else np.nan,
+                        **aniso_tensor_record(fit, aniso_type)})
+    columns = ['specimen', 'sample', *ANISO_TENSOR_COLUMNS]
+    tensors = pd.DataFrame(records, columns=columns) if records else pd.DataFrame(columns=columns)
+    return tensors.dropna(axis=1, how='all') if len(tensors) else tensors, problems
+
+
+def aniso_add_tensors_to_specimens_table(specimens, tensors, samples=None):
+    """
+    Put reduced tensors (aniso_reduce_measurements) on a specimens table.
+
+    A specimen's row that already carries a tensor of the same aniso_type in
+    specimen coordinates (aniso_tilt_correction -1, or blank, as
+    aniso_tensor_table reads it) is replaced (its tensor columns cleared first); a
+    specimen with rows but no such tensor gets a row of its own, copying the
+    sample of its first row; a specimen the table does not know gets a new
+    row with the sample the tensors carry or, failing that, the one samples
+    lists it under. New rows carry citations 'This study'. Nothing else on the
+    table is touched.
+
+    Returns
+    -------
+    a new, object-dtype DataFrame
+    """
+    table = pd.DataFrame(columns=['specimen']) if specimens is None or not len(specimens) else specimens.copy()
+    if 'specimen' not in table.columns:
+        raise ValueError("the specimens table has no 'specimen' column")
+    for column in ['specimen', 'sample', 'citations', *ANISO_TENSOR_COLUMNS]:
+        if column not in table.columns:
+            table[column] = np.nan
+    table = table.astype(object)
+    new_rows = []
+    for _, tensor in tensors.iterrows():
+        record = {k: v for k, v in tensor.items()
+                  if k not in ('specimen', 'sample') and not (isinstance(v, float) and np.isnan(v))}
+        name = str(tensor['specimen'])
+        mine = table[table['specimen'].astype(str) == name]
+        if len(mine):
+            # a tensor row without a frame is in specimen coordinates, as aniso_tensor_table reads it
+            frame = pd.to_numeric(mine['aniso_tilt_correction'], errors='coerce')
+            has_tensor = mine['aniso_s'].notna() & (mine['aniso_s'].astype(str).str.strip() != '')
+            specimen_frame = (frame == ANISO_COORDINATES['s']) | (frame.isna() & has_tensor)
+            same = mine[(mine['aniso_type'].astype(str) == str(record['aniso_type'])) & specimen_frame]
+        else:
+            same = mine
+        if len(same):
+            index = same.index[0]
+            for column in ANISO_TENSOR_COLUMNS:
+                table.at[index, column] = record.get(column, np.nan)
+            table.at[index, 'citations'] = table.at[index, 'citations'] if pd.notna(table.at[index, 'citations']) \
+                else 'This study'
+            continue
+        row = {'specimen': name, 'citations': 'This study'}
+        if len(mine) and pd.notna(mine.iloc[0]['sample']):
+            row['sample'] = mine.iloc[0]['sample']
+        elif 'sample' in tensor.index and pd.notna(tensor['sample']):
+            row['sample'] = tensor['sample']
+        elif samples is not None and 'specimens' in samples.columns and 'sample' in samples.columns:
+            listed = samples[samples['specimens'].fillna('').astype(str).str.split(':')
+                             .apply(lambda names: name in [n.strip() for n in names])]
+            if len(listed):
+                row['sample'] = listed.iloc[0]['sample']
+        row.update(record)
+        new_rows.append(row)
+    if new_rows:
+        table = pd.concat([table, pd.DataFrame(new_rows, columns=table.columns)], ignore_index=True)
+    return table.astype(object)
 
 
 def doaniscorr(spec_rec, aniso_rec=None, lab_field_dec=0., lab_field_inc=-90.):

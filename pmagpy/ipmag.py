@@ -10841,7 +10841,9 @@ def aarm_magic(meas_file, dir_path=".", input_dir_path="",
         or sequence values. If both are present they must agree; if neither
         is present, file order is used. Each specimen must have at most one
         experiment and each LT-AF-I step must follow an LT-AF-Z baseline.
-        Within the experiment, the in-field positions must be in this order:
+        The field direction of each in-field step is its
+        treat_dc_field_phi/theta; without them the in-field positions must
+        be in this order:
             for 6 positions (AF demag before each step):
                 1) labfield parallel to X
                 2) labfield parallel to Y
@@ -10853,6 +10855,7 @@ def aarm_magic(meas_file, dir_path=".", input_dir_path="",
                 positions 1,2,3,6,7,8,11,12,13 (from Figure D.2 in Essentials, earthref.org/MagIC/books/Tauxe/Essentials, Appendix D)
             for 15  positions (AF demag before each step):
                 positions 1-15 (for 15 positions)
+        The reduction is pmag.aniso_measurement_tensor.
     """
     # fix up file names
     input_dir_path, dir_path = pmag.fix_directories(input_dir_path, dir_path)
@@ -10919,155 +10922,110 @@ def aarm_magic(meas_file, dir_path=".", input_dir_path="",
     #
     for spec in sids:
         meas_df = df[df['specimen'] == spec]
-        if 'experiment' in meas_df:
-            experiments = meas_df['experiment'].fillna('').astype(str).str.strip()
-            if (experiments != '').any() and ((experiments == '').any() or experiments.nunique() != 1):
-                return False, "{} has missing or multiple AARM experiments".format(spec)
+        try:
+            tensor = pmag.aniso_measurement_tensor(meas_df, 'AARM')
+        except ValueError as ex:
+            print('-E- {}: {}'.format(spec, ex))
+            return False, "{}: {}".format(spec, ex)
+        n_pos = tensor['n_positions']
+        aniso_parameters = calculate_aniso_parameters(tensor['moments'], n_pos=n_pos,
+                                                      directions=tensor['directions'])
+        new_spec_df=pd.DataFrame.from_dict([aniso_parameters])
+        new_spec_df['specimen']=spec
+        new_spec_df['citations']='This study'
+        new_spec_df['method_codes']='LP-AN-ARM'
+        new_spec_df['aniso_type']='AARM'
+        new_spec_df['software_packages']=pmag.get_version()
+        new_spec_df['citations']='This study'
+        samples = old_spec_df.loc[old_spec_df['specimen'] == spec, 'sample'].dropna()
+        if 'sample' in meas_df:
+            samples = pd.concat([samples, meas_df['sample'].dropna()])
+        samples = samples.astype(str).str.strip()
+        samples = samples[samples != ''].unique()
+        existing_frames = pd.to_numeric(
+            old_spec_df.loc[(old_spec_df['specimen'] == spec) &
+                            (old_spec_df['aniso_type'] == 'AARM'),
+                            'aniso_tilt_correction'], errors='coerce')
+        rotated_frames = {int(frame) for frame in existing_frames.dropna() if frame in (0, 100)}
+        if coord != 's':
+            rotated_frames.add(0 if coord == 'g' else 100)
+        if rotated_frames and len(samples) != 1:
+            return False, "Missing or conflicting sample for specimen {}".format(spec)
+        if len(samples) == 1:
+            new_spec_df['sample'] = samples[0]
 
-        order = None
-        for column in ('treat_step_num', 'sequence'):
-            if column not in meas_df:
-                continue
-            values = meas_df[column].fillna('').astype(str).str.strip()
-            if not (values != '').any():
-                continue
-            numeric = pd.to_numeric(values, errors='coerce')
-            if not np.isfinite(numeric.to_numpy(dtype=float)).all() or numeric.duplicated().any():
-                return False, "{} has missing, invalid, or duplicate {} values".format(spec, column)
-            column_order = numeric.sort_values(kind='stable').index.tolist()
-            if order is not None and order != column_order:
-                return False, "{} has conflicting treat_step_num and sequence order".format(spec)
-            order = column_order
-        if order is not None:
-            meas_df = meas_df.loc[order]
-        treatments = meas_df['method_codes'].fillna('').str.split(':').apply(
-            lambda codes: {code.strip() for code in codes})
-        # first determine n_pos
-        n_pos = sum('LT-AF-I' in codes for codes in treatments)
+        new_records = [new_spec_df]
+        for correction in sorted(rotated_frames):
+            if sample_df is None:
+                return False, "AARM records for {} in coordinate frame {} cannot be recalculated: {}".format(
+                    spec, correction, sample_problem)
+            rotated, problem = _aniso_rotate_specimen_tensors(new_spec_df, sample_df, correction)
+            if rotated is None:
+                return False, "Cannot rotate the AARM tensor of specimen {} into coordinate frame {}: {}".format(
+                    spec, correction, problem)
+            tensor = [float(value) for value in rotated.iloc[0]['aniso_s'].split(':')]
+            taus, vectors = np.linalg.eigh(pmag.s2a(tensor))
+            for index, eigen_index in enumerate((2, 1, 0), 1):
+                direction = pmag.cart2dir(vectors[:, eigen_index])
+                if direction[1] < 0:
+                    direction[0] = (direction[0] + 180) % 360
+                    direction[1] = -direction[1]
+                rotated['aniso_v{}'.format(index)] = "{:f}:{:.1f}:{:.1f}".format(
+                    taus[eigen_index], direction[0], direction[1])
+            new_records.append(rotated)
 
-        if n_pos!= 6 and n_pos != 9 and n_pos != 15:
-            print( 'aarm_magic only available for n=6,9,15')
-            return False, "{} has {} in-field (LT-AF-I) steps; aarm_magic is only available for n=6,9,15".format(spec, n_pos)
-        else:
-            expected = [{'LT-AF-Z'}, {'LT-AF-I'}] * n_pos
-            actual = [{'LT-AF-Z' if code.startswith('LT-AF-Z-') else code
-                        for code in codes if code.startswith('LT-')}
-                       for codes in treatments]
-            if actual != expected:
-                return False, "{} must have one LT-AF-Z baseline before each LT-AF-I step".format(spec)
-            aarm_df = meas_df
-            # subtract baseline
-            M=[]
-            aarm_dirs=aarm_df[['dir_dec','dir_inc','magn_moment']].astype('float').values
-            M_with_base=pmag.dir2cart(aarm_dirs)
-            for i in range(1,len(aarm_df),2):
-                M.append(M_with_base[i]-M_with_base[i-1])  # subtract baseline
-            K = np.zeros(3 * n_pos, 'f')
-            for i in range(n_pos):
-                    K[i * 3] = M[i][0]
-                    K[i * 3 + 1] = M[i][1]
-                    K[i * 3 + 2] = M[i][2]
-            if True:
-                aniso_parameters=calculate_aniso_parameters(K,n_pos=n_pos)
-                #alt_check_df=meas_df[meas_df['method_codes'].str.contains('LT-PTRM-I')]
-                #if len(alt_check_df)>0:
-                #    anis_alt_phi=alt_check_df['treat_dc_field_phi'].astype('float').values[-1]
-                #    anis_alt_theta=alt_check_df['treat_dc_field_theta'].astype('float').values[-1]
-                #    base1=atrm_df[atrm_df['treat_dc_field_phi'].astype('float')==anis_alt_phi]
-                #    base1=base1[base1['treat_dc_field_theta']==anis_alt_theta]
-                #    if len(base1)>0:
-                #        base1_M=base1[['magn_moment']].astype('float').values[0]
-                #        base2_M=alt_check_df[['magn_moment']].astype('float').values[0]
-                #        aniso_alt=100*np.abs(base1_M-base2_M)/np.mean([base1_M,base2_M]) # anisotropy alteration percent
-                new_spec_df=pd.DataFrame.from_dict([aniso_parameters])
-                new_spec_df['specimen']=spec
-                new_spec_df['citations']='This study'
-                new_spec_df['method_codes']='LP-AN-ARM'
-                new_spec_df['aniso_type']='AARM'
-                new_spec_df['software_packages']=pmag.get_version()
-                new_spec_df['citations']='This study'
-                samples = old_spec_df.loc[old_spec_df['specimen'] == spec, 'sample'].dropna()
-                if 'sample' in meas_df:
-                    samples = pd.concat([samples, meas_df['sample'].dropna()])
-                samples = samples.astype(str).str.strip()
-                samples = samples[samples != ''].unique()
-                existing_frames = pd.to_numeric(
-                    old_spec_df.loc[(old_spec_df['specimen'] == spec) &
-                                    (old_spec_df['aniso_type'] == 'AARM'),
-                                    'aniso_tilt_correction'], errors='coerce')
-                rotated_frames = {int(frame) for frame in existing_frames.dropna() if frame in (0, 100)}
-                if coord != 's':
-                    rotated_frames.add(0 if coord == 'g' else 100)
-                if rotated_frames and len(samples) != 1:
-                    return False, "Missing or conflicting sample for specimen {}".format(spec)
-                if len(samples) == 1:
-                    new_spec_df['sample'] = samples[0]
-
-                new_records = [new_spec_df]
-                for correction in sorted(rotated_frames):
-                    if sample_df is None:
-                        return False, "AARM records for {} in coordinate frame {} cannot be recalculated: {}".format(
-                            spec, correction, sample_problem)
-                    rotated, problem = _aniso_rotate_specimen_tensors(new_spec_df, sample_df, correction)
-                    if rotated is None:
-                        return False, "Cannot rotate the AARM tensor of specimen {} into coordinate frame {}: {}".format(
-                            spec, correction, problem)
-                    tensor = [float(value) for value in rotated.iloc[0]['aniso_s'].split(':')]
-                    taus, vectors = np.linalg.eigh(pmag.s2a(tensor))
-                    for index, eigen_index in enumerate((2, 1, 0), 1):
-                        direction = pmag.cart2dir(vectors[:, eigen_index])
-                        if direction[1] < 0:
-                            direction[0] = (direction[0] + 180) % 360
-                            direction[1] = -direction[1]
-                        rotated['aniso_v{}'.format(index)] = "{:f}:{:.1f}:{:.1f}".format(
-                            taus[eigen_index], direction[0], direction[1])
-                    new_records.append(rotated)
-
-                for new_record in new_records:
-                    correction = new_record.iloc[0]['aniso_tilt_correction']
-                    existing_correction = pd.to_numeric(old_spec_df['aniso_tilt_correction'], errors='coerce')
-                    matching = ((old_spec_df['specimen'] == spec) &
-                                (old_spec_df['aniso_type'] == 'AARM') &
-                                ((existing_correction == correction) |
-                                 ((correction == -1) &
-                                  old_spec_df['aniso_tilt_correction'].fillna('').eq(''))))
-                    if matching.sum() > 1:
-                        return False, "Multiple AARM records for specimen {} in coordinate frame {}".format(
-                            spec, correction)
-                    if not matching.any() and correction == -1:
-                        matching = ((old_spec_df['specimen'] == spec) &
-                                    old_spec_df['aniso_type'].fillna('').eq('') &
-                                    old_spec_df['aniso_s'].fillna('').eq(''))
-                        if matching.any():
-                            matching.loc[matching[matching].index[1:]] = False
-                    if matching.any():
-                        for col in new_record.columns:
-                            if col not in ('specimen', 'sample', 'method_codes'):
-                                old_spec_df.loc[matching, col] = new_record.iloc[0][col]
-                        for index, value in old_spec_df.loc[matching, 'method_codes'].items():
-                            codes = [] if pd.isna(value) else [code.strip() for code in str(value).split(':') if code.strip()]
-                            if 'LP-AN-ARM' not in codes:
-                                codes.append('LP-AN-ARM')
-                            old_spec_df.at[index, 'method_codes'] = ':'.join(codes)
-                        if 'sample' in new_record:
-                            missing_sample = old_spec_df['sample'].fillna('').eq('')
-                            old_spec_df.loc[matching & missing_sample, 'sample'] = new_record.iloc[0]['sample']
-                    else:
-                        old_spec_df = pd.concat([old_spec_df, new_record], ignore_index=True)
+        for new_record in new_records:
+            correction = new_record.iloc[0]['aniso_tilt_correction']
+            existing_correction = pd.to_numeric(old_spec_df['aniso_tilt_correction'], errors='coerce')
+            matching = ((old_spec_df['specimen'] == spec) &
+                        (old_spec_df['aniso_type'] == 'AARM') &
+                        ((existing_correction == correction) |
+                         ((correction == -1) &
+                          old_spec_df['aniso_tilt_correction'].fillna('').eq(''))))
+            if matching.sum() > 1:
+                return False, "Multiple AARM records for specimen {} in coordinate frame {}".format(
+                    spec, correction)
+            if not matching.any() and correction == -1:
+                matching = ((old_spec_df['specimen'] == spec) &
+                            old_spec_df['aniso_type'].fillna('').eq('') &
+                            old_spec_df['aniso_s'].fillna('').eq(''))
+                if matching.any():
+                    matching.loc[matching[matching].index[1:]] = False
+            if matching.any():
+                for col in new_record.columns:
+                    if col not in ('specimen', 'sample', 'method_codes'):
+                        old_spec_df.loc[matching, col] = new_record.iloc[0][col]
+                for index, value in old_spec_df.loc[matching, 'method_codes'].items():
+                    codes = [] if pd.isna(value) else [code.strip() for code in str(value).split(':') if code.strip()]
+                    if 'LP-AN-ARM' not in codes:
+                        codes.append('LP-AN-ARM')
+                    old_spec_df.at[index, 'method_codes'] = ':'.join(codes)
+                if 'sample' in new_record:
+                    missing_sample = old_spec_df['sample'].fillna('').eq('')
+                    old_spec_df.loc[matching & missing_sample, 'sample'] = new_record.iloc[0]['sample']
             else:
-                print ('something wrong with measurements for: ',spec)
+                old_spec_df = pd.concat([old_spec_df, new_record], ignore_index=True)
     old_spec_df = old_spec_df.astype(object).fillna("")
     spec_dicts=old_spec_df.to_dict('records')
     pmag.magic_write(output_spec_file,spec_dicts,'specimens')
     return True, output_spec_file
 
 
-def calculate_aniso_parameters(K,n_pos=6):
+def calculate_aniso_parameters(K, n_pos=6, directions=None):
     """
-        calculate anisotropy parameters from n_pos positions plus optional baseline measurements
+    Anisotropy parameters (specimens table columns) of a remanence anisotropy
+    experiment, from the moments acquired in each position.
+
+    Parameters:
+        K : the Cartesian moment of each position, baseline removed, as an
+            (n, 3) array or the 3n components in order
+        n_pos : the standard scheme (6, 9 or 15 positions of
+            pmag.ANISO_POSITIONS) when directions is not given
+        directions : (n, 2) declination, inclination of the field in each
+            position (as pmag.aniso_measurement_tensor returns them)
     """
     aniso_parameters = {}
-    fit = pmag.fit_aniso_tensor(K, n_pos)
+    fit = pmag.fit_aniso_tensor(K, n_pos if directions is None else directions)
     s1, s2, s3, s4, s5, s6 = fit['s']
     s_matrix = [[s1, s4, s6], [s4, s2, s5], [s6, s5, s3]]
     s_vec=[s1,s2,s3,s4,s5,s6]
@@ -11091,8 +11049,8 @@ def calculate_aniso_parameters(K,n_pos=6):
     aniso_parameters['aniso_v2']="%f" % t2+":"+"%.1f" % DIR_v2[0]+":"+"%.1f" % DIR_v2[1]
     aniso_parameters['aniso_v3']="%f" % t3+":"+"%.1f" % DIR_v3[0]+":"+"%.1f" % DIR_v3[1]
     aniso_parameters['aniso_p'] = "%f" % (t1 / t3)
-    if len(K) / 3 == 9 or len(K) / 3 == 6 or len(K) / 3 == 15:
-        n_pos = len(K) / 3
+    if fit['nf'] > 0:
+        n_pos = fit['n_positions']
         nf, sigma = fit['nf'], fit['sigma']
         hpars = pmag.dohext(nf, sigma, [s1, s2, s3, s4, s5, s6])
         aniso_parameters['aniso_tilt_correction']=-1
@@ -11144,15 +11102,25 @@ def atrm_magic(meas_file, dir_path=".", input_dir_path="",
                - labfield anti-parallel to Z
                - optional: labfield parallel to X
 
+        The field direction of each in-field step is its
+        treat_dc_field_phi/theta, so the steps may be in any order; without
+        them the six steps are taken in the order above.
+
         The zero-field step (LT-T-Z) of the experiment is the baseline: its
         remanence (the part not unblocked at the treatment temperature)
         is subtracted from each in-field step before the tensor is fit, so
         that it is not counted as misfit in sigma and the F tests. If there
-        is more than one zero-field step, their mean is the baseline; if
-        there is none, the in-field steps are fit as measured. The
-        alteration check (aniso_alt) is the percent difference between the
-        magnitudes of the check and of the in-field step in the same
-        position, both less the baseline.
+        is more than one zero-field step, their mean is the baseline. If
+        there is none, the zero-field step at the same temperature in the
+        specimen's other experiments (the Thellier experiment) is the
+        baseline, as in the Thellier GUI, unless the specimen was heated
+        above that temperature in between; failing that, the in-field steps
+        are fit as measured. The alteration check (aniso_alt) is the percent
+        difference between the magnitudes of the check and of the in-field
+        step in the same position, both less the baseline. A specimen whose
+        in-field steps are at more than one temperature, or that repeats a
+        position other than as the check, is reported and left out.
+        The reduction is pmag.aniso_measurement_tensor.
 
     """
     # fix up file names
@@ -11185,8 +11153,8 @@ def atrm_magic(meas_file, dir_path=".", input_dir_path="",
         if col not in old_spec_df.columns:
             old_spec_df[col]=np.nan
     old_spec_df[aniso_spec_columns] = old_spec_df[aniso_spec_columns].astype(object)
-    df=pd.DataFrame.from_dict(meas_data)
-    df=df[df['method_codes'].str.contains('LP-AN-TRM')]
+    all_meas = pd.DataFrame.from_dict(meas_data)
+    df = all_meas[all_meas['method_codes'].fillna('').str.contains('LP-AN-TRM')]
     if not len(df):
         print("-E- No measurement records found with code LP-AN-TRM")
         return False, "No measurement records found with code LP-AN-TRM"
@@ -11195,87 +11163,43 @@ def atrm_magic(meas_file, dir_path=".", input_dir_path="",
     # get sorted list of unique specimen names
     sids=np.sort(df['specimen'].unique())
     #
-    # reorder measurements
-
-
-    n_pos=6
-
-
     # work on each specimen
     #
     for spec in sids:
-        meas_df=df[df['specimen']==spec]
-        atrm_df=meas_df[meas_df['method_codes'].str.contains('LT-T-I')]
-        if len(atrm_df) > 5:
-            atrm_df=meas_df[meas_df['method_codes'].str.contains('LT-T-I')]
-            atrm_df['original_order']=range(len(atrm_df))
-            atrm_df['order']=np.nan
-            atrm_df['treat_dc_field_phi']=atrm_df['treat_dc_field_phi'].astype('float')
-            atrm_df['treat_dc_field_theta']=atrm_df['treat_dc_field_theta'].astype('float')
-            atrm_df.loc[(atrm_df['treat_dc_field_phi']==0) & (atrm_df['treat_dc_field_theta']==0),'order']=0
-            atrm_df.loc[(atrm_df['treat_dc_field_phi']==90) & (atrm_df['treat_dc_field_theta']==0),'order']=1
-            atrm_df.loc[(atrm_df['treat_dc_field_phi']==0) & (atrm_df['treat_dc_field_theta']==90),'order']=2
-            atrm_df.loc[(atrm_df['treat_dc_field_phi']==180) & (atrm_df['treat_dc_field_theta']==0),'order']=3
-            atrm_df.loc[(atrm_df['treat_dc_field_phi']==270) & (atrm_df['treat_dc_field_theta']==0),'order']=4
-            atrm_df.loc[(atrm_df['treat_dc_field_phi']==0) & (atrm_df['treat_dc_field_theta']==-90),'order']=5
-            atrm_df.loc[(atrm_df['treat_dc_field_phi']==90) & (atrm_df['treat_dc_field_theta']==0),'order']=1
-            atrm_df.sort_values(by=['order'],inplace=True)
-            if np.array_equal(atrm_df['order'].values[0:6],np.arange(6)):
-                atrm_dirs=atrm_df[['dir_dec','dir_inc','magn_moment']].astype('float').values
-                # the zero-field step is the baseline (remanence not unblocked at the
-                # treatment temperature), subtracted from each in-field step
-                baseline_df=meas_df[meas_df['method_codes'].str.contains('LT-T-Z')]
-                if len(baseline_df)>0:
-                    baseline_dirs=baseline_df[['dir_dec','dir_inc','magn_moment']].astype('float').values
-                    baseline=np.mean(pmag.dir2cart(baseline_dirs).reshape(-1,3),axis=0)
-                    if len(baseline_df)>1:
-                        print ('-I- using the mean of %i zero-field (LT-T-Z) baseline steps for '%(len(baseline_df)),spec)
-                else:
-                    baseline=np.zeros(3)
-                    print ('-W- no zero-field (LT-T-Z) baseline step for ',spec,'; fitting the in-field steps without baseline subtraction')
-                M=pmag.dir2cart(atrm_dirs)-baseline
-                K = np.zeros(3 * n_pos, 'f')
-                for i in range(n_pos):
-                    K[i * 3] = M[i][0]
-                    K[i * 3 + 1] = M[i][1]
-                    K[i * 3 + 2] = M[i][2]
-                aniso_parameters=calculate_aniso_parameters(K,n_pos=6)
-                aniso_alt=0
-                alt_check_df=meas_df[meas_df['method_codes'].str.contains('LT-PTRM-I')]
-                if len(alt_check_df)>0:
-                    anis_alt_phi=alt_check_df['treat_dc_field_phi'].astype('float').values[-1]
-                    anis_alt_theta=alt_check_df['treat_dc_field_theta'].astype('float').values[-1]
-                    base1=atrm_df[atrm_df['treat_dc_field_phi'].astype('float')==anis_alt_phi]
-                    base1=base1[base1['treat_dc_field_theta']==anis_alt_theta]
-                    if len(base1)>0:
-                        # magnitudes of the TRM acquired in the in-field step and in the
-                        # (last) check, both less the baseline
-                        base1_M=np.linalg.norm(pmag.dir2cart(base1[['dir_dec','dir_inc','magn_moment']].astype('float').values[0])-baseline)
-                        base2_M=np.linalg.norm(pmag.dir2cart(alt_check_df[['dir_dec','dir_inc','magn_moment']].astype('float').values[-1])-baseline)
-                        aniso_alt=100*np.abs(base1_M-base2_M)/np.mean([base1_M,base2_M]) # anisotropy alteration percent
-                new_spec_df=pd.DataFrame.from_dict([aniso_parameters])
-                new_spec_df['specimen']=spec
-                new_spec_df['citations']='This study'
-                new_spec_df['method_codes']='LP-AN-TRM'
-                new_spec_df['aniso_alt']='%5.2f'%(aniso_alt)
-                new_spec_df['software_packages']=pmag.get_version()
-                new_spec_df['citations']='This study'
-                new_spec_df['aniso_type']='ATRM'
-                if old_specs and 'aniso_s' in old_spec_df.columns and not old_spec_df.loc[(old_spec_df['specimen']==spec)&
-                    (old_spec_df['aniso_type']=='ATRM')].empty: # there is a previous record of ATRM for this specimen
-                        print ('replacing existing ATRM data for ',spec)
-                        for col in ['aniso_alt','aniso_ftest','aniso_ftest12','aniso_ftest23','aniso_p','aniso_s','aniso_s_n_measurements','aniso_s_sigma','aniso_type','aniso_v1','aniso_v2','aniso_v3','aniso_ftest_quality','aniso_tilt_correction','description','method_codes','software_packages','citations']:
-                            old_spec_df.loc[(old_spec_df['specimen']==spec)&(old_spec_df['aniso_type']=='ATRM')&
-                                (old_spec_df[col].notnull()),col]=new_spec_df[col].values[0] # replace existing ATRM data for this specimen
-                elif old_specs and 'aniso_s' in old_spec_df.columns and not old_spec_df.loc[old_spec_df['specimen']==spec].empty: # there is a no previous record of ATRM for this specimen
-                    print ('adding ATRM data for ',spec)
-                    for col in ['aniso_alt','aniso_ftest','aniso_ftest12','aniso_ftest23','aniso_p','aniso_s','aniso_s_n_measurements','aniso_s_sigma','aniso_type','aniso_v1','aniso_v2','aniso_v3','aniso_ftest_quality','aniso_tilt_correction','description','method_codes','software_packages','citations']:
-                        old_spec_df.loc[old_spec_df['specimen']==spec,col]=new_spec_df[col].values[0] # add ATRM data for this specimen
-                else: # no record of this specimen, just append to the end of the existing data frame
-                    print ('creating new record for specimen ',spec)
-                    old_spec_df=pd.concat([old_spec_df,new_spec_df]) # add in new record
-            else:
-                print ('something wrong with measurements for: ',spec)
+        try:
+            tensor = pmag.aniso_measurement_tensor(all_meas[all_meas['specimen'] == spec], 'ATRM')
+        except ValueError as ex:
+            print('something wrong with measurements for: ', spec, '-', ex)
+            continue
+        if tensor['baseline_source'] == '':
+            print('-W- no zero-field (LT-T-Z) baseline step for ', spec,
+                  '; fitting the in-field steps without baseline subtraction')
+        elif tensor['baseline_source'] == 'other experiment':
+            print('-I- the zero-field (LT-T-Z) step at the ATRM temperature in the other experiments '
+                  'is the baseline for ', spec)
+        aniso_parameters = calculate_aniso_parameters(tensor['moments'], directions=tensor['directions'])
+        aniso_alt = tensor['alteration'] if np.isfinite(tensor['alteration']) else 0
+        new_spec_df=pd.DataFrame.from_dict([aniso_parameters])
+        new_spec_df['specimen']=spec
+        new_spec_df['citations']='This study'
+        new_spec_df['method_codes']='LP-AN-TRM'
+        new_spec_df['aniso_alt']='%5.2f'%(aniso_alt)
+        new_spec_df['software_packages']=pmag.get_version()
+        new_spec_df['citations']='This study'
+        new_spec_df['aniso_type']='ATRM'
+        if old_specs and 'aniso_s' in old_spec_df.columns and not old_spec_df.loc[(old_spec_df['specimen']==spec)&
+            (old_spec_df['aniso_type']=='ATRM')].empty: # there is a previous record of ATRM for this specimen
+                print ('replacing existing ATRM data for ',spec)
+                for col in ['aniso_alt','aniso_ftest','aniso_ftest12','aniso_ftest23','aniso_p','aniso_s','aniso_s_n_measurements','aniso_s_sigma','aniso_type','aniso_v1','aniso_v2','aniso_v3','aniso_ftest_quality','aniso_tilt_correction','description','method_codes','software_packages','citations']:
+                    old_spec_df.loc[(old_spec_df['specimen']==spec)&(old_spec_df['aniso_type']=='ATRM')&
+                        (old_spec_df[col].notnull()),col]=new_spec_df[col].values[0] # replace existing ATRM data for this specimen
+        elif old_specs and 'aniso_s' in old_spec_df.columns and not old_spec_df.loc[old_spec_df['specimen']==spec].empty: # there is a no previous record of ATRM for this specimen
+            print ('adding ATRM data for ',spec)
+            for col in ['aniso_alt','aniso_ftest','aniso_ftest12','aniso_ftest23','aniso_p','aniso_s','aniso_s_n_measurements','aniso_s_sigma','aniso_type','aniso_v1','aniso_v2','aniso_v3','aniso_ftest_quality','aniso_tilt_correction','description','method_codes','software_packages','citations']:
+                old_spec_df.loc[old_spec_df['specimen']==spec,col]=new_spec_df[col].values[0] # add ATRM data for this specimen
+        else: # no record of this specimen, just append to the end of the existing data frame
+            print ('creating new record for specimen ',spec)
+            old_spec_df=pd.concat([old_spec_df,new_spec_df]) # add in new record
     old_spec_df = old_spec_df.astype(object).fillna("")
     spec_dicts=old_spec_df.to_dict('records')
     pmag.magic_write(output_spec_file,spec_dicts,'specimens')
