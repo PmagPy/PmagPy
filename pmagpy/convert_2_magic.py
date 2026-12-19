@@ -19289,7 +19289,7 @@ def _utrecht_timestamps(blocks, dmy_flag=False):
 def utrecht(mag_file, dir_path=".",  input_dir_path="", meas_file="measurements.txt",
             spec_file="specimens.txt", samp_file="samples.txt", site_file="sites.txt",
             loc_file="locations.txt", location="unknown", lat="", lon="", dmy_flag=False,
-            noave=False, meas_n_orient=8, meth_code="LP-NO", specnum=0, samp_con='2',
+            noave=False, meas_n_orient=8, meth_code="", specnum=0, samp_con='2',
             labfield=0, phi=None, theta=None):
     """
     Converts Utrecht magnetometer data files to MagIC files
@@ -19335,8 +19335,9 @@ def utrecht(mag_file, dir_path=".",  input_dir_path="", meas_file="measurements.
     meas_n_orient : int
         Number of different orientations in measurement (default : 8)
     meth_code : str
-        sample method codes, default "LP-NO"
-        e.g. [SO-MAG, SO-SUN, SO-SIGHT, ...]
+        colon-delimited method codes of the samples (how they were taken and
+        oriented, e.g. SO-MAG, SO-SUN, SO-SIGHT), default "": SO-NO is
+        written. Lab protocol codes (LP-) are not written to the samples
     specnum : int
         number of trailing characters of the specimen name that designate the
         specimen; they are stripped to make the sample name. Default 0: each
