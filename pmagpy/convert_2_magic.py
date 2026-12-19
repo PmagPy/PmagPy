@@ -14510,6 +14510,40 @@ def _rs3_read_file(rs3_file):
     for k, name in enumerate(names):
         end = starts[k + 1] if k + 1 < len(names) else None
         head[name] = lines[1][starts[k]:end].strip()
+    # The orientation fields (SDec ... P4) are numbers. In a header whose values
+    # were written a character or more off their field names, the fixed-width
+    # slices split them (P1-P4 "12 90 12 90" read as "2 9", "0 1", ...). The
+    # numbers are then read in order from the part of the line that begins with
+    # the field Fm: a formation written there (letters) is left out, and the
+    # numbers that follow it are the orientation fields, ten when all are
+    # given, eight without the fold axis (FDec, FInc), six without the bedding
+    # too; what follows them is the note. If they cannot be read in this way the
+    # file is not read. The directions stored in the file still check the
+    # orientation read (see rs3).
+    orientation = ['SDec', 'SInc', 'BDec', 'BInc', 'FDec', 'FInc', 'P1', 'P2', 'P3', 'P4']
+    if all(name in head for name in orientation) and any(
+            head[name] and not _is_number(head[name]) for name in orientation):
+        first = starts[names.index('Fm')] if 'Fm' in names else starts[names.index('SDec')] - 3
+        tokens = lines[1][first:].split()
+        formation = []
+        while tokens and not _is_number(tokens[0]):
+            formation.append(tokens.pop(0))
+        numbers = []
+        while tokens and _is_number(tokens[0]):
+            numbers.append(tokens.pop(0))
+        layouts = {10: orientation, 8: orientation[:4] + orientation[6:], 6: orientation[:2] + orientation[6:]}
+        if len(numbers) not in layouts:
+            raise ValueError('{}: the orientation fields of the header are not in their columns and cannot be '
+                             'read in order: {}'.format(rs3_file, lines[1].strip()))
+        for name in orientation:
+            head[name] = ''
+        for name, token in zip(layouts[len(numbers)], numbers):
+            head[name] = token
+        if 'Fm' in head:
+            head['Fm'] = ' '.join(formation)
+        if 'Note' in head:
+            head['Note'] = ' '.join(tokens)
+        head['shifted header'] = True
     # data rows are fixed width: label and moment end at column 27, followed by
     # nine fields of six characters, the susceptibility, and the limits and
     # note under their names in the third line
@@ -14989,6 +15023,10 @@ def rs3(mag_file="", dir_path=".", input_dir_path="",
         if not steps:
             print('-W- {} has no measurements, skipped'.format(file_name))
             continue
+        if head.get('shifted header'):
+            print('-W- {}: the orientation fields of the header are written off their columns; '
+                  'read in order as SDec {} SInc {} BDec {} BInc {} P1-P4 {} {} {} {}'.format(
+                      file_name, *(head[k] for k in ('SDec', 'SInc', 'BDec', 'BInc', 'P1', 'P2', 'P3', 'P4'))))
         # specimen name: the name in the file, or the file name
         specimen = head['Name']
         shortened = False
