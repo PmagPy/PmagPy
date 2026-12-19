@@ -72,9 +72,10 @@ class TestOwnership:
 
     def test_a_published_row_without_a_component_is_the_names_mean(self):
         existing = pd.DataFrame([site_row("s1", 10.0, comp=np.nan, citation="Smith 2001", software="")])
-        p = plan(existing, pd.DataFrame([site_row("s1", 11.0)]))
+        p = plan(existing, pd.DataFrame([site_row("s1", 11.0), site_row("s1", 12.0, comp="B")]))
         assert [g.name for g in p.groups()] == ["published"]
-        assert p.apply({"published": True})["dir_dec"].tolist() == [11.0]
+        assert p.apply()["dir_dec"].tolist() == [10.0]
+        assert p.apply({"published": True})["dir_dec"].tolist() == [11.0, 12.0]
 
     def test_other_rows_and_other_kinds_are_kept(self):
         existing = pd.DataFrame([site_row("s1", 10.0, comp="B", citation="Smith 2001", software=""),

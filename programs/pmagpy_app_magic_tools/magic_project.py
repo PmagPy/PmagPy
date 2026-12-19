@@ -805,6 +805,8 @@ class TablePlan:
         for j, k in enumerate(self.new_keys):
             new_by_key.setdefault(k, []).append(j)
         kept_keys = {self.existing_keys[i] for i, a in resolved.items() if a == "keep" and self.kind[i]}
+        # a kept row that names no component stands for every component of its name and system
+        kept_keys |= {k for k in self.new_keys if _blank_component(k) in kept_keys}
         beside = set(self._beside(choices)) if not choices.get("beside", False) else set()
         placed: set = set()
         pieces = []
