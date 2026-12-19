@@ -993,10 +993,15 @@ def calc_verwey_estimate(temps, mags,
         (mpms_measurement_order of the curve's rows). Default None: the
         points are in measurement order.
 
-    The Verwey transition is estimated on warming curves only (FC and ZFC
-    remanence, the warming branch of an RTSIRM cycle): a cooling curve also
-    passes the isotropic point near 130 K, whose remanence loss can obscure
-    the transition (Jackson and Moskowitz, 2020, doi:10.1093/gji/ggaa516). The direction is read from
+    The Verwey transition is estimated on FC and ZFC remanence curves
+    (LP-FC, LP-ZFC) measured on warming, never on room-temperature SIRM
+    cycling curves (LP-CW-SIRM), on either branch. This function takes the
+    curve as arrays and cannot tell the protocol, so choosing an FC or ZFC
+    curve is the caller's part; the entry points that take a curve by its
+    method code (verwey_estimate_interactive,
+    verwey_estimate_multiple_specimens) refuse any other. A curve measured on
+    cooling also passes the isotropic point near 130 K, whose remanence loss
+    can obscure the transition (Jackson and Moskowitz, 2020, doi:10.1093/gji/ggaa516). The direction is read from
     the order of measurement (``order``, else the order given), never from
     the temperatures sorted by value, and a curve measured on cooling, or
     whose direction cannot be established, raises a ValueError. The warming
@@ -1257,6 +1262,9 @@ def verwey_estimate_interactive(measurements, specimen, method, figsize=(11, 5))
     selected_specimen_name = _widget_value(specimen)
     selected_method = _widget_value(method)
 
+    if selected_method not in ('LP-FC', 'LP-ZFC'):
+        raise ValueError(f"method must be 'LP-FC' or 'LP-ZFC', not {selected_method!r}: Verwey estimates use FC "
+                         "and ZFC remanence curves measured on warming, not RTSIRM cycling curves")
     fc_data, zfc_data, rtsirm_cool_data, rtsirm_warm_data = extract_mpms_data_dc(measurements, selected_specimen_name)
     if selected_method == 'LP-FC':
         temps = fc_data['meas_temp']
@@ -1526,6 +1534,9 @@ def verwey_estimate_multiple_specimens(specimens_with_params, measurements):
         # Extract the measurement data for the specimen
         fc_data, zfc_data, rtsirm_cool_data, rtsirm_warm_data = extract_mpms_data_dc(measurements, specimen_name)
         
+        if "LP-CW-SIRM" in codes:
+            raise ValueError(f"Specimen {specimen_name}: Verwey estimates use FC and ZFC remanence curves "
+                             f"measured on warming, not RTSIRM cycling curves ({method_codes}).")
         if "LP-FC" in codes:
             data = fc_data
         elif "LP-ZFC" in codes:
