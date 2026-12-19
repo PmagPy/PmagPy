@@ -516,6 +516,72 @@ def extract_mpms_data_dc(measurements, specimen_name):
     return fc_data, zfc_data, rtsirm_cool_data, rtsirm_warm_data
 
 
+#: the MagIC measurement columns of a magnetization, in the order they are
+#: looked for, with their units
+MPMS_MAGNETIZATION_UNITS = {"magn_mass": "Am²/kg", "magn_moment": "Am²", "magn_volume": "A/m"}
+#: the MagIC in-phase susceptibility columns, in the order they are looked
+#: for, with their quadrature columns and units
+MPMS_SUSCEPTIBILITY_COLUMNS = {"susc_chi_mass": ("susc_chi_qdr_mass", "m³/kg"),
+                               "susc_chi_volume": ("susc_chi_qdr_volume", "SI")}
+
+
+def _column_with_numbers(column, tables):
+    """Whether any of the tables has a number in the column."""
+    return any(df is not None and column in df.columns
+               and pd.to_numeric(df[column], errors="coerce").notna().any()
+               for df in tables)
+
+
+def mpms_magnetization_column(*tables):
+    """
+    The magnetization column of MPMS DC data: the first of magn_mass,
+    magn_moment and magn_volume (MPMS_MAGNETIZATION_UNITS) that holds a
+    number in any of the tables.
+
+    Parameters
+    ----------
+    *tables : pandas.DataFrame or None
+        Measurement tables (e.g. the FC, ZFC and RTSIRM tables of
+        extract_mpms_data_dc); None and empty tables are skipped.
+
+    Returns
+    -------
+    str
+        The column name; its unit is MPMS_MAGNETIZATION_UNITS[column].
+
+    Raises
+    ------
+    ValueError
+        When no table has a magnetization.
+    """
+    for column in MPMS_MAGNETIZATION_UNITS:
+        if _column_with_numbers(column, tables):
+            return column
+    raise ValueError("the data have no magnetization (magn_mass, magn_moment or magn_volume)")
+
+
+def mpms_susceptibility_column(*tables):
+    """
+    The in-phase susceptibility column of AC susceptibility data: the first
+    of susc_chi_mass and susc_chi_volume that holds a number in any of the
+    tables.
+
+    Returns
+    -------
+    tuple of str
+        (in-phase column, quadrature column, unit)
+
+    Raises
+    ------
+    ValueError
+        When no table has a susceptibility.
+    """
+    for column, (quadrature, unit) in MPMS_SUSCEPTIBILITY_COLUMNS.items():
+        if _column_with_numbers(column, tables):
+            return column, quadrature, unit
+    raise ValueError("the data have no susceptibility (susc_chi_mass or susc_chi_volume)")
+
+
 def plot_mpms_dc(
     fc_data=None,
     zfc_data=None,
@@ -536,6 +602,7 @@ def plot_mpms_dc(
     show_plot=True,
     drop_first=False,
     drop_last=False,
+    magnetization_column=None,
 ):
     """
     Plots MPMS DC data and optional derivatives, omitting empty panels.
@@ -556,6 +623,9 @@ def plot_mpms_dc(
         show_plot (bool): If True, display the plot.
         drop_first (bool): If True, drop first row of each series.
         drop_last (bool): If True, drop last row of each series.
+        magnetization_column (str or None): The magnetization column; None
+            (default) takes the first of magn_mass, magn_moment and
+            magn_volume the data give (mpms_magnetization_column).
 
     Returns:
         Bokeh grid or Matplotlib fig/axes tuple, or None.
@@ -574,11 +644,15 @@ def plot_mpms_dc(
     zfc = trim(zfc_data)
     rc = trim(rtsirm_cool_data)
     rw = trim(rtsirm_warm_data)
+    col = magnetization_column or mpms_magnetization_column(fc, zfc, rc, rw)
+    unit = MPMS_MAGNETIZATION_UNITS.get(col, "")
+    m_label = f"Magnetization ({unit})" if unit else "Magnetization"
+    dm_label = f"dM/dT ({unit}/K)" if unit else "dM/dT"
 
     if plot_derivative:
         def deriv(df):
             return None if df is None else thermomag_derivative(
-                df["meas_temp"], df["magn_mass"]
+                df["meas_temp"], df[col]
             )
         fcd = deriv(fc)
         zfcd = deriv(zfc)
@@ -595,15 +669,15 @@ def plot_mpms_dc(
 
         if fc_zfc_present:  
             p0 = figure(title="LTSIRM Data", x_axis_label="Temperature (K)", 
-                        y_axis_label="Magnetization (Am²/kg)", tools=tools, 
+                        y_axis_label=m_label, tools=tools, 
                         sizing_mode="stretch_width",height=400)  
             if fc is not None:  
-                p0.line(fc["meas_temp"], fc["magn_mass"], color=fc_color, legend_label="FC")  
-                p0.scatter(fc["meas_temp"], fc["magn_mass"], marker=mpl_to_bokeh_markers.get(fc_marker), 
+                p0.line(fc["meas_temp"], fc[col], color=fc_color, legend_label="FC")  
+                p0.scatter(fc["meas_temp"], fc[col], marker=mpl_to_bokeh_markers.get(fc_marker), 
                            size=symbol_size, color=fc_color, legend_label="FC")  
             if zfc is not None:  
-                p0.line(zfc["meas_temp"], zfc["magn_mass"], color=zfc_color, legend_label="ZFC")  
-                p0.scatter(zfc["meas_temp"], zfc["magn_mass"], marker=mpl_to_bokeh_markers.get(zfc_marker), 
+                p0.line(zfc["meas_temp"], zfc[col], color=zfc_color, legend_label="ZFC")  
+                p0.scatter(zfc["meas_temp"], zfc[col], marker=mpl_to_bokeh_markers.get(zfc_marker), 
                            size=symbol_size, color=zfc_color, legend_label="ZFC")  
             p0.legend.click_policy="hide"  
             p0.xaxis.axis_label_text_font_style = "normal"
@@ -612,15 +686,15 @@ def plot_mpms_dc(
 
         if rtsirm_present:  
             p1 = figure(title="RTSIRM Data", x_axis_label="Temperature (K)", 
-                        y_axis_label="Magnetization (Am²/kg)", tools=tools, 
+                        y_axis_label=m_label, tools=tools, 
                         sizing_mode="stretch_width",height=400)  
             if rc is not None:  
-                p1.line(rc["meas_temp"], rc["magn_mass"], color=rtsirm_cool_color, legend_label="cool")  
-                p1.scatter(rc["meas_temp"], rc["magn_mass"], marker=mpl_to_bokeh_markers.get(rtsirm_cool_marker), 
+                p1.line(rc["meas_temp"], rc[col], color=rtsirm_cool_color, legend_label="cool")  
+                p1.scatter(rc["meas_temp"], rc[col], marker=mpl_to_bokeh_markers.get(rtsirm_cool_marker), 
                            size=symbol_size, color=rtsirm_cool_color, legend_label="cool")  
             if rw is not None:  
-                p1.line(rw["meas_temp"], rw["magn_mass"], color=rtsirm_warm_color, legend_label="warm")  
-                p1.scatter(rw["meas_temp"], rw["magn_mass"], marker=mpl_to_bokeh_markers.get(rtsirm_warm_marker), 
+                p1.line(rw["meas_temp"], rw[col], color=rtsirm_warm_color, legend_label="warm")  
+                p1.scatter(rw["meas_temp"], rw[col], marker=mpl_to_bokeh_markers.get(rtsirm_warm_marker), 
                            size=symbol_size, color=rtsirm_warm_color, legend_label="warm")  
             p1.legend.click_policy="hide"  
             p1.xaxis.axis_label_text_font_style = "normal"
@@ -630,7 +704,7 @@ def plot_mpms_dc(
         # separate derivative panels  
         if plot_derivative and fc_zfc_present:  
             p2 = figure(title="LTSIRM Derivative", x_axis_label="Temperature (K)", 
-                        y_axis_label="dM/dT", tools=tools, 
+                        y_axis_label=dm_label, tools=tools, 
                         sizing_mode="stretch_width",height=400)  
             if fcd is not None: 
                 p2.line(fcd["T"], fcd["dM_dT"], color=fc_color, legend_label="FC dM/dT")
@@ -647,7 +721,7 @@ def plot_mpms_dc(
 
         if plot_derivative and rtsirm_present:  
             p3 = figure(title="RTSIRM Derivative", x_axis_label="Temperature (K)", 
-                        y_axis_label="dM/dT", tools=tools, 
+                        y_axis_label=dm_label, tools=tools, 
                         sizing_mode="stretch_width",height=400)  
             if rcd is not None: 
                 p3.line(rcd["T"], rcd["dM_dT"], color=rtsirm_cool_color, legend_label="cool dM/dT")  
@@ -685,24 +759,24 @@ def plot_mpms_dc(
     if fc_zfc_present:  
         ax = axes[0,0]  
         if fc is not None: 
-            ax.plot(fc["meas_temp"], fc["magn_mass"], color=fc_color, marker=fc_marker, label="FC")  
+            ax.plot(fc["meas_temp"], fc[col], color=fc_color, marker=fc_marker, label="FC")  
         if zfc is not None:
-            ax.plot(zfc["meas_temp"], zfc["magn_mass"], color=zfc_color, marker=zfc_marker, label="ZFC")  
+            ax.plot(zfc["meas_temp"], zfc[col], color=zfc_color, marker=zfc_marker, label="ZFC")  
         ax.set_title("LTSIRM Data")
         ax.set_xlabel("Temperature (K)")
-        ax.set_ylabel("Magnetization")
+        ax.set_ylabel(m_label)
         ax.legend()
         ax.grid(True)
 
     if rtsirm_present:  
         ax = axes[0,1]  
         if rc is not None: 
-            ax.plot(rc["meas_temp"], rc["magn_mass"], color=rtsirm_cool_color, marker=rtsirm_cool_marker, label="cool")
+            ax.plot(rc["meas_temp"], rc[col], color=rtsirm_cool_color, marker=rtsirm_cool_marker, label="cool")
         if rw is not None: 
-            ax.plot(rw["meas_temp"], rw["magn_mass"], color=rtsirm_warm_color, marker=rtsirm_warm_marker, label="warm")
+            ax.plot(rw["meas_temp"], rw[col], color=rtsirm_warm_color, marker=rtsirm_warm_marker, label="warm")
         ax.set_title("RTSIRM Data")
         ax.set_xlabel("Temperature (K)")
-        ax.set_ylabel("Magnetization")
+        ax.set_ylabel(m_label)
         ax.legend()
         ax.grid(True)  
 
@@ -714,7 +788,7 @@ def plot_mpms_dc(
             ax.plot(zfcd["T"], zfcd["dM_dT"], color=zfc_color, marker=zfc_marker, label="ZFC dM/dT")
         ax.set_title("LTSIRM Derivative")
         ax.set_xlabel("Temperature (K)")
-        ax.set_ylabel("dM/dT")
+        ax.set_ylabel(dm_label)
         ax.legend()
         ax.grid(True)  
 
@@ -726,7 +800,7 @@ def plot_mpms_dc(
             ax.plot(rwd["T"], rwd["dM_dT"], color=rtsirm_warm_color, marker=rtsirm_warm_marker, label="warm dM/dT")
         ax.set_title("RTSIRM Derivative")
         ax.set_xlabel("Temperature (K)")
-        ax.set_ylabel("dM/dT")
+        ax.set_ylabel(dm_label)
         ax.legend()
         ax.grid(True)
 
@@ -1065,10 +1139,10 @@ def verwey_estimate_interactive(measurements, specimen, method, figsize=(11, 5))
     fc_data, zfc_data, rtsirm_cool_data, rtsirm_warm_data = extract_mpms_data_dc(measurements, selected_specimen_name)
     if selected_method == 'LP-FC':
         temps = fc_data['meas_temp']
-        mags = fc_data['magn_mass']
+        mags = fc_data[mpms_magnetization_column(fc_data)]
     elif selected_method == 'LP-ZFC':
         temps = zfc_data['meas_temp']
-        mags = zfc_data['magn_mass']
+        mags = zfc_data[mpms_magnetization_column(zfc_data)]
     temps.reset_index(drop=True, inplace=True)
     mags.reset_index(drop=True, inplace=True)
     dM_dT_df = thermomag_derivative(temps, mags)
@@ -1336,7 +1410,7 @@ def verwey_estimate_multiple_specimens(specimens_with_params, measurements):
             raise ValueError(f"Specimen {specimen_name} does not have a valid method code ('LP-FC' or 'LP-ZFC').")
         
         temps = data['meas_temp']
-        mags = data['magn_mass']
+        mags = data[mpms_magnetization_column(data)]
         
         # Estimate Verwey transition using selected data
         vt_estimate, rem_loss = verwey_estimate(
@@ -1513,7 +1587,7 @@ def goethite_removal(rtsirm_warm_data,
                      rtsirm_cool_data,
                      t_min=150, t_max=290, poly_deg=2,
                      rtsirm_cool_color='#17becf', rtsirm_warm_color='#d62728',
-                     symbol_size=4, return_data=False):
+                     symbol_size=4, return_data=False, magnetization_column=None):
     """
     Analyzes and visualizes the removal of goethite signal from Room Temperature Saturation
     Isothermal Remanent Magnetization (RTSIRM) warming and cooling data. The function fits
@@ -1523,9 +1597,9 @@ def goethite_removal(rtsirm_warm_data,
     effect of goethite removal.
 
     Parameters:
-        rtsirm_warm_data (pd.DataFrame): DataFrame containing 'meas_temp' and 'magn_mass' columns
+        rtsirm_warm_data (pd.DataFrame): DataFrame containing 'meas_temp' and a magnetization column
                                          for RTSIRM warming data.
-        rtsirm_cool_data (pd.DataFrame): DataFrame containing 'meas_temp' and 'magn_mass' columns
+        rtsirm_cool_data (pd.DataFrame): DataFrame containing 'meas_temp' and a magnetization column
                                          for RTSIRM cooling data.
         t_min (int, optional): Minimum temperature for polynomial fitting. Default is 150.
         t_max (int, optional): Maximum temperature for polynomial fitting. Default is 290.
@@ -1535,6 +1609,8 @@ def goethite_removal(rtsirm_warm_data,
         symbol_size (int, optional): Size of the markers in the plots. Default is 4.
         return_data (bool, optional): If True, returns the corrected magnetization data for both
                                       warming and cooling. Default is False.
+        magnetization_column (str, optional): The magnetization column; None (default) takes the
+                                      first of magn_mass, magn_moment and magn_volume the data give.
 
     Returns:
         Tuple[pd.Series, pd.Series]: Only if return_data is True. Returns two pandas Series
@@ -1542,10 +1618,12 @@ def goethite_removal(rtsirm_warm_data,
                                      and cooling sequences, respectively.
     """
     
+    col = magnetization_column or mpms_magnetization_column(rtsirm_warm_data, rtsirm_cool_data)
+    unit = MPMS_MAGNETIZATION_UNITS.get(col, '')
     rtsirm_warm_temps = rtsirm_warm_data['meas_temp']
-    rtsirm_warm_mags = rtsirm_warm_data['magn_mass']
+    rtsirm_warm_mags = rtsirm_warm_data[col]
     rtsirm_cool_temps = rtsirm_cool_data['meas_temp']
-    rtsirm_cool_mags = rtsirm_cool_data['magn_mass']
+    rtsirm_cool_mags = rtsirm_cool_data[col]
     
     rtsirm_warm_temps.reset_index(drop=True, inplace=True)
     rtsirm_warm_mags.reset_index(drop=True, inplace=True)
@@ -1588,15 +1666,15 @@ def goethite_removal(rtsirm_warm_data,
     
     for ax in axs[0, :]:
         ax.set_xlabel("Temperature (K)")
-        ax.set_ylabel("Magnetization (Am$^2$/kg)")
+        ax.set_ylabel(f"Magnetization ({unit})" if unit else "Magnetization")
         ax.legend()
         ax.grid(True)
         ax.set_xlim(0, 300)
              
     rtsirm_cool_derivative = thermomag_derivative(rtsirm_cool_data['meas_temp'], 
-                                                       rtsirm_cool_data['magn_mass'], drop_first=True)
+                                                       rtsirm_cool_data[col], drop_first=True)
     rtsirm_warm_derivative = thermomag_derivative(rtsirm_warm_data['meas_temp'], 
-                                                       rtsirm_warm_data['magn_mass'], drop_last=True)
+                                                       rtsirm_warm_data[col], drop_last=True)
     
     rtsirm_cool_derivative_corrected = thermomag_derivative(rtsirm_cool_data['meas_temp'], 
                                                        rtsirm_cool_mags_corrected, drop_first=True)
@@ -1613,7 +1691,7 @@ def goethite_removal(rtsirm_warm_data,
                    marker='s', linestyle='-', color=rtsirm_warm_color, markersize=symbol_size, label='RTSIRM Warming Derivative\n(goethite removed)')  
     for ax in axs[1, :]:
         ax.set_xlabel("Temperature (K)")
-        ax.set_ylabel("dM/dT")
+        ax.set_ylabel(f"dM/dT ({unit}/K)" if unit else "dM/dT")
         ax.legend()
         ax.grid(True)
         ax.set_xlim(0, 300)
@@ -1622,8 +1700,8 @@ def goethite_removal(rtsirm_warm_data,
     plt.show()
 
     if return_data:
-        rtsirm_warm_adjusted = pd.DataFrame({'meas_temp': rtsirm_warm_temps, 'corrected_magn_mass': rtsirm_warm_mags_corrected})
-        rtsirm_cool_adjusted = pd.DataFrame({'meas_temp': rtsirm_cool_temps, 'corrected_magn_mass': rtsirm_cool_mags_corrected})
+        rtsirm_warm_adjusted = pd.DataFrame({'meas_temp': rtsirm_warm_temps, 'corrected_' + col: rtsirm_warm_mags_corrected})
+        rtsirm_cool_adjusted = pd.DataFrame({'meas_temp': rtsirm_cool_temps, 'corrected_' + col: rtsirm_cool_mags_corrected})
         return rtsirm_warm_adjusted, rtsirm_cool_adjusted
     
     
@@ -1755,11 +1833,18 @@ def plot_mpms_ac(
     legend_location : str, default 'upper left'
         Location of the legend in Matplotlib terms.
 
+    The susceptibility is the first of susc_chi_mass and susc_chi_volume the
+    experiment gives (mpms_susceptibility_column), with its quadrature
+    column (susc_chi_qdr_mass or susc_chi_qdr_volume) for the out-of-phase
+    part.
+
     Returns
     -------
     fig, ax or (fig, axes) or Bokeh layout or None
     """
     bokeh_legend_location = _map_legend_location(legend_location)
+    chi_column, chi_qdr_column, chi_unit = mpms_susceptibility_column(experiment)
+    chi_label = f'χ ({chi_unit})'
 
     if phase not in ['in', 'out', 'both']:
         raise ValueError('phase must be "in", "out", or "both"')
@@ -1785,7 +1870,7 @@ def plot_mpms_ac(
             p = figure(
                 title=f'AC χ ({phase} phase)',
                 x_axis_label='Temperature (K)',
-                y_axis_label='χ (m³/kg)',
+                y_axis_label=chi_label,
                 tools=tools,
                 sizing_mode='stretch_width',
                 height=bokeh_height
@@ -1794,7 +1879,7 @@ def plot_mpms_ac(
             p.yaxis.axis_label_text_font_style = "normal"
             for i, f in enumerate(freqs):
                 d = experiment[experiment['meas_freq'] == f]
-                col = 'susc_chi_mass' if phase == 'in' else 'susc_chi_qdr_mass'
+                col = chi_column if phase == 'in' else chi_qdr_column
                 color = palette[i % len(palette)]
                 p.line(
                     d['meas_temp'], d[col],
@@ -1815,7 +1900,7 @@ def plot_mpms_ac(
             p1 = figure(
                 title='AC χ in phase',
                 x_axis_label='Temperature (K)',
-                y_axis_label='χ (m³/kg)',
+                y_axis_label=chi_label,
                 tools=tools,
                 sizing_mode='stretch_width',
                 height=bokeh_height
@@ -1823,7 +1908,7 @@ def plot_mpms_ac(
             p2 = figure(
                 title='AC χ out phase',
                 x_axis_label='Temperature (K)',
-                y_axis_label='χ (m³/kg)',
+                y_axis_label=chi_label,
                 tools=tools,
                 sizing_mode='stretch_width',
                 height=bokeh_height
@@ -1835,24 +1920,24 @@ def plot_mpms_ac(
                 d = experiment[experiment['meas_freq'] == f]
                 color = palette[i % len(palette)]
                 p1.line(
-                    d['meas_temp'], d['susc_chi_mass'],
+                    d['meas_temp'], d[chi_column],
                     legend_label=f'{f} Hz',
                     line_width=2,
                     color=color)
                 p1.scatter(
-                    d['meas_temp'], d['susc_chi_mass'],
+                    d['meas_temp'], d[chi_column],
                     size=6,
                     alpha=0.6,
                     fill_color=color,
                     line_color=color,
                     legend_label=f'{f} Hz')
                 p2.line(
-                    d['meas_temp'], d['susc_chi_qdr_mass'],
+                    d['meas_temp'], d[chi_qdr_column],
                     legend_label=f'{f} Hz',
                     line_width=2,
                     color=color)
                 p2.scatter(
-                    d['meas_temp'], d['susc_chi_qdr_mass'],
+                    d['meas_temp'], d[chi_qdr_column],
                     size=6,
                     alpha=0.6,
                     fill_color=color,
@@ -1873,12 +1958,12 @@ def plot_mpms_ac(
     # static Matplotlib
     if phase in ['in', 'out']:
         fig, ax = plt.subplots(figsize=figsize)
-        col = 'susc_chi_mass' if phase == 'in' else 'susc_chi_qdr_mass'
+        col = chi_column if phase == 'in' else chi_qdr_column
         for f in freqs:
             d = experiment[experiment['meas_freq'] == f]
             ax.plot(d['meas_temp'], d[col], 'o-', label=f'{f} Hz')
         ax.set_xlabel('Temperature (K)')
-        ax.set_ylabel('χ (m³/kg)')
+        ax.set_ylabel(chi_label)
         ax.set_title(f'AC χ ({phase} phase)')
         ax.legend(loc=legend_location)
         if show_plot:
@@ -1890,14 +1975,14 @@ def plot_mpms_ac(
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=figsize)
     for f in freqs:
         d = experiment[experiment['meas_freq'] == f]
-        ax1.plot(d['meas_temp'], d['susc_chi_mass'], 'o-', label=f'{f} Hz')
-        ax2.plot(d['meas_temp'], d['susc_chi_qdr_mass'], 'o-', label=f'{f} Hz')
+        ax1.plot(d['meas_temp'], d[chi_column], 'o-', label=f'{f} Hz')
+        ax2.plot(d['meas_temp'], d[chi_qdr_column], 'o-', label=f'{f} Hz')
     ax1.set_xlabel('Temperature (K)')
-    ax1.set_ylabel('χ (m³/kg)')
+    ax1.set_ylabel(chi_label)
     ax1.set_title('AC χ in phase')
     ax1.legend(loc=legend_location)
     ax2.set_xlabel('Temperature (K)')
-    ax2.set_ylabel('χ (m³/kg)')
+    ax2.set_ylabel(chi_label)
     ax2.set_title('AC χ out phase')
     ax2.legend(loc=legend_location)
     if show_plot:
