@@ -206,6 +206,90 @@ class TestLabField:
         assert arai.protocol == "IZZI" and arai.steps[0] == "NRM"
 
 
+def recorded_as(rows, phi, theta):
+    """The rows with the in-field steps' direction recorded as ``(phi, theta)`` whatever was applied."""
+    for row in rows:
+        if row["treat_dc_field"] > 0:
+            row["treat_dc_field_phi"], row["treat_dc_field_theta"] = phi, theta
+    return rows
+
+
+def max_deflection_field(P):
+    """(dec, inc) of the field that a TRM tensor diag(P, 1, 1) deflects the most, and that deflection."""
+    return (0.0, float(np.degrees(np.arctan(np.sqrt(P))))), float(np.degrees(np.arctan((P - 1) / (2 * np.sqrt(P)))))
+
+
+class TestLabFieldCheck:
+    """The recorded laboratory field direction against the pTRMs (lab_field_check)."""
+
+    def check(self, rows):
+        steps, arai = arai_of(rows)
+        return pim.lab_field_check(arai, pim.lab_field(steps)[1])
+
+    def test_a_field_recorded_along_plus_z_and_applied_along_minus_z(self):
+        spec = synth.Specimen("Ia", 25.0, lab_dir=(0.0, -90.0))
+        found = self.check(recorded_as(synth.measurement_rows(spec), 0.0, 90.0))
+        assert found["differs"] and found["angle"] == pytest.approx(180.0, abs=1e-6)
+        assert found["axis"] == "-z" and found["direction"] == pytest.approx((0.0, -90.0), abs=1e-9)
+        assert found["recorded"] == pytest.approx((0.0, 90.0), abs=1e-9)
+        assert found["n"] == len(spec.temps) - 1 and found["max"] == pytest.approx(0.0, abs=1e-6)
+
+    def test_a_field_recorded_as_applied_agrees(self):
+        spec = synth.Specimen("Ia", 25.0, lab_dir=(0.0, 0.0))
+        found = self.check(synth.measurement_rows(spec))
+        assert not found["differs"] and found["angle"] == pytest.approx(0.0, abs=1e-6)
+        assert found["axis"] == "+x"
+
+    def test_thellier_thellier_pairs_give_the_field_of_the_first_step(self):
+        spec = synth.Specimen("Ta", 25.0, protocol="TT", lab_dir=(0.0, -90.0))
+        rows = synth.measurement_rows(spec)
+        for row in rows:
+            if row["treat_dc_field"] > 0:
+                row["treat_dc_field_theta"] = -row["treat_dc_field_theta"]
+        found = self.check(rows)
+        assert found["differs"] and found["axis"] == "-z" and found["angle"] == pytest.approx(180.0, abs=1e-6)
+
+    @pytest.mark.parametrize("P", [1.2, 1.5, 1.69])
+    def test_anisotropy_up_to_p_1_7_is_within_the_tolerance(self, P):
+        """A field at the angle of greatest deflection, recorded as applied: the pTRMs are
+        atan((P - 1) / (2 sqrt(P))) from it (5.2, 11.5 and 14.9 degrees)."""
+        field_dir, deflection = max_deflection_field(P)
+        spec = synth.Specimen("Aa", 25.0, lab_dir=field_dir, tensor=[P, 1, 1, 0, 0, 0])
+        found = self.check(synth.measurement_rows(spec))
+        assert found["angle"] == pytest.approx(deflection, abs=1e-6)
+        assert not found["differs"]
+
+    def test_anisotropy_beyond_the_tolerance_is_said_and_the_mean_offered(self):
+        field_dir, deflection = max_deflection_field(2.0)
+        assert deflection == pytest.approx(19.47, abs=0.01)
+        spec = synth.Specimen("Ab", 25.0, lab_dir=field_dir, tensor=[2.0, 1, 1, 0, 0, 0])
+        found = self.check(synth.measurement_rows(spec))
+        assert found["differs"] and found["angle"] == pytest.approx(deflection, abs=1e-6)
+        # off the axes (35.3 degrees from +x): the direction offered is the mean pTRM itself
+        assert found["axis"] == ""
+        assert found["direction"] == pytest.approx((0.0, field_dir[1] - deflection), abs=1e-6)
+
+    def test_a_deflected_ptrm_near_an_axis_gives_the_axis(self):
+        """Applied along +z, recorded along -x, the pTRMs 10 degrees from +z by anisotropy: +z is offered."""
+        spec = synth.Specimen("Ac", 25.0, lab_dir=(0.0, 90.0), tensor=[1, 1, 1, 0, 0, np.tan(np.radians(10.0))])
+        found = self.check(recorded_as(synth.measurement_rows(spec), 180.0, 0.0))
+        assert found["differs"] and found["angle"] == pytest.approx(100.0, abs=1e-6)
+        assert found["axis"] == "+z" and found["offset"] == pytest.approx(10.0, abs=1e-6)
+        assert found["direction"] == pytest.approx((0.0, 90.0), abs=1e-9)
+
+    def test_without_a_recorded_direction_the_data_still_give_one(self):
+        spec = synth.Specimen("Ia", 25.0, lab_dir=(90.0, 0.0))
+        steps, arai = arai_of(synth.measurement_rows(spec))
+        found = pim.lab_field_check(arai, None)
+        assert found["recorded"] is None and not found["differs"] and found["axis"] == "+y"
+
+    def test_the_mean_weights_each_ptrm_by_its_size(self):
+        found = pim.lab_field_from_ptrms([np.array([0, 0, 10.0]), np.array([1.0, 0, 0]), np.zeros(3)])
+        assert found["n"] == 2 and found["axis"] == "+z"
+        assert found["offset"] == pytest.approx(np.degrees(np.arctan(0.1)), abs=1e-9)
+        assert pim.lab_field_from_ptrms([np.zeros(3)]) is None
+
+
 class TestTrmExperiments:
     def test_the_nlt_fit_recovers_the_tanh_coefficients(self):
         a2 = 1e4                                     # per tesla: tanh(1) at 100 uT
