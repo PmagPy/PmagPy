@@ -477,3 +477,62 @@ class TestCitMixedProtocol:
         assert protocols == {'7325B71': {'LP-DIR-AF'}, '7325B72': {'LP-DIR-AF'}, '7325B73': {'LP-DIR-AF'},
                              '7325B74': {'LP-DIR-AFT'}, '7325B75': {'LP-DIR-AFT'}, '7325B76': {'LP-DIR-T'},
                              '7325B77': {'LP-DIR-T'}, '7325B78': {'LP-DIR-T'}, '7325B79': {'LP-DIR-T'}}
+
+
+class TestCitLsq:
+    """
+    PaleoMag .LSQ files of fits (7325B.LSQ of the MIT meteorite NWA 7325, whose cores
+    are unoriented: geographic and tilt-corrected directions are the same).
+    """
+
+    def test_letters(self):
+        # A-Z, then a-z and the characters after z (the 53rd measurement is {);
+        # F-IK is F to I, and K; a range cut after its hyphen runs on for the count
+        assert convert._cit_lsq_steps('A-Q', 17) == list(range(17))
+        assert convert._cit_lsq_steps('F-IK', 5) == [5, 6, 7, 8, 10]
+        assert convert._cit_lsq_steps('Q-t', 30) == list(range(16, 46))
+        assert convert._cit_lsq_steps('A-}', 55) == list(range(55))
+        assert convert._cit_lsq_steps('J-LORU-', 13) == [9, 10, 11, 14, 17] + list(range(20, 28))
+        # 103 measurements are written 03
+        assert len(convert._cit_lsq_steps('A-\xad', 3)) == 103
+        with pytest.raises(ValueError):
+            convert._cit_lsq_steps('A-Q', 16)
+
+    def test_fits(self, tmp_cwd):
+        program_ran, outfile = convert.cit(input_dir_path=MIT_7325B_DIR, magfile='7325B.sam',
+                                           lsq_file='7325B.LSQ', noave=True)
+        assert program_ran is True, outfile
+        specimens = pd.read_csv('specimens.txt', sep='\t', header=1)
+        fits = specimens[specimens['dir_tilt_correction'].notna()]
+        # 20 fits, each in specimen, geographic and tilt-corrected coordinates
+        assert len(fits) == 60
+        geo = fits[fits['dir_tilt_correction'] == 0].set_index(['specimen', 'dir_comp'])
+        # 7325B71  L  LC  250.5   3.3 250.5   3.3 A-Q    17  20.7: NRM to AF 160 (16 mT)
+        lc = geo.loc[('7325B71', 'LC')]
+        assert (lc['dir_dec'], lc['dir_inc']) == (250.5, 3.3)
+        assert lc['dir_n_measurements'] == 17 and lc['dir_mad_free'] == 20.7
+        assert (lc['meas_step_min'], lc['meas_step_max'], lc['meas_step_unit']) == (0, 0.016, 'T')
+        assert lc['method_codes'] == 'DE-BFL:LP-DIR-AF:DA-DIR-GEO'
+        # 7325B71  L  HC  145.5   7.1 ... Q-t    30  46.8: reproduced as a line anchored to the origin
+        hc = geo.loc[('7325B71', 'HC')]
+        assert hc['method_codes'].startswith('DE-BFL-A') and hc['dir_mad_anc'] == 46.8
+        # the specimen-coordinate direction rotates back to the geographic one
+        samples = pd.read_csv('samples.txt', sep='\t', header=1).set_index('sample')
+        spec = fits[(fits['specimen'] == '7325B71') & (fits['dir_comp'] == 'LC') &
+                    (fits['dir_tilt_correction'] == -1)].iloc[0]
+        rotated = pmag.dogeo(spec['dir_dec'], spec['dir_inc'], samples.loc['7325B71', 'azimuth'],
+                             samples.loc['7325B71', 'dip'])
+        assert pmag.angle(rotated, [250.5, 3.3])[0] < 0.1
+
+    def test_measurements_left_out_of_a_fit(self, tmp_path, tmp_cwd):
+        # a fit of measurements A-D and F-H leaves out E (AF 40), which is then quality b
+        in_dir = tmp_path / 'in'
+        shutil.copytree(MIT_7325B_DIR, in_dir)
+        (in_dir / 'one.LSQ').write_text(
+            '7325B71       L  LC  250.5   3.3 250.5   3.3 A-DF-H  7  20.7\r')
+        program_ran, outfile = convert.cit(input_dir_path=str(in_dir), magfile='7325B.sam',
+                                           lsq_file='one.LSQ', noave=True)
+        assert program_ran is True, outfile
+        meas = pd.read_csv('measurements.txt', sep='\t', header=1)
+        meas = meas[meas['specimen'] == '7325B71'].reset_index(drop=True)
+        assert list(meas['quality'][:9]) == ['g', 'g', 'g', 'g', 'b', 'g', 'g', 'g', 'g']

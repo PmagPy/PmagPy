@@ -2449,12 +2449,356 @@ def bgc(mag_file, dir_path=".", input_dir_path="",
 
 ### CIT_magic conversion
 
+def _cit_lsq_index(character):
+    """
+    Position (0 for the first) of a measurement in a PaleoMag .LSQ file, from
+    its letter: A-Z for the first 26 measurements, then a-z and the characters
+    that follow z (the 53rd is {, the 85th the character of code 155).
+    """
+    code = ord(character)
+    if 65 <= code <= 90:
+        return code - 65
+    if 97 <= code <= 255:
+        return code - 71
+    raise ValueError('{!r} is not a measurement letter'.format(character))
+
+
+def _cit_lsq_steps(letters, n_points):
+    """
+    Positions (0 for the first measurement of the specimen file) of the
+    measurements a PaleoMag fit uses.
+
+    Parameters
+    ----------
+    letters : str
+        the letters of the .LSQ file, single measurements and ranges (F-IK is
+        F to I, and K); PaleoMag keeps 7 characters, so a list can end in a
+        range cut after its hyphen (J-LORU-), which runs on for as many
+        measurements as n_points still needs
+    n_points : int
+        the number of measurements the file gives for the fit, written with two
+        digits (103 is written 03)
+
+    Returns
+    -------
+    list of int
+
+    Raises
+    ------
+    ValueError
+        if the letters cannot be read, or do not give n_points measurements
+    """
+    indices, k = [], 0
+    while k < len(letters):
+        start = _cit_lsq_index(letters[k])
+        if k + 1 < len(letters) and letters[k + 1] == '-':
+            if k + 2 < len(letters):
+                end = _cit_lsq_index(letters[k + 2])
+                if end < start:
+                    raise ValueError('range {} runs backwards'.format(letters[k:k + 3]))
+                indices.extend(range(start, end + 1))
+                k += 3
+            else:
+                remaining = n_points - len(indices)
+                if remaining < 2:
+                    raise ValueError('{} is cut short and does not say where its last range ends'.format(letters))
+                indices.extend(range(start, start + remaining))
+                k += 2
+        else:
+            indices.append(start)
+            k += 1
+    if len(indices) != n_points and not (n_points < 100 and len(indices) % 100 == n_points):
+        raise ValueError('{} gives {} measurements, not the {} of the file'.format(letters, len(indices), n_points))
+    return indices
+
+
+def _cit_lsq_read(lsq_file):
+    """
+    Fits of a PaleoMag .LSQ file (Jones, 2002), as described in the PaleoMag
+    documentation of its file formats (data_files/convert_2_magic/cit_magic):
+    columns 1-14 the specimen, 15 the fit type (L line, P plane, C circle),
+    18-20 the fit name, then the geographic and the tilt-corrected
+    declination and inclination, from column 46 the letters of the
+    measurements used (up to 7 characters), the number of measurements and
+    the MAD. Lines whose fields are separated by tabs are read field by field.
+
+    Returns
+    -------
+    fits : list of dict
+        specimen, type, name, geo (dec, inc), tilt (dec, inc), letters,
+        n (the number of measurements, from the letters), mad, steps
+        (positions of the measurements used), line (the line of the file)
+    problems : list of str
+        lines that could not be read, with the reason
+    """
+    with open(lsq_file, 'rb') as f:
+        raw = f.read()
+    try:
+        text = raw.decode('utf-8')
+    except UnicodeDecodeError:
+        text = raw.decode('latin-1')
+    fits, problems = [], []
+    for line in re.split(r'\r\n|\r|\n', text):
+        if not line.strip() or line.startswith('#'):
+            continue
+        try:
+            if '\t' in line:
+                fields = [field.strip() for field in line.split('\t')]
+                if fields[0].lower() == 'specimen':
+                    continue
+                specimen, fit_type, name = fields[0], fields[1], fields[2]
+                directions = fields[3:7]
+                letters, n_points, mad = fields[7], fields[8], fields[9]
+            else:
+                specimen, fit_type, name = line[:14].strip(' '), line[14:15], line[17:20].strip(' ')
+                directions = line[20:44].split()
+                letters, n_points, mad = line[45:52].strip(' '), line[52:54], line[54:60]
+            if fit_type not in ('L', 'P', 'C'):
+                raise ValueError('fit type {!r} is not L, P or C'.format(fit_type))
+            dec_geo, inc_geo, dec_tilt, inc_tilt = [float(value) for value in directions]
+            n_points, mad = int(n_points), float(mad)
+            steps = _cit_lsq_steps(letters, n_points)
+        except (ValueError, IndexError) as ex:
+            problems.append('{} ({})'.format(line.strip(), ex))
+            continue
+        fits.append({'specimen': specimen, 'type': fit_type, 'name': name, 'geo': (dec_geo, inc_geo),
+                     'tilt': (dec_tilt, inc_tilt), 'letters': letters, 'n': len(steps), 'mad': mad,
+                     'steps': steps, 'line': line.strip()})
+    return fits, problems
+
+
+def _geographic_to_specimen(dec, inc, azimuth, dip):
+    """A geographic direction in specimen coordinates: the inverse of pmag.dogeo."""
+    x = pmag.dir2cart([dec, inc, 1.])
+    axes = [pmag.dir2cart([azimuth, dip, 1.]), pmag.dir2cart([azimuth + 90., 0., 1.]),
+            pmag.dir2cart([azimuth - 180., 90. - dip, 1.])]
+    return pmag.cart2dir([np.dot(axis, x) for axis in axes])[:2]
+
+
+def _cit_lsq_calculation(fit, measurements, specimen_direction, mad_tolerance=0.11):
+    """
+    The calculation that gives a PaleoMag fit from its measurements, which the
+    .LSQ file does not name.
+
+    A line (L) is tried as a free line (DE-BFL), a line anchored to the origin
+    (DE-BFL-A, in either sense) and a free line with the origin as a point
+    (DE-BFL-O), with pmag.domean (Kirschvink, 1980). A circle (C) is the
+    plane through the origin of the unit vectors of the measurements (the pole
+    of pmag.domean's DE-BFP). A plane (P) is checked as the plane of the
+    vectors of the measurements, with their intensities, through the origin
+    or their centre of mass.
+
+    Parameters
+    ----------
+    fit : dict from _cit_lsq_read
+    measurements : list of [dec, inc, moment] in specimen coordinates, of the
+        measurements the fit uses
+    specimen_direction : (dec, inc) of the fit (the pole of a plane) in
+        specimen coordinates
+
+    A calculation reproduces the fit when its MAD is within mad_tolerance of
+    the stored one (written to 0.1 degree) and its direction within 0.3
+    degrees, or 2% of the MAD for scattered measurements, whose fits move
+    more with the rounding of the file.
+
+    Returns
+    -------
+    code, note, misfit, mad : the method code (DE-BFL if a line is not
+        reproduced, or if a free line and another calculation both reproduce
+        it); a note for the description, '' if the fit is reproduced as its
+        code says; the angle between the stored and recalculated directions and
+        the recalculated MAD, of the calculation reproduced or else the closest
+    """
+    angle_tolerance = max(0.3, 0.02 * fit['mad'])
+
+    def angle(direction):
+        return pmag.angle(list(direction), list(specimen_direction))[0]
+
+    results = []
+    if fit['type'] == 'L':
+        block = [[k, dec, inc, moment, 1, 'g'] for k, (dec, inc, moment) in enumerate(measurements)]
+        for code in ('DE-BFL', 'DE-BFL-A', 'DE-BFL-O'):
+            mpars = pmag.domean(block, 0, len(block) - 1, code)
+            misfit = angle([mpars['specimen_dec'], mpars['specimen_inc']])
+            results.append((code, misfit, float(mpars['specimen_mad'])))
+            if code == 'DE-BFL-A':
+                results.append(('DE-BFL-A reversed', 180. - misfit, float(mpars['specimen_mad'])))
+    elif fit['type'] == 'C':
+        block = [[k, dec, inc, 1., 1, 'g'] for k, (dec, inc, moment) in enumerate(measurements)]
+        mpars = pmag.domean(block, 0, len(block) - 1, 'DE-BFP')
+        misfit = angle([mpars['specimen_dec'], mpars['specimen_inc']])
+        results.append(('DE-BFP', min(misfit, 180. - misfit), float(mpars['specimen_mad'])))
+    else:
+        vectors = pmag.dir2cart(np.array(measurements, dtype=float))
+        for name, centred in (('origin', False), ('centre', True)):
+            points = vectors - vectors.mean(axis=0) if centred else vectors
+            values, axes = np.linalg.eigh(np.dot(points.T, points))
+            pole = pmag.cart2dir(axes[:, 0])[:2]
+            mad = np.degrees(np.arctan(np.sqrt(values[0] / values[1] + values[0] / values[2])))
+            misfit = angle(pole)
+            results.append(('DE-BFP ' + name, min(misfit, 180. - misfit), mad))
+    matches = [result for result in results if result[1] <= angle_tolerance and
+               abs(result[2] - fit['mad']) <= mad_tolerance]
+    names = [match[0] for match in matches]
+    if fit['type'] == 'L':
+        if 'DE-BFL' in names or not matches:
+            closest = matches[names.index('DE-BFL')] if matches else min(results, key=lambda result: result[1])
+            note = '' if matches else ('not reproduced from the measurements of the file by a free, anchored or '
+                                       'origin-including line (closest: {}, {:.1f} degrees, MAD {:.1f} against '
+                                       '{:.1f}); written as a free line').format(closest[0], closest[1], closest[2],
+                                                                                  fit['mad'])
+            return 'DE-BFL', note, closest[1], closest[2]
+        code, misfit, mad = matches[0]
+        if code == 'DE-BFL-A reversed':
+            return 'DE-BFL-A', ('the line anchored to the origin, in the sense away from the measurements, '
+                                'as PaleoMag stored it'), misfit, mad
+        return code, '', misfit, mad
+    code = 'DE-BFP'
+    if fit['type'] == 'P':
+        note = 'PaleoMag plane (P): the plane of the vectors of the measurements, with their intensities'
+    else:
+        note = ''
+    if not matches:
+        closest = min(results, key=lambda result: result[1])
+        note = '; '.join(x for x in (note, 'not reproduced from the measurements of the file (closest pole '
+                                           '{:.1f} degrees, MAD {:.1f} against {:.1f})'.format(
+                                               closest[1], closest[2], fit['mad'])) if x)
+        return code, note, closest[1], closest[2]
+    return code, note, matches[0][1], matches[0][2]
+
+
+def _cit_lsq_rows(lsq_file, line_records, specimen_info, user=""):
+    """
+    Specimen records of the fits of a PaleoMag .LSQ file whose specimens are
+    in a CIT conversion, and the qualities of the measurements they leave out.
+
+    Parameters
+    ----------
+    lsq_file : str
+        path of the .LSQ file
+    line_records : dict
+        specimen name: list, for each measurement line of its file in order,
+        the measurement record written for it (None for a line not converted)
+    specimen_info : dict
+        specimen name: (sample, azimuth, dip) of the samples table
+    user : str
+        analysts
+
+    Returns
+    -------
+    rows : list of dict
+        specimen records, one for each coordinate system of each fit
+        (specimen, from the geographic direction and the orientation of the
+        sample; geographic; tilt-corrected)
+    messages : list of str
+        warnings
+    """
+    fits, problems = _cit_lsq_read(lsq_file)
+    file_name = os.path.basename(lsq_file)
+    rows, messages, not_reproduced, left_out = [], [], [], []
+    if problems:
+        messages.append('{} line(s) of {} not read: {}'.format(len(problems), file_name, '; '.join(problems[:3])))
+    outside = sorted({fit['specimen'] for fit in fits if fit['specimen'] not in line_records})
+    if outside:
+        messages.append('{} has fits of {} specimen(s) that are not in this conversion: {}{}'.format(
+            file_name, len(outside), ', '.join(outside[:5]), ', ...' if len(outside) > 5 else ''))
+    used_of, skipped_of, names_of = {}, {}, {}
+    for fit in fits:
+        specimen = fit['specimen']
+        if specimen not in line_records:
+            continue
+        records = line_records[specimen]
+        if max(fit['steps']) >= len(records) or any(records[k] is None for k in fit['steps']):
+            left_out.append('{} {} ({}: the file has {} measurement lines, {} converted)'.format(
+                specimen, fit['name'], fit['letters'], len(records), sum(rec is not None for rec in records)))
+            continue
+        used = [records[k] for k in fit['steps']]
+        sample, azimuth, dip = specimen_info[specimen]
+        # the type of the steps (the NRM aside) gives the unit of the limits
+        kinds = set()
+        for rec in used:
+            code = rec['method_codes']
+            if code.startswith('LT-AF'):
+                kinds.add('T')
+            elif code.startswith('LT-T') or code.startswith('LT-PTRM'):
+                kinds.add('K')
+            elif code != 'LT-NO':
+                kinds.add(code)
+        FitRec = {'specimen': specimen, 'sample': sample, 'citations': 'This study', 'result_quality': 'g',
+                  'software_packages': 'PaleoMag', 'dir_n_measurements': str(fit['n'])}
+        if user:
+            FitRec['analysts'] = user
+        name = fit['name'] or 'fit'
+        taken = names_of.setdefault(specimen, [])
+        if name in taken or not fit['name']:
+            number = 1 + sum(1 for other in taken if other == name or other.startswith(name + '_'))
+            name = name if number == 1 and fit['name'] else '{}_{}'.format(name, number)
+        taken.append(name)
+        FitRec['dir_comp'] = name
+        notes = ['PaleoMag fit {} {} of measurements {}'.format(fit['type'], fit['name'] or '(no name)',
+                                                                   fit['letters'])]
+        lab_code = ''
+        if kinds == {'T'}:
+            lab_code, unit, key = 'LP-DIR-AF', 'T', 'treat_ac_field'
+        elif kinds == {'K'}:
+            lab_code, unit, key = 'LP-DIR-T', 'K', 'treat_temp'
+        else:
+            unit = ''
+            notes.append('the steps are of more than one type, so the limits are not written')
+        if unit:
+            FitRec['meas_step_min'] = used[0][key]
+            FitRec['meas_step_max'] = used[-1][key]
+            FitRec['meas_step_unit'] = unit
+        specimen_direction = _geographic_to_specimen(fit['geo'][0], fit['geo'][1], azimuth, dip)
+        measurements = [[float(rec['dir_dec']), float(rec['dir_inc']), float(rec['magn_moment'])] for rec in used]
+        fit_code, note, misfit, mad = _cit_lsq_calculation(fit, measurements, specimen_direction)
+        if note:
+            notes.append(note)
+        if 'not reproduced' in note:
+            not_reproduced.append('{} {}'.format(specimen, name))
+        FitRec['dir_mad_anc' if fit_code == 'DE-BFL-A' else 'dir_mad_free'] = '%.1f' % fit['mad']
+        FitRec['description'] = '; '.join(notes)
+        # measurements between the first and last of a fit that it leaves out
+        steps = fit['steps']
+        used_of.setdefault(specimen, set()).update(steps)
+        skipped_of.setdefault(specimen, set()).update(
+            k for k in range(min(steps), max(steps) + 1) if k not in steps)
+        for tilt_correction, (dec, inc), coordinate_code in ((-1, specimen_direction, 'DA-DIR'),
+                                                             (0, fit['geo'], 'DA-DIR-GEO'),
+                                                             (100, fit['tilt'], 'DA-DIR-TILT')):
+            SpecRec = dict(FitRec)
+            SpecRec['dir_dec'] = '%7.1f' % (dec % 360.)
+            SpecRec['dir_inc'] = '%7.1f' % inc
+            SpecRec['dir_tilt_correction'] = str(tilt_correction)
+            SpecRec['method_codes'] = ':'.join(code for code in (fit_code, lab_code, coordinate_code) if code)
+            rows.append(SpecRec)
+    conflicts = []
+    for specimen, skipped in skipped_of.items():
+        for k in sorted(skipped - used_of[specimen]):
+            if line_records[specimen][k] is not None:
+                line_records[specimen][k]['quality'] = 'b'
+        if skipped & used_of[specimen]:
+            conflicts.append(specimen)
+    if left_out:
+        messages.append('{} fit(s) of {} name measurements that are not among those converted, and are left '
+                        'out: {}{}'.format(len(left_out), file_name, '; '.join(left_out[:3]),
+                                           '; ...' if len(left_out) > 3 else ''))
+    if not_reproduced:
+        messages.append('{} fit(s) of {} are not reproduced from the measurements of the files (see their '
+                        'descriptions): {}{}'.format(len(not_reproduced), file_name, ', '.join(not_reproduced[:5]),
+                                                    ', ...' if len(not_reproduced) > 5 else ''))
+    if conflicts:
+        messages.append('{} specimen(s) have measurements that one fit leaves out and another uses; they are '
+                        'kept good: {}'.format(len(conflicts), ', '.join(conflicts[:5])))
+    return rows, messages
+
+
 def cit(dir_path=".", input_dir_path="", magfile="", user="", meas_file="measurements.txt",
         spec_file="specimens.txt", samp_file="samples.txt",
         site_file="sites.txt", loc_file="locations.txt", locname="unknown",
         sitename="", sampname="", methods="", specnum=0, samp_con='3',
         norm='cc', noave=False, meas_n_orient='8',
-        labfield=0, phi=0, theta=0, oersted=True, instrument=""):
+        labfield=0, phi=0, theta=0, oersted=True, instrument="", lsq_file=""):
     """
     Converts CIT formatted Magnetometer data into MagIC format for Analysis and contribution to the MagIC database
 
@@ -2498,6 +2842,17 @@ def cit(dir_path=".", input_dir_path="", magfile="", user="", meas_file="measure
         e.g. an AF step of 10 means 10 G = 1 mT).
     instrument : instrument code (e.g. LAB-instrument) written to instrument_codes of every
         measurement (default : "", left blank)
+    lsq_file : PaleoMag .LSQ file of the fits of the specimens (default : "", none). Each fit
+        is written to the specimens table in specimen, geographic and tilt-corrected
+        coordinates, with the directions of the file (the specimen direction rotated back
+        from the geographic one with the orientation of the sample), its MAD, the number of
+        measurements and the first and last of them as limits. The file does not say
+        whether a line (L) is free or anchored: each is recalculated from its measurements
+        and written as the line (DE-BFL, DE-BFL-A or DE-BFL-O) that reproduces it, or as a
+        free line with a note when none does. Circles (C) and planes (P) are DE-BFP. The
+        measurements between the first and last of a fit that it leaves out are written
+        with quality b, so that the fit can be made again from the measurements. Fits of
+        specimens not in the .sam file are left out with a warning.
 
     Returns
     -----------
@@ -2585,6 +2940,9 @@ def cit(dir_path=".", input_dir_path="", magfile="", user="", meas_file="measure
     SpecRecs, SampRecs, SiteRecs, LocRecs, MeasRecs = [], [], [], [], []
     skipped = []
     sids, ln, format, citations = [], 0, 'CIT', "This study"
+    # the measurement record of each line of each specimen file (None for a line not converted),
+    # and the sample and orientation of each specimen, for the fits of an .LSQ file
+    line_records, specimen_info = {}, {}
     formats = ['CIT', '2G', 'APP', 'JRA']
 
     if File[ln].strip() == 'CIT':
@@ -2699,6 +3057,8 @@ def cit(dir_path=".", input_dir_path="", magfile="", user="", meas_file="measure
             SampRec['height'] = info[-6]
         else:
             SampRec['height'] = '0'
+        specimen_info[specimen] = (sample, sample_azimuth, sample_dip)
+        records = line_records.setdefault(specimen, [])
         SampRec['azimuth'] = '%7.1f' % (sample_azimuth)
         SampRec['dip'] = '%7.1f' % (sample_dip)
         SampRec['bed_dip'] = '%7.1f' % (dip)
@@ -2908,6 +3268,7 @@ def cit(dir_path=".", input_dir_path="", magfile="", user="", meas_file="measure
             else:
                 print("Warning: %s: treatment '%s' not understood, line skipped." % (specimen, line[0:6].strip()))
                 skipped.append(specimen)
+                records.append(None)
                 continue
 #           Some MIT files have and extra digit in the exponent of the magnetude.
 #           That makes those files not compliant with the cit measurement file spec.
@@ -2936,6 +3297,7 @@ def cit(dir_path=".", input_dir_path="", magfile="", user="", meas_file="measure
                 MeasRec['magn_y_sigma'] = '%8.2e' % (float(line[67:76])*1e-8)
                 MeasRec['magn_z_sigma'] = '%8.2e' % (float(line[76:85])*1e-8)
             MeasRecs.append(MeasRec)
+            records.append(MeasRec)
         SpecRecs.append(SpecRec)
         if sample not in samples:
             samples.append(sample)
@@ -2953,6 +3315,17 @@ def cit(dir_path=".", input_dir_path="", magfile="", user="", meas_file="measure
     lost = sorted(set(skipped) - {rec['specimen'] for rec in MeasRecs})
     if lost:
         print('Warning: no line of {} specimen(s) was read: {}'.format(len(lost), ', '.join(lost)))
+    if lsq_file:
+        lsq_path = pmag.resolve_file_name(lsq_file, input_dir_path)
+        if not os.path.isfile(lsq_path):
+            message = 'no .LSQ file {}'.format(lsq_path)
+            print('-E- ' + message)
+            return False, message
+        fit_rows, messages = _cit_lsq_rows(lsq_path, line_records, specimen_info, user)
+        for message in messages:
+            print('-W- ' + message)
+        print('-I- {} fits read from {}'.format(len(fit_rows) // 3, os.path.basename(lsq_path)))
+        SpecRecs.extend(fit_rows)
     con = cb.Contribution(output_dir_path, read_tables=[])
 
     MeasOuts = pmag.measurements_methods3(MeasRecs, noave)
