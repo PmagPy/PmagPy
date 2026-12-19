@@ -292,7 +292,7 @@ class ConvertView:
         if not inv.format_certain or inv.format_key != self.format.value:
             self._detected("")
             return
-        self._detected(f"Detected format: {html.escape(inv.format_guess)} (from the file contents). "
+        self._detected(f"Detected format: {html.escape(inv.format_guess)}. "
                        "You can choose another.")
 
     def _detected(self, text: str) -> None:
