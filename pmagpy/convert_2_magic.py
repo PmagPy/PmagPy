@@ -3442,8 +3442,9 @@ def generic(magfile="", dir_path=".", meas_file="measurements.txt",
             # ------------------
 
             if experiment in ['PI', 'NLT', 'CR']:
-                # zerofield step, or tail check (in a CR experiment, Y=3 is the third rate)
-                if treatment[1] == 0 or (experiment == 'PI' and treatment[1] == 3):
+                # zerofield step, tail check or additivity check (in a CR experiment, Y=3 and
+                # Y=4 are the third and fourth rates)
+                if treatment[1] == 0 or (experiment == 'PI' and treatment[1] in (3, 4)):
                     MeasRec["treat_dc_field"] = "0"
                     MeasRec["treat_dc_field_phi"] = "0"
                     MeasRec["treat_dc_field_theta"] = "0"
@@ -3588,6 +3589,10 @@ def generic(magfile="", dir_path=".", meas_file="measurements.txt",
                             LT = "LT-T-I"
                     else:
                         LT = "LT-AF-I"
+                        # an ARM: the peak AC field of the step (mT in the file), at room temperature
+                        MeasRec['treat_temp'] = "273."
+                        MeasRec["treat_ac_field"] = "%.3e" % (
+                            treatment[0]*1e-3)
                     if not labfield:
                         print(
                             "-W- WARNING: labfield (-dc) is a required argument for this experiment type")

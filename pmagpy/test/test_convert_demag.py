@@ -277,6 +277,53 @@ class TestGeneric:
             'LT-T-I', 'LT-PTRM-MD']
         assert list(meas['treat_dc_field']) == pytest.approx([0, 0, 40e-6, 0, 40e-6, 40e-6, 0, 0, 40e-6, 0])
 
+    def test_additivity_check_in_zero_field(self, tmp_path):
+        """XXX.4, an additivity check, is a zero-field step, as in tdt"""
+        lines = ['specimen\ttreatment\ttreatment_type\tmoment\tdec_s\tinc_s']
+        for step in ['0', '100.0', '100.1', '200.0', '200.1', '100.4']:
+            lines.append('ab1a\t{}\tT\t1e-4\t10\t60'.format(step))
+        (tmp_path / 'pi.txt').write_text('\n'.join(lines) + '\n')
+        result, out, cwd = convert_into(tmp_path, lambda out: convert.generic(
+            magfile='pi.txt', input_dir_path=str(tmp_path), dir_path=out, experiment='PI', labfield=40,
+            labfield_phi=0, labfield_theta=90, noave=True))
+        assert result[0] is True
+        meas = read_table(os.path.join(out, 'measurements.txt'))
+        assert meas['method_codes'].iloc[-1].startswith('LT-PTRM-AC')
+        assert list(meas['treat_dc_field']) == pytest.approx([0, 0, 40e-6, 0, 40e-6, 0])
+
+    def test_aarm_tensor(self, tmp_path):
+        """
+        AARM 6: the in-field steps are ARMs at the peak field of the step (LT-AF-I, LP-AN-ARM), and
+        ipmag.aarm_magic recovers the tensor the synthetic moments were made with
+        """
+        from pmagpy import ipmag
+        K = np.array([[1.10, 0.05, 0.03], [0.05, 1.00, -0.02], [0.03, -0.02, 0.90]])
+        s_true = np.array([K[0, 0], K[1, 1], K[2, 2], K[0, 1], K[1, 2], K[0, 2]]) / np.trace(K)
+        baseline = np.array([1e-8, -2e-8, 3e-8])
+        lines = ['specimen\ttreatment\ttreatment_type\tmoment\tdec_s\tinc_s']
+        for k, field in enumerate(np.eye(3).tolist() + (-np.eye(3)).tolist()):
+            for code, moment in (('0', baseline), (str(k + 1), 2e-6 * K @ np.array(field) + baseline)):
+                dec, inc, intensity = pmag.cart2dir(moment)
+                lines.append('ab1a\t100.{}\tA\t{:.10e}\t{:.6f}\t{:.6f}'.format(code, intensity * 1e3, dec, inc))
+        (tmp_path / 'aarm.txt').write_text('\n'.join(lines) + '\n')
+        result, out, cwd = convert_into(tmp_path, lambda out: convert.generic(
+            magfile='aarm.txt', input_dir_path=str(tmp_path), dir_path=out, experiment='AARM 6',
+            labfield=50, noave=True))
+        assert result[0] is True
+        meas = read_table(os.path.join(out, 'measurements.txt'))
+        in_field = meas[meas['method_codes'].str.startswith('LT-AF-I')]
+        assert len(in_field) == 6
+        assert (in_field['method_codes'].str.contains('LP-AN-ARM')).all()
+        assert list(in_field['treat_ac_field']) == pytest.approx([0.1] * 6)
+        assert list(in_field['treat_temp']) == pytest.approx([273] * 6)
+        assert list(in_field['treat_dc_field']) == pytest.approx([50e-6] * 6)
+        ok, spec_file = ipmag.aarm_magic('measurements.txt', dir_path=out, input_dir_path=out)
+        assert ok, spec_file
+        specimens = read_table(spec_file)
+        s = [float(x) for x in specimens['aniso_s'].dropna().iloc[0].split(':')]
+        # the moments are written with four significant digits
+        assert s == pytest.approx(list(s_true), abs=1e-4)
+
     def test_fractional_demagnetization_steps(self, tmp_path):
         """a demagnetization step is read whole: 2.5 mT is not 2 mT"""
         lines = ['specimen\ttreatment\ttreatment_type\tmoment\tdec_s\tinc_s',
