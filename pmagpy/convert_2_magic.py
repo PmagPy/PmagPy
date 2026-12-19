@@ -15548,6 +15548,61 @@ def rs3(mag_file="", dir_path=".", input_dir_path="",
 
 ### SIO_magic conversion
 
+def _sio_step_units(lines):
+    """
+    The unit of the step of each data line of an SIO file, as its comment field
+    (mm/dd/yy;hh:mm;C or mT;...: the newest format) gives it: 'T' for C, 'AF'
+    for mT, None for a line that does not give it.
+    """
+    units = []
+    for line in lines:
+        rec = line.split()
+        if len(line) <= 2 or len(rec) < 2:
+            continue
+        code = rec[6].split(';') if len(rec) > 6 else []
+        if len(code) > 2 and code[2][-1:].upper() == 'C':
+            units.append('T')
+        elif len(code) > 2 and code[2] == 'mT':
+            units.append('AF')
+        else:
+            units.append(None)
+    return units
+
+
+def _sio_protocol_problem(lines, codes, labfield, peakfield, arm_labfield, trm_peakT):
+    """
+    Why an SIO file cannot be converted with these lab protocols, or ''.
+
+    Without a protocol, or with AF together with a thermal protocol (T, TRM or
+    CR), the steps are read right only when every line gives the unit of its
+    step in its comment field: otherwise every step would be written as the
+    NRM (no protocol) or as thermal (AF with thermal). The Shaw protocol needs
+    its four fields.
+    """
+    units = _sio_step_units(lines)
+    told_apart = bool(units) and all(units)
+    thermal = [code for code in ('T', 'TRM', 'CR') if code in codes]
+    if not codes and not told_apart:
+        return ("codelist is required: the file does not say how its steps were made, and without a protocol "
+                "every step would be written as the NRM. Give the protocols of the file, e.g. codelist='AF' "
+                "or codelist='T'")
+    if 'AF' in codes and thermal and not told_apart:
+        return ("codelist {} has AF demagnetization and a thermal protocol ({}), but the lines of the file do "
+                "not give the unit of their steps (C or mT), so every step would be read as thermal: convert "
+                "the AF steps with codelist='AF' and the thermal steps with codelist='{}', from separate "
+                "files".format(':'.join(codes), ', '.join(thermal), ':'.join(c for c in codes if c != 'AF')))
+    if 'S' in codes:
+        missing = [name for name, value in (('labfield', labfield), ('peakfield', peakfield),
+                                            ('arm_labfield', arm_labfield), ('trm_peakT', trm_peakT))
+                   if value in (None, '') or (name in ('labfield', 'peakfield') and not float(value))]
+        if missing:
+            return ("the Shaw protocol (codelist='S') needs {}: labfield, the DC field of the TRM step "
+                    "(microtesla); peakfield, the peak AF field of the ARM steps (mT); arm_labfield, the DC "
+                    "field of the ARM steps (microtesla); and trm_peakT, the temperature of the total TRM "
+                    "step (Celsius)".format(', '.join(missing)))
+    return ''
+
+
 def sio(mag_file, dir_path=".", input_dir_path="",
         meas_file="measurements.txt", spec_file="specimens.txt",
         samp_file="samples.txt", site_file="sites.txt", loc_file="locations.txt",
@@ -15555,7 +15610,7 @@ def sio(mag_file, dir_path=".", input_dir_path="",
         labfield=0, phi=None, theta=None, peakfield=0,
         specnum=0, samp_con='1', location="unknown", lat="", lon="",
         noave=False, codelist="", cooling_rates="", coil='', timezone="UTC",
-        user=""):
+        user="", arm_labfield=None, trm_peakT=None):
     """
     converts Scripps Institution of Oceanography measurement files to MagIC data base model 3.0
 
@@ -15601,10 +15656,20 @@ def sio(mag_file, dir_path=".", input_dir_path="",
     lat : latitude of sites, default ""
     lon : longitude of sites, default ""
     noave : boolean, if False, average replicates, default False
-    codelist : colon delimited string of lab protocols (e.g., codelist="AF"), default ""
+    codelist : colon delimited string of lab protocols (e.g., codelist="AF"), required
+        unless every line of the file gives the unit of its step (C or mT) in
+        its comment field (the newest SIO format)
         AF:  af demag
         T: thermal including thellier but not trm acquisition
-        S: Shaw method
+            AF with T (or TRM or CR) is refused unless every line gives the
+            unit of its step: the steps of older files are written the same
+            way for both and would all be read as thermal
+        S: Shaw method (needs labfield, peakfield, arm_labfield and trm_peakT).
+            The steps are coded XXX.0Y: 0.00 the NRM, XXX.00 the AF
+            demagnetization of the NRM, 0.01 the first ARM, XXX.01 its AF
+            demagnetization, 0.02 the total TRM, XXX.02 its AF
+            demagnetization, 0.03 the second ARM and XXX.03 its AF
+            demagnetization (XXX the peak AF field in mT)
         I: IRM (acquisition)
         N: NRM only
         TRM: trm acquisition
@@ -15626,6 +15691,12 @@ def sio(mag_file, dir_path=".", input_dir_path="",
         the fast and slow experiments in comma separated string (e.g., fast:  43.6 K/min,  slow:  1.3 K/min)
     timezone : timezone of date/time string in comment string, default "UTC"
     user : analyst, default ""
+    arm_labfield : DC field of the ARM steps of a Shaw experiment, in microtesla
+    trm_peakT : temperature of the total TRM step of a Shaw experiment, in Celsius
+
+    Returns
+    -------
+    (True, measurements file name), or (False, why it was not converted)
 
     Effects
     _______
@@ -15694,8 +15765,14 @@ def sio(mag_file, dir_path=".", input_dir_path="",
         print(message)
         return False, message
 
+    codes = codelist.split(':') if codelist else []
+    # an IRM coil reads the steps as IRM fields without a protocol
+    message = _sio_protocol_problem(lines, codes or (['I'] if coil else []), labfield, peakfield,
+                                    arm_labfield, trm_peakT)
+    if message:
+        print("-E- " + message)
+        return False, message
     if codelist:
-        codes = codelist.split(':')
         if "AF" in codes:
             demag = 'AF'
             if'-dc' not in sys.argv:
@@ -15717,16 +15794,8 @@ def sio(mag_file, dir_path=".", input_dir_path="",
             demag = "S"
             methcode = "LP-PI-TRM:LP-PI-ALT-AFARM"
             trm_labfield = labfield
-            ans = input("DC lab field for ARM step: [50uT] ")
-            if ans == "":
-                arm_labfield = 50e-6
-            else:
-                arm_labfield = float(ans)*1e-6
-            ans = input("temperature for total trm step: [600 C] ")
-            if ans == "":
-                trm_peakT = 600+273  # convert to kelvin
-            else:
-                trm_peakT = float(ans)+273  # convert to kelvin
+            arm_labfield = float(arm_labfield) * 1e-6  # microtesla to tesla
+            trm_peakT = float(trm_peakT) + 273  # convert to kelvin
         if "G" in codes:
             methcode = "LT-AF-G"
         if "D" in codes:
