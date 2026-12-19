@@ -32,6 +32,7 @@ from pmagpy_panel.autosave import COPY_REPLACED, WorkingCopyReplaced
 from pmagpy_panel.chooser import DirectoryChooser, shorten
 from pmagpy_panel.export_plan import ExportQuestions, StoredDifferences
 from pmagpy_panel.widgets import HeightSplitter, LayoutHold, PlotRoom, TileCanvas
+from pmagpy_panel.window import WindowRoom
 from pmagpy_panel.theme import (ACCENT, BUTTON_GROUP_CSS, CHECKBOX_CSS, INPUT_CSS, KPI_ITEM,
                                 MUTED_STYLE, SECTION_STYLE, STATS_TABLE_CSS, TABLE_ROW_CSS, kpi)
 from pmagpy import pmagplotlib_interactive as pmagplotlib_i
@@ -431,7 +432,7 @@ class SpecimenView:
     """
 
     #: the step table's columns: (field, title, width)
-    STEP_COLUMNS = (("step", "", 18), ("quality", "flag", 32), ("label", "step", 52), ("kind", "type", 82),
+    STEP_COLUMNS = (("step", "", 18), ("quality", "flag", 36), ("label", "step", 50), ("kind", "type", 80),
                     ("moment", "M", 66), ("dec", "dec", 40), ("inc", "inc", 40))
     #: shorter names for the step table, whose column is narrow
     KIND_SHORT = {"additivity check": "additivity"}
@@ -531,6 +532,7 @@ class SpecimenView:
         self.flag_step = pn.widgets.Button(name="Flag step bad/good", width=160, align="center")
         self.flag_step.on_click(self._flag_step)
         self.notes = pn.pane.HTML("", sizing_mode="stretch_width")
+        self.repeat_note = pn.pane.HTML("", sizing_mode="stretch_width", visible=False)
         # (it may shrink beside the revert button, so that its items wrap rather than run off the pane)
         self.header = pn.pane.HTML("", sizing_mode="stretch_width", styles={"min-width": "0", "flex": "1 1 0"})
         self.revert_btn = pn.widgets.Button(name="Revert to published", width=170, visible=False,
@@ -540,8 +542,9 @@ class SpecimenView:
         self.result = pn.pane.HTML("", sizing_mode="stretch_width", min_height=48)
         # the recorded lab-field direction against the pTRMs, with the choice of the direction they give
         self.field_msg = pn.pane.HTML("", sizing_mode="stretch_width", styles={"min-width": "0", "flex": "1 1 0"})
-        self.field_btn = pn.widgets.Button(name=self.FIELD_USE, width=190, align="center")
-        self.field_all_btn = pn.widgets.Button(name=self.FIELD_USE, width=190, align="center")
+        compact = dict(height=24, align="center", margin=(0, 4), stylesheets=[COMPACT_BUTTON_CSS])
+        self.field_btn = pn.widgets.Button(name=self.FIELD_USE, width=178, **compact)
+        self.field_all_btn = pn.widgets.Button(name=self.FIELD_USE, width=130, **compact)
         self.field_btn.on_click(self._use_field)
         self.field_all_btn.on_click(self._use_field_all)
         self.field_row = pn.Row(self.field_msg, self.field_btn, self.field_all_btn, sizing_mode="stretch_width",
@@ -550,9 +553,11 @@ class SpecimenView:
         self.plot_size = HeightSplitter(value=self.canvas.height, default_value=self.canvas.height,
                                         minimum=self.MIN_HEIGHT, maximum=self.MAX_HEIGHT)
         self.plot_size.param.watch(self._on_plot_size, "value")
-        # the plots take the window's height under their top until the analyst drags the handle
-        self.probe = PlotRoom(room_below=self.BELOW_FIGURES, least_height=self.MIN_HEIGHT)
-        self.probe.on_size(self._on_room)
+        # the plots take the pane's width and the window's height under their top until the analyst drags
+        # the handle; measured again whenever the lines above them may have changed (redraw)
+        self.room = WindowRoom(height=0, margin=0, sizing_mode="stretch_width")
+        self.room.param.watch(self._measured, "room")
+        self.canvas.param.watch(self._measured, "width_px")
         self.steps_probe = PlotRoom(room_below=16, least_height=200)
         self.steps_probe.on_size(self._on_steps_room)
         self._room = None
@@ -577,8 +582,19 @@ class SpecimenView:
     #: what the handle under the plots takes from the window's height below their top
     BELOW_FIGURES = 46
 
+    #: a change of the room smaller than this leaves the plots as they are (a line above them wrapping)
+    ROOM_SLACK = 6
+
+    def _measured(self, *events):
+        width, room = self.canvas.width_px, self.room.room
+        if width > 0 and room > 0:
+            with LayoutHold.batch():
+                self._on_room(width, room - self.BELOW_FIGURES)
+
     def _on_room(self, width: int, height: int) -> None:
         """The browser measured the pane: the plots take its width and the window's height below their top."""
+        if self._room is not None and width == self._room[0] and abs(height - self._room[1]) < self.ROOM_SLACK:
+            return
         self._room = (width, height)
         fitted = max(self.MIN_HEIGHT, min(self.MAX_HEIGHT, default_height(width, height)))
         self.plot_size.default_value = fitted
@@ -848,33 +864,81 @@ class SpecimenView:
         self._fill_result(stats)
         self._fill_notice()
         self._fill_code(spec, bounds)
+        self.room.measure += 1
 
     def _fill_code(self, spec, bounds):
         """The script that gives this specimen's result and draws its figures from the study's tables."""
         self.code.set(scripts.specimen_script(self.s, spec.name))
 
+    #: the steps that make the Arai points (the checks are compared with them, not part of them)
+    ARAI_KINDS = ("NRM", "Z", "I")
+
+    @classmethod
+    def repeated_steps(cls, spec) -> list:
+        """Arai steps measured more than once at one temperature, as the Arai point is built from them:
+        ``[(label, kind, used, others)]``, ``used`` the sequence of the first good measurement (the one the
+        point uses), ``others`` the sequences of the good ones it leaves out."""
+        steps = spec.steps
+        if steps is None or not len(steps):
+            return []
+        good = steps[steps["kind"].isin(cls.ARAI_KINDS) & (steps["quality"] != "b")]
+        out = []
+        for (kind, _), group in good.groupby(["kind", "treat_temp"], sort=False):
+            if len(group) > 1:
+                sequences = [int(q) for q in group["sequence"]]
+                out.append((group["label"].iloc[0], pint.STEP_LABELS.get(kind, kind), sequences[0], sequences[1:]))
+        return out
+
     def _fill_steps(self, spec, bounds):
         arai = spec.arai
         inside = set(range(bounds[0], bounds[1] + 1)) if bounds else set()
         temp_to_index = {float(t): i for i, t in enumerate(arai.temps)} if arai else {}
+        unused = {q for _, _, _, others in self.repeated_steps(spec) for q in others}
         rows = []
         for _, step in spec.steps.iterrows():
             index = temp_to_index.get(float(step["treat_temp"]), -1)
-            # ● a point of the fit, ○ an Arai point outside it: both can be clicked to move a bound
-            marker = "●" if index in inside else ("○" if index >= 0 else "")
+            sequence = int(step["sequence"])
+            # ● a point of the fit, ○ an Arai point outside it: both can be clicked to move a bound. The
+            # checks, and a repeat the Arai point leaves out, are not points of the plot: no marker
+            if step["kind"] not in self.ARAI_KINDS or sequence in unused:
+                marker = ""
+            else:
+                marker = "●" if index in inside else ("○" if index >= 0 else "")
             kind = pint.STEP_LABELS.get(step["kind"], step["kind"])
-            rows.append({"_sequence": int(step["sequence"]), "_arai": index,
+            rows.append({"_sequence": sequence, "_arai": index, "_unused": sequence in unused,
                          "step": marker, "quality": "" if step["quality"] == "g" else "⨯",
                          "label": step["label"], "kind": self.KIND_SHORT.get(kind, kind),
                          "moment": self._moment_text(step["moment"]),
                          "dec": f'{step["dec"]:.1f}', "inc": f'{step["inc"]:.1f}'})
-        frame = pd.DataFrame(rows, columns=["_sequence", "_arai"] + [f for f, _, _ in self.STEP_COLUMNS])
+        frame = pd.DataFrame(rows, columns=["_sequence", "_arai", "_unused"] + [f for f, _, _ in self.STEP_COLUMNS])
         unit = self.MOMENT_UNITS.get(spec.intensity_column, "")
         title = f"M ({unit})" if unit else "M"
         if self.steps.titles.get("moment") != title:
             self.steps.titles = {**self.steps.titles, "moment": title}
         self.steps.value = frame
-        self.steps.hidden_columns = ["_sequence", "_arai"]
+        self.steps.hidden_columns = ["_sequence", "_arai", "_unused"]
+        self._fill_repeats(spec, bounds)
+
+    def _fill_repeats(self, spec, bounds):
+        """Say which Arai steps were measured twice, which one the point uses, and how to use the other."""
+        repeats = self.repeated_steps(spec)
+        if not repeats:
+            self.repeat_note.visible = False
+            return
+        arai = spec.arai
+        fitted = {f"{t - pint.KELVIN_OFFSET:.0f}°C" for t in arai.temps[bounds[0]:bounds[1] + 1]} if bounds else set()
+        items = []
+        for label, kind, used, others in repeats:
+            times = "twice" if len(others) == 1 else f"{len(others) + 1} times"
+            items.append(f"{label} {kind} was measured {times}; the Arai point uses the first"
+                         + (" (inside the fit)" if label in fitted else ""))
+        color = WARN_COLOR if any(label in fitted for label, *_ in repeats) else "#6b7280"
+        one = len(repeats) == 1 and len(repeats[0][3]) == 1
+        self.repeat_note.object = (f'<div style="color:{color};font-size:0.85rem">{html.escape("; ".join(items))}. '
+                                   f'To use {"the other" if one else "another"}, flag the '
+                                   f'{"first" if one else "ones not wanted"} bad (select the row, then '
+                                   f'<i>Flag step bad/good</i>).</div>')
+        self.repeat_note.visible = True
 
     @staticmethod
     def _moment_text(moment) -> str:
@@ -885,8 +949,11 @@ class SpecimenView:
 
     @staticmethod
     def _step_style(row):
-        bad = row.get("quality") == "⨯"
-        return [f"color:{FAIL_COLOR};text-decoration:line-through" if bad else "" for _ in row]
+        if row.get("quality") == "⨯":
+            return [f"color:{FAIL_COLOR};text-decoration:line-through" for _ in row]
+        if row.get("_unused"):
+            return [f"color:{NA_COLOR};font-style:italic" for _ in row]
+        return ["" for _ in row]
 
     #: what the bound selectors show for a specimen with no interpretation (or one set aside)
     NO_BOUND = "—"
@@ -945,28 +1012,33 @@ class SpecimenView:
         if used is None and (check is None or not check["differs"]):
             self.field_row.visible = False
             return
-        given = (lambda c: f"{c['axis']} ({self._phi_theta(c['direction'])})" if c["axis"]
-                 else f"the mean pTRM ({self._phi_theta(c['direction'])}), off the coordinate axes")
+        given = (lambda c: f"along {c['axis']} ({self._phi_theta(c['direction'])})" if c["axis"]
+                 else f"at {self._phi_theta(c['direction'])}, off the coordinate axes")
         recorded = check["recorded"] if check is not None else None
+        uses = "θ, γ, δt*, CRM% and the anisotropy correction use"
         if used is not None:
-            text = (f"<b>Lab-field direction from the pTRMs</b>: {self._phi_theta(used)}, in place of the "
-                    f"recorded {self._phi_theta(recorded) if recorded else 'direction'}. Theta, gamma, δt*, CRM% "
-                    f"and the anisotropy correction use it, and the export says so.")
+            text = (f"<b>Lab-field direction from the pTRMs</b>: {self._phi_theta(used)}, in place of the recorded "
+                    f"{self._phi_theta(recorded) if recorded else 'direction'}; {uses} it, and the export says so.")
             color, label = MUTED_STYLE, self.FIELD_RECORDED
             others = len(data.lab_field_used)
-            all_label = f"Use the recorded for all {others}"
+            all_label = f"Recorded for all {others}"
+            all_tip = f"use the recorded lab-field direction again for all {others} specimens that use the pTRMs'"
         else:
-            text = (f"<b>Recorded lab-field direction</b> ({self._phi_theta(recorded)}) is "
-                    f"{check['angle']:.1f}° from the mean pTRM ({check['n']} steps, a median {check['median']:.1f}° "
-                    f"from their mean; anisotropy up to P = 1.7 deflects a pTRM by at most "
-                    f"{pim.LAB_FIELD_TOLERANCE:g}°). The pTRMs give {given(check)}. Theta, gamma, δt*, CRM% and "
-                    f"the anisotropy correction use the recorded direction.")
+            detail = (f"{check['n']} pTRM steps, a median {check['median']:.1f}° from their mean; anisotropy up "
+                      f"to P = 1.7 deflects a pTRM by at most {pim.LAB_FIELD_TOLERANCE:g}°")
+            text = (f"<b>Recorded lab-field direction</b> ({self._phi_theta(recorded)}) is {check['angle']:.1f}° "
+                    f"from the mean pTRM, which lies {given(check)} "
+                    f"<span style=\"cursor:help\" title=\"{html.escape(detail, quote=True)}\">ⓘ</span>; "
+                    f"{uses} the recorded direction.")
             color, label = f"color:{WARN_COLOR}", self.FIELD_USE
             others = len([n for n in data.lab_field_differs() if n not in data.lab_field_used])
-            all_label = f"Use the pTRMs' for all {others}"
+            all_label = f"Use for all {others}"
+            all_tip = (f"use the pTRMs' direction for all {others} specimens whose recorded lab-field direction "
+                       f"differs from their pTRMs")
         self.field_msg.object = f'<div style="{color};font-size:0.85rem">{text}</div>'
         self.field_btn.name = label
         self.field_all_btn.name = all_label
+        self.field_all_btn.description = all_tip
         self.field_all_btn.visible = others > 1
         self.field_row.visible = True
 
@@ -1023,6 +1095,13 @@ class SpecimenView:
                    if c.applied]
         if applied:
             lines.append(f'<span style="{MUTED_STYLE}">corrections: {", ".join(applied)}</span>')
+        bounds = self.s.bounds()
+        if bounds:
+            fitted = {f"{t - pint.KELVIN_OFFSET:.0f}°C" for t in self.s.spec.arai.temps[bounds[0]:bounds[1] + 1]}
+            twice = [f"{label} {kind}" for label, kind, _, _ in self.repeated_steps(self.s.spec) if label in fitted]
+            if twice:
+                lines.append(f'<span style="color:{WARN_COLOR}">the fit includes a repeated step '
+                             f'({html.escape(", ".join(twice))}): the first measurement is used, see the step table</span>')
         if lines:
             out += f'<div style="font-size:0.85rem">{" · ".join(lines)}</div>'
         self.result.object = out
@@ -1040,7 +1119,7 @@ class SpecimenView:
             pn.Row(self.normalize, self.show_checks, stylesheets=[CHECKBOX_CSS]),
             pn.Row(pn.pane.HTML(f'<div style="{SECTION_STYLE}">Steps</div>', align="center"),
                    pn.layout.HSpacer(), self.flag_step, sizing_mode="stretch_width"),
-            self.notes, self.steps_probe, self.steps, self.step_help,
+            self.notes, self.repeat_note, self.steps_probe, self.steps, self.step_help,
             sizing_mode="stretch_width")
 
     def main(self):
@@ -1050,7 +1129,7 @@ class SpecimenView:
         height below it, and the handle under them sets another (a double click fits them again).
         """
         top = pn.Row(self.header, self.revert_btn, self.layout_help, self.reset_btn, sizing_mode="stretch_width")
-        return pn.Column(top, self.field_row, self.result, self.probe, self.canvas, self.plot_size,
+        return pn.Column(top, self.field_row, self.result, self.room, self.canvas, self.plot_size,
                          self.code.panel(), sizing_mode="stretch_width",
                          styles={"min-width": "0", "align-self": "stretch"})
 

@@ -1564,8 +1564,8 @@ class TestLabFieldDirection:
         view = SpecimenView(mcmurdo)
         view.redraw()
         assert view.field_row.visible and view.field_btn.name == view.FIELD_USE
-        assert "The pTRMs give -z (phi 0, theta -90)" in view.field_msg.object
-        assert view.field_all_btn.visible and view.field_all_btn.name == "Use the pTRMs' for all 232"
+        assert "which lies along -z (phi 0, theta -90)" in view.field_msg.object
+        assert view.field_all_btn.visible and view.field_all_btn.name == "Use for all 232"
 
     def test_one_specimen_then_all_and_undo(self, mcmurdo):
         mcmurdo.specimen = "mc01b"
