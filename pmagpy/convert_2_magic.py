@@ -11933,17 +11933,23 @@ def ldeo(magfile, dir_path=".", input_dir_path="",
     codelist : colon delimited string of lab protocols (e.g., codelist="AF"), required
         AF:  af demag
         T: thermal including thellier but not trm acquisition
-        S: Shaw method
-        I: IRM (acquisition)
         N: NRM only
         TRM: trm acquisition
-        ANI: anisotropy experiment
-        D: double AF demag
-        G: triple AF demag (GRM protocol)
+        ANI: anisotropy experiment, with T (ATRM)
+        The steps of a file are read as one type, so AF together with T or
+        TRM is refused (every step would be read as thermal): convert AF and
+        thermal files separately. The format documentation (see
+        ldeo_magic.py) gives no coding of the steps of a Shaw experiment (S),
+        an AF anisotropy experiment (AF with ANI), IRM acquisition (I) or
+        double and triple AF demagnetization (D, G), and the converter reads
+        none of them: they are refused.
     coil : 1,2, or 3 unist of IRM field in volts using ASC coil #1,2 or 3, default ""
+        (IRM acquisition is not read: refused)
     arm_labfield : dc field for ARM in tesla, default 50e-6
+        (for a Shaw experiment, which the converter does not read: not used)
     peakfield : peak af field for ARM in tesla, default 0
     trm_peakT : peak temperature for TRM in kelvin, default 873.
+        (for a Shaw experiment, which the converter does not read: not used)
     labfield : lab field in microtesla for TRM, default 0
     phi, theta : direction of lab field in specimen coordinates; default None, inferred
         from the data (the mean direction of the pTRMs gained at the in-field steps, the
@@ -12034,6 +12040,25 @@ def ldeo(magfile, dir_path=".", input_dir_path="",
         print("-E- codelist is required (e.g. codelist='AF' or 'T')")
         return False, "codelist is required (e.g. codelist='AF' or 'T')"
     codes = codelist.split(':')
+    unread = [code for code in codes if code in ('S', 'I', 'D', 'G')] + (['coil'] if coil else [])
+    if unread:
+        # S set demag "S" and I, D and G a method code, but no step of these was ever read
+        message = ("codelist {}: the LDEO converter does not read {} (the format documentation gives no coding of "
+                   "their steps); it reads AF, T, TRM and N, and T with ANI (ATRM)".format(
+                       codelist, ", ".join({'S': 'Shaw experiments (S)', 'I': 'IRM acquisition (I)',
+                                            'D': 'double AF demagnetization (D)',
+                                            'G': 'triple AF demagnetization (G)',
+                                            'coil': 'IRM fields in volts (coil)'}[code] for code in unread)))
+        print("-E- " + message)
+        return False, message
+    if "AF" in codes and ("T" in codes or "TRM" in codes):
+        # the last code wins: every step would be read as thermal
+        message = ("codelist {} has AF demagnetization and a thermal protocol, but the steps of an LDEO file are "
+                   "written the same way for both, so every step would be read as thermal: convert the AF steps "
+                   "with codelist='AF' and the thermal steps with codelist='{}', from separate files".format(
+                       codelist, ':'.join(c for c in codes if c != 'AF')))
+        print("-E- " + message)
+        return False, message
     if "AF" in codes:
         demag = 'AF'
         if not labfield:
@@ -12080,7 +12105,8 @@ def ldeo(magfile, dir_path=".", input_dir_path="",
         # the AARM branch below reads a position code from the treatment that is never
         # parsed (it raised a NameError), and the LDEO coding of AARM positions is not
         # documented
-        message = "AF anisotropy (AARM) files are not supported by the LDEO converter"
+        message = ("AF anisotropy (AARM) files are not read by the LDEO converter: the format documentation "
+                   "gives no coding of the AARM positions in the treatment column")
         print("-E- " + message)
         return False, message
     MeasRecs, SpecRecs, SampRecs, SiteRecs, LocRecs = [], [], [], [], []
