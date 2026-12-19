@@ -1007,6 +1007,15 @@ class TestSpecimenSave:
         row = table[table["critical_temp"].notna()].iloc[-1]
         assert row["critical_temp_type"] == "Neel" and row["method_codes"] == "LP-X-T:LP-MW:SM-1DMAX"
         assert "critical_temp_type='Neel'" in view.code.text
+        assert "Saved for this run" in view.saved.object and "Neel" in view.saved.object
+        # the same estimate as another type: its row is retyped, and the note says so
+        view.transition.value = "Curie"
+        assert "replaces Neel" in view.save.stored.object and "with Curie" in view.save.stored.object
+        # a window around another drop: another transition, in a row of its own
+        view.set_windows(derivative=(600, view.windows["derivative"].end))
+        assert "adds 1 row" in view.save.stored.object
+        view.save.save()
+        assert view.saved.object.count("inflection") == 2
         # the Curie-Weiss intercept is not a transition temperature: no type to choose
         view.set_methods(["inverse_susceptibility"])
         assert view.transition.disabled

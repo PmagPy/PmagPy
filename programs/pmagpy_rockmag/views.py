@@ -968,6 +968,8 @@ class CurieView(ThermomagView):
         self.min_chi.param.watch(self._changed, "value")
         self.chosen.param.watch(lambda e: self._quiet or self.offer_save(), "value")
         self.transition.param.watch(lambda e: self._quiet or self.offer_save(), "value")
+        self.saved = pn.pane.HTML("", sizing_mode="stretch_width")
+        self.save.after_save = lambda path: self._show_saved()
         self.reset()
 
     def adopt(self, experiment) -> None:
@@ -1101,6 +1103,7 @@ class CurieView(ThermomagView):
             self._quiet = False
         self.chosen.visible = bool(options)
         self.offer_save()
+        self._show_saved()
 
     def offer_save(self) -> None:
         """The writer for the picked estimate: ``add_curie_estimates_to_specimens_table`` puts it on a row of this
@@ -1128,6 +1131,41 @@ class CurieView(ThermomagView):
                                                                     code.Name("estimates"), method=method,
                                                                     branch=branch, **kwargs))],
                         self.code.text.splitlines())
+
+    def _show_saved(self) -> None:
+        """The transitions of this run already in specimens.txt (type, temperature, method and branch, window), and
+        how another one is saved."""
+        table = self.s.project.table("specimens") if self.s.project is not None else None
+        run = self.experiment.value
+        if table is None or not run or "experiments" not in table.columns:
+            self.saved.object = ""
+            return
+        rows = table[table["experiments"].fillna("").astype(str).map(lambda cell: run in cell.split(":"))]
+        celsius = self.temp_unit.value == "C"
+        unit = "°C" if celsius else "K"
+        shown = lambda kelvin: f"{float(kelvin) - 273.15 if celsius else float(kelvin):.1f}"
+        items = []
+        for _, row in rows.iterrows():
+            _, data = rockmag.parse_specimen_description(row.get("description"))
+            if "curie_method" not in data:
+                continue
+            temp = data.get("curie_temp_K", data.get("curie_weiss_theta_K"))
+            kind = row.get("critical_temp_type") if pd.notna(row.get("critical_temp_type")) else "Curie–Weiss θ"
+            window = data.get("curie_window_K")
+            items.append(f"<tr><td>{kind}</td><td style='text-align:right'>{shown(temp)}</td>"
+                         f"<td>{data['curie_branch']} · {CURIE_METHODS.get(data['curie_method'], data['curie_method'])}</td>"
+                         f"<td>{shown(window[0]) + '–' + shown(window[1]) if window else '—'}</td></tr>")
+        if not items:
+            self.saved.object = ""
+            return
+        self.saved.object = (
+            f'<div style="{SECTION_STYLE}">Saved for this run</div>'
+            '<table style="border-collapse:collapse;font-size:13px;margin:2px 0">'
+            f"<tr><th style='text-align:left'>type</th><th>T ({unit})</th><th style='text-align:left'>estimate</th>"
+            f"<th style='text-align:left'>window ({unit})</th></tr>{''.join(items)}</table>"
+            + muted("an estimate is saved as the same transition as a saved one of its branch and method when each "
+                    "lies inside the other's window, which it then replaces; to save another transition of this run, "
+                    "set the derivative range or fit range around its drop, pick its type and save"))
 
     def protocol_code(self) -> Optional[str]:
         """The run's own protocol code (LP-IMT for induced magnetization, LP-MST, LP-X-T), for its estimates' rows."""
@@ -1180,7 +1218,7 @@ class CurieView(ThermomagView):
         return pn.Column(self.controls(), pn.FlexBox(label("Methods"), self.methods), pn.FlexBox(label("Branches"), self.branches),
                          pn.FlexBox(label("Windows"), self.smooth_window, *self.windows.values(), self.min_chi),
                          self.table, self.room, self.plot, pn.Row(self.chosen, self.transition, self.save.panel(),
-                                                                  align="end"),
+                                                                  align="end"), self.saved,
                          self.code.panel(),
                          sizing_mode="stretch_width")
 

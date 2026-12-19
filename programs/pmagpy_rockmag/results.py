@@ -91,6 +91,7 @@ class StoredChange:
     citation: str
     software: str
     removed: bool = False
+    transition: tuple = ()                 # (type, T in K) stored and written, for a critical-temperature row
 
     @property
     def source(self) -> str:
@@ -118,6 +119,15 @@ class SavePlan:
         return [b for b in self.beside if not b.own]
 
 
+def _written_by(df: pd.DataFrame, app_id: str) -> pd.Series:
+    """The rows this application wrote (``written_by``), whatever the case of their "This study" citation (MagIC
+    contributions write "This Study" too)."""
+    if "citations" not in df.columns:
+        return written_by(df, app_id)
+    cited = df["citations"].fillna("").astype(str).str.strip()
+    return written_by(df.assign(citations=cited.where(cited.str.lower() != "this study", "This study")), app_id)
+
+
 def _keys(frame: pd.DataFrame, columns: list) -> pd.DataFrame:
     """Every cell of ``columns`` as it is compared (:func:`_key`), a column at a time; a missing column is blank."""
     keys = {}
@@ -143,7 +153,7 @@ def plan_save(before: pd.DataFrame, update, app_id: str) -> SavePlan:
     after = update(marked.copy()).reset_index(drop=True)
     positions = pd.to_numeric(after[ROW_MARK], errors="coerce") if ROW_MARK in after else \
         pd.Series(np.nan, index=after.index)
-    own = written_by(before, app_id)
+    own = _written_by(before, app_id)
     columns = [c for c in before.columns if c not in BOOKKEEPING]
     columns += [c for c in after.columns if c not in before.columns and c not in BOOKKEEPING]
     before_keys, after_keys = _keys(before, columns), _keys(after, columns)
@@ -170,7 +180,11 @@ def plan_save(before: pd.DataFrame, update, app_id: str) -> SavePlan:
                 filled[c] = value(after, j, c)
             else:
                 old[c], new[c] = value(before, i, c), value(after, j, c)
-        changes.append(StoredChange(i, *describe(i)[:1], old, new, filled, *describe(i)[1:]))
+        change = StoredChange(i, *describe(i)[:1], old, new, filled, *describe(i)[1:])
+        if {"critical_temp", "critical_temp_type"} & set(old):
+            change.transition = ((_cell(value(before, i, "critical_temp_type")), value(before, i, "critical_temp")),
+                                 (_cell(value(after, j, "critical_temp_type")), value(after, j, "critical_temp")))
+        changes.append(change)
     # a row the writer removes and adds again as it was (a component of an unmixing fit saved again) is unchanged
     added = list(positions.index[positions.isna()])
     removed = sorted(set(range(len(before))) - set(in_place))
@@ -242,7 +256,12 @@ def describe_plan(plan: SavePlan) -> str:
         if change.removed:
             parts.append(f"removes the row {change.name} ({_whose(change)}: {_values(change.old)})")
             continue
-        if change.old:
+        if change.transition:
+            (old_type, old_t), (new_type, new_t) = change.transition
+            kelvin = lambda t: f"{float(t):.1f} K" if _cell(t) else "—"
+            parts.append(f"replaces {old_type or 'untyped'} {kelvin(old_t)} with {new_type or 'untyped'} "
+                         f"{kelvin(new_t)} on the row {change.name} ({_whose(change)})")
+        elif change.old:
             parts.append(f"replaces on the row {change.name} ({_whose(change)}) {_replacements(change)}")
         if change.filled:
             parts.append(f"writes {_values(change.filled)} on the row {change.name}")
