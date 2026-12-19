@@ -390,7 +390,7 @@ class LevelMeansCard:
         self.stats = pn.pane.HTML("", sizing_mode="stretch_width", margin=(0, 6))
         for w in (self.level, self.stat):
             w.param.watch(lambda e: self.redraw(), "value")
-        session.param.watch(lambda e: self.redraw(), ["unify_polarity", "flip_polarity"])
+        session.param.watch(lambda *events: self.redraw(), ["unify_polarity", "flip_polarity"])
 
     def panel(self, title):
         """A panel the page's width: the buttons and the table of means, with the net beside them.
@@ -2344,7 +2344,7 @@ class ExportView:
         self.criteria = pn.widgets.Checkbox.from_param(session.param.apply_criteria, name="apply criteria.txt",
                                                        stylesheets=[CHECKBOX_CSS])
         self.criteria_note = pn.pane.HTML("", sizing_mode="stretch_width")
-        session.param.watch(lambda e: self._describe_criteria(), ["version", "apply_criteria"])   # loads bump version
+        session.param.watch(lambda *events: self._describe_criteria(), ["version", "apply_criteria"])   # loads bump version
         # dir_polarity is an interpretation: written only when asked for, against a chosen north pole
         self.assign_polarity = pn.widgets.Checkbox(name="write dir_polarity of site VGPs and poles", value=False,
                                                    stylesheets=[CHECKBOX_CSS])
@@ -2791,7 +2791,7 @@ def stored_differences_notice(session: Session) -> StoredDifferences:
     """The imported fits whose refit differs from their stored rows (``DemagData.refit_differences``), with the
     choice of the stored values (the default) or the refits (``Session.apply_refit_choice``)."""
     notice = StoredDifferences(lambda: session.data.refit_differences(), session.apply_refit_choice, what="fits")
-    session.param.watch(lambda e: notice.update(), ["version", "directory"])
+    session.param.watch(lambda *events: notice.update(), ["version", "directory"])
     notice.update()
     return notice
 

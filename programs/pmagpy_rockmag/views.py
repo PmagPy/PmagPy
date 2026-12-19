@@ -145,7 +145,7 @@ class ExperimentIndex:
         self.s = session
         self.types = pn.pane.HTML("", sizing_mode="stretch_width")
         self.current = pn.pane.HTML("", sizing_mode="stretch_width")
-        session.param.watch(lambda e: self.refresh(), ["directory", "specimen"])
+        session.param.watch(lambda *events: self.refresh(), ["directory", "specimen"])
         self.refresh()
 
     def refresh(self) -> None:

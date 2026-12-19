@@ -1092,7 +1092,7 @@ class TileCanvas(JSComponent):
         self._tree = tree if tree is not None and tiling.valid(tree, self.titles) else self._default_tree()
         self.param.watch(self._on_drop, "drop")
         self.param.watch(self._on_split, "split")
-        self.param.watch(lambda e: self._relayout(), ["width_px", "height", "gap", "show_titles"])
+        self.param.watch(lambda *events: self._relayout(), ["width_px", "height", "gap", "show_titles"])
         self._relayout()
 
     def _default_tree(self):

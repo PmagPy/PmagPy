@@ -374,7 +374,9 @@ with sync_playwright() as p:
         DATASETS[os.path.basename(extra.rstrip("/"))] = (extra, None, ("jm", "sp", "mc"))
 
     def cells(sel):
-        return [c for c in page.locator(sel).all_inner_texts() if c.strip()]
+        """The texts of `sel` in the table rows on show: a tab not opened since the switch keeps its old rows, hidden."""
+        page.evaluate(MARK_SHOWN_ROWS_JS)
+        return [c for c in page.locator(f".tabulator-row[data-shown] {sel}").all_inner_texts() if c.strip()]
 
     def verify(name, n_expected, foreign, switched=True):
         open_tab(page, "Specimen")
@@ -495,6 +497,14 @@ with sync_playwright() as p:
             pg.wait_for_timeout(250)
         return False
 
+    def replace_all():
+        """Answer the export's questions so that it writes everything it computes: the refits of stored fits
+        that differ, and the means in place of (or beside) the published ones of the example."""
+        for label in ("Write the refits", "Replace them", "Write them beside the published rows"):
+            choice = page.get_by_text(label, exact=True)
+            if choice.count():
+                choice.first.click()
+
     def wait_text(pattern, timeout=180):
         locator = page.get_by_text(re.compile(pattern)).first
         try:
@@ -512,6 +522,9 @@ with sync_playwright() as p:
     out_box = page.get_by_role("textbox", name="Output directory for tables and figures")
     out_box.wait_for()
     workdir = out_box.input_value()
+    if not wc_base and os.path.realpath(workdir) != os.path.realpath(dmag):
+        # an example that ships with PmagPy is worked on in a copy under the server's PMAGPY_APPS_OUTPUT
+        wc_base = os.path.dirname(workdir)
     if wc_base:
         side = page.get_by_text(re.compile(r"^working copy · ")).first
         check(os.path.realpath(workdir).startswith(os.path.realpath(wc_base) + os.sep) and side.count() > 0
@@ -542,18 +555,23 @@ with sync_playwright() as p:
     # nothing to ask, asks before replacing the study's own tables
     answer = page.get_by_role("button", name=re.compile("^(Write the tables|Confirm: replace the tables)$"))
     if wc_base:
-        try:
-            answer.first.wait_for(timeout=30000)
+        # (the questions take a while on a large study; with none to ask, the tables are written at once)
+        wrote = page.get_by_text(re.compile("Wrote to the working copy of"))
+        for _ in range(360):
+            if answer.count() or wrote.count():
+                break
+            page.wait_for_timeout(500)
+        if answer.count():
+            replace_all()
             answer.first.click()
-        except Exception:
-            pass
         check(wait_text("Wrote to the working copy of") and wait_text(re.escape(spec_path)),
               "export into the working copy: written once the questions are answered, and says where")
     else:
-        answer.first.wait_for(timeout=30000)
+        answer.first.wait_for(timeout=180000)
         asked = page.get_by_text(re.compile("writes to the data directory itself")).count() > 0
         check((os.path.getmtime(spec_path) if stamp else None) == stamp and asked,
               "export in place: the first click asks and writes nothing")
+        replace_all()
         answer.first.click()
         check(wait_text(re.escape(spec_path)), "export in place: the answer writes the tables")
     check(os.path.getmtime(spec_path) != stamp and os.path.isdir(os.path.join(workdir, "backup_before_pmagpy_directions")),
@@ -597,11 +615,15 @@ with sync_playwright() as p:
     pol_box.check()
     page.get_by_text(re.compile("present geographic north pole")).first.wait_for(timeout=30000)
     page.get_by_role("button", name="Write MagIC tables").click()
-    try:
-        page.get_by_role("button", name="Write the tables").wait_for(timeout=30000)
-        page.get_by_role("button", name="Write the tables").click()
-    except Exception:
-        pass
+    answer = page.get_by_role("button", name="Write the tables")
+    wrote = page.get_by_text(re.compile(re.escape(os.path.join(folder, "specimens.txt"))))
+    for _ in range(360):
+        if answer.count() or wrote.count():
+            break
+        page.wait_for_timeout(500)
+    if answer.count():
+        replace_all()
+        answer.first.click()
     check(wait_text(re.escape(os.path.join(folder, "specimens.txt"))) and os.path.exists(os.path.join(folder, "specimens.txt"))
           and os.path.exists(os.path.join(folder, "measurements.txt")),
           "an export to another folder writes with one click, with the companion tables")
