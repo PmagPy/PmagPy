@@ -2623,8 +2623,11 @@ def cit(dir_path=".", input_dir_path="", magfile="", user="", meas_file="measure
     if missing:
         message = '{} lists {} specimen file(s) that are not in {}: {}'.format(
             os.path.basename(magfile), len(missing), input_dir_path, ', '.join(missing))
-        print('-E- ' + message)
-        return False, message
+        if len(missing) == len(specimens):
+            print('-E- ' + message)
+            return False, message
+        print('-W- ' + message + '; they are left out')
+        specimens = [specimen for specimen in specimens if specimen not in missing]
     if norm == 'g':  # as cit_magic.py -n documents it
         norm = 'gm'
     for specimen in specimens:

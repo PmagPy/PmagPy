@@ -421,16 +421,27 @@ class TestCitNormalization:
 
 class TestCitMissingSpecimenFile:
 
-    def test_listed_specimen_file_missing_returns_error(self, tmp_path, tmp_cwd):
+    def test_listed_specimen_files_missing_are_left_out(self, tmp_path, tmp_cwd, capsys):
         in_dir = tmp_path / 'in'
         in_dir.mkdir()
         shutil.copy(os.path.join(MIT_7325B_DIR, '7325B.sam'), in_dir)
         shutil.copy(os.path.join(MIT_7325B_DIR, '7325B71'), in_dir)
         program_ran, message = convert.cit(input_dir_path=str(in_dir), magfile='7325B.sam')
+        assert program_ran is True, message
+        # every missing file is named in the warning, and the specimen with a file is converted
+        warning = capsys.readouterr().out
+        assert '8 specimen file(s)' in warning and 'left out' in warning
+        assert '7325B72' in warning and '7325B79' in warning and '7325B71,' not in warning
+        meas = pd.read_csv('measurements.txt', sep='\t', header=1)
+        assert set(meas['specimen']) == {'7325B71'}
+
+    def test_no_listed_specimen_file_returns_error(self, tmp_path, tmp_cwd):
+        in_dir = tmp_path / 'in'
+        in_dir.mkdir()
+        shutil.copy(os.path.join(MIT_7325B_DIR, '7325B.sam'), in_dir)
+        program_ran, message = convert.cit(input_dir_path=str(in_dir), magfile='7325B.sam')
         assert program_ran is False
-        # every missing file is named, and nothing is written
-        assert '8 specimen file(s)' in message
-        assert '7325B72' in message and '7325B79' in message and '7325B71,' not in message
+        assert '9 specimen file(s)' in message
         assert not os.path.exists('measurements.txt')
 
 
