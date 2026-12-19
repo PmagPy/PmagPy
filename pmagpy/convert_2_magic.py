@@ -2876,7 +2876,7 @@ def _geographic_to_specimen(dec, inc, azimuth, dip):
     return pmag.cart2dir([np.dot(axis, x) for axis in axes])[:2]
 
 
-def _cit_lsq_calculation(fit, measurements, specimen_direction, mad_tolerance=0.11, sense_tolerance=10.):
+def _cit_lsq_calculation(fit, measurements, specimen_direction, mad_tolerance=0.11, weak_sense=10.):
     """
     The calculation that gives a PaleoMag fit from its measurements, which the
     .LSQ file does not name, and the sense of a line.
@@ -2889,14 +2889,15 @@ def _cit_lsq_calculation(fit, measurements, specimen_direction, mad_tolerance=0.
     of the measurements, with their intensities, through the origin or their
     centre of mass.
 
-    A line is written from the origin toward the measurements, in the sense
-    pmag.domean gives it: along the vector sum of the measurements for an
-    anchored line, along the vector removed between the first and last
-    measurements for a free line. When PaleoMag stored the opposite sense, the
-    line is reversed and the note says so. When that vector is within
-    sense_tolerance degrees of perpendicular to the line (its component along
-    the line less than cos(80) = 17% of its length), the measurements do not
-    define the sense: the line is written as stored, and the note says so.
+    A line is always written from the origin toward the measurements, in the
+    sense pmag.domean gives it: the sense whose dot product is positive with
+    the vector sum of the measurements for an anchored line, and with the
+    vector removed between the first and last measurements for a free or
+    origin-including line. When PaleoMag stored the opposite sense, the line
+    is reversed and the note says so. When that vector is within weak_sense
+    degrees of perpendicular to the line (its component along the line less
+    than cos(80) = 17% of its length), the note also says that the
+    measurements only weakly define the sense, with the angle.
 
     Parameters
     ----------
@@ -2968,17 +2969,15 @@ def _cit_lsq_calculation(fit, measurements, specimen_direction, mad_tolerance=0.
         else:
             control, along = vectors[0] - vectors[-1], 'the vector removed between the first and last of them'
         sense = angle(pmag.cart2dir(control)[:2]) if np.any(control) else 90.
-        reverse = False
-        if abs(sense - 90.) <= sense_tolerance:
-            sense_note = ('the measurements do not define the sense of the line ({} is {:.1f} degrees from it); '
-                          'written in the sense PaleoMag stored').format(along, sense)
-        elif sense > 90.:
-            reverse = True
-            sense_note = ('PaleoMag stored the opposite sense; written from the origin toward the measurements '
-                          '(along {})').format(along)
-        else:
-            sense_note = ''
-        note = '; '.join(x for x in (note, sense_note) if x)
+        reverse = sense > 90.
+        sense_notes = []
+        if reverse:
+            sense_notes.append('PaleoMag stored the opposite sense; written from the origin toward the '
+                               'measurements (along {})'.format(along))
+        if abs(sense - 90.) <= weak_sense:
+            sense_notes.append('the measurements only weakly define the sense of the line ({} is {:.1f} degrees '
+                               'from it)'.format(along, min(sense, 180. - sense)))
+        note = '; '.join(x for x in [note] + sense_notes if x)
         return code, note, misfit, mad, reverse
     code = 'DE-BFP'
     if fit['type'] == 'P':
@@ -3022,7 +3021,7 @@ def _cit_lsq_rows(lsq_file, line_records, specimen_info, user=""):
     """
     fits, problems = _cit_lsq_read(lsq_file)
     file_name = os.path.basename(lsq_file)
-    rows, messages, not_reproduced, left_out, reversed_lines, undefined_sense = [], [], [], [], [], []
+    rows, messages, not_reproduced, left_out, reversed_lines, weak_sense = [], [], [], [], [], []
     if problems:
         messages.append('{} line(s) of {} not read: {}'.format(len(problems), file_name, '; '.join(problems[:3])))
     outside = sorted({fit['specimen'] for fit in fits if fit['specimen'] not in line_records})
@@ -3087,8 +3086,8 @@ def _cit_lsq_rows(lsq_file, line_records, specimen_info, user=""):
         if reverse:
             directions = [(dec + 180., -inc) for dec, inc in directions]
             reversed_lines.append('{} {}'.format(specimen, name))
-        elif 'do not define the sense' in note:
-            undefined_sense.append('{} {}'.format(specimen, name))
+        if 'only weakly define the sense' in note:
+            weak_sense.append('{} {}'.format(specimen, name))
         FitRec['dir_mad_anc' if fit_code == 'DE-BFL-A' else 'dir_mad_free'] = '%.1f' % fit['mad']
         FitRec['description'] = '; '.join(notes)
         # measurements between the first and last of a fit that it leaves out
@@ -3124,11 +3123,11 @@ def _cit_lsq_rows(lsq_file, line_records, specimen_info, user=""):
                         'are written from the origin toward them: {}{}'.format(
                             len(reversed_lines), file_name, ', '.join(reversed_lines[:5]),
                             ', ...' if len(reversed_lines) > 5 else ''))
-    if undefined_sense:
-        messages.append('{} line(s) of {} have a sense the measurements do not define, and are written in the '
-                        'sense PaleoMag stored: {}{}'.format(len(undefined_sense), file_name,
-                                                              ', '.join(undefined_sense[:5]),
-                                                              ', ...' if len(undefined_sense) > 5 else ''))
+    if weak_sense:
+        messages.append('{} line(s) of {} have a sense their measurements only weakly define (within 10 degrees '
+                        'of perpendicular; see their descriptions): {}{}'.format(
+                            len(weak_sense), file_name, ', '.join(weak_sense[:5]),
+                            ', ...' if len(weak_sense) > 5 else ''))
     if conflicts:
         messages.append('{} specimen(s) have measurements that one fit leaves out and another uses; they are '
                         'kept good: {}'.format(len(conflicts), ', '.join(conflicts[:5])))
@@ -3194,10 +3193,10 @@ def cit(dir_path=".", input_dir_path="", magfile="", user="", meas_file="measure
         measurements and the first and last of them as limits. The file does not say
         whether a line (L) is free or anchored: each is recalculated from its measurements
         and written as the line (DE-BFL, DE-BFL-A or DE-BFL-O) that reproduces it, or as a
-        free line with a note when none does. Lines are written from the origin toward the
-        measurements, as pmag.domean gives them (a line PaleoMag stored in the other sense
-        is reversed, and a line whose sense the measurements do not define is written as
-        stored, each with a note). Circles (C) and planes (P) are DE-BFP. The
+        free line with a note when none does. Lines are always written from the origin
+        toward the measurements, as pmag.domean gives them (a line PaleoMag stored in the
+        other sense is reversed with a note, and a note gives the angle when the
+        measurements only weakly define the sense). Circles (C) and planes (P) are DE-BFP. The
         measurements between the first and last of a fit that it leaves out are written
         with quality b, so that the fit can be made again from the measurements. Fits of
         specimens not in the .sam file are left out with a warning.
@@ -7339,10 +7338,12 @@ def iodp_samples(samp_file, output_samp_file=None, output_dir_path='.',
     fin.close()
     keys = file_input[0].replace('\n', '').split(',')
     keys = [key.strip('"').strip("'") for key in keys]
-    if "CSF-B Top (m)" in keys:
-        comp_depth_key = "CSF-B Top (m)"
-    elif "Top depth CSF-B (m)" in keys:
-        comp_depth_key = "Top depth CSF-B (m)"
+    comp_depth_key, warnings = iodp_composite_depth_key(keys)
+    for warning in warnings:
+        print('-W-', warning)
+    # in an export with a Depth Method column, Top Depth (m) is in the depth
+    # scale that column names for each sample
+    method_key = "Depth Method" if "Depth Method" in keys else ""
     # incorporate changes to LIMS data model, while maintaining backward
     # compatibility
     if "Top Depth (m)" in keys:
@@ -7419,13 +7420,17 @@ def iodp_samples(samp_file, output_samp_file=None, output_dir_path='.',
                 SampRec[citation_name] = "This study"
                 SampRec[dip] = "0"
                 SampRec[azimuth] = "0"
-                SampRec[core_depth] = ODPRec[depth_key]
+                if method_key and 'CCSF' in ODPRec[method_key].upper():
+                    SampRec[core_depth] = ""
+                    SampRec[composite_depth] = ODPRec[depth_key]
+                else:
+                    SampRec[core_depth] = ODPRec[depth_key]
                 if ODPRec[volume_key] != "":
                     SampRec['sample_volume'] = str(
                         float(ODPRec[volume_key]) * 1e-6)
                 else:
                     SampRec['sample_volume'] = '1'
-                if comp_depth_key != "":
+                if comp_depth_key != "" and ODPRec[comp_depth_key] != "":
                     SampRec[composite_depth] = ODPRec[comp_depth_key]
                 date = ""
                 if date_key:
@@ -7732,7 +7737,9 @@ def iodp_samples_csv(lims_sample_file, spec_file='specimens.txt',samp_file="samp
     loc_file : str
         output locations.txt name
     comp_depth_key : str
-        if not "", there is a composite depth model, for example 'Top depth CSF-B (m)'
+        column of the composite depth (CCSF), default "": the CCSF column of
+        the file, if it has one (see iodp_composite_depth_key). core_depth is
+        CSF-A, and CSF-A or CSF-B is never written to composite_depth.
     lat : float
         latitude of hole location
     lon : float
@@ -7850,6 +7857,9 @@ def iodp_samples_csv(lims_sample_file, spec_file='specimens.txt',samp_file="samp
     sites_df['method_codes']='FS-C-DRILL-IODP'
     sites_df['location']=holes
     sites_df['citations']="This study"
+    comp_depth_key, warnings = iodp_composite_depth_key(iodp_sample_data.columns, comp_depth_key)
+    for warning in warnings:
+        print('-W-', warning)
     if comp_depth_key: sites_df['composite_depth']=iodp_sample_data[comp_depth_key]
     # now do the samples
 
@@ -7919,7 +7929,9 @@ def iodp_samples_srm(df, spec_file='specimens.txt',samp_file="samples.txt",site_
     site_file : str
         output sites.txt file name
     comp_depth_key : str
-        if not "", there is a composite depth model, for example 'Depth CSF-B (m)'
+        column of the composite depth (CCSF), default "": the CCSF column of
+        the file, if it has one (see iodp_composite_depth_key). core_depth is
+        CSF-A, and CSF-A or CSF-B is never written to composite_depth.
     lat : float
         latitude of hole location
     lon : float
@@ -7978,10 +7990,11 @@ def iodp_samples_srm(df, spec_file='specimens.txt',samp_file="samples.txt",site_
     sites_df['method_codes']='FS-C-DRILL-IODP'
     sites_df['location']=holes[0]
     sites_df['citations']="This study"
-    if comp_depth_key in df.columns:
+    comp_depth_key, warnings = iodp_composite_depth_key(df.columns, comp_depth_key)
+    for warning in warnings:
+        print('-W-', warning)
+    if comp_depth_key:
         sites_df['composite_depth']=df[comp_depth_key]
-    elif comp_depth_key:
-        print('-W- no column {}; the composite depths are left out'.format(comp_depth_key))
     # now do the samples
 
     samples_df['method_codes']='FS-C-DRILL-IODP:SP-SS-C:SO-V' # could put in sampling tool...
@@ -8018,7 +8031,7 @@ def iodp_samples_srm(df, spec_file='specimens.txt',samp_file="samples.txt",site_
 
     return holes[0],specimens
 
-def iodp_srm_lore(srm_file, dir_path=".", input_dir_path="",noave=False,comp_depth_key='Depth CSF-B (m)',\
+def iodp_srm_lore(srm_file, dir_path=".", input_dir_path="",noave=False,comp_depth_key="",\
                   meas_file="srm_arch_measurements.txt", spec_file="srm_arch_specimens.txt",\
                   samp_file='srm_arch_samples.txt',site_file='srm_arch_sites.txt',lat="",lon=""):
     """
@@ -8049,6 +8062,10 @@ def iodp_srm_lore(srm_file, dir_path=".", input_dir_path="",noave=False,comp_dep
         sites file name as output file - these are not already in the samples table
     noave : Boolean
         if False, average replicate measurements
+    comp_depth_key : str
+        column of the composite depth (CCSF), default "": the CCSF column of
+        the file, if it has one (see iodp_composite_depth_key). core_depth is
+        the depth CSF-A, and CSF-A or CSF-B is never written to composite_depth.
 
     Returns
     --------
@@ -8169,12 +8186,61 @@ def iodp_header_label(label):
     return label.replace('(Am^2)', '(Am\u00b2)')
 
 
+def iodp_composite_depth_key(columns, comp_depth_key=""):
+    """
+    The column of an IODP file that holds the composite depth (MagIC
+    composite_depth).
+
+    In the IODP depth scales (IODP Depth Scales Terminology, version 2.0,
+    IODP-MI, April 2011) CSF-A and CSF-B are core depths below seafloor of a
+    single hole: CSF-A places each core from the top of its cored interval and
+    allows overlap, CSF-B compresses cores with recovery above 100% into their
+    cored interval. CCSF (core composite depth below seafloor) is the scale
+    built by correlating the cores of adjacent holes, the composite depth
+    that MagIC composite_depth holds; expeditions name its variants CCSF-A,
+    CCSF-D and so on. core_depth is CSF-A, and a CSF-A or CSF-B column is
+    never taken as the composite depth.
+
+    Args:
+        columns (list of str): column labels of the file
+        comp_depth_key (str): the column to use, default "": the first column
+            with CCSF in its label (a top depth where the file gives top and
+            bottom depths). A CSF-A or CSF-B column, or a column the file does
+            not have, is set aside with a warning and the CCSF column of the
+            file, if any, is used.
+
+    Returns:
+        tuple: (the column, "" if the file has no composite depth; a list of
+        warnings)
+    """
+    columns = [str(col).strip('"').strip("'") for col in columns]
+    warnings = []
+    if comp_depth_key:
+        if re.search(r'(?<!C)CSF-[AB]\b', comp_depth_key):
+            warnings.append('{} is a core depth of a single hole (CSF-A or CSF-B), not a composite depth; '
+                            'composite_depth is taken from a CCSF column, if the file has one'.format(comp_depth_key))
+        elif comp_depth_key in columns:
+            return comp_depth_key, warnings
+        else:
+            warnings.append('no column {}; composite_depth is taken from a CCSF column, if the file has '
+                            'one'.format(comp_depth_key))
+    candidates = [col for col in columns if 'CCSF' in col.upper() and not re.search(r'\bbot', col, re.I)]
+    tops = [col for col in candidates if re.search(r'\btop', col, re.I)]
+    candidates = tops or candidates
+    if not candidates:
+        return "", warnings
+    if len(candidates) > 1:
+        warnings.append('composite_depth is from {}; the file also has {} (choose another with '
+                        'comp_depth_key)'.format(candidates[0], ', '.join(candidates[1:])))
+    return candidates[0], warnings
+
+
 ### IODP_srm_magic conversion (old)
 
 def iodp_srm(csv_file="", dir_path=".", input_dir_path="",
              meas_file="measurements.txt", spec_file="specimens.txt",
              samp_file="samples.txt", site_file="sites.txt", loc_file="locations.txt",
-             lat="", lon="", noave=0):
+             lat="", lon="", noave=0, comp_depth_key=""):
 
     """
     Converts IODP LIMS and LORE SRM archive half sample format files
@@ -8187,7 +8253,8 @@ def iodp_srm(csv_file="", dir_path=".", input_dir_path="",
 
     Where the file gives the depth of each interval (Depth CSF-A (m)), the
     interval is the specimen, the sample and the site, and the site has that
-    depth (core_depth), as iodp_srm_lore writes a LORE file. In a file without
+    depth (core_depth), as iodp_srm_lore writes a LORE file, and the composite
+    depth (composite_depth) where the file has a CCSF column. In a file without
     depths the samples are cores and the sites are holes.
 
     Parameters
@@ -8215,6 +8282,10 @@ def iodp_srm(csv_file="", dir_path=".", input_dir_path="",
         longitude, default ""
     noave : bool
        do not average duplicate measurements, default False (so by default, DO average)
+    comp_depth_key : str
+        column of the composite depth (CCSF), default "": the CCSF column of
+        the file, if it has one (see iodp_composite_depth_key). CSF-A or CSF-B
+        is never written to composite_depth.
 
     Returns
     --------
@@ -8299,6 +8370,9 @@ def iodp_srm(csv_file="", dir_path=".", input_dir_path="",
                 return False, "couldn't find interval or offset amount in " + f
             # the depth of each interval, where the file has it
             depth_key = next((k for k in keys if k.startswith("Depth CSF-A")), "")
+            comp_key, warnings = iodp_composite_depth_key(keys, comp_depth_key)
+            for warning in warnings:
+                print('-W-', warning)
             if "Demag level (mT)" in keys:
                 demag_key = "Demag level (mT)"
             elif "Demag Level (mT)" in keys:
@@ -8437,7 +8511,8 @@ def iodp_srm(csv_file="", dir_path=".", input_dir_path="",
                     '-'+InRec['Core']+InRec[core_type]
                 site = expedition+'-'+location
                 core_depth = InRec.get(depth_key, "") if depth_key else ""
-                if core_depth != "":
+                composite = InRec.get(comp_key, "") if comp_key else ""
+                if core_depth != "" or composite != "":
                     # a site with its depth for each interval, as iodp_srm_lore writes them
                     sample, site = specimen, specimen
 
@@ -8474,6 +8549,8 @@ def iodp_srm(csv_file="", dir_path=".", input_dir_path="",
                     SiteRec['lon'] = lon
                     if core_depth != "":
                         SiteRec['core_depth'] = core_depth
+                    if composite != "":
+                        SiteRec['composite_depth'] = composite
                     SiteRecs.append(SiteRec)
                 if location != "" and location not in locations:
                     locations.add(location)

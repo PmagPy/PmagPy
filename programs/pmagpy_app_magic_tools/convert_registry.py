@@ -2306,8 +2306,9 @@ _add(Format(
 _add(Format(
     "iodp_samples", "IODP samples (LIMS)", convert.iodp_samples_csv,
     fields=(Field("comp_depth_key", "text", "Composite depth column",
-                  "A composite depth (CCSF) column of the file, if it has one; CSF-B is a core depth scale, not a "
-                  "composite one. Leave blank otherwise."),
+                  "Blank: the CCSF (composite depth) column of the file, if it has one. Name another CCSF column "
+                  "here if there are several. CSF-A is the core depth; CSF-A and CSF-B are never taken as "
+                  "composite depth."),
             LAT, LON,
             Field("exp_name", "text", "Expedition", "For the locations table."),
             Field("exp_desc", "text", "Expedition description", ""),
@@ -2322,9 +2323,9 @@ _add(Format(
 _add(Format(
     "iodp_srm", "IODP SRM section (LORE)", convert.iodp_srm_lore,
     fields=(Field("comp_depth_key", "text", "Composite depth column",
-                  "A composite depth (CCSF) column of the file, if it has one; leave blank otherwise."), LAT, LON, NOAVE),
-    # passed even when blank: iodp_srm_lore's own default is the CSF-B column
-    prepare=lambda values: {"comp_depth_key": values.get("comp_depth_key") or ""},
+                  "Blank: the CCSF (composite depth) column of the file, if it has one. Name another CCSF column "
+                  "here if there are several. CSF-A is the core depth; CSF-A and CSF-B are never taken as "
+                  "composite depth."), LAT, LON, NOAVE),
     file_kw="srm_file",
     outputs={"measurements": "meas_file", "specimens": "spec_file", "samples": "samp_file", "sites": "site_file"},
     extensions=(".csv",),
@@ -2372,15 +2373,18 @@ _add(Format(
 
 _add(Format(
     "iodp_srm_lims", "IODP SRM (Janus, older LIMS)", convert.iodp_srm,
-    fields=(LAT, LON, NOAVE),
+    fields=(Field("comp_depth_key", "text", "Composite depth column",
+                  "Blank: the CCSF (composite depth) column of the file, if it has one. CSF-A is the core depth; "
+                  "CSF-A and CSF-B are never taken as composite depth."), LAT, LON, NOAVE),
     file_kw="csv_file",
     extensions=(".csv",),
     examples=(("iodp_srm_magic/IODP_Janus_312_U1256.csv", {}),
               ("iodp_srm_magic/IODP_LIMS_SRMdiscrete_344_1414A.csv", {}),
               ("../iodp_magic/Zenodo_352/352-U1439C-SRM-SECT_19R-3.csv", {})),
     notes="Section-half and discrete exports with a Demag level (mT) column and background & tray corrected "
-          "directions. Creates specimens (one per interval or cube), samples (cores) and sites (holes) without "
-          "depths. The volume is the one LIMS used (raw moment / raw intensity)."))
+          "directions. Where the file gives Depth CSF-A, each interval is its own specimen, sample and site, with "
+          "core_depth (and composite_depth from a CCSF column); otherwise samples are cores and sites holes, "
+          "without depths. The volume is the one LIMS used (raw moment / raw intensity)."))
 
 
 # ----- Kappabridge exports: anisotropy of susceptibility, opened by the Anisotropy app ---------------
@@ -2448,20 +2452,44 @@ ORIENT_CON = Field("or_con", "choice", "Orientation convention",
                                          ("5", "AzDip: azimuth; dip = dip − 90"),
                                          ("6", "azimuth − 90; dip = 90 − hade"),
                                          ("8", "azimuth − 180; dip = 90 − hade")))
-DEC_CORRECTION_CON = Field("dec_correction_con", "choice", "Magnetic declination",
-                           "How the compass azimuths are corrected to true north.", default="1",
-                           choices=(("1", "IGRF at each site's latitude, longitude and date"),
-                                    ("2", "a correction I supply (below)"),
-                                    ("3", "already corrected in the file"),
-                                    ("4", "correct mag_azimuth but not bedding_dip_direction")))
-DEC_CORRECTION = Field("dec_correction", "float", "Declination correction (°)",
-                       "Added to every azimuth when the declination choice is 'a correction I supply'.", default=0)
-BED_CORRECTION = Field("bed_correction", "bool", "Correct bedding for declination",
-                       "Apply the declination correction to bedding_dip_direction as well.", default=True)
+AZIMUTH_DECLINATION = Field("azimuth_declination", "choice", "Declination correction of the sample azimuths",
+                            "Added to the magnetic compass azimuths (mag_azimuth, mag_az_bs) to give true north.",
+                            default="igrf",
+                            choices=(("igrf", "IGRF declination at each sample's latitude, longitude and date"),
+                                     ("value", "the declination I give below"),
+                                     ("none", "none: the azimuths are already corrected to true north")))
+AZIMUTH_DECLINATION_VALUE = Field("azimuth_declination_value", "float", "Azimuth declination (°)",
+                                  "East positive. Used when the azimuth correction is 'the declination I give'.")
+BEDDING_DECLINATION = Field("bedding_declination", "choice", "Declination correction of the bedding",
+                            "Added to the bedding dip directions (bedding_dip_direction) to give true north.",
+                            default="igrf",
+                            choices=(("igrf", "IGRF declination at each sample's latitude, longitude and date"),
+                                     ("value", "the declination I give below"),
+                                     ("none", "none: the dip directions are already corrected to true north")))
+BEDDING_DECLINATION_VALUE = Field("bedding_declination_value", "float", "Bedding declination (°)",
+                                  "East positive. Used when the bedding correction is 'the declination I give'.")
 HOURS_FROM_GMT = Field("hours_from_gmt", "float", "Hours from GMT",
                        "Subtracted from the notebook times (hh:mm) to get GMT, for sun compass azimuths.", default=0)
 AVERAGE_BEDDING = Field("average_bedding", "bool", "Average the bedding",
                         "Assign the Fisher mean of the bedding poles in the file to every sample.", default=False)
+
+
+def _orient_declinations(path: str, values: dict, kwargs: dict) -> dict:
+    """The two declination corrections of ``orientation_magic``: ``igrf``, ``none``, or the value given for
+    'the declination I give'; a choice of a value with none given is not converted."""
+    kwargs = dict(kwargs)
+    for name, label in (("azimuth_declination", "azimuth"), ("bedding_declination", "bedding")):
+        choice = values.get(name)
+        choice = "igrf" if _blank(choice) else choice
+        if choice == "value":
+            value = values.get(name + "_value")
+            if _blank(value):
+                raise NotConverted(f"The {label} declination correction is 'the declination I give', but no "
+                                   f"declination is given.")
+            kwargs[name] = float(value)
+        else:
+            kwargs[name] = choice
+    return kwargs
 
 
 def _azdip_naming(values: dict) -> dict:
@@ -2475,10 +2503,12 @@ def _azdip_naming(values: dict) -> dict:
 
 _add(Format(
     "orient", "Orientation file (field notebook)", Deferred("pmagpy.ipmag", "orientation_magic"),
-    fields=(ORIENT_CON, DEC_CORRECTION_CON, DEC_CORRECTION, BED_CORRECTION, SAMP_CON, HOURS_FROM_GMT,
+    fields=(ORIENT_CON, AZIMUTH_DECLINATION, AZIMUTH_DECLINATION_VALUE, BEDDING_DECLINATION,
+            BEDDING_DECLINATION_VALUE, SAMP_CON, HOURS_FROM_GMT,
             GMETHS,
             AVERAGE_BEDDING),
     kwargs={"gmeths": "method_codes"},
+    prepare_file=_orient_declinations,
     file_kw="orient_file", output_dir_kw="output_dir_path",
     outputs={"samples": "samp_file", "sites": "site_file"},
     replaces=("samples", "sites"),

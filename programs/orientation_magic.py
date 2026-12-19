@@ -22,9 +22,17 @@ def main():
         -Fsi FILE: specify output site location file, default is: sites.txt
         -app  append/update these data in existing samples.txt, sites.txt files
         -ocn OCON:  specify orientation convention, default is #1 below
-        -dcn DCON [DEC]: specify declination convention, default is #1 below
+        -azdec DEC: declination correction of the sample azimuths (mag_azimuth):
+            igrf: the IGRF declination at the sample's lat, long and date [default]
+            a number: that declination in degrees (east positive, e.g. 12.5 or -3)
+            none: the azimuths are already corrected to true north
+        -beddec DEC: declination correction of the bedding dip directions
+            (bedding_dip_direction): igrf [default], a number or none, as -azdec
+        -dcn DCON [DEC]: older declination convention, default is #1 below; -azdec
+            and -beddec, where given, replace what it gives for each
             if DCON = 2, you must supply the declination correction
         -BCN don't correct bedding_dip_dir for magnetic declination -already corrected
+            (the same as -beddec none)
         -ncn NCON:  specify naming convention: default is #1 below
         -a: averages all bedding poles and uses average for all samples: default is NO
         -gmt HRS:  specify hours to subtract from local time to get GMT: default is 0
@@ -59,11 +67,15 @@ def main():
             [7] all others you will have to either customize your
                 self or e-mail ltauxe@ucsd.edu for help.
 
-         Magnetic declination convention:
-            [1] Use the IGRF value at the lat/long and date supplied [default]
-            [2] Will supply declination correction
-            [3] mag_az is already corrected in file
-            [4] Correct mag_az but not bedding_dip_dir
+         Magnetic declination convention (-dcn):
+            [1] Use the IGRF value at the lat/long and date supplied, for the azimuths
+                and the bedding [default] (-azdec igrf -beddec igrf)
+            [2] Will supply declination correction, for the azimuths and the bedding
+                (-azdec DEC -beddec DEC)
+            [3] mag_az and bedding_dip_dir are already corrected in file
+                (-azdec none -beddec none)
+            [4] Correct mag_az but not bedding_dip_dir: with DEC, or else the IGRF
+                value (-azdec DEC or igrf, -beddec none)
 
          Sample naming convention:
             [1] XXXXY: where XXXX is an arbitrary length site designation and Y
@@ -81,7 +93,15 @@ def main():
             output saved in samples.txt and sites.txt
             - this will overwrite any existing files
     """
-    args = sys.argv
+    args = list(sys.argv)
+    # the two declination choices are read here, so that a negative value is not
+    # taken for an option
+    declinations = {}
+    for flag in ('-azdec', '-beddec'):
+        if flag in args:
+            ind = args.index(flag)
+            declinations[flag] = args[ind + 1]
+            del args[ind:ind + 2]
     if "-h" in args:
         print(main.__doc__)
         sys.exit()
@@ -114,7 +134,9 @@ def main():
         else:
             dec_correction = 0
 
-        ipmag.orientation_magic(or_con, dec_correction_con, dec_correction, bed_correction, samp_con, hours_from_gmt, method_codes, average_bedding, orient_file, samp_file, site_file, output_dir_path, input_dir_path, append, data_model)
+        ipmag.orientation_magic(or_con, dec_correction_con, dec_correction, bed_correction, samp_con, hours_from_gmt, method_codes, average_bedding, orient_file, samp_file, site_file, output_dir_path, input_dir_path, append, data_model,
+                                azimuth_declination=declinations.get('-azdec'),
+                                bedding_declination=declinations.get('-beddec'))
 
 
 if __name__ == "__main__":

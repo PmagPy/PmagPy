@@ -181,3 +181,79 @@ class TestOrientationMagicDeclination:
         igrf = ipmag.igrf([2015 + 184.5 / 365, 0, 45.0, 267.0])[0]
         assert corrected['azimuth_dec_correction'].iloc[0] == pytest.approx(igrf, abs=0.05)
         assert set(samples['bed_dip_direction']) == {12}
+
+
+class TestOrientationMagicDeclinationChoices:
+    """
+    The declination corrections of the azimuths and of the bedding, chosen
+    separately: the IGRF declination at the sample (16.07 degrees E at 47.6 N,
+    122.3 W on 4 July 2015), a value given (7.5), or none; and the older
+    dec_correction_con conventions mapped onto them.
+    """
+
+    NOTEBOOK = ("tab\tTestLoc\n"
+                "sample_name\tmag_azimuth\tfield_dip\tdate\tlat\tlong\tbedding_dip_direction\t"
+                "bedding_dip\tsample_lithology\tsample_type\tsample_class\n"
+                "ab01a\t258\t38\t7/04/15\t47.6\t-122.3\t350\t4\tbasalt\tlava flow\tigneous\n")
+    IGRF = 16.07
+    # the azimuth of the SO-CMD-NORTH record (None: none written) and the bedding dip direction
+    AZIMUTH = {'igrf': 274.1, 7.5: 265.5, 'none': None}
+    BEDDING = {'igrf': 6.1, 7.5: 357.5, 'none': 350.0}
+
+    def convert(self, tmp_path, **kwargs):
+        import pandas as pd
+        (tmp_path / 'orient.txt').write_text(self.NOTEBOOK)
+        ipmag.orientation_magic(or_con=1, orient_file=str(tmp_path / 'orient.txt'),
+                                output_dir_path=str(tmp_path), **kwargs)
+        samples = pd.read_csv(tmp_path / 'samples.txt', sep='\t', header=1)
+        corrected = samples[samples['method_codes'].str.contains('SO-CMD-NORTH')]
+        return samples, corrected
+
+    def check(self, samples, corrected, azimuth, bedding):
+        measured = samples[~samples['method_codes'].str.contains('SO-CMD-NORTH')]
+        assert list(measured['azimuth']) == [258]
+        if self.AZIMUTH[azimuth] is None:
+            assert len(corrected) == 0
+        else:
+            assert list(corrected['azimuth']) == [self.AZIMUTH[azimuth]]
+            correction = self.IGRF if azimuth == 'igrf' else azimuth
+            assert corrected['azimuth_dec_correction'].iloc[0] == pytest.approx(correction, abs=0.05)
+            assert ('from IGRF' if azimuth == 'igrf' else 'supplied by user') in corrected['description'].iloc[0]
+        assert set(samples['bed_dip_direction']) == {self.BEDDING[bedding]}
+        descriptions = samples['description'].fillna('')
+        if bedding == 'none':
+            assert not descriptions.str.contains('Bedding dip direction corrected').any()
+        else:
+            assert descriptions.str.contains('Bedding dip direction corrected for declination ({:.1f}, {})'.format(
+                self.IGRF if bedding == 'igrf' else bedding, 'IGRF' if bedding == 'igrf' else 'supplied by user'),
+                regex=False).all()
+
+    def test_igrf_value(self):
+        assert ipmag.igrf([2015 + 184.5 / 365, 0, 47.6, -122.3])[0] == pytest.approx(self.IGRF, abs=0.005)
+
+    @pytest.mark.parametrize('azimuth', ['igrf', 7.5, 'none'])
+    @pytest.mark.parametrize('bedding', ['igrf', 7.5, 'none'])
+    def test_each_combination(self, tmp_path, azimuth, bedding):
+        samples, corrected = self.convert(tmp_path, azimuth_declination=azimuth, bedding_declination=bedding)
+        self.check(samples, corrected, azimuth, bedding)
+
+    @pytest.mark.parametrize('kwargs, azimuth, bedding', [
+        (dict(), 'igrf', 'igrf'),
+        (dict(dec_correction_con=1), 'igrf', 'igrf'),
+        (dict(dec_correction_con=2, dec_correction=7.5), 7.5, 7.5),
+        (dict(dec_correction_con=3, dec_correction=7.5), 'none', 'none'),
+        (dict(dec_correction_con=4, dec_correction=7.5), 7.5, 'none'),
+        (dict(dec_correction_con=4), 'igrf', 'none'),
+        (dict(dec_correction_con=1, bed_correction=False), 'igrf', 'none'),
+        # a choice given replaces the one of the convention, for that correction only
+        (dict(dec_correction_con=3, azimuth_declination='igrf'), 'igrf', 'none'),
+        (dict(dec_correction_con=4, bedding_declination='7.5'), 'igrf', 7.5),
+        (dict(dec_correction_con=1, bed_correction=False, bedding_declination='IGRF'), 'igrf', 'igrf'),
+    ])
+    def test_older_conventions(self, tmp_path, kwargs, azimuth, bedding):
+        samples, corrected = self.convert(tmp_path, **kwargs)
+        self.check(samples, corrected, azimuth, bedding)
+
+    def test_not_a_declination(self, tmp_path):
+        with pytest.raises(ValueError, match='bedding_declination'):
+            self.convert(tmp_path, bedding_declination='magnetic')

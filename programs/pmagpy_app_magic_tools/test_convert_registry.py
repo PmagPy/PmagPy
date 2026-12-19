@@ -102,6 +102,8 @@ def test_every_field_keyword_exists_or_is_prepared():
         for f in fmt.fields:
             if fmt.prepare and f.name.endswith(("_how", "_n")):
                 continue
+            if fmt.prepare_file and f.name.endswith("_value"):
+                continue
             assert fmt.keyword(f.name) in params, f"{fmt.key}: {f.name} → {fmt.keyword(f.name)}"
         for kw in fmt.outputs.values():
             assert kw is None or kw in params, f"{fmt.key}: output keyword {kw}"
@@ -824,6 +826,35 @@ class TestFieldNotebook:
         sites = read_table(tmp_path / "sites.txt")
         assert sites["site"].tolist() == ["mc123", "mc137"] and (sites["location"] == "McMurdo").all()
 
+    @pytest.mark.parametrize("values, azimuth, bedding", [
+        # mc123a: mag_azimuth 258, bedding dip direction 12, 15 January 2004 at 78.25 S, 163.73 E
+        ({}, "igrf", "igrf"),
+        ({"azimuth_declination": "value", "azimuth_declination_value": 10, "bedding_declination": "none"}, 268.0, 12.0),
+        ({"azimuth_declination": "none", "bedding_declination": "value", "bedding_declination_value": "-5"}, None, 7.0),
+        ({"azimuth_declination": "igrf", "bedding_declination": "none"}, "igrf", 12.0),
+    ])
+    def test_orient_declination_choices(self, tmp_path, values, azimuth, bedding):
+        """the form's two declination choices reach orientation_magic, each on its own"""
+        from pmagpy import ipmag
+        igrf = ipmag.igrf([2004 + 14.5 / 366, 0, -78.25435, 163.72913])[0]
+        result = reg.convert_files(reg.FORMATS["orient"], [example_path("../orientation_magic/orient_example.txt")],
+                                   dict(values, gmeths="FS-FD"), str(tmp_path))
+        assert result.ok, result.log
+        mc123a = read_table(tmp_path / "samples.txt").set_index("sample").loc["mc123a"]
+        north = mc123a[mc123a["method_codes"] == "FS-FD:SO-CMD-NORTH"]
+        if azimuth is None:
+            assert len(north) == 0
+        else:
+            expected = (258 + igrf) % 360 if azimuth == "igrf" else azimuth
+            assert float(north["azimuth"].iloc[0]) == pytest.approx(expected, abs=0.051)
+        expected = (12 + igrf) % 360 if bedding == "igrf" else bedding
+        assert {round(float(d), 1) for d in mc123a["bed_dip_direction"]} == {round(expected, 1)}
+
+    def test_orient_declination_value_missing(self, tmp_path):
+        result = reg.convert_files(reg.FORMATS["orient"], [example_path("../orientation_magic/orient_example.txt")],
+                                   {"gmeths": "FS-FD", "bedding_declination": "value"}, str(tmp_path))
+        assert not result.ok and "bedding declination" in result.message
+
     def test_azdip_naming_splits_the_z_count(self):
         assert reg._azdip_naming({"samp_con": "4-2"}) == {"samp_con": "4", "Z": 2}
         assert reg._azdip_naming({"samp_con": "1"}) == {"samp_con": "1", "Z": 1}
@@ -1038,7 +1069,7 @@ class TestConverterOptions:
         for key in ("sio", "huji", "generic", "2g_bin"):
             fields = {f.name: f for f in reg.FORMATS[key].fields}
             assert fields["phi"].default is None and fields["theta"].default is None
-        for key in ("iodp_samples", "iodp_srm"):
+        for key in ("iodp_samples", "iodp_srm", "iodp_srm_lims"):
             fields = {f.name: f for f in reg.FORMATS[key].fields}
             assert not fields["comp_depth_key"].default
         fields = {f.name: f for f in reg.FORMATS["iodp_samples"].fields}
