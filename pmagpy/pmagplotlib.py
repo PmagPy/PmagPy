@@ -763,7 +763,7 @@ def _zij_fit_ends(treatments, XYZ, fit, angle):
         raise ValueError("no good step with treatment measurement_step_max = "
                          "{} at or after measurement_step_min = {}".format(
                              fit['measurement_step_max'], fit['measurement_step_min']))
-    steps = XYZ[start:start + ends[0] + 1]
+    steps = XYZ[start:start + ends[-1] + 1]
     # a point on the line: the origin for anchored lines and for means,
     # otherwise the center of mass of the steps of the fit
     if calculation_type in ('DE-BFL-A', 'DE-FM', 'DE-VM'):
