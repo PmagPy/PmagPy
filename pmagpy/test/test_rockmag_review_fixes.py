@@ -144,7 +144,7 @@ class TestSpecimensTableWriters:
         out = rmag.add_curie_estimates_to_specimens_table(out, 'sp1-LP-MST-1', estimates, method='inflection')
         assert out.loc[0, 'critical_temp'] == 117.9 and out.loc[0, 'critical_temp_type'] == 'Verwey'
         assert len(out) == 3
-        assert list(out.loc[1:, 'method_codes']) == ['LP-MST:SM-1DMAX', 'LP-MST:SM-2DMAX']
+        assert list(out.loc[1:, 'method_codes']) == ['LP-MST:LP-MW:SM-1DMAX', 'LP-MST:LP-MW:SM-2DMAX']
         assert (out.loc[1:, 'critical_temp_type'] == 'Curie').all()
         inflection = estimates.set_index(['method', 'branch']).loc[('inflection', 'heating'), 'curie_temp']
         assert out.loc[1, 'critical_temp'] == pytest.approx(inflection + 273.15)
@@ -165,7 +165,7 @@ class TestSpecimensTableWriters:
         out = rmag.add_curie_estimates_to_specimens_table(_one_row_table(), 'sp1-LP-X-T-1', estimates,
                                                           method='inverse_susceptibility')
         new = out.iloc[1]
-        assert pd.isna(new['critical_temp']) and new['method_codes'] == 'LP-X-T:SM-EXT-LIN'
+        assert pd.isna(new['critical_temp']) and new['method_codes'] == 'LP-X-T:LP-MW:SM-EXT-LIN'
         _, record = rmag.parse_specimen_description(new['description'])
         assert record['curie_weiss_theta_K'] == pytest.approx(theta + 273.15, abs=0.01)
 
