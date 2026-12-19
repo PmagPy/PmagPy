@@ -511,6 +511,22 @@ class TestDownloadFromMagic:
 class TestConvert:
     """The Convert page on real example files: the page guesses, the analyst confirms, the tables land."""
 
+    def test_a_folder_opened_for_conversion_builds_the_form_once(self, tmp_path, monkeypatch):
+        """The start page's "Convert measurement files": the folder is loaded, then the page turned to Convert.
+        Each step refreshes the page in one held batch, and a batch that built the form twice sent the
+        browser changes to widgets it never received, which left the page dead."""
+        from pmagpy_panel.forms import Form
+        session = home.HubSession()
+        body = app.build_body(session)
+        built = []
+        real = Form.set_fields
+        monkeypatch.setattr(Form, "set_fields", lambda self, *a, **k: (built.append(1), real(self, *a, **k))[1])
+        session.load(cit_only(tmp_path))                     # the directory watchers: one refresh
+        assert len(built) == 1
+        body.turn_to("convert")                              # and the page turned: one more
+        assert len(built) == 2
+        assert body.convert.format.value == "cit" and body.convert.files.value == ["PI47-.sam"]
+
     def test_home_offers_convert_as_the_next_step_for_lab_files(self, tmp_path):
         session = home.HubSession(cit_only(tmp_path))
         view = home.HomeView(session)

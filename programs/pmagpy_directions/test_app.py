@@ -670,32 +670,38 @@ class TestSpecimenView:
 
     def test_the_plots_take_the_windows_height_unless_one_was_chosen(self, tmp_path):
         """The height the browser measures (room left for the fits) is used and not remembered;
-        a height the analyst drags to is remembered and wins over the window's."""
+        a height the analyst drags to is remembered and wins over the window's, within the window."""
         import json
         from pmagpy_directions.views import SpecimenView, LAYOUT_FILE
         if os.path.exists(LAYOUT_FILE):
             os.remove(LAYOUT_FILE)
         s = Session(_DMAG, output_dir=str(tmp_path))
         view = SpecimenView(s)
-        assert view.plot_size.room_below == SpecimenView.ROOM_BELOW > 0
-        view.plot_size.window_value = 350                    # a laptop's window
+        below = SpecimenView.HANDLE + SpecimenView.ROOM_BELOW
+
+        def window(plots):                                   # the window measured, room for `plots` px of plots
+            view.room.room = plots + below
+        window(350)                                          # a laptop's window
         assert view.canvas.height == view.plot_size.value == view.plot_size.default_value == 350
         view.canvas.width_px = 1000                          # the browser lays it out
         assert not os.path.exists(LAYOUT_FILE)               # the default tree, the window's height: nothing to keep
         lo, hi = SpecimenView.WINDOW_HEIGHTS
-        view.plot_size.window_value = 5000                   # a tall window: kept within reason
+        window(5000)                                         # a tall window: kept within reason
         assert view.canvas.height == hi
-        view.plot_size.window_value = 10
+        window(10)
         assert view.canvas.height == lo
+        window(700)                                          # resized again: followed
+        assert view.canvas.height == 700
 
         view.plot_size.value = 600                           # dragged: chosen, and remembered
         assert view.canvas.height == 600
-        view.plot_size.window_value = 350
+        window(650)
         assert view.canvas.height == 600
+        window(350)                                          # a smaller window: the handle stays in it
+        assert view.canvas.height == view.plot_size.maximum == 350 + below - SpecimenView.HANDLE - 40
         again = SpecimenView(s)
-        assert again.canvas.height == 600
-        again.plot_size.window_value = 350
-        assert again.canvas.height == 600
+        assert again.canvas.height == view.canvas.height
+        again.room.room = 350 + below
         again._reset_layout()                                # Reset layout: the window's height again
         assert again.canvas.height == 350
         with open(LAYOUT_FILE) as fh:
@@ -714,6 +720,7 @@ class TestSpecimenView:
         objects = list(main.objects)
         # under the fits table: the note on a blank MAD (hidden unless needed), then the means
         assert objects.index(view.mad_note) == objects.index(view.comp_table) + 1
+        assert objects.index(view.repeat_note) == objects.index(view.comp_table) - 1
         assert objects.index(view.levels.canvas) == objects.index(view.comp_table) + 2
         assert view.levels.canvas.titles == [view.LEVELS]
         view.levels.canvas.width_px = 900
@@ -1085,7 +1092,7 @@ class TestInterpretationsView:
         comp = s.add_component("zz-tmp", 0, 2)
         assert s.rename_component(comp, "F1") and s.status.startswith("fit F1:")
         s.delete_current()
-        assert s.status == f"deleted fit F1 on {s.specimen}"
+        assert s.status.startswith(f"deleted fit F1 on {s.specimen}")
         assert all(c.name != "F1" for c in s.components())
 
 

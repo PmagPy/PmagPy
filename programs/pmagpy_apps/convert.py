@@ -209,19 +209,22 @@ class ConvertView:
                           f'The applications use the working copy in {html.escape(shorten_home(self.s.directory))}.</div>')
             self.heading.object = (f'<div class="home"><div class="section">Convert</div><h1>{html.escape(inv.name)}</h1>'
                                    f'{lines}</div>')
+            # any table already there is worth keeping — the samples and sites from a field notebook as much as measurements
+            self._held = self.tables_inv.is_magic or self.tables_inv.has_level_tables
+            self.append.visible = self.append.value = self._held
             # a new folder starts with the format its files are recognised as, when there is no doubt about it,
             # and unchosen otherwise; the analyst's choice stays while the page is on the same folder (a second
             # batch), and a format still unchosen there is filled in once the files leave no doubt
             certain = inv.format_key if inv.format_certain and inv.format_key in self.format.options.values() else CHOOSE
+            before = self.format.value
             if folder != self._chosen_for:
                 self.format.value = certain
                 self._chosen_for = folder
             elif self.format.value == CHOOSE:
                 self.format.value = certain
-            # any table already there is worth keeping — the samples and sites from a field notebook as much as measurements
-            self._held = self.tables_inv.is_magic or self.tables_inv.has_level_tables
-            self.append.visible = self.append.value = self._held
-            self._format_changed()
+            # one rebuild of the form per held batch: a second sends changes to widgets the browser never received
+            if self.format.value == before:
+                self._format_changed()
 
     def reset(self) -> None:
         """A fresh page: the directory as it is now, no message or log from last time."""
@@ -246,7 +249,7 @@ class ConvertView:
             self.form.set_fields(())
             guess = FORMATS.get(inv.format_key)
             label = guess.label if guess else "MagIC contribution file" if inv.format_key == MAGIC_FILE else ""
-            self._detected(f"Detected format: {html.escape(label)}." if label else "")
+            self._detected(f"Possible format: {html.escape(label)}." if label else "")
             self._note("Select the format and the files to convert.")
             return
         if fmt is None:                                   # the contribution file: its tables are not added to others
@@ -289,7 +292,7 @@ class ConvertView:
         if not inv.format_certain or inv.format_key != self.format.value:
             self._detected("")
             return
-        self._detected(f"Detected format: {html.escape(inv.format_guess)} (from the file contents). "
+        self._detected(f"Detected format: {html.escape(inv.format_guess)}. "
                        "You can choose another.")
 
     def _detected(self, text: str) -> None:

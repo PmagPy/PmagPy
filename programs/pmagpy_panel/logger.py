@@ -160,9 +160,11 @@ class StepLogger(JSComponent):
     }
     """ % (MIN_WIDTH, MAX_WIDTH)
 
+    # (the height !important: Panel writes the height the logger was first given on this element, and a
+    # height set later -- the side column's room -- must still be the host's)
     _stylesheets = ["""
     .step-logger { font-family: "Inter", "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 12.5px;
-                   overflow-y: auto; height: 100%; border: 1px solid #d0d4da; border-radius: 6px;
+                   overflow-y: auto; height: 100% !important; border: 1px solid #d0d4da; border-radius: 6px;
                    background: #fff; user-select: none; }
     .step-logger table { border-collapse: collapse; width: 100%; }
     .step-logger table.fixed { table-layout: fixed; }

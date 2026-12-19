@@ -88,13 +88,16 @@ def build_body(session: HubSession, chooser_stub: str = "", edition: Optional[Ed
             turn_to("convert")
         to_convert[:] = []
 
-    def turn_to(which: str) -> None:
+    def turn_to(which: str, keep: bool = False) -> None:
+        """Show one page; it is refreshed for the directory unless `keep` (back to it as it was left)."""
         if which not in pages:
             return
         with LayoutHold.batch():        # pages shown or hidden and the new one refreshed: one layout
             for name, page in pages.items():
                 page.visible = name == which
-            if which == "convert":
+            if keep:
+                pass
+            elif which == "convert":
                 convert.reset()
             elif which in tools:
                 tools[which].reset()
@@ -123,7 +126,6 @@ def build_body(session: HubSession, chooser_stub: str = "", edition: Optional[Ed
 
     if "inspect" in tools:
         convert.on_preview = preview
-        tools["inspect"].home_btn.on_click(lambda e: turn_to("convert") if tools["inspect"].preview else None)
 
     def open_in_metadata(table: str) -> None:
         """The Metadata page on one table, its cells painted where the validator objects."""
@@ -133,8 +135,11 @@ def build_body(session: HubSession, chooser_stub: str = "", edition: Optional[Ed
         tools["metadata"].show(table)
         tools["metadata"].check()
     convert.home_btn.on_click(lambda e: turn_to("home"))
-    for tool in tools.values():
-        tool.home_btn.on_click(lambda e: turn_to("home"))
+    for name, tool in tools.items():
+        if name == "inspect":           # a preview goes back to the Convert page it came from
+            tool.home_btn.on_click(lambda e, tool=tool: turn_to("convert", keep=True) if tool.preview else turn_to("home"))
+        else:
+            tool.home_btn.on_click(lambda e: turn_to("home"))
     chooser.busy = body.main             # a spinner over the page while a directory is read
     chooser.on_loaded = chooser_loaded
     download.on_loaded = lambda: body.close_modal()

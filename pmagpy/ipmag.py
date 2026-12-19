@@ -11349,6 +11349,10 @@ def zeq_magic(meas_file='measurements.txt', spec_file='',crd='s', dir_path = "."
     if image_records == True:
        Tuple : (True or False indicating if conversion was successful, output file name written, list of image recs)
     """
+    def _last_index(values, value):
+        """Position of the last occurrence of ``value`` in the list ``values`` (ValueError when absent)."""
+        return len(values) - 1 - values[::-1].index(value)
+
     def plot_interpretations(ZED, spec_container, this_specimen, this_specimen_measurements, datablock, coord='s'):
         interpretations = False
         if cb.is_null(spec_container) or cb.is_null(this_specimen_measurements) or cb.is_null(datablock):
@@ -11391,7 +11395,7 @@ def zeq_magic(meas_file='measurements.txt', spec_file='',crd='s', dir_path = "."
                     if len(beg_pcas)!=0:
                         try:
                             # getting the starting and ending points
-                            start, end = treatments.index(beg_pcas[ind]), treatments.index(end_pcas[ind])
+                            start, end = treatments.index(beg_pcas[ind]), _last_index(treatments, end_pcas[ind])
                             mpars = pmag.domean(
                                 datablock, start, end, calculation_type)
                         except ValueError as ex:
@@ -11404,7 +11408,7 @@ def zeq_magic(meas_file='measurements.txt', spec_file='',crd='s', dir_path = "."
                                 if end_pcas[ind] == 0:
                                     end = 0
                                 else:
-                                    end = treatments.index(end_pcas[ind])
+                                    end = _last_index(treatments, end_pcas[ind])
                                 mpars = pmag.domean(
                                     datablock, start, end, calculation_type)
                             except ValueError:

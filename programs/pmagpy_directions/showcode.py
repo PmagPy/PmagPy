@@ -26,12 +26,13 @@ import pandas as pd
 
 import pmagpy.demag as dc
 from pmagpy_app_magic_tools import magic_project as mp
-from pmagpy_panel import code, runtime
+from pmagpy_panel import code, datasets, runtime
 
 from .plots import LAND_COLOR, LAND_EDGE, MEAN_COLOR, OCEAN_COLOR, SITE_COLOR
 
-#: the folder, in the study's, that the fits table of the means and poles scripts is written to
-CODE_DIR = "pmagpy_directions_code"
+#: the folder, in the PmagPy folder (``~/PmagPy``), that the fits tables of the means and poles scripts are
+#: written to: one folder per study, never the study's own folder
+CODE_DIR = "Show code"
 FITS_TABLE = "fits.txt"
 COORD_COMMENT = {dc.COORD_SPECIMEN: "specimen coordinates", dc.COORD_GEOGRAPHIC: "geographic coordinates",
                  dc.COORD_TILT: "tilt-corrected coordinates"}
@@ -150,11 +151,18 @@ def fits_table(session, coord: int) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=FITS_COLUMNS)
 
 
+def fits_table_path(session) -> str:
+    """Where :func:`write_fits_table` writes: the study's folder under ``<PmagPy folder>/Show code/``
+    (``~/PmagPy/Show code/<study>-<fingerprint>/fits.txt``), where the application keeps its own files."""
+    study = session.source_directory or session.directory
+    return os.path.join(datasets.default_output_dir(study, base=os.path.join(datasets.output_base(), CODE_DIR)),
+                        FITS_TABLE)
+
+
 def write_fits_table(session, coord: int) -> str:
     """Write :func:`fits_table` (a MagIC-style specimens table with the columns above) for a script; returns its path."""
-    folder = os.path.join(session.directory, CODE_DIR)
-    os.makedirs(folder, exist_ok=True)
-    path = os.path.join(folder, FITS_TABLE)
+    path = fits_table_path(session)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as fh:
         fh.write("tab\tspecimens\n")
         fits_table(session, coord).to_csv(fh, sep="\t", index=False)
@@ -167,9 +175,12 @@ def _fits_preamble(session, coord: int, extra_imports=()) -> list[str]:
              code.directory_line(None if runtime.in_browser() else session.directory)]
     if not runtime.in_browser() and session.source_directory and os.path.realpath(session.source_directory) != os.path.realpath(session.directory):
         lines.append(f"# (the working copy of {session.source_directory} that the session's tables are in)")
-    lines += ["# the session's fits at full precision, with each specimen's sample, site, location and site position:",
-              f"# written by PmagPy Directions for this script ({CODE_DIR}/{FITS_TABLE})",
-              code.assign("fits", code.call("pd.read_csv", code.Name(f'os.path.join(directory, "{CODE_DIR}", "{FITS_TABLE}")'),
+    where = ('"path/to/fits.txt"   # in the browser edition the table stays in the page' if runtime.in_browser()
+             else code.literal(fits_table_path(session)))
+    lines += ["# the session's fits at full precision, with each specimen's sample, site, location and site position,",
+              "# written by PmagPy Directions when this code was shown (in its own folder, not the study's):",
+              f"fits_file = {where}",
+              code.assign("fits", code.call("pd.read_csv", code.Name("fits_file"),
                                             sep="\t", header=1,
                                             dtype={c: code.Name("str") for c in ("specimen", "sample", "site", "location", "dir_comp",
                                                                     "result_quality")},
@@ -338,7 +349,7 @@ def _stat_lines(stat: str) -> list[str]:
     return lines
 
 
-def poles_lines(session, level: str, comp: str, centre: tuple, sites: list) -> list[str]:
+def poles_lines(session, level: str, comp: str, center: tuple, sites: list) -> list[str]:
     """The script of the Poles view: the VGPs of the sites (or samples) in the pole, the mean pole, the globe."""
     s, coord = session, session.coord
     unify, flip = bool(s.unify_polarity), bool(s.flip_polarity)
@@ -382,10 +393,10 @@ def poles_lines(session, level: str, comp: str, centre: tuple, sites: list) -> l
               '    pole["paleolat"] = pmag.lat_from_pole(site_lon, site_lat, pole["plon"], pole["plat"])',
               "    print(pole)",
               "",
-              f"centre = {code.literal(tuple(round(float(v), 6) for v in centre))}   # the globe's centre (lon, lat)",
+              f"center = {code.literal(tuple(round(float(v), 6) for v in center))}   # the globe's center (lon, lat)",
               "# the globe of the Poles view, drawn with cartopy: land, ocean and a 30 degree graticule",
-              code.assign("map_axis", code.call("ipmag.make_orthographic_map", central_longitude=code.Name("centre[0]"),
-                                                 central_latitude=code.Name("centre[1]"), figsize=(6, 6),
+              code.assign("map_axis", code.call("ipmag.make_orthographic_map", central_longitude=code.Name("center[0]"),
+                                                 central_latitude=code.Name("center[1]"), figsize=(6, 6),
                                                  land_color=LAND_COLOR, land_edge_color=LAND_EDGE, add_ocean=True,
                                                  ocean_color=OCEAN_COLOR, lat_grid=[-60.0, -30.0, 0.0, 30.0, 60.0],
                                                  lon_grid=[float(v) for v in range(-180, 181, 30)])),

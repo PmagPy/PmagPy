@@ -403,11 +403,41 @@ def _stages(inv: Inventory) -> list:
     ana = ("ok", " · ".join(parts)) if parts else ("warn", "nothing interpreted yet")
     if inv.uploads:
         built = os.path.getmtime(os.path.join(inv.directory, inv.uploads[0]))
-        up = ("ok", f"{inv.uploads[0]} · built {datetime.fromtimestamp(built):%-d %b %Y %H:%M}")
+        when = f"{datetime.fromtimestamp(built):%-d %b %Y %H:%M}"
+        changed = upload_out_of_date(inv)
+        up = (("warn", f"{inv.uploads[0]} is out of date: {changed} changed after it was built ({when})")
+              if changed else ("ok", f"{inv.uploads[0]} · built {when}"))
     else:
         up = ("off", "upload file not built yet")
     return [("Import", *imp, False), ("Metadata", *meta, False), ("Analyze", *ana, not parts),
-            ("Upload", *up, bool(parts) and not inv.gaps and not inv.uploads)]
+            ("Upload", *up, bool(parts) and not inv.gaps and (not inv.uploads or bool(upload_out_of_date(inv))))]
+
+
+def upload_out_of_date(inv: Inventory) -> str:
+    """What changed after the newest upload file was built ('' when nothing did, or there is none).
+
+    The tables (a Metadata save, an export from an application) or an application's autosave
+    (interpretations not yet exported) written after it: the file no longer holds the study as it is.
+    """
+    if not inv.uploads:
+        return ""
+    try:
+        built = os.path.getmtime(os.path.join(inv.directory, inv.uploads[0]))
+    except OSError:
+        return ""
+
+    def newer(path: str) -> bool:
+        try:
+            return os.path.getmtime(path) > built + 1          # the build writes its own file last
+        except OSError:
+            return False
+    tables = [name for name, table in inv.tables.items() if newer(table.path)]
+    if tables:
+        return "the tables" if len(tables) > 1 else f"the {tables[0]} table"
+    saved = [n for n in os.listdir(inv.directory) if n.startswith("pmagpy_") and n.endswith("_autosave.json")]
+    if any(newer(os.path.join(inv.directory, n)) for n in saved):
+        return "interpretations (not yet exported to the tables)"
+    return ""
 
 
 def converted_from(inv: Inventory) -> str:
@@ -730,8 +760,9 @@ class HomeView:
             self.aside.visible = self.spacer.visible = bool(self.aside.object)     # no column when there is nothing to put in it
             # The next thing to do is the primary button: download into an empty directory, convert when it
             # holds lab files and no tables, fill the metadata when the tables have gaps, otherwise pick a directory.
-            self.change_btn.button_type = "primary" if inv.is_magic and not inv.gaps and inv.uploads else "default"
-            self.upload_btn.button_type = "primary" if inv.is_magic and not inv.gaps and not inv.uploads else "default"
+            upload_due = not inv.uploads or bool(upload_out_of_date(inv))
+            self.change_btn.button_type = "primary" if inv.is_magic and not inv.gaps and not upload_due else "default"
+            self.upload_btn.button_type = "primary" if inv.is_magic and not inv.gaps and upload_due else "default"
             self.download_btn.button_type = "primary" if inv.is_empty else "default"
             self.convert_btn.button_type = "primary" if (inv.files or inv.has_level_tables) and not inv.is_magic else "default"
             self.convert_btn.visible = not inv.is_empty and not (inv.is_magic_2_5 and not inv.files)

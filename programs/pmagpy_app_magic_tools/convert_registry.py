@@ -41,10 +41,12 @@ import importlib
 import inspect
 import io
 import json
+import math
 import os
 import re
 import shutil
 import tempfile
+import traceback
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
@@ -357,9 +359,20 @@ def run_one(fmt: Format, input_path: str, values: dict, out_dir: str, magic_dir:
     except NotConverted as err:
         return False, str(err), log.getvalue()
     except Exception as err:                      # the converters raise on malformed files; say which
-        return False, f"{err.__class__.__name__}: {err}", log.getvalue()
+        log.write(traceback.format_exc())
+        return False, unreadable(fmt, err), log.getvalue()
     ok, message = _normalise(result)
     return ok, message, log.getvalue()
+
+
+def unreadable(fmt: Format, err: Exception) -> str:
+    """What to say of a file a converter stopped on: that it is not laid out as the format is, in words.
+
+    The converter's own exception (an ``IndexError`` from a short line, a ``ValueError`` from a
+    word where a number goes) goes to the log, where :func:`run_one` writes the traceback.
+    """
+    return (f"not readable as a {fmt.label} file: the converter stopped on a line that is not laid out as in "
+            f"{fmt.label} files. The conversion log has the converter's error.")
 
 
 def _normalise(result) -> Tuple[bool, str]:
@@ -1131,9 +1144,44 @@ def lsq_beside(sam_path: str) -> str:
     return os.path.join(folder, lsqs[0]) if len(lsqs) == 1 else ""
 
 
+def sam_problem(path: str) -> str:
+    """Why a .sam file is not a CIT index, in words; '' when it reads as one.
+
+    A CIT index is an optional ``CIT`` line, a line naming the site, a line with the
+    site latitude, longitude and declination correction, then one specimen name a line.
+    """
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            lines = [line for line in fh.read().replace("\r\n", "\n").replace("\r", "\n").split("\n")]
+    except OSError as err:
+        return f"could not be read ({err.strerror or err})"
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if lines and lines[0].strip() == "CIT":
+        lines = lines[1:]
+    if len(lines) < 2 or not lines[0].strip():
+        return ("the .sam file is not a CIT index, which has a line naming the site, a line with the site "
+                "latitude, longitude and declination correction, then the specimen file names")
+    numbers = lines[1].split()[:3]
+    try:
+        readable = len(numbers) == 3 and all(math.isfinite(float(x)) for x in numbers)
+    except ValueError:
+        readable = False
+    if not readable:
+        return ("the second line of the .sam file is not the site latitude, longitude and declination correction "
+                f"(it reads “{lines[1].strip()[:40]}”)")
+    if not any(line.strip() for line in lines[2:]):
+        return "the .sam file lists no specimen files below its header"
+    return ""
+
+
 def _cit_file(path: str, values: dict, kwargs: dict) -> dict:
-    """For one .sam file, the .LSQ file of its fits (``lsq_beside``) when the form asks for them; the form's
-    ``lsq_file`` is a yes or no."""
+    """For one .sam file: passed to the converter only when it reads as a CIT index (:func:`sam_problem`),
+    with the .LSQ file of its fits (``lsq_beside``) when the form asks for them; the form's ``lsq_file``
+    is a yes or no."""
+    problem = sam_problem(path)
+    if problem:
+        raise NotConverted(problem)
     kwargs = dict(kwargs)
     wanted = kwargs.pop("lsq_file", True)
     if wanted is True or str(wanted).lower() == "true":
@@ -1636,7 +1684,9 @@ def recognise_files(names: Sequence[str], directory: str = "") -> Tuple[str, Dic
                 roles[n] = "CIT fits (PaleoMag .LSQ)"
             elif any(n.startswith(s) for s in stems):
                 roles[n] = "CIT specimen"
-        return "cit", roles, True
+        # the extension says CIT; the contents say it without doubt only when every .sam reads as an index
+        certain = not directory or not any(sam_problem(os.path.join(directory, n)) for n in sams)
+        return "cit", roles, certain
     recognised: Dict[str, List[str]] = {}    # format key -> its files
     from_usual_extension = False
     for n in names:
@@ -1790,6 +1840,7 @@ _add(Format(
     examples=(("cit_magic/PI47/PI47-.sam", {"location": "Slate Islands", "samp_con": "2", "specnum": 1}),
               ("cit_magic/MIT/7325B/7325B.sam", {"samp_con": "1"}),
               ("cit_magic/USGS/bl9-1/bl9-1.sam", {"samp_con": "1"})),
+    prepare_file=_cit_file,
     notes="Choose the .sam index file; the specimen files it lists need to be in the same folder. Site latitude "
           "and longitude are read from the .sam header (at the precision given there). The fits PaleoMag saved in "
           "the .LSQ file of the same name are imported with the measurements."))

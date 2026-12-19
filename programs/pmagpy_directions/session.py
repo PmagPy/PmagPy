@@ -6,7 +6,10 @@ the fits and the step flags, restored when the dataset is opened again).
 """
 from __future__ import annotations
 
+import copy
 import os
+import time
+from dataclasses import dataclass, field
 from typing import Optional
 
 import numpy as np
@@ -21,6 +24,14 @@ from pmagpy_panel.theme import ComponentColors
 APP = AppInfo(name="PmagPy Directions", app_id=dc.APP_ID,
               # the older DEMAG_ names are still honoured
               env_prefixes=("PMAGPY_DIRECTIONS_", "DEMAG_"))
+
+
+UNDO_HINT = "Undo: Ctrl+Z or ⌘Z"
+
+
+def plural(n: int, word: str) -> str:
+    """'1 fit', '2 fits', '1,443 specimens'."""
+    return f"{n:,} {word}{'' if n == 1 else 's'}"
 
 
 def env(name: str, default: str = "") -> str:
@@ -76,6 +87,29 @@ def default_output_dir(directory: str) -> str:
 
 _DATASETS: dict = {}          # directory -> (DemagData, (code stamp, table stamp)); shared by all browser sessions
 AUTOSAVE_DELAY = 0.8          # seconds of quiet after an edit before the session file is written
+UNDO_DEPTH = 100              # edits that can be undone
+COALESCE_SECONDS = 1.5        # repeated edits of one fit (bound nudges, a colour dragged) closer than this undo as one
+
+
+@dataclass
+class _Snapshot:
+    """The interpretation state before an edit: what :meth:`Session.undo` puts back.
+
+    The same state the autosave keeps -- fits, step flags, the sites of each pole, the
+    colours -- plus where the analyst was (specimen and selected fit), so that an undo
+    shows what it undid.
+    """
+    label: str
+    components: list
+    flags: dict
+    pole_choices: dict
+    colors: dict
+    imported_rows: set
+    unrefittable_rows: set
+    specimen: Optional[str]
+    current: Optional[tuple]
+    target: Optional[tuple] = None              # what a run of coalesced edits changes
+    time: float = field(default_factory=time.monotonic)
 
 
 def _server_document():
@@ -145,10 +179,14 @@ class Session(param.Parameterized):
                                                        "earlier versions of PmagPy computed anchored lines; the "
                                                        "analyst is asked whether to relabel them DE-VM")
     status = param.String(default="")
+    undo_label = param.String(default="", doc="what Undo would undo ('' when nothing)")
+    redo_label = param.String(default="", doc="what Redo would redo ('' when nothing)")
 
     def __init__(self, directory: Optional[str] = None, output_dir: Optional[str] = None, cache: bool = False,
                  **params):
         super().__init__(**params)
+        self._undo: list[_Snapshot] = []
+        self._redo: list[_Snapshot] = []
         self.data: Optional[dc.DemagData] = None
         self.colors = ComponentColors()
         self.autosave_enabled = True
@@ -201,6 +239,9 @@ class Session(param.Parameterized):
             return False
         self.output_dir = output_dir
         self.data = data
+        self._undo.clear()                 # the edits of the dataset left behind are not this one's
+        self._redo.clear()
+        self._undo_labels()
         self._source_files = _listing(directory)        # what an in-place export may keep as "originals"
         data.set_criteria(data._table("criteria") if self.apply_criteria else None)   # a cached dataset may differ
         self.colors = ComponentColors()
@@ -305,6 +346,7 @@ class Session(param.Parameterized):
         auto-saved .redo (which carries a colour per fit) follow."""
         if self.data is None or self.colors.as_dict().get(name) == color:
             return
+        self._record(f"color of the {name} fits", target=("color", name))
         self.colors.assign(name, color)
         for comp in self.data.components:
             if comp.name == name:
@@ -359,14 +401,111 @@ class Session(param.Parameterized):
         self.data.set_criteria(self.data._table("criteria") if self.apply_criteria else None)
         self.version += 1                  # means, poles and the export follow; nothing to autosave
 
+    # ------------------------------------------------------------------ undo
+    def _snapshot(self, label: str, target: Optional[tuple] = None) -> _Snapshot:
+        data = self.data
+        return _Snapshot(label=label, components=[copy.copy(c) for c in data.components],
+                         flags={name: spec.steps["quality"].to_numpy(dtype=object, copy=True)
+                                for name, spec in data.specimens.items()},
+                         pole_choices=dict(data.pole_choices), colors=self.colors.as_dict(),
+                         imported_rows=set(data.imported_rows), unrefittable_rows=set(data.unrefittable_rows),
+                         specimen=self.specimen, current=self.current.key() if self.current is not None else None,
+                         target=target)
+
+    def _record(self, label: str, target: Optional[tuple] = None) -> bool:
+        """Keep the state as it is before an edit, for :meth:`undo`; True when a new step was kept.
+
+        Edits of one ``target`` (a fit's bounds nudged key by key, a colour dragged
+        through the picker) within :data:`COALESCE_SECONDS` of each other are one step.
+        """
+        if self.data is None:
+            return False
+        self._redo.clear()
+        last = self._undo[-1] if self._undo else None
+        now = time.monotonic()
+        if target is not None and last is not None and last.target == target and now - last.time < COALESCE_SECONDS:
+            last.time = now
+            self._undo_labels()
+            return False
+        self._undo.append(self._snapshot(label, target))
+        del self._undo[:-UNDO_DEPTH]
+        self._undo_labels()
+        return True
+
+    def _unrecord(self, kept: bool) -> None:
+        """Forget the step :meth:`_record` just kept: the edit changed nothing."""
+        if kept and self._undo:
+            self._undo.pop()
+            self._undo_labels()
+
+    def _undo_labels(self) -> None:
+        self.param.update(undo_label=self._undo[-1].label if self._undo else "",
+                          redo_label=self._redo[-1].label if self._redo else "")
+
+    def _restore_snapshot(self, snap: _Snapshot) -> None:
+        data = self.data
+        data.components = [copy.copy(c) for c in snap.components]
+        changed = set()
+        for name, flags in snap.flags.items():
+            spec = data.specimens.get(name)
+            if spec is not None and not np.array_equal(spec.steps["quality"].to_numpy(dtype=object), flags):
+                spec.steps.loc[:, "quality"] = flags
+                changed.add(name)
+        if changed:
+            data._fit_cache = {k: v for k, v in data._fit_cache.items() if k[0] not in changed}
+        data.pole_choices = dict(snap.pole_choices)
+        data.imported_rows, data.unrefittable_rows = set(snap.imported_rows), set(snap.unrefittable_rows)
+        data._stored_cache = None
+        data._criteria_cache.clear()
+        self.colors = ComponentColors()
+        for name, color in snap.colors.items():
+            self.colors.assign(name, color)
+        specimen = snap.specimen if snap.specimen in data.specimens else self.specimen
+        comps = data.components_for(specimen)
+        current = next((c for c in comps if c.key() == snap.current), comps[-1] if comps else None)
+        self.param.update(specimen=specimen, current=current)
+        self._changed()
+
+    def undo(self) -> bool:
+        """Put back the state before the last edit (and go to the specimen it was made on); False when none."""
+        if self.data is None or not self._undo:
+            self.status = "nothing to undo"
+            return False
+        snap = self._undo.pop()
+        self._redo.append(self._snapshot(snap.label))
+        self._restore_snapshot(snap)
+        self._undo_labels()
+        self.status = f"undone: {snap.label}" + (" (Redo: Ctrl+Shift+Z or ⇧⌘Z)" if self._redo else "")
+        return True
+
+    def redo(self) -> bool:
+        """Make again the edit the last undo took back; False when none."""
+        if self.data is None or not self._redo:
+            self.status = "nothing to redo"
+            return False
+        snap = self._redo.pop()
+        self._undo.append(self._snapshot(snap.label))
+        self._restore_snapshot(snap)
+        self._undo_labels()
+        self.status = f"redone: {snap.label}"
+        return True
+
     # ------------------------------------------------------------------ editing
     def _changed(self) -> None:
         self.version += 1
         if self.autosave_enabled:
             self.request_autosave()
 
+    def snap_bounds(self, specimen: str, imin: int, imax: int) -> tuple[int, int]:
+        """The bounds as the export will write them and every reader take them back: a lower bound at the
+        first measurement of its treatment, an upper bound at the last (``DemagData.step_index_for_value``)."""
+        lo, hi = sorted((int(imin), int(imax)))
+        return self.data.treatment_span(specimen, lo)[0], self.data.treatment_span(specimen, hi)[1]
+
     def add_component(self, name: str, imin: int, imax: int, fit_type: str = "DE-BFL") -> dc.Component:
         name = self.known_name(name or "A")
+        self._record(f"new fit {name} on {self.specimen}")
+        imin, imax = self.snap_bounds(self.specimen, imin, imax)
         comp = self.data.add_component(self.specimen, name, imin, imax, fit_type, color=self.color_of(name))
         self.current = comp
         self._changed()
@@ -377,12 +516,13 @@ class Session(param.Parameterized):
         n = self.data.specimens[comp.specimen].n_steps
         lo = comp.imin if imin is None else max(0, min(int(imin), n - 1))
         hi = comp.imax if imax is None else max(0, min(int(imax), n - 1))
-        if lo > hi:
-            lo, hi = hi, lo
+        lo, hi = self.snap_bounds(comp.specimen, lo, hi)
         if name is not None and name != comp.name:
             if any(c.name == name for c in self.data.components_for(comp.specimen)):
                 self.status = f"a fit named {name} already exists on {comp.specimen}"
                 return False
+        self._record(f"edit of fit {comp.name} on {comp.specimen}", target=("fit", comp.specimen, comp.name))
+        if name is not None and name != comp.name:
             comp.name = name
             comp.color = self.color_of(name)
         comp.imin, comp.imax = lo, hi
@@ -417,6 +557,19 @@ class Session(param.Parameterized):
                        if same else f"fit {known}: a new component, colored {self.color_of(known)}")
         return True
 
+    def nudge_bound(self, comp: dc.Component, which: str, delta: int) -> None:
+        """Move a bound one treatment down or up (``which`` 'lower'/'upper', ``delta`` -1/+1): past every
+        measurement of the treatment it is on, as the bound takes them all."""
+        first, last = self.data.treatment_span(comp.specimen, comp.imin if which == "lower" else comp.imax)
+        target = first - 1 if delta < 0 else last + 1
+        n = self.data.specimens[comp.specimen].n_steps
+        if not 0 <= target < n:
+            return
+        if which == "lower":
+            self.update_component(comp, imin=min(target, comp.imax))
+        else:
+            self.update_component(comp, imax=max(target, comp.imin))
+
     def move_nearest_bound(self, comp: dc.Component, index: int) -> str:
         """Move whichever bound of ``comp`` is closer to ``index`` onto it; returns 'lower'/'upper'."""
         index = int(index)
@@ -433,35 +586,55 @@ class Session(param.Parameterized):
     def delete_current(self) -> None:
         if self.current is not None:
             comp = self.current
+            self._record(f"deletion of fit {comp.name} on {comp.specimen}")
             self.data.remove_component(comp)
             self.current = None
             self._sync_current()
-            self.status = f"deleted fit {comp.name} on {comp.specimen}"
+            self.status = f"deleted fit {comp.name} on {comp.specimen} · {UNDO_HINT}"
             self._changed()
 
-    def delete_components(self, comps) -> None:
-        for comp in list(comps):
+    def delete_components(self, comps) -> int:
+        comps = list(comps)
+        if not comps:
+            return 0
+        self._record(f"deletion of {plural(len(comps), 'fit')}")
+        for comp in comps:
             self.data.remove_component(comp)
         self._sync_current()
+        self.status = f"deleted {plural(len(comps), 'fit')} · {UNDO_HINT}"
         self._changed()
+        return len(comps)
 
     def toggle_current_quality(self) -> None:
         if self.current is not None:
-            self.current.quality = "b" if self.current.quality == "g" else "g"
-            self._changed()
+            self.toggle_component_quality(self.current)
 
     def toggle_component_quality(self, comp: dc.Component) -> None:
-        comp.quality = "b" if comp.quality == "g" else "g"
+        self.toggle_quality([comp])
+
+    def toggle_quality(self, comps) -> int:
+        """Flag each fit good if it was bad and bad if it was good."""
+        comps = list(comps)
+        if not comps:
+            return 0
+        self._record(f"good/bad of {plural(len(comps), 'fit')}" if len(comps) > 1 else
+                     f"good/bad of fit {comps[0].name} on {comps[0].specimen}")
+        for comp in comps:
+            comp.quality = "b" if comp.quality == "g" else "g"
         self._changed()
+        return len(comps)
 
     def set_pole_sites(self, component: str, included, considered) -> None:
         """Choose the sites of ``component``'s pole among ``considered`` (see ``DemagData.set_pole_sites``):
         the pole, the location's mean and its exported row follow; the choice is kept with the session."""
+        self._record(f"choice of sites in the {component} pole")
         self.data.set_pole_sites(component, included, considered)
         self._changed()
 
     def toggle_step(self, index: int, specimen: Optional[str] = None) -> str:
-        new = self.data.toggle_step_quality(specimen or self.specimen, index)
+        specimen = specimen or self.specimen
+        self._record(f"good/bad of step {self.data.specimens[specimen].steps['label'].iloc[int(index)]} of {specimen}")
+        new = self.data.toggle_step_quality(specimen, index)
         self._changed()
         return new
 
@@ -469,14 +642,15 @@ class Session(param.Parameterized):
         """Apply the current fit's bounds (by treatment value) to other specimens."""
         if self.current is None:
             return 0
+        kept = self._record(f"copy of fit {self.current.name} of {self.specimen} to other specimens")
         spec = self.spec
         (vmin, umin), (vmax, umax) = self.data._si_bound(spec, self.current.imin), self.data._si_bound(spec, self.current.imax)
         n = 0
         for name in specimens:
             if name == self.specimen:
                 continue
-            imin = self.data.step_index_for_value(name, vmin, umin)
-            imax = self.data.step_index_for_value(name, vmax, umax)
+            imin = self.data.step_index_for_value(name, vmin, umin, "lower")
+            imax = self.data.step_index_for_value(name, vmax, umax, "upper")
             if imin is None or imax is None or imax <= imin:
                 continue
             self.data.add_component(name, self.current.name, imin, imax, self.current.fit_type,
@@ -484,6 +658,8 @@ class Session(param.Parameterized):
             n += 1
         if n:
             self._changed()
+        else:
+            self._unrecord(kept)
         return n
 
     def edit_components(self, comps, name: Optional[str] = None, fit_type: Optional[str] = None,
@@ -500,10 +676,11 @@ class Session(param.Parameterized):
             (number of fits changed, reasons for the ones skipped)
         """
         name = self.known_name(name) if name and name.strip() else None
+        kept = self._record("batch edit of the checked fits")
         changed, skipped = 0, []
         for comp in list(comps):
-            imin = self._bound_index(comp.specimen, lower) if lower else comp.imin
-            imax = self._bound_index(comp.specimen, upper) if upper else comp.imax
+            imin = self._bound_index(comp.specimen, lower, "lower") if lower else comp.imin
+            imax = self._bound_index(comp.specimen, upper, "upper") if upper else comp.imax
             if imin is None or imax is None:
                 skipped.append(f"{comp.specimen} {comp.name}: no step of that treatment")
                 continue
@@ -521,6 +698,8 @@ class Session(param.Parameterized):
             changed += 1
         if changed:
             self._changed()
+        else:
+            self._unrecord(kept)
         return changed, skipped
 
     def add_fit_to(self, specimens, name: str, fit_type: str = "DE-BFL", lower: Optional[tuple] = None,
@@ -532,11 +711,12 @@ class Session(param.Parameterized):
         name has it replaced, as a new fit of a used name does on the Specimen tab.
         """
         name = self.known_name(name or self.next_fit_name())
+        kept = self._record(f"fit {name} added to the checked specimens")
         n, skipped = 0, []
         for spec_name in dict.fromkeys(specimens):
             last = self.data.specimens[spec_name].n_steps - 1
-            imin = self._bound_index(spec_name, lower) if lower else 0
-            imax = self._bound_index(spec_name, upper) if upper else last
+            imin = self._bound_index(spec_name, lower, "lower") if lower else 0
+            imax = self._bound_index(spec_name, upper, "upper") if upper else last
             if imin is None or imax is None:
                 skipped.append(f"{spec_name}: no step of that treatment")
                 continue
@@ -548,9 +728,11 @@ class Session(param.Parameterized):
         if n:
             self._sync_current()
             self._changed()
+        else:
+            self._unrecord(kept)
         return n, skipped
 
-    def _bound_index(self, specimen: str, bound: tuple) -> Optional[int]:
+    def _bound_index(self, specimen: str, bound: tuple, end: str = "lower") -> Optional[int]:
         """The step of ``specimen`` a batch bound ``(value in SI, unit)`` names, or None.
 
         None when the specimen has no step of that kind of treatment (a thermal
@@ -562,7 +744,7 @@ class Session(param.Parameterized):
         is_nrm = value == 0 or (unit == "K" and abs(value - dc.KELVIN_OFFSET) < 0.6)
         if not is_nrm and not ((steps["treat_unit"] == unit) & (steps["treat_type"] != "NRM")).any():
             return None
-        return self.data.step_index_for_value(specimen, value, unit)
+        return self.data.step_index_for_value(specimen, value, unit, end)
 
     def treatment_steps(self) -> dict:
         """{label: (value in SI, unit)} of every treatment step in the study, in treatment order.
@@ -665,7 +847,12 @@ class Session(param.Parameterized):
         return self.data.write_redo(path, current_specimen=self.specimen)
 
     def load_redo(self, path: str, replace: bool = True) -> int:
-        n, current = self.data.read_redo(path, replace=replace)
+        kept = self._record(f"fits loaded from {os.path.basename(path)}")
+        try:
+            n, current = self.data.read_redo(path, replace=replace)
+        except Exception:
+            self._unrecord(kept)
+            raise
         for comp in self.data.components:
             if comp.color and comp.name not in self.colors.as_dict():
                 self.colors.assign(comp.name, comp.color)
@@ -676,6 +863,7 @@ class Session(param.Parameterized):
         return n
 
     def import_from_specimens_table(self) -> int:
+        self._record("fits imported from specimens.txt")
         n = self.data.load_components_from_specimens_table()
         self.anchored_vector_means = self.data.anchored_lines_stored_as_vector_means()
         self._sync_current()
@@ -734,9 +922,12 @@ class Session(param.Parameterized):
         """Use the refits (or the stored values) of the imported fits that differ from their stored rows and
         that the analyst has not changed: the means follow, and the export replaces (or keeps) their rows."""
         comps = [c for c in self.data.components if c.difference and not self.data.fit_edited(c)]
+        kept = self._record("the recomputed values used" if use_refits else "the stored values used")
         n = self.data.use_stored_values(comps, not use_refits)
         if n:
             self._changed()
+        else:
+            self._unrecord(kept)
         return n
 
     def export_tables(self, coords=(dc.COORD_SPECIMEN, dc.COORD_GEOGRAPHIC, dc.COORD_TILT),

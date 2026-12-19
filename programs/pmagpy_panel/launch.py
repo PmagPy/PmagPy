@@ -33,6 +33,7 @@ import subprocess
 import sys
 import time
 from typing import Sequence, Union
+from urllib.parse import quote
 
 from .runtime import HUB_URL_VAR, open_ui
 
@@ -162,6 +163,9 @@ def main(app_files: Union[str, Sequence[str]], env_prefix: str, default_port: in
     env.setdefault("MPLBACKEND", "Agg")
     root = f"http://localhost:{args.port}/"
     url = root if index else root + _app_name(app_files[0])
+    # the folder given is on the page's address too: a tab left open on another study (its address
+    # names that one, ?dir=) and reloaded when the server restarts cannot stand in for it
+    page = url + (f"?dir={quote(env[env_prefix + 'DIR'])}" if args.dir else "")
     if index:
         env[HUB_URL_VAR] = root
 
@@ -192,9 +196,9 @@ def main(app_files: Union[str, Sequence[str]], env_prefix: str, default_port: in
             time.sleep(1)
         print()
         if ready:
-            print(f"ready: {url}   (Ctrl-C here stops the server)")
+            print(f"ready: {page}   (Ctrl-C here stops the server)")
             if not args.no_show:
-                open_ui(url)
+                open_ui(page)
         elif proc.poll() is None:
             print(f"the server did not answer at {url}; check the messages above")
         return proc.wait()

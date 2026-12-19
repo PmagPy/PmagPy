@@ -134,7 +134,7 @@ class TestFlagsSurviveARestart:
 
 
 class TestRemeasuredSteps:
-    def test_a_bound_on_a_remeasured_step_takes_the_good_measurement(self):
+    def test_a_bound_on_a_remeasured_step_takes_its_first_measurement_below_and_its_last_above(self):
         steps = pd.DataFrame({"sequence": range(4), "treat_type": ["NRM", "T", "T", "T"],
                               "treat_value": [0.0, 373.0, 473.0, 473.0], "treat_unit": ["K"] * 4,
                               "quality": ["g", "g", "b", "g"], "label": ["NRM", "100°C", "200°C", "200°C"],
@@ -142,12 +142,29 @@ class TestRemeasuredSteps:
         data = dc.DemagData.__new__(dc.DemagData)
         data.warnings = []
         data.specimens = {"x": dc.SpecimenData("x", "", "", "", steps)}
-        assert data.step_index_for_value("x", 473.0, "K") == 3
+        assert data.step_index_for_value("x", 473.0, "K") == 2                # a lower bound: the first
+        assert data.step_index_for_value("x", 473.0, "K", "upper") == 3       # an upper bound: the last
         assert data.step_index_for_value("x", 373.0, "K") == 1
+        assert data.step_index_for_value("x", 373.0, "K", "upper") == 1
         # the legacy mixed-protocol convention: a tesla value labelled K on a thermal-only specimen
         # finds nothing close and says so
         data.step_index_for_value("x", 523.0, "K")
         assert data.warnings and "no step at 250°C" in data.warnings[0]
+
+    def test_a_fit_takes_every_measurement_of_its_bounding_treatments_and_says_which_repeat(self):
+        steps = pd.DataFrame({"sequence": range(6), "treat_type": ["NRM", "AF", "AF", "AF", "AF", "AF"],
+                              "treat_value": [0.0, 0.01, 0.02, 0.02, 0.03, 0.02], "treat_unit": ["T"] * 6,
+                              "quality": ["g"] * 6, "label": ["NRM", "10 mT", "20 mT", "20 mT", "30 mT", "20 mT"],
+                              "measurement": [f"m{i}" for i in range(6)]})
+        data = dc.DemagData.__new__(dc.DemagData)
+        data.warnings = []
+        data.specimens = {"x": dc.SpecimenData("x", "", "", "", steps)}
+        assert data.treatment_span("x", 3) == (2, 5)          # 20 mT, revisited in a later sequence
+        assert data.step_index_for_value("x", 0.02, "T", "upper") == 5
+        comp = dc.Component("x", "A", 1, 4)
+        assert data.repeated_in_fit(comp) == [("20 mT", [2, 3])]
+        steps.loc[3, "quality"] = "b"                          # the repeat flagged bad: nothing to say
+        assert data.repeated_in_fit(comp) == []
 
     def test_bounds_in_display_units_are_understood(self):
         steps = pd.DataFrame({"sequence": range(3), "treat_type": ["NRM", "AF", "AF"],
