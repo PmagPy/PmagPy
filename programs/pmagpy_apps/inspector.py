@@ -506,8 +506,9 @@ class InspectorView:
             short = "" if coord == COORDS[self.coord.value] else \
                 f' <span style="color:{WARN_COLOR}">· drawn in {dc.COORD_NAMES[coord]} coordinates: it has no others</span>'
             self.context_pane.object = f'<div style="font-size:.92rem">{place(study, spec)}{short}</div>'
-            drawn = dc.plot_fits(fits)
-            self.zij.update(spec.steps, drawn, coord, dc.projection_rotation(spec.steps, coord, "ew"), -1, "ew",
+            # drawn as PmagPy Directions first draws the specimen: x along the NRM declination, the last fit selected
+            drawn = dc.plot_fits(fits, fits[-1][0] if fits else None)
+            self.zij.update(spec.steps, drawn, coord, dc.projection_rotation(spec.steps, coord, "nrm"), -1, "nrm",
                             name=spec.name)
             self.net.update(spec.steps, drawn, coord)
             self.decay.update(spec.steps, drawn)
