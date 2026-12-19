@@ -2087,10 +2087,17 @@ def _ellipse_segments(points: np.ndarray):
     return xs, ys
 
 
+#: the legend of a mean's Hext ellipses, by pmag.aniso_group_statistics' hext_ellipse
+HEXT_ELLIPSE_LEGEND = {"mean": "Hext 95%: confidence of the mean", "dispersion": "Hext: dispersion of the tensors"}
+
+
 def aniso_mean_net(stats: Optional[dict], size: int = TENSOR_NET_SIZE, show_hext: bool = True,
                    show_bootstrap: bool = True, cloud: bool = False, comparison: Optional[tuple] = None,
                    title: str = "mean eigenvectors"):
     """The mean tensor's eigenvectors with their Hext (solid) and bootstrap (dashed) ellipses.
+
+    The legend names the Hext ellipses: the 95% confidence of the mean or the dispersion of the
+    tensors (``stats['hext']['ellipse']``), or one specimen's own (no 'ellipse').
 
     PmagPy's markers (``ipmag.plot_aniso``): V1 red squares, V2 blue triangles,
     V3 black circles, every axis in the lower hemisphere; an ellipse that
@@ -2116,13 +2123,15 @@ def aniso_mean_net(stats: Optional[dict], size: int = TENSOR_NET_SIZE, show_hext
             x, y = axes_xy(vectors[:, i, 0], vectors[:, i, 1])
             fig.scatter(x, y, marker=marker, size=3, color=color, alpha=0.15, line_color=None)
     if show_hext and hpars is not None:
-        for key, ell in pmag.aniso_hext_ellipses(hpars).items():
+        label = HEXT_ELLIPSE_LEGEND.get(hpars.get("ellipse"), "Hext 95%")
+        for i, (key, ell) in enumerate(pmag.aniso_hext_ellipses(hpars).items()):
             xs, ys = _ellipse_segments(ell)
-            fig.multi_line(xs, ys, color=colors[key], line_width=1.5)
+            fig.multi_line(xs, ys, color=colors[key], line_width=1.5, **({"legend_label": label} if i == 0 else {}))
     if show_bootstrap and boot is not None and hpars is not None:
-        for key, ell in pmag.aniso_bootstrap_ellipses(hpars, boot["params"]).items():
+        for i, (key, ell) in enumerate(pmag.aniso_bootstrap_ellipses(hpars, boot["params"]).items()):
             xs, ys = _ellipse_segments(ell)
-            fig.multi_line(xs, ys, color=colors[key], line_width=1.5, line_dash="dashed")
+            fig.multi_line(xs, ys, color=colors[key], line_width=1.5, line_dash="dashed",
+                           **({"legend_label": "bootstrap 95%"} if i == 0 else {}))
     for key, marker, color, label in TENSOR_AXES:
         x, y = axes_xy([stats[f"{key}_dec"]], [stats[f"{key}_inc"]])
         src = ColumnDataSource(dict(x=x, y=y, dec=[stats[f"{key}_dec"]], inc=[abs(stats[f"{key}_inc"])],
