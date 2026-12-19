@@ -53,12 +53,14 @@ specimen_tensor = pmag.aniso_specimen_tensor
 tensor_record = pmag.aniso_tensor_record
 reduce_measurements = pmag.aniso_reduce_measurements
 add_tensors_to_specimens_table = pmag.aniso_add_tensors_to_specimens_table
+average_repeats = pmag.aniso_average_repeats
 
 
 def specimen_index(specimens: pd.DataFrame, samples: Optional[pd.DataFrame] = None,
                    sites: Optional[pd.DataFrame] = None) -> pd.DataFrame:
-    """One row per specimen with a tensor: ``specimen``, ``sample``, ``site``, ``location``, ``aniso_type``
-    and ``frames`` — the frames its rows are in, as ``'s'``, ``'g'``, ``'t'`` letters joined (``'sg'``).
+    """One row per specimen and anisotropy type with a tensor: ``specimen``, ``sample``, ``site``,
+    ``location``, ``aniso_type`` and ``frames`` — the frames its rows of that type are in, as ``'s'``,
+    ``'g'``, ``'t'`` letters joined (``'sg'``).
     The site and location are ``pmag.specimen_hierarchy``'s: from the samples and sites tables where the
     specimens table does not give them, as a MagIC 3 specimens table does not."""
     columns = ['specimen', 'sample', 'site', 'location', 'aniso_type', 'frames']
@@ -73,7 +75,8 @@ def specimen_index(specimens: pd.DataFrame, samples: Optional[pd.DataFrame] = No
     letters = {value: key for key, value in COORDINATES.items()}
     rows = rows.assign(_letter=frame.map(letters).fillna(''))
     out = []
-    for specimen, group in rows.groupby('specimen', sort=False):
+    types = rows['aniso_type'].where(rows['aniso_type'].notna(), '').astype(str)
+    for (specimen, _), group in rows.groupby([rows['specimen'], types], sort=False):
         first = group.iloc[0]
         place = hierarchy.loc[str(specimen)]
         out.append({'specimen': specimen, 'sample': place['sample'], 'site': place['site'],

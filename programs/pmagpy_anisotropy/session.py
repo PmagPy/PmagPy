@@ -200,13 +200,14 @@ class Session(param.Parameterized):
         return {key: len(self.tensors(key)) for key in anisotropy.COORDINATES}
 
     def index(self) -> pd.DataFrame:
-        """One row per specimen with a tensor, whatever frame it is in (``anisotropy.specimen_index``)."""
+        """One row per specimen and type with a tensor, whatever frame it is in (``anisotropy.specimen_index``)."""
         if "index" not in self._tensors:
             self._tensors["index"] = anisotropy.specimen_index(self.specimens, self.samples, self.sites)
         return self._tensors["index"]
 
     def n_specimens(self) -> int:
-        return len(self.index())
+        index = self.index()
+        return int(index["specimen"].nunique()) if len(index) else 0
 
     def types(self) -> list:
         """The anisotropy types present (AMS, AARM, ...), in the table's order."""
