@@ -249,7 +249,7 @@ class ConvertView:
             self.form.set_fields(())
             guess = FORMATS.get(inv.format_key)
             label = guess.label if guess else "MagIC contribution file" if inv.format_key == MAGIC_FILE else ""
-            self._detected(f"Detected format: {html.escape(label)}." if label else "")
+            self._detected(f"Possible format: {html.escape(label)}." if label else "")
             self._note("Select the format and the files to convert.")
             return
         if fmt is None:                                   # the contribution file: its tables are not added to others
