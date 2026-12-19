@@ -154,6 +154,10 @@ def main() -> int:
         check(int(after) == int(before) + 1, f"and a fit can be made ({before} → {after})")
 
         # ----- MagIC tables with every kind of data: all four applications -----
+        # each page in a tab of its own, one at a time, as a visitor's new tabs are: one tab loading Python
+        # after another crashed Firefox's
+        page.close()
+        page = context.new_page()
         page.goto(root + "convert/index.html")
         button("Load example files").wait_for(timeout=300_000)
         page.locator("input[type=file]").first.set_input_files(small_study(work))
@@ -170,11 +174,14 @@ def main() -> int:
             check(f"../{folder}/?study=McMurdo_" in hrefs[folder], f"the Download step offers {name} ({hrefs[folder]})")
         shot("3_download_all")
         study = hrefs["directions"].split("study=")[1]
+        page.close()
         for folder, name, module in APPS:
+            page = context.new_page()
             page.goto(root + "convert/" + hrefs[folder])
             got = opened(page, module)
             check(got == study, f"{name} opens the study Convert kept ({got or 'nothing'})")
             shot(f"4_{folder}")
+            page.close()
         context.close()
     print("all passed" if not failures else f"{len(failures)} failed")
     return 1 if failures else 0
