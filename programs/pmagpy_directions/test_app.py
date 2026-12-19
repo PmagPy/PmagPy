@@ -958,13 +958,13 @@ class TestSpecimenView:
         assert view.decay.mark_src.data["x"] == [view.decay.src.data["x"][5]]
 
         # ↑ ↓ move it, clamped to the table
-        view.hotkeys.key = "ArrowDown"; view.hotkeys.n += 1
+        view.hotkeys.press("ArrowDown")
         assert view.step == 6
-        view.hotkeys.key = "ArrowUp"; view.hotkeys.n += 1
-        view.hotkeys.key = "ArrowUp"; view.hotkeys.n += 1
+        view.hotkeys.press("ArrowUp")
+        view.hotkeys.press("ArrowUp")
         assert view.step == 4
         view.select_step(n - 1)
-        view.hotkeys.key = "ArrowDown"; view.hotkeys.n += 1
+        view.hotkeys.press("ArrowDown")
         assert view.step == n - 1
         assert view.decay.mark_src.data["x"] == [view.decay.src.data["x"][n - 1]]
 
@@ -980,7 +980,7 @@ class TestSpecimenView:
         s.toggle_step(2)
 
         # from nothing, ↓ starts at the first step; a new specimen clears the selection
-        view.hotkeys.key = "ArrowDown"; view.hotkeys.n += 1
+        view.hotkeys.press("ArrowDown")
         assert view.step == 0
         s.step_specimen(+1)
         assert view.step is None and view.logger.selected == -1
@@ -1197,19 +1197,19 @@ class TestMeansView:
         # ↑ ↓ reach the Means view only while its tab shows (the app routes them)
         specimen.arrow_target = means
         for _ in range(n_lines - 2):                                    # from row 1 to the last line
-            specimen.hotkeys.key = "ArrowDown"; specimen.hotkeys.n += 1
+            specimen.hotkeys.press("ArrowDown")
         assert means.table.selection == [n_lines - 1] and means.plane_table.selection == []
-        specimen.hotkeys.key = "ArrowDown"; specimen.hotkeys.n += 1      # ... on into the planes table
+        specimen.hotkeys.press("ArrowDown")      # ... on into the planes table
         assert means.table.selection == [] and means.plane_table.selection == [0]
         assert means.plot.mark_src.data["x"] == [] and len(means.plot.mark_circle_src.data["xs"]) == 1
         pdec, pinc = means._plane_records[0]["_dec"], means._plane_records[0]["_inc"]
         gx, _gy = dc.great_circle_xy(pdec, pinc)
         assert means.plot.mark_circle_src.data["xs"][0] == list(gx)
-        specimen.hotkeys.key = "ArrowDown"; specimen.hotkeys.n += 1
-        specimen.hotkeys.key = "ArrowDown"; specimen.hotkeys.n += 1      # clamped at the last plane
+        specimen.hotkeys.press("ArrowDown")
+        specimen.hotkeys.press("ArrowDown")      # clamped at the last plane
         assert means.plane_table.selection == [n_planes - 1]
-        specimen.hotkeys.key = "ArrowUp"; specimen.hotkeys.n += 1
-        specimen.hotkeys.key = "ArrowUp"; specimen.hotkeys.n += 1
+        specimen.hotkeys.press("ArrowUp")
+        specimen.hotkeys.press("ArrowUp")
         assert means.table.selection == [n_lines - 1] and means.plot.mark_circle_src.data["xs"] == []
 
         # a fit flagged bad is not plotted, so nothing is ringed for it

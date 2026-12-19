@@ -346,7 +346,7 @@ class InspectorView:
         self.curve_box = pn.Column()
         self.curve_page = pn.Column(self.curve, self.curve_box)
         self.tensor_box = pn.Column()
-        self.keys = Hotkeys(keys=[], width=0, height=0, margin=0)
+        self.keys = Hotkeys(lambda key: self._step({"ArrowLeft": -1, "ArrowRight": 1}.get(key, 0)), keys=[])
 
         self.specimen.param.watch(lambda e: self._draw_one(), "value")
         self.coord.param.watch(lambda e: self._draw(), "value")
@@ -354,7 +354,6 @@ class InspectorView:
         self.curve.param.watch(lambda e: self._draw_curve(), "value")
         self.prev_btn.on_click(lambda e: self._step(-1))
         self.next_btn.on_click(lambda e: self._step(1))
-        self.keys.param.watch(lambda e: self._step({"ArrowLeft": -1, "ArrowRight": 1}.get(self.keys.key, 0)), "n")
         self.logger.param.watch(self._row_clicked, "clicked")
         for plot in (self.zij, self.net):
             plot.on_select(lambda picked: self.select_step(int(picked[0])))

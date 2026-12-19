@@ -7,7 +7,7 @@ import panel as pn
 
 from pmagpy_panel import datasets, runtime, shell
 from pmagpy_panel.theme import TABS_CSS
-from pmagpy_panel.widgets import FOLD_CSS
+from pmagpy_panel.widgets import FOLD_CSS, Hotkeys
 
 #: the six tabs on one row beside the side column of a 1024-px window
 TABS_NARROW_CSS = """
@@ -24,7 +24,6 @@ NOTICE_FOLD_CSS = """
 .card-header h3, .card-title { font-size:0.9rem; font-weight:600 }
 """
 from .session import APP, Session, session_directory
-from .keys import EditKeys
 from .views import (CorrectionsView, CriteriaView, DataView, EditHistoryBar, ExportView, GroupView,
                     InterpretationsView, SpecimenView, stored_differences_notice)
 
@@ -96,7 +95,8 @@ def build_body(session: Session) -> shell.Body:
     export = ExportView(session, active=False)
     edits = EditHistoryBar(session)
 
-    keys = EditKeys(key_handler(session, specimen))
+    keys = Hotkeys(key_handler(session, specimen),
+                   keys=["ArrowLeft", "ArrowRight", "[", "]", "{", "}", "Escape", "undo", "redo"])
 
     # the analysis order: interpret a specimen, review every interpretation,
     # understand why each passed or failed, correct, average, and export

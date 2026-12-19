@@ -169,8 +169,8 @@ class SelectionView:
         self.next_btn = pn.widgets.Button(name="next ▶", width=90, margin=(4, 5, 4, 2))
         self.prev_btn.on_click(lambda e: self.step(-1))
         self.next_btn.on_click(lambda e: self.step(+1))
-        self.hotkeys = Hotkeys(keys=["ArrowLeft", "ArrowRight"], width=0, height=0, margin=0)
-        self.hotkeys.param.watch(lambda e: self.step({"ArrowLeft": -1, "ArrowRight": 1}[self.hotkeys.key]), "n")
+        self.hotkeys = Hotkeys(lambda key: self.step({"ArrowLeft": -1, "ArrowRight": 1}[key]),
+                               keys=["ArrowLeft", "ArrowRight"])
         self.aniso_type = pn.widgets.Select(name="Anisotropy type", options=[""], value="", width=130, visible=False)
         self.note = pn.pane.HTML("", sizing_mode="stretch_width")
         self._quiet = False

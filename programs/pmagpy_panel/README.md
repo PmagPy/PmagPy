@@ -50,7 +50,12 @@ demagnetization step or a Thellier step *is*, it does not belong here.
   each application maps its `value` onto its own geometry and tells it how
   fast the block grows, `px_per_value` and optionally `width_per_value`),
   `LayoutHold` (lands a batch of layout changes in one pass; see the
-  pitfalls), `Hotkeys` (forwards key presses), `LabelClicks` (a check box's
+  pitfalls), `Hotkeys` (the keyboard of every application: each press of
+  the keys it is given — arrows, `[ ] { }`, `Escape`, and `undo`/`redo` for
+  Ctrl/⌘+Z, Ctrl/⌘+Shift+Z and Ctrl+Y — is sent to its `on_key` as a
+  message of its own and handled in order, so fast presses are not merged;
+  nothing is taken while typing in a field, and a focused list keeps the
+  arrows; `press()` for tests), `LabelClicks` (a check box's
   words toggle it; mounted on every page by the shell), `PlotRoom` (an
   invisible marker above a block of figures that reports the pane's width and
   the window height left under it, so that the application sizes its figures
