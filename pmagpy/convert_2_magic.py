@@ -2436,7 +2436,7 @@ def bgc(mag_file, dir_path=".", input_dir_path="",
         meas_file='measurements.txt', spec_file='specimens.txt', samp_file='samples.txt',
         site_file='sites.txt', loc_file='locations.txt', append=False,
         location="unknown", site="", samp_con='1', specnum=0,
-        meth_code="LP-NO", volume=12, user="", timezone='US/Pacific', noave=False):
+        meth_code="", volume=12, user="", timezone='US/Pacific', noave=False):
 
     """
     Convert BGC format file to MagIC file(s)
@@ -2470,8 +2470,9 @@ def bgc(mag_file, dir_path=".", input_dir_path="",
     specnum : int
         number of characters to designate a specimen, default 0
     meth_code : str
-        orientation method codes, default "LP-NO"
-        e.g. [SO-MAG, SO-SUN, SO-SIGHT, ...]
+        colon-delimited method codes of the samples (how they were taken and
+        oriented, e.g. SO-MAG, SO-SUN, SO-SIGHT), to which SO-CMD-NORTH is added, default "": SO-NO is
+        written. Lab protocol codes (LP-) are not written to the samples
     volume : float
         volume in ccs, default 12.
     user : str
@@ -9939,10 +9940,33 @@ def _jr6_orientation(specimen, angles, bedding, params):
     return (azimuth, dip, bed_dip_direction, bed_dip), 30. * (P1 % 12), ''
 
 
-def _jr6_treatment(label, meth_code):
+def _jr6_step_type(step_type, meth_code):
+    """
+    The type of the JR6 steps labelled with a number alone ('AF', 'T' or ''),
+    and the method codes of the samples, from the converters' step_type and
+    meth_code: step_type when given, else LP-DIR-AF or LP-DIR-T in meth_code
+    (how they were given before step_type). The samples get the codes of
+    meth_code that are not lab protocols (LP-).
+
+    Returns
+    -------
+    tuple : (step type, sample method codes, message); message is empty
+        unless step_type is not one of '', 'AF', 'T'
+    """
+    codes = [code.strip() for code in str(meth_code or '').split(':') if code.strip()]
+    step_type = str(step_type or '').strip().upper()
+    if step_type not in ('', 'AF', 'T'):
+        return '', '', "step_type must be 'AF', 'T' or '' (steps labelled with a number alone are not read), " \
+                       "not {!r}".format(step_type)
+    if not step_type:
+        step_type = 'AF' if 'LP-DIR-AF' in codes else 'T' if 'LP-DIR-T' in codes else ''
+    return step_type, ':'.join(code for code in codes if not code.startswith('LP-')), ''
+
+
+def _jr6_treatment(label, step_type):
     """
     Treatment of a JR6 step label: NRM or 0; A10, AD10 or 10 mT; T100, TD100
-    or 100 C; a number alone if meth_code is LP-DIR-AF or LP-DIR-T.
+    or 100 C; a number alone if step_type is 'AF' (mT) or 'T' (degrees C).
 
     Returns
     -------
@@ -9955,9 +9979,9 @@ def _jr6_treatment(label, meth_code):
     af = re.match(r'AD?\s*' + number + '$', label) or re.match(number + r'\s*mT$', label)
     thermal = re.match(r'TD?\s*(-?\d+\.?\d*)$', label) or re.match(r'(-?\d+\.?\d*)\s*\xb0?\s*C$', label)
     unlabelled = re.match(number + '$', label)
-    if unlabelled and meth_code == 'LP-DIR-AF':
+    if unlabelled and step_type == 'AF':
         af = unlabelled
-    elif unlabelled and meth_code == 'LP-DIR-T':
+    elif unlabelled and step_type == 'T':
         thermal = unlabelled
     if af:
         return ("LT-AF-Z", '%8.3e' % (273), '%8.3e' % (float(af.group(1))*1e-3)), ''  # mT to tesla
@@ -9965,7 +9989,7 @@ def _jr6_treatment(label, meth_code):
         return ("LT-T-Z", '%8.3e' % (float(thermal.group(1))+273.), '0'), ''  # C to kelvin
     # need to add IRM, and ARM options
     return None, ('measurement type unknown: {}; the steps read are NRM, AF (A10, AD10, 10 mT) and thermal '
-                  '(T100, TD100, 100 C), or numbers alone with meth_code LP-DIR-AF or LP-DIR-T').format(label)
+                  '(T100, TD100, 100 C), or numbers alone with step_type AF or T').format(label)
 
 
 def _jr6_read_line(line):
@@ -10041,7 +10065,7 @@ def jr6_jr6(mag_file, dir_path=".", input_dir_path="",
             meas_file="measurements.txt", spec_file="specimens.txt",
             samp_file="samples.txt", site_file="sites.txt", loc_file="locations.txt",
             specnum=1, samp_con='1', location='unknown', lat='', lon='',
-            noave=False, meth_code="LP-NO", volume=12, JR=False, user=""):
+            noave=False, meth_code="", volume=12, JR=False, user="", step_type=""):
 
     """
     Convert JR6 .jr6 files to MagIC file(s)
@@ -10077,18 +10101,21 @@ def jr6_jr6(mag_file, dir_path=".", input_dir_path="",
     noave : bool
        do not average duplicate measurements, default False (so by default, DO average)
     meth_code : str
-        colon-delimited method codes to describe experiment
-        default:  "LP-NO"
-        if AF demag, meth_code='LP-DIR-AF'
-        if thermal demag, meth_code='LP-DIR-T'
+        colon-delimited method codes of the samples (how they were taken and
+        oriented, e.g. "FS-FD:SO-SUN"), default "" (SO-NO is written). Lab
+        protocol codes (LP-) are not written to the samples; LP-DIR-AF or
+        LP-DIR-T is read as step_type when that is not given
+    step_type : str
+        type of the steps labelled with a number alone: "AF" (mT) or "T"
+        (degrees C); default "": such a step stops the conversion
     volume : float
         volume in ccs, default 12
     JR : bool
         IODP samples measured on the JOIDES Resolution, in files with the
         three components written as -z, y, x instead of x, y, z, default
         False. The other fields are assumed to be the same, each sample is a
-        site (samp_con='5') and FS-C-DRILL-IODP:SP-SS-C:SO-V is added to
-        meth_code. This layout has not been checked against a file: the .jr6
+        site (samp_con='5') and FS-C-DRILL-IODP:SP-SS-C:SO-V is added to the
+        method codes of the samples. This layout has not been checked against a file: the .jr6
         files of IODP Expedition 402 have x, y, z and are read without JR
     user : str
         user name, default ""
@@ -10116,7 +10143,7 @@ def jr6_jr6(mag_file, dir_path=".", input_dir_path="",
         separated by tabs or spaces. If a line cannot be read, the conversion
         stops and names it.
         The steps read are NRM, AF (A10, AD10, 10 mT) and thermal (T100, TD100,
-        100 C), and numbers alone if meth_code is LP-DIR-AF or LP-DIR-T.
+        100 C), and numbers alone if step_type is AF or T.
 
     Orientation:
         Each line gives the sample azimuth and dip, the bedding (foliation)
@@ -10157,11 +10184,12 @@ def jr6_jr6(mag_file, dir_path=".", input_dir_path="",
     loc_file = pmag.resolve_file_name(loc_file, output_dir_path)
     mag_file = pmag.resolve_file_name(mag_file, input_dir_path)
 
+    step_type, samp_codes, message = _jr6_step_type(step_type, meth_code)
+    if message:
+        print("-E- " + message)
+        return False, message
     if JR:
-        if meth_code == "LP-NO":
-            meth_code = ""
-        meth_code = meth_code+":FS-C-DRILL-IODP:SP-SS-C:SO-V"
-        meth_code = meth_code.strip(":")
+        samp_codes = (samp_codes + ":FS-C-DRILL-IODP:SP-SS-C:SO-V").strip(":")
         samp_con = '5'
 
     if not os.path.exists(mag_file):
@@ -10244,7 +10272,7 @@ def jr6_jr6(mag_file, dir_path=".", input_dir_path="",
             SampRec["analysts"] = user
             (SampRec['azimuth'], SampRec['dip'],
              SampRec['bed_dip_direction'], SampRec['bed_dip']) = orientation
-            SampRec['method_codes'] = meth_code
+            SampRec['method_codes'] = samp_codes
             SampRecs.append(SampRec)
             orientations[sample] = orientation
             first_specimen[sample] = specimen
@@ -10283,7 +10311,7 @@ def jr6_jr6(mag_file, dir_path=".", input_dir_path="",
         MeasRec["quality"] = 'g'
         MeasRec["standard"] = 'u'
         MeasRec["treat_step_num"] = 0
-        treatment, message = _jr6_treatment(row['step'], meth_code)
+        treatment, message = _jr6_treatment(row['step'], step_type)
         if message:
             print('-E- {}: {}'.format(specimen, message))
             return False, '{}: {}'.format(specimen, message)
@@ -10390,7 +10418,7 @@ def jr6_txt(mag_file, dir_path=".", input_dir_path="",
             meas_file="measurements.txt", spec_file="specimens.txt",
             samp_file="samples.txt", site_file="sites.txt", loc_file="locations.txt",
             user="", specnum=1, samp_con='1', location='unknown', lat='', lon='',
-            noave=False, volume=12, timezone="UTC", meth_code="LP-NO"):
+            noave=False, volume=12, timezone="UTC", meth_code="", step_type=""):
 
     """
     Converts JR6 .txt format files to MagIC measurements format files.
@@ -10439,8 +10467,13 @@ def jr6_txt(mag_file, dir_path=".", input_dir_path="",
         volume in ccs, default 12
     timezone : timezone of date/time string in comment string, default UTC
     meth_code : str
-        default "LP-NO". Steps that are numbers alone are read with
-        LP-DIR-AF (mT) or LP-DIR-T (degrees C)
+        colon-delimited method codes of the samples (how they were taken and
+        oriented), default "" (SO-NO is written). Lab protocol codes (LP-) are
+        not written to the samples; LP-DIR-AF or LP-DIR-T is read as step_type
+        when that is not given
+    step_type : str
+        type of the steps that are numbers alone: "AF" (mT) or "T" (degrees
+        C); default "": such a step stops the conversion
 
     Returns
     ---------
@@ -10462,6 +10495,10 @@ def jr6_txt(mag_file, dir_path=".", input_dir_path="",
     mag_file = pmag.resolve_file_name(mag_file, input_dir_path)
     input_dir_path = os.path.split(mag_file)[0]
     specnum = - int(specnum)
+    step_type, samp_codes, message = _jr6_step_type(step_type, meth_code)
+    if message:
+        print("-E- " + message)
+        return False, message
     samp_con = str(samp_con)
     volume = float(volume) * 1e-6
 
@@ -10531,7 +10568,7 @@ def jr6_txt(mag_file, dir_path=".", input_dir_path="",
             SampRec["analysts"] = user
             (SampRec['azimuth'], SampRec['dip'],
              SampRec['bed_dip_direction'], SampRec['bed_dip']) = orientation
-            SampRec['method_codes'] = meth_code
+            SampRec['method_codes'] = samp_codes
             SampRecs.append(SampRec)
         if site != "" and site not in [x['site'] if 'site' in list(x.keys()) else "" for x in SiteRecs]:
             SiteRec['site'] = site
@@ -10570,7 +10607,7 @@ def jr6_txt(mag_file, dir_path=".", input_dir_path="",
         MeasRec["quality"] = 'g'
         MeasRec["standard"] = 'u'
         MeasRec["treat_step_num"] = 0
-        treatment, message = _jr6_treatment(demagLevel, meth_code)
+        treatment, message = _jr6_treatment(demagLevel, step_type)
         if message:
             print('-E- {}: {}'.format(specimen, message))
             return False, '{}: {}'.format(specimen, message)
@@ -14641,7 +14678,7 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
         meas_file="measurements.txt", spec_file='specimens.txt',
         samp_file='samples.txt', site_file="sites.txt", loc_file="locations.txt",
         lat="", lon="", specnum=0, samp_con='1', location="unknown",
-        noave=0, meth_code="LP-NO", dmg="", agico_parameters="", step_scale=1):
+        noave=0, meth_code="", dmg="", agico_parameters="", step_scale=1):
     """
     converts PMD (Enkin)  format files to MagIC format files
 
@@ -14675,8 +14712,9 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
        do not average duplicate measurements, default False (so by default, DO average)
     -ncn NCON: specify naming convention
     meth_code : str
-        default "LP-NO"
-        e.g. [SO-MAG, SO-SUN, SO-SIGHT, ...]
+        colon-delimited method codes of the samples (how they were taken and
+        oriented, e.g. SO-MAG, SO-SUN, SO-SIGHT), default "": SO-NO is
+        written. Lab protocol codes (LP-) are not written to the samples
     dmg : str
        type of demagnetization ('t' or 'af') of every step after the NRM, default "".
        By default the type is read from each step label (H020, A020, 20mT: alternating

@@ -27,6 +27,7 @@ OPTIONS
     -A: don't average replicate measurements
     -ncn NCON: specify sample naming convention (6 and 7 not yet implemented)
     -mcd [SO-MAG,SO-SUN,SO-SIGHT...] supply how these samples were oriented
+    -stp [AF, T] type of the steps labelled with a number alone (AF in mT, T in C)
     -v NUM : specify the volume in cc of the sample, default 12cc (rounded one inch diameter core, one inch length)
    Sample naming convention:
         [1] XXXXY: where XXXX is an arbitrary length site designation and Y
@@ -106,6 +107,9 @@ def main():
     if "-mcd" in sys.argv:
         ind = sys.argv.index("-mcd")
         kwargs['meth_code'] = sys.argv[ind+1]
+    if "-stp" in sys.argv:
+        ind = sys.argv.index("-stp")
+        kwargs['step_type'] = sys.argv[ind+1]
     if "-v" in sys.argv:
         ind = sys.argv.index("-v")
         # enter volume in cc, convert to m^3

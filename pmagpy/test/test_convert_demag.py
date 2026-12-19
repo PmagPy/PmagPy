@@ -984,6 +984,33 @@ class TestJr6Jr6:
         meas = read_table(os.path.join(str(tmp_path), 'measurements.txt'))
         assert meas['treat_temp'].max() > 773
 
+    @pytest.mark.parametrize('jr', [False, True])
+    def test_step_type_and_sample_method_codes_are_separate(self, tmp_path, jr):
+        """
+        one meth_code gave the type of the steps labelled with a number alone and the samples'
+        method codes: orientation codes could not be given with it, and with JR=True the IODP
+        codes added to it made LP-DIR-AF no longer read as a step type. step_type now gives the
+        type, meth_code the samples' codes only
+        """
+        with open(str(tmp_path / 'num.jr6'), 'w') as f:
+            for step in ('NRM', '10', '20'):
+                f.write('BR14B   {:>6}      -1.01  1.02 -6.95  -1 342  28   0   0   0   0 12 90 12  0   1\n'.format(step))
+        for k, kwargs in enumerate((dict(step_type='AF', meth_code='SO-SUN'), dict(meth_code='LP-DIR-AF:SO-SUN'))):
+            (tmp_path / str(k)).mkdir()
+            result, out, cwd = convert_into(tmp_path / str(k), lambda out: convert.jr6_jr6(
+                'num.jr6', input_dir_path=str(tmp_path), dir_path=out, specnum=0, JR=jr, **kwargs))
+            assert result[0] is True, result
+            meas = read_table(os.path.join(out, 'measurements.txt'))
+            assert [code.split(':')[0] for code in meas['method_codes']] == ['LT-NO', 'LT-AF-Z', 'LT-AF-Z']
+            assert list(meas['treat_ac_field']) == pytest.approx([0, 0.01, 0.02])
+            samples = read_table(os.path.join(out, 'samples.txt'))
+            expected = 'SO-SUN:FS-C-DRILL-IODP:SP-SS-C:SO-V' if jr else 'SO-SUN'
+            assert list(samples['method_codes']) == [expected]
+        (tmp_path / 'none').mkdir()
+        result, out, cwd = convert_into(tmp_path / 'none', lambda out: convert.jr6_jr6(
+            'num.jr6', input_dir_path=str(tmp_path), dir_path=out, specnum=0, JR=jr))
+        assert result[0] is False and 'step_type' in result[1]
+
     def test_files_beside_the_input_folder_are_kept(self, tmp_path):
         # jr6_jr6 used to delete '<path up to the first dot>.tmp', which for an
         # input folder with a dot in its name is a file outside that folder
