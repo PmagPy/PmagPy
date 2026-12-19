@@ -1852,14 +1852,19 @@ EXPERIMENT = Field("experiment", "choice", "Experiment", "The experiment the tre
                             ("ATRM 6", "anisotropy of TRM, 6 positions"), ("AARM 6", "anisotropy of ARM, 6 positions"),
                             ("CR", "cooling rate")))
 #: pmag.orient's conventions: how a field azimuth and dip give the azimuth and dip of the lab arrow (hade: angle from vertical)
-ORIENTATION_CONVENTIONS = (("1", "1 · Pomeroy: azimuth of the drill direction; dip = −hade"),
-                           ("2", "2 · strike of the plane normal to the drill direction; dip = −hade"),
-                           ("3", "3 · azimuth of the drill direction; dip = 90 − hade"),
-                           ("4", "4 · azimuth and dip as written (unoriented samples too)"),
-                           ("5", "5 · AzDip: azimuth and plunge of the drill direction; dip = plunge − 90"),
-                           ("6", "6 · azimuth − 90; dip = 90 − hade"))
+ORIENTATION_CONVENTIONS = (("1", "1 · Pomeroy: azimuth; dip = −hade"), ("2", "2 · strike; dip = −hade"),
+                           ("3", "3 · azimuth; dip = 90 − hade"), ("4", "4 · azimuth and dip as written"),
+                           ("5", "5 · AzDip: azimuth; dip = plunge − 90"), ("6", "6 · azimuth − 90; dip = 90 − hade"))
+#: what the conventions' short labels stand for, for the help of a field that offers them
+ORIENTATION_CONVENTIONS_HELP = (
+    " The lab arrow's azimuth and dip from the azimuth and dip in the file: 1, the azimuth and hade (angle from "
+    "vertical) of the drill direction (Pomeroy); 2, the strike of the plane normal to the drill direction and the "
+    "hade; 3, the azimuth and hade of the drill direction with the lab arrow along it; 4, the lab arrow as written "
+    "(unoriented samples too); 5, the azimuth and plunge of the drill direction (AzDip); 6, the azimuth − 90 and "
+    "the hade.")
 OR_CON = Field("or_con", "choice", "Orientation convention", "How the azimuth and dip in the file give the "
-               "orientation of the lab arrow (hade: angle from vertical).", default="3", choices=ORIENTATION_CONVENTIONS)
+               "orientation of the lab arrow." + ORIENTATION_CONVENTIONS_HELP, default="3",
+               choices=ORIENTATION_CONVENTIONS)
 # MagIC's controlled vocabulary for how samples were taken (FS-) and oriented (SO-), as the
 # forms offer them to choose from rather than to type (method_codes.json has the full list)
 ORIENTATION_CODES = (
@@ -2687,7 +2692,8 @@ _add(Format(
 KLY_INSTRUMENT = Field("instrument", "text", "Instrument", INSTRUMENT.help, default="SIO-KLY4S")
 SUFAR_OR_CON = Field("or_con", "choice", "Orientation convention",
                      "Leave 'as written in the file' to apply the AGICO orientation parameters (P1–P4) in the file. "
-                     "Otherwise the azimuth and dip are read with this convention and P1–P3 are not used.",
+                     "Otherwise the azimuth and dip are read with this convention and P1–P3 are not used."
+                     + ORIENTATION_CONVENTIONS_HELP,
                      default="", choices=(("", "as written in the file"), *OR_CON.choices))
 STATIC_15 = Field("static_15_position_mode", "bool", "Static 15-position mode",
                   "The file is from the static (not spinning) 15-position measurement scheme.", default=False)
@@ -2739,8 +2745,8 @@ _add(Format(
 # ----- field notebooks: the samples and sites, before any measurement ------------------------------
 
 ORIENT_CON = Field("or_con", "choice", "Orientation convention",
-                   "How mag_azimuth and field_dip in the notebook give the orientation of the lab arrow (hade: angle "
-                   "from vertical).",
+                   "How mag_azimuth and field_dip in the notebook give the orientation of the lab arrow."
+                   + ORIENTATION_CONVENTIONS_HELP[:-1] + "; 8, the azimuth − 180 and the hade.",
                    default="1", choices=ORIENTATION_CONVENTIONS + (("8", "8 · azimuth − 180; dip = 90 − hade"),))
 AZIMUTH_DECLINATION = Field("azimuth_declination", "choice", "Declination correction of the sample azimuths",
                             "Added to the magnetic compass azimuths (mag_azimuth, mag_az_bs) to give true north.",
