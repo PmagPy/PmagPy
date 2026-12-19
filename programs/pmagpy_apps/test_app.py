@@ -1629,7 +1629,7 @@ class TestUpload:
         (name,) = session.inventory.uploads
         assert name.startswith("Zavkhan_") and name in view.build_msg.object and view.file.value == name
         assert view.file.visible is True and view.home_btn.button_type == "primary"
-        assert f"<b>{name}</b> (in this study's folder" in view.link.object and "Step 3. Upload" in view.link.object
+        assert f"<b>{name}</b> (in " in view.link.object and "Step 3. Upload" in view.link.object
         assert view.copy_btn.visible and view.copy_btn.filename == name
         assert view._file_bytes().read() == open(os.path.join(session.directory, name), "rb").read()
         assert home.stages(session.inventory)[3][1] == "ok" and name in home.stages(session.inventory)[3][2]

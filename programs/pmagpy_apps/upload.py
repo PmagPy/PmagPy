@@ -289,8 +289,7 @@ class UploadView:
         name = self.file.value
         if name:
             self.copy_btn.filename = name
-            where = html.escape(os.path.join(shorten_home(self.s.directory), name))
-            the_file = f"<b>{html.escape(name)}</b> (in this study's folder: {where})"
+            the_file = f"<b>{html.escape(name)}</b> (in {html.escape(shorten_home(self.s.directory))})"
         else:
             the_file = "the upload file (build it above)"
         self.link.object = magic_steps_html(the_file)

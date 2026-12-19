@@ -285,7 +285,10 @@ class Handoff:
                                                 f"{{ background-color:{color} !important; border-color:{color} !important;"
                                                 f" color:{text_on(color)} !important }}"
                                                 ".bk-btn-primary:hover { filter:brightness(.92) }"])
-        button.on_click(lambda e, o=offer: self.open(o))
+
+        async def clicked(event, o=offer):
+            await self.open(o)
+        button.on_click(clicked)
         fact = pn.pane.HTML(f'<div style="{MUTED_STYLE};padding-top:9px">{html.escape(offer.what)}</div>',
                             sizing_mode="stretch_width")
         return pn.Row(button, fact, sizing_mode="stretch_width", margin=0)
@@ -361,15 +364,14 @@ class WebConvert:
                                                 button_type="default", button_style="outline", width=280, margin=(14, 40, 0, 40))
         self.mode.param.watch(lambda e: self._mode_changed(e.new), "value")
         self.enrich_page, self.grid_page = self.enrich.panel(), self.metadata.panel()
+        # under the form's checklist and "Next: download": inside the form's column, whose height the page follows
+        self.enrich_page.insert(self.enrich_page.objects.index(self.enrich.next_btn) + 1, self.handoffs["describe"].root)
         self.grid_page.visible = False
         convert_page = self.convert.panel()
         convert_page.append(self.handoffs["convert"].root)
         self.pages = {"files": self._files_page(), "convert": convert_page,
                       "plot": self._plot_page(),
-                      "describe": pn.Column(self.mode, self.enrich_page, self.grid_page,
-                                            pn.Column(self.handoffs["describe"].root, margin=(0, 40, 40, 40),
-                                                      sizing_mode="stretch_width", max_width=1100),
-                                            sizing_mode="stretch_width",
+                      "describe": pn.Column(self.mode, self.enrich_page, self.grid_page, sizing_mode="stretch_width",
                                             styles={"min-width": "0"}),      # the hidden table editor is wider
                       "validate": self.validation.panel(), "download": self._download_page()}
         for s, page in self.pages.items():
