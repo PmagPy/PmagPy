@@ -253,6 +253,7 @@ class WebConvert:
         self.convert.preview_btn.visible = False
         self.convert.offer_validation, self.convert.validate_at_once = True, False
         self.convert.new_folders = False         # the study is one folder: a dated one inside it would be another study
+        self.convert.hub_steps = False           # the next step is the next of the steps above
         self.convert.validation_btn.name, self.convert.validation_btn.width = "Next: plot data →", 230
         self.convert.validation_btn.button_type = "primary"
         self.inspector = InspectorView(self.session)

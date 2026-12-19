@@ -100,7 +100,10 @@ def field_help(field: reg.Field) -> str:
     elif field.default not in (None, "", [], ()):
         parts.append(f"Default {field.default}.")
     if field.required:
-        parts.append("Required.")
+        parts.append(f"Required with --{field.when[0].replace('_', '-')} {' or '.join(map(str, field.when[1]))}."
+                     if field.when else "Required.")
+    elif field.when:
+        parts.append(f"Used with --{field.when[0].replace('_', '-')} {' or '.join(map(str, field.when[1]))}.")
     return " ".join(str(p) for p in parts).replace("%", "%%")
 
 
@@ -189,7 +192,7 @@ def main(argv: Optional[Sequence[str]] = None, out=None) -> int:
     dir_path = os.path.abspath(os.path.expanduser(namespace.dir_path))
     inputs = [dir_path] if fmt.takes_directory else [os.path.abspath(f) if os.path.exists(f) else f for f in namespace.files]
     values = field_values(fmt, namespace)
-    missing = [f.label for f in fmt.fields if f.required and f.name not in values]
+    missing = [f.label for f in fmt.fields if f.required and f.name not in values and reg.applies(fmt, f, values)]
     if missing:
         parser.error(f"{fmt.label} needs {', '.join(missing)}")
     try:

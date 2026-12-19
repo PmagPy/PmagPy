@@ -43,7 +43,8 @@ import panel as pn
 from pmagpy_app_magic_tools import magic_project as mp
 from pmagpy_app_magic_tools.convert_registry import (FORMATS, MAGIC_TABLES, NEW_FOLDER, REPLACE, SHAPING_FIELDS, Format, already_converted,  # noqa: F401
                                      convert_files, dated_folder, defaults_used, directory_inputs, lab_folder, log_name,
-                                     record_conversion, where_choices, printed_warnings, suggest_naming)
+                                     plain, recognise_file, record_conversion, where_choices, printed_warnings,
+                                     suggest_naming, tables_written)
 from pmagpy_app_magic_tools.magic_metadata import BACKUP_DIR
 from pmagpy_panel import datasets
 from pmagpy_panel.forms import Form
@@ -86,9 +87,7 @@ def reasons(failed: List[tuple], fmt: Format, folder: str) -> List[str]:
     """
     files: Dict[str, List[str]] = {}
     for name, why in failed:
-        why = in_folder(why, folder)
-        for f in fmt.fields:
-            why = why.replace(f"{fmt.keyword(f.name)}=True", f"“{f.label}”")
+        why = plain(fmt, in_folder(why, folder))
         # "no measurements in a.dat" for a.dat and "no measurements in b.dat" for b.dat are one reason
         files.setdefault(why.replace(f"{name}: ", "").replace(f" in {name}", ""), []).append(name)
     lines = []
@@ -103,6 +102,60 @@ def reason_list(why: List[str]) -> str:
     items = why[:MAX_REASONS] + ([f"{len(why) - MAX_REASONS} other reasons in the log below"]
                                  if len(why) > MAX_REASONS else [])
     return f'<ul style="margin:2px 0;padding-left:18px">{"".join(f"<li>{item}</li>" for item in items)}</ul>'
+
+
+def plural(n: int, word: str) -> str:
+    """'1 specimen', '12 specimens'."""
+    return f"{n:,} {word}{'' if n == 1 else 's'}"
+
+
+#: what each kind of experiment is opened with (Home's applications), for the next step
+OPENED_WITH = {"demag": "Directions", "pi": "Intensity", "aniso": "Anisotropy", "hys": "Rock magnetism",
+               "bcr": "Rock magnetism", "irm": "Rock magnetism", "arm": "Rock magnetism", "chi_t": "Rock magnetism",
+               "ms_t": "Rock magnetism", "low_t": "Rock magnetism", "forc": "FORC"}
+
+
+def study_summary(inv: Inventory, added: bool = False) -> str:
+    """The tables after a conversion, in words (HTML): how many specimens, samples and sites, the kinds of experiment,
+    the fits read from the files, and what is still to be described."""
+    counts = inv.counts or {}
+    levels = [plural(counts[k], k[:-1]) for k in ("specimens", "samples", "sites", "locations") if counts.get(k)]
+    lines = []
+    if levels:
+        lines.append(("The tables now hold " if added else "The tables hold ") + ", ".join(levels)
+                     + (f" and {plural(counts['measurements'], 'measurement')}" if counts.get("measurements") else "") + ".")
+    def word(label: str) -> str:            # "Hysteresis" → "hysteresis"; "IRM acquisition" and "Ms–T" stay
+        return "Thellier paleointensity" if label == "Thellier" else \
+            label[:1].lower() + label[1:] if label[1:2].islower() else label
+    kinds = [word(k.label) + (f" ({k.detail})" if k.detail else "") + f" of {plural(k.specimens, 'specimen')}"
+             for k in inv.kinds]
+    if kinds:
+        lines.append("Experiments: " + "; ".join(kinds) + ".")
+    fitted = (inv.analysis or {}).get("specimens_interpreted", 0)
+    if fitted:
+        lines.append(f"Fits or results read from the files: {plural(fitted, 'specimen')}.")
+    missing = [g for g in inv.gaps if g.n]
+    if missing:
+        lines.append("Not in the files, to be added on the Metadata page: "
+                     + ", ".join(f"{g.label} ({g.n:,} missing)" for g in missing) + ".")
+    return "".join(f'<div>{html.escape(line)}</div>' for line in lines)
+
+
+def next_step(inv: Inventory, hub: bool = True) -> str:
+    """What to do with the tables now, in words: inspect them, describe the study, open them in an application."""
+    apps = []
+    for k in inv.kinds:
+        app = OPENED_WITH.get(k.key)
+        if app and app not in apps and k.key not in inv.unsupported:
+            apps.append(app)
+    if not inv.is_magic and inv.has_level_tables and not apps:
+        return ("Next: convert the measurement files of these samples, with “Add to existing tables”, so that "
+                "the measurements take these orientations.")
+    if not hub:
+        return "Next: check the converted data in the plots, then describe the study."
+    open_in = f", and open the data in {' and '.join(apps)}" if apps else ""
+    return ("Next: on Home, check the measurements against the lab files with Inspect…, describe the sites with "
+            f"Metadata…{open_in}.")
 
 
 def format_options() -> dict:
@@ -147,6 +200,11 @@ class ConvertView:
         # a fresh conversion into a folder that has tables: where the new ones go, asked before anything is written
         self.where = pn.widgets.RadioBoxGroup(options={}, inline=False, visible=False, margin=(0, 10, 5, 10))
         self.message = pn.pane.HTML("", sizing_mode="stretch_width", min_height=24)
+        # what a click of Convert would make, above the button
+        self.plan = pn.pane.HTML("", sizing_mode="stretch_width", margin=(4, 10, 0, 10))
+        # the tables after a conversion, in words, and what to do next
+        self.summary = pn.pane.HTML("", sizing_mode="stretch_width", visible=False, margin=(6, 10, 0, 10))
+        self.hub_steps = True                   # the next step names Home's pages (the web edition has its own steps)
         # what to look at in the result: a naming convention that does not seem to fit, the options nobody set
         self.advice = pn.pane.HTML("", sizing_mode="stretch_width", visible=False)
         self.log = pn.pane.HTML("", sizing_mode="stretch_width", visible=False)
@@ -173,6 +231,7 @@ class ConvertView:
         self.files.param.watch(lambda e: self._choice_changed(), "value")
         self.append.param.watch(lambda e: self._choice_changed(), "value")
         self.where.param.watch(lambda e: self._label_confirm(), "value")
+        self.again.param.watch(lambda e: self._say_plan(), "value")
         session.param.watch(lambda e: self.refresh(), "directory")
         self.refresh()
 
@@ -230,7 +289,7 @@ class ConvertView:
         """A fresh page: the directory as it is now, no message or log from last time."""
         self.refresh()
         self.message.object = ""
-        self.log.visible = self.advice.visible = False
+        self.log.visible = self.advice.visible = self.summary.visible = False
         self.validation.visible = self.validation_btn.visible = False
         self.home_btn.button_type = "default"
 
@@ -277,8 +336,12 @@ class ConvertView:
         # a file whose content is the format's is offered whatever its extension (a 2G file called .txt)
         accepted = [n for n in names if fmt.accepts(n) or roles.get(n) == fmt.label]
         # when the guess was this format, the files it recognised are the ones chosen — not every
-        # .txt beside a field notebook
-        self._offer(accepted or names, [n for n in accepted if n in roles] or accepted)
+        # .txt beside a field notebook; for another format, the files whose content is that format's (the
+        # discrete report of an IODP folder whose sample report was the guess)
+        chosen = [n for n in accepted if n in roles]
+        if not chosen and not roles and 1 < len(accepted) <= 300:
+            chosen = [n for n in accepted if recognise_file(os.path.join(self.folder, n)) == fmt.key]
+        self._offer(accepted or names, chosen or accepted)
         self._note(fmt.notes or "")
         self._say_detected()
         guess = FORMATS.get(inv.format_key)
@@ -321,7 +384,9 @@ class ConvertView:
 
     def _advise(self, fmt: Format, result, values: dict, given) -> None:
         """Under the result: the registry's warnings and the converter's, and the options that shape it and were left at their defaults."""
-        lines = [f'<div style="margin-bottom:4px"><b>Names:</b> {html.escape(result.naming)}</div>'] if result.naming else []
+        # the counts are in the summary; the example shows how the names were read
+        example = result.naming.split(". ", 1)[-1] if result.naming else ""
+        lines = [f'<div style="margin-bottom:4px"><b>Names:</b> {html.escape(example)}</div>'] if example else []
         lines += [f'<div style="color:{WARN_COLOR}"><b>Check sample and site names.</b> {html.escape(text)} '
                  "Converting again replaces the tables.</div>"
                  for text in result.warnings]
@@ -332,12 +397,18 @@ class ConvertView:
                 "the beginning of several file names, and the measurements in those files were combined into one specimen."
                 + (f" Select “{specname}” and convert again." if specname else ""),
                 result.joined))
+        if result.twice:
+            lines.append(self._check_list(
+                "Check for measurements entered twice.", f"{len(result.twice)} specimen{'s' if len(result.twice) > 1 else ''} "
+                "of these files had the same measurements in the tables already (written before, not by a conversion "
+                "recorded here), and they are now there twice. Convert again without “Add to existing tables”, into a "
+                "new folder or replacing the tables.", result.twice))
         if result.orientations:
             lines.append(self._check_list(
                 "Check sample orientations.", f"{len(result.orientations)} sample{'s have' if len(result.orientations) > 1 else ' has'} "
                 "more than one orientation from different files, and the samples table keeps every row. Correct the "
                 "files or leave one out, and convert again.", result.orientations))
-        said = printed_warnings(in_folder(result.log, self.folder))
+        said = printed_warnings(plain(fmt, in_folder(result.log, self.folder)))
         if said:
             items = [html.escape(text) + (f" <b>(+{count - 1:,} similar)</b>" if count > 1 else "") for text, count in said[:MAX_WARNINGS]]
             if len(said) > MAX_WARNINGS:
@@ -380,6 +451,7 @@ class ConvertView:
         """Another format, file or "add": nothing waits to be confirmed, and the files converted before are named."""
         self._cancel_confirm()
         self._suggest_naming()
+        self._say_plan()
         done = self._already_in() if self.fmt is not None and self.append.visible and self.append.value else []
         self.done_note.visible = self.again.visible = bool(done)
         if done:
@@ -401,27 +473,57 @@ class ConvertView:
         self.naming_note.object = ""
         self._named = set()
         fmt = self.fmt
-        if fmt is None or not {"samp_con", "specnum"} <= set(self.form.widgets):
+        if fmt is None:
             return
-        settings, example = suggest_naming(fmt, self._chosen_paths())
-        if not settings:
-            return
+        notes = []
+        if fmt.suggest and self._chosen_paths():
+            settings, note = fmt.suggest(self._chosen_paths())
+            if self._fill(settings):
+                notes.append(html.escape(note))
+        if {"samp_con", "specnum"} <= set(self.form.widgets):
+            settings, example = suggest_naming(fmt, self._chosen_paths())
+            if self._fill(settings):
+                specnum, code = settings["specnum"], settings["samp_con"]
+                sample = example[:-specnum] if specnum else example
+                site = sample.split("-" if code == "2" else ".")[0]
+                notes.append(f'Naming read from the specimen names: {html.escape(example)} is specimen '
+                             f'{html.escape(example)}, sample {html.escape(sample)}, site {html.escape(site)}.')
+        if notes:
+            self.naming_note.object = f'<div style="{MUTED_STYLE};margin:0 0 6px">{" ".join(notes)}</div>'
+
+    def _fill(self, settings: dict) -> bool:
+        """Fill in the fields the files suggest that nobody has set by hand; whether any was."""
         filled = []
         for name, value in settings.items():
-            if name in self.form.touched:
+            if name in self.form.touched or name not in self.form.widgets:
                 continue
             self.form.widgets[name].value = value
             self.form.touched.discard(name)          # filled in, not set by hand: another choice of files may change it
             filled.append(name)
-        self._named = set(filled)                    # not defaults: read from the names
-        if not filled:
+        self._named |= set(filled)                   # not defaults: read from the files
+        return bool(filled)
+
+    def _say_plan(self) -> None:
+        """Above the Convert button: which tables a click would write, from how many files, and where."""
+        fmt = self.fmt
+        if fmt is None or not self.folder:
+            self.plan.object = ""
             return
-        specnum, code = settings["specnum"], settings["samp_con"]
-        sample = example[:-specnum] if specnum else example
-        site = sample.split("-" if code == "2" else ".")[0]
-        self.naming_note.object = (f'<div style="{MUTED_STYLE};margin:0 0 6px">Naming read from the specimen names: '
-                                   f'{html.escape(example)} is specimen {html.escape(example)}, sample {html.escape(sample)}, '
-                                   f'site {html.escape(site)}.</div>')
+        paths = self._chosen_paths()
+        if not paths:
+            self.plan.object = ""
+            return
+        tables = tables_written(fmt)
+        what = (", ".join(tables[:-1]) + " and " + tables[-1] if len(tables) > 1 else tables[0]) if tables else "MagIC"
+        add = self.append.visible and self.append.value
+        skipped = len(self._already_in()) if add and not self.again.value else 0
+        n = len(paths) - skipped
+        if n <= 0:
+            self.plan.object = ""
+            return
+        source = (f"the {plural(n, fmt.label + ' file')} in the folder" if fmt.takes_directory else plural(n, "file"))
+        self.plan.object = (f'<div style="{MUTED_STYLE}">Convert reads {html.escape(source)} and writes the {what} '
+                            f'tables{", adding to the tables here" if add else ""}.</div>')
 
     def _cancel_confirm(self) -> None:
         self._confirming = False
@@ -475,7 +577,7 @@ class ConvertView:
             return False
         missing = self.form.missing()
         if missing:
-            self._say(f"Fill in {', '.join(missing)}.", FAIL_COLOR)
+            self._say("Fill in " + ", ".join(f"“{html.escape(m)}”" for m in missing) + ".", FAIL_COLOR)
             return False
         inputs = [folder] if fmt.takes_directory else [os.path.join(folder, n) for n in self.files.value]
         append = self.append.visible and self.append.value
@@ -511,7 +613,7 @@ class ConvertView:
         self._cancel_confirm()
         values, given = self.form.values(), set(self.form.touched) | self._named
         self.run_btn.disabled = True
-        self.advice.visible = False
+        self.advice.visible = self.summary.visible = False
         loop = asyncio.get_running_loop()
         self._say(f"Converting with {html.escape(fmt.label)} …")
         self._running += 1
@@ -561,12 +663,42 @@ class ConvertView:
                          f'file{"s" if len(result.failed) != 1 else ""}){reason_list(reasons(result.failed, fmt, folder))}'
                          '</div>' if result.failed else "")
         self._say(" · ".join(lines) + not_converted, OK_COLOR if not (result.failed or copy) else WARN_COLOR)
+        others = not fmt.takes_directory and bool(set(self.files.options) - {os.path.basename(p) for p in inputs}
+                                                  - set(left_out))
+        self._summarize(target, append, self._forget_file_choices(fmt) if others else [])
         self._advise(fmt, result, values, given)
-        if (result.warnings or result.orientations or result.joined) and not append:
+        if result.twice or ((result.warnings or result.orientations or result.joined) and not append):
             self.append.value = False               # the next conversion corrects this one: it is not added to it
         self.home_btn.button_type = "primary"
         await self._validate(target)
         return True
+
+    def _forget_file_choices(self, fmt: Format) -> List[str]:
+        """After a conversion that left other files of the folder, clear the required choices that say what the
+        files are (lab protocols, experiment, type of steps): the next files are not necessarily of the same kind.
+        Returns their labels."""
+        cleared = []
+        for f in fmt.fields:
+            w = self.form.widgets.get(f.name)
+            if w is None or not f.required or f.kind not in ("choice", "codes") or f.default not in (None, ""):
+                continue
+            if w.value not in (None, "", []):
+                w.value = [] if f.kind == "codes" else ""
+                cleared.append(f.label)
+            self.form.touched.discard(f.name)
+        return cleared
+
+    def _summarize(self, directory: str, added: bool, cleared: List[str] = ()) -> None:
+        """Under the result: the tables in words and the next step."""
+        inv = self.s.inventory if same(directory, self.s.directory) else take_inventory(directory)
+        again = (f'<div style="{MUTED_STYLE};margin-top:4px">For the next files, choose '
+                 f'{html.escape(" and ".join(f"“{c}”" for c in cleared))} again: '
+                 f'{"it describes" if len(cleared) == 1 else "they describe"} the files just converted.</div>'
+                 if cleared else "")
+        self.summary.object = (f'<div style="margin-top:4px">{study_summary(inv, added)}'
+                               f'<div style="margin-top:4px"><b>{html.escape(next_step(inv, self.hub_steps))}</b></div>'
+                               f'{again}</div>')
+        self.summary.visible = True
 
     async def _validate(self, directory: str) -> None:
         """What MagIC's validator says of the tables in ``directory``, under the conversion's message."""
@@ -599,7 +731,7 @@ class ConvertView:
             return False
         missing = self.form.missing()
         if missing:
-            self._say(f"Fill in {', '.join(missing)}.", FAIL_COLOR)
+            self._say("Fill in " + ", ".join(f"“{html.escape(m)}”" for m in missing) + ".", FAIL_COLOR)
             return False
         import tempfile
         scratch = tempfile.mkdtemp(prefix="pmagpy_preview_")
@@ -695,10 +827,10 @@ class ConvertView:
                    sizing_mode="stretch_width", margin=(10, 0, 0, 0)),
             self.notes,
             self.form.panel(),
-            self.naming_note,
+            self.naming_note, self.plan,
             pn.Row(self.run_btn, self.preview_btn, self.append, sizing_mode="stretch_width", margin=(8, 0, 0, 0)),
             self.done_note, self.again, self.where,
-            self.message, self.advice, self.validation, self.validation_btn, self.log_fold,
+            self.message, self.advice, self.summary, self.validation, self.validation_btn, self.log_fold,
             # room under the form for an open pick-list (protocols, orientation codes): the page
             # would otherwise end just below it and cut the list off
             sizing_mode="stretch_width", max_width=1100, min_height=720, margin=(18, 40, 40, 40),

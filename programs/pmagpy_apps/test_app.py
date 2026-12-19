@@ -654,14 +654,14 @@ class TestConvert:
         assert view.files.options == [f.name for f in session.inventory.files]    # generic takes any file
         view.files.value = ["PI47-1a"]
         assert asyncio.run(view._convert()) is False
-        assert "Fill in Experiment" in view.message.object                          # generic insists on the experiment
+        assert "Fill in “Experiment”" in view.message.object                          # generic insists on the experiment
         assert not session.inventory.is_magic
 
     def test_a_directory_format_needs_no_file_list(self, tmp_path):
         session = home.HubSession(str(tmp_path))
         view = convert.ConvertView(session)
         view.format.value = "tdt"
-        assert view.files.disabled is True and "every .tdt file in the directory" in view.notes.object
+        assert view.files.disabled is True and "Every .tdt file in the folder" in view.notes.object
         view.format.value = "sio"
         assert view.files.disabled is False
 
@@ -1010,6 +1010,9 @@ class TestConvertAgain:
         assert [e["files"] for e in reg.read_conversions(str(lab))] == [["Krasa_MGH1.tdt"], ["Krasa_MGH1_noAC.tdt"]]
         both = rows(lab / "measurements.txt")
         assert both > first
+        # the second file holds the first's specimen again: said, and the next conversion is not added to these
+        assert "Check for measurements entered twice" in view.advice.object and view.append.value is False
+        view.append.value = True
         # nothing new: said, and nothing written
         assert "no new files" in view.done_note.object
         assert asyncio.run(view._convert()) is False

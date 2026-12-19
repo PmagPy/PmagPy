@@ -12,6 +12,8 @@ The widget for each kind:
   a ``float`` with no default (latitude to fill in later): a text input left blank.
 - ``bool``: a checkbox.  ``choice``: a select showing the labels.
 - ``codes``: a multi-choice; the value is the list of codes chosen.
+- a field with ``when`` is shown only while the field it depends on has one of the
+  values named (:meth:`Form.applies`).
 - ``naming``: a select of the sample-naming conventions and, for the two that
   need a character count, a number beside it; the value is ``'1'``, ``'4-2'`` …
   (or a value of the field's own ``choices``, offered first).
@@ -52,6 +54,8 @@ class Form:
         self.extras: Dict[str, pn.widgets.Widget] = {}     # the Z count beside a naming select
         self.fields: List[Field] = []
         self.touched: set = set()                            # field names the analyst has set by hand
+        self.slots: Dict[str, object] = {}                   # field name -> its object in the layout
+        self._folded: List[Field] = []                       # the fields under "More options"
         self.set_fields(fields, values or {})
 
     def set_fields(self, fields: Sequence[Field], values: Dict[str, object] = None, first: Sequence[str] = None) -> None:
@@ -68,7 +72,8 @@ class Form:
         self.widgets, self.extras = {}, {}
         items, rest = [], []
         for f in self.fields:
-            shown = items if first is None or f.name in first or f.required or f.name in self.touched else rest
+            # a field asked for only with some choice (Field.when) is not folded away: it matters when it shows
+            shown = items if first is None or f.name in first or f.required or f.when or f.name in self.touched else rest
             start = values.get(f.name, f.default)
             w = self._widget(f, start)
             w.param.watch(lambda e, name=f.name: self.touched.add(name), "value")
@@ -81,12 +86,49 @@ class Form:
                 shown.append(pn.Row(w, z, width=self.width + 20, margin=0))     # one slot, like every other widget
             else:
                 shown.append(w)
+        # a field that applies only with another's value (Field.when) is shown only then
+        self.slots = dict(zip((f.name for f in self.fields), self._slots(items, rest)))
+        for name in {f.when[0] for f in self.fields if f.when and f.when[0] in self.widgets}:
+            self.widgets[name].param.watch(lambda e: self._show_applicable(), "value")
         if len(rest) < 3:                         # not worth a fold
             items, rest = items + rest, []
         self.box.objects, self.rest.objects = items, rest
         self.rest_card.visible = bool(rest)
-        self.rest_card.title = "More options: " + ", ".join(f.label[:1].lower() + f.label[1:] for f in self.fields
-                                                            if any(self.widgets[f.name] is w for w in rest))[:110] + " …" if rest else ""
+        self._folded = [f for f in self.fields if any(self.slots[f.name] is o for o in rest)]
+        self._show_applicable()
+
+    def _slots(self, items: list, rest: list) -> list:
+        """The layout object of each field, in the order of ``self.fields`` (a naming select sits in a row)."""
+        slots = []
+        for f in self.fields:
+            w = self.widgets[f.name]
+            slots.append(next((o for o in items + rest if o is w or (isinstance(o, pn.Row) and w in o.objects)), w))
+        return slots
+
+    def applies(self, f: Field) -> bool:
+        """Whether a field applies with the values in the form now (see ``Field.when``)."""
+        if not f.when:
+            return True
+        name, wanted = f.when
+        other = next((g for g in self.fields if g.name == name), None)
+        if other is None:
+            return True
+        if not self.applies(other):
+            return False
+        value = self.value_of(name)
+        if other.kind == "codes":
+            return any(c in wanted for c in (value or ()))
+        return value in wanted or str(value) in {str(w) for w in wanted}
+
+    def _show_applicable(self) -> None:
+        for f in self.fields:
+            if f.when:
+                self.slots[f.name].visible = self.applies(f)
+        # the fold names the options in it that apply now
+        folded = [f.label[:1].lower() + f.label[1:] if f.label[1:2].islower() else f.label
+                  for f in self._folded if self.applies(f) and f.label[0] != "…"]
+        title = ", ".join(folded)
+        self.rest_card.title = ("More options: " + (title[:110] + " …" if len(title) > 110 else title)) if folded else "More options"
 
     def _widget(self, f: Field, start) -> pn.widgets.Widget:
         kw = dict(name=f.label + (" *" if f.required else ""), width=self.width, description=f.help or None)
@@ -140,7 +182,8 @@ class Form:
 
     def missing(self) -> List[str]:
         """Labels of required fields left empty."""
-        return [f.label for f in self.fields if f.required and self.value_of(f.name) in (None, "", [], ())]
+        return [f.label for f in self.fields
+                if f.required and self.applies(f) and self.value_of(f.name) in (None, "", [], ())]
 
     def panel(self) -> pn.Column:
         return pn.Column(self.box, self.rest_card, sizing_mode="stretch_width", margin=0)
