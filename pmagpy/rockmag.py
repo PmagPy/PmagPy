@@ -3561,7 +3561,7 @@ def hyst_coercivity(H, M):
     return Bc
 
 def hyst_hf_linearity_stats(field, magnetization, HF_cutoff=0.8, max_field_cutoff=HYST_TIP_CUTOFF,
-                          alpha=0.05, pure_error_df_fraction=1.0):
+                          alpha=0.05, pure_error_df_fraction=1.0, null_calibration=None):
     '''
     ANOVA statistics for the linearity of a high-field window of a
     hysteresis loop (Jackson and Solheid, 2010, section 7).
@@ -3595,14 +3595,25 @@ def hyst_hf_linearity_stats(field, magnetization, HF_cutoff=0.8, max_field_cutof
         fraction of the pure-error degrees of freedom retained after the
         drift correction smoothed part of the noise out of the branch
         mismatch (see `hyst_drift_correction`; default 1.0, i.e. no
-        correction was applied)
+        correction was applied). Not used with `null_calibration`.
+    null_calibration : dict, optional
+        the expected sums of squares of white noise of unit variance
+        carried through the processing the loop received, and their
+        effective degrees of freedom, for this window: 'E_SSPE', 'E_SSLF',
+        'df_pure_error' and 'df_lack_of_fit' (`hyst_saturation_null`).
+        With it, the mean squares are the sums of squares divided by their
+        null expectations, both estimates of the noise variance, and FNL is
+        compared with the F distribution at the effective degrees of
+        freedom. Default None: white noise on the grid, with the pure-error
+        degrees of freedom reduced by `pure_error_df_fraction`.
 
     Returns
     -------
     results : dict
         the sums of squares and mean squares, 'FNL', 'F_critical',
         'p_value', 'n_pairs' (gridded field pairs in the window),
-        'df_pure_error' and 'alpha'
+        'df_pure_error', 'df_lack_of_fit', 'calibrated' (whether
+        `null_calibration` was used) and 'alpha'
     '''
     field = np.array(field)
     magnetization = np.array(magnetization)
@@ -3645,14 +3656,21 @@ def hyst_hf_linearity_stats(field, magnetization, HF_cutoff=0.8, max_field_cutof
                          'lower HF_cutoff or measure with finer field steps')
     MSR = SSR
     MSD = SSD / (len(high_field) - 2)
-    df_pure_error = n_pairs * pure_error_df_fraction
-    MSPE = SSPE / df_pure_error
-    MSLF = SSLF / (n_pairs - 2)
+    if null_calibration is None:
+        df_pure_error = n_pairs * pure_error_df_fraction
+        df_lack_of_fit = n_pairs - 2
+        MSPE = SSPE / df_pure_error
+        MSLF = SSLF / df_lack_of_fit
+    else:
+        df_pure_error = float(null_calibration['df_pure_error'])
+        df_lack_of_fit = float(null_calibration['df_lack_of_fit'])
+        MSPE = SSPE / float(null_calibration['E_SSPE'])
+        MSLF = SSLF / float(null_calibration['E_SSLF'])
 
     FL = MSR / MSD
     FNL = MSLF / MSPE
-    F_critical = float(f_distribution.ppf(1 - alpha, n_pairs - 2, df_pure_error))
-    p_value = float(f_distribution.sf(FNL, n_pairs - 2, df_pure_error))
+    F_critical = float(f_distribution.ppf(1 - alpha, df_lack_of_fit, df_pure_error))
+    p_value = float(f_distribution.sf(FNL, df_lack_of_fit, df_pure_error))
 
     results = {'SST':SST,
                 'SSR':SSR,
@@ -3669,13 +3687,15 @@ def hyst_hf_linearity_stats(field, magnetization, HF_cutoff=0.8, max_field_cutof
                 'p_value': p_value,
                 'n_pairs': n_pairs,
                 'df_pure_error': float(df_pure_error),
+                'df_lack_of_fit': float(df_lack_of_fit),
+                'calibrated': null_calibration is not None,
                 'alpha': float(alpha)}
     return results
     
 
 def hyst_saturation_test(grid_field, grid_magnetization, max_field_cutoff=HYST_TIP_CUTOFF,
                               alpha=0.05, measured_field=None, min_measured_points=12,
-                              pure_error_df_fraction=1.0):
+                              pure_error_df_fraction=1.0, null_calibration=None):
     """
     Test whether the ferromagnetic moment has saturated in the high-field
     part of a hysteresis loop (Jackson and Solheid, 2010, section 7).
@@ -3692,18 +3712,26 @@ def hyst_saturation_test(grid_field, grid_magnetization, max_field_cutoff=HYST_T
     residual branch mismatch, and Jackson and Solheid treat offset and drift
     correction as prerequisites of the test.
 
-    The drift correction that precedes the test subtracts a smoothed
-    version of the branch mismatch, which removes part of the noise the
-    test estimates its pure error from. `pure_error_df_fraction` (returned
-    by `hyst_drift_correction`) reduces the pure-error degrees of freedom
-    accordingly (Jackson and Solheid note the underestimate of the noise
-    variance in their paragraph 18). The subtracted smooth curve also adds
-    a little low-frequency structure to the corrected branches, so on a
-    clean saturated loop the test still rejects linearity somewhat more
-    often than `alpha`; such a loop then goes to the approach-to-saturation
-    fit, which recovers the linear Ms to well under 1% with Fnl_lin near
-    zero, so the cost of that verdict is small, whereas a linear fit to an
-    unsaturated loop biases Ms low.
+    The processing that precedes the test changes the noise it sees. The
+    drift correction subtracts a smoothed version of the branch mismatch,
+    which removes part of the noise the test estimates its pure error from
+    (Jackson and Solheid note the underestimate of the noise variance in
+    their paragraph 18) and adds low-frequency structure to the corrected
+    branches, which the lack-of-fit term sees. Gridding a loop whose fields
+    do not fall on the grid, and re-gridding it after a field offset is
+    removed, interpolates between neighboring measurements, which lowers
+    the noise and correlates neighboring grid points; the drift correction
+    then removes a larger share of it. With white noise on the grid as the
+    null, a centered, drift-corrected loop that is exactly linear at high
+    field was called unsaturated in 8-10% of loops without a field offset
+    and 65% with a 1 mT offset. `null_calibration`
+    (`hyst_saturation_null`, which `process_hyst_loop` passes) carries
+    white noise at the measured fields through the same gridding, centering
+    and drift correction and gives each window the null expectations of its
+    two sums of squares and their effective degrees of freedom, which
+    restores the nominal rate. Without it, `pure_error_df_fraction`
+    (returned by `hyst_drift_correction`) only reduces the pure-error
+    degrees of freedom for the smoothing.
 
     A window can only be tested where the loop was actually measured. When
     the field steps are coarse at high field (e.g. 0.5 T steps on an MPMS
@@ -3735,7 +3763,12 @@ def hyst_saturation_test(grid_field, grid_magnetization, max_field_cutoff=HYST_T
     pure_error_df_fraction : float, optional
         fraction of the pure-error degrees of freedom left by the drift
         correction's smoothing (from `hyst_drift_correction(...,
-        return_details=True)`); default 1.0
+        return_details=True)`); default 1.0. Not used for a window that
+        `null_calibration` covers.
+    null_calibration : dict, optional
+        `hyst_saturation_null`'s result: for each window (keyed 0.6, 0.7,
+        0.8) the null expectations and effective degrees of freedom of its
+        sums of squares (default None)
 
     Returns
     -------
@@ -3785,7 +3818,8 @@ def hyst_saturation_test(grid_field, grid_magnetization, max_field_cutoff=HYST_T
                                               HF_cutoff=HF_cutoff,
                                               max_field_cutoff=max_field_cutoff,
                                               alpha=alpha,
-                                              pure_error_df_fraction=pure_error_df_fraction)
+                                              pure_error_df_fraction=pure_error_df_fraction,
+                                              null_calibration=(null_calibration or {}).get(HF_cutoff))
             except ValueError as error:
                 warnings.warn(
                     f'saturation test window starting at {HF_cutoff:.0%} of the '
@@ -3806,6 +3840,7 @@ def hyst_saturation_test(grid_field, grid_magnetization, max_field_cutoff=HYST_T
     # the widest window that is statistically linear sets the linear-fit
     # window; the nonlinear fit is required only when every tested window
     # rejects linearity (Jackson and Solheid, 2010, paragraph 40)
+    results['calibrated'] = bool(null_calibration) and all(c in null_calibration for c in windows)
     tested = [c for c in windows if np.isfinite(results[f'FNL{int(round(100*c))}'])]
     linear = [c for c in tested
               if results[f'FNL{int(round(100*c))}'] < results[f'F_critical{int(round(100*c))}']]
@@ -3813,6 +3848,101 @@ def hyst_saturation_test(grid_field, grid_magnetization, max_field_cutoff=HYST_T
     results['saturation_cutoff'] = min(linear) if linear else None
     results['loop_is_saturated'] = (bool(linear) if tested else None)
     return _to_native_python(results)
+
+
+def hyst_saturation_null(field, field_shifts=(), descending_first=True, correction=None,
+                         max_field_cutoff=HYST_TIP_CUTOFF, n_draws=200, rng=0):
+    """
+    Null calibration of the high-field linearity tests of
+    `hyst_saturation_test`: white noise of unit variance at the measured
+    fields, carried through the processing a loop received, for the
+    expected sums of squares of each window and their degrees of freedom.
+
+    The lack-of-fit F test of Jackson and Solheid (2010) takes the noise on
+    the gridded, centered, drift-corrected loop to be white. It is not:
+    gridding and re-gridding after the field offset is removed interpolate
+    between neighboring measurements, and the drift correction subtracts a
+    smoothed version of the branch mismatch. Each of these steps is linear
+    in the magnetization, so white noise generated at the measured fields
+    and passed through them (`grid_hyst_loop`, one re-gridding per field
+    shift, `hyst_drift_correction` with the correction the loop received)
+    has the noise structure of the processed loop. For each window the mean
+    of the pure-error and lack-of-fit sums of squares over the draws is
+    their expectation per unit noise variance, and 2 mean^2 / variance
+    their effective degrees of freedom (Satterthwaite, 1946). A linear loop
+    the test then calls unsaturated in a fraction alpha of cases whatever
+    its field offset. The same draws give the factors by which the
+    ordinary least-squares standard errors of the linear high-field fit
+    (`hyst_linear_hf_fit`) understate the scatter of its Ms and chi_HF:
+    the standard deviation of each over the draws divided by the root mean
+    square of its least-squares standard error.
+
+    Parameters
+    ----------
+    field : array_like
+        the measured field values of the loop, as passed to
+        `grid_hyst_loop`
+    field_shifts : sequence of float, optional
+        the field offsets removed by re-gridding after the first gridding,
+        in order (one for the 'legacy' centering, one per iteration for
+        'iterative'; empty when no field offset was applied)
+    descending_first : bool, optional
+        sweep order of the measurement (as for `hyst_drift_correction`)
+    correction : {'positive_field', 'upper_branch'}, optional
+        the drift correction the loop received; None for a loop that was
+        not drift corrected
+    max_field_cutoff : float, optional
+        upper edge of the windows as a fraction of the peak field (default
+        `HYST_TIP_CUTOFF`)
+    n_draws : int, optional
+        noise realizations (default 200: the expectations to about 1% and
+        the degrees of freedom to about 10%)
+    rng : numpy.random.Generator or int, optional
+        generator or seed (default 0, reproducible)
+
+    Returns
+    -------
+    dict
+        keyed by window (0.6, 0.7, 0.8): dicts with 'E_SSPE' and 'E_SSLF'
+        (expected sums of squares per unit noise variance),
+        'df_pure_error' and 'df_lack_of_fit', and 'Ms_se_factor' and
+        'chi_HF_se_factor' for the linear fit over the window; a window
+        that cannot be tested on this grid is left out
+    """
+    field = np.asarray(field, dtype=float)
+    generator = rng if isinstance(rng, np.random.Generator) else np.random.default_rng(rng)
+    windows = (0.6, 0.7, 0.8)
+    sums = {c: [] for c in windows}
+    for _ in range(int(n_draws)):
+        grid_H, grid_noise = grid_hyst_loop(field, generator.standard_normal(field.size))
+        for shift in field_shifts:
+            grid_H, grid_noise = grid_hyst_loop(grid_H - shift, grid_noise)
+        if correction is not None:
+            grid_noise = hyst_drift_correction(grid_H, grid_noise, descending_first=descending_first,
+                                               correction=correction)
+        for c in windows:
+            try:
+                stats = hyst_hf_linearity_stats(grid_H, grid_noise, HF_cutoff=c,
+                                                max_field_cutoff=max_field_cutoff)
+                fit = hyst_linear_hf_fit(grid_H, grid_noise, HF_cutoff=c,
+                                         max_field_cutoff=max_field_cutoff)
+            except ValueError:
+                continue
+            sums[c].append((stats['SSPE'], stats['SSLF'], fit['Ms'], fit['Ms_se'],
+                            fit['chi_HF'], fit['chi_HF_se']))
+    calibration = {}
+    for c in windows:
+        if len(sums[c]) < 2:
+            continue
+        pe, lf, Ms, Ms_se, chi, chi_se = np.asarray(sums[c], dtype=float).T
+        if np.var(pe) <= 0 or np.var(lf) <= 0 or np.mean(lf) <= 0:
+            continue
+        calibration[c] = {'E_SSPE': float(np.mean(pe)), 'E_SSLF': float(np.mean(lf)),
+                          'df_pure_error': float(2 * np.mean(pe) ** 2 / np.var(pe, ddof=1)),
+                          'df_lack_of_fit': float(2 * np.mean(lf) ** 2 / np.var(lf, ddof=1)),
+                          'Ms_se_factor': float(np.std(Ms, ddof=1) / np.sqrt(np.mean(Ms_se ** 2))),
+                          'chi_HF_se_factor': float(np.std(chi, ddof=1) / np.sqrt(np.mean(chi_se ** 2)))}
+    return calibration
 
 
 def _noise_sd_from_pseudo_residuals(field, magnetization, HF_cutoff=0.5,
@@ -4696,6 +4826,8 @@ def hyst_linear_hf_fit(field, magnetization, HF_cutoff=0.8, max_field_cutoff=HYS
     subtracts smoothed noise), so they understate the scatter of Ms
     between repeat measurements: by about 1.5x on a loop measured on its
     own grid, more when the measured fields fall between grid points.
+    `process_hyst_loop` scales them by the factors of
+    `hyst_saturation_null`, which measures this.
 
     Parameters
     ----------
@@ -5361,7 +5493,9 @@ def process_hyst_loop(field, magnetization, specimen_name='', show_results_table
             - 'Ms': saturation magnetization, in `magn_unit`
             - 'Ms_se', 'chi_HF_se': standard errors of Ms and chi_HF (the
               bootstrap standard deviation for the approach-to-saturation
-              fit, the least-squares standard error for the linear fit)
+              fit, the least-squares standard error for the linear fit,
+              scaled for the noise the gridding and drift correction left
+              by `hyst_saturation_null`'s factors)
             - 'Ms_ci95', 'chi_HF_ci95': (2.5th, 97.5th) bootstrap
               percentiles (NaN for the linear fit or n_bootstrap=0)
             - 'hf_fit': 'linear' or the approach-to-saturation model used
@@ -5480,9 +5614,19 @@ def process_hyst_loop(field, magnetization, specimen_name='', show_results_table
     # check if the loop is saturated (high-field linearity tests on the
     # centered, drift-corrected loop; the raw field values let the test
     # know how many measurements each window actually holds)
+    if loop_centering_results['opt_H_offset'] == 0:
+        field_shifts = []
+    elif centering_protocol == 'iterative':
+        field_shifts = [step['delta_H_offset'] for step in loop_centering_results['iterations']]
+    else:
+        field_shifts = [loop_centering_results['opt_H_offset']]
+    saturation_null = hyst_saturation_null(
+        field, field_shifts, descending_first=descending_first,
+        correction=drift_correction_details['correction'])
     loop_saturation_stats = hyst_saturation_test(
         centered_H, drift_corr_M, measured_field=field,
-        pure_error_df_fraction=drift_correction_details['pure_error_df_fraction'])
+        pure_error_df_fraction=drift_correction_details['pure_error_df_fraction'],
+        null_calibration=saturation_null)
     if NL_fit:
         loop_saturation_stats['loop_is_saturated'] = False  # force non-linear high-field fitting
     elif loop_saturation_stats['loop_is_saturated'] is None:
@@ -5510,11 +5654,14 @@ def process_hyst_loop(field, magnetization, specimen_name='', show_results_table
         take_linear_fit = True
     if take_linear_fit:
         # linear high field correction over the widest linear window, with
-        # the ordinary least-squares standard errors of its parameters
+        # the least-squares standard errors of its parameters scaled for the
+        # noise the gridding and drift correction left (hyst_saturation_null)
         linear_window = loop_saturation_stats['saturation_cutoff'] or 0.6
         hf_fit_results = hyst_linear_hf_fit(centered_H, drift_corr_M, linear_window)
         chi_HF, Ms = hf_fit_results['chi_HF'], hf_fit_results['Ms']
-        Ms_se, chi_HF_se = hf_fit_results['Ms_se'], hf_fit_results['chi_HF_se']
+        se_factors = saturation_null.get(linear_window, {})
+        Ms_se = hf_fit_results['Ms_se'] * se_factors.get('Ms_se_factor', 1.0)
+        chi_HF_se = hf_fit_results['chi_HF_se'] * se_factors.get('chi_HF_se_factor', 1.0)
         Ms_ci95 = chi_HF_ci95 = (np.nan, np.nan)
         Fnl_lin = None
         hf_fit = 'linear'
