@@ -221,6 +221,23 @@ class TestVerweyView:
         view.specimen.value = "b"
         assert view.method.options == {"ZFC": "LP-ZFC"} and view.method.value == "LP-ZFC"
 
+    def test_delta_fc_and_zfc_are_shown_and_saved_for_a_specimen_with_both_curves(self, tmp_path):
+        d = str(tmp_path / "ECMB")
+        shutil.copytree(ECMB, d)
+        s = rs.Session(d)
+        s.specimen = "NED18-2c"
+        view = VerweyView(s)
+        expected = rockmag.delta_fc_zfc(s.measurements, "NED18-2c")
+        assert f"{expected['ratio']:.2f}" in view.delta.object and "magnetosome chains" in view.delta.object
+        view.set_delta_temperatures(90, 140)
+        assert view.delta_result["t_low"] == 90 and "90–140 K" in view.delta.object
+        view.delta_save.save()
+        table = read_table(os.path.join(d, "specimens.txt"))
+        row = table[table["rem_delta_ratio"].notna()].iloc[0]
+        assert row["rem_delta_ratio"] == pytest.approx(view.delta_result["ratio"])
+        assert (row["rem_delta_temp_low"], row["rem_delta_temp_high"]) == (90, 140)
+        assert "rmag.add_delta_fc_zfc_to_specimens_table" in view.code.text
+
     def test_only_fc_and_zfc_curves_measured_on_warming_are_offered(self):
         curve = magnetite_curve()
         temps, mags = curve["meas_temp"].to_numpy(), curve["magn_mass"].to_numpy()

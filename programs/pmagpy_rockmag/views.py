@@ -266,6 +266,8 @@ class MpmsDcView(FitsRoom):
 # ----------------------------------------------------------------------------- Verwey
 VERWEY_DEFAULTS = dict(background=(60, 250), excluded=(75, 150), poly_deg=3)
 VERWEY_METHODS = {"LP-FC": "FC", "LP-ZFC": "ZFC"}
+DELTA_TEMPERATURES = (80, 150)
+"""T_low and T_high (K) of δ = [J(T_low) − J(T_high)] / J(T_low), as Moskowitz et al. (1993)."""
 WEAK_LOSS = 0.005
 """A remanence loss below this fraction of the curve's range is called out as no clear transition."""
 
@@ -314,14 +316,21 @@ class VerweyView(FitsRoom):
         self._direction = {}                      # experiment -> (measured on warming, why not)
         self._all_cooling = False                 # the study's FC and ZFC curves were none of them measured on warming
         self.left_out = pn.pane.HTML("", sizing_mode="stretch_width")
+        # delta_FC / delta_ZFC (Moskowitz et al., 1993) of the specimen's FC and ZFC curves, beside the Verwey fit
+        self.delta_temps = pn.widgets.RangeSlider(name="δ temperatures (K)", start=10, end=300, step=1,
+                                                  value=DELTA_TEMPERATURES, width=240)
+        self.delta = pn.pane.HTML("", sizing_mode="stretch_width")
+        self.delta_save = SpecimenSave(self.s, self.code, "δFC/δZFC")
+        self.delta_result = None
 
         self.specimen.param.watch(self._on_specimen, "value")
         self.method.param.watch(self._on_curve, "value")
-        self.run.param.watch(lambda e: self._quiet or self.refresh(), "value")
+        self.run.param.watch(lambda e: self._quiet or (self.refresh(), self.refresh_delta()), "value")
         self._quiet = False
         for w in (self.background, self.excluded, self.poly_deg):
             w.param.watch(lambda e: self.refresh(), "value_throttled")     # once the slider is released
         self.reset_btn.on_click(lambda e: self.set_parameters(**VERWEY_DEFAULTS))
+        self.delta_temps.param.watch(lambda e: self.refresh_delta(), "value_throttled")
         self.s.param.watch(lambda e: self.reset(), "directory")
         self.s.param.watch(self._follow_session, "specimen")
         self.reset()
@@ -371,6 +380,7 @@ class VerweyView(FitsRoom):
         spec = self.specimen.value
         if not spec:
             self.refresh()
+            self.refresh_delta()
             return
         self.s.specimen = spec
         before = self.method.value
@@ -394,6 +404,7 @@ class VerweyView(FitsRoom):
         finally:
             self._quiet = False
         self.refresh()
+        self.refresh_delta()
 
     def _follow_session(self, event) -> None:
         if event.new in self.specimen.options and event.new != self.specimen.value:
@@ -472,6 +483,48 @@ class VerweyView(FitsRoom):
         self.code.set(self._code(params))
         self.offer_save(params)
 
+    def set_delta_temperatures(self, t_low: float, t_high: float) -> None:
+        """Set the δ temperatures from code (a notebook, a test) and recompute."""
+        self.delta_temps.value = (t_low, t_high)
+        self.refresh_delta()
+
+    def refresh_delta(self) -> None:
+        """δFC, δZFC and δFC/δZFC (``rockmag.delta_fc_zfc``) when the specimen has FC and ZFC curves measured on
+        warming: the curve on show, and the first of the other kind."""
+        self.delta_save.reset()
+        self.delta_result = None
+        spec = self.specimen.value
+        runs = {m: self._curve_experiments(spec, m) for m in VERWEY_METHODS} if spec else {}
+        if not spec or not all(runs.get(m) for m in VERWEY_METHODS):
+            self.delta.object = ""
+            return
+        chosen = {m: (self.run.value if m == self.method.value and self.run.value in runs[m] else runs[m][0])
+                  for m in VERWEY_METHODS}
+        t_low, t_high = (float(v) for v in self.delta_temps.value)
+        try:
+            result = rockmag.delta_fc_zfc(self.s.measurements, spec, t_low, t_high,
+                                          fc_experiment=chosen["LP-FC"], zfc_experiment=chosen["LP-ZFC"])
+        except ValueError as ex:
+            self.delta.object = muted(f"δFC/δZFC: {ex}")
+            return
+        self.delta_result = result
+        hint = ("δ = [J(T_low) − J(T_high)] / J(T_low), the fraction of remanence lost on warming through the Verwey "
+                "transition (Moskowitz et al., 1993, eq. 1). Moskowitz et al. (1993) found δFC/δZFC > 2 for intact "
+                "magnetosome chains and near 1 for the inorganic magnetite, maghemite and greigite they measured; "
+                "other phases that lose remanence between these temperatures (goethite, say) change the ratio too.")
+        self.delta.object = (f'<span title="{hint}">' + kpi([
+            ("δ<sub>FC</sub>", f"{result['delta_fc']:.3f}"), ("δ<sub>ZFC</sub>", f"{result['delta_zfc']:.3f}"),
+            ("δ<sub>FC</sub>/δ<sub>ZFC</sub>", f"{result['ratio']:.2f}")]) + "</span>"
+            + muted(f"{t_low:g}–{t_high:g} K, {chosen['LP-FC']} and {chosen['LP-ZFC']}; hover for the criterion"))
+        call = code.call("rmag.delta_fc_zfc", code.Name("measurements"), spec, t_low, t_high,
+                         fc_experiment=chosen["LP-FC"], zfc_experiment=chosen["LP-ZFC"])
+        self.delta_save.offer(
+            lambda specimens: rockmag.add_delta_fc_zfc_to_specimens_table(specimens, spec, result),
+            [code.assign("delta", call),
+             code.assign("specimens", code.call("rmag.add_delta_fc_zfc_to_specimens_table", code.Name("specimens"),
+                                                spec, code.Name("delta")))],
+            self.code.text.splitlines())
+
     def experiment_name(self) -> Optional[str]:
         """The experiment of the curve shown, when the measurements name one."""
         df = self.data()
@@ -525,7 +578,8 @@ class VerweyView(FitsRoom):
     def panel(self) -> pn.Column:
         return pn.Column(pn.FlexBox(self.specimen, self.method, self.run, self.reset_btn), self.left_out,
                          pn.FlexBox(self.background, self.excluded, self.poly_deg),
-                         self.result, self.room, self.plot, self.save.panel(), self.code.panel(),
+                         self.result, self.room, self.plot, self.save.panel(),
+                         pn.FlexBox(self.delta_temps, self.delta), self.delta_save.panel(), self.code.panel(),
                          sizing_mode="stretch_width")
 
 
