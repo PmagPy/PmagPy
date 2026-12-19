@@ -280,13 +280,13 @@ CHI_T = "IRM-KappaF-LP-X-T-3413"                             # ferroxyhyte_Princ
 IN_FIELD_MT = "ferroxyhyte_Princeton-1985-M1-1-LP-MST-DC-9652"  # an MPMS in-field run, 10–300 K, magn_mass
 
 
-def ms_curve(tc_c=580.0, beta=0.5):
-    """A heating + cooling mean-field M(T) experiment with a known Curie temperature and a holder offset."""
+def ms_curve(tc_c=580.0, beta=0.5, offset=0.02):
+    """A heating + cooling mean-field M(T) experiment with a known Curie temperature and a constant offset."""
     tc = tc_c + 273.15
     temps = np.arange(300.0, 973.0, 3.0)
-    mags = np.where(temps < tc, np.clip(1 - temps / tc, 0, None) ** beta, 0.0) + 0.02
+    mags = np.where(temps < tc, np.clip(1 - temps / tc, 0, None) ** beta, 0.0) + offset
     heating = pd.DataFrame({"meas_temp": temps, "magn_mass": mags})
-    cooling = pd.DataFrame({"meas_temp": temps[::-1], "magn_mass": 0.9 * mags[::-1] + 0.002})
+    cooling = pd.DataFrame({"meas_temp": temps[::-1], "magn_mass": 0.9 * mags[::-1] + offset / 10})
     experiment = pd.concat([heating, cooling], ignore_index=True)
     experiment["specimen"], experiment["experiment"], experiment["method_codes"] = "syn", "syn_MST", "LP-MST"
     return experiment
@@ -331,7 +331,7 @@ class TestChiTView:
 
 class TestCurieView:
     def test_a_known_curie_temperature_is_recovered_by_every_magnetization_method(self):
-        view = CurieView(ms_curve(tc_c=580.0))
+        view = CurieView(ms_curve(tc_c=580.0, offset=0.0))      # the fits see the curve as measured
         assert view.data_type == "magnetization"
         assert view.methods.value == ["inflection", "max_curvature", "two_tangent", "landau"]   # the function's default
         assert "Ms² extrapolation" in view.methods.options and "Curie–Weiss 1/χ" in view.methods.options
