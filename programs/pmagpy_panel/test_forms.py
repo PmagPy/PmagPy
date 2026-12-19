@@ -71,7 +71,9 @@ class TestWidgets:
     def test_the_fields_not_named_first_are_folded_away(self):
         form = Form()
         form.set_fields(FORMATS["sio"].fields, first=("location", "samp_con"))
-        assert len(form.box) == 2 and form.rest_card.visible and form.rest_card.collapsed
+        # the lab protocols are required, so they are never folded away
+        assert len([o for o in form.box if o.visible]) == 3 and form.box[0].name == "Lab protocols *"
+        assert form.rest_card.visible and form.rest_card.collapsed
         assert set(form.values()) == {f.name for f in FORMATS["sio"].fields}                # folded, not left out
         form.widgets["labfield"].value = 40
         form.set_fields(FORMATS["sio"].fields, first=("location", "samp_con"))
@@ -102,6 +104,26 @@ class TestWidgets:
             values = form.values()
             kwargs = build_kwargs(fmt, values, str(tmp_path / "in.dat"), str(tmp_path))
             assert fmt.output_dir_kw in kwargs, key
+
+
+class TestFieldsThatApply:
+    def test_a_field_shows_only_while_the_choice_it_depends_on_is_made(self):
+        form = Form(FORMATS["orient"].fields)
+        value = form.slots["azimuth_declination_value"]
+        assert value.visible is False and "Azimuth declination (°)" not in form.missing()
+        form.widgets["azimuth_declination"].value = "value"
+        assert value.visible is True and form.missing() == ["Azimuth declination (°)"]
+
+    def test_protocols_bring_their_own_questions(self):
+        form = Form(FORMATS["sio"].fields)
+        shown = lambda: {n for n in ("labfield", "phi", "peakfield", "coil", "cooling_rates") if form.slots[n].visible}
+        assert shown() == set()
+        form.widgets["codelist"].value = ["T"]
+        assert shown() == {"labfield", "phi"}
+        form.widgets["codelist"].value = ["AF", "ANI"]
+        assert shown() == {"labfield", "peakfield"}
+        form.widgets["codelist"].value = ["T", "CR"]
+        assert shown() == {"labfield", "phi", "cooling_rates"} and form.missing() == ["Cooling rates"]
 
 
 class TestOrientationCodes:

@@ -82,7 +82,7 @@ class TestOptionsFromFields:
         assert "--no-noave" in cit and "Average replicate measurements. Without this: keep replicate measurements." in " ".join(cit.split())
         plain = next(f for f in reg.FORMATS["2g_bin"].fields if f.kind == "bool" and not f.choices)   # a one-way checkbox
         assert "unless this is given." in cli.field_help(plain)
-        assert "Example: pmagpy-convert sio sio_af_example.dat --location Hawaii --specnum 1 --codelist AF" in text
+        assert "Example: pmagpy-convert sio sio_af_example.dat --codelist AF --location Hawaii --specnum 1" in text
         assert "pmagpy.convert_2_magic.sio" in text
         tdt = cli.build_parser(reg.FORMATS["tdt"]).format_help()
         assert "Reads the whole directory given by --dir" in tdt
@@ -163,7 +163,7 @@ class TestRunning:
 
     def test_a_naming_code_without_its_count_is_a_usage_error(self, tmp_path, capsys):
         with pytest.raises(SystemExit) as exc:
-            run("sio", example("sio_magic/sio_af_example.dat"), "--samp-con", "4", "--dir", str(tmp_path))
+            run("sio", example("sio_magic/sio_af_example.dat"), "--codelist", "AF", "--samp-con", "4", "--dir", str(tmp_path))
         assert exc.value.code == 2 and "needs the number of characters" in capsys.readouterr().err
 
     def test_setup_py_installs_the_command(self):

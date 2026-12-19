@@ -190,7 +190,7 @@ class TestBuildKwargs:
         assert "codelist" not in reg.build_kwargs(reg.FORMATS["sio"], {"codelist": []}, "/d/f.dat", "/o")
 
     def test_2g_uses_its_own_directory_keyword(self):
-        kw = reg.build_kwargs(reg.FORMATS["2g_bin"], {"phi": 0, "theta": 90, "instrument": "2G"}, "/d/mn001-1a.dat", "/o")
+        kw = reg.build_kwargs(reg.FORMATS["2g_bin"], {"experiment": "PI", "phi": 0, "theta": 90, "instrument": "2G"}, "/d/mn001-1a.dat", "/o")
         assert kw["input_dir"] == "/d" and kw["mag_file"] == "mn001-1a.dat"
         assert kw["labfield_phi"] == 0 and kw["labfield_theta"] == 90 and kw["inst"] == "2G"
 
@@ -803,7 +803,8 @@ class TestAdvice:
     def test_the_options_left_at_their_defaults(self):
         fmt = reg.FORMATS["jr6_jr6"]
         assert reg.defaults_used(fmt, {"location": "Osler", "specnum": 0}) == [
-            ("Sample naming convention", "1 · XXXXY"), ("Specimen volume (cm³)", "12"), ("Experiment", "not specified")]
+            ("Sample naming convention", "1 · XXXXY"), ("Specimen volume (cm³)", "12"),
+            ("Steps labelled with a number alone", "stop: the file does not give their type")]
         # a form's values hold the defaults too: what was set by hand is told apart
         values = {f.name: f.default for f in fmt.fields}
         assert [label for label, _ in reg.defaults_used(fmt, values, given={"samp_con", "volume", "meth_code"})] == [
@@ -1074,3 +1075,46 @@ class TestConverterOptions:
             assert not fields["comp_depth_key"].default
         fields = {f.name: f for f in reg.FORMATS["iodp_samples"].fields}
         assert fields["age_low"].default is None and fields["age_high"].default is None
+
+
+class TestTheFormsQuestions:
+    def test_a_field_that_does_not_apply_is_not_passed(self):
+        sio = reg.FORMATS["sio"]
+        af = reg.build_kwargs(sio, {"codelist": ["AF"], "labfield": 40, "phi": 0, "theta": 90}, "/d/a.dat", "/o")
+        assert "labfield" not in af and "phi" not in af
+        thermal = reg.build_kwargs(sio, {"codelist": ["T"], "labfield": 40, "phi": 0, "theta": 90}, "/d/a.dat", "/o")
+        assert thermal["labfield"] == 40 and thermal["phi"] == 0
+        assert ("Lab field (μT)", "0") not in reg.defaults_used(sio, {"codelist": ["AF"]})
+
+    def test_af_and_thermal_together_are_refused_before_converting(self, tmp_path):
+        result = reg.convert_files(reg.FORMATS["sio"], [example_path("sio_magic/sio_af_example.dat")],
+                                   {"codelist": ["AF", "T"]}, str(tmp_path))
+        assert not result.ok and "convert the AF files and the thermal files separately" in result.message
+        assert not os.listdir(tmp_path)
+
+    def test_orientation_codes_are_not_taken_for_a_protocol(self, tmp_path):
+        for key, rel in (("pmd", "pmd_magic/UCSC/PMD/ss0207a.pmd"), ("utrecht", "utrecht_magic/Utrecht_Example.af")):
+            result = reg.convert_files(reg.FORMATS[key], [example_path(rel)], {}, str(tmp_path / key))
+            samples = pd.read_csv(tmp_path / key / "samples.txt", sep="\t", skiprows=1)
+            assert not samples["method_codes"].fillna("").str.contains("LP-").any(), key
+
+    def test_converter_settings_are_named_as_the_form_names_them(self):
+        assert reg.plain(reg.FORMATS["huji"], "convert alternating-field files with codelist='AF'") == \
+            "convert alternating-field files with “Lab protocols” set to AF demagnetization"
+        assert reg.plain(reg.FORMATS["agm"], "use bak=True to convert a back-field curve") == \
+            "use “Backfield (IRM) curve” to convert a back-field curve"
+
+    def test_what_the_files_show_is_suggested(self):
+        settings, note = reg._s_layout([example_path("s_magic/s_magic_example.dat")])
+        assert settings == {"name_in_file": False, "sigma": False} and "no specimen name" in note
+        settings, _ = reg._huji_orientations([example_path("huji_magic/magdelkrum.txt")])
+        assert settings == {"datafile": "magdelkrum_datafile.txt"}
+        assert reg._agm_curves([example_path("agm_magic/agm_magic_example.irm")])[0] == {"bak": True}
+        settings, note = reg._agm_curves([example_path("agm_magic/agm_magic_example.irm"),
+                                          example_path("agm_magic/agm_magic_example.agm")])
+        assert settings == {} and "convert it separately" in note
+
+    def test_the_tables_a_format_writes(self):
+        assert reg.tables_written(reg.FORMATS["orient"]) == ["samples", "sites"]
+        assert reg.tables_written(reg.FORMATS["azdip"]) == ["samples"]
+        assert reg.tables_written(reg.FORMATS["cit"]) == ["measurements", "specimens", "samples", "sites", "locations"]

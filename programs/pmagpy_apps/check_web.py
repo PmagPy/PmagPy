@@ -253,7 +253,10 @@ def visit(page, url: str, shots: str, work: str) -> None:
     button("Convert", exact=True).click()
     button("Confirm: replace the tables").click()
     check(seen("266 measurements"), "they are converted")
-    check(seen("9 specimens, 9 samples, 1 site. Example: specimen PI47-1a, sample PI47-1, site PI47"), "and how the names were read is said")
+    check(seen("Example: specimen PI47-1a, sample PI47-1, site PI47") and seen("9 specimens, 9 samples, 1 site"),
+          "and how the names were read is said")
+    check(seen("Experiments: demagnetization") and seen("Next: check the converted data in the plots"),
+          "with the experiments and the next step")
     page.get_by_text("Check sample and site names").wait_for(state="hidden")
     link = page.get_by_role("link", name="Send feedback").get_attribute("href")
     check("File+format%3A+CIT" in link and "PmagPy+Convert+%28beta" in link, "the feedback link names the format and the version")
