@@ -116,8 +116,9 @@ async function pmagpySync() {
   pmagpySyncing = new Promise((resolve) => { done = resolve })
   try {
     await pmagpyFS.syncfs()
+    // after a write refused for lack of space, a later write that succeeds does not make the copy whole (the
+    // files refused are not written again): the page goes on saying that changes are not saved until it is reloaded
     self.postMessage({type: 'pmagpy-synced', ms: performance.now() - start, at: Date.now(), pending: pmagpyPending})
-    if (pmagpyStorageFull) await pmagpyStorageState(false, '')
   } catch (e) {
     console.log(e)
     if (pmagpyFull(e)) {
@@ -154,6 +155,14 @@ async function pmagpyMount(msg) {
       try {
         const root = await navigator.storage.getDirectory()
         handle = await (await root.getDirectoryHandle('studies', create)).getDirectoryHandle(msg.key, create)
+        if (msg.kind === 'example') {          // when the example was first kept, for the list of stored copies
+          const info = await root.getDirectoryHandle('study_info', {create: true})
+          try { await info.getFileHandle(`${msg.key}.json`) } catch (e) {
+            const writable = await (await info.getFileHandle(`${msg.key}.json`, {create: true})).createWritable()
+            await writable.write(JSON.stringify({label: msg.key, source: 'example', copied: Date.now()}))
+            await writable.close()
+          }
+        }
       } catch (e) {
         if (msg.kind !== 'example') throw e
         memory = true    // no storage for the site (a private window): the example is opened in memory, and not kept
@@ -345,6 +354,7 @@ PAGE_SCRIPT = r"""
       const record = (info && await readInfo(info, key)) || {}
       const copy = {key, label: record.label || key, source: record.source || (key.endsWith('_example') ? 'example' : 'unknown'),
                     copied: record.copied || 0, files: record.files || null, changed: 0, bytes: 0, count: 0}
+      copy.locations = await locationsOf(dir)
       if (withSizes) {
         for await (const name of dir.keys()) {
           try {
@@ -357,13 +367,26 @@ PAGE_SCRIPT = r"""
     }
     return out.sort((a, b) => (b.changed || b.copied) - (a.changed || a.copied))
   }
+  // the locations a copy's locations.txt names, which tell two copies of one folder name apart
+  async function locationsOf(dir) {
+    try {
+      const lines = (await (await (await dir.getFileHandle('locations.txt')).getFile()).text()).split(/\r?\n/)
+      const column = lines[1].split('\t').indexOf('location')
+      if (column < 0) return ''
+      const names = [...new Set(lines.slice(2).map((l) => (l.split('\t')[column] || '').trim()).filter(Boolean))]
+      return names.slice(0, 2).join(', ') + (names.length > 2 ? ` and ${names.length - 2} more` : '')
+    } catch (e) {
+      return ''
+    }
+  }
   async function deleteCopy(key) {
     const [studies, info] = await dirs(true)
     await studies.removeEntry(key, {recursive: true})
     try { await info.removeEntry(`${key}.json`) } catch (e) {}
   }
-  const when = (ms) => ms ? new Date(ms).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'}) : 'date unknown'
-  const megabytes = (bytes) => bytes < 1e5 ? `${Math.max(1, Math.round(bytes / 1e3))} kB` : `${(bytes / 1e6).toFixed(1)} MB`
+  const when = (ms) => ms ? new Date(ms).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'}) : '–'
+  const megabytes = (bytes) => bytes < 1e5 ? `${Math.max(1, Math.round(bytes / 1e3))} kB`
+    : bytes < 1e9 ? `${(bytes / 1e6).toFixed(1)} MB` : `${(bytes / 1e9).toFixed(1)} GB`
   const SOURCES = {folder: 'copy of a folder', convert: 'kept by PmagPy Convert', example: 'example study',
                    unknown: 'copy of a folder'}
 
@@ -392,13 +415,16 @@ PAGE_SCRIPT = r"""
     }
     return {key, files: each}
   }
-  function differences(before, after) {
-    if (!before) return ''
+  // the files of `after` that differ from `before` (each {name: {size, digest}}); null when the copy has no record
+  function changedFiles(before, after) {
+    if (!before) return null
     const names = new Set([...Object.keys(before), ...Object.keys(after)])
-    const changed = [...names].filter((n) => !before[n] || !after[n] || before[n].digest !== after[n].digest)
-    if (!changed.length) return ''
+    return [...names].filter((n) => !before[n] || !after[n] || before[n].digest !== after[n].digest)
+  }
+  function differences(changed) {
+    if (!changed || !changed.length) return ''
     const shown = changed.slice(0, 6).join(', ') + (changed.length > 6 ? ` and ${changed.length - 6} more` : '')
-    return ` ${changed.length} of its files differ from those the copy was made from (${esc(shown)}).`
+    return ` ${changed.length} of its files ${changed.length === 1 ? 'differs' : 'differ'} from those the copy was made from (${esc(shown)}).`
   }
 
   // other browsers: the folder's top-level files, copied into the browser's storage for this site. A copy made from
@@ -426,13 +452,21 @@ PAGE_SCRIPT = r"""
     const same = (await storedCopies(true)).filter((c) => c.label === label && c.source !== 'example')
     let replace = []
     if (same.length) {
-      const old = same[0]
-      const more = same.length > 1 ? ` (and ${same.length - 1} older ${same.length > 2 ? 'copies' : 'copy'} of that name)` : ''
+      notice('')
+      // the copy most like the folder chosen (an earlier state of it, most likely); of equals, the latest
+      const ranked = same.map((copy, order) => {
+        const changed = changedFiles(copy.files, print.files)
+        return {copy, changed, score: changed === null ? Infinity : changed.length, order}
+      }).sort((a, b) => a.score - b.score || a.order - b.order)
+      const old = ranked[0].copy
+      const more = same.length > 1 ? ` (there ${same.length > 2 ? `are ${same.length - 1} other copies` : 'is 1 other copy'} `
+        + 'of that name)' : ''
       const choice = await ask(`A copy of “${label}” is already in this browser`,
-        `<p>A copy of a folder named “${esc(label)}”, made ${esc(when(old.copied))}${more}, is in this browser's storage, `
+        `<p>A copy of a folder named “${esc(label)}”${old.locations ? ` (${esc(old.locations)})` : ''}, made `
+        + `${esc(when(old.copied))}${more}, is in this browser's storage, `
         + `with the work done in it (last changed ${esc(when(old.changed))}). The folder you chose is not the folder that `
         + `copy was made from: it is another folder of the same name, or its files have changed since.`
-        + `${differences(old.files, print.files)}</p>`
+        + `${differences(ranked[0].changed)}</p>`
         + '<p class="muted">Open the stored copy: the work in it, on the tables as they were when it was made. '
         + 'Replace it: a new copy of the folder you chose; the stored copy and the work in it are deleted. '
         + 'Keep both: a new copy of the folder you chose, beside the stored one.</p>',
@@ -562,7 +596,8 @@ PAGE_SCRIPT = r"""
     const estimate = navigator.storage.estimate ? await navigator.storage.estimate() : null
     const used = estimate && estimate.quota ? `<p class="muted">The site uses ${megabytes(estimate.usage || 0)} of the `
       + `${megabytes(estimate.quota)} this browser allows it.</p>` : ''
-    const rows = copies.map((c, i) => `<tr><td><b>${esc(c.label)}</b><div class="muted">${esc(SOURCES[c.source] || c.source)}`
+    const rows = copies.map((c, i) => `<tr><td><b>${esc(c.label)}</b>${c.locations ? `<div>${esc(c.locations)}</div>` : ''}`
+      + `<div class="muted">${esc(SOURCES[c.source] || c.source)}`
       + `${c.key !== c.label ? ` · ${esc(c.key)}` : ''}</div></td><td>${esc(when(c.copied))}</td><td>${esc(when(c.changed))}</td>`
       + `<td>${c.count} files, ${megabytes(c.bytes)}</td><td style="white-space:nowrap">`
       + `<button data-open="${i}">Open</button> <button data-delete="${i}"${c.key === openKey ? ' disabled title="open in this page"' : ''}>Delete</button></td></tr>`).join('')

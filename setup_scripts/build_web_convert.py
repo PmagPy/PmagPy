@@ -230,8 +230,11 @@ __FEEDBACK__
   setInterval(() => {
     const busy = rendered && (pyodideWorker.busy || window.pmagpyOpening)
     busySince = busy ? (busySince || Date.now()) : 0
-    working.style.display = busy && Date.now() - busySince > 1500 ? 'block' : 'none'
-    working.textContent = window.pmagpyOpening ? 'Opening the study …' : 'Working … (clicks wait until this is done)'
+    const seconds = busy ? Math.round((Date.now() - busySince) / 1000) : 0
+    working.style.display = busy && seconds >= 2 ? 'block' : 'none'
+    const since = seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`
+    working.textContent = window.pmagpyOpening ? `Opening the study … ${since}`
+      : `Working … ${since} (clicks wait until this is done)`
   }, 250)
 })()
 </script>

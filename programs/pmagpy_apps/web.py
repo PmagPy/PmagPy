@@ -185,12 +185,15 @@ class Intake:
                 flat[new] = files[path]
                 renamed.append(f"{'/'.join(parts + [name])} → {new}")
         if same:
-            self.notes.append(f"{what}: {len(same)} file{'s' if len(same) != 1 else ''} found in more than one folder "
-                              f"with the same content, kept once ({', '.join(sorted(set(same))[:5])}"
+            one = len(same) == 1
+            self.notes.append(f"{what}: {len(same)} file{'' if one else 's'} found in more than one folder with the "
+                              f"same content, kept once ({', '.join(sorted(set(same))[:5])}"
                               f"{' …' if len(set(same)) > 5 else ''}).")
         if renamed:
-            self.notes.append(f"{what}: {len(renamed)} file{'s' if len(renamed) != 1 else ''} share a name with a "
-                              "different file in another folder and were named after their folder as well ("
+            one = len(renamed) == 1
+            self.notes.append(f"{what}: {len(renamed)} file{'' if one else 's'} "
+                              f"{'shares' if one else 'share'} a name with a different file in another folder and "
+                              f"{'was named after its folder' if one else 'were named after their folders'} as well ("
                               + "; ".join(renamed[:5]) + (" …" if len(renamed) > 5 else "") + "). A converter that "
                               "looks for a file by name reads the first; if these are data files of the study, "
                               "add one folder at a time.")
@@ -620,8 +623,12 @@ class WebConvert:
         # min-width 0: Panel gives a column the min-width of its widest child, hidden or not, so the Plot step's
         # fixed-width figures would hold every step at their width (as in shell.SidePanels)
         steps = pn.Column(nav, *self.pages.values(), sizing_mode="stretch_width", styles={"min-width": "0"})
+        # in the browser, the way back to the site's front page (the other applications)
+        back = [pn.pane.HTML(f'<a href="../" style="color:inherit;text-decoration:none;white-space:nowrap">&larr; PmagPy '
+                             'Apps</a>', stylesheets=[HEADER_CSS], align="center", margin=(0, 0, 0, 12))] \
+            if runtime.in_browser() else []
         return shell.Body(info=APP, main=steps,
-                          header=pn.Row(self.feedback, sizing_mode="stretch_width"))
+                          header=pn.Row(*back, self.feedback, sizing_mode="stretch_width"))
 
 
 def asked_for_example(search: str) -> bool:

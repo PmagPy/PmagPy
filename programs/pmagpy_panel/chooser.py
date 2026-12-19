@@ -152,6 +152,8 @@ class DirectoryChooser:
         elif directory and datasets.working_copy_note(directory):
             where = (f'<span style="{MUTED_STYLE}" title="{html.escape(datasets.working_copy_note(directory))}">'
                      f'working copy (study folder moved) · {html.escape(shorten(datasets.shorten_home(directory)))}</span>')
+        elif runtime.in_browser():
+            where = ""                    # the page's own path (/mnt/1/<folder>) means nothing on the analyst's computer
         else:
             where = (f'<span style="{MUTED_STYLE}" title="{html.escape(directory)}">'
                      f'{html.escape(shorten(datasets.shorten_home(directory)))}</span>')
