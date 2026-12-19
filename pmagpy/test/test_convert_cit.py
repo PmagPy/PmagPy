@@ -11,6 +11,7 @@ Coverage:
 import os
 import shutil
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -376,6 +377,32 @@ class TestCitLsq:
         rotated = pmag.dogeo(spec['dir_dec'], spec['dir_inc'], samples.loc['7325B71', 'azimuth'],
                              samples.loc['7325B71', 'dip'])
         assert pmag.angle(rotated, [250.5, 3.3])[0] < 0.1
+        # 7325B74  L  HT  118.0  33.4 ... M-b  16  36.7: anchored, stored pointing away from the
+        # measurements (156 degrees from their vector sum), written toward them
+        ht = geo.loc[('7325B74', 'HT')]
+        assert (ht['dir_dec'], ht['dir_inc']) == (298.0, -33.4)
+        assert ht['method_codes'].startswith('DE-BFL-A') and 'PaleoMag stored the opposite sense' in ht['description']
+        # 7325B79  L  HT  256.1  19.6 ... F-Y  20  45.4: the vector sum is 91.6 degrees from the line
+        ht = geo.loc[('7325B79', 'HT')]
+        assert (ht['dir_dec'], ht['dir_inc']) == (256.1, 19.6)
+        assert 'do not define the sense' in ht['description']
+
+    def test_line_sense(self):
+        # an anchored line along +x: stored as -x it is reversed; measurements on both sides of
+        # the origin along it (their vector sum perpendicular to it) leave the sense undefined
+        fit = {'type': 'L', 'mad': 0.0}
+        along_x = [[0., 0., 3.], [0., 0., 2.], [0., 0., 1.]]
+        code, note, misfit, mad, reverse = convert._cit_lsq_calculation(fit, along_x, (180., 0.))
+        assert code == 'DE-BFL' and misfit < 1e-6 and reverse and 'opposite sense' in note
+        code, note, misfit, mad, reverse = convert._cit_lsq_calculation(fit, along_x, (0., 0.))
+        assert not reverse and note == ''
+        # (1, 0.1, 0) and (-1, 0.1, 0): anchored line along x, MAD atan(0.1), vector sum along y
+        fit = {'type': 'L', 'mad': 5.7}
+        straddling = [[np.degrees(np.arctan2(0.1, 1.)), 0., np.sqrt(1.01)],
+                      [np.degrees(np.arctan2(0.1, -1.)), 0., np.sqrt(1.01)]]
+        code, note, misfit, mad, reverse = convert._cit_lsq_calculation(fit, straddling, (0., 0.))
+        assert code == 'DE-BFL-A' and not reverse
+        assert 'do not define the sense' in note and '90.0 degrees' in note
 
     def test_measurements_left_out_of_a_fit(self, tmp_path, tmp_cwd):
         # a fit of measurements A-D and F-H leaves out E (AF 40), which is then quality b
