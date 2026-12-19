@@ -1099,6 +1099,15 @@ class TestLivdb:
             expected = 'LT-NO' if temp == 0 else code[step]
             assert row['method_codes'].startswith(expected), (temp, step, row['method_codes'])
 
+    def test_orientation_of_the_header(self, run):
+        # IT1-5B.csv: Sample Dip 50, Sample Dec 250.0, read as core dip and azimuth + 90
+        # (the convention of the files of Lloyd et al., 2026)
+        out = run('livdb_orientation', lambda out: convert.livdb(
+            os.path.join(in_dir('livdb_magic'), 'AF_D_Shaw'), output_dir_path=out))
+        specimens = read_table(os.path.join(out, 'specimens.txt'))
+        it1_5b = specimens[specimens['specimen'].str.strip() == 'IT1-5B'].iloc[0]
+        assert (it1_5b['azimuth'], it1_5b['dip']) == (160, -40)
+
     @pytest.mark.parametrize('folder', ['TH_IZZI+', 'MW_C+', 'MW_IZZI+andC++', 'MW_OT+', 'MW_P'])
     def test_matches_the_reference_tables(self, run, folder):
         out = run('livdb', lambda out: convert.livdb(os.path.join(in_dir('livdb_magic'), folder),
