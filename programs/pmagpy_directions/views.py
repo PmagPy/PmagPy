@@ -651,6 +651,7 @@ class SpecimenView:
     WINDOW_HEIGHTS = (300, 1400)  # the range a height fitted to the window is kept in
     HANDLE = 12               # the height handle under the plots, its margins included
     LOGGER_MIN = 220          # the step logger's height when the side column has no more room
+    ROOM_SLACK = 24           # a change of the window's room smaller than this leaves the heights as they are
 
     @staticmethod
     def _saved(key: str):
@@ -715,7 +716,10 @@ class SpecimenView:
         self.plot_size.default_value = height
         self.plot_size.maximum = int(max(height, min(hi, room - self.HANDLE - 40)))
         if not self._height_chosen:
-            if height != self.canvas.height:
+            # (a few pixels' difference -- a line of text above wrapping otherwise as the window is
+            # dragged narrower -- is not worth laying the plots out again for)
+            if height != self.canvas.height and (abs(height - self.canvas.height) >= self.ROOM_SLACK
+                                                 or height in (lo, hi)):
                 with LayoutHold.batch():
                     self._set_height(height, chosen=False)
         elif self.canvas.height > self.plot_size.maximum:
@@ -730,7 +734,8 @@ class SpecimenView:
     def _on_logger_room(self, event):
         """The side column's room under the logger's top: the logger takes it (down to the window's edge)."""
         height = int(max(self.LOGGER_MIN, event.new - 26))
-        if height != self.logger.height:
+        if height != self.logger.height and (abs(height - (self.logger.height or 0)) >= self.ROOM_SLACK
+                                             or height == self.LOGGER_MIN):
             self.logger.height = height
 
     def _reset_layout(self, event=None):
