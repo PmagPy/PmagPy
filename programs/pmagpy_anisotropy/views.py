@@ -844,6 +844,10 @@ class EigenvectorsView:
             else:
                 verdict = "not distinguishable from isotropic at 95%"
             html += muted(f"{kind} {source}: {ftests} — {verdict}.")
+            if mean_region and max(float(h[f"v{i}_zeta"]) for i in (1, 2, 3)) > 25:
+                html += muted("Confidence angles above about 25° are only approximate: the linearization behind "
+                              "them needs the uncertainty of the mean to be small beside the differences of the "
+                              "eigenvalues (Jelinek 1978, section 6); the bootstrap does not rely on it.")
         elif self.hext.value and stats["n"] == 2 and stats.get("hext_ellipse") == "mean":
             html += muted("A 95% confidence region of the mean needs at least three specimens; "
                           "choose the dispersion ellipses to see the scatter of two.")
