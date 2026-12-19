@@ -14,8 +14,14 @@ folder in the browser's memory:
    in :class:`~pmagpy_apps.metadata.MetadataView`;
 5. *Validate*: :class:`~pmagpy_apps.validation.ValidationView`, MagIC's rules
    applied offline;
-6. *Download*: the file MagIC takes, or everything in a .zip that can be dropped
-   in again later to carry on.
+6. *Download*: what MagIC still needs, the file MagIC takes and what to do with
+   it on MagIC's upload page, or everything in a .zip that can be dropped in again
+   later to carry on.
+
+Once there are tables, the Convert (after a conversion), Plot, Metadata and
+Download steps offer "Open in Directions", "Open in Intensity" … for the kinds of
+data the study holds (:class:`Handoff`): the study is kept in the site's storage
+in the browser, which every application of the site reads (``?study=``).
 
 Nothing here needs the browser: :func:`create_app` serves the same page from
 Python, which is how it is tested and worked on::
@@ -30,12 +36,11 @@ import json
 import os
 import re
 import shutil
-import sys
 import tempfile
 import time
 import zipfile
 from datetime import date
-from typing import Dict, List
+from typing import Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, quote, urlencode
 
 import panel as pn
@@ -49,12 +54,12 @@ from pmagpy_panel.web_app import BUILD_FILE, PMAGPY, SOURCE_URL, build_commit
 from pmagpy_panel.theme import MUTED_STYLE
 from pmagpy_panel.widgets import FileDrop, LayoutHold, LeaveGuard
 from .convert import CHOOSE, ConvertView
-from .enrich import NEEDS_CSS, EnrichView, FAIL_COLOR, OK_COLOR, WARN_COLOR, say, step_html, to_do
-from .home import CSS, HubSession
+from .enrich import NEEDS_CSS, EnrichView, FAIL_COLOR, OK_COLOR, say, step_html
+from .home import APPLICATIONS, CSS, HubSession, Offer, offers
 from .inspector import InspectorView
 from .metadata import MetadataView
-from .upload import MAGIC_UPLOAD_URL, size_text
-from .validation import ValidationView, distinct, summary, verdict
+from .upload import REPORT_CSS, magic_steps_html, readiness, readiness_html, size_text
+from .validation import ValidationView
 
 runtime.lighten_browser_patches()
 
@@ -68,7 +73,12 @@ STEPS = ("files", "convert", "plot", "describe", "validate", "download")
 LABELS = {"files": "1 · Files", "convert": "2 · Convert", "plot": "3 · Plot", "describe": "4 · Metadata",
           "validate": "5 · Validate", "download": "6 · Download"}
 TABLE_FILES = {f"{t}.txt" for t in mu.UPLOAD_TABLES + ("contribution",)}
-#: writes a study's tables into ``studies/<name>/`` of the site's storage (for Directions); answers
+#: the applications of the site (setup_scripts/build_web_apps.py): app_id -> (the folder it is served from,
+#: its name there)
+WEB_APPS = {"pmagpy_directions": ("directions", "Directions"), "pmagpy_intensity": ("intensity", "Intensity"),
+            "pmagpy_rockmag": ("rockmag", "Rock Magnetism"), "pmagpy_anisotropy": ("anisotropy", "Anisotropy")}
+WEB_APPLICATIONS = tuple(a for a in APPLICATIONS if a.app_id in WEB_APPS)
+#: writes a study's tables into ``studies/<name>/`` of the site's storage (for the applications); answers
 #: ``{ok}`` or ``{ok: false, why: full | denied | unsupported | other, detail}``, never an exception
 KEEP_JS = """
 (async (name, tables, record) => {
@@ -231,6 +241,84 @@ class Intake:
         self.notes.append(f"{name} is a MagIC contribution file and was unpacked into {len(tables)} tables")
 
 
+class Handoff:
+    """"Open in Directions", "Open in Intensity" … on a step of the page: one button for each application of the
+    site that can open the study's data, in its colour, with what it will show.
+
+    A click keeps the study in the site's storage in the browser (:meth:`WebConvert.keep_study`) and gives the
+    link that opens it in that application, in a new tab. Shown only in the browser, where that storage is.
+
+    Args:
+        web: the page.
+        heading: the section's title on this step.
+    """
+
+    def __init__(self, web: "WebConvert", heading: str = "Analyze"):
+        self.web = web
+        self.title = heading
+        self.heading = pn.pane.HTML(f'<div class="home"><div class="section" style="margin:0">{html.escape(heading)}'
+                                    "</div></div>", stylesheets=[CSS], sizing_mode="stretch_width")
+        self.rows = pn.Column(sizing_mode="stretch_width", margin=0)
+        self.msg = pn.pane.HTML("", sizing_mode="stretch_width", min_height=22, margin=(6, 10))
+        self.found: List[Offer] = []
+        self.root = pn.Column(self.heading, self.rows, self.msg, sizing_mode="stretch_width", max_width=900,
+                              margin=(22, 0, 10, 0), visible=False)
+
+    def refresh(self) -> None:
+        """The buttons for the study as it is now; hidden when it has nothing an application reads."""
+        inv = self.web.session.inventory
+        found = offers(inv, WEB_APPLICATIONS, built_only=False) if inv.is_study else []
+        if [(o.app.app_id, o.what) for o in found] != [(o.app.app_id, o.what) for o in self.found]:
+            self.found = found
+            self.msg.object = ""
+            self.rows.objects = [self._row(o) for o in found]
+        self.root.visible = bool(found) and runtime.in_browser()
+
+    def hide(self) -> None:
+        self.root.visible = False
+
+    def _row(self, offer: Offer) -> pn.Row:
+        name = WEB_APPS[offer.app.app_id][1]
+        color = offer.app.color
+        button = pn.widgets.Button(name=f"Open in {name}", button_type="primary", width=230, margin=(4, 10),
+                                   stylesheets=[f".bk-btn-primary, .bk-btn-primary:hover, .bk-btn-primary:focus "
+                                                f"{{ background-color:{color} !important; border-color:{color} !important;"
+                                                f" color:{text_on(color)} !important }}"
+                                                ".bk-btn-primary:hover { filter:brightness(.92) }"])
+
+        async def clicked(event, o=offer):
+            await self.open(o)
+        button.on_click(clicked)
+        fact = pn.pane.HTML(f'<div style="{MUTED_STYLE};padding-top:9px">{html.escape(offer.what)}</div>',
+                            sizing_mode="stretch_width")
+        return pn.Row(button, fact, sizing_mode="stretch_width", margin=0)
+
+    async def open(self, offer: Offer) -> None:
+        """Keep the study for the applications, and give the link that opens it in this one."""
+        folder, name = WEB_APPS[offer.app.app_id]
+        for row in self.rows:
+            row[0].disabled = True
+        say(self.msg, "Saving the study in this browser's storage …")
+        runtime.flush_to_page()
+        try:
+            study, trouble, replaced = await self.web.keep_study()
+        finally:
+            for row in self.rows:
+                row[0].disabled = False
+        if trouble:
+            say(self.msg, trouble.replace("__APP__", html.escape(name)), FAIL_COLOR)
+            return
+        url = f"../{folder}/?study={quote(study)}"
+        kept = (f"Kept in this browser's storage as {html.escape(study)}"
+                + (", its tables replaced with the ones here; the interpretations each application keeps in its "
+                   "session file stay" if replaced else "") + ".")
+        say(self.msg, f'<a href="{url}" target="_blank" rel="noopener" style="font-weight:600">'
+                      f"Open {html.escape(study)} in {html.escape(name)} →</a><br>"
+                      f'<span style="{MUTED_STYLE}">{kept} {html.escape(name)} opens in a new tab and saves its work '
+                      "in that copy; this tab stays open with the study as converted here. To send its results to "
+                      "MagIC, use “MagIC upload file” in its header.</span>", OK_COLOR)
+
+
 class WebConvert:
     """The page: a row of steps, and the step on show.
 
@@ -248,6 +336,10 @@ class WebConvert:
         self.step = "files"
         self.guard = LeaveGuard(width=0, height=0, margin=0)
         self._stamp = self._tables_stamp()
+        self._kept: Optional[Tuple[str, tuple]] = None       # (name, tables stamp) of the copy kept for the applications
+        self.handoffs = {step: Handoff(self, heading) for step, heading in (
+            ("convert", "Analyze the converted data"), ("plot", "Analyze"), ("describe", "Analyze"),
+            ("download", "Analyze in the browser"))}
 
         self.convert = ConvertView(self.session)
         self.convert.preview_btn.visible = False
@@ -272,8 +364,12 @@ class WebConvert:
                                                 button_type="default", button_style="outline", width=280, margin=(14, 40, 0, 40))
         self.mode.param.watch(lambda e: self._mode_changed(e.new), "value")
         self.enrich_page, self.grid_page = self.enrich.panel(), self.metadata.panel()
+        # under the form's checklist and "Next: download": inside the form's column, whose height the page follows
+        self.enrich_page.insert(self.enrich_page.objects.index(self.enrich.next_btn) + 1, self.handoffs["describe"].root)
         self.grid_page.visible = False
-        self.pages = {"files": self._files_page(), "convert": self.convert.panel(),
+        convert_page = self.convert.panel()
+        convert_page.append(self.handoffs["convert"].root)
+        self.pages = {"files": self._files_page(), "convert": convert_page,
                       "plot": self._plot_page(),
                       "describe": pn.Column(self.mode, self.enrich_page, self.grid_page, sizing_mode="stretch_width",
                                             styles={"min-width": "0"}),      # the hidden table editor is wider
@@ -313,6 +409,10 @@ class WebConvert:
                 fill()
             finally:
                 self.pages[step].loading = False
+        if step == "convert":
+            self.handoffs["convert"].hide()          # shown again once a conversion has written tables
+        elif step in self.handoffs:
+            self.handoffs[step].refresh()
         return True
 
     def _keep_grid_edits(self) -> bool:
@@ -360,6 +460,8 @@ class WebConvert:
         return tuple(out)
 
     def _study_changed(self) -> None:
+        if self.step == "convert":
+            self.handoffs["convert"].refresh()       # a conversion wrote tables: what they lead to, under its report
         self.files_pane.object = self._files_html()
         self._label_steps()
         self._refresh_feedback()
@@ -482,7 +584,9 @@ class WebConvert:
         self.good_btn.on_click(lambda e: self.turn_to("describe"))
         self.redo_btn = pn.widgets.Button(name="Change conversion settings", button_type="default", width=220)
         self.redo_btn.on_click(lambda e: self.convert_again())
-        return pn.Column(self.inspector.panel(), pn.Row(self.good_btn, self.redo_btn, margin=(0, 40, 60, 40)),
+        return pn.Column(self.inspector.panel(), pn.Row(self.good_btn, self.redo_btn, margin=(0, 40, 0, 40)),
+                         pn.Column(self.handoffs["plot"].root, margin=(0, 40, 60, 40), sizing_mode="stretch_width",
+                                   max_width=1100),
                          sizing_mode="stretch_width")
 
     def convert_again(self) -> None:
@@ -493,82 +597,81 @@ class WebConvert:
 
     # ----- 6 · download --------------------------------------------------------------------------------
     def _download_page(self) -> pn.Column:
-        self.ready_pane = pn.pane.HTML("", stylesheets=[NEEDS_CSS], sizing_mode="stretch_width")
+        self.ready_pane = pn.pane.HTML("", stylesheets=[NEEDS_CSS, REPORT_CSS], sizing_mode="stretch_width")
+        self.fix_btns = pn.FlexBox(sizing_mode="stretch_width", gap="0 4px", visible=False)
         self.magic_btn = pn.widgets.FileDownload(callback=self.magic_file, filename="MagIC_upload.txt",
                                                  label="Download MagIC upload file", button_type="primary", width=280)
         self.zip_btn = pn.widgets.FileDownload(callback=self.study_zip, filename="MagIC_study.zip",
                                                label="Download study archive (.zip)", button_type="default", width=280)
         self.download_msg = pn.pane.HTML("", sizing_mode="stretch_width", min_height=22)
-        # Directions, on the same site, opens a study this page keeps in the site's storage in the browser
-        in_browser = sys.platform == "emscripten"
-        self.directions_btn = pn.widgets.Button(name="Open in Directions", button_type="primary", width=280,
-                                                visible=in_browser)
-        self.directions_btn.on_click(self.to_directions)
-        self.directions_msg = pn.pane.HTML("", sizing_mode="stretch_width", min_height=22, visible=in_browser)
+        self.steps_pane = pn.pane.HTML(magic_steps_html("the downloaded file"), stylesheets=[REPORT_CSS],
+                                       sizing_mode="stretch_width")
 
         def step(title, note):
             return pn.pane.HTML(step_html(title, note), stylesheets=[NEEDS_CSS], sizing_mode="stretch_width")
         return pn.Column(
             pn.pane.HTML('<div class="home"><div class="section">Download</div><h1>Upload file and study archive</h1></div>',
                          stylesheets=[CSS], sizing_mode="stretch_width"),
-            self.ready_pane,
-            step("MagIC upload file", "A single text file with all tables. Sign in at "
-                 f'<a href="{MAGIC_UPLOAD_URL}" target="_blank" rel="noopener">MagIC’s upload page</a> and select this file. '
-                 "It is stored as a private contribution, which can be reviewed before it is published."),
+            step("What MagIC still needs", "The tables checked with MagIC's rules, in this browser."),
+            self.ready_pane, self.fix_btns,
+            step("MagIC upload file", "A single text file with all tables, as converted and described here. Results "
+                 "made in another application (fits, site means, paleointensities) are in the copy that application "
+                 "works on: download its upload file with “MagIC upload file” in its header."),
             self.magic_btn,
-            step("Study archive", "A .zip with the tables, the original files and the conversion log. Load it in step 1 to continue "
-                 "editing, or open the unzipped folder with PmagPy."),
+            step("Upload at MagIC", "MagIC's upload page takes the file into your private workspace:"),
+            self.steps_pane,
+            step("Study archive", "A .zip with the tables, the original files and the conversion log. Load it in step 1 to "
+                 "continue editing, or open the unzipped folder with PmagPy."),
             self.zip_btn, self.download_msg,
-            *([step("Fits, site means and poles", "PmagPy Directions calculates specimen fits, site means and poles "
-                    "from these tables and writes them to the specimens, sites and locations tables. The study is saved "
-                    "in this browser's storage for Directions, which opens in a new tab.")] if in_browser else []),
-            self.directions_btn, self.directions_msg,
+            self.handoffs["download"].root,
             sizing_mode="stretch_width", max_width=1100, margin=(18, 40, 40, 40),
         )
 
-    async def to_directions(self, event=None) -> None:
-        """Keep the study's tables in the site's storage in the browser, and link to Directions opening them.
+    async def keep_study(self) -> Tuple[str, str, bool]:
+        """Keep the study's tables in the site's storage in the browser, where every application of the site opens them.
 
         The copy is ``studies/<location and date>/`` of the site's private storage (shared by the pages of the
         site), described in ``study_info/<name>.json`` for the applications' list of stored copies. A copy of the
-        same name is updated: its tables are replaced, and the session file Directions keeps there, with the fits
-        made so far, stays. Writing is done in the page's JavaScript, whose answer says what went wrong in words:
-        a refusal of the browser's storage reached Python as an exception it could not catch.
+        same name is updated: its tables are replaced, and the session file each application keeps there, with the
+        interpretations made so far, stays. The tables are written again only when they changed since they were
+        last kept, so that opening a second application does not undo the first one's exported tables. Writing is
+        done in the page's JavaScript, whose answer says what went wrong in words: a refusal of the browser's
+        storage reached Python as an exception it could not catch.
+
+        Returns:
+            (the copy's name, what went wrong as HTML with ``__APP__`` for the application's name or "", whether
+            a copy kept earlier from this page had its tables replaced).
         """
         import js
         from pyodide.code import run_js
         from pyodide.ffi import to_js
-        name = self._stem()
+        name, stamp = self._stem(), self._tables_stamp()
+        if self._kept == (name, stamp):
+            return name, "", False
         tables = {table: open(os.path.join(self.study, table), "rb").read()
                   for table in sorted(os.listdir(self.study)) if table in TABLE_FILES}
-        self.directions_btn.disabled = True
-        say(self.directions_msg, "Saving the study in this browser's storage …")
-        runtime.flush_to_page()
         record = json.dumps({"label": name, "source": "convert", "copied": int(time.time() * 1000)})
         try:
             keep = run_js(KEEP_JS)
             answer = (await keep(name, to_js(tables, dict_converter=js.Object.fromEntries), record)).to_py()
         except BaseException as exc:             # the call itself failed: said as plainly as the page can
             answer = {"ok": False, "why": "other", "detail": f"{exc.__class__.__name__}: {exc}"}
-        finally:
-            self.directions_btn.disabled = False
         if not answer.get("ok"):
             why = {"full": "this browser's storage for the site is full. Delete stored copies you no longer need "
-                           "(“Stored copies” on Directions' first page) and try again, or",
+                           "(“Stored copies” on an application's first page) and try again, or",
                    "denied": "this browser window does not let the site keep files (a private window, or site data "
                              "blocked for this site). Open the page in a normal window, or",
                    "unsupported": "this browser cannot keep files for a web page. Use a current version of Chrome, "
                                   "Edge, Firefox or Safari, or"}.get(answer.get("why"))
-            text = (f"The study was not saved in this browser's storage: {why} download the study archive above and "
-                    "open the unzipped folder in Directions." if why else
+            text = (f"The study was not saved in this browser's storage: {why} download the study archive on the "
+                    "Download step and open the unzipped folder in __APP__." if why else
                     "The study was not saved in this browser's storage "
-                    f"({html.escape(str(answer.get('detail', '')))}). Download the study archive above and open the "
-                    "unzipped folder in Directions instead.")
-            say(self.directions_msg, text, FAIL_COLOR)
-            return
-        url = f"../directions/?study={quote(name)}"
-        say(self.directions_msg, f'<a href="{url}" target="_blank" rel="noopener">Open {html.escape(name)} in Directions</a>',
-            OK_COLOR)
+                    f"({html.escape(str(answer.get('detail', '')))}). Download the study archive on the Download "
+                    "step and open the unzipped folder in __APP__ instead.")
+            return "", text, False
+        replaced = self._kept is not None and self._kept[0] == name
+        self._kept = (name, stamp)
+        return name, "", replaced
 
     def _stem(self) -> str:
         """Names the downloads after the location: "Osler_2026-12-14"."""
@@ -579,14 +682,26 @@ class WebConvert:
     def _refresh_download(self) -> None:
         stem = self._stem()
         self.magic_btn.filename, self.zip_btn.filename = f"{stem}_MagIC.txt", f"{stem}.zip"
+        self.steps_pane.object = magic_steps_html(f"the downloaded file (<b>{html.escape(stem)}_MagIC.txt</b>)")
         self.download_msg.object = ""
-        problems = mp.validation_problems(self.study, mm.STUDY_TABLES)
-        self._checked(to_do(mm.needs(self.study, problems), self.enrich._unnamed()))
-        rows = summary(distinct(problems), self.study)
-        failing = any(r["error_rows"] or r["table_errors"] for r in rows)
-        more = " The file can be downloaded now; these items are required before publication." if failing else ""
-        self.ready_pane.object = (f'<div style="color:{WARN_COLOR if failing else OK_COLOR};margin-top:6px">'
-                                  f"{html.escape(verdict(rows))}{more}</div>")
+        ready = readiness(self.study)
+        self._checked(ready.left)
+        self.ready_pane.object = readiness_html(ready)
+        buttons = []
+        if {"locations", "sites"} & set(ready.failing) or set(ready.left) - {"Other"}:
+            b = pn.widgets.Button(name="Metadata form", button_type="default", width=150)
+            b.on_click(lambda e: self.open_form())
+            buttons.append(b)
+        for table in ready.failing[:5]:
+            b = pn.widgets.Button(name=f"Edit {table}", button_type="default", width=150)
+            b.on_click(lambda e, t=table: self.open_in_grid(t))
+            buttons.append(b)
+        if ready.failing:
+            b = pn.widgets.Button(name="Validation details", button_type="default", width=160)
+            b.on_click(lambda e: self.turn_to("validate"))
+            buttons.append(b)
+        self.fix_btns.objects = buttons
+        self.fix_btns.visible = bool(buttons)
 
     def magic_file(self) -> io.BytesIO:
         """The upload file's bytes (built in a scratch copy: the study keeps only its tables)."""

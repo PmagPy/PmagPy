@@ -10,7 +10,8 @@ import pytest
 pytest.importorskip("pandas")
 
 from pmagpy_panel import datasets  # noqa: E402
-from pmagpy_apps.inventory import take_inventory  # noqa: E402
+import pandas as pd  # noqa: E402
+from pmagpy_apps.inventory import UNREAD, experiment_kinds, take_inventory  # noqa: E402
 
 MCMURDO = datasets.example_dir("McMurdo")
 DATA_FILES = os.path.dirname(os.path.dirname(MCMURDO))
@@ -35,6 +36,18 @@ class TestMagicDirectory:
         assert kinds["pi"].label == "Thellier" and kinds["pi"].details == ["IZZI", "ZI", "IZ"]
         assert kinds["aniso"].detail == "AARM" and kinds["aniso"].specimens == 19   # from the tensors in specimens.txt
         assert self.inv.has("demag", "pi") and not self.inv.has("forc")
+
+    def test_rock_magnetic_experiments_are_the_kinds_rock_magnetism_opens(self):
+        """One kind per experiment, first match in Rock Magnetism's order; a curve against temperature by its range."""
+        rows = [("bf", "LP-IRM-DCD", 295), ("vftb", "LP-IMT:LP-MW", 982), ("vftb", "LP-IMT:LP-MC", 315),
+                ("curie", "LP-MW-I", 970), ("curie", "LP-MW-I", 412), ("cold", "LP-MRT", 10), ("cold", "LP-MRT", 300),
+                ("mpms", "LP-CW-SIRM:LP-MC", 10), ("acq", "LT-IRM:LP-IRM", 273), ("arm", "LP-ARM", 273)]
+        m = pd.DataFrame(rows, columns=["specimen", "method_codes", "meas_temp"])
+        kinds = {k.key: (k.label, k.specimens, k.details) for k in experiment_kinds(m)}
+        assert kinds == {"bcr": ("Backfield", 1, []), "irm": ("IRM acquisition", 1, []), "arm": ("ARM acquisition", 1, []),
+                         "ms_t": ("Ms–T", 1, []), "low_t": ("Low temperature", 1, ["RT-SIRM cycling"]),
+                         "lt_other": ("Low-temperature curve", 1, []), "thermo": ("Thermomagnetic curve", 1, ["warming"])}
+        assert set(UNREAD) >= {"arm", "lt_other", "thermo"} and not set(UNREAD) & {"bcr", "irm", "ms_t", "low_t"}
 
     def test_tensors_in_specimens_count_as_anisotropy_without_measurements(self, tmp_path):
         shutil.copy(os.path.join(MCMURDO, "specimens.txt"), tmp_path)

@@ -65,6 +65,20 @@ class TestSteps:
         assert page.magic_btn.filename.startswith("Slate_Islands_") and not page.guard.active
         assert not [n for n in os.listdir(page.study) if mu.is_upload_file(os.path.join(page.study, n))]
 
+    def test_the_download_step_says_what_magic_needs_and_offers_the_applications(self, converted):
+        page = converted
+        page.turn_to("download")
+        assert "validator finds" in page.ready_pane.object and "These do not stop the upload file" in page.ready_pane.object
+        names = [b.name for b in page.fix_btns.objects]
+        assert names[0] == "Metadata form" and "Validation details" in names
+        page.fix_btns.objects[0].clicks += 1
+        assert page.step == "describe" and page.mode.value == "guided"
+        assert "Step 3. Upload" in page.steps_pane.object and "Slate_Islands_" in page.steps_pane.object
+        # the applications the study's data lead to (shown only in the browser, where the site's storage is)
+        found = [(o.app.app_id, o.what) for o in page.handoffs["download"].found]
+        assert found == [("pmagpy_directions", "9 specimens with thermal demagnetization")]
+        assert [r[0].name for r in page.handoffs["describe"].rows] == ["Open in Directions"]
+
     def test_leaving_the_table_editor_saves_it(self, converted):
         page = converted
         page.turn_to("describe")
