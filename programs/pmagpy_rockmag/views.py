@@ -922,11 +922,6 @@ CURIE_DEFAULTS = {"susceptibility": ("inflection", "max_curvature", "inverse_sus
                   "magnetization": ("inflection", "max_curvature", "two_tangent", "landau")}
 """The function's own default method sets per data type; Ms² extrapolation is magnetization-only."""
 BRANCHES = ("heating", "cooling")
-CURIE_SMOOTHING = 10
-"""The smoothing window (degrees) the Curie view starts with. Finite differences of densely measured runs are noise:
-on KLY runs logged every 0.1–0.4 °C the heating inflection without smoothing is 144–303 °C for published dk/dT
-minima of 577–622 °C, and within 2.3 K of all ten published values with 10; on runs measured every 1.6 °C or more
-it moves the estimates by 0.2 °C or less."""
 TRANSITION_TYPES = {"Curie": "Curie", "Néel": "Neel", "Morin": "Morin", "Verwey": "Verwey", "Besnus": "Besnus",
                     "Hopkinson": "Hopkinson", "Unblocking": "Unblocking", "Phase transition": "Phase Transition",
                     "Unknown": "Unknown"}
@@ -961,7 +956,6 @@ class CurieView(ThermomagView):
         self.transition = pn.widgets.Select(name="Transition type", options=TRANSITION_TYPES, value="Curie", width=150,
                                             margin=(0, 5, 5, 10))
         self.save = SpecimenSave(self.s, self.code, "Curie temperature")
-        self.smooth_window.value = CURIE_SMOOTHING
         self.windows = {key: pn.widgets.RangeSlider(name=label, start=0, end=1, step=1, value=(0, 1), width=230)
                         for key, (label, _, _, _) in CURIE_WINDOWS.items()}
         self.min_chi = pn.widgets.FloatInput(name="Curie–Weiss: min χ", value=0.0, start=0.0, width=150)
@@ -1152,6 +1146,18 @@ class CurieView(ThermomagView):
     def _panels(methods) -> int:
         return 1 + int(bool({"inflection", "max_curvature"} & set(methods))) + int("inverse_susceptibility" in methods)
 
+    def controls(self) -> pn.FlexBox:
+        """The run and its temperature unit; the smoothing goes beside the fitting windows, next to the estimates."""
+        return pn.FlexBox(self.experiment, self.temp_unit, self.remove_holder)
+
+    def _smoothing_note(self) -> str:
+        """Where to steady the derivative estimates: the smoothing window, unset by default."""
+        if self.smooth_window.value or not {"inflection", "max_curvature"} & set(self.methods.value):
+            return ""
+        return muted("the derivative estimates (inflection, maximum curvature) are made on the unsmoothed curve; "
+                     "where they scatter or fall far from the others, as on densely measured noisy runs, set the "
+                     "smoothing window beside the fitting windows above (about 10 degrees)")
+
     def _table_html(self) -> str:
         unit = "°C" if self.temp_unit.value == "C" else "K"
         rows = []
@@ -1167,12 +1173,12 @@ class CurieView(ThermomagView):
                 f"<th>note</th></tr>")
         return ('<table style="border-collapse:collapse;font-size:13px;margin:6px 0">'
                 '<style>.curie td,.curie th{padding:3px 12px 3px 0;vertical-align:top;border-bottom:1px solid #eee}</style>'
-                f'<tbody class="curie">{head}{"".join(rows)}</tbody></table>')
+                f'<tbody class="curie">{head}{"".join(rows)}</tbody></table>' + self._smoothing_note())
 
     def panel(self) -> pn.Column:
         label = lambda text: pn.pane.HTML(f'<div style="{SECTION_STYLE}">{text}</div>', width=80, margin=(12, 0, 0, 0))
         return pn.Column(self.controls(), pn.FlexBox(label("Methods"), self.methods), pn.FlexBox(label("Branches"), self.branches),
-                         pn.FlexBox(label("Windows"), *self.windows.values(), self.min_chi),
+                         pn.FlexBox(label("Windows"), self.smooth_window, *self.windows.values(), self.min_chi),
                          self.table, self.room, self.plot, pn.Row(self.chosen, self.transition, self.save.panel(),
                                                                   align="end"),
                          self.code.panel(),

@@ -993,7 +993,7 @@ class TestSpecimenSave:
         s = rs.Session(d)
         s.specimen = "ferroxyhyte_Princeton-1985-M1-2"
         view = CurieView(s)
-        assert view.smooth_window.value == 10
+        assert view.smooth_window.value == 0 and "set the smoothing window" in view.table.object
         view.transition.value = "Neel"
         view.save.save()
         table = read_table(os.path.join(d, "specimens.txt"))
