@@ -51,13 +51,14 @@ def build_body(session: Session) -> shell.Body:
     # the hotkeys listener lives beside the tabs, never in a side panel: the side
     # column is swapped per tab, and a component that is off the page cannot report
     notice = AnchoredLinesNotice(session)
-    differences = stored_differences_notice(session)
+    # folded to one line: the stored values are used until the analyst chooses otherwise
+    differences = stored_differences_notice(session).folded()
     # min-width 0: not as wide as the notice's two buttons, hidden or not, in a narrow window
-    main = pn.Column(specimen.hotkeys, notice.panel(), differences.panel(), tabs, margin=0, sizing_mode="stretch_both",
+    main = pn.Column(specimen.hotkeys, notice.panel(), differences, tabs, margin=0, sizing_mode="stretch_both",
                      styles={"min-width": "0"})
-    # a notice shown or answered above the tabs moves the plots: they are fitted to the window again
-    for above in (notice.panel(), differences.panel()):
-        above.param.watch(lambda e: specimen.measure_window(), "visible")
+    # a notice shown, opened or answered above the tabs moves the plots: they are fitted to the window again
+    notice.panel().param.watch(lambda e: specimen.measure_window(), "visible")
+    differences.param.watch(lambda e: specimen.measure_window(), ["visible", "collapsed"])
     body = shell.Body(info=APP, main=main, side=pn.Column(dataview.sidebar(), side.column, sizing_mode="stretch_width"),
                       header=shell.status_line(session), modal=dataview.modal(), side_width=SIDE_WIDTH)
 

@@ -166,9 +166,12 @@ RAW_CSS = """
    they pushed the indicator past the right edge of a narrow window and the page scrolled sideways */
 #header-items { flex: 1 1 auto !important; min-width: 0 !important; }
 #header .app-header img, #header img.app-logo, .app-header img { height: 28px; width: auto; margin-right: 6px; }
-.card-margin > fast-card.pn-wrapper { padding: 2px 14px !important; }
+/* the main card fills the window below the header: the template keeps 2em under it, and 15px on either side */
+#main { padding: 0 6px !important; }
+.card-margin > fast-card.pn-wrapper { padding: 2px 8px !important; }
 .card-margin { margin: 2px 0 !important; }
-.main-margin { margin: 2px 0 0 0 !important; }
+.main .card-margin.stretch_both, .main .card-margin.stretch_height { height: calc(100%% - 4px) !important; }
+.main-margin { margin: 2px 0 0 0 !important; height: calc(100%% - 2px) !important; }
 #container { height: 100vh !important; }
 .demag-section { font-weight: 600; font-size: 0.8rem; letter-spacing: .04em; text-transform: uppercase;
                  color: #5b6470; margin: 6px 0 2px 0; }

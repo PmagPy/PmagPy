@@ -73,6 +73,11 @@ class PoleMapPlot:
         self._last = None
         self.fig.on_event(Tap, self._on_tap)
 
+    def set_size(self, size: int):
+        """Resize the globe to a square of ``size`` (the legend under it keeps its height)."""
+        legend = self.fig.height - self.fig.width
+        self.fig.width, self.fig.height = int(size), int(size) + legend
+
     def on_recentre(self, callback):
         """callback(lon0, lat0) after the globe was clicked."""
         self._recentre_callbacks.append(callback)
