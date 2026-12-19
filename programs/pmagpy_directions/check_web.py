@@ -67,6 +67,15 @@ STAMP_JS = """async ([where, folder, name]) => {
 }"""
 
 
+# the copy of a folder in the browser's storage is studies/<folder name>-<fingerprint of its files>
+COPY_KEY_JS = """async (folder) => {
+  const studies = await (await navigator.storage.getDirectory()).getDirectoryHandle('studies');
+  const keys = [];
+  for await (const key of studies.keys()) if (key.startsWith(folder + '-')) keys.push(key);
+  return keys;
+}"""
+
+
 def serve(folder: str) -> str:
     handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=folder)
     handler.func.log_message = lambda *args: None
@@ -168,6 +177,10 @@ def main():
             shot("failed_open")
             browser.close()
             return 1
+        if where == "studies":
+            keys = page.evaluate(COPY_KEY_JS, folder)
+            check(len(keys) == 1, f"the copy in the browser's storage is named by the folder and its files ({keys})")
+            folder = keys[0] if keys else folder
         # Playwright's calls into a worker crash Firefox's page: there the timings are left out
         if args.browser != "firefox":
             timings["in_python"] = json.loads(worker_py(

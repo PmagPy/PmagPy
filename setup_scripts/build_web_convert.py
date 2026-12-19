@@ -45,6 +45,226 @@ EXAMPLE = os.path.join(ROOT, "data_files", "convert_2_magic", "cit_magic", "PI47
 PAGE = "from pmagpy_apps.web import create_app\n\ncreate_app().servable()\n"
 #: the family's favicon (every application's assets/favicon.png is this one)
 FAVICON = os.path.join(ROOT, "programs", "pmagpy_apps", "assets", "favicon.png")
+#: how to run the applications without the browser edition, named where the page cannot load
+INSTALL_URL = "https://pmagpy.github.io/PmagPy-docs/installation/pmagpy_apps_install.html"
+
+#: Panel's function in the worker that sends each change of the Python document to the page on its own
+PANEL_SEND_PATCH = """function sendPatch(patch, buffers, msg_id) {
+  self.postMessage({
+    type: 'patch',
+    patch: patch,
+    buffers: buffers
+  })
+}"""
+#: in its place: the changes Python makes in one turn go to the page as one patch. Each patch the page
+#: applies costs a pass over the whole document, which in Safari took about 10 ms; a keypress in
+#: Directions made some thirty of them. What has to show before Python goes on with a long task goes at
+#: once: a pane set loading, anything once the patch has waited PMAGPY_PATCH_WAIT ms, and whatever
+#: Python sends ahead itself (pmagpy_panel.runtime.flush_to_page)
+SEND_PATCH = """let pmagpyOutbox = null
+const PMAGPY_PATCH_WAIT = 100
+function sendPatch(patch, buffers, msg_id) {
+  if (pmagpyOutbox === null) {
+    pmagpyOutbox = {events: [], buffers: new Map(), opened: performance.now()}
+    queueMicrotask(pmagpyFlushPatches)
+  }
+  let now = false
+  for (const event of (patch && patch.events) || []) {
+    pmagpyOutbox.events.push(event)
+    if (event.attr === 'css_classes' && JSON.stringify(event.new || '').includes('pn-loading')) now = true
+  }
+  if (buffers) for (const [key, value] of buffers) pmagpyOutbox.buffers.set(key, value)
+  if (now || performance.now() - pmagpyOutbox.opened > PMAGPY_PATCH_WAIT) pmagpyFlushPatches()
+}
+
+function pmagpyFlushPatches() {
+  const box = pmagpyOutbox
+  pmagpyOutbox = null
+  if (box && box.events.length) self.postMessage({type: 'patch', patch: {events: box.events}, buffers: box.buffers})
+}
+self.pmagpyFlushPatches = pmagpyFlushPatches"""
+#: the worker's reply when it has applied a change from the page; the patches it made go first
+IDLE = "    self.postMessage({type: 'idle'})\n"
+
+#: added to the worker of every page: the files it downloads while loading are counted for the page
+WORKER_PROGRESS = r"""
+// ----- PmagPy: what the loading page reports -----
+{
+  const fetchOriginal = self.fetch.bind(self)
+  let files = 0, bytes = 0
+  self.fetch = async (...args) => {
+    const response = await fetchOriginal(...args)
+    files += 1
+    bytes += Number(response.headers.get('content-length')) || 0
+    self.postMessage({type: 'pmagpy-progress', files: files, bytes: bytes})
+    return response
+  }
+}
+"""
+
+#: fills in the browser, and the tab on show, in a "Send feedback" link's report when it is followed
+FEEDBACK_JS = r"""
+window.pmagpyFeedbackHref = (href) => {
+  try {
+    const url = new URL(href)
+    const ua = navigator.userAgent
+    const browser = /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome'
+      : /Safari\//.test(ua) ? 'Safari' : 'another browser'
+    const version = (ua.match(/(?:Edg|Firefox|Chrome|Version)\/([\d.]+)/) || [])[1] || ''
+    const system = /Mac OS X/.test(ua) ? ' on macOS' : /Windows/.test(ua) ? ' on Windows' : /Linux/.test(ua) ? ' on Linux' : ''
+    let tab = ''
+    const walk = (root) => {
+      for (const el of root.querySelectorAll('*')) {
+        if (tab) return
+        if (el.classList && el.classList.contains('bk-tab') && el.classList.contains('bk-active')
+            && el.getBoundingClientRect().width > 0) tab = el.textContent.trim()
+        if (el.shadowRoot) walk(el.shadowRoot)
+      }
+    }
+    walk(document)
+    let body = url.searchParams.get('body') || ''
+    body = body.replace(/\nBrowser: [^\n]*/, `\nBrowser: ${browser} ${version}${system}`)
+    body = body.replace(/\nTab: [^\n]*/, `\nTab: ${tab}`)
+    url.searchParams.set('body', body)
+    return url.toString()
+  } catch (e) {
+    return href
+  }
+}
+"""
+
+#: added to every page: a line for problems that is not a browser alert, a check of the browser, the
+#: loading page's progress and its failure (a network that blocks the CDN left a spinner turning
+#: forever), and a note while Python works on a long task
+PAGE_COMMON = r"""
+<style>
+  #pmagpy-notice { position: fixed; left: 50%; transform: translateX(-50%); top: 58px; z-index: 2000;
+                   max-width: min(900px, 94vw); display: none; padding: 10px 40px 10px 16px; border-radius: 6px;
+                   font: 14px/1.45 "Inter", "Helvetica Neue", Helvetica, Arial, sans-serif; color: #1f2937;
+                   background: #fff7ed; border: 1px solid #f59e0b; box-shadow: 0 2px 10px rgba(0,0,0,0.15); }
+  #pmagpy-notice.fail { background: #fef2f2; border-color: #c0392b; }
+  #pmagpy-notice.info { background: #eff6ff; border-color: #3b82f6; }
+  #pmagpy-notice button.close { position: absolute; right: 8px; top: 6px; border: none; background: none;
+                                font-size: 18px; cursor: pointer; color: #6b7280; }
+  #pmagpy-notice a { color: #1f4e9c; }
+  #pmagpy-working { position: fixed; right: 16px; bottom: 14px; z-index: 2000; display: none; padding: 6px 12px;
+                    border-radius: 6px; background: #1f2937; color: white; opacity: 0.85;
+                    font: 13px "Inter", "Helvetica Neue", Helvetica, Arial, sans-serif; }
+  #loader-error a { color: #1f4e9c; }
+</style>
+<div id="pmagpy-notice" role="alert"><span></span><button class="close" title="Close" aria-label="Close">&times;</button></div>
+<div id="pmagpy-working" aria-live="polite">Working …</div>
+<script>
+__FEEDBACK__
+(() => {
+  const escapeHtml = (text) => String(text).replace(/[&<>"']/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'})[c])
+  window.pmagpyEscape = escapeHtml
+  const notice = document.getElementById('pmagpy-notice')
+  let lasting = false
+  // a message over the page, closed by the analyst; a lasting one (kind 'fail', lasting=true) can only be replaced
+  window.pmagpyNotice = (html, kind = '', keep = false) => {
+    if (lasting && !keep) return
+    lasting = keep
+    notice.className = kind
+    notice.querySelector('span').innerHTML = html
+    notice.querySelector('button.close').style.display = keep ? 'none' : ''
+    notice.style.display = html ? 'block' : 'none'
+  }
+  notice.querySelector('button.close').onclick = () => { notice.style.display = 'none' }
+
+  // ----- loading -----
+  const TIMEOUT_S = __TIMEOUT__
+  let rendered = false, failed = false, status = '', last = Date.now()
+  function loadFailed(reason) {
+    if (rendered || failed) return
+    failed = true
+    const loader = document.getElementById('loader')
+    const shown = document.getElementById('loader-error')
+    if (!loader || !shown) return
+    loader.style.display = 'flex'
+    loader.classList.add('error')
+    const spinner = loader.querySelector('.spinner')
+    if (spinner) spinner.style.display = 'none'
+    shown.style.display = 'block'
+    shown.innerHTML = `<b>PmagPy could not be loaded</b> (${escapeHtml(reason)}).<br>Check the internet connection `
+      + 'and reload the page. The page downloads Python and its packages from cdn.jsdelivr.net, cdn.holoviz.org and '
+      + 'cdn.bokeh.org; a network that blocks these sites stops it from loading. The applications can also be installed '
+      + 'and run on your computer: <a href="__INSTALL__" target="_blank" rel="noopener">Installing PmagPy Apps locally</a>.'
+  }
+  window.pmagpyLoadFailed = loadFailed
+  if (typeof WebAssembly !== 'object') {
+    loadFailed('this browser does not run WebAssembly, which PmagPy needs: use a current version of Chrome, Edge, '
+               + 'Firefox or Safari')
+  } else if (typeof window.Bokeh === 'undefined') {
+    loadFailed("the page's scripts could not be downloaded from cdn.bokeh.org")
+  }
+  pyodideWorker.addEventListener('error', (event) => {
+    loadFailed(event.message ? `the Python worker stopped: ${event.message}`
+               : 'Python could not be downloaded from cdn.jsdelivr.net')
+  })
+  pyodideWorker.addEventListener('message', (event) => {
+    const msg = event.data
+    last = Date.now()
+    if (msg.type === 'render') {
+      rendered = true
+    } else if (msg.type === 'status') {
+      status = msg.msg
+    } else if (msg.type === 'pmagpy-progress' && !rendered && !failed) {
+      const mb = msg.bytes ? `, ${(msg.bytes / 1e6).toFixed(0)} MB` : ''
+      window.panelLoader?.status(`${status.replace(/ …$/, '')} (${msg.files} files downloaded${mb}) …`)
+    } else if (msg.type === 'error' && !rendered) {
+      loadFailed(msg.msg || 'an error while starting Python')
+    }
+  })
+  const watch = setInterval(() => {
+    if (rendered || failed) { clearInterval(watch); return }
+    if (Date.now() - last > TIMEOUT_S * 1000) {
+      loadFailed(`nothing arrived for ${TIMEOUT_S / 60} minutes${status ? ` at "${status}"` : ''}`)
+      clearInterval(watch)
+    }
+  }, 1000)
+
+  // ----- a long task in Python: a note, so that a click meanwhile is not taken for lost -----
+  const working = document.getElementById('pmagpy-working')
+  let busySince = 0
+  setInterval(() => {
+    const busy = rendered && (pyodideWorker.busy || window.pmagpyOpening)
+    busySince = busy ? (busySince || Date.now()) : 0
+    const seconds = busy ? Math.round((Date.now() - busySince) / 1000) : 0
+    working.style.display = busy && seconds >= 2 ? 'block' : 'none'
+    const since = seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`
+    working.textContent = window.pmagpyOpening ? `Opening the study … ${since}`
+      : `Working … ${since} (clicks wait until this is done)`
+  }, 250)
+})()
+</script>
+"""
+#: seconds without any word from the worker before the loading page gives up
+LOAD_TIMEOUT_S = 120
+
+
+def add_page_common(site: str) -> None:
+    """Add to a built page what every application's page has: see PAGE_COMMON, SEND_PATCH, WORKER_PROGRESS."""
+    script = os.path.join(site, "index.js")
+    with open(script, encoding="utf-8") as fh:
+        text = fh.read()
+    for needle in (PANEL_SEND_PATCH, IDLE):
+        if text.count(needle) != 1:
+            sys.exit(f"index.js no longer has {needle.splitlines()[0].strip()!r} once: look at what this Panel writes")
+    first_line_end = text.index("\n") + 1          # after the import of loadPyodide
+    text = text.replace(PANEL_SEND_PATCH, SEND_PATCH).replace(IDLE, "    pmagpyFlushPatches()\n" + IDLE)
+    text = text[:first_line_end] + WORKER_PROGRESS + text[first_line_end:]
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    page = os.path.join(site, "index.html")
+    with open(page, encoding="utf-8") as fh:
+        text = fh.read()
+    if text.count("</body>") != 1 or 'id="loader-error"' not in text or "window.panelLoader" not in text:
+        sys.exit("index.html no longer has one </body> and Panel's loader: look at what this Panel writes")
+    common = (PAGE_COMMON.replace("__TIMEOUT__", str(LOAD_TIMEOUT_S)).replace("__INSTALL__", INSTALL_URL)
+              .replace("__FEEDBACK__", FEEDBACK_JS))
+    with open(page, "w", encoding="utf-8") as fh:
+        fh.write(text.replace("</body>", common + "</body>"))
 
 
 def favicon_uri() -> str:
@@ -251,6 +471,7 @@ def build(out: str, title: str = TITLE, page_code: str = PAGE, example: str = EX
         # Panel stores the packed files uncompressed; the browser unpacks a compressed archive as well
         recompress(os.path.join(site, "index.resources.zip"))
         set_favicon(os.path.join(site, "index.html"))
+        add_page_common(site)
         # GitHub Pages otherwise runs the site through Jekyll
         open(os.path.join(site, ".nojekyll"), "w").close()
         if after is not None:
