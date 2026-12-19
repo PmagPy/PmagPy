@@ -47,8 +47,8 @@ def test_off_axis_direction_is_rotated_towards_the_hard_axis():
     out = pmag.doaniscorr(spec, {'aniso_s': EASY_X, 'aniso_type': 'AARM'})  # no sigma: corrected regardless
     chi_inv = np.diag([1 / 1.2, 1 / 1.0, 1 / 0.8])  # the normalization cancels
     expected = pmag.cart2dir(chi_inv.dot(pmag.dir2cart([0., -45., 1.])))
-    assert out['dir_dec'] == pytest.approx(expected[0] % 360, abs=1e-4)  # check_F holds s as float32
-    assert out['dir_inc'] == pytest.approx(expected[1], abs=1e-4)
+    assert out['dir_dec'] == pytest.approx(expected[0] % 360, abs=1e-8)
+    assert out['dir_inc'] == pytest.approx(expected[1], abs=1e-8)
     assert out['dir_inc'] < -45.
     assert out['method_codes'] == 'DA-AC-AARM'
 

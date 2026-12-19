@@ -16477,16 +16477,18 @@ def tdt(input_dir_path, experiment_name="Thellier", meas_file_name="measurements
 
 
     def magnitude(value, experiment):
-        """The moment or magnetization of a data row, in the MagIC column of its unit."""
+        """The moment or magnetization of a data row, in the MagIC column of its unit, with the
+        precision of the file (12 significant digits): the pTRM checks are small differences of
+        these vectors."""
         units = experiment['moment_units']
         if units == 'mA/m':  # converted to Am^2 with the volume
-            return {"magn_moment": "%5e" % (float(value) * 1e-3 * float(experiment['volume']))}
+            return {"magn_moment": "%.12g" % (float(value) * 1e-3 * float(experiment['volume']))}
         if units == 'emu':
-            return {"magn_moment": "%5e" % (float(value) * 1e-3)}  # converted to Am^2
+            return {"magn_moment": "%.12g" % (float(value) * 1e-3)}  # converted to Am^2
         if units == 'Am^2':
-            return {"magn_moment": "%5e" % (float(value))}
+            return {"magn_moment": "%.12g" % (float(value))}
         if units == 'A/m':  # a magnetization: the volume of the specimen is not needed
-            return {"magn_volume": "%5e" % (float(value))}
+            return {"magn_volume": "%.12g" % (float(value))}
         raise ValueError("moment_units must be one of mA/m, A/m, emu, Am^2, not {!r}".format(units))
 
     def get_sample_name(specimen, sample_naming_convention):

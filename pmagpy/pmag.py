@@ -1536,6 +1536,139 @@ def ellipse_points(pars, lower=True, npts=201):
     return [[dec, inc] for dec, inc in points[:, :2].tolist()]
 
 
+def _lon_convention(lons):
+    """Map longitudes in 0-360 back to the convention of ``lons``: 0-360 when
+    any exceeds 180, -180-180 when any is negative, else as they are."""
+    lons = np.asarray(lons, dtype=float)
+    if (lons > 180.).any():
+        return lambda x: float(x % 360.)
+    if (lons < 0.).any():
+        return lambda x: float((x + 180.) % 360. - 180.)
+    return lambda x: float(x)
+
+
+def lon_bounds(lons):
+    """
+    The western and eastern bounds of the smallest arc of longitude that
+    contains all the given longitudes, as a location's lon_w and lon_e.
+
+    The arc is the circle less the largest gap between neighbouring
+    longitudes, so that sites on either side of 180 (or of 0) degrees give a
+    narrow arc rather than one spanning the globe. The bounds are given in the
+    convention of the input (0 to 360 when any longitude exceeds 180, -180 to
+    180 when any is negative). Where the arc crosses the edge of that
+    convention, lon_w is greater than lon_e: the arc runs east from lon_w
+    across the edge to lon_e.
+
+    Parameters
+    ----------
+    lons : longitudes in degrees (NaN are ignored)
+
+    Returns
+    -------
+    lon_w, lon_e : floats, or (nan, nan) without any longitude
+
+    Examples
+    --------
+    >>> pmag.lon_bounds([0, 100, 200])
+    (0.0, 200.0)
+    >>> pmag.lon_bounds([-179, 179])
+    (179.0, -179.0)
+    """
+    lons = np.asarray(lons, dtype=float).ravel()
+    lons = lons[np.isfinite(lons)]
+    if not len(lons):
+        return np.nan, np.nan
+    convention = _lon_convention(lons)
+    circle = np.sort(lons % 360.)
+    gaps = np.diff(np.concatenate([circle, [circle[0] + 360.]]))
+    largest = int(np.argmax(gaps))
+    west, east = circle[(largest + 1) % len(circle)], circle[largest]
+    return convention(west), convention(east)
+
+
+def mean_position(lats, lons):
+    """
+    The mean of geographic positions: the position of their mean unit vector
+    (the direction of a Fisher mean), not the average of their latitudes and
+    longitudes, which fails across 180 degrees or a change of convention
+    (-91.7 and 268.3 are the same meridian).
+
+    Parameters
+    ----------
+    lats, lons : latitudes and longitudes in degrees
+
+    Returns
+    -------
+    lat, lon : floats; the longitude in the convention of the input (0 to 360
+        when any exceeds 180, -180 to 180 when any is negative)
+
+    Examples
+    --------
+    >>> pmag.mean_position([10, 20], [179, -179])
+    (15.03..., 180.0)
+    """
+    lats = np.asarray(lats, dtype=float).ravel()
+    lons = np.asarray(lons, dtype=float).ravel()
+    keep = np.isfinite(lats) & np.isfinite(lons)
+    if not keep.any():
+        return np.nan, np.nan
+    lats, lons = lats[keep], lons[keep]
+    if len(lats) == 1:
+        return float(lats[0]), float(lons[0])
+    mean = fisher_mean(np.column_stack([lons, lats]).tolist())
+    return float(mean['inc']), _lon_convention(lons)(mean['dec'])
+
+
+def age_span(age=(), age_sigma=(), age_low=(), age_high=(), age_unit=()):
+    """
+    The age range spanned by a set of dated units (the sites of a location,
+    say): from the smallest of their age_low, age and age - age_sigma to the
+    largest of their age_high, age and age + age_sigma.
+
+    Ages are not converted between units: units that differ give no span,
+    and nor do units given for some dated units and not for others.
+
+    Parameters
+    ----------
+    age, age_sigma, age_low, age_high : sequences of numbers (or text that
+        reads as numbers; blanks and NaN are ignored), one per unit, of equal
+        length where given
+    age_unit : sequence of the units' age_unit (blank where not given)
+
+    Returns
+    -------
+    span : dict with age_low, age_high and, where the units give one,
+        age_unit; empty without any age
+    problem : '' or why there is no span (the units differ)
+
+    Examples
+    --------
+    >>> pmag.age_span(age=[100, 300], age_sigma=[10, 20], age_unit=['Ma', 'Ma'])
+    ({'age_low': 90.0, 'age_high': 320.0, 'age_unit': 'Ma'}, '')
+    """
+    columns = [pd.to_numeric(pd.Series(list(values), dtype=object), errors='coerce')
+               for values in (age, age_sigma, age_low, age_high)]
+    n = max(len(c) for c in columns)
+    age, sigma, low, high = (c.reindex(range(n)) for c in columns)
+    unit = pd.Series(list(age_unit), dtype=object).reindex(range(n))
+    unit = unit.where(unit.notna(), '').astype(str).str.strip().replace('nan', '')
+    dated = (age.notna() | low.notna() | high.notna()).to_numpy()
+    units = set(unit[dated & (unit != '').to_numpy()])
+    if len(units) > 1:
+        return {}, 'the ages are in more than one unit: {}'.format(', '.join(sorted(units)))
+    if units and (dated & (unit == '').to_numpy()).any():
+        return {}, 'some ages are in {} and others have no age_unit'.format(units.pop())
+    lows = pd.concat([low, age, age - sigma.fillna(0)]).dropna()
+    highs = pd.concat([high, age, age + sigma.fillna(0)]).dropna()
+    if not len(lows) or not len(highs):
+        return {}, ''
+    span = {'age_low': float(lows.min()), 'age_high': float(highs.max())}
+    if units:
+        span['age_unit'] = units.pop()
+    return span, ''
+
+
 def dia_vgp(*args):  # new function interface by J.Holmes, SIO, 6/1/2011
     """
     Converts directional data (declination, inclination, alpha95) at a given
@@ -4717,7 +4850,10 @@ def dolnp(data, direction_type_key, numeric=False):
     I = -45 and the polarity of the mean is arbitrary.
 
     alpha95 can exceed 90 degrees for poorly grouped data; it is reported as
-    calculated (up to 180).
+    calculated (up to 180). With M lines and N planes, k and alpha95 have
+    M + N/2 - 1 degrees of freedom: for M + N/2 <= 1 (two planes and no
+    line) the great circles intersect exactly whatever their scatter, and
+    alpha95 and K are NaN ('nan' in the strings).
 
     Effects
     -------
@@ -4785,9 +4921,7 @@ def dolnp(data, direction_type_key, numeric=False):
 # calculate modified Fisher stats fo fit
         n_total = n_lines + n_planes
         NP = n_lines + 0.5 * n_planes
-        if NP < 1.1:
-            NP = 1.1
-        if not R > 0:  # the points on the circles cancel (or are undefined): no mean
+        if NP <= 1. or not R > 0:
             a95, K = np.nan, np.nan
         elif n_total - R > 0:
             K = (NP - 1.) / (n_total - R)
@@ -6943,25 +7077,20 @@ def magnetic_lat(inc):
 
 
 def check_F(AniSpec):
-    s = np.zeros((6), 'f')
+    s = np.zeros(6)
     s[0] = float(AniSpec["anisotropy_s1"])
     s[1] = float(AniSpec["anisotropy_s2"])
     s[2] = float(AniSpec["anisotropy_s3"])
     s[3] = float(AniSpec["anisotropy_s4"])
     s[4] = float(AniSpec["anisotropy_s5"])
     s[5] = float(AniSpec["anisotropy_s6"])
-    chibar = (s[0] + s[1] + s[2]) / 3.
-    tau, Vdir = doseigs(s)
-    t2sum = 0
-    for i in range(3):
-        t2sum += tau[i]**2
     if 'anisotropy_sigma' in list(AniSpec.keys()) and 'anisotropy_n' in list(AniSpec.keys()):
         if AniSpec['anisotropy_type'] == 'AMS':
             nf = int(AniSpec["anisotropy_n"]) - 6
         else:
             nf = 3 * int(AniSpec["anisotropy_n"]) - 6
         sigma = float(AniSpec["anisotropy_sigma"])
-        F = 0.4 * (t2sum - 3 * chibar**2) / (sigma**2)
+        F = 0.4 * deviatoric_sum_of_squares(s) / (sigma**2)
         Fcrit = fcalc(5, nf)
         if F > Fcrit:  # anisotropic
             chi = np.array(
@@ -9256,21 +9385,26 @@ def doseigs(s):
     -------
     A three element array and a nested list of dec, inc pairs
     tau : three element array ([t1,t2,t3])
-        tau is an list of eigenvalues in decreasing order:
+        tau is a list of the eigenvalues, normalized by the trace, in decreasing order
     V : second array ([[V1_dec,V1_inc],[V2_dec,V2_inc],[V3_dec,V3_inc]])
         is an list of the eigenvector directions
         
     Examples
     --------
     >>> pmag.doseigs([1,2,3,4,5,6])
-    ([2.021399, -0.33896524, -0.6824337],
-     [[44.59696385583322, 40.45122920806129],
-      [295.4500678147439, 21.04129013670037],
-      [185.0807541485627, 42.138918019674385]])
+    ([2.0213989019565983, -0.3389652269921433, -0.6824336749644551],
+     [[44.5969691682584, 40.451229138625685],
+      [295.45006627456917, 21.04129007306957],
+      [185.08075250341668, 42.138918159055486]])
     """
 #
-    A = s2a(s)  # convert s to a (see Tauxe 1998)
-    tau, V = tauV(A)  # convert to eigenvalues (t), eigenvectors (V)
+    s = np.asarray(s, dtype=float)  # the a matrix of Tauxe (1998), in float64
+    A = np.array([[s[0], s[3], s[5]], [s[3], s[1], s[4]], [s[5], s[4], s[2]]])
+    evalues, evectors = np.linalg.eigh(A)
+    normalized = evalues / np.trace(A)
+    order = np.argsort(normalized, kind='stable')[::-1]  # descending once divided by the trace, as tauV
+    tau = [float(t) for t in normalized[order]]
+    V = [evectors[:, k] for k in order]
     Vdirs = []
     for v in V:  # convert from cartesian to direction
         Vdir = cart2dir(v)
@@ -10242,6 +10376,35 @@ def sbar(Ss):
     return nf, sigma, avs
 
 
+def deviatoric_sum_of_squares(s):
+    """
+    Returns the sum of the squared deviations of a tensor's eigenvalues from
+    their mean, sum((tau_i - tau_bar)**2), from its six elements.
+
+    This is the squared norm of the deviatoric part of the tensor, computed
+    from the elements in float64 without the eigenvalues: for a weakly
+    anisotropic tensor the difference sum(tau_i**2) - 3 tau_bar**2 of two
+    numbers near 1/3 loses most of its digits. It is in the units of s
+    squared and does not depend on the coordinate system.
+
+    Parameters
+    ----------
+    s : [x11, x22, x33, x12, x23, x13], the six tensor elements
+
+    Returns
+    -------
+    float
+
+    Examples
+    --------
+    >>> pmag.deviatoric_sum_of_squares([0.34, 0.33, 0.33, 0., 0., 0.])  # (2/300)**2 + 2 (1/300)**2
+    6.666666666666678e-05
+    """
+    s = np.asarray(s, dtype=float)
+    mean = (s[0] + s[1] + s[2]) / 3.
+    return float(np.sum((s[:3] - mean)**2) + 2. * np.sum(s[3:6]**2))
+
+
 def dohext(nf, sigma, s):
     """
     Calculates hext parameters for nf, sigma and s.
@@ -10280,21 +10443,30 @@ def dohext(nf, sigma, s):
     >>> pmag.dohext(30, 0.00027464, [0.33586472,0.32757074,0.33656454,0.0056526,0.00449771,-0.00036542])
     {'F_crit': '2.5335',
      'F12_crit': '3.3158',
-     'F': 820.3194287677485,
-     'F12': 74.97208429827333,
-     'F23': 1167.2979118918333,
-     'v1_dec': 38.360480228001826,
-     'v1_inc': 36.10621428141474,
-     'v2_dec': 183.62757676112915,
-     'v2_inc': 48.41031537341878,
-     'v3_dec': 294.8243200339332,
-     'v3_inc': 17.791534673908338,
-     't1': 0.33999866,
-     't2': 0.33663565,
-     't3': 0.3233657,
-     'e12': 6.002663418693858,
-     'e23': 1.5264872237415046,
-     'e13': 1.2179522275647792}
+     'F': 820.3187648029844,
+     'F12': 74.9724929741935,
+     'F23': 1167.2957286467627,
+     'v1_dec': 38.36049351352922,
+     'v1_inc': 36.10622082069439,
+     'v2_dec': 183.62758535946153,
+     'v2_inc': 48.41030800466407,
+     'v3_dec': 294.8243274471698,
+     'v3_inc': 17.791536580766255,
+     't1': 0.3399986644458438,
+     't2': 0.3366356420123773,
+     't3': 0.3233656935417791,
+     'e12': 6.002647177828449,
+     'e23': 1.5264886505938604,
+     'e13': 1.2179524650160725}
+
+    Notes
+    -----
+    sigma is in the units of s. F = 0.4 sum((tau_i - tau_bar)**2) / sigma**2
+    (Hext, 1963), with the sum taken from the deviatoric part of s in float64
+    (deviatoric_sum_of_squares), and F12, F23 and the e_ij from the
+    eigenvalues of s in its own units, so the statistics do not depend on
+    the coordinate system or on whether s is normalized by its trace. t1, t2
+    and t3 are the eigenvalues normalized by the trace.
     """
     hpars = {}
     hpars['F_crit'] = '0'
@@ -10317,16 +10489,15 @@ def dohext(nf, sigma, s):
     if nf < 0 or sigma == 0:
         return hpars
     f = np.sqrt(2. * fcalc(2, nf))
-    t2sum = 0
+    s = np.asarray(s, dtype=float)
     tau, Vdir = doseigs(s)
-    for i in range(3):
-        t2sum += tau[i]**2
-    chibar = (s[0] + s[1] + s[2]) / 3.
+    # eigenvalues in the units of s and sigma (tau is normalized by the trace)
+    lam = np.asarray(tau, dtype=float) * (s[0] + s[1] + s[2])
     hpars['F_crit'] = '%s' % (fcalc(5, nf))
     hpars['F12_crit'] = '%s' % (fcalc(2, nf))
-    hpars["F"] = 0.4 * (t2sum - 3 * chibar**2) / (sigma**2)
-    hpars["F12"] = 0.5 * ((tau[0] - tau[1]) / sigma)**2
-    hpars["F23"] = 0.5 * ((tau[1] - tau[2]) / sigma)**2
+    hpars["F"] = 0.4 * deviatoric_sum_of_squares(s) / (sigma**2)
+    hpars["F12"] = 0.5 * ((lam[0] - lam[1]) / sigma)**2
+    hpars["F23"] = 0.5 * ((lam[1] - lam[2]) / sigma)**2
     hpars["v1_dec"] = Vdir[0][0]
     hpars["v1_inc"] = Vdir[0][1]
     hpars["v2_dec"] = Vdir[1][0]
@@ -10337,11 +10508,11 @@ def dohext(nf, sigma, s):
     hpars["t2"] = tau[1]
     hpars["t3"] = tau[2]
     hpars["e12"] = np.arctan(
-        (f * sigma) / (2 * abs(tau[0] - tau[1]))) * 180. / np.pi
+        (f * sigma) / (2 * abs(lam[0] - lam[1]))) * 180. / np.pi
     hpars["e23"] = np.arctan(
-        (f * sigma) / (2 * abs(tau[1] - tau[2]))) * 180. / np.pi
+        (f * sigma) / (2 * abs(lam[1] - lam[2]))) * 180. / np.pi
     hpars["e13"] = np.arctan(
-        (f * sigma) / (2 * abs(tau[0] - tau[2]))) * 180. / np.pi
+        (f * sigma) / (2 * abs(lam[0] - lam[2]))) * 180. / np.pi
     return hpars
 #
 #
