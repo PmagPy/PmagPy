@@ -983,6 +983,40 @@ class TestIodpDscrLore:
             expected_code = 'LT-AF-Z' if row['Treatment Type'] == 'IN-LINE AF DEMAG' else 'LT-NO'
             assert rec.method_codes.split(':')[0] == expected_code
 
+    def test_offline_treatments_from_the_extended_report(self, lore_out, tmp_path):
+        """
+        the extended report gives the offline treatment of each test in its comments: an ARM
+        (ARM:peak mT:DC mT) given to CUBE9790501 after its AF demagnetization, then measured and
+        demagnetized again. With offline_meas_file the name of meas_file, the offline
+        measurements are written with the others, in the order of measurement
+        """
+        raw = pd.read_csv(os.path.join(U999A_DIR, 'SRM_discrete_data', 'srmdiscrete_17_5_2019.csv'))
+        cube = raw[raw['Text ID'] == 'CUBE9790501']
+        arm = cube.iloc[[0, 2, 4]].copy()
+        arm['Treatment Type'] = ['NRM', 'IN-LINE AF DEMAG', 'IN-LINE AF DEMAG']
+        arm['Treatment Value'] = [0, 10, 20]
+        arm['Test No.'] = [913378351, 913378371, 913378391]
+        arm['Timestamp (UTC)'] = ['2019-03-26 10:00:00', '2019-03-26 10:02:00', '2019-03-26 10:04:00']
+        pd.concat([raw, arm]).to_csv(tmp_path / 'dscr.csv', index=False)
+        extended = pd.DataFrame({'test test_number': list(raw['Test No.']) + list(arm['Test No.']),
+                                 'comments': [''] * len(raw) + ['ARM:100:0.05'] * 3})
+        extended.to_csv(tmp_path / 'ex-srm.csv', index=False)
+        specimens = read_table(os.path.join(lore_out[1], 'specimens.txt'))
+        with open(tmp_path / 'specimens.txt', 'w') as f:
+            f.write('tab\tspecimens\n' + specimens.to_csv(sep='\t', index=False))
+        ran, meas_file = convert.iodp_dscr_lore('dscr.csv', dscr_ex_file='ex-srm.csv', dir_path=str(tmp_path),
+                                                offline_meas_file='measurements.txt')
+        assert ran, meas_file
+        meas = read_table(meas_file)
+        assert len(meas) == len(raw) + 3
+        offline = meas[meas.description.fillna('').str.contains('ARM:100')]
+        assert [code.split(':')[0] for code in offline.method_codes] == ['LT-AF-I', 'LT-AF-Z', 'LT-AF-Z']
+        assert offline.treat_ac_field.iloc[0] == pytest.approx(0.1)
+        assert offline.treat_dc_field.iloc[0] == pytest.approx(5e-5)
+        # the ARM steps come after the steps measured before them
+        assert list(meas.index[meas.description.fillna('').str.contains('ARM:100')]) == [len(raw), len(raw) + 1,
+                                                                                       len(raw) + 2]
+
     def test_depth_plot_of_partly_blank_moments(self, lore_out, tmp_path, capsys):
         """cubes without a moment are plotted with the magnetization, which all have"""
         for table in ('specimens', 'samples', 'sites', 'dscr_measurements'):
