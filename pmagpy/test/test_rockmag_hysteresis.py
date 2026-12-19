@@ -1518,6 +1518,43 @@ class TestProcessHystLoop:
         assert a['hf_fit_results']['n_bootstrap'] == 100
         assert len(a['Ms_ci95']) == 2 and a['Ms_ci95'][0] < a['Ms'] < a['Ms_ci95'][1]
 
+    def test_both_Ms_estimates_are_kept_and_written(self):
+        import json
+        import warnings as _warnings
+        kw = dict(show_results_table=False, show_plot=False, n_bootstrap=200)
+        # approaching saturation (Ms = 1 at infinite field): the approach-to-
+        # saturation Ms is reported, the linear fit from 70% is kept and falls short
+        H, M = synthetic_loop(noise=1e-4, ats_alpha=0.05, rng=np.random.default_rng(4))
+        with _warnings.catch_warnings():
+            _warnings.simplefilter('ignore', RuntimeWarning)
+            nl = rmag.process_hyst_loop(H, M, **kw)
+        assert nl['hf_fit'] == 'inverse_field' and nl['linear_HF_cutoff'] == 0.7
+        assert nl['Ms_nonlinear'] == nl['Ms'] and nl['Ms_nonlinear_ci95'] == nl['Ms_ci95']
+        linear = rmag.hyst_linear_hf_fit(nl['centered_H'], nl['drift_corrected_M'], 0.7)
+        assert nl['Ms_linear'] == linear['Ms'] and nl['chi_HF_linear'] == linear['chi_HF']
+        assert abs(nl['Ms_nonlinear'] - 1) < abs(nl['Ms_linear'] - 1) and nl['Ms_linear'] < 1
+        # saturated: the linear Ms is reported, the approach-to-saturation fit kept with its interval
+        H, M = synthetic_loop(noise=1e-3, rng=np.random.default_rng(5))
+        with _warnings.catch_warnings():
+            _warnings.simplefilter('ignore', RuntimeWarning)
+            lin = rmag.process_hyst_loop(H, M, **kw)
+        assert lin['hf_fit'] == 'linear' and lin['Ms_linear'] == lin['Ms'] and lin['Ms_linear_se'] == lin['Ms_se']
+        lo, hi = lin['Ms_nonlinear_ci95']
+        assert lo < lin['Ms_nonlinear'] < hi and np.isfinite(lin['Ms_nonlinear_se'])
+        # the specimens row records which fit gave Ms, and both values
+        results = pd.DataFrame([{**nl, 'specimen': 'a', 'experiment': 'a-hys'},
+                                {**lin, 'specimen': 'b', 'experiment': 'b-hys'}])
+        specimens = pd.DataFrame({'specimen': ['a', 'b'], 'experiments': ['a-hys', 'b-hys']})
+        out = rmag.add_hyst_stats_to_specimens_table(specimens, results)
+        a = json.loads(out.loc[out['specimen'] == 'a', 'description'].iloc[0])
+        b = json.loads(out.loc[out['specimen'] == 'b', 'description'].iloc[0])
+        assert a['hf_fit'] == 'inverse_field' and a['Ms_method'].startswith('approach-to-saturation fit')
+        assert b['Ms_method'] == rmag.hyst_ms_method('linear', lin['linear_HF_cutoff'])
+        assert b['Ms_method'].startswith('linear high-field fit from ')
+        assert a['Ms_linear'] == pytest.approx(nl['Ms_linear']) and a['Ms_nonlinear'] == pytest.approx(nl['Ms'])
+        assert b['Ms_nonlinear_ci95'] == pytest.approx(list(lin['Ms_nonlinear_ci95']))
+        assert out.loc[out['specimen'] == 'a', 'hyst_ms_mass'].iloc[0] == pytest.approx(nl['Ms'])
+
 class TestOpenLoopBrh:
     def test_Brh_nan_when_Mrh_stays_high(self):
         # a measured loop closes at its tips, so Mrh reaches zero there and
