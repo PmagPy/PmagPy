@@ -67,6 +67,20 @@ COMPACT_BUTTON_CSS = """
 """
 
 
+def undo_button(session, **params) -> pn.widgets.Button:
+    """An Undo button that names what it would undo, disabled when there is nothing to undo."""
+    button = pn.widgets.Button(name="Undo", width=70, disabled=not session.undo_label, **params)
+
+    def follow(*events):
+        label = session.undo_label
+        button.param.update(disabled=not label,
+                            description=f"Undo the {label} (Ctrl+Z or ⌘Z)" if label else "nothing to undo")
+    session.param.watch(follow, "undo_label")
+    follow()
+    button.on_click(lambda e: next_tick(session.undo))
+    return button
+
+
 def heading_item(html_text: str, margin=(0, 0, 0, 0)):
     """Text for the fits' heading row: no margin of its own above or below, centred on the row."""
     # as wide as the text: without a width the row gave each item a share, and the words of one
@@ -485,6 +499,10 @@ class SpecimenView:
         self.del_btn = pn.widgets.Button(name="Delete", button_type="danger", width=80, margin=(22, 5, 5, 5))
         self.add_btn.on_click(self._new_fit)
         self.del_btn.on_click(lambda e: s.delete_current())
+        self.undo_btn = undo_button(session, margin=(22, 5, 5, 5))
+        # Ctrl+Z / ⌘Z undo, with Shift (or Ctrl+Y) redo: anywhere on the page but in a text field
+        self.shortcuts = ShortcutKeys(keys=["z", "y"], width=0, height=0, margin=0)
+        self.shortcuts.param.watch(self._on_shortcut, "n")
         # live edits of the selected fit
         self.tmin_sel.param.watch(self._on_bound_widget, "value")
         self.tmax_sel.param.watch(self._on_bound_widget, "value")
@@ -803,6 +821,10 @@ class SpecimenView:
             name, color = self.s.current.name, event.new
             next_tick(lambda: self.s.set_color(name, color))
 
+    def _on_shortcut(self, event):
+        key = self.shortcuts.key
+        next_tick(self.s.redo if key in ("Z", "y", "Y") else self.s.undo)
+
     def _on_hotkey(self, event):
         key = self.hotkeys.key
         cur = self.s.current
@@ -890,6 +912,8 @@ class SpecimenView:
                 self.tmin_sel.value, self.tmax_sel.value = cur.imin, cur.imax
                 self.color_pick.value = s.color_of(cur.name)
             else:
+                # no fit selected (none yet, or the last one deleted): the editor offers the next new one
+                self.comp_name.value = s.next_fit_name()
                 if self.tmin_sel.value not in options.values():
                     self.tmin_sel.value = 0
                 if self.tmax_sel.value not in options.values():
@@ -1011,7 +1035,7 @@ class SpecimenView:
                        justify_content="space-between", align_items="center", margin=(2, 0, 2, 5),
                        sizing_mode="stretch_width", styles={"min-height": f"{HEADING_ROW_HEIGHT}px"}),
             pn.FlexBox(self.comp_name, self.color_pick, self.fit_type_sel, self.tmin_sel, self.tmax_sel,
-                       self.add_btn, self.del_btn),
+                       self.add_btn, self.del_btn, self.undo_btn),
             self.comp_table,
             self.mad_note,
             # the current specimen among its sample, site or location, the page's width under the fits
@@ -1811,11 +1835,17 @@ class InterpretationsView(LazyView):
         self.flag_btn = pn.widgets.Button(name="Toggle good/bad", button_type="warning", width=140)
         self.copy_site_btn = pn.widgets.Button(name="Copy current fit to site", width=180)
         self.copy_all_btn = pn.widgets.Button(name="Copy current fit to all specimens", width=240)
+        self.undo_btn = undo_button(session)
         self.goto_btn.on_click(self._goto)
-        self.delete_btn.on_click(self._delete)
-        self.flag_btn.on_click(self._flag)
-        self.copy_site_btn.on_click(lambda e: self._copy(site_only=True))
-        self.copy_all_btn.on_click(lambda e: self._copy(site_only=False))
+        self.delete_btn.on_click(lambda e: self._confirmed(self.delete_btn, self._delete, len(self._selected()), "delete"))
+        self.flag_btn.on_click(lambda e: self._confirmed(self.flag_btn, self._flag, len(self._selected()), "flag"))
+        self.copy_site_btn.on_click(lambda e: self._confirmed(self.copy_site_btn, lambda: self._copy(site_only=True),
+                                                              self._copy_targets(True), "copy to"))
+        self.copy_all_btn.on_click(lambda e: self._confirmed(self.copy_all_btn, lambda: self._copy(site_only=False),
+                                                             self._copy_targets(False), "copy to"))
+        # a button that changes many fits asks once more, on the button itself (any other action cancels)
+        self._asking = None
+        self._labels = {}
         self.summary = pn.pane.HTML("", stylesheets=[SHRINKS])
         # one colour picker per fit name: the same name has the same colour on every
         # specimen, in every view and in every exported figure
@@ -1828,6 +1858,7 @@ class InterpretationsView(LazyView):
         self.plot = DirectionsPlot("Fits", size=SIDE_PLOT)
         self.plot_note = pn.pane.HTML("", sizing_mode="stretch_width")
         self.table.param.watch(self._on_table_change, ["selection", "filters"])
+        self.table.param.watch(self._cancel_confirm, ["selection", "filters"])
         # the orthogonal plot of one fit -- the row last clicked, at first the fit
         # selected on the Specimen tab -- so fits can be reviewed without leaving the table
         self.focus = None
@@ -1846,8 +1877,9 @@ class InterpretationsView(LazyView):
                                            margin=(22, 5, 5, 5))
         self.add_to_btn = pn.widgets.Button(name="Add fit to checked specimens", button_type="success", width=210,
                                             margin=(22, 5, 5, 5))
-        self.apply_btn.on_click(self._apply_batch)
-        self.add_to_btn.on_click(self._add_batch)
+        self.apply_btn.on_click(lambda e: self._confirmed(self.apply_btn, self._apply_batch, len(self._selected()), "change"))
+        self.add_to_btn.on_click(lambda e: self._confirmed(self.add_to_btn, self._add_batch,
+                                                           len({c.specimen for c in self._selected()}), "add to"))
         self.batch_note = pn.pane.HTML("", sizing_mode="stretch_width")
         session.param.watch(self._lazy_redraw, ["coord", "version"])
         self._start(active)
@@ -2009,23 +2041,58 @@ class InterpretationsView(LazyView):
                                        lower=self._bound(self.batch_lower), upper=self._bound(self.batch_upper))
         self._report(f"added {self.s.known_name(name)} as", n, skipped)
 
+    CONFIRM_OVER = 10        # an action on more fits than this asks to be confirmed
+
+    def _confirmed(self, button, action, n, verb):
+        """Run ``action`` at once when it changes few fits; otherwise the first click turns the button into
+        "Confirm: …" and the second runs it. A click on another button, or a new choice of rows, cancels."""
+        if n > self.CONFIRM_OVER and self._asking is not button:
+            self._cancel_confirm()
+            self._labels[button] = (button.name, button.button_type, button.width)
+            what = {"delete": f"delete {n:,} fits", "flag": f"flag {n:,} fits", "copy to": f"copy to {n:,} specimens",
+                    "change": f"change {n:,} fits", "add to": f"add to {n:,} specimens"}[verb]
+            button.param.update(name=f"Confirm: {what}", button_type="danger",
+                                width=max(button.width or 0, 9 * len(what) + 90))
+            self._asking = button
+            self.batch_note.object = (f'<div style="color:#b45309">Click “Confirm: {what}” to go on; Undo '
+                                      '(Ctrl+Z or ⌘Z) takes it back afterwards.</div>')
+            return
+        self._cancel_confirm()
+        action()
+
+    def _cancel_confirm(self, *events):
+        button, self._asking = self._asking, None
+        if button is not None and button in self._labels:
+            name, kind, width = self._labels.pop(button)
+            button.param.update(name=name, button_type=kind, width=width)
+            self.batch_note.object = ""
+
+    def _copy_targets(self, site_only: bool) -> int:
+        """How many specimens a copy of the current fit would go to (0 without a current fit)."""
+        if self.s.current is None:
+            return 0
+        names = self.s.data.specimens_in("site", self.s.spec.site) if site_only else self.s.data.specimen_names
+        return sum(1 for n in names if n != self.s.specimen)
+
     def _delete(self, event=None):
         self.s.delete_components(self._selected())
 
     def _flag(self, event=None):
-        for comp in self._selected():
-            comp.quality = "b" if comp.quality == "g" else "g"
-        self.s._changed()
+        self.s.toggle_quality(self._selected())
 
     def _copy(self, site_only: bool):
         if self.s.current is None:
+            self.s.status = (f"{self.s.specimen} has no fit to copy: make one on the Specimen tab, or go to a "
+                             "specimen that has one")
             return
         if site_only:
             targets = self.s.data.specimens_in("site", self.s.spec.site)
         else:
             targets = self.s.data.specimen_names
         n = self.s.copy_current_to(targets)
-        self.s.status = f"copied fit {self.s.current.name} to {n} specimens"
+        self.s.status = (f"copied fit {self.s.current.name} of {self.s.specimen} to {n:,} specimen"
+                         f"{'' if n == 1 else 's'}" + (" · Undo: Ctrl+Z or ⌘Z" if n else
+                                                     " (none has the treatment steps of its bounds)"))
 
     def redraw(self, *events):
         s = self.s
@@ -2075,7 +2142,8 @@ class InterpretationsView(LazyView):
                        self.add_to_btn),
             self.batch_note, margin=0)
         return pn.Column(pn.FlexBox(self.summary, self.colors_row),
-                         pn.FlexBox(self.goto_btn, self.delete_btn, self.flag_btn, self.copy_site_btn, self.copy_all_btn),
+                         pn.FlexBox(self.goto_btn, self.delete_btn, self.flag_btn, self.copy_site_btn, self.copy_all_btn,
+                                    self.undo_btn),
                          batch, self.table, styles={"min-width": "0"})
 
 
