@@ -529,14 +529,16 @@ class TestCitLsq:
         ht = geo.loc[('7325B74', 'HT')]
         assert (ht['dir_dec'], ht['dir_inc']) == (298.0, -33.4)
         assert ht['method_codes'].startswith('DE-BFL-A') and 'PaleoMag stored the opposite sense' in ht['description']
-        # 7325B79  L  HT  256.1  19.6 ... F-Y  20  45.4: the vector sum is 91.6 degrees from the line
+        # 7325B79  L  HT  256.1  19.6 ... F-Y  20  45.4: the vector sum is 91.6 degrees from the line as
+        # stored, so it is reversed, and only weakly defines its sense (88.4 degrees from it)
         ht = geo.loc[('7325B79', 'HT')]
-        assert (ht['dir_dec'], ht['dir_inc']) == (256.1, 19.6)
-        assert 'do not define the sense' in ht['description']
+        assert (ht['dir_dec'], ht['dir_inc']) == (76.1, -19.6)
+        assert 'PaleoMag stored the opposite sense' in ht['description']
+        assert 'only weakly define the sense' in ht['description'] and '88.4 degrees' in ht['description']
 
     def test_line_sense(self):
         # an anchored line along +x: stored as -x it is reversed; measurements on both sides of
-        # the origin along it (their vector sum perpendicular to it) leave the sense undefined
+        # the origin along it (their vector sum near perpendicular to it) only weakly define the sense
         fit = {'type': 'L', 'mad': 0.0}
         along_x = [[0., 0., 3.], [0., 0., 2.], [0., 0., 1.]]
         code, note, misfit, mad, reverse = convert._cit_lsq_calculation(fit, along_x, (180., 0.))
@@ -549,7 +551,16 @@ class TestCitLsq:
                       [np.degrees(np.arctan2(0.1, -1.)), 0., np.sqrt(1.01)]]
         code, note, misfit, mad, reverse = convert._cit_lsq_calculation(fit, straddling, (0., 0.))
         assert code == 'DE-BFL-A' and not reverse
-        assert 'do not define the sense' in note and '90.0 degrees' in note
+        assert 'only weakly define the sense' in note and '90.0 degrees' in note
+        # (1, 0.1, 0) and (-0.9825, 0.1, 0): the vector sum is 84.9 degrees from the anchored line, which is
+        # kept toward +x when stored so and reversed when stored toward -x, with the weak sense noted
+        asymmetric = [pmag.cart2dir([1., 0.1, 0.]).tolist(), pmag.cart2dir([-0.9825, 0.1, 0.]).tolist()]
+        fit = {'type': 'L', 'mad': 5.8}
+        code, note, misfit, mad, reverse = convert._cit_lsq_calculation(fit, asymmetric, (0.05, 0.))
+        assert code == 'DE-BFL-A' and not reverse and 'opposite sense' not in note
+        assert 'only weakly define the sense' in note and '84.9 degrees' in note
+        code, note, misfit, mad, reverse = convert._cit_lsq_calculation(fit, asymmetric, (180.05, 0.))
+        assert code == 'DE-BFL-A' and reverse and 'opposite sense' in note and '84.9 degrees' in note
 
     def test_measurements_left_out_of_a_fit(self, tmp_path, tmp_cwd):
         # a fit of measurements A-D and F-H leaves out E (AF 40), which is then quality b

@@ -2876,7 +2876,7 @@ def _geographic_to_specimen(dec, inc, azimuth, dip):
     return pmag.cart2dir([np.dot(axis, x) for axis in axes])[:2]
 
 
-def _cit_lsq_calculation(fit, measurements, specimen_direction, mad_tolerance=0.11, sense_tolerance=10.):
+def _cit_lsq_calculation(fit, measurements, specimen_direction, mad_tolerance=0.11, weak_sense=10.):
     """
     The calculation that gives a PaleoMag fit from its measurements, which the
     .LSQ file does not name, and the sense of a line.
@@ -2889,14 +2889,15 @@ def _cit_lsq_calculation(fit, measurements, specimen_direction, mad_tolerance=0.
     of the measurements, with their intensities, through the origin or their
     centre of mass.
 
-    A line is written from the origin toward the measurements, in the sense
-    pmag.domean gives it: along the vector sum of the measurements for an
-    anchored line, along the vector removed between the first and last
-    measurements for a free line. When PaleoMag stored the opposite sense, the
-    line is reversed and the note says so. When that vector is within
-    sense_tolerance degrees of perpendicular to the line (its component along
-    the line less than cos(80) = 17% of its length), the measurements do not
-    define the sense: the line is written as stored, and the note says so.
+    A line is always written from the origin toward the measurements, in the
+    sense pmag.domean gives it: the sense whose dot product is positive with
+    the vector sum of the measurements for an anchored line, and with the
+    vector removed between the first and last measurements for a free or
+    origin-including line. When PaleoMag stored the opposite sense, the line
+    is reversed and the note says so. When that vector is within weak_sense
+    degrees of perpendicular to the line (its component along the line less
+    than cos(80) = 17% of its length), the note also says that the
+    measurements only weakly define the sense, with the angle.
 
     Parameters
     ----------
@@ -2968,17 +2969,15 @@ def _cit_lsq_calculation(fit, measurements, specimen_direction, mad_tolerance=0.
         else:
             control, along = vectors[0] - vectors[-1], 'the vector removed between the first and last of them'
         sense = angle(pmag.cart2dir(control)[:2]) if np.any(control) else 90.
-        reverse = False
-        if abs(sense - 90.) <= sense_tolerance:
-            sense_note = ('the measurements do not define the sense of the line ({} is {:.1f} degrees from it); '
-                          'written in the sense PaleoMag stored').format(along, sense)
-        elif sense > 90.:
-            reverse = True
-            sense_note = ('PaleoMag stored the opposite sense; written from the origin toward the measurements '
-                          '(along {})').format(along)
-        else:
-            sense_note = ''
-        note = '; '.join(x for x in (note, sense_note) if x)
+        reverse = sense > 90.
+        sense_notes = []
+        if reverse:
+            sense_notes.append('PaleoMag stored the opposite sense; written from the origin toward the '
+                               'measurements (along {})'.format(along))
+        if abs(sense - 90.) <= weak_sense:
+            sense_notes.append('the measurements only weakly define the sense of the line ({} is {:.1f} degrees '
+                               'from it)'.format(along, min(sense, 180. - sense)))
+        note = '; '.join(x for x in [note] + sense_notes if x)
         return code, note, misfit, mad, reverse
     code = 'DE-BFP'
     if fit['type'] == 'P':
@@ -3022,7 +3021,7 @@ def _cit_lsq_rows(lsq_file, line_records, specimen_info, user=""):
     """
     fits, problems = _cit_lsq_read(lsq_file)
     file_name = os.path.basename(lsq_file)
-    rows, messages, not_reproduced, left_out, reversed_lines, undefined_sense = [], [], [], [], [], []
+    rows, messages, not_reproduced, left_out, reversed_lines, weak_sense = [], [], [], [], [], []
     if problems:
         messages.append('{} line(s) of {} not read: {}'.format(len(problems), file_name, '; '.join(problems[:3])))
     outside = sorted({fit['specimen'] for fit in fits if fit['specimen'] not in line_records})
@@ -3087,8 +3086,8 @@ def _cit_lsq_rows(lsq_file, line_records, specimen_info, user=""):
         if reverse:
             directions = [(dec + 180., -inc) for dec, inc in directions]
             reversed_lines.append('{} {}'.format(specimen, name))
-        elif 'do not define the sense' in note:
-            undefined_sense.append('{} {}'.format(specimen, name))
+        if 'only weakly define the sense' in note:
+            weak_sense.append('{} {}'.format(specimen, name))
         FitRec['dir_mad_anc' if fit_code == 'DE-BFL-A' else 'dir_mad_free'] = '%.1f' % fit['mad']
         FitRec['description'] = '; '.join(notes)
         # measurements between the first and last of a fit that it leaves out
@@ -3124,11 +3123,11 @@ def _cit_lsq_rows(lsq_file, line_records, specimen_info, user=""):
                         'are written from the origin toward them: {}{}'.format(
                             len(reversed_lines), file_name, ', '.join(reversed_lines[:5]),
                             ', ...' if len(reversed_lines) > 5 else ''))
-    if undefined_sense:
-        messages.append('{} line(s) of {} have a sense the measurements do not define, and are written in the '
-                        'sense PaleoMag stored: {}{}'.format(len(undefined_sense), file_name,
-                                                              ', '.join(undefined_sense[:5]),
-                                                              ', ...' if len(undefined_sense) > 5 else ''))
+    if weak_sense:
+        messages.append('{} line(s) of {} have a sense their measurements only weakly define (within 10 degrees '
+                        'of perpendicular; see their descriptions): {}{}'.format(
+                            len(weak_sense), file_name, ', '.join(weak_sense[:5]),
+                            ', ...' if len(weak_sense) > 5 else ''))
     if conflicts:
         messages.append('{} specimen(s) have measurements that one fit leaves out and another uses; they are '
                         'kept good: {}'.format(len(conflicts), ', '.join(conflicts[:5])))
@@ -3194,10 +3193,10 @@ def cit(dir_path=".", input_dir_path="", magfile="", user="", meas_file="measure
         measurements and the first and last of them as limits. The file does not say
         whether a line (L) is free or anchored: each is recalculated from its measurements
         and written as the line (DE-BFL, DE-BFL-A or DE-BFL-O) that reproduces it, or as a
-        free line with a note when none does. Lines are written from the origin toward the
-        measurements, as pmag.domean gives them (a line PaleoMag stored in the other sense
-        is reversed, and a line whose sense the measurements do not define is written as
-        stored, each with a note). Circles (C) and planes (P) are DE-BFP. The
+        free line with a note when none does. Lines are always written from the origin
+        toward the measurements, as pmag.domean gives them (a line PaleoMag stored in the
+        other sense is reversed with a note, and a note gives the angle when the
+        measurements only weakly define the sense). Circles (C) and planes (P) are DE-BFP. The
         measurements between the first and last of a fit that it leaves out are written
         with quality b, so that the fit can be made again from the measurements. Fits of
         specimens not in the .sam file are left out with a warning.
