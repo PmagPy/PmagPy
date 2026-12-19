@@ -43,6 +43,8 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
 
+import re
+
 import numpy as np
 import pandas as pd
 
@@ -1383,58 +1385,142 @@ def specimen_result(spec: SpecimenExperiment, imin: int, imax: int, criteria: Op
 # ---------------------------------------------------------------------------
 # A study: interpretations stored in the specimens table, results and means
 # ---------------------------------------------------------------------------
-def interpretations_from_specimens_table(table: Optional[pd.DataFrame],
-                                         specimens: Dict[str, SpecimenExperiment]
-                                         ) -> Tuple[Dict[str, dict], List[str]]:
-    """The paleointensity interpretations a specimens table stores, as the arguments of
-    :func:`specimen_result`.
+#: the note :func:`result_quality` gives a result written 'b' because it fails the criteria
+CRITERIA_NOTE = re.compile(r"(?:^|;\s*)fails [^:;]+:")
 
-    Each stored result gives its bounds (``meas_step_min/max``, matched to the nearest Arai
-    point), the analyst's verdict (``result_quality``: a result stored as 'b' comes back
-    rejected) and the corrections it was made with, from its method codes: DA-AC-ATRM /
-    DA-AC-AARM (anisotropy, and which tensor), DA-CR (cooling rate), DA-NL (non-linear TRM),
-    taking a recorded factor of exactly 1 as not applied (the legacy Thellier GUI records
-    DA-AC-* for a tensor it then did not apply). A row that says nothing of its corrections (no
-    ``int_corr`` and no DA- code) sets no switch, so each stays at its default (None: apply
-    when available). Where a specimen has several such rows, the last one's bounds and verdict
-    are taken, and the last switches recorded.
+
+def _stored_bounds(temps: np.ndarray, tmin: float, tmax: float, tolerance: float = 1.0) -> Tuple[int, int, bool]:
+    """The Arai points a stored temperature range covers: the first step at or above ``tmin`` and the
+    last at or below ``tmax`` (within ``tolerance``), so a bound that is not a step resolves inside the
+    stored range ("first heating step, NRM excluded" stored as 293 K is not the NRM at 273 K). The
+    nearest steps when the range holds none. Returns ``(imin, imax, exact)``, ``exact`` when both bounds
+    are steps."""
+    tmin, tmax = sorted((tmin, tmax))
+    inside = np.flatnonzero((temps >= tmin - tolerance) & (temps <= tmax + tolerance))
+    if len(inside):
+        imin, imax = int(inside[0]), int(inside[-1])
+    else:
+        imin, imax = sorted((int(np.argmin(np.abs(temps - tmin))), int(np.argmin(np.abs(temps - tmax)))))
+    exact = abs(temps[imin] - tmin) <= tolerance and abs(temps[imax] - tmax) <= tolerance
+    return imin, imax, exact
+
+
+def interpretations_from_specimens_table(table: Optional[pd.DataFrame],
+                                         specimens: Dict[str, SpecimenExperiment],
+                                         app_id: str = "pmagpy_intensity"
+                                         ) -> Tuple[Dict[str, dict], List[str]]:
+    """The paleointensity interpretations a specimens table stores: the arguments of
+    :func:`specimen_result` (:data:`INTERPRETATION_ARGUMENTS`) and what the stored rows say.
+
+    Each stored result gives its bounds (``meas_step_min/max``: the Arai points within the stored
+    range, see :func:`_stored_bounds`), the analyst's verdict (``result_quality``) and the
+    corrections it was made with, from its method codes: DA-AC-ATRM / DA-AC-AARM (anisotropy, and
+    which tensor), DA-CR (cooling rate), DA-NL (non-linear TRM), taking a recorded factor of exactly 1
+    as not applied (the legacy Thellier GUI records DA-AC-* for a tensor it then did not apply). A row
+    that says nothing of its corrections (no ``int_corr`` and no DA- code) sets no switch, so each
+    stays at its default (None: apply when available).
+
+    A result written 'b' by ``app_id`` because it failed the criteria (its description holds the
+    note :func:`result_quality` writes, "fails <set>: ...") comes back with the analyst's verdict 'g'
+    and ``criteria_failed``: the criteria judge it again, and a criteria failure is not read as the
+    analyst's rejection.
+
+    A specimen may store several results. Those with the same bounds are one interpretation reported
+    more than one way (corrected and uncorrected, ``int_corr`` c and u): its switches and stored
+    values are the corrected row's. Results with other bounds cannot be held beside it: the one
+    imported is the analyst's 'g' before a 'b', then the corrected, then the last in the table; the
+    others are named in ``problems`` and listed in the interpretation's ``other_rows``.
 
     Returns:
-        ``(interpretations, problems)``: specimen -> dict of ``imin``, ``imax``, ``quality``
-        and, where recorded, ``use_anisotropy``, ``use_nlt``, ``use_cooling_rate``,
-        ``anisotropy_type``; and the stored bounds that are not a step of the specimen.
+        ``(interpretations, problems)``: specimen -> dict of ``imin``, ``imax``, ``quality`` and,
+        where recorded, ``use_anisotropy``, ``use_nlt``, ``use_cooling_rate``, ``anisotropy_type``;
+        with ``rows`` (the table index of the rows this interpretation stands for), ``other_rows``,
+        ``stored`` (``int_abs`` in tesla, ``int_n_measurements``, ``result_quality``, ``int_corr`` and
+        the correction factors of the row the switches came from), ``criteria_failed`` and
+        ``cooling_rate_factor_one`` (a DA-CR row whose factor is recorded as 1: applied or not
+        cannot be told from the row). ``problems`` names stored bounds that are not steps and the
+        results not imported.
     """
     out: Dict[str, dict] = {}
     problems: List[str] = []
     if table is None or "meas_step_min" not in table.columns:
         return out, ["the specimens table has no meas_step_min column"]
-    for _, row in table.iterrows():
+    candidates: Dict[str, list] = {}
+    for idx, row in table.iterrows():
         name = str(row.get("specimen", ""))
         spec = specimens.get(name)
         if spec is None or spec.arai is None:
             continue
-        if not str(row.get("method_codes", "")).count("LP-PI") and \
-                not np.isfinite(_to_float(row.get("int_abs"))):
+        if not np.isfinite(_to_float(row.get("int_abs"))) and not np.isfinite(_to_float(row.get("int_rel"))):
             continue
         tmin, tmax = _to_float(row.get("meas_step_min")), _to_float(row.get("meas_step_max"))
         if np.isnan(tmin) or np.isnan(tmax):
+            problems.append(f"{name}: a stored result has no step bounds and is kept as stored")
             continue
         unit = str(row.get("meas_step_unit", "K") or "K")
         if unit == "Celsius":
             tmin, tmax = tmin + KELVIN_OFFSET, tmax + KELVIN_OFFSET
         temps = spec.arai.temps
-        imin = int(np.argmin(np.abs(temps - tmin)))
-        imax = int(np.argmin(np.abs(temps - tmax)))
-        if abs(temps[imin] - tmin) > 1 or abs(temps[imax] - tmax) > 1:
-            problems.append(f"{name}: stored bounds {tmin:.0f}-{tmax:.0f} K do not match a step")
-        imin, imax = sorted((imin, imax))
+        imin, imax, exact = _stored_bounds(temps, tmin, tmax)
+        if not exact:
+            problems.append(f"{name}: stored bounds {tmin:.0f}-{tmax:.0f} K are not both steps; read as "
+                            f"{temps[imin]:.0f}-{temps[imax]:.0f} K, the steps within them")
         last = spec.arai.n - 1
-        quality = row.get("result_quality")
-        interp = out.setdefault(name, {})
-        interp.update(imin=max(0, min(imin, last)), imax=max(0, min(imax, last)),
-                      quality="b" if (not _is_null(quality) and str(quality).strip() == "b") else "g")
-        interp.update(stored_corrections(row))
+        candidates.setdefault(name, []).append((idx, row, max(0, min(imin, last)), max(0, min(imax, last))))
+    for name, rows in candidates.items():
+        groups: Dict[tuple, list] = {}
+        for item in rows:
+            groups.setdefault(item[2:], []).append(item)
+
+        def corrected(item) -> bool:
+            corr = item[1].get("int_corr")
+            return not _is_null(corr) and str(corr).strip().lower() == "c"
+
+        def rank(bounds):
+            members = groups[bounds]
+            verdicts = [_verdict(r, app_id)[0] for _, r, _, _ in members]
+            return ("g" in verdicts, any(corrected(m) for m in members), max(i for i, _, _, _ in members))
+        chosen = max(groups, key=rank)
+        members = groups[chosen]
+        lead = next((m for m in members if corrected(m)), members[-1])
+        _, row, imin, imax = lead
+        quality, criteria_failed = _verdict(row, app_id)
+        if any(_verdict(r, app_id)[0] == "b" for _, r, _, _ in members):
+            quality = "b"
+        interp = {"imin": imin, "imax": imax, "quality": quality, "criteria_failed": criteria_failed,
+                  "rows": [i for i, _, _, _ in members],
+                  "other_rows": [i for b, ms in groups.items() if b != chosen for i, _, _, _ in ms],
+                  "stored": {column: row.get(column) for column in
+                             ("int_abs", "int_n_measurements", "result_quality", "int_corr", "int_corr_aniso",
+                              "int_corr_anisotropy", "int_corr_cooling_rate", "int_corr_nlt")}}
+        corrections = stored_corrections(row)
+        if corrections.get("use_cooling_rate") is False and \
+                any(c.startswith("DA-CR") for c in _split_codes(row.get("method_codes", ""))):
+            interp["cooling_rate_factor_one"] = True
+        interp.update(corrections)
+        out[name] = interp
+        if interp["other_rows"]:
+            spec = specimens[name]
+            others = sorted({f"{spec.arai.temps[b[0]]:.0f}-{spec.arai.temps[b[1]]:.0f} K" for b in groups if b != chosen})
+            problems.append(f"{name}: {len(interp['other_rows'])} other stored result"
+                            f"{'s' if len(interp['other_rows']) != 1 else ''} with other bounds ({', '.join(others)}) "
+                            f"kept as stored; the one over {spec.arai.temps[imin]:.0f}-{spec.arai.temps[imax]:.0f} K "
+                            "was imported")
     return out, problems
+
+
+def _verdict(row, app_id: str) -> Tuple[str, bool]:
+    """``(the analyst's verdict, failed the criteria)`` of a stored result (see
+    :func:`interpretations_from_specimens_table`)."""
+    quality = row.get("result_quality")
+    quality = "b" if (not _is_null(quality) and str(quality).strip() == "b") else "g"
+    if quality == "b":
+        software = row.get("software_packages")
+        description = row.get("description")
+        if not _is_null(software) and app_id in str(software) and not _is_null(description) and \
+                CRITERIA_NOTE.search(str(description)):
+            return "g", True
+    return quality, False
 
 
 def stored_corrections(row) -> dict:
@@ -1463,6 +1549,12 @@ def stored_corrections(row) -> dict:
             "use_nlt": any(c.startswith("DA-NL") for c in applied) and not factor_is_one("int_corr_nlt")}
 
 
+#: the keys of a stored interpretation (:func:`interpretations_from_specimens_table`) that are arguments
+#: of :func:`specimen_result`; the others describe the stored rows
+INTERPRETATION_ARGUMENTS = ("imin", "imax", "quality", "use_anisotropy", "use_nlt", "use_cooling_rate",
+                            "anisotropy_type")
+
+
 def study_results(specimens: Dict[str, SpecimenExperiment], interpretations: Dict[str, dict],
                   criteria: Optional[ps.CriteriaSet] = None, auxiliary: Optional[dict] = None,
                   alteration_limit: Optional[float] = ANISOTROPY_ALTERATION_LIMIT,
@@ -1482,7 +1574,7 @@ def study_results(specimens: Dict[str, SpecimenExperiment], interpretations: Dic
         spec = specimens.get(name)
         if spec is None or spec.arai is None:
             continue
-        interp = dict(interpretations[name])
+        interp = {k: v for k, v in interpretations[name].items() if k in INTERPRETATION_ARGUMENTS}
         out.append(specimen_result(
             spec, interp.pop("imin"), interp.pop("imax"), criteria,
             anisotropy=(auxiliary.get("anisotropy") or {}).get(name),
