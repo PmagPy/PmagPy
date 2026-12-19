@@ -148,10 +148,37 @@ class TestSpecimensTableWriters:
         assert (out.loc[1:, 'critical_temp_type'] == 'Curie').all()
         inflection = estimates.set_index(['method', 'branch']).loc[('inflection', 'heating'), 'curie_temp']
         assert out.loc[1, 'critical_temp'] == pytest.approx(inflection + 273.15)
-        # the row of an earlier save is not given another type
-        with pytest.raises(ValueError, match="critical_temp_type 'Curie'"):
-            rmag.add_curie_estimates_to_specimens_table(out, 'sp1-LP-MST-1', estimates, method='inflection',
-                                                        critical_temp_type='Hopkinson')
+        # saving the same estimate as another type retypes its row
+        retyped = rmag.add_curie_estimates_to_specimens_table(out, 'sp1-LP-MST-1', estimates, method='inflection',
+                                                              critical_temp_type='Neel')
+        assert len(retyped) == 3 and retyped.loc[1, 'critical_temp_type'] == 'Neel'
+        assert retyped.loc[1, 'critical_temp'] == pytest.approx(out.loc[1, 'critical_temp'])
+
+    def test_two_transitions_of_one_run_go_to_two_rows(self):
+        # magnetite at 580 °C and hematite at 680 °C on one heating run: an estimate made with the derivative
+        # range around each drop; a refined window keeps a transition on its row
+        T = np.linspace(20, 700, 341)
+        M = (0.6 * np.sqrt(np.clip(1 - (T + 273.15) / 853.15, 0, None))
+             + 0.4 * np.sqrt(np.clip(1 - (T + 273.15) / 953.15, 0, None)) + 0.01)
+        experiment = pd.DataFrame({'meas_temp': np.concatenate([T, T[::-1]]) + 273.15,
+                                   'magn_mass': np.concatenate([M, M[::-1]]),
+                                   'specimen': 'sp1', 'experiment': 'sp1-LP-MST-1'})
+
+        def estimate(t_range):
+            return _quiet(rmag.curie_temperature_estimates, experiment, magnetic_column='magn_mass',
+                          methods=('inflection',), branches=('heating',),
+                          method_kwargs={'inflection': {'t_range': t_range}})
+        table = _one_row_table()
+        table = rmag.add_curie_estimates_to_specimens_table(table, 'sp1-LP-MST-1', estimate((450, 640)))
+        table = rmag.add_curie_estimates_to_specimens_table(table, 'sp1-LP-MST-1', estimate((640, 700)),
+                                                            critical_temp_type='Neel')
+        table = rmag.add_curie_estimates_to_specimens_table(table, 'sp1-LP-MST-1', estimate((500, 630)))
+        saved = table.iloc[1:]
+        assert len(saved) == 2 and list(saved['critical_temp_type']) == ['Curie', 'Neel']
+        assert saved['critical_temp'].iloc[0] == pytest.approx(580 + 273.15, abs=3)
+        assert saved['critical_temp'].iloc[1] == pytest.approx(680 + 273.15, abs=3)
+        windows = [rmag.parse_specimen_description(d)[1]['curie_window_K'] for d in saved['description']]
+        assert windows[0] == pytest.approx([773.15, 903.15]) and windows[1] == pytest.approx([913.15, 973.15])
 
     def test_curie_weiss_theta_is_not_a_critical_temperature(self):
         T = np.linspace(600, 700, 51)
