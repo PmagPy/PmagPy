@@ -204,7 +204,13 @@ def lazy_tabs(*items, loading: str = "Loading …", **params) -> pn.Tabs:
         if i is not None and 0 <= i < len(items) and i not in shown:
             shown.add(i)
             holders[i].objects = [pn.pane.HTML(f'<span style="{MUTED_STYLE}">{loading}</span>', margin=(12, 10))]
-            runtime.locked(lambda: _mount(i))
+            if runtime.in_browser():
+                # the browser's document has no lock and no next tick: the content would go in at once,
+                # before the application's watchers had filled it, and a Tabulator then got its columns
+                # while Safari was still building it (TypeError on this.headersElement)
+                runtime.call_later(0, lambda: _mount(i))
+            else:
+                runtime.locked(lambda: _mount(i))
     tabs.param.watch(_add, "active")
     return tabs
 

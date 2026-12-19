@@ -2007,7 +2007,7 @@ folder.
                                            **settings)
         except Exception as exc:
             self.message.object = (f'<div style="color:{FAIL_COLOR}">{html.escape(str(exc))}; nothing '
-                                   f'in {html.escape(self.s.output_dir)} was changed (the tables are '
+                                   f'in {html.escape(runtime.shown_path(self.s.output_dir))} was changed (the tables are '
                                    f'written all or nothing)</div>')
             return
         listed = "<br>".join(os.path.basename(p) for p in written if p)
@@ -2019,7 +2019,9 @@ folder.
             script = code.write_beside(tables[0].rsplit(".", 1)[0] + "_export.txt",
                                        self._export_code())
         news = list(dict.fromkeys(self.s.data.warnings[n_before:]))
-        where = html.escape(self.s.output_dir)
+        where = html.escape(runtime.shown_path(self.s.output_dir))
+        if runtime.in_browser():
+            where += " (download it with “Study (.zip)” or “MagIC upload file” in the header)"
         if in_copy:
             backup = os.path.join(self.s.output_dir, self.s.data.project.backup_dir_name(), "previous")
             where = (f'the working copy of {html.escape(source)} that every application shares (the study itself '
@@ -2122,8 +2124,9 @@ folder.
                 replaced = os.path.exists(path)
                 self.s.save_session(path)
                 self.session_path.value = ""
-                self.message.object = (f'<div style="color:{PASS_COLOR}">saved {path}'
-                                       + (" (replacing the file of that name)" if replaced else "") + "</div>")
+                self.message.object = (f'<div style="color:{PASS_COLOR}">saved {html.escape(runtime.shown_path(path))}'
+                                       + (" (replacing the file of that name)" if replaced else "")
+                                       + (" and downloaded" if runtime.offer_download(path) else "") + "</div>")
                 self._refresh_sessions()
                 if os.path.basename(path) in self.session_choice.options.values():
                     self.session_choice.value = os.path.basename(path)
@@ -2145,7 +2148,9 @@ folder.
         try:
             if save:
                 self.s.save_redo(path)
-                self.message.object = f'<div style="color:{PASS_COLOR}">saved {path}</div>'
+                downloaded = " and downloaded" if runtime.offer_download(path) else ""
+                self.message.object = (f'<div style="color:{PASS_COLOR}">saved '
+                                       f'{html.escape(runtime.shown_path(path))}{downloaded}</div>')
             else:
                 path = self._redo_to_load()
                 n, problems = self.s.load_redo(path)
@@ -2244,9 +2249,13 @@ folder.
             figure.savefig(path, format=self.figure_format.value, bbox_inches="tight")
             # the family's rule: an export comes with the lines that made it, from the study's tables
             script = code.write_beside(path, self._figure_code())
-            self.message.object = (f'<div style="color:{PASS_COLOR}">saved {path}</div>'
+            downloaded = " and downloaded" if runtime.offer_download(path) else ""
+            self.message.object = (f'<div style="color:{PASS_COLOR}">saved '
+                                   f'{html.escape(runtime.shown_path(path))}{downloaded}</div>'
                                    f'<div style="{MUTED_STYLE}">and '
-                                   f'{os.path.basename(script)}, the calls that drew it</div>')
+                                   f'{os.path.basename(script)}, the calls that drew it'
+                                   + (" (in the study: “Study (.zip)” in the header downloads it)"
+                                      if runtime.in_browser() else "") + '</div>')
         except OSError as exc:
             self.message.object = f'<div style="color:{FAIL_COLOR}">{exc}</div>'
 

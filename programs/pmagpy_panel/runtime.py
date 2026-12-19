@@ -16,10 +16,14 @@ builds on it for that.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
+import pickle
+import re
 import shutil
 import subprocess
 import sys
+import time
 from typing import Callable, Optional
 
 HUB_URL_VAR = "PMAGPY_APPS_URL"       # set by the hub's launcher for the applications it serves
@@ -110,6 +114,78 @@ def folder_changed(pending: bool = False) -> None:
         notify(bool(pending))
 
 
+def flush_to_page() -> None:
+    """In the browser: send the page the changes made so far, before a long task.
+
+    The page's worker gathers the changes Python makes in one turn into one patch
+    (``SEND_PATCH`` in ``setup_scripts/build_web_convert.py``); a message that has to
+    show while Python reads a large study goes ahead with this.
+    """
+    if not in_browser():
+        return
+    try:
+        import js
+        flush = getattr(js, "pmagpyFlushPatches", None)
+    except ImportError:
+        return
+    if flush is not None:
+        flush()
+
+
+#: the folder a study is mounted at in the browser (``/mnt/<n>/<folder>``), or the example's in memory
+_MOUNTED = re.compile(r"^/(?:mnt/\d+|tmp)/[^/]+(?:/|$)")
+
+
+def shown_path(path: str) -> str:
+    """A path as the analyst should read it: in the browser, relative to the study folder ("figures/mc01f.pdf").
+
+    The browser's file system is the worker's own (``/mnt/1/McMurdo``); its paths mean nothing on
+    the analyst's computer. Outside the browser the path is returned as it is.
+    """
+    if not in_browser() or not path:
+        return path
+    relative = _MOUNTED.sub("", str(path))
+    return relative or "the study folder"
+
+
+def offer_download(path: str, data: bytes = None, name: str = "") -> bool:
+    """In the browser: hand a file to the analyst as a download; False outside the browser.
+
+    Files written in the browser stay in the page's storage (or its memory); a figure
+    or a session file the analyst asked for leaves it this way. ``data`` is the
+    content when it is not read from ``path``; ``name`` the file's name (``path``'s by default).
+    """
+    if not in_browser():
+        return False
+    import mimetypes
+    import js
+    from pyodide.ffi import to_js
+    if data is None:
+        with open(path, "rb") as fh:
+            data = fh.read()
+    name = name or os.path.basename(path)
+    message = {"type": "pmagpy-download", "name": name,
+               "mime": mimetypes.guess_type(name)[0] or "application/octet-stream", "data": to_js(data)}
+    js.postMessage(to_js(message, dict_converter=js.Object.fromEntries))
+    return True
+
+
+def offer_zip(paths, name: str) -> bool:
+    """In the browser: hand several files to the analyst as one .zip download (`name`); False outside it."""
+    if not in_browser():
+        return False
+    import io
+    import zipfile
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for path in paths:
+            archive.write(path, os.path.basename(path))
+    return offer_download("", buffer.getvalue(), name)
+
+
+_lightened = False
+
+
 def lighten_browser_patches() -> bool:
     """In the browser: send each change to the page without first listing every model of the page.
 
@@ -117,20 +193,28 @@ def lighten_browser_patches() -> bool:
     change of the Python document on its own, and each time builds the set of all
     the document's models the page already has (some six hundred in an application)
     to send them by reference. This serializer asks the document about each model it
-    meets instead; what is sent is the same. Returns True when it was put in place
-    (in Pyodide, with the Panel it was written for).
+    meets instead; what is sent is the same. A redraw that gives a ColumnDataSource the
+    data the page already has of it is not sent at all (a bound nudged in Directions
+    redrew some thirty sources, most of them unchanged). Returns True when it was put
+    in place (in Pyodide, with the Panel it was written for).
     """
+    global _lightened
     if not in_browser():
         return False
+    if _lightened:
+        return True
     try:
         import panel.io.pyodide as panel_pyodide
         import pyodide
         from bokeh.core.serialization import Serializer
+        from bokeh.document.events import ColumnDataChangedEvent, ColumnsPatchedEvent, ColumnsStreamedEvent
         from bokeh.document.json import PatchJson
         from bokeh.model import Model
+        from bokeh.models import ColumnDataSource
     except ImportError:
         return False
-    if not all(hasattr(panel_pyodide, name) for name in ("_process_document_events", "_serialize_buffers")):
+    if not all(hasattr(panel_pyodide, name) for name in ("_process_document_events", "_serialize_buffers",
+                                                         "_convert_json_patch")):
         return False
 
     class DocumentSerializer(Serializer):
@@ -154,8 +238,120 @@ def lighten_browser_patches() -> bool:
                 ref = self._references[id(obj)] = obj.ref
             return ref
 
+    sent = {}                       # a ColumnDataSource's id -> a digest of the data the page has of it
+
+    def digest(source):
+        """The data's content, whole (a pickle holds every value of an array, where its repr leaves some out)."""
+        data = source.data
+        return hashlib.blake2b(pickle.dumps({name: data[name] for name in sorted(data)}, protocol=5),
+                               digest_size=16).digest()
+
+    def unchanged(event) -> bool:
+        """A source given the data the page already has: a redraw that changed nothing in it is not sent."""
+        if not isinstance(event, ColumnDataChangedEvent):
+            if isinstance(event, (ColumnsStreamedEvent, ColumnsPatchedEvent)):
+                sent.pop(event.model.id, None)
+                if event.model.id in shown:
+                    shown[event.model.id] = (copied(event.model), shown[event.model.id][1])
+            return False
+        source = event.model
+        try:
+            now = digest(source)
+        except Exception:
+            sent.pop(source.id, None)
+            return False
+        if sent.get(source.id) == now:
+            return True
+        sent[source.id] = now
+        return False
+
+    # A table's new data goes to the page as the cells that changed: Panel's Tabulator then updates its rows,
+    # where new data makes it rebuild and re-measure the table (some 400 ms a keypress in Safari, for a fits
+    # table of seven rows). Only for a table the page has had for TABLE_SETTLED_S: one still being built
+    # takes its data whole.
+    TABLE_SETTLED_S = 2.0
+    tables = {}                     # a source's id -> whether a Tabulator shows it
+    shown = {}                      # a table's source id -> (its data as the page has it, when it was sent whole)
+
+    def of_table(source) -> bool:
+        known = tables.get(source.id)
+        if known is None:
+            doc = source.document
+            known = tables[source.id] = doc is not None and any(
+                getattr(model, "source", None) is source and type(model).__name__ == "DataTabulator"
+                for model in list(doc.models))
+        return known
+
+    def copied(source) -> dict:
+        return {name: (column.copy() if hasattr(column, "copy") else list(column))
+                for name, column in source.data.items()}
+
+    def same(a, b) -> bool:
+        if a is b:
+            return True
+        try:
+            if a == b:
+                return True
+            return a != a and b != b                # both NaN
+        except (TypeError, ValueError):
+            return False
+
+    def plain(value):
+        return value.item() if hasattr(value, "item") and getattr(value, "ndim", None) == 0 else value
+
+    def as_cells(doc, event):
+        """A table's new data as a patch of the cells that changed, or the event as it is."""
+        source = event.model
+        if not of_table(source):
+            return event
+        before, since = shown.get(source.id, (None, 0.0))
+        now = source.data
+        shown[source.id] = (copied(source), since)
+        if before is None or time.monotonic() - since < TABLE_SETTLED_S or set(before) != set(now) or \
+                len({len(column) for column in list(before.values()) + list(now.values())}) != 1:
+            return event
+        patches = {}
+        for name, column in now.items():
+            changed = [(i, plain(new)) for i, (old, new) in enumerate(zip(before[name], column)) if not same(old, new)]
+            if changed:
+                patches[name] = changed
+        return ColumnsPatchedEvent(doc, source, "data", patches) if patches else event
+
+    class SourceSerializer(DocumentSerializer):
+        """Notes the data of each source the page is sent whole (a source new to it)."""
+
+        def _encode(self, obj):
+            whole = isinstance(obj, ColumnDataSource) and not self.has_ref(obj)
+            rep = super()._encode(obj)
+            if whole:
+                try:
+                    sent[obj.id] = digest(obj)
+                except Exception:
+                    sent.pop(obj.id, None)
+                shown[obj.id] = (copied(obj), time.monotonic())
+            return rep
+
+    convert_json_patch = panel_pyodide._convert_json_patch
+
+    def from_page(patch):
+        """A change from the page: a source it changed (a point dragged) is no longer what was sent."""
+        converted = convert_json_patch(patch)
+        content = getattr(converted, "content", converted)
+        try:
+            for event in content.get("events", []):
+                if event.get("kind") in ("ColumnDataChanged", "ColumnsStreamed", "ColumnsPatched") or \
+                        (event.get("kind") == "ModelChanged" and event.get("attr") == "data"):
+                    sent.pop((event.get("model") or {}).get("id"), None)
+                    shown.pop((event.get("model") or {}).get("id"), None)
+        except AttributeError:
+            sent.clear()
+            shown.clear()
+        return converted
+
     def process_document_events(doc, events):
-        serializer = DocumentSerializer(doc.models)
+        events = [as_cells(doc, event) if isinstance(event, ColumnDataChangedEvent) else event
+                  for event in events if not unchanged(event)]
+        serializer = SourceSerializer(doc.models)
         patch_json = PatchJson(events=serializer.encode(events))
         doc.models.flush_synced(lambda model: not serializer.has_ref(model))
         buffer_map = {}
@@ -165,6 +361,9 @@ def lighten_browser_patches() -> bool:
         return patch_json, buffer_map
 
     panel_pyodide._process_document_events = process_document_events
+    if callable(convert_json_patch):
+        panel_pyodide._convert_json_patch = from_page
+    _lightened = True
     return True
 
 

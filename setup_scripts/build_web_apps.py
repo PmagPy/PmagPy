@@ -17,13 +17,17 @@ there opens in Directions. Same environment as build_web_convert.py.
 import argparse
 import html
 import os
+import re
 import sys
+from urllib.parse import urlencode
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import build_web_convert  # noqa: E402
 import build_web_app  # noqa: E402
 
-sys.path.insert(0, os.path.join(build_web_convert.ROOT, "programs"))
+# PmagPy and its programs from this tree, whatever PYTHONPATH says (the PmagPy/apps workflow sets none)
+sys.path[:0] = [build_web_convert.ROOT, os.path.join(build_web_convert.ROOT, "programs")]
+from pmagpy import version as pmagpy_version  # noqa: E402
 from pmagpy_panel import app_color, shell  # noqa: E402
 
 #: the applications on the front page: (folder, name, what it does, its example study). The folder's
@@ -84,6 +88,12 @@ INDEX = """<!DOCTYPE html>
 <div class="apps">
 {cards}
 </div>
+<p class="muted"><b>Beta version.</b> Please report problems and suggestions with
+<a href="{feedback}" target="_blank" rel="noopener"
+onclick="if (window.pmagpyFeedbackHref) this.href = window.pmagpyFeedbackHref(this.href)">Send feedback</a>, which opens an issue on PmagPy's GitHub
+page (the report is public), or with the link of the same name at the top of each application. The applications
+need a desktop or laptop window.</p>
+<script>{feedback_js}</script>
 <p class="muted">The applications run in your browser: Python is loaded into this page and runs on your computer,
 and files are not sent to a server. The first visit takes about a minute to load. In Chrome and Edge, the applications
 save to the folder you open. In Firefox and Safari, they work on a copy saved in this browser's storage.</p>
@@ -99,7 +109,7 @@ Swanson-Hysell, N. L., Minnett, R., Koppers, A. A. P., Constable, C. G., Jarboe,
 <p class="muted">Current development of PmagPy is supported in part by NSF EAR-2514448. Any opinions, findings and
 conclusions or recommendations expressed in this material are those of the developers and do not necessarily reflect
 the views of the National Science Foundation.</p>
-<p class="muted">Built from PmagPy {version}. Source, documentation and issues:
+<p class="muted">Built from {version}. Source, documentation and issues:
 <a href="https://github.com/PmagPy/PmagPy">github.com/PmagPy/PmagPy</a>.</p>
 </main>
 </body>
@@ -115,11 +125,26 @@ def card(folder: str, name: str, what: str, example: str) -> str:
             f'<a class="example" href="{folder}/?example">Example: {html.escape(example)} &rarr;</a></div>')
 
 
-def index_page(version: str) -> str:
-    """The front page: the applications' header, and a card for each application."""
+def feedback_url(described: str) -> str:
+    """A new issue of PmagPy's on GitHub about the site, with the version it was built from."""
+    body = ("**Problem or suggestion**\n\n\n\n"
+            "This report is public. Attach data files only if they can be shared.\n\n---\n"
+            f"PmagPy Apps (beta, in the browser), {described}\nBrowser: \n")
+    return "https://github.com/PmagPy/PmagPy/issues/new?" + urlencode({"title": "PmagPy Apps: ", "body": body})
+
+
+def index_page(version: str, described: str = "") -> str:
+    """The front page: the applications' header, and a card for each application.
+
+    Args:
+        version: the build's version and commit, as HTML.
+        described: the same as plain text, for the feedback link.
+    """
     logo = os.path.join(build_web_convert.ROOT, "programs", "pmagpy_apps", "assets", "pmagpy_logo_white.png")
     return INDEX.format(favicon=build_web_convert.favicon_uri(), header=shell.static_header("PmagPy Apps", logo),
-                        cards="\n".join(card(*c) for c in CARDS), version=version)
+                        cards="\n".join(card(*c) for c in CARDS), version=version,
+                        feedback_js=build_web_convert.FEEDBACK_JS,
+                        feedback=html.escape(feedback_url(described or re.sub(r"<[^>]+>", "", version))))
 
 
 def build(out: str) -> str:
@@ -129,10 +154,14 @@ def build(out: str) -> str:
     for key in build_web_app.APPS:
         build_web_app.build_app(key, os.path.join(out, key))
     commit = build_web_convert.commit()
-    version = f'commit <a href="https://github.com/PmagPy/PmagPy/commit/{commit}">{commit[:8]}</a>' if commit \
-        else "a working tree"
+    pmagpy = pmagpy_version.version.replace("pmagpy-", "PmagPy ")
+    if commit:
+        version = f'{pmagpy}, commit <a href="https://github.com/PmagPy/PmagPy/commit/{commit}">{commit[:8]}</a>'
+        described = f"{pmagpy} ({commit[:8]})"
+    else:
+        version = described = f"an uncommitted working tree of {pmagpy}"
     with open(os.path.join(out, "index.html"), "w", encoding="utf-8") as fh:
-        fh.write(index_page(version))
+        fh.write(index_page(version, described))
     open(os.path.join(out, ".nojekyll"), "w").close()
     print(f"built {out}")
     return out

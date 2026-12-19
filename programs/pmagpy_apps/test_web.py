@@ -143,13 +143,17 @@ class TestIntake:
         intake = other.add_files({"magic_contribution_1.txt": data})
         assert "unpacked into 5 tables" in intake.notes[0] and other.has_tables
 
-    def test_a_zip_with_one_name_twice_or_a_broken_one_is_refused(self, page):
+    def test_a_zip_with_one_name_twice_is_taken_and_a_broken_one_refused(self, page):
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w") as archive:
             archive.writestr("a/run.jr6", "1")
             archive.writestr("b/run.jr6", "2")
+            archive.writestr("b/plot.wmf", "3")
+            archive.writestr("c/plot.wmf", "3")
         intake = page.add_files({"two.zip": buffer.getvalue(), "bad.zip": b"not a zip"})
-        assert len(intake.problems) == 2 and not page.session.inventory.files
+        assert len(intake.problems) == 1 and "bad.zip" in intake.problems[0]
+        assert sorted(os.listdir(page.study)) == ["b_run.jr6", "plot.wmf", "run.jr6"]
+        assert any("b/run.jr6 → b_run.jr6" in note for note in intake.notes)
 
     def test_names_cannot_leave_the_folder(self, page, tmp_path):
         page.add_files({"../../outside.dat": b"x", "..\\up.dat": b"x"})
@@ -166,9 +170,9 @@ class TestIntake:
         with open(os.path.join(page.study, "old.dat"), "rb") as fh:
             assert fh.read() == b"40\xb0 N"
 
-    def test_two_folders_with_a_name_in_common_are_not_merged(self, page):
+    def test_two_folders_with_a_name_in_common_keep_both_files(self, page):
         intake = page.add_files({"a/run.jr6": b"1", "b/run.jr6": b"2"})
-        assert "run.jr6" in intake.problems[0] and not os.listdir(page.study)
+        assert not intake.problems and sorted(os.listdir(page.study)) == ["b_run.jr6", "run.jr6"]
 
     def test_starting_over_asks_once_there_is_work_to_lose(self, converted):
         converted.start_over()

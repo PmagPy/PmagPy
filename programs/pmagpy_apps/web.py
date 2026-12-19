@@ -32,6 +32,7 @@ import re
 import shutil
 import sys
 import tempfile
+import time
 import zipfile
 from datetime import date
 from typing import Dict, List
@@ -42,9 +43,9 @@ import panel as pn
 from pmagpy_app_magic_tools import magic_metadata as mm
 from pmagpy_app_magic_tools import magic_project as mp
 from pmagpy_app_magic_tools import magic_upload as mu
-from pmagpy import version
 from pmagpy_app_magic_tools.convert_registry import CONVERSION_LOG, FORMATS, record_conversion
-from pmagpy_panel import AppInfo, runtime, shell, text_on
+from pmagpy_panel import AppInfo, runtime, shell, text_on, web_app
+from pmagpy_panel.web_app import BUILD_FILE, PMAGPY, SOURCE_URL, build_commit
 from pmagpy_panel.theme import MUTED_STYLE
 from pmagpy_panel.widgets import FileDrop, LayoutHold, LeaveGuard
 from .convert import CHOOSE, ConvertView
@@ -61,14 +62,45 @@ APP = AppInfo(name="PmagPy Convert", app_id="pmagpy_apps")
 LOGO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "pmagpy_logo_white.png")
 STUDY_NAME = "MagIC study"
 LAB_FOLDER = "lab_files"                       # where a saved .zip keeps the files that are not tables
-BUILD_FILE = "pmagpy_build.json"               # written by the site build: the commit the page was made from
 EXAMPLE_FOLDER = "example_lab_files"           # packed by the site build
 EXAMPLE_FORMAT = "cit"
 STEPS = ("files", "convert", "plot", "describe", "validate", "download")
 LABELS = {"files": "1 · Files", "convert": "2 · Convert", "plot": "3 · Plot", "describe": "4 · Metadata",
           "validate": "5 · Validate", "download": "6 · Download"}
 TABLE_FILES = {f"{t}.txt" for t in mu.UPLOAD_TABLES + ("contribution",)}
-SOURCE_URL = "https://github.com/PmagPy/PmagPy"
+#: writes a study's tables into ``studies/<name>/`` of the site's storage (for Directions); answers
+#: ``{ok}`` or ``{ok: false, why: full | denied | unsupported | other, detail}``, never an exception
+KEEP_JS = """
+(async (name, tables, record) => {
+  try {
+    if (!navigator.storage || typeof navigator.storage.getDirectory !== 'function'
+        || !self.FileSystemFileHandle || !('createWritable' in FileSystemFileHandle.prototype)) {
+      return {ok: false, why: 'unsupported', detail: ''}
+    }
+    let size = 0
+    for (const data of Object.values(tables)) size += data.byteLength
+    if (navigator.storage.estimate) {
+      const estimate = await navigator.storage.estimate()
+      if (estimate.quota && estimate.quota - estimate.usage < size * 1.1) return {ok: false, why: 'full', detail: ''}
+    }
+    const root = await navigator.storage.getDirectory()
+    const target = await (await root.getDirectoryHandle('studies', {create: true})).getDirectoryHandle(name, {create: true})
+    for (const [table, data] of Object.entries(tables)) {
+      const writable = await (await target.getFileHandle(table, {create: true})).createWritable()
+      await writable.write(data)
+      await writable.close()
+    }
+    const info = await root.getDirectoryHandle('study_info', {create: true})
+    const writable = await (await info.getFileHandle(name + '.json', {create: true})).createWritable()
+    await writable.write(record)
+    await writable.close()
+    return {ok: true}
+  } catch (e) {
+    const why = (e && e.name === 'QuotaExceededError') ? 'full' : (e && e.name === 'SecurityError') ? 'denied' : 'other'
+    return {ok: false, why: why, detail: `${e && e.name}: ${e && e.message}`}
+  }
+})
+"""
 
 
 def example_files() -> List[str]:
@@ -82,20 +114,9 @@ def example_files() -> List[str]:
     return []
 
 
-PMAGPY = version.version.replace("pmagpy-", "PmagPy ")
 HEADER_CSS = f":host {{ color:{text_on(APP.color)} }}" + """
 a { color:inherit }
 """
-
-
-def build_commit() -> str:
-    """The commit the site was built from; '' when it is served from Python, or was built from a changed tree."""
-    try:
-        with open(BUILD_FILE, encoding="utf-8") as fh:
-            commit = str(json.load(fh).get("commit", ""))
-    except (OSError, ValueError):
-        return ""
-    return commit if re.fullmatch(r"[0-9a-f]{7,40}", commit) else ""
 
 
 def build_note() -> str:
@@ -111,13 +132,8 @@ def feedback_url(format_label: str, step: str) -> str:
 
     Nothing else of the study is put in it: issues are public, and the file names and the settings are not ours to send.
     """
-    commit = build_commit()
-    body = ("**Problem** (what happened, and what was expected)\n\n\n\n"
-            "**Source of the files** (instrument, software, laboratory)\n\n\n\n"
-            "This report is public. Attach data files only if they can be shared.\n\n---\n"
-            f"PmagPy Convert (beta), {PMAGPY}{f' ({commit[:8]})' if commit else ''}\n"
-            f"File format: {format_label}\nStep: {step}\nBrowser: \n")
-    return f"{SOURCE_URL}/issues/new?" + urlencode({"title": "PmagPy Convert: ", "body": body})
+    return web_app.feedback_url(APP.name, details=f"File format: {format_label}\nStep: {step}",
+                                prompt="**Source of the files** (instrument, software, laboratory)", tab=False)
 
 
 class Intake:
@@ -125,7 +141,10 @@ class Intake:
 
     A .zip is opened (its folders flattened: a converter looks for files side
     by side) and a MagIC contribution or upload file becomes its tables when
-    the study has none yet. Everything else is kept as it is.
+    the study has none yet. Everything else is kept as it is. Files of one name
+    in different folders are kept once when they are the same; when they differ,
+    the second is named after its folder as well (``PS25/PS25a.wmf`` becomes
+    ``PS25_PS25a.wmf``) and the page says so.
     """
 
     def __init__(self, directory: str):
@@ -134,40 +153,59 @@ class Intake:
         self.problems: List[str] = []          # what was refused, and why
 
     def take(self, files: Dict[str, bytes]) -> None:
-        twice = self._twice(files)
-        if twice:
-            self.problems.append(f"Duplicate file names in these folders: {twice}. Add one folder at a time.")
-            return
-        for name, data in sorted(files.items(), key=lambda item: item[0] not in TABLE_FILES):
-            if isinstance(data, str):
-                data = data.encode("utf-8")
-            name = os.path.basename(name.replace("\\", "/"))
+        files = {path: (data.encode("utf-8") if isinstance(data, str) else data) for path, data in files.items()}
+        flat = self._flatten(files, "These files")
+        for name, data in sorted(flat.items(), key=lambda item: item[0] not in TABLE_FILES):
             if name.lower().endswith(".zip"):
                 self._take_zip(name, data)
             elif name:
                 self._put(name, data)
 
-    @staticmethod
-    def _twice(paths) -> str:
-        """The names, if any, that files in different folders share: the study is one folder."""
-        names = [os.path.basename(p.replace("\\", "/")) for p in paths]
-        return ", ".join(sorted({n for n in names if names.count(n) > 1})[:5])
+    def _flatten(self, files: Dict[str, bytes], what: str) -> Dict[str, bytes]:
+        """Paths to the names they take in the study (one folder), and a note on the names found twice."""
+        by_name: Dict[str, List[str]] = {}
+        for path in files:
+            by_name.setdefault(os.path.basename(path.replace("\\", "/")), []).append(path)
+        flat, same, renamed = {}, [], []
+        for name, paths in by_name.items():
+            first = paths[0]
+            flat[name] = files[first]
+            for path in paths[1:]:
+                if files[path] == files[first]:
+                    same.append(name)
+                    continue
+                parts = [p for p in path.replace("\\", "/").split("/")[:-1] if p not in ("", ".", "..")]
+                new = name
+                for depth in range(1, len(parts) + 1):
+                    new = "_".join(parts[-depth:] + [name])
+                    if new not in flat and new not in by_name:
+                        break
+                while new in flat or new in by_name:
+                    new = "_" + new
+                flat[new] = files[path]
+                renamed.append(f"{'/'.join(parts + [name])} → {new}")
+        if same:
+            self.notes.append(f"{what}: {len(same)} file{'s' if len(same) != 1 else ''} found in more than one folder "
+                              f"with the same content, kept once ({', '.join(sorted(set(same))[:5])}"
+                              f"{' …' if len(set(same)) > 5 else ''}).")
+        if renamed:
+            self.notes.append(f"{what}: {len(renamed)} file{'s' if len(renamed) != 1 else ''} share a name with a "
+                              "different file in another folder and were named after their folder as well ("
+                              + "; ".join(renamed[:5]) + (" …" if len(renamed) > 5 else "") + "). A converter that "
+                              "looks for a file by name reads the first; if these are data files of the study, "
+                              "add one folder at a time.")
+        return flat
 
     def _take_zip(self, name: str, data: bytes) -> None:
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as archive:
                 members = [m for m in archive.infolist() if not m.is_dir() and "__MACOSX" not in m.filename
                            and not os.path.basename(m.filename).startswith(".")]
-                names = [os.path.basename(m.filename) for m in members]
-                twice = self._twice(names)
-                if twice:
-                    self.problems.append(f"{name} contains more than one file named {twice} in different "
-                                         "folders. Zip one folder at a time.")
-                    return
+                flat = self._flatten({m.filename: archive.read(m) for m in members}, name)
                 # tables first: a contribution file beside them is the upload built from them, not to be unpacked
-                for member, inner in sorted(zip(members, names), key=lambda pair: pair[1] not in TABLE_FILES):
-                    self._put(inner, archive.read(member))
-                self.notes.append(f"{name} opened: {len(names)} files")
+                for inner, content in sorted(flat.items(), key=lambda pair: pair[0] not in TABLE_FILES):
+                    self._put(inner, content)
+                self.notes.insert(0, f"{name} opened: {len(members)} files")
         except (zipfile.BadZipFile, RuntimeError, NotImplementedError) as err:      # damaged, encrypted, unknown method
             self.problems.append(f"{name} could not be opened: {err}")
 
@@ -268,9 +306,6 @@ class WebConvert:
         if fill:
             self.pages[step].loading = True          # a large study takes seconds to read: not an empty page meanwhile
             try:
-                # nobody is told of an error that the tables themselves can mend
-                if step in ("validate", "download") and self.enrich.fill_in():
-                    self.session.load(self.study)
                 fill()
             finally:
                 self.pages[step].loading = False
@@ -342,6 +377,7 @@ class WebConvert:
     def _refresh_feedback(self) -> None:
         url = html.escape(feedback_url(self.format_label(), LABELS[self.step]))
         self.feedback.object = (f'<a href="{url}" target="_blank" rel="noopener" '
+                                'onclick="if (window.pmagpyFeedbackHref) this.href = window.pmagpyFeedbackHref(this.href)" '
                                 'title="Opens an issue on PmagPy’s GitHub page, with the version and the file format filled in">'
                                 "Send feedback</a>")
 
@@ -490,29 +526,41 @@ class WebConvert:
         """Keep the study's tables in the site's storage in the browser, and link to Directions opening them.
 
         The copy is ``studies/<location and date>/`` of the site's private storage (shared by the pages of the
-        site). A copy of the same name is updated: its tables are replaced, and the session file Directions keeps
-        there, with the fits made so far, stays.
+        site), described in ``study_info/<name>.json`` for the applications' list of stored copies. A copy of the
+        same name is updated: its tables are replaced, and the session file Directions keeps there, with the fits
+        made so far, stays. Writing is done in the page's JavaScript, whose answer says what went wrong in words:
+        a refusal of the browser's storage reached Python as an exception it could not catch.
         """
         import js
-        import pyodide_js
+        from pyodide.code import run_js
         from pyodide.ffi import to_js
         name = self._stem()
+        tables = {table: open(os.path.join(self.study, table), "rb").read()
+                  for table in sorted(os.listdir(self.study)) if table in TABLE_FILES}
+        self.directions_btn.disabled = True
         say(self.directions_msg, "Saving the study in this browser's storage …")
+        runtime.flush_to_page()
+        record = json.dumps({"label": name, "source": "convert", "copied": int(time.time() * 1000)})
         try:
-            create = to_js({"create": True}, dict_converter=js.Object.fromEntries)
-            root = await js.navigator.storage.getDirectory()
-            studies = await root.getDirectoryHandle("studies", create)
-            target = await studies.getDirectoryHandle(name, create)
-            self._handoffs = getattr(self, "_handoffs", 0) + 1
-            mount = f"/mnt/directions_{self._handoffs}"
-            mounted = await pyodide_js.mountNativeFS(mount, target)
-            for table in sorted(os.listdir(self.study)):
-                if table in TABLE_FILES:
-                    shutil.copyfile(os.path.join(self.study, table), os.path.join(mount, table))
-            await mounted.syncfs()
-        except Exception as exc:
-            say(self.directions_msg, f"The study could not be saved in this browser's storage: {html.escape(str(exc))}. Download the "
-                "study archive and open the unzipped folder in Directions instead.", FAIL_COLOR)
+            keep = run_js(KEEP_JS)
+            answer = (await keep(name, to_js(tables, dict_converter=js.Object.fromEntries), record)).to_py()
+        except BaseException as exc:             # the call itself failed: said as plainly as the page can
+            answer = {"ok": False, "why": "other", "detail": f"{exc.__class__.__name__}: {exc}"}
+        finally:
+            self.directions_btn.disabled = False
+        if not answer.get("ok"):
+            why = {"full": "this browser's storage for the site is full. Delete stored copies you no longer need "
+                           "(“Stored copies” on Directions' first page) and try again, or",
+                   "denied": "this browser window does not let the site keep files (a private window, or site data "
+                             "blocked for this site). Open the page in a normal window, or",
+                   "unsupported": "this browser cannot keep files for a web page. Use a current version of Chrome, "
+                                  "Edge, Firefox or Safari, or"}.get(answer.get("why"))
+            text = (f"The study was not saved in this browser's storage: {why} download the study archive above and "
+                    "open the unzipped folder in Directions." if why else
+                    "The study was not saved in this browser's storage "
+                    f"({html.escape(str(answer.get('detail', '')))}). Download the study archive above and open the "
+                    "unzipped folder in Directions instead.")
+            say(self.directions_msg, text, FAIL_COLOR)
             return
         url = f"../directions/?study={quote(name)}"
         say(self.directions_msg, f'<a href="{url}" target="_blank" rel="noopener">Open {html.escape(name)} in Directions</a>',

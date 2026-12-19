@@ -2128,6 +2128,15 @@ class ExportView:
                             "output_dir")
         self.output_dir.param.watch(lambda e: self._reset_confirmation(), "value")
         self.redo_path.value = os.path.join(session.output_dir, REDO_NAME)
+        # in the browser the output directory is the study, which the analyst downloads; a typed path would
+        # name a folder that exists only in the page's memory
+        self.in_browser = runtime.in_browser()
+        self.output_dir.visible = self.redo_path.visible = not self.in_browser
+        self.browser_note = pn.pane.HTML(
+            f'<div style="{MUTED_STYLE}">In the browser, tables, .redo files and figures are written into the '
+            'study, and the header’s “Study (.zip)” downloads them all with the folders they are in. Each figure '
+            'and .redo file saved here is also downloaded at once.</div>', sizing_mode="stretch_width",
+            visible=self.in_browser)
         # means, poles and figures default to the dataset's best coordinate system
         session.param.watch(lambda e: self._follow_default_coord(), "directory")
         self._follow_default_coord()
@@ -2215,7 +2224,7 @@ class ExportView:
         try:
             groups = self.s.export_questions(**settings)
         except Exception as exc:
-            self.status.object = f"**Export failed:** {exc}\n\nNothing in `{target}` was changed."
+            self.status.object = f"**Export failed:** {exc}\n\nNothing in `{runtime.shown_path(target)}` was changed."
             return
         if groups:
             # the questions are the confirmation: answered, the tables are written
@@ -2240,20 +2249,22 @@ class ExportView:
         try:
             written = self.s.export_tables(choices=choices, **settings)
         except Exception as exc:
-            self.status.object = (f"**Export failed:** {exc}\n\nNothing in `{target}` was changed "
-                                  "(the tables are written all or nothing).")
+            self.status.object = (f"**Export failed:** {exc}\n\nNothing in `{runtime.shown_path(target)}` was "
+                                  "changed (the tables are written all or nothing).")
             return
-        lines = [f"- `{p}`" for p in written]
+        lines = [f"- `{runtime.shown_path(p)}`" for p in written]
         backup = os.path.join(target, self.s.BACKUP_DIR)
         if os.path.isdir(os.path.join(backup, "previous")):
-            lines.append(f"- the tables this replaced are kept in `{os.path.join(backup, 'previous')}`")
+            lines.append(f"- the tables this replaced are kept in `{runtime.shown_path(os.path.join(backup, 'previous'))}`")
         if self.s.last_backup:
-            lines.append(f"- the originals are kept in `{backup}`")
+            lines.append(f"- the originals are kept in `{runtime.shown_path(backup)}`")
         news = self.s.data.warnings[n_before:]
         for text in dict.fromkeys(news):
             lines.append(f"- {text}")
         head = (f"Wrote to the working copy of `{source}` that all applications share (the study itself "
                 "is not changed):" if in_copy else "Wrote:")
+        if self.in_browser:
+            head = "Wrote into the study (download it with “Study (.zip)” or “MagIC upload file” in the header):"
         self.status.object = head + "\n" + "\n".join(lines)
         self._show_messages()
         self._validate()
@@ -2326,9 +2337,10 @@ class ExportView:
     def _save_redo(self, event=None):
         path = self.redo_path.value or os.path.join(self.s.output_dir, REDO_NAME)
         try:
-            self.status.object = f"Saved `{self.s.save_redo(path)}`"
+            saved = self.s.save_redo(path)
+            self.status.object = f"Saved `{runtime.shown_path(saved)}`" + self._downloaded(saved)
         except OSError as exc:
-            self.status.object = f"**Could not save** `{path}`: {exc}"
+            self.status.object = f"**Could not save** `{runtime.shown_path(path)}`: {exc}"
 
     def _load_redo(self, event=None):
         path = self.redo_path.value.strip()
@@ -2365,18 +2377,29 @@ class ExportView:
     def _figures_dir(self):
         return os.path.join(self._target(), "figures")
 
+    @staticmethod
+    def _downloaded(*paths, name: str = "") -> str:
+        """In the browser: the files saved go to the analyst as a download (several as one .zip); what to say."""
+        if len(paths) == 1 and runtime.offer_download(paths[0]):
+            return " (and downloaded)"
+        if len(paths) > 1 and runtime.offer_zip(paths, name or "figures.zip"):
+            return f" (and downloaded as {name or 'figures.zip'})"
+        return ""
+
     def _save_current_figure(self, event=None):
         fig = self._specimen_figure(self.s.specimen)
         path = os.path.join(self._figures_dir(), f"{self.s.specimen}.{self.fig_format.value}")
-        self.status.object = f"Saved `{_pub().save_figure(fig, path)}`"
+        saved = _pub().save_figure(fig, path)
+        self.status.object = f"Saved `{runtime.shown_path(saved)}`" + self._downloaded(saved)
         self.preview.object = fig
 
     def _save_all_figures(self, event=None):
         names = sorted({c.specimen for c in self.s.data.components}, key=dc._natural_key)
         out = self._figures_dir()
-        for name in names:
-            _pub().save_figure(self._specimen_figure(name), os.path.join(out, f"{name}.{self.fig_format.value}"))
-        self.status.object = f"Saved {len(names)} specimen figures to `{out}`"
+        saved = [_pub().save_figure(self._specimen_figure(name), os.path.join(out, f"{name}.{self.fig_format.value}"))
+                 for name in names]
+        self.status.object = (f"Saved {len(names)} specimen figures to `{runtime.shown_path(out)}`"
+                              + self._downloaded(*saved, name=f"specimen_figures_{self.fig_format.value}.zip"))
 
     def _save_overview(self, event=None):
         coord = self.fig_coord.value
@@ -2386,7 +2409,8 @@ class ExportView:
             self.status.object = f"**No overview:** {exc}"
             return
         path = os.path.join(self._figures_dir(), f"directions_{dc.COORD_NAMES[coord]}.{self.fig_format.value}")
-        self.status.object = f"Saved `{_pub().save_figure(fig, path)}`"
+        saved = _pub().save_figure(fig, path)
+        self.status.object = f"Saved `{runtime.shown_path(saved)}`" + self._downloaded(saved)
         self.preview.object = fig
 
     def _save_vgp_maps(self, event=None):
@@ -2407,7 +2431,8 @@ class ExportView:
             saved.append(_pub().save_figure(fig, os.path.join(self._figures_dir(),
                                                            f"vgps_{comp}_{dc.COORD_NAMES[coord]}.{self.fig_format.value}")))
             self.preview.object = fig
-        self.status.object = ("Saved:\n" + "\n".join(f"- `{p}`" for p in saved)) if saved else \
+        self.status.object = ("Saved" + self._downloaded(*saved, name="vgp_maps.zip") + ":\n"
+                              + "\n".join(f"- `{runtime.shown_path(p)}`" for p in saved)) if saved else \
             "**No VGPs:** site latitude/longitude are needed"
 
     def panel(self):
@@ -2443,7 +2468,8 @@ class ExportView:
             pn.FlexBox(self.overview_btn, self.vgp_btn),
             self.preview,
         )
-        return pn.Column(self.output_dir, tables, pn.layout.Divider(), figures, styles={"min-width": "0"})
+        return pn.Column(self.output_dir, self.browser_note, tables, pn.layout.Divider(), figures,
+                         styles={"min-width": "0"})
 
 
 # ===========================================================================
