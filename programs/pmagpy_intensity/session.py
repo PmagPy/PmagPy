@@ -6,6 +6,8 @@ the persistence policy (an auto-saved session file next to the data).
 from __future__ import annotations
 
 import os
+import re
+from dataclasses import replace as dc_replace
 from typing import Iterable, Optional
 
 import numpy as np
@@ -116,10 +118,17 @@ class Session(param.Parameterized):
     criteria_name = param.Selector(default=pint.DEFAULT_CRITERIA,
                                    objects=list(pint.CRITERIA_SETS), doc="active criteria set")
     add_ziggie = param.Boolean(default=False, doc="add Ziggie <= 0.1 to the active criteria")
+    missing_checks_untested = param.Boolean(default=False, doc=(
+        "treat a check criterion that has no check to test as not tested, where the set counts it as failing "
+        "(Paterson et al., 2014, p. 1182)"))
     normalize = param.Boolean(default=True, doc="normalize the Arai plot by the NRM")
     show_checks = param.Boolean(default=True, doc="draw pTRM, tail and additivity checks")
     version = param.Integer(default=0, doc="incremented whenever an interpretation or flag changes")
     status = param.String(default="")
+    #: what reading the study said (where its interpretations came from, warnings): shown after the counts
+    load_message = param.String(default="")
+    history = param.Integer(default=0, doc="incremented whenever the undo or redo list changes")
+    last_edit = param.String(default="", doc="the last edit made, undone or redone, in words")
 
     def __init__(self, directory: Optional[str] = None, output_dir: Optional[str] = None,
                  cache: bool = False, **params):
@@ -131,6 +140,8 @@ class Session(param.Parameterized):
         self._autosave_pending = None
         self.cache = cache
         self._opening = False           # True while load() shows the opened study's own settings
+        self._undo: list = []           # edits that can be undone, oldest first (begin_edit/end_edit)
+        self._redo: list = []
         if directory:
             self.load(directory, output_dir)
 
@@ -165,7 +176,7 @@ class Session(param.Parameterized):
         try:
             if cached is not None and cached[1] == stamp and guard.guard_of(cached[0]).may_write(autosave):
                 data = cached[0]
-                message = f"{len(data.interpretations)} interpretations in memory"
+                message = ""
             else:
                 data = pint.PintData.from_directory(directory)
                 guard.guard_of(data).read(autosave)
@@ -190,7 +201,8 @@ class Session(param.Parameterized):
         interpreted = [n for n in names if n in data.interpretations]
         n_warnings = len(data.warnings) + len(data.project.warnings)
         if n_warnings:
-            message += f"; {n_warnings} warning{'s' if n_warnings > 1 else ''} while reading"
+            message = "; ".join(m for m in (message, f"{n_warnings} warning{'s' if n_warnings > 1 else ''} while "
+                                                         f"reading (Export → Messages)") if m)
         restored = data.criteria
         if restored.name == "This study" and data.study_criteria is None:
             data.study_criteria = restored          # a session saved under this study's own criteria
@@ -201,19 +213,36 @@ class Session(param.Parameterized):
         ziggie = (preset is not None and restored is not preset
                   and any(c.key == "Ziggie" for c in restored.specimen)
                   and not any(c.key == "Ziggie" for c in preset.specimen))
+        untested = preset is not None and preset.missing_check_fails and not restored.missing_check_fails
         self._opening = True
+        self._undo, self._redo = [], []
         try:
             self.param.update(
                 specimen=(interpreted or names)[0], directory=directory, source_directory=source,
-                criteria_name=restored.name, add_ziggie=ziggie,
-                status=(f"{len(names)} specimens from {datasets.study_name(directory)}; {message}"),
-                version=self.version + 1)
+                criteria_name=restored.name, add_ziggie=ziggie, missing_checks_untested=untested,
+                load_message=self._header_note(message, n_warnings),
+                status="; ".join(m for m in (f"{len(names)} specimens from {datasets.study_name(directory)}", message)
+                                 if m),
+                last_edit="", history=self.history + 1, version=self.version + 1)
         finally:
             self._opening = False
         if data.criteria is not restored:
             # the criteria the session was saved under win over the preset of that name
             data.set_criteria(restored)
         return True
+
+    @staticmethod
+    def _header_note(message: str, n_warnings: int) -> str:
+        """What the header says about the opening: where the interpretations came from (without their count,
+        which the header gives as it is now) and how many messages reading left in Export → Messages."""
+        first = message.split("; ")[0] if message else ""
+        source = re.sub(r"^(restored|imported|loaded) \d+ interpretations(?: and \d+ set aside by a flag)?",
+                        r"\1", first)
+        if not re.match(r"^(restored|imported|loaded|no interpretations)", source):
+            source = ""
+        count = (f"{n_warnings} message{'s' if n_warnings != 1 else ''} (Export → Messages)"
+                 if n_warnings else "")
+        return "; ".join(m for m in (source, count) if m)
 
     def _restore(self, data: pint.PintData, output_dir: str) -> str:
         """Bring back the last session, the stored interpretations, or a legacy .redo; says which.
@@ -302,10 +331,119 @@ class Session(param.Parameterized):
         self.version += 1
         self.request_autosave()
 
+    # ----- the edit history (undo and redo) -----------------------------------
+    def begin_edit(self, names: Iterable[str], label: str, specimen: Optional[str] = None,
+                   settings: bool = False) -> dict:
+        """Note what an edit of ``names`` is about to change, before it changes it.
+
+        :meth:`end_edit` records the edit once it is done. ``settings`` notes the study-wide correction
+        settings as well. ``specimen`` is where the edit was made (undoing it goes back there).
+        """
+        names = list(dict.fromkeys(names))
+        return {"label": label, "specimen": specimen, "names": names,
+                "before": self.data.interpretation_state(names),
+                "settings": dict(self.data.correction_settings) if settings else None}
+
+    def end_edit(self, edit: dict, label: Optional[str] = None) -> bool:
+        """Record an edit begun with :meth:`begin_edit`, if it changed anything; True when it did."""
+        if label:
+            edit["label"] = label
+        after = self.data.interpretation_state(edit["names"])
+        changed = {n: s for n, s in edit["before"].items() if s != after.get(n)}
+        settings_changed = edit["settings"] is not None and edit["settings"] != self.data.correction_settings
+        if not changed and not settings_changed:
+            return False
+        edit["before"] = changed
+        edit["names"] = list(changed)
+        if not settings_changed:
+            edit["settings"] = None
+        self._undo.append(edit)
+        del self._undo[:-self.HISTORY_LIMIT]
+        self._redo.clear()
+        self.last_edit = edit["label"]
+        self.history += 1
+        return True
+
+    #: how many edits can be undone
+    HISTORY_LIMIT = 200
+
+    def _swap(self, source: list, target: list, verb: str) -> Optional[str]:
+        if self.data is None or not source:
+            return None
+        edit = source.pop()
+        now = {"label": edit["label"], "specimen": edit["specimen"], "names": edit["names"],
+               "before": self.data.interpretation_state(edit["names"]),
+               "settings": dict(self.data.correction_settings) if edit["settings"] is not None else None}
+        self.data.restore_interpretation_state(edit["before"])
+        if edit["settings"] is not None:
+            self.data.correction_settings.update(edit["settings"])
+            self.data.invalidate()
+        target.append(now)
+        self.last_edit = f"{verb}: {edit['label']}"
+        self.history += 1
+        going = edit["specimen"] or (edit["names"][0] if len(edit["names"]) == 1 else None)
+        if going and going != self.specimen and going in self.param.specimen.objects:
+            self.specimen = going
+        self._changed()
+        return edit["label"]
+
+    def undo(self) -> Optional[str]:
+        """Undo the last edit of an interpretation, a flag or a correction; returns what it was."""
+        return self._swap(self._undo, self._redo, "undone")
+
+    def redo(self) -> Optional[str]:
+        """Make the last undone edit again; returns what it was."""
+        return self._swap(self._redo, self._undo, "redone")
+
+    @property
+    def can_undo(self) -> bool:
+        return bool(self._undo)
+
+    @property
+    def can_redo(self) -> bool:
+        return bool(self._redo)
+
+    def _clear_history(self) -> None:
+        self._undo, self._redo = [], []
+        self.last_edit = ""
+        self.history += 1
+
+    # ----- what an edit is called ---------------------------------------------
+    def step_name(self, index: int, specimen: Optional[str] = None) -> str:
+        """An Arai point as the analyst knows it: 'NRM' or '350 °C'."""
+        arai = self.data.specimens[specimen or self.specimen].arai
+        if index == 0 and arai.steps and arai.steps[0] == "NRM":
+            return "NRM"
+        return f"{arai.temps[index] - pint.KELVIN_OFFSET:.0f} °C"
+
+    def bounds_text(self, imin: int, imax: int, specimen: Optional[str] = None) -> str:
+        lo, hi = self.step_name(imin, specimen), self.step_name(imax, specimen)
+        if lo.endswith("°C") and hi.endswith("°C"):
+            lo = lo[:-3]
+        return f"{lo}–{hi}"
+
+    def _bounds_label(self, imin: int, imax: int) -> str:
+        interp = self.interpretation
+        new = self.bounds_text(imin, imax)
+        if interp is None:
+            return f"{self.specimen}: new fit {new}"
+        if interp.imin != imin and interp.imax == imax:
+            return f"{self.specimen}: lower bound {self.step_name(interp.imin)} → {self.step_name(imin)}"
+        if interp.imax != imax and interp.imin == imin:
+            return f"{self.specimen}: upper bound {self.step_name(interp.imax)} → {self.step_name(imax)}"
+        return f"{self.specimen}: fit {self.bounds_text(interp.imin, interp.imax)} → {new}"
+
+    # ----- edits ----------------------------------------------------------------
     def set_bounds(self, imin: int, imax: int) -> None:
         if not self.ready:
             return
+        last = self.arai.n - 1
+        imin, imax = sorted((max(0, min(int(imin), last)), max(0, min(int(imax), last))))
+        if self.bounds() == (imin, imax):
+            return                              # the fit it has: nothing changes
+        edit = self.begin_edit([self.specimen], self._bounds_label(imin, imax), self.specimen)
         self.data.set_interpretation(self.specimen, imin, imax)
+        self.end_edit(edit)
         self._changed()
 
     def move_nearest_bound(self, index: int) -> str:
@@ -328,26 +466,62 @@ class Session(param.Parameterized):
         if interp is None:
             return
         if which == "min":
-            self.set_bounds(interp.imin + delta, interp.imax)
+            imin = interp.imin + delta
+            if 0 <= imin < interp.imax:
+                self.set_bounds(imin, interp.imax)
         else:
-            self.set_bounds(interp.imin, interp.imax + delta)
+            imax = interp.imax + delta
+            if interp.imin < imax <= self.arai.n - 1:
+                self.set_bounds(interp.imin, imax)
 
     def delete_interpretation(self, specimen: Optional[str] = None) -> None:
-        self.data.remove_interpretation(specimen or self.specimen)
+        self.delete_interpretations([specimen or self.specimen])
+
+    def delete_interpretations(self, specimens: Iterable[str]) -> int:
+        names = [n for n in specimens if self.data.has_interpretation(n)]
+        if not names:
+            return 0
+        edit = self.begin_edit(names, f"{names[0]}: interpretation deleted" if len(names) == 1
+                               else f"{len(names)} interpretations deleted", self.specimen)
+        for name in names:
+            self.data.remove_interpretation(name)
+        self.end_edit(edit)
         self._changed()
+        return len(names)
 
     def toggle_quality(self, specimen: Optional[str] = None) -> None:
-        interp = self.data.interpretations.get(specimen or self.specimen)
+        name = specimen or self.specimen
+        interp = self.data.interpretations.get(name)
         if interp is None:
             return
-        interp.quality = "b" if interp.quality == "g" else "g"
-        self.data.invalidate(specimen or self.specimen)
+        self.set_quality([name], "b" if interp.quality == "g" else "g")
+
+    def set_quality(self, specimens: Iterable[str], quality: str) -> int:
+        """Flag interpretations good ('g') or bad ('b'); returns how many changed."""
+        names = [n for n in specimens if n in self.data.interpretations
+                 and self.data.interpretations[n].quality != quality]
+        if not names:
+            return 0
+        word = "bad" if quality == "b" else "good"
+        edit = self.begin_edit(names, f"{names[0]}: interpretation flagged {word}" if len(names) == 1
+                               else f"{len(names)} interpretations flagged {word}", self.specimen)
+        for name in names:
+            self.data.interpretations[name].quality = quality
+            self.data.invalidate(name)
+        self.end_edit(edit)
         self._changed()
+        return len(names)
 
     def toggle_step(self, sequence: int, specimen: Optional[str] = None) -> tuple:
         """Flag a measurement good/bad; returns (new flag, notes about the consequence)."""
         name = specimen or self.specimen
+        steps = self.data.specimens[name].steps
+        row = steps[steps["sequence"] == sequence]
+        label = (f'{row["label"].iloc[0]} {pint.STEP_LABELS.get(row["kind"].iloc[0], row["kind"].iloc[0])}'
+                 if len(row) else f"step {sequence}")
+        edit = self.begin_edit([name], f"{name}: step {label}", name)
         flag, notes = self.data.toggle_step_quality(name, sequence)
+        self.end_edit(edit, f"{name}: {label} flagged {'bad' if flag == 'b' else 'good'}")
         self._changed()
         return flag, notes
 
@@ -355,36 +529,177 @@ class Session(param.Parameterized):
         interp = self.interpretation
         if interp is None:
             return
+        word = {None: "use if available", True: "always", False: "never"}[use]
+        edit = self.begin_edit([self.specimen], f"{self.specimen}: {kind.replace('_', ' ')} correction {word}",
+                               self.specimen)
         setattr(interp, f"use_{kind}", use)
         self.data.invalidate(self.specimen)
+        self.end_edit(edit)
         self._changed()
 
     def set_study_correction(self, kind: str, use: Optional[bool]) -> int:
         """Set a correction for every specimen (and every interpretation made later); returns how many changed."""
         if self.data is None:
             return 0
+        word = {None: "use if available", True: "always", False: "never"}[use]
+        edit = self.begin_edit(self.data.specimen_names,
+                               f"{kind.replace('_', ' ')} correction: {word} for the whole study",
+                               settings=True)
         changed = self.data.set_study_correction(kind, use)
+        self.end_edit(edit)
         self._changed()
         return changed
+
+    def auto_interpret_one(self) -> Optional[pint.Interpretation]:
+        """Auto-interpret the current specimen (replacing its interpretation)."""
+        if not self.ready:
+            return None
+        edit = self.begin_edit([self.specimen], f"{self.specimen}: auto-interpreted", self.specimen)
+        interp = self.data.auto_interpret(self.specimen)
+        if interp is not None:
+            self.end_edit(edit, f"{self.specimen}: auto-interpreted "
+                                f"{self.bounds_text(interp.imin, interp.imax)}")
+        self._changed()
+        return interp
 
     def auto_interpret(self, specimens: Optional[Iterable[str]] = None, progress=None,
                        replace: bool = False) -> dict:
         """Auto-interpret the specimens without an interpretation (``replace=True``: every one)."""
-        out = self.data.auto_interpret_all(specimens=specimens, progress=progress, replace=replace)
+        names = list(specimens) if specimens is not None else list(self.data.specimen_names)
+        edit = self.begin_edit(names, f"auto-interpretation of {len(names)} specimens")
+        out = self.data.auto_interpret_all(specimens=names, progress=progress, replace=replace)
+        self.end_edit(edit)
         self._changed()
         return out
 
-    def copy_bounds(self, level: str) -> tuple:
-        """Copy the current bounds to the rest of the sample, site or study."""
+    def copy_targets(self, level: str) -> list:
+        """The other specimens of the current specimen's sample, site or study."""
         if not self.ready:
-            return 0, []
+            return []
         if level == "study":
             targets = self.data.specimen_names
         else:
             targets = self.data.specimens_in(level, getattr(self.spec, level))
+        return [n for n in targets if n != self.specimen]
+
+    def copy_plan(self, level: str) -> dict:
+        """What :meth:`copy_bounds` would do: the specimens it would set, those whose interpretation it
+        would replace (and how many of those are published), and those it skips for want of the steps."""
+        interp, spec = self.interpretation, self.spec if self.ready else None
+        plan = {"set": [], "replaced": [], "published": 0, "skipped": []}
+        if interp is None or spec is None or spec.arai is None:
+            return plan
+        tmin, tmax = spec.arai.temps[interp.imin], spec.arai.temps[interp.imax]
+        for name in self.copy_targets(level):
+            target = self.data.specimens.get(name)
+            if target is None or target.arai is None:
+                continue
+            temps = target.arai.temps
+            if not (np.any(np.isclose(temps, tmin)) and np.any(np.isclose(temps, tmax))):
+                plan["skipped"].append(name)
+                continue
+            plan["set"].append(name)
+            if self.data.has_interpretation(name):
+                plan["replaced"].append(name)
+        plan["published"] = self.data.interpretation_sources(plan["replaced"]).get("specimens.txt", 0)
+        return plan
+
+    def copy_bounds(self, level: str) -> tuple:
+        """Copy the current bounds to the rest of the sample, site or study."""
+        if not self.ready or self.interpretation is None:
+            return 0, []
+        targets = self.copy_targets(level)
+        interp = self.interpretation
+        edit = self.begin_edit(targets, f"fit {self.bounds_text(interp.imin, interp.imax)} of {self.specimen} "
+                                        f"copied to its {level}", self.specimen)
         copied, skipped = self.data.copy_bounds(self.specimen, targets)
+        self.end_edit(edit)
         self._changed()
         return copied, skipped
+
+    # ----- where an interpretation came from ----------------------------------
+    def stored_bounds(self, specimen: Optional[str] = None) -> Optional[tuple]:
+        """The Arai point indices of an imported interpretation's stored bounds, or None."""
+        name = specimen or self.specimen
+        interp = self.data.interpretations.get(name)
+        spec = self.data.specimens.get(name)
+        if interp is None or interp.origin is None or spec is None or spec.arai is None:
+            return None
+        rows = (interp.stored or {}).get("rows") or []
+        for row in rows:
+            try:
+                temps = (float(row[1]), float(row[2]))
+            except (TypeError, ValueError, IndexError):
+                continue
+            found = []
+            for temp in temps:
+                hits = np.flatnonzero(np.isclose(spec.arai.temps, temp, rtol=0.0, atol=0.5))
+                if len(hits):
+                    found.append(int(hits[0]))
+            if len(found) == 2:
+                return found[0], found[1]
+        imin, imax = interp.origin.get("imin"), interp.origin.get("imax")
+        if imin is None or imax is None or max(imin, imax) >= spec.arai.n:
+            return None
+        return int(imin), int(imax)
+
+    def provenance(self, specimen: Optional[str] = None) -> dict:
+        """Where an interpretation came from, whether it was changed since, and what was stored.
+
+        ``kind``: 'published', 'edited' (published, then changed), 'auto', 'analyst', 'file' or 'session';
+        ``text``: that in a few words; ``stored``: the stored interpretation of an imported one, in words.
+        """
+        name = specimen or self.specimen
+        interp = self.data.interpretations.get(name) if self.data is not None else None
+        if interp is None:
+            return {}
+        if interp.origin is not None:
+            origin = interp.origin
+            bounds = self.stored_bounds(name)
+            stored = interp.stored or {}
+            b = stored.get("int_abs")
+            parts = [self.bounds_text(*bounds, specimen=name) if bounds else ""]
+            if isinstance(b, (int, float)) and np.isfinite(b):
+                parts.append(f"{b * 1e6:.1f} µT")
+            parts.append("flagged bad" if origin.get("quality") == "b" else "")
+            stored_text = ", ".join(p for p in parts if p)
+            if self.data.interpretation_edited(interp):
+                return {"kind": "edited", "text": "published, edited", "stored": stored_text}
+            return {"kind": "published", "text": "published (specimens.txt)", "stored": stored_text}
+        source = interp.source
+        if source == "auto":
+            return {"kind": "auto", "text": "auto-interpreted", "stored": ""}
+        if source == "analyst":
+            return {"kind": "analyst", "text": "set by the analyst", "stored": ""}
+        if source in ("", "specimens.txt"):
+            return {"kind": "session", "text": "restored from a session", "stored": ""}
+        return {"kind": "file", "text": f"read from {source}", "stored": ""}
+
+    def revert_to_stored(self, specimen: Optional[str] = None) -> Optional[str]:
+        """Put an edited published interpretation back as it was imported: bounds, flag and corrections.
+
+        Step flags changed since are not changed back (they are the specimen's, not the fit's); the
+        returned note says so. Returns None when there is nothing to revert.
+        """
+        name = specimen or self.specimen
+        interp = self.data.interpretations.get(name)
+        if interp is None or interp.origin is None:
+            return None
+        bounds = self.stored_bounds(name)
+        if bounds is None:
+            return None
+        edit = self.begin_edit([name], f"{name}: back to the published interpretation", name)
+        interp = self.data.set_interpretation(name, *bounds, source="specimens.txt")
+        for key in ("quality", "use_anisotropy", "use_nlt", "use_cooling_rate", "anisotropy_type"):
+            if key in interp.origin:
+                setattr(interp, key, interp.origin[key])
+        self.data.invalidate(name)
+        self.end_edit(edit)
+        self._changed()
+        flags = self.data.specimen_flag_changes(name)
+        return (f"{len(flags)} step flag{'s' if len(flags) != 1 else ''} of {name} still differ from "
+                f"measurements.txt; flag {'them' if len(flags) != 1 else 'it'} again to change "
+                f"{'them' if len(flags) != 1 else 'it'} back") if flags else ""
 
     # ------------------------------------------------------------------ criteria
     @staticmethod
@@ -403,13 +718,31 @@ class Session(param.Parameterized):
         """Apply the analyst's edited thresholds (see :meth:`PintData.edit_criteria`)."""
         if self.data is None:
             return
+        if self._applies_rule is not None:
+            # the edited set keeps its source's rule for missing checks; the option applies on top
+            self.data.criteria = dc_replace(self.data.criteria, missing_check_fails=self._applies_rule)
         self.data.edit_criteria(specimen=specimen, sample=sample, site=site)
         self.param.criteria_name.objects = self._criteria_options(self.data)
         if self.criteria_name != pint.EDITED_CRITERIA:
             self.criteria_name = pint.EDITED_CRITERIA          # applies it through _apply_criteria
         else:
-            self.version += 1
+            self._apply_criteria()
             self.request_autosave()
+
+    #: whether the set chosen (before the option) counts a missing check as failing; None before one is applied
+    _applies_rule = None
+
+    @property
+    def rule_applies(self) -> bool:
+        """True when the chosen set counts a check criterion with no check to test as failing."""
+        return bool(self._applies_rule)
+
+    def criteria_label(self) -> str:
+        """The active criteria's name, with the option for missing checks when it is on."""
+        if self.data is None:
+            return ""
+        name = self.data.criteria.name
+        return f"{name}, missing checks not tested" if self.missing_checks_untested and self.rule_applies else name
 
     def set_criteria_quality(self, on: bool) -> None:
         """Whether specimens failing the criteria are written with result_quality 'b'."""
@@ -419,7 +752,11 @@ class Session(param.Parameterized):
         self.version += 1
         self.request_autosave()
 
-    @param.depends("criteria_name", "add_ziggie", watch=True)
+    #: what a set's description says when the option for missing checks is on
+    UNTESTED_NOTE = (" Here a check criterion with no check to test is reported as not tested (the analyst's choice), "
+                     "not as failing as Paterson et al. (2014, p. 1182) apply this set.")
+
+    @param.depends("criteria_name", "add_ziggie", "missing_checks_untested", watch=True)
     def _apply_criteria(self) -> None:
         if self.data is None:
             return
@@ -432,6 +769,11 @@ class Session(param.Parameterized):
             return
         if self.add_ziggie:
             criteria = criteria.with_criterion("Ziggie", "<=", ps.ZIGGIE_CRITERION)
+        self._applies_rule = bool(criteria.missing_check_fails)
+        if self.missing_checks_untested and criteria.missing_check_fails:
+            criteria = dc_replace(criteria, missing_check_fails=False,
+                                  description=criteria.description.replace(ps.ABSENT_CHECK_NOTE, "")
+                                  + self.UNTESTED_NOTE)
         changed = criteria is not self.data.criteria
         self.data.set_criteria(criteria)
         self.version += 1
@@ -622,6 +964,19 @@ class Session(param.Parameterized):
 
     def load_session(self, path: str) -> int:
         n = self.data.load_session(path)
+        self._clear_history()           # a session brings its own flags and criteria: earlier edits no longer apply
+        restored = self.data.criteria
+        preset = self.data.criteria_named(restored.name)
+        self.param.criteria_name.objects = self._criteria_options(self.data)
+        self._opening = True
+        try:
+            self.param.update(criteria_name=restored.name,
+                              missing_checks_untested=bool(preset is not None and preset.missing_check_fails
+                                                           and not restored.missing_check_fails))
+        finally:
+            self._opening = False
+        if self.data.criteria is not restored:
+            self.data.set_criteria(restored)          # the session's own criteria win over the preset of that name
         self.version += 1
         return n
 
@@ -630,12 +985,17 @@ class Session(param.Parameterized):
         return self.data.write_redo(path)
 
     def load_redo(self, path: str) -> tuple:
+        edit = self.begin_edit(self.data.specimen_names, f"interpretations read from {os.path.basename(path)}")
         out = self.data.read_redo(path)
+        self.end_edit(edit)
         self.version += 1
         return out
 
     def import_from_specimens_table(self) -> tuple:
+        edit = self.begin_edit(self.data.specimen_names, "interpretations imported from specimens.txt",
+                               settings=True)
         out = self.data.import_from_specimens_table()
+        self.end_edit(edit)
         self.version += 1
         return out
 
@@ -755,6 +1115,69 @@ class Session(param.Parameterized):
     def validate_output(self) -> dict:
         return self.data.validate_output(self.output_dir)
 
+    #: the tables MagIC's validator checks
+    VALIDATED_TABLES = ("specimens", "samples", "sites", "locations", "measurements")
+
+    def validate_export(self, analysts: str = "", levels=("site",), write_measurements: bool = True,
+                        only_accepted: bool = False, weighted: bool = False) -> dict:
+        """Validate the tables an export with these settings would write, beside the tables there now.
+
+        The tables are written into a temporary folder (nothing in the study changes), the tables the
+        export would not write are taken as they are, and both sets go through MagIC's validator.
+        Returns ``{"before": report, "after": report}`` (:func:`magic_project.validate_directory`), so
+        that the failures the export would add can be told from those already in the study's tables.
+        """
+        import shutil
+        import tempfile
+        before = self.data.validate_output(self.output_dir)
+        warnings, project_warnings = list(self.data.warnings), list(self.data.project.warnings)
+        saved = (self.data.export_choices, self.data.last_plans)
+        self.data.export_choices, self.data.last_plans = {}, {}
+        try:
+            with tempfile.TemporaryDirectory(prefix="pmagpy_intensity_validate_") as tmp:
+                written = [self.data.write_specimens(tmp, analysts=analysts, only_accepted=only_accepted)]
+                for level in levels:
+                    written.append(self.data.write_group(tmp, level=level, analysts=analysts, weighted=weighted))
+                if write_measurements:
+                    written.append(self.data.write_measurements(tmp))
+                names = {os.path.basename(p) for p in written if p}
+                for table in self.VALIDATED_TABLES:
+                    source = os.path.join(self.output_dir, f"{table}.txt")
+                    if f"{table}.txt" not in names and os.path.isfile(source):
+                        shutil.copy(source, os.path.join(tmp, f"{table}.txt"))
+                after = self.data.validate_output(tmp)
+        finally:
+            self.data.export_choices, self.data.last_plans = saved
+            self.data.warnings[:] = warnings
+            self.data.project.warnings[:] = project_warnings
+        return {"before": before, "after": after}
+
+    @staticmethod
+    def validation_difference(before: dict, after: dict) -> dict:
+        """The failures of ``after`` that ``before`` does not have, and those it has already, by table.
+
+        A failure is a cell (table, row name, column, problem) or a missing column. Returns
+        ``{"added": {table: [item, ...]}, "kept": {table: [item, ...]}}``, items as the validator's
+        ``failing_items`` (a missing column as ``{"row": "", "column": c, "problem": "missing column"}``).
+        """
+        def items(report, table):
+            failure = (report or {}).get(table)
+            if not failure:
+                return []
+            out = list(failure.get("failing_items") or [])
+            out += [{"row": "", "column": c, "problem": "required column missing"}
+                    for c in failure.get("missing_cols") or []]
+            return out
+
+        def key(item):
+            return (str(item.get("row", "")), str(item.get("column", "")), str(item.get("problem", "")))
+        added, kept = {}, {}
+        for table in sorted(set(before or {}) | set(after or {})):
+            old = {key(i) for i in items(before, table)}
+            for item in items(after, table):
+                (kept if key(item) in old else added).setdefault(table, []).append(item)
+        return {"added": added, "kept": kept}
+
     # ------------------------------------------------------------------ summary
     def study_summary(self) -> dict:
         if self.data is None:
@@ -765,6 +1188,7 @@ class Session(param.Parameterized):
                 "interpreted": len(self.data.interpretations),
                 "accepted": len(accepted),
                 "sites": len(self.data.names_at("site")),
+                "sites_accepted": len({r.site for r in accepted}),
                 "protocols": self.data.protocol_counts(),
                 "anisotropy": len(self.data.anisotropy),
                 "cooling_rate": len(self.data.cooling_rate),

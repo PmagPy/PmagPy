@@ -123,11 +123,12 @@ TABLE_DATA_JS = """(column) => {
   const doc = Bokeh.documents[0];
   const models = doc._all_models ?? doc.all_models;
   const list = models instanceof Map ? [...models.values()] : [...models];
-  for (const m of list) {
+  let longest = [];
+  for (const m of list) {                      // the longest such column: another table may share its name
     const data = m.source && m.source.data;
-    if (data && data[column]) return [...data[column]];
+    if (data && data[column] && data[column].length > longest.length) longest = [...data[column]];
   }
-  return [];
+  return longest;
 }"""
 
 #: click the table row whose text contains `needle` (a MagIC column name is
@@ -414,6 +415,64 @@ STEPS_SCROLL_TOP_JS = """() => {
 }"""
 
 
+#: the page positions of the Arai plot's points, by step label
+ARAI_POINTS_JS = r"""() => {
+  const views = [];
+  const visit = (v) => { if (!v || views.includes(v)) return; views.push(v);
+    const kids = v.child_views ?? (v.children ? [...v.children()] : []);
+    for (const c of kids) visit(c); };
+  for (const v of Object.values(Bokeh.index)) visit(v);
+  const pv = views.find(v => v.model && v.model.name === 'arai' && v.frame);
+  if (!pv) return [];
+  const rect = pv.canvas_view ? pv.canvas_view.el.getBoundingClientRect() : pv.el.getBoundingClientRect();
+  for (const r of pv.model.renderers) { const d = r.data_source && r.data_source.data;
+    if (d && d.text && d.x) return [...d.x].map((x, i) => ({label: d.label[i].split(' ')[0],
+      x: rect.left + pv.frame.x_scale.compute(x), y: rect.top + pv.frame.y_scale.compute(d.y[i])})); }
+  return [];
+}"""
+
+
+def check_picking_and_undo(page):
+    """One click on the Arai plot only picks a point; a second sets the fit, marked as edited; Ctrl+Z undoes it."""
+    start = bounds_shown(page)
+    points = page.evaluate(ARAI_POINTS_JS)
+    inner = [p for p in points if p["label"] not in start and p["label"] != "NRM"]
+    if len(inner) < 2:
+        check(False, f"the Arai plot has two points to pick ({len(points)} points)")
+        return
+    first, second = inner[len(inner) // 3], inner[2 * len(inner) // 3]
+    page.mouse.click(first["x"], first["y"])
+    time.sleep(1.5)
+    picked = wait_for_text(page, r"(\S+ °C|NRM) picked\s*:\s*click a second point", 10)
+    check(bounds_shown(page) == start and picked is not None,
+          f"one click on the Arai plot picks a point and leaves the fit alone ({bounds_shown(page)}, "
+          f"{picked.group(1) if picked else 'nothing'} picked)")
+    page.mouse.click(second["x"], second["y"])
+    moved = wait_for_bounds(page, lambda b: b != start)
+    check(moved == (first["label"], second["label"]),
+          f"a second click sets the fit between the two points ({start} -> {moved})")
+    check(wait_for_text(page, r"edited\s*:\s*published as", 10) is not None,
+          "a published interpretation changed here is marked as edited")
+    page.mouse.click(5, page.viewport_size["height"] - 5)
+    page.keyboard.press("Control+z")
+    back = wait_for_bounds(page, lambda b: b == start)
+    check(back == start, f"Ctrl+Z undoes it ({moved} -> {back})")
+
+
+def check_result_in_view(page):
+    """At a laptop's 1366 x 768 the result line (B, its uncertainty and the verdict) is on screen."""
+    page.set_viewport_size({"width": 1366, "height": 768})
+    time.sleep(4)
+    box = page.evaluate(r"""() => { let hit = null;
+      const walk = (root) => root.querySelectorAll('*').forEach(el => { if (el.shadowRoot) walk(el.shadowRoot);
+        if (!hit && el.children.length === 0 && /^\d+\.\d ± \d+\.\d µT$/.test(el.textContent.trim())) {
+          const r = el.getBoundingClientRect(); if (r.height) hit = {top: r.top, bottom: r.bottom}; } });
+      walk(document); return hit; }""")
+    check(box is not None and box["bottom"] <= 768, f"at 1366 x 768 the result line is in view ({box})")
+    page.set_viewport_size({"width": 1680, "height": 1050})
+    time.sleep(3)
+
+
 with sync_playwright() as playwright:
     browser = playwright.chromium.launch()
     page = browser.new_page(viewport={"width": 1680, "height": 1050})
@@ -437,6 +496,7 @@ with sync_playwright() as playwright:
     check_nets_circular(page, "specimen tab")
     body = page.evaluate(TEXT_JS)
     check("µT" in body, "the result line reports an intensity")
+    check_result_in_view(page)
     check("-999" not in body, "no statistic is shown as -999")
     # Megiddo's samples carry no orientation: both are drawn in specimen coordinates, named x, y, z
     zij_labels = page.evaluate(FIGURE_LABELS_JS, "zijderveld") or []
@@ -470,6 +530,9 @@ with sync_playwright() as playwright:
     # only a guide moves during the drag; on release the plots take the new
     # size at once, the handle lands where the guide was, and the Arai frame
     # stays square at its new size
+    # the plots open fitted to the pane: make room to drag them larger first
+    drag_plot_handle(page, -150)
+    time.sleep(2)
     frame_before = arai_scaling(page)["w"]
     drag = drag_plot_handle(page, 60)
     check(drag is not None, "the plots have a resize handle under them")
@@ -493,7 +556,7 @@ with sync_playwright() as playwright:
               f"an oversized drag stops at the pane's width, without a jump "
               f"(landed {abs(drag['final'] - drag['dropped']):.1f} px from the guide)")
         # (the companions grow in whole tiles, so a long drag lands a few pixels from the guide)
-        drag = drag_plot_handle(page, -250)
+        drag = drag_plot_handle(page, -150)
         check(drag["height_after"] < drag["height_before"] and abs(drag["final"] - drag["dropped"]) <= 5
               and drag["sizes"] == 1,
               f"dragging up shrinks the plots in one step "
@@ -573,13 +636,14 @@ with sync_playwright() as playwright:
 
 
     # ---- the analysis round trip: what is shown is what is written --------
-    open_tab(page, "Specimen", "Flag the selected step bad/good")
+    open_tab(page, "Specimen", "Flag step bad/good")
     status = page.evaluate(ALL_TEXT_JS)
-    header = next((line for line in status.splitlines() if "specimens from" in line), "")
+    header = next((line for line in status.splitlines() if re.search(r" · \d+ specimens · \d+ interpreted", line)), "")
     check(bool(header), f"the header names the study ({header[:80]!r})")
     # a working copy's folder carries a fingerprint (Megiddo-1a2b3c4d); the study is named, not it
-    check(not re.search(r"specimens from \S+-[0-9a-f]{8}\b", header),
+    check(not re.search(r"\S+-[0-9a-f]{8} · \d+ specimens", header),
           "the header names the study, not its working copy's folder")
+    check_picking_and_undo(page)
     first = selected(page, "Specimen")
     start = bounds_shown(page)
     # selecting a step to flag it leaves the fit alone
@@ -590,7 +654,7 @@ with sync_playwright() as playwright:
     interior = [i for i, r in enumerate(rows) if lo < r["_arai"] < hi and r["kind"] == "in field"]
     check(bool(interior) and click_step(page, interior[0]) and bounds_shown(page) == start,
           f"selecting a step in the table does not move a bound ({start})")
-    click_button(page, "Flag the selected step bad/good")
+    click_button(page, "Flag step bad/good")
     time.sleep(3)
     check(bounds_shown(page) == start, f"flagging a step inside the fit keeps its bounds ({bounds_shown(page)})")
     check(step_table(page)[interior[0]]["quality"] == "⨯", "the flagged step is marked in the table")
@@ -611,13 +675,13 @@ with sync_playwright() as playwright:
                                                    .evaluate("s => [...s.options].map(o => o.text)"))}
     edge = [i for i, r in enumerate(rows) if r["_arai"] == index_of.get(before[0]) and r["kind"] == "zero field"]
     if edge and click_step(page, edge[0]):
-        click_button(page, "Flag the selected step bad/good")
+        click_button(page, "Flag step bad/good")
         check(wait_for_text(page, r"so it was set aside", 30) is not None,
               "flagging the fit's first step sets the fit aside, and says so")
         shown = (selected(page, "from"), selected(page, "to"))
         check(shown == (NO_BOUND, NO_BOUND), f"a fit set aside leaves no bound in the selectors ({shown})")
         click_step(page, edge[0])
-        click_button(page, "Flag the selected step bad/good")
+        click_button(page, "Flag step bad/good")
         again = wait_for_bounds(page, lambda b: b == before)
         check(again == before, f"flagging it good again restores the fit ({before} -> {again})")
     else:
@@ -627,7 +691,7 @@ with sync_playwright() as playwright:
     open_tab(page, "Interpretations", "Auto-interpret all")
     interpreted = set(page.evaluate(TABLES_JS, "verdict")[0]["specimen"])
     fresh = next((n for n in names if n not in interpreted), None)
-    open_tab(page, "Specimen", "Flag the selected step bad/good")
+    open_tab(page, "Specimen", "Flag step bad/good")
     if fresh:
         choose(page, "Specimen", fresh)
         shown = (selected(page, "from"), selected(page, "to"))
@@ -636,7 +700,7 @@ with sync_playwright() as playwright:
         open_tab(page, "Interpretations", "Auto-interpret all")
         check(fresh not in set(page.evaluate(TABLES_JS, "verdict")[0]["specimen"]),
               f"showing {fresh} made no interpretation")
-        open_tab(page, "Specimen", "Flag the selected step bad/good")
+        open_tab(page, "Specimen", "Flag step bad/good")
         click_button(page, "Auto")
         shown = wait_for_bounds(page, lambda b: all(b))
         check(all(shown), f"after Auto on {fresh}, both bounds are shown ({shown})")
@@ -660,7 +724,7 @@ with sync_playwright() as playwright:
           f"switching back to {criteria} gives the same verdicts ({accepted} accepted)")
 
     # the correction switches show the current specimen's own choice (a published DA-AC reads "always")
-    open_tab(page, "Specimen", "Flag the selected step bad/good")
+    open_tab(page, "Specimen", "Flag step bad/good")
     open_tab(page, "Corrections", "anisotropy alteration limit")
     if wait_for_text(page, r"anisotropy: applied", 20):
         check(selected(page, "anisotropy") == "always",
@@ -690,7 +754,7 @@ with sync_playwright() as playwright:
     page.screenshot(path=f"{prefix}_corrections_study.png")
 
     # auto-interpretation leaves the existing interpretations alone, and asks before replacing them
-    open_tab(page, "Specimen", "Flag the selected step bad/good")
+    open_tab(page, "Specimen", "Flag step bad/good")
     kept_bounds = bounds_shown(page)
     open_tab(page, "Interpretations", "Auto-interpret all")
     n_before = len(page.evaluate(TABLES_JS, "verdict")[0]["specimen"])
@@ -700,7 +764,7 @@ with sync_playwright() as playwright:
     check(done is not None and int(done.group(3)) == n_before,
           f"Auto-interpret all interprets only the specimens without an interpretation "
           f"({done.group(0) if done else 'no message'}; {n_before} before)")
-    open_tab(page, "Specimen", "Flag the selected step bad/good")
+    open_tab(page, "Specimen", "Flag step bad/good")
     check(bounds_shown(page) == kept_bounds, f"... and leaves an existing one as it was ({kept_bounds})")
     open_tab(page, "Interpretations", "Auto-interpret all")
     check(set_checkbox(page, "replace existing interpretations too", True),
@@ -716,7 +780,7 @@ with sync_playwright() as playwright:
     check(wait_for_text(page, r"Confirm: replace \d+", 3) is None, "unticking the option takes the question back")
 
     # export: two clicks into the study, one into a working copy, and the files say what the panes say
-    open_tab(page, "Specimen", "Flag the selected step bad/good")
+    open_tab(page, "Specimen", "Flag step bad/good")
     shown_bounds = bounds_shown(page)
     b_shown = wait_for_text(page, r"([\d.]+) ± [\d.]+ µT")
     confirm, in_copy, output_dir = export_in_place(page)
@@ -752,9 +816,9 @@ with sync_playwright() as playwright:
             time.sleep(1)
         check(not mismatched, f"sites.txt holds the {len(g['site'])} site means shown ({mismatched[:3]})")
         # un-flagging after the export reaches the file on the next export
-        open_tab(page, "Specimen", "Flag the selected step bad/good")
+        open_tab(page, "Specimen", "Flag step bad/good")
         click_step(page, interior[0])
-        click_button(page, "Flag the selected step bad/good")
+        click_button(page, "Flag step bad/good")
         time.sleep(3)
         export_in_place(page)
         measurements = read_table(output_dir, "measurements.txt")

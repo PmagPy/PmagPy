@@ -30,7 +30,7 @@ from pmagpy_panel import code, runtime
 from pmagpy_panel.autosave import COPY_REPLACED, WorkingCopyReplaced
 from pmagpy_panel.chooser import DirectoryChooser, shorten
 from pmagpy_panel.export_plan import ExportQuestions, StoredDifferences
-from pmagpy_panel.widgets import HeightSplitter, Hotkeys, LayoutHold
+from pmagpy_panel.widgets import HeightSplitter, LayoutHold, PlotRoom
 from pmagpy_panel.theme import (ACCENT, BUTTON_GROUP_CSS, CHECKBOX_CSS, INPUT_CSS, KPI_ITEM,
                                 MUTED_STYLE, SECTION_STYLE, STATS_TABLE_CSS, TABLE_ROW_CSS, kpi)
 from pmagpy import pmagplotlib_interactive as pmagplotlib_i
@@ -372,6 +372,38 @@ class DataView(DirectoryChooser):
 
 
 # ---------------------------------------------------------------------------
+# The edit history
+# ---------------------------------------------------------------------------
+class EditHistoryBar:
+    """Undo and Redo for every edit of an interpretation, a flag or a correction, in any tab, and what the
+    last edit was. Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z do the same (:class:`~.keys.EditKeys`)."""
+
+    def __init__(self, session: Session):
+        self.s = session
+        self.undo_btn = pn.widgets.Button(name="Undo", width=70, disabled=True,
+                                          description="undo the last edit (Ctrl+Z, ⌘Z)")
+        self.redo_btn = pn.widgets.Button(name="Redo", width=70, disabled=True,
+                                          description="make the last undone edit again (Ctrl+Shift+Z, ⌘⇧Z)")
+        self.undo_btn.on_click(lambda e: self.s.undo())
+        self.redo_btn.on_click(lambda e: self.s.redo())
+        self.last = pn.pane.HTML("", sizing_mode="stretch_width", margin=(0, 10, 4, 10))
+        session.param.watch(lambda e: self.refresh(), ["history", "last_edit"])
+        self.refresh()
+
+    def refresh(self) -> None:
+        self.undo_btn.disabled = not self.s.can_undo
+        self.redo_btn.disabled = not self.s.can_redo
+        last = self.s.last_edit
+        self.last.object = (f'<div style="{MUTED_STYLE}">{html.escape(last)}</div>' if last else
+                            f'<div style="{MUTED_STYLE}">no edits yet in this window</div>')
+
+    def panel(self) -> pn.Column:
+        return pn.Column(pn.Row(pn.pane.HTML(f'<div style="{SECTION_STYLE}">Edits</div>', align="center"),
+                                pn.layout.HSpacer(), self.undo_btn, self.redo_btn, sizing_mode="stretch_width"),
+                         self.last, sizing_mode="stretch_width")
+
+
+# ---------------------------------------------------------------------------
 # Specimen
 # ---------------------------------------------------------------------------
 class SpecimenView:
@@ -388,8 +420,16 @@ class SpecimenView:
     }
     """
 
+    #: the step table's columns: (field, title, width)
+    STEP_COLUMNS = (("step", "", 20), ("quality", "flag", 36), ("label", "step", 54), ("kind", "type", 84),
+                    ("moment", "M", 70), ("dec", "dec", 46), ("inc", "inc", 44))
+    #: shorter names for the step table, whose column is narrow
+    KIND_SHORT = {"additivity check": "additivity"}
+    MOMENT_UNITS = {"magn_moment": "Am²", "magn_volume": "A/m", "magn_mass": "Am²/kg", "magn_uncal": "uncal."}
+
     def __init__(self, session: Session):
         self.s = session
+        self.active = True                  # whether the Specimen tab is the one shown (the app sets it)
         self.arai = AraiPlot()
         frames = tile_frames()
         self.zij = SpecimenZijderveldPlot(frames["zij"])
@@ -405,29 +445,35 @@ class SpecimenView:
         self.companions = pn.GridBox(*self.tiles, ncols=2,
                                      width=2 * TILE + self.COMPANION_GAP)
         self.arai.on_select(self._on_plot_select)
+        self._pick = None                   # the Arai point picked as the first of two (index), or None
 
         self.chooser = pn.widgets.Select(name="Specimen", options=[], sizing_mode="stretch_width")
-        self.prev_btn = pn.widgets.Button(name="◀", width=44)
-        self.next_btn = pn.widgets.Button(name="▶", width=44)
+        self.prev_btn = pn.widgets.Button(name="◀", width=44, description="previous specimen (← key)")
+        self.next_btn = pn.widgets.Button(name="▶", width=44, description="next specimen (→ key)")
         self.prev_btn.on_click(lambda e: self.s.step_specimen(-1))
         self.next_btn.on_click(lambda e: self.s.step_specimen(1))
         self.chooser.param.watch(lambda e: setattr(self.s, "specimen", e.new), "value")
 
-        self.tmin = pn.widgets.Select(name="from", options={}, width=130)
-        self.tmax = pn.widgets.Select(name="to", options={}, width=130)
+        self.tmin = pn.widgets.Select(name="from", options={}, width=130,
+                                      description="lower bound of the fit ([ and ] keys)")
+        self.tmax = pn.widgets.Select(name="to", options={}, width=130,
+                                      description="upper bound of the fit ({ and } keys)")
         self.tmin.param.watch(self._on_bound, "value")
         self.tmax.param.watch(self._on_bound, "value")
-        self.auto_btn = pn.widgets.Button(name="Auto", button_type="primary", width=80)
-        self.clear_btn = pn.widgets.Button(name="Clear", width=80)
-        self.flag_btn = pn.widgets.Button(name="Toggle good/bad", button_type="warning", width=150)
+        self.auto_btn = pn.widgets.Button(name="Auto", button_type="primary", width=70)
+        self.clear_btn = pn.widgets.Button(name="Clear", width=70)
+        self.flag_btn = pn.widgets.Button(name=self.FLAG_BAD, button_type="warning", width=200)
         self.auto_btn.on_click(self._auto)
-        self.clear_btn.on_click(lambda e: self.s.delete_interpretation())
+        self.clear_btn.on_click(self._clear)
         self.flag_btn.on_click(lambda e: self.s.toggle_quality())
         self.copy_level = pn.widgets.Select(name="copy bounds to", width=130,
                                             options={"sample": "sample", "site": "site",
                                                      "whole study": "study"})
-        self.copy_btn = pn.widgets.Button(name="Copy", width=80)
+        self.copy_btn = pn.widgets.Button(name=self.COPY, width=80, align="end")
         self.copy_btn.on_click(self._copy)
+        self.copy_msg = pn.pane.HTML("", sizing_mode="stretch_width", margin=(0, 10))
+        self._copy_pending = None           # (specimen, level, version) awaiting the confirming click
+        self.copy_level.param.watch(lambda e: self._cancel_copy(), "value")
         self.normalize = pn.widgets.Checkbox(name="normalize by NRM", value=True)
         self.show_checks = pn.widgets.Checkbox(name="show checks", value=True)
         self.normalize.link(self.s, value="normalize")
@@ -436,43 +482,108 @@ class SpecimenView:
         self.steps = pn.widgets.Tabulator(
             pd.DataFrame(), height=340, show_index=False, sizing_mode="stretch_width",
             disabled=True, selectable=1, theme="simple", stylesheets=[TABLE_ROW_CSS],
-            titles={"step": "", "label": "step", "kind": "type", "moment": "moment",
-                    "dec": "dec", "inc": "inc", "quality": ""})
+            # the steps in the order they were measured: a sort would only scramble the experiment
+            configuration={"columnDefaults": {"headerSort": False}},
+            titles={field: title for field, title, _ in self.STEP_COLUMNS},
+            widths={field: width for field, _, width in self.STEP_COLUMNS},
+            text_align={"quality": "center", "step": "center", "dec": "right", "inc": "right",
+                        "moment": "right"})
+        self.steps.style.apply(self._step_style, axis=1)
         self.steps.on_click(self._on_step_click)
         self.chooser.jscallback(value=self.STEPS_TO_TOP_JS, args={"steps": self.steps})
         self.step_help = pn.pane.HTML(
             f'<div style="{MUTED_STYLE}">Click a step\'s ● or ○ to move the nearer bound to it. '
-            f'Click anywhere else in a row to select it, and flag it bad or good with the button '
-            f'above; that never moves a bound. Flagging one half of a Z/I pair removes the whole '
-            f'Arai point, and the consequence is reported here.</div>', sizing_mode="stretch_width")
-        self.flag_step = pn.widgets.Button(name="Flag the selected step bad/good", width=250)
+            f'Click anywhere else in a row to select it, then <i>Flag step bad/good</i>; that never '
+            f'moves a bound. Flagging one half of a Z/I pair removes the whole Arai point. '
+            f'Ctrl+Z (⌘Z) undoes.</div>', sizing_mode="stretch_width")
+        self.flag_step = pn.widgets.Button(name="Flag step bad/good", width=160, align="center")
         self.flag_step.on_click(self._flag_step)
         self.notes = pn.pane.HTML("", sizing_mode="stretch_width")
-        self.header = pn.pane.HTML("", sizing_mode="stretch_width")
-        self.result = pn.pane.HTML("", sizing_mode="stretch_width")
+        # (it may shrink beside the revert button, so that its items wrap rather than run off the pane)
+        self.header = pn.pane.HTML("", sizing_mode="stretch_width", styles={"min-width": "0", "flex": "1 1 0"})
+        self.revert_btn = pn.widgets.Button(name="Revert to published", width=170, visible=False,
+                                            description="put the bounds, flag and corrections back as they "
+                                                        "were imported from specimens.txt")
+        self.revert_btn.on_click(self._revert)
+        self.result = pn.pane.HTML("", sizing_mode="stretch_width", min_height=48)
+        #: one line under the result: what the last click or key did, or what a pick waits for
+        self.notice = pn.pane.HTML("", sizing_mode="stretch_width", height=20, margin=(0, 10))
         # the handle under the figures: its value is the Arai frame, and the
         # companions follow it (see _on_plot_size)
         tall, wide = block_px_per_frame(AraiPlot.FRAME)
         self.plot_size = HeightSplitter(value=AraiPlot.FRAME, default_value=AraiPlot.FRAME,
-                                        minimum=280, maximum=620, px_per_value=tall, width_per_value=wide)
+                                        minimum=self.MIN_FRAME, maximum=self.MAX_FRAME,
+                                        px_per_value=tall, width_per_value=wide)
         self.plot_size.param.watch(self._on_plot_size, "value")
-        self.hotkeys = Hotkeys()
-        self.hotkeys.param.watch(self._on_hotkey, "n")
+        # the block is fitted to the pane and the window until the analyst drags the handle
+        self.probe = PlotRoom(room_below=self.BELOW_FIGURES, least_height=200)
+        self.probe.on_size(self._on_room)
+        self.steps_probe = PlotRoom(room_below=16, least_height=200)
+        self.steps_probe.on_size(self._on_steps_room)
+        self._room = None
+        self._fitted = None
+        self._chosen = False                # True once the analyst has set the size with the handle
         self.code = code.CodePane()
 
         session.param.watch(self._sync, ["specimen", "version", "directory", "normalize",
                                          "show_checks", "criteria_name", "add_ziggie"])
+        session.param.watch(self._on_specimen, "specimen")
         self._sync()
 
-    # ----- events -----------------------------------------------------------
+    FLAG_BAD, FLAG_GOOD = "Flag interpretation bad", "Flag interpretation good"
+    COPY = "Copy"
+    MIN_FRAME, MAX_FRAME = 240, 1200
+
+    # ----- sizing -----------------------------------------------------------
+    def _on_room(self, width: int, height: int) -> None:
+        self._room = (width, height)
+        self._fit()
+
+    def best_frame(self, width: int, height: int) -> int:
+        """The largest Arai frame whose figures fit ``width`` x ``height`` pixels.
+
+        The companions beside the Arai plot when the width allows it at the smallest frame, below it
+        otherwise (the block wraps); the height is what the window leaves below the block's top.
+        """
+        frames = range(self.MAX_FRAME, self.MIN_FRAME - 1, -4)
+        if figure_block_width(self.MIN_FRAME) <= width:
+            for frame in frames:
+                if figure_block_width(frame) <= width and figure_block_height(frame) <= height:
+                    return frame
+            return self.MIN_FRAME
+        for frame in frames:
+            if AraiPlot.outer_width(frame) <= width and frame + AraiPlot.CHROME <= height:
+                return frame
+        return self.MIN_FRAME
+
+    #: what the handle and the gap under the figures take from the height they may have
+    BELOW_FIGURES = 26
+
+    def _fit(self) -> None:
+        if self._room is None or self._chosen:
+            return
+        width, height = self._room
+        frame = self.best_frame(width - 6, height)
+        self._fitted = frame
+        self.plot_size.default_value = frame          # a double click on the handle comes back to it
+        if frame != self.plot_size.value:
+            self.plot_size.value = frame
+
+    def _on_steps_room(self, width: int, height: int) -> None:
+        if abs(height - (self.steps.height or 0)) > 4:
+            self.steps.height = height
+
     def _on_plot_size(self, event):
         """Resize the Arai plot and scale the companions with it.
 
         The changes land as one batch (:class:`LayoutHold`): one message, and
         one layout of the page, so the figures change size together rather
-        than one after another.
+        than one after another. A size the analyst chose with the handle is
+        kept when the window changes; a double click on it fits the figures
+        to the window again.
         """
         frame = int(event.new)
+        self._chosen = self._fitted is not None and frame != self._fitted
         tile = companion_tile(frame)
         frames = tile_frames(tile)
         with LayoutHold.batch():
@@ -487,6 +598,7 @@ class SpecimenView:
             self.plot_size.px_per_value, self.plot_size.width_per_value = block_px_per_frame(frame)
             self.redraw()
 
+    # ----- events -----------------------------------------------------------
     def _on_bound(self, event):
         if self._updating or not self.s.ready:
             return
@@ -495,15 +607,45 @@ class SpecimenView:
             # a specimen without an interpretation shows NO_BOUND in both selectors, and one is
             # made only once both name a step; equal bounds would be a one-point fit
             return
+        self._cancel_pick()
         self.s.set_bounds(min(lo, hi), max(lo, hi))
 
     def _on_plot_select(self, indices):
+        """A drag across points sets the fit to them; a click picks one point, and a second click sets
+        the fit between the two. One stray click never changes an interpretation."""
         if not self.s.ready or not indices:
             return
+        self.arai.clear_selection()
         if len(indices) >= 2:
+            self._cancel_pick()
             self.s.set_bounds(min(indices), max(indices))
-        else:
-            self.s.move_nearest_bound(int(indices[0]))
+            return
+        index = int(indices[0])
+        if self._pick is None:
+            self._pick = index
+            self.arai.show_pick(index)
+            self.notice.object = (f'<div style="{MUTED_STYLE};white-space:nowrap;overflow:hidden;'
+                                  f'text-overflow:ellipsis"><b style="color:{WARN_COLOR}">'
+                                  f'{self.s.step_name(index)} picked</b>: click a second point to fit '
+                                  f'between the two, or Esc to cancel</div>')
+            return
+        first, self._pick = self._pick, None
+        self.arai.show_pick(None)
+        if first == index:
+            self.notice.object = ""
+            return
+        self.s.set_bounds(min(first, index), max(first, index))
+
+    def _cancel_pick(self):
+        if self._pick is not None:
+            self._pick = None
+            self.arai.show_pick(None)
+            self.notice.object = ""
+
+    def _on_specimen(self, event=None):
+        self._cancel_pick()
+        self._cancel_copy()
+        self.notes.object = ""
 
     #: the step-table column whose click moves a bound; a click anywhere else
     #: only selects the row, so that selecting a step to flag it leaves the fit alone
@@ -520,6 +662,7 @@ class SpecimenView:
         row = frame.iloc[event.row]
         index = row.get("_arai")
         if index is not None and index == index and index >= 0:
+            self._cancel_pick()
             self.s.move_nearest_bound(int(index))
 
     def _flag_step(self, event=None):
@@ -535,41 +678,87 @@ class SpecimenView:
         flag, notes = self.s.toggle_step(sequence)
         text = "; ".join(notes) if notes else "no other step was affected"
         self.notes.object = (f'<div style="{MUTED_STYLE}">measurement marked '
-                             f'<b>{"bad" if flag == "b" else "good"}</b>: {text}</div>')
+                             f'<b>{"bad" if flag == "b" else "good"}</b>: {html.escape(text)}</div>')
 
     def _auto(self, event=None):
         if not self.s.ready:
             return
+        self._cancel_pick()
         if not self.s.data.criteria.at("specimen"):
             why = self.s.data.AUTO_NEEDS_CRITERIA.format(name=self.s.data.criteria.name)
             self.notes.object = f'<div style="color:{FAIL_COLOR}">{html.escape(why)} (Criteria tab)</div>'
             return
-        interp = self.s.data.auto_interpret(self.s.specimen)
-        self.s._changed()
+        interp = self.s.auto_interpret_one()
         if interp is not None:
             self.notes.object = f'<div style="{MUTED_STYLE}">{interp.notes}</div>'
 
-    def _copy(self, event=None):
-        copied, skipped = self.s.copy_bounds(self.copy_level.value)
-        text = f"copied to {copied} specimen(s)"
-        if skipped:
-            text += f"; skipped {len(skipped)}: " + "; ".join(skipped[:3])
-        self.notes.object = f'<div style="{MUTED_STYLE}">{text}</div>'
+    def _clear(self, event=None):
+        self._cancel_pick()
+        self.s.delete_interpretation()
 
-    def _on_hotkey(self, event):
-        key = self.hotkeys.key
-        if key == "ArrowLeft":
-            self.s.step_specimen(-1)
-        elif key == "ArrowRight":
-            self.s.step_specimen(1)
-        elif key == "[":
-            self.s.nudge("min", -1)
-        elif key == "]":
-            self.s.nudge("min", 1)
-        elif key == "{":
-            self.s.nudge("max", -1)
-        elif key == "}":
-            self.s.nudge("max", 1)
+    def _revert(self, event=None):
+        note = self.s.revert_to_stored()
+        if note:
+            self.notes.object = f'<div style="color:{WARN_COLOR}">{html.escape(note)}</div>'
+
+    def _cancel_copy(self):
+        if self._copy_pending is None and not self.copy_msg.object:
+            return
+        self._copy_pending = None
+        self.copy_msg.object = ""
+        self.copy_btn.name, self.copy_btn.button_type, self.copy_btn.width = self.COPY, "default", 80
+
+    def _copy(self, event=None):
+        """The first click says what the copy replaces; the second (Confirm: copy to N) copies."""
+        if not self.s.ready or self.s.interpretation is None:
+            self.copy_msg.object = f'<div style="{MUTED_STYLE}">this specimen has no fit to copy</div>'
+            return
+        level = self.copy_level.value
+        key = (self.s.specimen, level, self.s.version)
+        if self._copy_pending != key:
+            plan = self.s.copy_plan(level)
+            interp = self.s.interpretation
+            fit = self.s.bounds_text(interp.imin, interp.imax)
+            where = "the whole study" if level == "study" else f"{level} {html.escape(getattr(self.s.spec, level))}"
+            if not plan["set"]:
+                self.copy_msg.object = (f'<div style="{MUTED_STYLE}">no other specimen of {where} has both '
+                                        f'steps of {fit}</div>')
+                return
+            n, replaced = len(plan["set"]), len(plan["replaced"])
+            text = f"Copying sets {fit} on {n} specimen{'s' if n != 1 else ''} of {where}"
+            if replaced:
+                text += (f" and replaces {replaced} interpretation{'s' if replaced != 1 else ''}"
+                         + (f" ({plan['published']} published)" if plan["published"] else ""))
+            if plan["skipped"]:
+                k = len(plan["skipped"])
+                text += f"; {k} without those steps {'are' if k != 1 else 'is'} left as {'they are' if k != 1 else 'it is'}"
+            self._copy_pending = key
+            self.copy_btn.name, self.copy_btn.button_type, self.copy_btn.width = \
+                f"Confirm: copy to {n}", "danger", 150
+            color = FAIL_COLOR if replaced else WARN_COLOR
+            self.copy_msg.object = (f'<div style="color:{color};font-size:0.85rem">{text}. '
+                                    f'Click <i>Confirm: copy to {n}</i> to go on.</div>')
+            return
+        self._copy_pending = None
+        copied, skipped = self.s.copy_bounds(level)
+        self.copy_btn.name, self.copy_btn.button_type, self.copy_btn.width = self.COPY, "default", 80
+        text = f"copied to {copied} specimen{'s' if copied != 1 else ''} (Undo takes it back)"
+        if skipped:
+            text += f"; {len(skipped)} skipped"
+        self.copy_msg.object = f'<div style="{MUTED_STYLE}">{text}</div>'
+
+    def on_key(self, key: str) -> None:
+        """A key press from the page (:class:`EditKeys`): bounds and Esc, while this tab is shown."""
+        if not self.active:
+            return
+        if key == "Escape":
+            self._cancel_pick()
+            self._cancel_copy()
+            return
+        bounds = {"[": ("min", -1), "]": ("min", 1), "{": ("max", -1), "}": ("max", 1)}
+        if key in bounds:
+            self._cancel_pick()
+            self.s.nudge(*bounds[key])
 
     # ----- drawing ----------------------------------------------------------
     _updating = False
@@ -590,6 +779,7 @@ class SpecimenView:
         stats = self.s.statistics()
         self.arai.update(spec, bounds, stats, normalize=self.s.normalize,
                          show_checks=self.s.show_checks)
+        self.arai.show_pick(self._pick)
         self.zij.update(spec, bounds)
         self.net.update(spec, bounds, stats)
         for tile, caption, coordinates in ((self.tiles[0], "Zijderveld", self.zij.coordinates),
@@ -603,6 +793,7 @@ class SpecimenView:
         self._fill_bound_widgets(spec, bounds)
         self._fill_header(spec)
         self._fill_result(stats)
+        self._fill_notice()
         self._fill_code(spec, bounds)
 
     def _fill_code(self, spec, bounds):
@@ -618,15 +809,24 @@ class SpecimenView:
             index = temp_to_index.get(float(step["treat_temp"]), -1)
             # ● a point of the fit, ○ an Arai point outside it: both can be clicked to move a bound
             marker = "●" if index in inside else ("○" if index >= 0 else "")
+            kind = pint.STEP_LABELS.get(step["kind"], step["kind"])
             rows.append({"_sequence": int(step["sequence"]), "_arai": index,
-                         "step": marker, "label": step["label"],
-                         "kind": pint.STEP_LABELS.get(step["kind"], step["kind"]),
-                         "moment": f'{step["moment"]:.3e}',
-                         "dec": f'{step["dec"]:.1f}', "inc": f'{step["inc"]:.1f}',
-                         "quality": "" if step["quality"] == "g" else "⨯"})
-        frame = pd.DataFrame(rows)
+                         "step": marker, "quality": "" if step["quality"] == "g" else "⨯",
+                         "label": step["label"], "kind": self.KIND_SHORT.get(kind, kind),
+                         "moment": f'{step["moment"]:.2e}',
+                         "dec": f'{step["dec"]:.1f}', "inc": f'{step["inc"]:.1f}'})
+        frame = pd.DataFrame(rows, columns=["_sequence", "_arai"] + [f for f, _, _ in self.STEP_COLUMNS])
+        unit = self.MOMENT_UNITS.get(spec.intensity_column, "")
+        title = f"M ({unit})" if unit else "M"
+        if self.steps.titles.get("moment") != title:
+            self.steps.titles = {**self.steps.titles, "moment": title}
         self.steps.value = frame
         self.steps.hidden_columns = ["_sequence", "_arai"]
+
+    @staticmethod
+    def _step_style(row):
+        bad = row.get("quality") == "⨯"
+        return [f"color:{FAIL_COLOR};text-decoration:line-through" if bad else "" for _ in row]
 
     #: what the bound selectors show for a specimen with no interpretation (or one set aside)
     NO_BOUND = "—"
@@ -648,6 +848,9 @@ class SpecimenView:
             self.tmax.param.trigger("value")
         finally:
             self._updating = False
+        interp = self.s.interpretation
+        self.flag_btn.disabled = interp is None
+        self.flag_btn.name = self.FLAG_GOOD if interp is not None and interp.quality == "b" else self.FLAG_BAD
 
     def _fill_header(self, spec):
         items = [f"<b>{spec.name}</b>",
@@ -656,40 +859,75 @@ class SpecimenView:
                  f'<span style="{MUTED_STYLE}">B<sub>lab</sub> {spec.blab_uT:.0f} µT</span>',
                  f'<span style="{MUTED_STYLE}">{spec.arai.n} Arai points</span>']
         if spec.arai.dropped:
+            n = len(spec.arai.dropped)
             items.append(f'<span style="color:{FAIL_COLOR}" title="'
-                         f'{"; ".join(spec.arai.dropped)}">{len(spec.arai.dropped)} note(s)</span>')
+                         f'{html.escape("; ".join(spec.arai.dropped), quote=True)}">{n} '
+                         f'note{"s" if n != 1 else ""} on the steps</span>')
+        # where the interpretation came from; for a published one changed since, what was published
+        origin = self.s.provenance()
+        self.revert_btn.visible = origin.get("kind") == "edited" and self.s.stored_bounds() is not None
+        if origin.get("kind") == "edited":
+            items.append(f'<span style="color:{WARN_COLOR}"><b>edited</b>: published as '
+                         f'{html.escape(origin["stored"])}</span>')
+        elif origin:
+            items.append(f'<span style="{MUTED_STYLE}">{html.escape(origin["text"])}</span>')
         self.header.object = kpi(items)
+
+    def _fill_notice(self):
+        if self._pick is not None:
+            return
+        last = self.s.last_edit
+        if last and last.split(":", 1)[0] in (self.s.specimen, "undone", "redone"):
+            self.notice.object = (f'<div style="{MUTED_STYLE};white-space:nowrap;overflow:hidden;'
+                                  f'text-overflow:ellipsis" title="{html.escape(last, quote=True)}">'
+                                  f'{html.escape(last)} · Ctrl+Z (⌘Z) undoes</div>')
+        else:
+            self.notice.object = ""
 
     def _fill_result(self, stats):
         res = self.s.result
         if res is None:
-            self.result.object = (f'<div style="{MUTED_STYLE}">No interpretation: click two '
-                                  f'steps on the Arai plot, or press Auto.</div>')
+            self.result.object = (f'<div style="{MUTED_STYLE}">No interpretation: drag across the Arai '
+                                  f'points to fit them, click two points, or press Auto.</div>')
             return
-        verdict = ("<span style='color:%s'><b>%s</b></span>" %
-                   (PASS_COLOR if res.passed else FAIL_COLOR,
-                    "passes " + self.s.data.criteria.name if res.passed
-                    else "fails " + self.s.data.criteria.name)) if res.passed is not None else ""
+        criteria = html.escape(self.s.criteria_label())
+        flagged = res.quality == "b"
+        if res.passed is None:
+            verdict = ""
+        elif flagged:
+            verdict = (f'<span style="{MUTED_STYLE}">{"passes" if res.passed else "fails"} '
+                       f'({criteria})</span>')
+        else:
+            verdict = ("<span style='color:%s'><b>%s</b></span>" %
+                       (PASS_COLOR if res.passed else FAIL_COLOR,
+                        f"{'passes' if res.passed else 'fails'} ({criteria})"))
         headline = [f"<b>{res.b_anc:.1f} ± {res.sigma:.1f} µT</b>" if np.isfinite(res.b_anc)
                     else "<b>no estimate</b>",
-                    f'<span style="{MUTED_STYLE}">uncorrected {res.b_anc_uncorrected:.1f} µT</span>'
-                    if res.corrected else "",
+                    f'<span style="color:{FAIL_COLOR}"><b>flagged bad by the analyst</b></span>'
+                    if flagged else "",
+                    verdict,
                     f'<span style="{MUTED_STYLE}">n = {stats["n"].text("{:.0f}")}</span>',
                     f'<span style="{MUTED_STYLE}">β {_stat_html(stats.get("beta"))}</span>',
                     f'<span style="{MUTED_STYLE}">FRAC {_stat_html(stats.get("FRAC"))}</span>',
                     f'<span style="{MUTED_STYLE}">k′ {_stat_html(stats.get("k_prime"))}</span>',
                     f'<span style="{MUTED_STYLE}">MAD {_stat_html(stats.get("MAD_Free"))}</span>',
                     f'<span style="{MUTED_STYLE}">DANG {_stat_html(stats.get("DANG"))}</span>',
-                    f'<span style="{MUTED_STYLE}">SCAT {_stat_html(stats.get("SCAT"))}</span>',
-                    verdict]
-        html = kpi([i for i in headline if i])
+                    f'<span style="{MUTED_STYLE}">SCAT {_stat_html(stats.get("SCAT"))}</span>']
+        out = kpi([i for i in headline if i])
+        lines = []
+        if res.corrected:
+            lines.append(f'<span style="{MUTED_STYLE}">uncorrected {res.b_anc_uncorrected:.1f} µT</span>')
         if res.failures:
-            html += (f'<div style="color:{FAIL_COLOR};font-size:0.85rem">fails: '
-                     f'{"; ".join(res.failures)}</div>')
-        applied = [f"{k} ×{c.factor:.3f}" for k, c in res.corrections.items() if c.applied]
+            lines.append(f'<span style="color:{FAIL_COLOR}">fails: {html.escape("; ".join(res.failures))}</span>')
+        applied = [f"{self.CORRECTION_NAMES.get(k, k)} ×{c.factor:.3f}" for k, c in res.corrections.items()
+                   if c.applied]
         if applied:
-            html += f'<div style="{MUTED_STYLE}">corrections: {", ".join(applied)}</div>'
-        self.result.object = html
+            lines.append(f'<span style="{MUTED_STYLE}">corrections: {", ".join(applied)}</span>')
+        if lines:
+            out += f'<div style="font-size:0.85rem">{" · ".join(lines)}</div>'
+        self.result.object = out
+
+    CORRECTION_NAMES = {"anisotropy": "anisotropy", "nlt": "non-linear TRM", "cooling_rate": "cooling rate"}
 
     # ----- layout -----------------------------------------------------------
     def sidebar(self):
@@ -698,33 +936,27 @@ class SpecimenView:
             pn.Row(self.prev_btn, self.chooser, self.next_btn),
             pn.Row(self.tmin, self.tmax),
             pn.Row(self.auto_btn, self.clear_btn, self.flag_btn),
-            pn.Row(self.copy_level, self.copy_btn),
+            pn.Row(self.copy_level, self.copy_btn), self.copy_msg,
             pn.Row(self.normalize, self.show_checks, stylesheets=[CHECKBOX_CSS]),
-            pn.pane.HTML(f'<div style="{SECTION_STYLE}">Steps</div>'),
-            self.steps, self.flag_step, self.step_help, self.notes,
-            self.hotkeys, sizing_mode="stretch_width")
+            pn.Row(pn.pane.HTML(f'<div style="{SECTION_STYLE}">Steps</div>', align="center"),
+                   pn.layout.HSpacer(), self.flag_step, sizing_mode="stretch_width"),
+            self.notes, self.steps_probe, self.steps, self.step_help,
+            sizing_mode="stretch_width")
 
     def main(self):
-        """The Arai plot, and the four companions as one 2 x 2 block beside it.
+        """The specimen and its result, then the Arai plot with the four companions as one 2 x 2 block beside it.
 
-        The block is one flex item with a width of its own, rather than four
-        figures in a column -- which is what a plain Row gave, a thousand pixels
-        of companions against five hundred of Arai plot, three of them below the
-        fold.
-
-        Together they need about 910 px, which is what a 1440-wide laptop has
-        left beside the side column. Narrower than that and the pane scrolls
-        horizontally: Bokeh sizes each container to its content and writes the
-        result in pixels, so a flex box inside it never re-measures and CSS
-        wrapping does not fire. The three things that do adapt are the drag
-        handle between the columns, the handle under the figures (which scales
-        the block with the Arai plot) and the browser's own zoom.
+        The result comes first so that it is in view whatever the window: the figures are fitted to
+        what the pane and the window leave below it (:meth:`best_frame`), the companions beside the
+        Arai plot where the width allows it and below it otherwise. The handle under the figures sizes
+        them by hand; a double click on it fits them again.
         """
         figures = pn.FlexBox(self.arai.fig, self.companions, flex_wrap="wrap",
                              align_items="flex-start", gap=f"{self.COMPANION_GAP}px",
                              styles={"width": "100%", "min-width": "0"})
-        return pn.Column(self.header, figures, self.plot_size, self.result, self.code.panel(),
-                         sizing_mode="stretch_width",
+        top = pn.Row(self.header, self.revert_btn, sizing_mode="stretch_width")
+        return pn.Column(top, self.result, self.notice, self.probe, figures, self.plot_size,
+                         self.code.panel(), sizing_mode="stretch_width",
                          styles={"min-width": "0", "align-self": "stretch"})
 
 
@@ -734,9 +966,19 @@ class SpecimenView:
 class InterpretationsView(LazyView):
     """Every interpretation in the study, with bulk actions."""
 
-    COLUMNS = ["specimen", "sample", "site", "Tmin", "Tmax", "n", "B (µT)", "± µT",
-               "uncorrected", "β", "FRAC", "k′", "MAD", "DANG", "SCAT", "corrections",
-               "quality", "verdict", "why"]
+    #: what a review reads first comes first: the result, its verdict and why, and where it came from;
+    #: the statistics after
+    COLUMNS = ["specimen", "B (µT)", "± µT", "verdict", "why", "flag", "origin", "Tmin", "Tmax", "n",
+               "β", "FRAC", "k′", "MAD", "DANG", "SCAT", "uncorrected", "corrections", "sample", "site"]
+    WIDTHS = {"why": 240, "origin": 130}
+    #: where each interpretation came from, in the table's few words (Session.provenance kinds)
+    ORIGIN_SHORT = {"published": "published", "edited": "published, edited", "auto": "auto",
+                    "analyst": "analyst", "session": "session", "file": ".redo file"}
+    VERDICT_FORMAT = ('<span style="font-weight:<%= value === \'fail\' ? 700 : 400 %>;color:'
+                      '<%= value === \'pass\' ? \'' + PASS_COLOR + '\' : value === \'fail\' ? \''
+                      + FAIL_COLOR + '\' : \'' + NA_COLOR + '\' %>"><%= value %></span>')
+    ORIGIN_FORMAT = ('<span style="color:<%= value.indexOf(\'edited\') >= 0 ? \'' + WARN_COLOR + '\' : \'#374151\' %>;'
+                     'font-weight:<%= value.indexOf(\'edited\') >= 0 ? 600 : 400 %>"><%= value %></span>')
 
     def __init__(self, session: Session):
         super().__init__()
@@ -745,10 +987,16 @@ class InterpretationsView(LazyView):
         self.table = pn.widgets.Tabulator(
             pd.DataFrame(columns=self.COLUMNS), pagination="local", page_size=25,
             header_filters=True, show_index=False, disabled=True, selectable="checkbox",
-            sizing_mode="stretch_width", height=560, theme="simple",
+            sizing_mode="stretch_width", height=560, theme="simple", frozen_columns=["specimen"],
+            widths=self.WIDTHS,
+            formatters={"verdict": HTMLTemplateFormatter(template=self.VERDICT_FORMAT),
+                        "origin": HTMLTemplateFormatter(template=self.ORIGIN_FORMAT)},
             stylesheets=[TABLE_ROW_CSS, STATS_TABLE_CSS])
+        self.probe = PlotRoom(room_below=72, least_height=self.MIN_ROWS * self.ROW_PX + self.TABLE_CHROME)
+        self.probe.on_size(self._on_room)
         self.goto_btn = pn.widgets.Button(name="Go to specimen", button_type="primary", width=150)
-        self.flag_btn = pn.widgets.Button(name="Flag good/bad", button_type="warning", width=140)
+        self.flag_btn = pn.widgets.Button(name="Flag interpretations bad", button_type="warning", width=200)
+        self.unflag_btn = pn.widgets.Button(name="Flag interpretations good", width=200)
         self.delete_btn = pn.widgets.Button(name="Delete", button_type="danger", width=110)
         self.auto_btn = pn.widgets.Button(name=self.AUTO_ALL, button_type="primary", width=180)
         self.auto_selected = pn.widgets.Button(name=self.AUTO_SELECTED, width=200)
@@ -759,7 +1007,8 @@ class InterpretationsView(LazyView):
         self.message = pn.pane.HTML("", sizing_mode="stretch_width")
         self.summary = pn.pane.HTML("", sizing_mode="stretch_width")
         self.goto_btn.on_click(self._goto)
-        self.flag_btn.on_click(self._flag)
+        self.flag_btn.on_click(lambda e: self._flag("b"))
+        self.unflag_btn.on_click(lambda e: self._flag("g"))
         self.delete_btn.on_click(self._delete)
         self.auto_btn.on_click(lambda e: self._auto(None))
         self.auto_selected.on_click(lambda e: self._auto(self._selected()))
@@ -780,13 +1029,34 @@ class InterpretationsView(LazyView):
             if self.on_goto:
                 self.on_goto()
 
-    def _flag(self, event=None):
-        for name in self._selected():
-            self.s.toggle_quality(name)
+    def _flag(self, quality: str):
+        names = self._selected()
+        if not names:
+            self.message.object = f'<div style="{MUTED_STYLE}">check the interpretations to flag first</div>'
+            return
+        n = self.s.set_quality(names, quality)
+        word = "bad" if quality == "b" else "good"
+        self.message.object = (f'<div style="{MUTED_STYLE}">{n} interpretation{"s" if n != 1 else ""} flagged '
+                               f'{word}' + (f'; {len(names) - n} already were' if n < len(names) else "")
+                               + ' (Undo takes it back)</div>')
 
     def _delete(self, event=None):
-        for name in self._selected():
-            self.s.delete_interpretation(name)
+        names = self._selected()
+        if not names:
+            self.message.object = f'<div style="{MUTED_STYLE}">check the interpretations to delete first</div>'
+            return
+        n = self.s.delete_interpretations(names)
+        self.message.object = (f'<div style="{MUTED_STYLE}">{n} interpretation{"s" if n != 1 else ""} deleted '
+                               f'(Undo takes {"them" if n != 1 else "it"} back)</div>')
+
+    #: rows a page holds at the least, and the height of a row and of the table's header and footer
+    MIN_ROWS, ROW_PX, TABLE_CHROME = 10, 29, 96
+
+    def _on_room(self, width: int, height: int) -> None:
+        """Page the table to the room the window leaves below its top."""
+        rows = max(self.MIN_ROWS, (height - self.TABLE_CHROME) // self.ROW_PX)
+        if self.table.page_size != rows or abs((self.table.height or 0) - height) > 4:
+            self.table.param.update(page_size=rows, height=height)
 
     AUTO_ALL, AUTO_SELECTED = "Auto-interpret all", "Auto-interpret selected"
     #: how the confirmation names where the interpretations it would replace came from
@@ -854,6 +1124,7 @@ class InterpretationsView(LazyView):
         self.progress.visible = True
         self.message.object = f'<div style="{MUTED_STYLE}">interpreting {len(targets)} specimens…</div>'
         doc = pn.state.curdoc
+        edit = self.s.begin_edit(targets, "auto-interpretation")
 
         def worker():
             def report(fraction, name):
@@ -869,6 +1140,8 @@ class InterpretationsView(LazyView):
             out = self.s.data.auto_interpret_all(specimens=targets, progress=report, replace=replace)
 
             def done():
+                self.s.end_edit(edit, f"auto-interpretation of {len(targets)} specimen"
+                                      f"{'s' if len(targets) != 1 else ''}")
                 self.s._changed()
                 self.progress.visible = False
                 made = [n for n, interp in out.items() if interp is not None]
@@ -876,7 +1149,7 @@ class InterpretationsView(LazyView):
                              and self.s.data.result(n).passed)
                 self.message.object = (
                     f'<div style="{MUTED_STYLE}">interpreted {len(made)} of {len(out)} specimens; '
-                    f'{passed} pass {self.s.data.criteria.name}'
+                    f'{passed} pass {html.escape(self.s.criteria_label())}'
                     + (f"; {kept} already interpreted were kept" if kept else "") + "</div>")
                 self.redraw()
             if doc is not None and getattr(doc, "session_context", None) is not None:
@@ -894,10 +1167,15 @@ class InterpretationsView(LazyView):
         rows = []
         for res in self.s.data.results():
             stats = res.stats
+            interp = self.s.data.interpretations.get(res.specimen)
+            spec = self.s.data.specimens.get(res.specimen)
+            nrm_low = (interp is not None and interp.imin == 0 and spec is not None and spec.arai is not None
+                       and spec.arai.steps and spec.arai.steps[0] == "NRM")
             rows.append({
                 "specimen": res.specimen, "sample": res.sample, "site": res.site,
-                "Tmin": round(res.tmin - pint.KELVIN_OFFSET),
-                "Tmax": round(res.tmax - pint.KELVIN_OFFSET),
+                "origin": self.ORIGIN_SHORT.get(self.s.provenance(res.specimen).get("kind"), ""),
+                "Tmin": "NRM" if nrm_low else str(round(res.tmin - pint.KELVIN_OFFSET)),
+                "Tmax": str(round(res.tmax - pint.KELVIN_OFFSET)),
                 "n": int(float(stats["n"])) if stats.get("n") else 0,
                 "B (µT)": round(res.b_anc, 1) if np.isfinite(res.b_anc) else None,
                 "± µT": round(res.sigma, 1) if np.isfinite(res.sigma) else None,
@@ -907,14 +1185,15 @@ class InterpretationsView(LazyView):
                 "k′": _round(stats.get("k_prime"), 3), "MAD": _round(stats.get("MAD_Free"), 1),
                 "DANG": _round(stats.get("DANG"), 1),
                 "SCAT": stats["SCAT"].text() if stats.get("SCAT") else "n/a",
-                "corrections": ", ".join(k for k, c in res.corrections.items() if c.applied),
-                "quality": res.quality,
+                "corrections": ", ".join(SpecimenView.CORRECTION_NAMES.get(k, k)
+                                         for k, c in res.corrections.items() if c.applied),
+                "flag": "bad" if res.quality == "b" else "good",
                 "verdict": "pass" if res.passed else ("fail" if res.passed is False else "—"),
                 "why": "; ".join(res.failures)[:120]})
         frame = pd.DataFrame(rows, columns=self.COLUMNS)
         self.table.value = frame
         accepted = sum(1 for r in self.s.data.results() if self.s.data.is_accepted(r))
-        verdicts = (f'{accepted} accepted under {html.escape(self.s.data.criteria.name)}'
+        verdicts = (f'{accepted} accepted under {html.escape(self.s.criteria_label())}'
                     if self.s.data.criteria.at("specimen") else
                     f'{accepted} not flagged bad; no specimen criteria are applied, so none has a verdict')
         self.summary.object = kpi([
@@ -925,7 +1204,7 @@ class InterpretationsView(LazyView):
 
     def panel(self):
         return pn.Column(self.summary,
-                         pn.FlexBox(self.goto_btn, self.flag_btn, self.delete_btn,
+                         pn.FlexBox(self.goto_btn, self.flag_btn, self.unflag_btn, self.delete_btn,
                                     self.auto_selected, self.auto_btn,
                                     stylesheets=[BUTTON_GROUP_CSS]),
                          pn.FlexBox(self.replace_existing,
@@ -934,14 +1213,17 @@ class InterpretationsView(LazyView):
                                                  f'interprets only the specimens that have none.</div>',
                                                  styles={"flex": "1 1 300px", "min-width": "0"}),
                                     stylesheets=[CHECKBOX_CSS]),
-                         self.progress, self.message, self.table,
+                         self.progress, self.message, self.probe, self.table,
                          sizing_mode="stretch_width")
 
     def sidebar(self):
         return pn.Column(pn.pane.HTML(f'<div style="{SECTION_STYLE}">Interpretations</div>'),
                          pn.pane.HTML(f'<div style="{MUTED_STYLE}">Filter with the boxes in the '
                                       f'table header. Check rows to go to a specimen, flag it, '
-                                      f'delete it or re-interpret it.</div>'),
+                                      f'delete it or re-interpret it. <i>origin</i> says where each '
+                                      f'interpretation came from; <i>published, edited</i> marks a '
+                                      f'published one changed in this application (the Specimen tab '
+                                      f'shows what was published, and can revert it).</div>'),
                          self.summary, sizing_mode="stretch_width")
 
 
@@ -1004,6 +1286,12 @@ class CriteriaView(LazyView):
         self.ziggie = pn.widgets.Checkbox(
             name=f"add Ziggie ≤ {ps.ZIGGIE_CRITERION} (Tully & Paterson, 2025)", value=False)
         self.ziggie.link(session, value="add_ziggie")
+        self.untested = pn.widgets.Checkbox(name="treat missing checks as not tested", value=False)
+        self.untested.link(session, value="missing_checks_untested")
+        session.param.watch(lambda e: setattr(self.untested, "value", e.new), "missing_checks_untested")
+        self.untested_note = pn.pane.HTML("", sizing_mode="stretch_width", margin=(0, 10, 4, 10))
+        self.untested_box = pn.Column(pn.Row(self.untested, stylesheets=[CHECKBOX_CSS]), self.untested_note,
+                                      visible=False, sizing_mode="stretch_width")
         self.search = pn.widgets.TextInput(name="Search statistics", placeholder="frac, tail, k′…",
                                            sizing_mode="stretch_width")
         self.search.param.watch(lambda e: self.redraw(), "value")
@@ -1019,6 +1307,7 @@ class CriteriaView(LazyView):
         self.editor = pn.widgets.Tabulator(
             pd.DataFrame(columns=self.EDIT_COLUMNS + ["key"]), show_index=False, height=250,
             sizing_mode="stretch_width", theme="simple", hidden_columns=["key"],
+            configuration={"columnDefaults": {"headerSort": False}},
             layout="fit_columns", widths={"level": 76, "statistic": 110, "test": 56,
                                           "value": 72, "on": 44},
             editors={"level": None, "statistic": None,
@@ -1133,6 +1422,23 @@ class CriteriaView(LazyView):
         self.add_value.value = ""
         self._apply_rows()
 
+    def _fill_untested(self) -> None:
+        """The option for missing checks, shown with a set that counts a missing check as failing."""
+        applies = self.s.rule_applies
+        self.untested_box.visible = applies
+        if not applies:
+            return
+        name = html.escape(self.s.data.criteria.name)
+        if self.s.missing_checks_untested:
+            state = (f"On: a check criterion with no check to test (no tail checks in an IZZI experiment, for "
+                     f"instance) is reported as not tested, and the verdict rests on the other criteria. The "
+                     f"criteria written to criteria.txt and Show code record it.")
+        else:
+            state = (f"{name} counts a check criterion with no check to test as failed, as Paterson et al. "
+                     f"(2014, p. 1182) apply it: a specimen without tail checks, for instance, fails the tail "
+                     f"check criteria. Tick to report such criteria as not tested instead.")
+        self.untested_note.object = f'<div style="{MUTED_STYLE}">{state}</div>'
+
     def _criteria_statement(self, criteria) -> str:
         """Where the active criteria come from, in one plain statement."""
         if criteria.is_empty:
@@ -1171,6 +1477,19 @@ class CriteriaView(LazyView):
                 f'description.</div>')
 
     # ----- the table --------------------------------------------------------
+    #: the units the catalog gives in ASCII, as the rest of the application writes them
+    UNITS = {"uT": "µT", "K": "°C"}
+
+    @staticmethod
+    def _shown(spec, stat) -> str:
+        """A statistic's value as the table and the detail show it: temperatures in °C, as everywhere else."""
+        if not stat.is_value:
+            return stat.text()
+        if spec.units == "K":
+            celsius = float(stat) - pint.KELVIN_OFFSET
+            return "NRM" if abs(celsius) < 0.5 else f"{celsius:.0f}"
+        return stat.rounded(spec.decimals)
+
     def _frame(self, stats, verdict) -> pd.DataFrame:
         query = (self.search.value or "").strip().lower()
         wanted = set(self.category.value)
@@ -1189,8 +1508,8 @@ class CriteriaView(LazyView):
             stat = stats[key]
             rows.append({
                 "statistic": spec.label,
-                "value": stat.rounded(spec.decimals) if stat.is_value else stat.text(),
-                "units": spec.units,
+                "value": self._shown(spec, stat),
+                "units": self.UNITS.get(spec.units, spec.units),
                 "criterion": rule["criterion"] if rule else "",
                 "verdict": "" if rule is None else (
                     "pass" if rule["pass"] is True else
@@ -1212,6 +1531,7 @@ class CriteriaView(LazyView):
         if self.preset.value != self.s.criteria_name and self.s.criteria_name in options:
             self.preset.value = self.s.criteria_name
         self.criteria_info.object = self._criteria_statement(criteria)
+        self._fill_untested()
         self._fill_editor()
         if self.quality.value != self.s.data.criteria_set_quality:
             self.quality.value = self.s.data.criteria_set_quality
@@ -1231,17 +1551,19 @@ class CriteriaView(LazyView):
         self.code.set(lines)
 
     def _fill_summary(self, frame, verdict):
-        tested = frame[frame["verdict"] != ""]
+        untested = int((frame["verdict"] == "not tested").sum())
+        tested = frame[frame["verdict"].isin(["pass", "fail"])]
         failed = list(tested[tested["verdict"] == "fail"]["statistic"])
         passed = int((tested["verdict"] == "pass").sum())
-        if not len(tested):
+        if not len(tested) and not untested:
             note = f'<span style="{MUTED_STYLE}">this set tests none of these</span>'
         elif failed:
             note = (f'<span style="color:{FAIL_COLOR}">fails {", ".join(failed)}</span>')
         else:
             note = f'<span style="color:{PASS_COLOR}">passes every criterion</span>'
         self.summary.object = kpi([f"<b>{len(frame)}</b> statistics",
-                                   f"<b>{passed}</b> of {len(tested)} criteria met", note])
+                                   f"<b>{passed}</b> of {len(tested)} criteria met", note]
+                                  + ([f'<span style="{MUTED_STYLE}">{untested} not tested</span>'] if untested else []))
 
     # ----- the selected statistic ------------------------------------------
     def _show_detail(self):
@@ -1268,7 +1590,8 @@ class CriteriaView(LazyView):
             bits.append(f'<div style="font-family:ui-monospace,Menlo,monospace;'
                         f'background:#f6f7f9;padding:6px 8px;margin:6px 0;'
                         f'border-radius:4px">{spec.equation}</div>')
-        value = (f"{stat.rounded(spec.decimals)}{(' ' + spec.units) if spec.units else ''}"
+        units = self.UNITS.get(spec.units, spec.units)
+        value = (f"{self._shown(spec, stat)}{(' ' + units) if units and self._shown(spec, stat) != 'NRM' else ''}"
                  if stat is not None and stat.is_value else
                  f'<span style="color:{NA_COLOR}">{stat.text()} — {stat.reason}</span>'
                  if stat is not None else "—")
@@ -1284,7 +1607,7 @@ class CriteriaView(LazyView):
 
     def sidebar(self):
         return pn.Column(pn.pane.HTML(f'<div style="{SECTION_STYLE}">Criteria</div>'),
-                         self.preset, self.criteria_info,
+                         self.preset, self.criteria_info, self.untested_box,
                          pn.pane.HTML(f'<div style="{SECTION_STYLE}">Thresholds</div>'
                                       f'<div style="{MUTED_STYLE}">Edit a value or test, or clear '
                                       f'"on" to switch a threshold off. Sample and site '
@@ -1635,7 +1958,8 @@ class GroupView(LazyView):
         self.s = session
         self.level = pn.widgets.RadioButtonGroup(name="level", options=["sample", "site",
                                                                         "location"],
-                                                 value="site", button_type="primary")
+                                                 value="site", button_type="default",
+                                                 stylesheets=[BUTTON_GROUP_CSS])
         self.only_accepted = pn.widgets.Checkbox(name="accepted specimens only", value=True)
         self.corrected_only = pn.widgets.Checkbox(name="corrected specimens only", value=False)
         self.weighted = pn.widgets.Checkbox(name="weighted by 1/σ²", value=False)
@@ -1646,6 +1970,8 @@ class GroupView(LazyView):
         self._interpretations = (None, [])     # the interpretations file the code reads, as last checked
         self._frame = pd.DataFrame()             # the means the table shows
         self.plot = IntensityGroupPlot(520, 300)
+        self.probe = PlotRoom(least_height=self.PLOT_HEIGHT)
+        self.probe.on_size(self._on_room)
         # the figure is only in the page while it has specimens to show and its tab is shown: drawn
         # empty (a study with no interpretations yet) it gets no ranges, and the browser re-renders
         # it without end
@@ -1687,6 +2013,12 @@ class GroupView(LazyView):
                                               "n_specimens": "N specimens",
                                               "sites_left_out": "sites failing the site criteria",
                                               "corrected": "corrected"})
+            if "passed" in display:
+                display["passed"] = display["passed"].map(
+                    lambda v: "pass" if v is True or v == True else ("fail" if v is False or v == False  # noqa: E712
+                                                                     else "—"))
+            if "failures" in display:
+                display["failures"] = display["failures"].map(lambda v: v if isinstance(v, str) else "")
             self.table.value = display.drop(columns=["specimens", "samples", "n_accepted", "n_sites",
                                                      "passed", "failures"] if level == "location" else
                                             ["specimens", "samples", "n_accepted"], errors="ignore")
@@ -1703,19 +2035,31 @@ class GroupView(LazyView):
                        f'(N = sites), the sites that '
                        + ("pass the site criteria" if criteria.site else "have a mean")
                        + '; no criteria are applied to a location</span>')
+        elif criteria.is_empty:
+            verdict = (f'<span style="{MUTED_STYLE}">no criteria are applied: no {level} is rejected '
+                       f'by criteria</span>')
         elif not criteria.site:
-            verdict = (f'<span style="{MUTED_STYLE}">{criteria.name} sets no site-level '
-                       f'criteria</span>')
+            verdict = (f'<span style="{MUTED_STYLE}">the criteria ({html.escape(criteria.name)}) have no '
+                       f'site-level thresholds</span>')
         else:
             passed = int((frame["passed"] == True).sum()) if len(frame) and "passed" in frame else 0
             verdict = (f'<span style="{MUTED_STYLE}">{passed} of {len(frame)} pass '
                        f'{criteria.name}: {", ".join(c.describe() for c in criteria.site)}</span>')
         averaged = int(frame["n_specimens" if level == "location" else "n"].sum()) if len(frame) else 0
         self.summary.object = kpi([
-            f"<b>{len(frame)}</b> {level}s", verdict,
+            f"<b>{len(frame)}</b> {level}{'s' if len(frame) != 1 else ''}", verdict,
             f'<span style="{MUTED_STYLE}">{averaged} specimens averaged</span>'])
         self._fill_code()
         self._redraw_plot()
+
+    #: the group plot's frame height, and its smallest width
+    PLOT_HEIGHT, PLOT_MIN_WIDTH = 300, 360
+
+    def _on_room(self, width: int, height: int) -> None:
+        """Stretch the plot across the pane."""
+        frame = max(self.PLOT_MIN_WIDTH, width - IntensityGroupPlot.CHROME_W - 12)
+        if frame != self.plot.fig.frame_width:
+            self.plot.set_size(frame, self.PLOT_HEIGHT)
 
     def _fill_code(self, recheck: bool = True) -> None:
         if self.s.data is None:
@@ -1779,7 +2123,7 @@ class GroupView(LazyView):
                          self.group, self.members, sizing_mode="stretch_width")
 
     def panel(self):
-        return pn.Column(self.summary, self.plot_holder, self.table, self.code.panel(),
+        return pn.Column(self.summary, self.probe, self.plot_holder, self.table, self.code.panel(),
                          sizing_mode="stretch_width")
 
 
@@ -1849,7 +2193,8 @@ folder.
                                             pagination="local", page_size=12, height=360,
                                             sizing_mode="stretch_width", theme="simple")
         self.which = pn.widgets.RadioButtonGroup(options=["specimens", "sites", "criteria"],
-                                                 value="specimens", button_type="primary")
+                                                 value="specimens", button_type="default",
+                                                 stylesheets=[BUTTON_GROUP_CSS])
         self.which.param.watch(lambda e: self._preview(), "value")
         self.report = pn.pane.HTML("", sizing_mode="stretch_width")
         self.quality_note = pn.pane.HTML("", sizing_mode="stretch_width")
@@ -1916,13 +2261,13 @@ folder.
                     f'(set on the Criteria tab).</div>')
         rejected = data.criteria_rejections(only_accepted=self.only_accepted.value)
         if not rejected:
-            return (f'<div style="{MUTED_STYLE}">Every interpretation written passes '
-                    f'{html.escape(criteria.name)}.</div>')
+            return (f'<div style="{MUTED_STYLE}">Every interpretation written passes the criteria '
+                    f'({html.escape(self.s.criteria_label())}).</div>')
         names = ", ".join(name for name, _ in rejected[:5]) + (", …" if len(rejected) > 5 else "")
         return (f'<div style="color:{FAIL_COLOR}"><b>{len(rejected)} specimen'
                 f'{"s" if len(rejected) != 1 else ""} will be written with result_quality \'b\' '
                 f'because {"they fail" if len(rejected) != 1 else "it fails"} the criteria '
-                f'({html.escape(criteria.name)}):</b> {html.escape(names)}. The failed criteria are '
+                f'({html.escape(self.s.criteria_label())}):</b> {html.escape(names)}. The failed criteria are '
                 f'written in description. This is set on the Criteria tab.</div>')
 
     def _show_messages(self):
@@ -1937,6 +2282,19 @@ folder.
                 if len(warnings) > 200 else "")
         self.messages.object = "".join(f'<div style="{MUTED_STYLE}">{html.escape(w)}</div>'
                                        for w in shown) + more
+
+    _validation = None          # (session version, failures added, failures already there) of the last Validate
+
+    def _validation_note(self) -> str:
+        """What the last validation said about this export, or that there has been none since the last edit."""
+        last = self._validation
+        if last is None or last[0] != self.s.version:
+            return "Not validated since the last change: Validate shows whether the export adds failures."
+        _, added, kept = last
+        if added:
+            return f"Validation: the export adds {added} failure{'s' if added != 1 else ''} (listed below)."
+        return (f"Validation: the export adds no failures"
+                + (f" ({kept} already in the study's tables)." if kept else "."))
 
     def _reset_confirmation(self):
         self._confirm_in_place = False
@@ -1988,6 +2346,7 @@ folder.
             self._reset_confirmation()
             self.message.object = ""
             note = self._in_place_note().replace("<b>", "**").replace("</b>", "**") if own_tables else ""
+            note = f"{note} {self._validation_note()}".strip()
             self.questions.ask(groups, lambda choices: self._write_tables(settings, choices, in_copy, source),
                                note=note, danger=own_tables)
             return
@@ -1995,13 +2354,18 @@ folder.
             # the study's own tables are about to be replaced: say so once, and ask
             self._confirm_in_place = True
             self.export_btn.name, self.export_btn.button_type = "Confirm: replace the tables", "danger"
-            self.message.object = f'<div style="color:{FAIL_COLOR}">{self._in_place_note()} Click again to write.</div>'
+            self.message.object = (f'<div style="color:{FAIL_COLOR}">{self._in_place_note()} '
+                                   f'{self._validation_note()} Click again to write.</div>')
             return
         self._reset_confirmation()
         self._write_tables(settings, {}, in_copy, source)
 
     def _write_tables(self, settings: dict, choices: dict, in_copy: bool, source: str) -> None:
         n_before = len(self.s.data.warnings)
+        try:
+            tables_before = self.s.validate_output()       # to tell what the export adds from what was there
+        except Exception:
+            tables_before = None
         try:
             written = self.s.export_tables(write_measurements=self.measurements.value, choices=choices,
                                            **settings)
@@ -2033,7 +2397,7 @@ folder.
                f'session saved with them' if script else "")
             + "".join(f"<br>{html.escape(w)}" for w in news) + "</div>")
         self._show_messages()
-        self._validate()
+        self._validate(before=tables_before)
 
     def _export_code(self) -> str:
         """The script that writes this export's intensity rows from the study's tables, beside them.
@@ -2051,37 +2415,65 @@ folder.
                                       self.weighted.value, path, why)
         return code.script(lines, app=APP_NAME, what="these tables")
 
-    def _validate(self, event=None):
-        try:
-            report = self.s.validate_output()
-        except Exception as exc:
-            self.report.object = f'<div style="color:{FAIL_COLOR}">{exc}</div>'
-            return
+    @staticmethod
+    def _cells_html(items, limit: int = 6) -> str:
+        """The first failing cells, so the analyst can go to the cell rather than the table."""
         rows = []
-        for table, failure in sorted(report.items()):
-            if failure is None:
-                rows.append(f'<div style="color:{PASS_COLOR}">✓ {table}</div>')
-                continue
-            detail = []
-            if failure["missing_cols"]:
-                detail.append("missing columns: " + ", ".join(failure["missing_cols"]))
-            if failure["bad_rows"]:
-                detail.append(f'{len(failure["bad_rows"])} bad rows')
-            cells = failure["failing_items"]
-            if cells:
-                detail.append(f"{len(cells)} failing cells")
-            rows.append(f'<div style="color:{FAIL_COLOR}">✗ {table}: '
-                        f'{"; ".join(detail) or "see the validator"}</div>')
-            # cell-level, so the analyst can go to the cell rather than the table
-            for cell in cells[:6]:
-                where = f'{cell["row"]} · {cell["column"]}' if cell["row"] else cell["column"]
-                rows.append(f'<div style="{MUTED_STYLE};padding-left:16px">{where}: '
-                            f'{_clip(cell["problem"], 160)}</div>')
-            if len(cells) > 6:
-                rows.append(f'<div style="{MUTED_STYLE};padding-left:16px">'
-                            f'… and {len(cells) - 6} more</div>')
-        self.report.object = "".join(rows) or (
-            f'<div style="{MUTED_STYLE}">nothing to check yet: write the tables first</div>')
+        for cell in items[:limit]:
+            where = f'{html.escape(str(cell["row"]))} · {html.escape(str(cell["column"]))}' if cell["row"] \
+                else html.escape(str(cell["column"]))
+            rows.append(f'<div style="{MUTED_STYLE};padding-left:16px">{where}: '
+                        f'{html.escape(_clip(str(cell["problem"]), 160))}</div>')
+        if len(items) > limit:
+            rows.append(f'<div style="{MUTED_STYLE};padding-left:16px">… and {len(items) - limit} more</div>')
+        return "".join(rows)
+
+    def _validate(self, event=None, before: Optional[dict] = None):
+        """MagIC's validator on the tables, the failures this export adds apart from those already there.
+
+        Before an export (the button) the tables the export would write are validated in a temporary
+        folder beside the study's tables as they are; after one, the tables written beside those they
+        replaced (``before``).
+        """
+        written = before is not None
+        try:
+            if written:
+                after = self.s.validate_output()
+            else:
+                reports = self.s.validate_export(write_measurements=self.measurements.value,
+                                                 **self._export_settings())
+                before, after = reports["before"], reports["after"]
+        except Exception as exc:
+            self.report.object = f'<div style="color:{FAIL_COLOR}">{html.escape(str(exc))}</div>'
+            return
+        if not after:
+            self.report.object = f'<div style="{MUTED_STYLE}">nothing to check: no MagIC tables</div>'
+            return
+        diff = self.s.validation_difference(before, after)
+        added, kept = diff["added"], diff["kept"]
+        n_added = sum(len(v) for v in added.values())
+        n_kept = sum(len(v) for v in kept.values())
+        this = "This export added" if written else "This export would add"
+        if n_added:
+            head = (f'<div style="color:{FAIL_COLOR}"><b>✗ {this} {n_added} failure{"s" if n_added != 1 else ""}'
+                    f'</b> that the study\'s tables did not have:</div>')
+            body = "".join(f'<div style="color:{FAIL_COLOR};padding-left:8px">{table}: {len(items)}</div>'
+                           + self._cells_html(items) for table, items in added.items())
+        else:
+            head = (f'<div style="color:{PASS_COLOR}"><b>✓ {this} no failures.</b></div>')
+            body = ""
+        passing = [t for t, failure in sorted(after.items()) if failure is None]
+        if passing:
+            body += f'<div style="{MUTED_STYLE}">pass: {", ".join(passing)}</div>'
+        if n_kept:
+            listed = "".join(f'<div style="padding-left:8px">{table}: {len(items)}</div>' + self._cells_html(items)
+                             for table, items in kept.items())
+            body += (f'<details style="margin-top:4px"><summary style="{MUTED_STYLE}">{n_kept} failure'
+                     f'{"s" if n_kept != 1 else ""} already in the study\'s tables (written as they are) — '
+                     f'{", ".join(f"{t} {len(v)}" for t, v in kept.items())}</summary>'
+                     f'<div style="{MUTED_STYLE}">{listed}</div></details>')
+        self.report.object = head + body
+        self._validation = (self.s.version, n_added, n_kept)
 
     def _session_options(self) -> dict:
         """What *Load session* offers: the export's session and every saved one, newest first."""
