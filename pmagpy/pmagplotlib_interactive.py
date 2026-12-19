@@ -196,7 +196,9 @@ def fit_line_segment(fit, steps: pd.DataFrame, coord: int,
     """End points of a best-fit line (a fit dict, see the module's docstring) on a Zijderveld diagram.
 
     The line lies where ``pmag.fit_line_position`` puts it and spans the
-    fitted steps projected onto it (with the origin, for a line with the origin).
+    fitted steps projected onto it, and the origin too for a line with the
+    origin and for an anchored line (which is drawn from the origin out to
+    its steps).
 
     Returns:
         DataFrame with two rows (x, y_h, y_v) or None for plane fits. The
@@ -215,7 +217,7 @@ def fit_line_segment(fit, steps: pd.DataFrame, coord: int,
     centre, direction, along = pmag.fit_line_position(cartesian(fitted, coord, rotation_dec=rotation_dec),
                                                       fit_value(fit, "dir_dec") - rotation_dec,
                                                       fit_value(fit, "dir_inc"), fit_type)
-    if fit_type == "DE-BFL-O":
+    if fit_type in ("DE-BFL-O", "DE-BFL-A"):
         along = np.append(along, -centre @ direction)
     ends = centre + np.outer([along.min(), along.max()], direction)
     return pd.DataFrame({"x": ends[:, 0], "y_h": -ends[:, 1], "y_v": -ends[:, 2]})
