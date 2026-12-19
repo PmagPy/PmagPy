@@ -2167,10 +2167,13 @@ class DemagData:
     #   * new rows inherit the descriptive metadata (geology, ages, coordinates,
     #     names ...) of the rows they replace (``carry_metadata``), so a site
     #     keeps its lat/lon and lithology when its mean is rewritten;
-    #   * the app owns the directional results of every specimen/sample/site/
-    #     location it has measurements for: those rows are replaced, all other
-    #     rows (intensity results, other studies' entities) are kept
-    #     (``merge_results``).
+    #   * a row is replaced only when the analyst's work here replaces it
+    #     (``magic_project.plan_results``): the rows of fits they changed or
+    #     deleted, and rows this application wrote earlier for the same name,
+    #     component and coordinate system. Unchanged imported fits keep their
+    #     stored rows; published means, refits that differ and new means beside
+    #     published ones are questions whose default keeps the tables as they
+    #     are; rows that cannot be recomputed and rows of other kinds are kept.
     def produced_coords(self, level: str, coords) -> dict:
         """``{name: coordinate systems}`` an export in ``coords`` recomputes for each entity at ``level``.
 
