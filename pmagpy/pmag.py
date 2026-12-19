@@ -2974,8 +2974,9 @@ def tauV(T):
         
     Returns
     -------
-    t : eigenvalues for the given matrix (T)
-    V : eigenvectors for the given matrix (T)
+    t : eigenvalues for the given matrix (T), normalized by the absolute value
+        of its trace, in decreasing order (negative for a negative trace)
+    V : eigenvectors for the given matrix (T), in the order of t
         
     Examples 
     --------
@@ -2996,33 +2997,22 @@ def tauV(T):
          -0.567608562961462+0.09903218351161j ])])
     """
     t, V, tr = [], [], 0.
-    ind1, ind2, ind3 = 0, 1, 2
     evalues, evectmps = linalg.eig(T)
     # to make compatible with Numeric convention
     evectors = np.transpose(evectmps)
     for tau in evalues:
         tr += tau
-    if tr != 0:
-        for i in range(3):
-            evalues[i] = evalues[i] / tr
-    else:
+    if tr == 0:
         return t, V
-# sort evalues,evectors
-    t1, t2, t3 = 0., 0., 1.
-    for k in range(3):
-        if evalues[k] > t1:
-            t1, ind1 = evalues[k], k
-        if evalues[k] < t3:
-            t3, ind3 = evalues[k], k
-    for k in range(3):
-        if evalues[k] != t1 and evalues[k] != t3:
-            t2, ind2 = evalues[k], k
-    V.append(evectors[ind1])
-    V.append(evectors[ind2])
-    V.append(evectors[ind3])
-    t.append(t1)
-    t.append(t2)
-    t.append(t3)
+    # normalized by the absolute value of the trace, so that the order of the
+    # eigenvalues is that of the tensor: for a negative trace (a diamagnetic
+    # susceptibility) they stay negative, and the first is the largest (the
+    # least negative), as AGICO's Ax1
+    evalues = evalues / abs(tr)
+    # sort evalues, evectors in decreasing order
+    for k in sorted(range(3), key=lambda k: -np.real(evalues[k])):
+        t.append(evalues[k])
+        V.append(evectors[k])
     return t, V
 
 
@@ -7279,11 +7269,12 @@ def fit_susceptibility_tensor(chi, directions):
     Best-fit susceptibility anisotropy tensor of susceptibilities measured
     along known directions (the generalization of dok15_s to any positions).
 
-    The tensor is normalized to a trace of 1, and sigma is the standard
-    deviation of the normalized fit, sqrt(sum of squared residuals / nf) with
-    nf = n - 6, one scalar per position. For the fifteen positions of
-    ANISO_POSITIONS[15] this is dok15_s: s is its sbar, sigma its sigma and
-    trace / 3 its bulk susceptibility.
+    The tensor is normalized by the absolute value of its trace (a trace of
+    1, or of -1 for a diamagnetic specimen, whose tensor keeps its sign), and
+    sigma is the standard deviation of the normalized fit, sqrt(sum of
+    squared residuals / nf) with nf = n - 6, one scalar per position. For the
+    fifteen positions of ANISO_POSITIONS[15] this is dok15_s: s is its sbar,
+    sigma its sigma and trace / 3 its bulk susceptibility.
 
     Parameters
     ----------
@@ -7293,7 +7284,8 @@ def fit_susceptibility_tensor(chi, directions):
     Returns
     -------
     dict with
-        s : the six elements s1..s6, normalized to a trace of 1
+        s : the six elements s1..s6, normalized by the absolute value of
+            the trace (trace 1, or -1 for a negative trace)
         trace : the trace of the unnormalized tensor (three times the bulk
             susceptibility), in the units of chi
         sigma : the standard deviation of the fit (NaN when nf is 0)
@@ -7313,9 +7305,9 @@ def fit_susceptibility_tensor(chi, directions):
     trace = float(raw[0] + raw[1] + raw[2])
     if trace == 0:
         raise ValueError('the fitted tensor has a trace of zero')
-    s = raw / trace
+    s = raw / abs(trace)
     nf = len(H) - 6
-    residual = chi / trace - A @ s
+    residual = chi / abs(trace) - A @ s
     sigma = float(np.sqrt(np.sum(residual ** 2) / nf)) if nf > 0 else np.nan
     return {'s': s, 'trace': trace, 'sigma': sigma, 'nf': nf, 'n_positions': len(H)}
 
@@ -7767,8 +7759,9 @@ def aniso_eigen(s):
     """
     Eigenvalues (descending) and lower-hemisphere eigenvector directions of a
     tensor: doseigs, with the eigenvalues on the tensor's own scale rather than
-    divided by its trace, so that a tensor in SI, or a diamagnetic one (negative
-    trace), keeps its values and their order.
+    divided by the absolute value of its trace, so that a tensor in SI keeps
+    its values. The order is algebraic: for a diamagnetic tensor (negative
+    eigenvalues) the first is the least negative, AGICO's Ax1.
 
     Parameters
     ----------
@@ -7784,31 +7777,114 @@ def aniso_eigen(s):
     if trace == 0:
         raise ValueError("the tensor's trace is zero, so it has no eigenvalues on its own scale")
     tau, directions = doseigs(s)
-    tau = np.real(np.asarray(tau, dtype=float)) * trace
+    tau = np.real(np.asarray(tau, dtype=float)) * abs(trace)
     order = np.argsort(tau)[::-1]
     return tau[order], np.asarray(directions, dtype=float)[order]
 
 
-def aniso_eigenparameters(s):
+#: aniso_tensor_sign's values, in words
+ANISO_SIGN_NAMES = {1: 'positive', -1: 'diamagnetic', 0: 'mixed-sign'}
+
+
+def aniso_tensor_sign(s):
+    """
+    The sign of a tensor's principal values.
+
+    Parameters
+    ----------
+    s : six-element tensor (array or aniso_s string), on any scale
+
+    Returns
+    -------
+    1 when all three are positive, -1 when all three are negative (the
+    susceptibility of a diamagnetic specimen), 0 when they have both signs
+    or one is zero (an out-of-phase susceptibility, or a mean susceptibility
+    near zero where para- and diamagnetic contributions nearly cancel)
+    """
+    s = aniso_parse_s(s) if isinstance(s, str) else np.asarray(s, dtype=float)
+    A = np.array([[s[0], s[3], s[5]], [s[3], s[1], s[4]], [s[5], s[4], s[2]]])
+    w = np.linalg.eigvalsh(A)
+    if np.all(w > 0):
+        return 1
+    if np.all(w < 0):
+        return -1
+    return 0
+
+
+def aniso_sign_note(sign, mean=None, unit='SI'):
+    """
+    The description note of a tensor whose principal values are not all
+    positive (aniso_tensor_sign -1 or 0); '' for a positive tensor.
+
+    Parameters
+    ----------
+    sign : aniso_tensor_sign's value
+    mean : the signed mean susceptibility (aniso_s_mean), when known
+    unit : the unit of mean
+
+    Returns
+    -------
+    str: for a diamagnetic tensor, that it is normalized by the absolute
+    value of its trace (trace -1), its axes are in algebraic order and its
+    shape parameters come from the absolute principal values ordered by
+    magnitude (AGICO's convention); for a mixed-sign tensor, that it has no
+    shape parameters
+    """
+    given = mean is not None and np.isfinite(float(mean))
+    mean_text = 'mean susceptibility {:.4g} {}'.format(float(mean), unit) if given else ''
+    if sign == -1:
+        return '; '.join(filter(None, [
+            'diamagnetic' + (': ' + mean_text if mean_text else ''),
+            'tensor normalized by the absolute value of its trace (trace -1)',
+            'principal axes in algebraic order, V1 the least negative susceptibility (AGICO Ax1)',
+            "P, P', L, F, T from the absolute principal values ordered by magnitude, as AGICO prints them"]))
+    if sign == 0:
+        return '; '.join(filter(None, [
+            'principal susceptibilities of both signs' + (' (' + mean_text + ')' if mean_text else ''),
+            'principal axes in algebraic order', 'no shape parameters']))
+    return ''
+
+
+def aniso_eigenparameters(s, warn=True):
     """
     Eigenvalues, eigenvector directions and shape parameters of one tensor.
+
+    The eigenvalues are in algebraic order (aniso_eigen). The shape
+    parameters are ratios of the eigenvalues: for a diamagnetic tensor (all
+    three negative) they are computed as AGICO prints them ("principal values
+    positive") and as Hrouda (2004) describes, from the absolute values
+    ordered by magnitude, so that the most negative susceptibility is the
+    "k1" of P, P', L, F and T (P = |tau3|/|tau1|, L = |tau3|/|tau2|,
+    F = |tau2|/|tau1|, P' > 1); a tensor whose eigenvalues have both signs
+    has none.
 
     Parameters
     ----------
     s : six-element tensor (array or aniso_s string)
+    warn : warn about a tensor whose eigenvalues have both signs, default True
 
     Returns
     -------
-    dict with tau1, tau2, tau3, v1_dec, v1_inc ... v3_inc (lower hemisphere)
-    and aniso_shape_parameters' parameters, which are ratios and so NaN when
-    an eigenvalue is not positive (the susceptibility of a diamagnetic specimen)
+    dict with tau1, tau2, tau3, v1_dec, v1_inc ... v3_inc (lower hemisphere),
+    aniso_shape_parameters' parameters (NaN for a mixed-sign tensor) and sign
+    (aniso_tensor_sign: 1, -1 diamagnetic, 0 mixed-sign)
     """
     tau, V = aniso_eigen(s)
     out = {'tau1': float(tau[0]), 'tau2': float(tau[1]), 'tau3': float(tau[2])}
     for i, (dec, inc) in enumerate(V, start=1):
         out['v{}_dec'.format(i)], out['v{}_inc'.format(i)] = dec, inc
-    out.update(aniso_shape_parameters(tau) if min(tau) > 0
-               else dict.fromkeys(aniso_shape_parameters([1, 1, 1]), np.nan))
+    if min(tau) > 0:
+        out.update(aniso_shape_parameters(tau))
+        out['sign'] = 1
+    elif max(tau) < 0:
+        out.update(aniso_shape_parameters(sorted(np.abs(tau), reverse=True)))
+        out['sign'] = -1
+    else:
+        if warn:
+            warnings.warn('a tensor whose principal values have both signs ({:.4g}, {:.4g}, {:.4g}) has no '
+                          'shape parameters'.format(*tau))
+        out.update(dict.fromkeys(ANISO_SHAPE_COLUMNS, np.nan))
+        out['sign'] = 0
     return out
 
 
@@ -8011,14 +8087,18 @@ def aniso_tensor_table(specimens, samples=None, coordinates='s', sites=None):
     row (the index of its row in specimens), aniso_s_sigma,
     aniso_s_n_measurements, aniso_s_unit, experiments, coordinates, source
     ('table' for a row in the frame, 'rotated' for one rotated here), s (the
-    six-element array), s11 ... s13, and the aniso_eigenparameters;
-    attrs['left_out'] is {specimen: why it is not in the frame}
+    six-element array), s11 ... s13, and the aniso_eigenparameters (sign 1
+    for a positive tensor, -1 for a diamagnetic one, 0 for one whose
+    principal values have both signs, which has no shape parameters and is
+    named in a warning); attrs['left_out'] is {specimen: why it is not in
+    the frame}
     """
     if coordinates not in ANISO_COORDINATES:
         raise ValueError('coordinates must be one of {}'.format(sorted(ANISO_COORDINATES)))
     columns = (['specimen', 'sample', 'site', 'location', 'aniso_type', 'repeat', 'n_repeats', 'row',
                 'aniso_s_sigma', 'aniso_s_n_measurements', 'aniso_s_unit', 'experiments',
-                'coordinates', 'source', 's'] + ANISO_S_ELEMENTS + ANISO_EIGEN_COLUMNS + ANISO_SHAPE_COLUMNS)
+                'coordinates', 'source', 's'] + ANISO_S_ELEMENTS + ANISO_EIGEN_COLUMNS + ANISO_SHAPE_COLUMNS
+               + ['sign'])
     if specimens is None or 'aniso_s' not in specimens.columns:
         empty = pd.DataFrame(columns=columns)
         empty.attrs['left_out'] = {}
@@ -8082,8 +8162,12 @@ def aniso_tensor_table(specimens, samples=None, coordinates='s', sites=None):
                       'aniso_s_unit': row['aniso_s_unit'], 'experiments': row['experiments'],
                       'coordinates': coordinates, 'source': source, 's': s}
             record.update(dict(zip(ANISO_S_ELEMENTS, s)))
-            record.update(aniso_eigenparameters(s))
+            record.update(aniso_eigenparameters(s, warn=False))
             out.append(record)
+    mixed = list(dict.fromkeys(str(r['specimen']) for r in out if r['sign'] == 0))
+    if mixed:
+        warnings.warn('{} specimen(s) with principal susceptibilities of both signs, which have no shape '
+                      'parameters: {}'.format(len(mixed), ', '.join(mixed)))
     if left_out:
         warnings.warn('{} specimen(s) left out of the {} tensors: {}'.format(
             len(left_out), ANISO_COORDINATE_NAMES[coordinates],
@@ -8101,7 +8185,8 @@ def aniso_normalize_s(s, sigma=None):
     MagIC tensors may be stored in SI, m^3/kg or Am^2 (aniso_s_unit); the
     statistics of Hext (1963) and the group means assume a trace of 1. A
     diamagnetic tensor (negative trace) is divided by the magnitude of its
-    trace, so that the order of its eigenvalues is kept.
+    trace (trace -1), so that it keeps its sign and the order of its
+    eigenvalues, as AGICO norms it.
 
     Parameters
     ----------
@@ -8155,6 +8240,11 @@ def aniso_average_repeats(tensors):
             out.append(group.iloc[0].to_dict())
             continue
         record = group.iloc[0].to_dict()
+        signs = {int(np.sign(t[0] + t[1] + t[2])) for t in group['s']}
+        if len(signs) > 1:
+            warnings.warn('{}: its repeated {} tensors have mean susceptibilities of both signs; their mean, '
+                          'each normalized by the absolute value of its trace, is not meaningful'
+                          .format(record['specimen'], record['aniso_type']))
         s = np.mean([aniso_normalize_s(t) for t in group['s']], axis=0)
         record.update({'repeat': 0, 'n_repeats': len(group), 's': s, 'aniso_s_sigma': np.nan,
                        'aniso_s_n_measurements': np.nan, 'aniso_s_unit': 'Normalized by trace',
@@ -8162,7 +8252,7 @@ def aniso_average_repeats(tensors):
                        'experiments': ':'.join(str(e) for e in group['experiments'] if not _is_blank(e)) or np.nan,
                        'source': ':'.join(dict.fromkeys(group['source'].astype(str)))})
         record.update(dict(zip(ANISO_S_ELEMENTS, s)))
-        record.update(aniso_eigenparameters(s))
+        record.update(aniso_eigenparameters(s, warn=False))
         out.append(record)
     table = pd.DataFrame(out, columns=tensors.columns)
     table.attrs = dict(tensors.attrs)
@@ -8340,7 +8430,7 @@ def aniso_mean_confidence(Ss):
 
     Parameters
     ----------
-    Ss : (N, 6) tensors normalized by their trace, N >= 3
+    Ss : (N, 6) tensors normalized by the absolute value of their trace, N >= 3
 
     Returns
     -------
@@ -8369,7 +8459,7 @@ def aniso_mean_confidence(Ss):
     for i in range(3):
         dec, inc = cart2dir(E[:, i])[:2]
         hpars['v{}_dec'.format(i + 1)], hpars['v{}_inc'.format(i + 1)] = float(dec), float(inc)
-        hpars['t{}'.format(i + 1)] = float(lam[i] / lam.sum())
+        hpars['t{}'.format(i + 1)] = float(lam[i] / abs(lam.sum()))
 
     def semi_angle(variance):
         return float(np.degrees(np.arctan(np.sqrt(crit * max(variance, 0.))))) if np.isfinite(variance) else 90.
@@ -8410,9 +8500,18 @@ def aniso_mean_confidence(Ss):
 
 
 def aniso_group_statistics(Ss, hext=True, bootstrap=False, parametric=False, n_bootstraps=1000, random_seed=None,
-                           hext_ellipse='mean'):
+                           hext_ellipse='mean', mixed_signs=False):
     """
     The mean tensor of a group of specimens and its confidence estimates.
+
+    Each tensor is normalized by the absolute value of its trace, so that a
+    diamagnetic tensor (negative mean susceptibility) keeps its sign (trace
+    -1) and its axes their algebraic order; the mean of diamagnetic tensors
+    is a diamagnetic tensor, whose shape parameters aniso_eigenparameters
+    takes from the absolute eigenvalues ordered by magnitude. Positive and
+    diamagnetic tensors would partly cancel in a mean, which describes
+    neither, so a group that mixes them is refused unless mixed_signs is
+    True: average the diamagnetic specimens with each other.
 
     Parameters
     ----------
@@ -8438,11 +8537,16 @@ def aniso_group_statistics(Ss, hext=True, bootstrap=False, parametric=False, n_b
         'dispersion': dohext on sbar's sigma, the scatter of the individual
         tensors without 1/N (legacy aniso_magic), whose ellipses describe
         the spread of the tensors rather than the uncertainty of the mean
+    mixed_signs : average tensors of positive and of negative mean
+        susceptibility together (with a warning), default False: such a
+        group raises a ValueError
 
     Returns
     -------
     dict with n, s (the mean tensor), sigma and nf (sbar), the mean's
-    aniso_eigenparameters, hext_ellipse, hext (aniso_mean_confidence's or
+    aniso_eigenparameters (sign: -1 for a diamagnetic mean), n_negative
+    (the tensors of negative mean susceptibility), mixed_signs (True when
+    the group mixes the two signs), hext_ellipse, hext (aniso_mean_confidence's or
     dohext's dictionary, with ellipse 'mean' or 'dispersion'; or None) and
     bootstrap (None, or params from sbootpars, taus (n_bootstraps, 3)
     eigenvalues, vectors (n_bootstraps, 3, 2) dec/inc of the eigenvectors,
@@ -8455,10 +8559,25 @@ def aniso_group_statistics(Ss, hext=True, bootstrap=False, parametric=False, n_b
         raise ValueError('Ss must be a sequence of six-element tensors')
     if len(Ss) < 2:
         raise ValueError('the statistics of a group need at least two tensors')
+    traces = Ss[:, 0] + Ss[:, 1] + Ss[:, 2]
+    n_negative, n_positive = int(np.sum(traces < 0)), int(np.sum(traces > 0))
+    if n_negative and n_positive:
+        message = ('{} of the {} tensors have a negative mean susceptibility (diamagnetic) and {} a positive one; '
+                   'normalized by the absolute values of their traces they partly cancel in a mean'
+                   .format(n_negative, len(Ss), n_positive))
+        if not mixed_signs:
+            raise ValueError(message + ': average the diamagnetic specimens with each other, or pass '
+                             'mixed_signs=True to average them together')
+        warnings.warn(message + ': averaged together (mixed_signs=True)')
+    n_mixed = sum(aniso_tensor_sign(s) == 0 for s in Ss)
+    if n_mixed:
+        warnings.warn('{} of the {} tensors have principal values of both signs: normalized by the absolute value '
+                      'of a trace near zero, such a tensor can dominate the mean'.format(n_mixed, len(Ss)))
     Ss = np.array([aniso_normalize_s(s) for s in Ss])
     nf, sigma, avs = sbar(Ss)
     mean_s = np.asarray(avs, dtype=float)
-    result = {'n': int(len(Ss)), 's': mean_s, 'sigma': float(sigma), 'nf': int(nf), 'hext_ellipse': hext_ellipse}
+    result = {'n': int(len(Ss)), 's': mean_s, 'sigma': float(sigma), 'nf': int(nf), 'hext_ellipse': hext_ellipse,
+              'n_negative': n_negative, 'mixed_signs': bool(n_negative and n_positive)}
     result.update(aniso_eigenparameters(mean_s))
     result['hext'] = None
     if hext and hext_ellipse == 'dispersion':
@@ -8560,6 +8679,11 @@ def aniso_mean_record(stats, aniso_type, coordinates, specimens=None):
             detail[key] = round(float(stats[key]), 8) if key == 'sigma' else int(stats[key])
     h = stats.get('hext')
     text = 'mean {} tensor of {} specimens'.format(aniso_type, stats['n'])
+    if stats.get('mixed_signs'):
+        text += ('; {} of them diamagnetic, averaged with the others, each normalized by the absolute value of '
+                 'its trace'.format(stats['n_negative']))
+    if stats.get('sign', 1) != 1:
+        text += '; ' + aniso_sign_note(stats['sign'])
     if h is not None:
         def number(value, digits):
             value = float(value)
@@ -8786,10 +8910,16 @@ def aniso_specimen_tensor(measurements, aniso_type, baseline=True):
     aniso_type : 'AMS', 'AARM' or 'ATRM'
     baseline : subtract the zero-field baseline (remanence protocols), default True
 
+    A susceptibility tensor may have a negative trace (a diamagnetic
+    specimen): it is normalized by the absolute value of its trace and keeps
+    its sign (aniso_eigenparameters gives its axes and shape parameters). A
+    remanence tensor must have a positive trace.
+
     Returns
     -------
-    dict with s (normalized by its trace), s_mean (a third of the raw trace)
-    and s_mean_unit (SI, m^3/kg or Am^2), sigma, nf, n_positions,
+    dict with s (normalized by the absolute value of its trace), s_mean (a
+    third of the raw trace, signed) and s_mean_unit (SI, m^3/kg or Am^2),
+    sigma, nf, n_positions,
     the aniso_eigenparameters, hext (aniso_specimen_hext, or None when nf is
     0 or the fit is exact), specimen, experiments, n_baselines and alteration
     (aniso_alt, NaN without a check)
@@ -8801,9 +8931,9 @@ def aniso_specimen_tensor(measurements, aniso_type, baseline=True):
     if aniso_type not in ('AMS', *ANISO_PROTOCOLS):
         raise ValueError('tensors are reduced for AMS, AARM and ATRM, not {!r}'.format(aniso_type))
     core = aniso_measurement_tensor(measurements, aniso_type, baseline=baseline)
-    if core['trace'] <= 0:
+    if aniso_type != 'AMS' and core['trace'] <= 0:
         raise ValueError('the fitted tensor has a non-positive trace: the measurements do not look like '
-                         + ('susceptibilities' if aniso_type == 'AMS' else 'an acquisition'))
+                         'an acquisition')
     s, sigma, nf = core['s'], core['sigma'], core['nf']
     if aniso_type == 'AMS':
         given = [c for c in AMS_CHI_COLUMNS if c in measurements.columns
@@ -8828,21 +8958,46 @@ def aniso_tensor_record(fit, aniso_type, unit='Normalized by trace'):
     """
     The specimens table columns of one specimen's tensor (aniso_specimen_tensor).
 
-    aniso_s holds the tensor normalized by its trace, so aniso_s_unit is
-    'Normalized by trace'; aniso_s_mean, a third of the trace before
-    normalization, is in the units of the measurements (SI or m^3/kg for
-    AMS, Am^2 for a remanence), which the description gives, as the table
-    has no unit column for it. aniso_s_sigma is the sigma of the fit; for 9
-    and 15 positions the F tests are computed with it times the design
-    factor (aniso_hext_sigma_factor), which the description also gives.
+    aniso_s holds the tensor normalized by the absolute value of its trace,
+    so aniso_s_unit is 'Normalized by trace'; aniso_s_mean, a third of the
+    trace before normalization, is in the units of the measurements (SI or
+    m^3/kg for AMS, Am^2 for a remanence), which the description gives, as
+    the table has no unit column for it. aniso_s_sigma is the sigma of the
+    fit; for 9 and 15 positions the F tests are computed with it times the
+    design factor (aniso_hext_sigma_factor), which the description also
+    gives.
+
+    A diamagnetic tensor (negative trace) has a trace of -1, its axes in
+    algebraic order and its shape parameters from the absolute principal
+    values ordered by magnitude, which the description says
+    (aniso_sign_note). A tensor whose principal values have both signs is
+    written in the units of the measurements (aniso_s_unit SI or m^3/kg,
+    aniso_s_sigma in those units too), since neither its trace nor any other
+    norm is a meaningful scale; it has no shape parameters, and the
+    description says so.
     """
-    record = {'aniso_type': aniso_type, 'aniso_tilt_correction': -1, 'aniso_s': aniso_format_s(fit['s']),
+    sign = aniso_tensor_sign(fit['s'])
+    s, sigma = np.asarray(fit['s'], dtype=float), float(fit['sigma'])
+    scale = 1.
+    if sign == 0 and fit.get('s_mean_unit') in ('SI', 'm^3/kg'):
+        # in the units of the measurements: s times the absolute value of the trace
+        scale = abs(3 * float(fit['s_mean']))
+        s, sigma, unit = s * scale, sigma * scale, fit['s_mean_unit']
+    normalized = unit == 'Normalized by trace'
+    record = {'aniso_type': aniso_type, 'aniso_tilt_correction': -1,
+              'aniso_s': aniso_format_s(s) if normalized else ':'.join('{:.6e}'.format(float(v)) for v in s),
               'aniso_s_mean': float(fit['s_mean']), 'aniso_s_unit': unit,
-              'aniso_s_n_measurements': int(fit['n_positions']),
-              'aniso_s_sigma': round(float(fit['sigma']), 8) if np.isfinite(fit['sigma']) else np.nan}
+              'aniso_s_n_measurements': int(fit['n_positions'])}
+    if not np.isfinite(sigma):
+        record['aniso_s_sigma'] = np.nan
+    else:
+        record['aniso_s_sigma'] = round(sigma, 8) if normalized else float('{:.6e}'.format(sigma))
     for i in (1, 2, 3):
-        record['aniso_v{}'.format(i)] = aniso_eigenparameter_cell(fit['tau{}'.format(i)], fit['v{}_dec'.format(i)],
-                                                                  fit['v{}_inc'.format(i)])
+        tau = fit['tau{}'.format(i)] * scale
+        record['aniso_v{}'.format(i)] = (aniso_eigenparameter_cell(tau, fit['v{}_dec'.format(i)],
+                                                                   fit['v{}_inc'.format(i)]) if normalized
+                                         else '{:.6e}:{:.1f}:{:.1f}'.format(tau, fit['v{}_dec'.format(i)],
+                                                                            fit['v{}_inc'.format(i)]))
     record.update({key: round(float(fit[key]), 6) for key in ANISO_SHAPE_COLUMNS})
     codes = [ANISO_TYPE_METHOD_CODES.get(aniso_type, 'LP-AN')]
     h = fit.get('hext')
@@ -8856,6 +9011,11 @@ def aniso_tensor_record(fit, aniso_type, unit='Normalized by trace'):
         notes.append(aniso_hext_factor_note(h['sigma_factor'], fit['n_positions']))
     if fit.get('s_mean_unit'):
         notes.append('aniso_s_mean in {}'.format(fit['s_mean_unit']))
+    if sign != 1:
+        notes.append(aniso_sign_note(sign, fit['s_mean'], fit.get('s_mean_unit') or 'SI'))
+        if sign == 0:
+            notes.append('tensor in {}, not normalized'.format(unit) if unit != 'Normalized by trace'
+                         else 'tensor normalized by the absolute value of its trace')
     if notes:
         record['description'] = '; '.join(notes)
     if np.isfinite(fit.get('alteration', np.nan)):
@@ -9069,7 +9229,7 @@ def _aniso_follow_rotated_rows(table, tensors, samples):
                 if not shared:
                     emptied.append(index)
                 continue
-            eigen = aniso_eigenparameters(s)
+            eigen = aniso_eigenparameters(s, warn=False)
             old_codes = table.at[index, 'method_codes'] if 'method_codes' in table.columns else np.nan
             for column in columns:
                 table.at[index, column] = record.get(column, np.nan)
@@ -9654,7 +9814,9 @@ def doseigs(s):
     -------
     A three element array and a nested list of dec, inc pairs
     tau : three element array ([t1,t2,t3])
-        tau is a list of the eigenvalues, normalized by the trace, in decreasing order
+        tau is a list of the eigenvalues, normalized by the absolute value of
+        the trace, in decreasing order: for a negative trace (a diamagnetic
+        susceptibility) they are negative and t1 is the least negative
     V : second array ([[V1_dec,V1_inc],[V2_dec,V2_inc],[V3_dec,V3_inc]])
         is an list of the eigenvector directions
         
@@ -9670,8 +9832,8 @@ def doseigs(s):
     s = np.asarray(s, dtype=float)  # the a matrix of Tauxe (1998), in float64
     A = np.array([[s[0], s[3], s[5]], [s[3], s[1], s[4]], [s[5], s[4], s[2]]])
     evalues, evectors = np.linalg.eigh(A)
-    normalized = evalues / np.trace(A)
-    order = np.argsort(normalized, kind='stable')[::-1]  # descending once divided by the trace, as tauV
+    normalized = evalues / abs(np.trace(A))
+    order = np.argsort(normalized, kind='stable')[::-1]  # descending, as tauV
     tau = [float(t) for t in normalized[order]]
     V = [evectors[:, k] for k in order]
     Vdirs = []
@@ -10735,7 +10897,10 @@ def dohext(nf, sigma, s):
     (deviatoric_sum_of_squares), and F12, F23 and the e_ij from the
     eigenvalues of s in its own units, so the statistics do not depend on
     the coordinate system or on whether s is normalized by its trace. t1, t2
-    and t3 are the eigenvalues normalized by the trace.
+    and t3 are the eigenvalues normalized by the absolute value of the
+    trace, in decreasing order: for a diamagnetic tensor (negative trace)
+    they are negative, t1 the least negative (AGICO's Ax1), and F12, F23
+    and the e_ij follow that order.
     """
     hpars = {}
     hpars['F_crit'] = '0'
@@ -10760,8 +10925,8 @@ def dohext(nf, sigma, s):
     f = np.sqrt(2. * fcalc(2, nf))
     s = np.asarray(s, dtype=float)
     tau, Vdir = doseigs(s)
-    # eigenvalues in the units of s and sigma (tau is normalized by the trace)
-    lam = np.asarray(tau, dtype=float) * (s[0] + s[1] + s[2])
+    # eigenvalues in the units of s and sigma (tau is normalized by the absolute value of the trace)
+    lam = np.asarray(tau, dtype=float) * abs(s[0] + s[1] + s[2])
     hpars['F_crit'] = '%s' % (fcalc(5, nf))
     hpars['F12_crit'] = '%s' % (fcalc(2, nf))
     hpars["F"] = 0.4 * deviatoric_sum_of_squares(s) / (sigma**2)
@@ -10903,7 +11068,9 @@ def dok15_s(k15):
     bulk = t / 3.  # bulk susceptibility
     Kbar = np.dot(A, sbar)  # get best fit values for K
     dels = k15 - Kbar  # get deltas
-    dels, sbar = dels / t, sbar / t  # normalize by trace
+    # normalize by the absolute value of the trace: the tensor of a diamagnetic
+    # specimen keeps its sign (trace -1), and its largest axis is the least negative
+    dels, sbar = dels / abs(t), sbar / abs(t)
     So = sum(dels**2)
     sigma = np.sqrt(So / 9.)  # standard deviation
     return sbar, sigma, bulk

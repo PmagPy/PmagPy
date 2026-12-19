@@ -10649,6 +10649,9 @@ def plot_aniso(fignum, aniso_df, Dir=[], PDir=[], ipar=False, ihext=True, ivec=F
             V2.append([Vdir[1][0], Vdir[1][1]])
             V3.append([Vdir[2][0], Vdir[2][1]])
     Ss = np.array(Ss)
+    if len(Ss) and (Ss[:, :3].sum(axis=1) < 0).any() and (Ss[:, :3].sum(axis=1) > 0).any():
+        print('-W- {}: the group mixes tensors of negative mean susceptibility (diamagnetic) with positive ones; '
+              'they partly cancel in the mean tensor'.format(title))
     if Ss.shape[0] > 1 or (Ss.shape[0] == 1 and not plot_mean):
         # plot the data
         plot_net(fignum)
