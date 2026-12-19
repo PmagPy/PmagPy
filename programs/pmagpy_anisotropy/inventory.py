@@ -78,7 +78,7 @@ def tensors_for_mean(tensors: pd.DataFrame, mean_signs: str = 'auto') -> tuple:
 
 
 def specimen_index(specimens: pd.DataFrame, samples: Optional[pd.DataFrame] = None,
-                   sites: Optional[pd.DataFrame] = None) -> pd.DataFrame:
+                   sites: Optional[pd.DataFrame] = None, unlabelled: str = 's') -> pd.DataFrame:
     """One row per specimen and anisotropy type with a tensor: ``specimen``, ``sample``, ``site``,
     ``location``, ``aniso_type`` and ``frames`` — the frames its rows of that type are in, as ``'s'``,
     ``'g'``, ``'t'`` letters joined (``'sg'``).
@@ -92,7 +92,7 @@ def specimen_index(specimens: pd.DataFrame, samples: Optional[pd.DataFrame] = No
         return pd.DataFrame(columns=columns)
     hierarchy = pmag.specimen_hierarchy(specimens, samples, sites).set_index('specimen')
     rows = rows.reindex(columns=['specimen', 'sample', 'aniso_type', 'aniso_tilt_correction'])
-    frame = pd.to_numeric(rows['aniso_tilt_correction'], errors='coerce').fillna(COORDINATES['s'])
+    frame = pd.to_numeric(rows['aniso_tilt_correction'], errors='coerce').fillna(COORDINATES[unlabelled])
     letters = {value: key for key, value in COORDINATES.items()}
     rows = rows.assign(_letter=frame.map(letters).fillna(''))
     out = []
@@ -106,14 +106,25 @@ def specimen_index(specimens: pd.DataFrame, samples: Optional[pd.DataFrame] = No
     return pd.DataFrame(out, columns=columns)
 
 
-def frames_present(specimens: pd.DataFrame) -> dict:
+def unlabelled_count(specimens: Optional[pd.DataFrame]) -> int:
+    """Tensor rows of a specimens table that do not say their frame (no aniso_tilt_correction)."""
+    if specimens is None or 'aniso_s' not in specimens.columns:
+        return 0
+    rows = specimens[specimens['aniso_s'].notna() & (specimens['aniso_s'].astype(str).str.strip() != '')]
+    if 'aniso_tilt_correction' not in rows.columns:
+        return len(rows)
+    return int(pd.to_numeric(rows['aniso_tilt_correction'], errors='coerce').isna().sum())
+
+
+def frames_present(specimens: pd.DataFrame, unlabelled: str = 's') -> dict:
     """How many specimens have a tensor row in each frame: ``{'s': n, 'g': n, 't': n}``."""
     counts = {key: 0 for key in COORDINATES}
     if specimens is None or 'aniso_s' not in specimens.columns:
         return counts
     rows = specimens[specimens['aniso_s'].notna()]
-    frame = pd.to_numeric(rows['aniso_tilt_correction'], errors='coerce').fillna(-1) \
-        if 'aniso_tilt_correction' in rows.columns else pd.Series(-1.0, index=rows.index)
+    default = float(COORDINATES[unlabelled])
+    frame = pd.to_numeric(rows['aniso_tilt_correction'], errors='coerce').fillna(default) \
+        if 'aniso_tilt_correction' in rows.columns else pd.Series(default, index=rows.index)
     for key, value in COORDINATES.items():
         counts[key] = int(rows.loc[frame == value, 'specimen'].nunique())
     return counts

@@ -72,6 +72,8 @@ class Session(param.Parameterized):
     mean_signs = param.Selector(default="auto", objects=list(inventory.MEAN_SIGNS),
                                 doc="what the mean of a selection that mixes diamagnetic and positive tensors is of "
                                     "(inventory.tensors_for_mean)")
+    unlabelled = param.Selector(default="s", objects=list(pmag.ANISO_COORDINATES),
+                                doc="the frame of tensor rows without aniso_tilt_correction")
     excluded = param.List(default=[], doc="specimens left out of group means (they stay on the plots)")
     status = param.String(default="")
     version = param.Integer(default=0, doc="bumped whenever the tables change (a load, a reload after a save)")
@@ -116,6 +118,7 @@ class Session(param.Parameterized):
             return False
         self.project = project
         self.measurements = measurements
+        self.unlabelled = "s"
         self.set_tables(specimens if specimens is not None else pd.DataFrame(columns=["specimen"]),
                         project.table("samples"), project.table("sites"))
         self.directory = directory
@@ -196,6 +199,21 @@ class Session(param.Parameterized):
         self._reset_selection()
         self.version += 1
 
+    def set_unlabelled(self, frame: str) -> None:
+        """Take the tensor rows without aniso_tilt_correction to be in ``frame`` ('s', 'g', 't') and redraw."""
+        if frame == self.unlabelled:
+            return
+        self.unlabelled = frame
+        self._tensors = {}
+        counts = self.frame_counts()
+        if not counts[self.coordinates] and any(counts.values()):
+            self.coordinates = max(counts, key=counts.get)
+        self.version += 1
+
+    def unlabelled_count(self) -> int:
+        """Tensor rows that do not say which coordinates they are in."""
+        return inventory.unlabelled_count(self.specimens)
+
     def _reset_selection(self) -> None:
         """New data: geographic coordinates when every specimen can be shown in them, else the frame most of
         the table is in; the first group of the first level the table has (a study's specimens pooled
@@ -223,12 +241,12 @@ class Session(param.Parameterized):
         coordinates = coordinates or self.coordinates
         if coordinates not in self._tensors:
             self._tensors[coordinates] = pmag.aniso_tensor_table(self.specimens, self.samples, coordinates,
-                                                                 sites=self.sites)
+                                                                 sites=self.sites, unlabelled=self.unlabelled)
         return self._tensors[coordinates]
 
     def frames(self) -> dict:
         """Specimens with a tensor row in each frame, ``{'s': n, 'g': n, 't': n}``."""
-        return inventory.frames_present(self.specimens)
+        return inventory.frames_present(self.specimens, self.unlabelled)
 
     def frame_counts(self) -> dict:
         """Specimens the application can show in each frame — rows in the table plus what it can rotate."""
@@ -237,7 +255,8 @@ class Session(param.Parameterized):
     def index(self) -> pd.DataFrame:
         """One row per specimen and type with a tensor, whatever frame it is in (``inventory.specimen_index``)."""
         if "index" not in self._tensors:
-            self._tensors["index"] = inventory.specimen_index(self.specimens, self.samples, self.sites)
+            self._tensors["index"] = inventory.specimen_index(self.specimens, self.samples, self.sites,
+                                                              self.unlabelled)
         return self._tensors["index"]
 
     def n_specimens(self) -> int:

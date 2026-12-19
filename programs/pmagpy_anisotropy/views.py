@@ -116,8 +116,13 @@ def preamble(session: Session) -> list:
     lines = study_lines(session, "specimens", "samples", "sites")
     lines.append(code.assign("tensors", code.call("pmag.aniso_tensor_table", code.Name("specimens"),
                                                   code.Name("samples"), coordinates=session.coordinates,
-                                                  sites=code.Name("sites"))))
+                                                  sites=code.Name("sites"), **unlabelled_argument(session))))
     return lines + selection_lines(session)
+
+
+def unlabelled_argument(session: Session) -> dict:
+    """``unlabelled=`` for the script when the analyst said what frame unlabelled tensors are in."""
+    return {"unlabelled": session.unlabelled} if session.unlabelled != "s" else {}
 
 
 def selection_lines(session: Session) -> list:
@@ -224,6 +229,13 @@ class SelectionView:
                                keys=["ArrowLeft", "ArrowRight"])
         self.aniso_type = pn.widgets.Select(name="Anisotropy type", options=[""], value="", width=130, visible=False)
         self.note = pn.pane.HTML("", sizing_mode="stretch_width")
+        # tensors stored without aniso_tilt_correction: the analyst says which frame they are in
+        self.unlabelled = pn.widgets.Select(name="Tensors without aniso_tilt_correction are in", width=260,
+                                            options={f"{pmag.ANISO_COORDINATE_NAMES[k]} coordinates": k
+                                                     for k in pmag.ANISO_COORDINATES}, value=session.unlabelled,
+                                            visible=False)
+        self.unlabelled.param.watch(lambda e: None if self._quiet else self.s.set_unlabelled(e.new), "value")
+        self.unlabelled_note = pn.pane.HTML("", sizing_mode="stretch_width", visible=False)
         self._quiet = False
         self.level.param.watch(self._on_level, "value")
         self.group.param.watch(self._on_group, "value")
@@ -280,6 +292,16 @@ class SelectionView:
         self.aniso_type.options = [""] + self.s.types()
         self.aniso_type.visible = len(self.s.types()) > 1
         self._quiet = False
+        n_unlabelled = self.s.unlabelled_count()
+        self.unlabelled.visible = self.unlabelled_note.visible = bool(n_unlabelled)
+        self._quiet = True
+        self.unlabelled.value = self.s.unlabelled
+        self._quiet = False
+        self.unlabelled_note.object = muted(
+            f"{n_unlabelled} tensor row{'s do' if n_unlabelled != 1 else ' does'} not say which coordinates "
+            "it is in (aniso_tilt_correction blank). Specimen coordinates are assumed; some contributions stored "
+            "geographic tensors this way — compare with the site means in sites.txt if unsure.") \
+            if n_unlabelled else ""
         self.follow()
         self.note.object = self.frame_note(reach)
 
@@ -317,6 +339,7 @@ class SelectionView:
         return pn.Column(section("Selection"), pn.FlexBox(self.level, self.group),
                          pn.Row(self.prev_btn, self.next_btn, margin=0), self.aniso_type,
                          pn.pane.HTML(muted("Coordinates"), margin=(6, 0, 0, 10)), self.coordinates, self.note,
+                         self.unlabelled, self.unlabelled_note,
                          self.hotkeys, sizing_mode="stretch_width")
 
 
@@ -1457,7 +1480,7 @@ def preamble_without_selection(session: Session) -> list:
     lines = study_lines(session, "specimens", "samples", "sites")
     lines.append(code.assign("tensors", code.call("pmag.aniso_tensor_table", code.Name("specimens"),
                                                   code.Name("samples"), coordinates=session.coordinates,
-                                                  sites=code.Name("sites"))))
+                                                  sites=code.Name("sites"), **unlabelled_argument(session))))
     return lines
 
 
