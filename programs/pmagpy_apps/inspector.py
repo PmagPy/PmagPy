@@ -812,6 +812,19 @@ def core_breaks(depths: Dict[str, float]) -> List[float]:
     return sorted(t for t in set(tops.values()) if t > first)
 
 
+def _unit(column: str) -> str:
+    """A measurements column's unit, from its label: "Am^2" for magn_moment."""
+    found = re.search(r"\(([^()]*)\)$", _label(column))
+    return found.group(1) if found else column
+
+
+def _spread(values) -> bool:
+    """Whether values call for a logarithmic axis: all positive, over more than a decade."""
+    v = np.asarray(values, float)
+    v = v[np.isfinite(v)]
+    return bool(len(v) and (v > 0).all() and v.max() / v.min() > 10)
+
+
 def depth_panels(study: Study, column: str, treatment: str) -> tuple:
     """The panels of the depth view at one treatment step: ``(panels, names, depth)`` for :func:`depth_figures`."""
     m = study.measurements
@@ -824,7 +837,8 @@ def depth_panels(study: Study, column: str, treatment: str) -> tuple:
     panels = []
     intensity = measured_column(rows)
     if intensity:
-        panels.append(dict(label=f"{treatment}: {_label(intensity)}", values=numbers(rows, intensity), log=True))
+        values = numbers(rows, intensity)
+        panels.append(dict(label=f"{treatment} intensity ({_unit(intensity)})", values=values, log=_spread(values)))
     dec, inc = numbers(rows, "dir_dec"), numbers(rows, "dir_inc")
     if np.isfinite(dec).any():
         panels.append(dict(label="Declination (°, specimen)", values=dec, range=(-5, 365)))
@@ -835,9 +849,10 @@ def depth_panels(study: Study, column: str, treatment: str) -> tuple:
         if len(here):
             column_chi = here["column"].mode().iloc[0]
             here = here[here["column"] == column_chi]
-            panels.append(dict(label=_label(column_chi), values=here["value"].to_numpy(float),
+            values = here["value"].to_numpy(float)
+            panels.append(dict(label=f"χ ({_unit(column_chi)})", values=values,
                                depth=np.array([depths[n] for n in here["specimen"]], float),
-                               names=here["specimen"].tolist(), log=bool((here["value"] > 0).all())))
+                               names=here["specimen"].tolist(), log=_spread(values)))
     return panels, names, depth
 
 
