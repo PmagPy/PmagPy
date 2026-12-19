@@ -709,8 +709,11 @@ class TablePlan:
     app_column: Callable[[str], bool]
     app_code: Callable[[str], bool]
     fallback_codes: Dict[str, str]
+    sources: Dict[int, str] = field(default_factory=dict)   # existing row -> the result it stores (``_source``)
     extra_groups: list = field(default_factory=list)
-    beside_specimen_rows: bool = True
+    #: ask before writing new results beside published ones (means); off where every new row is the
+    #: analyst's own work (a fit they made)
+    ask_beside: bool = True
     warnings: Optional[list] = None
 
     # ----- the questions --------------------------------------------------------
@@ -767,15 +770,19 @@ class TablePlan:
 
     def _beside(self, choices: Dict[str, bool]) -> list:
         """New rows for keys that have no existing row, of names that keep published rows of the same kind."""
-        if self.existing is None or self.kind is None or not len(self.new):
+        if not self.ask_beside or self.existing is None or self.kind is None or not len(self.new):
             return []
         resolved = self._resolved(choices)
+        stored = set(self.sources.values())
+        tied = {j for j, sid in enumerate(self.new["_source"].map(_cell_text)) if sid in stored} \
+            if "_source" in self.new.columns else set()
         existing_keys = set(self.existing_keys[self.kind])
         published = {}
         for i in self.existing.index[self.kind & ~self.own]:
             if resolved.get(i, "keep") == "keep":
                 published[self.existing_keys[i][0]] = True
-        return [j for j, k in enumerate(self.new_keys) if k not in existing_keys and published.get(k[0])]
+        return [j for j, k in enumerate(self.new_keys) if k not in existing_keys and published.get(k[0])
+                and j not in tied]
 
     def apply(self, choices: Optional[Dict[str, bool]] = None) -> pd.DataFrame:
         """The table as the export writes it, with the analyst's answers (default: keep everything)."""
@@ -797,6 +804,20 @@ class TablePlan:
         removed_names: Dict[str, list] = {}
         names = existing[self.key].map(_cell_text) if self.key in existing.columns else \
             pd.Series("", index=existing.index)
+        # a new row the application ties to stored rows (its ``_source``) stands or falls with them: it is
+        # written in place of the first of them it replaces, and not at all when every one is kept
+        new_sources = self.new["_source"].map(_cell_text).tolist() if "_source" in self.new.columns \
+            else [""] * len(self.new)
+        by_source: Dict[str, list] = {}
+        for i, sid in self.sources.items():
+            by_source.setdefault(sid, []).append(i)
+        new_by_source: Dict[str, list] = {}
+        for j, sid in enumerate(new_sources):
+            if sid and sid in by_source:
+                new_by_source.setdefault(sid, []).append(j)
+        for sid, rows in by_source.items():
+            if sid in new_by_source and all(resolved.get(i, "keep") == "keep" for i in rows):
+                placed.update(new_by_source[sid])           # the stored rows stand
         for i in existing.index:
             action = resolved.get(i, "keep")
             if action == "keep":
@@ -805,13 +826,23 @@ class TablePlan:
             pieces.append(("remnant", i) if other[i] else ("removed", i))
             if not other[i]:
                 removed_names.setdefault(names[i], []).append(i)
-            if action == "replace":
-                for j in new_by_key.get(self.existing_keys[i], []):
-                    if j not in placed and self.new_keys[j] not in kept_keys:
-                        pieces.append(("new", j))
-                        placed.add(j)
+            if action != "replace":
+                continue
+            sid = self.sources.get(i, "")
+            if sid in new_by_source:
+                candidates = new_by_source[sid]
+            else:
+                candidates = [j for j in new_by_key.get(self.existing_keys[i], [])
+                              if self.new_keys[j] not in kept_keys and not new_sources[j]]
+            for j in candidates:
+                if j not in placed:
+                    pieces.append(("new", j))
+                    placed.add(j)
         for j, k in enumerate(self.new_keys):
-            if j in placed or k in kept_keys or j in beside:
+            if j in placed:
+                continue
+            tied = new_sources[j] in new_by_source
+            if not tied and (k in kept_keys or j in beside):
                 continue
             pieces.append(("new", j))
             placed.add(j)
@@ -865,15 +896,18 @@ class TablePlan:
             self.warnings.append(f"{self.table}: {len(split)} replaced rows also held other results "
                                  "(intensity, susceptibility, field tests ...); those stay in their rows and the new "
                                  "result is written as a row of its own")
-        kept = [g for g in ("published", "stale") if any(a == g for a in self.actions.values())
-                and not choices.get(g, False)]
-        for g in kept:
-            n = sum(a == g for a in self.actions.values())
-            self.warnings.append(f"{self.table}: kept {n} {'published rows' if g == 'published' else 'rows written earlier'}"
-                                 f" as they are ({EXPORT_GROUP_CHOICES[g][0].lower()})")
+        n_published = sum(a == "published" for a in self.actions.values())
+        if n_published and not choices.get("published", False):
+            self.warnings.append(f"{self.table}: {n_published} published rows kept as they are; the results this "
+                                 "export computed for them were not written")
+        n_stale = sum(a == "stale" for a in self.actions.values())
+        if n_stale and not choices.get("stale", False):
+            self.warnings.append(f"{self.table}: {n_stale} rows this application wrote earlier, which this export "
+                                 "does not produce again, kept as they are")
         beside = self._beside(choices) if not choices.get("beside", False) else []
         if beside:
-            self.warnings.append(f"{self.table}: {len(beside)} new results not written beside published ones")
+            self.warnings.append(f"{self.table}: {len(beside)} new results not written, because their names already "
+                                 "have published results under another component or coordinate system")
 
 
 def _is_int_text(text) -> bool:
@@ -933,7 +967,7 @@ def plan_results(existing: Optional[pd.DataFrame], new: pd.DataFrame, table: str
                  kind: Callable[[pd.DataFrame], pd.Series], app_column: Callable[[str], bool],
                  app_code: Callable[[str], bool], match=("component", "dir_tilt_correction"),
                  decided: Optional[Dict[int, str]] = None, produced: Optional[dict] = None,
-                 fallback_codes: Optional[Dict[str, str]] = None, extra_groups=(),
+                 fallback_codes: Optional[Dict[str, str]] = None, extra_groups=(), ask_beside: bool = True,
                  warnings: Optional[list] = None) -> TablePlan:
     """Plan how an export merges ``new`` rows into the ``existing`` table (see the rules above).
 
@@ -948,12 +982,17 @@ def plan_results(existing: Optional[pd.DataFrame], new: pd.DataFrame, table: str
         app_column / app_code: the application's columns and interpretation codes
             (what is taken off a row that also holds other results).
         decided: existing row -> "keep", "remove" or "replace", where the
-            application knows what the analyst did (imported fits).
+            application knows what the analyst did (imported fits), or a
+            pair (action, source id) tying the row to the new rows whose
+            hidden ``_source`` column holds that id: those new rows replace
+            it, and are not written when all their stored rows are kept.
         produced: ``{name: coordinate system codes}`` this export recomputes; an
             earlier row of the application's own outside them is not stale.
         fallback_codes: ``{name: method codes}`` for a name left with a bare row
             and no codes ('' for every name).
         extra_groups: questions the application asks itself (:class:`ExportGroup`).
+        ask_beside: ask before writing a new result for a name that keeps
+            published results of the same kind (the 'beside' question).
     """
     key = table[:-1]
     decided = dict(decided or {})
@@ -962,7 +1001,7 @@ def plan_results(existing: Optional[pd.DataFrame], new: pd.DataFrame, table: str
     plan = TablePlan(table=table, key=key, existing=existing, new=new, actions={}, new_keys=new_keys,
                      existing_keys=None, kind=None, own=None, app_column=app_column, app_code=app_code,
                      fallback_codes=dict(fallback_codes or {}), extra_groups=list(extra_groups),
-                     warnings=warnings)
+                     ask_beside=ask_beside, warnings=warnings)
     if existing is None or len(existing) == 0:
         return plan
     if key not in existing.columns:
@@ -975,7 +1014,10 @@ def plan_results(existing: Optional[pd.DataFrame], new: pd.DataFrame, table: str
     wanted = set(new_keys)
     for i in existing.index:
         if i in decided:
-            plan.actions[i] = decided[i]
+            action = decided[i]
+            if isinstance(action, tuple):
+                action, plan.sources[i] = action[0], str(action[1])
+            plan.actions[i] = action
         elif not is_kind[i]:
             plan.actions[i] = "keep"
         elif keys[i] in wanted:
