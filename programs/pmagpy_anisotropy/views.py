@@ -450,6 +450,7 @@ class EigenvectorsView:
         self.save = TableSave(self.s, self.code, "mean tensor", table="sites", app=APP,
                               label=lambda: self.s.selection_label())
         self.preview = pn.pane.HTML("", sizing_mode="stretch_width")
+        self.stored = pn.pane.HTML("", sizing_mode="stretch_width")
         self.replace_ok = pn.widgets.Checkbox(name="replace the stored mean", value=False, width=200, visible=False)
         self.replace_ok.param.watch(lambda e: self._gate(), "value")
         self.stats: Optional[dict] = None
@@ -628,6 +629,7 @@ class EigenvectorsView:
         application did not write needs the analyst's word."""
         s = self.s
         self.preview.object, self._needs_confirm = "", False
+        self.stored.object = ""
         self.replace_ok.visible = False
         if s.level not in MEAN_TABLES:
             self.save.decline("MagIC keeps anisotropy means on sites and samples (locations.txt has no aniso_ "
@@ -696,18 +698,42 @@ class EigenvectorsView:
             where = f"a new row of {table}.txt for {level} <b>{html_escape(group)}</b> (citations “This study”)"
         else:
             cites = str(stored.get("citations", "")) if not pmag._is_blank(stored.get("citations", "")) else ""
-            ours = cites in ("", "This study") and str(stored.get("software_packages", "")).find("PmagPy") >= 0
+            ours = cites in ("", "This study") and APP.app_id in str(stored.get("software_packages", ""))
             self._needs_confirm = not ours
             where = (f"the {level} <b>{html_escape(group)}</b> row of {table}.txt that holds its "
                      f"{record['aniso_type']} mean in {pmag.ANISO_COORDINATE_NAMES[self.s.coordinates]} coordinates"
                      + (f" (citations: {html_escape(cites)})" if cites else "")
-                     + ("" if ours else " — not written by PmagPy: tick “replace the stored mean” to overwrite it"))
+                     + ("" if ours else " — not written by this application: tick “replace the stored mean” to "
+                                         "overwrite it"))
         note = muted("The mean tensor itself, the eigenvalue intervals and a second set of ellipses have no MagIC "
                      "column and go into the description's JSON. Other rows and columns of the table are kept.")
+        self.stored.object = self._stored_text(stored, record, table) if stored is not None else ""
         self.preview.object = (f'<details><summary style="cursor:pointer">What “Save” writes: {where}</summary>'
                                + _table(head, rows) + note + "</details>")
         self.replace_ok.visible = self._needs_confirm
         self.replace_ok.value = False
+
+    def _stored_text(self, stored: pd.Series, record: dict, table: str) -> str:
+        """The mean the table holds for this group, type and frame, and how far its axes are from this one."""
+        parts = []
+        for i in (1, 3):
+            try:
+                old = pmag.aniso_parse_v(str(stored[f"aniso_v{i}"]))
+                new = pmag.aniso_parse_v(record[f"aniso_v{i}"])
+            except (KeyError, ValueError):
+                continue
+            angle = pmag.angle([old["dec"], old["inc"]], [new["dec"], new["inc"]])[0]
+            angle = min(angle, 180 - angle)                      # axes: an axis and its antipode are one
+            parts.append(f"V{i} {old['dec']:.1f} / {old['inc']:.1f} ({angle:.1f}° from this mean)")
+        n = stored.get("aniso_n_specimens")
+        if not pmag._is_blank(n):
+            parts.append(f"n = {int(float(n))}")
+        cites = stored.get("citations")
+        who = f" ({html_escape(cites)})" if not pmag._is_blank(cites) else ""
+        if not parts:
+            return ""
+        return muted(f"{table}.txt holds an {record['aniso_type']} mean for this {self.s.level} in "
+                     f"{pmag.ANISO_COORDINATE_NAMES[self.s.coordinates]} coordinates{who}: " + " · ".join(parts))
 
     def _gate(self) -> None:
         """A save that replaces a mean the application did not write waits for the analyst's tick."""
@@ -856,7 +882,7 @@ class EigenvectorsView:
         # rows that wrap in a narrow pane: the plots keep their size and go under the net
         options = pn.FlexBox(*widgets, align_items="flex-end")
         plots = pn.FlexBox(self.net, pn.Column(self.upper, self.lower, margin=0), align_items="flex-start")
-        return pn.Column(options, self.summary, self.room, plots, self.table,
+        return pn.Column(options, self.summary, self.room, plots, self.table, self.stored,
                          pn.pane.HTML(muted("Specimens of the selection — untick “in mean” to leave one out of the "
                                             "mean (it stays on the plots, hollow)"), margin=(8, 0, 0, 10)),
                          self.specimens, self.preview, pn.Row(self.save.panel(), self.replace_ok,

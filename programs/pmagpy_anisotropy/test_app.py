@@ -293,6 +293,27 @@ class TestMeanSave:
         assert "nothing changed" in view.save.note.object
         assert len(pd.read_csv(path, sep="\t", skiprows=1)) == len(before) + 1
 
+    def test_a_published_mean_is_replaced_only_when_the_analyst_says_so(self, copy_dir):
+        path = os.path.join(copy_dir, "sites.txt")
+        sites = pd.read_csv(path, sep="\t", skiprows=1, dtype=str)
+        published = sites[sites["site"] == "mc121"].iloc[[0]].copy()
+        published = published.assign(aniso_type="AARM", aniso_tilt_correction="0", citations="Smith et al. 2020",
+                                     aniso_v1="0.35:270.0:5.0", aniso_v3="0.30:0.0:60.0", software_packages="")
+        with open(path, "w") as fh:
+            fh.write("tab\tsites\n")
+            pd.concat([sites, published]).to_csv(fh, sep="\t", index=False)
+        s = ss.Session(copy_dir)
+        s.group, s.coordinates = "mc121", "g"
+        view = EigenvectorsView(s)
+        assert "Smith et al. 2020" in view.preview.object and "not written by this application" in view.preview.object
+        assert "sites.txt holds an AARM mean for this site" in view.stored.object and "° from this mean" in view.stored.object
+        assert view.replace_ok.visible and view.save.button.disabled
+        view.replace_ok.value = True
+        assert not view.save.button.disabled
+        view.save.save()
+        row = pd.read_csv(path, sep="\t", skiprows=1).iloc[-1]
+        assert row["citations"] == "Smith et al. 2020" and row["aniso_v1"].startswith("0.347")
+
     def test_a_sample_mean_goes_to_samples(self, copy_dir):
         s = ss.Session(copy_dir)
         s.level, s.group, s.coordinates = "sample", "mc121k", "s"
