@@ -235,14 +235,19 @@ def _chooser_command(start: str, prompt: str) -> Optional[list]:
     if sys.platform.startswith("win"):
         prompt = prompt.replace("'", "''")
         start = start.replace("'", "''")
-        # A topmost owner keeps the dialog in front of the browser without showing another window.
+        # Reapply topmost after ShowDialog creates its window; setting it earlier can be lost.
         ps = ("Add-Type -AssemblyName System.Windows.Forms;"
               "$owner = New-Object System.Windows.Forms.Form;"
               "try { $owner.TopMost = $true;"
               "$d = New-Object System.Windows.Forms.FolderBrowserDialog;"
               "try {"
               f"$d.Description = '{prompt}'; $d.SelectedPath = '{start}';"
+              "$timer = New-Object System.Windows.Forms.Timer;"
+              "try { $timer.Interval = 100;"
+              "$timer.Add_Tick({ $timer.Stop(); $owner.TopMost = $false; $owner.TopMost = $true });"
+              "$timer.Start();"
               "if ($d.ShowDialog($owner) -eq 'OK') { Write-Output $d.SelectedPath }"
+              "} finally { $timer.Dispose() }"
               "} finally { $d.Dispose() }"
               "} finally { $owner.Dispose() }")
         return ["powershell", "-NoProfile", "-STA", "-Command", ps]
