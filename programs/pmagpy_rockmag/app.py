@@ -73,7 +73,7 @@ def nothing_to_show(session: Session) -> str:
             f'<div>The views here show: {html.escape(types)}.</div>'
             + (f'<div style="margin-top:10px">The measurements of this study hold:</div><ul>{listed}</ul>{more}'
                if listed else '<div style="margin-top:10px">The measurements table holds no experiments.</div>')
-            + (muted("; ".join(hints).capitalize() + ".") if hints else "")
+            + (muted("; ".join(hints)[:1].upper() + "; ".join(hints)[1:] + ".") if hints else "")
             + muted("Open another study with Change data in the side column.") + "</div>")
 
 

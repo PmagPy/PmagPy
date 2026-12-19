@@ -21,6 +21,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import panel as pn
+from bokeh.core.property.vectorization import value
 from bokeh.layouts import gridplot
 
 from pmagpy import forc, rockmag
@@ -165,7 +166,7 @@ class ExperimentIndex:
             self.types.object = muted("no experiments")
         spec = self.s.specimen
         own = self.s.experiments[self.s.experiments["specimen"] == spec] if spec else self.s.experiments.iloc[0:0]
-        items = "".join(f'<li><code>{r.method_codes}</code> <span style="{MUTED_STYLE}">{r.n} steps</span></li>'
+        items = "".join(f'<li><code>{r.method_codes}</code> <span style="{MUTED_STYLE}">{plural(r.n, 'step')}</span></li>'
                         for r in own.itertuples())
         self.current.object = (f'<div><b>{spec}</b></div><ul style="margin:4px 0 0 0;padding-left:18px">{items}</ul>'
                                if spec else muted("no specimen"))
@@ -1258,21 +1259,25 @@ class HysteresisView(FitsRoom):
             for item in legend.items:
                 text = getattr(item.label, "value", None)
                 if isinstance(text, str) and text.startswith(prefix):
-                    item.label = text[len(prefix):]
+                    item.label = value(text[len(prefix):])
         pmagplotlib_i.bold_legend_swatches(figure)
         legend = figure.legend[0]
+        legend.location = "top_left"
         legend.label_text_font_size = "9pt"
         legend.border_line_color = None
         legend.spacing = 0
         figure.center = [c for c in figure.center if c is not legend]
         figure.add_layout(legend, "right")
         figure.sizing_mode = "fixed"
+        figure.aspect_ratio = None              # the frame is square (fit), not the figure with its legend
 
     def fit(self, figure, width: int, height: int) -> None:
         """A square frame as large as the room allows beside the data-quality table and the legend."""
         side = fit_square(width - QUALITY_WIDTH - 40 - LOOP_LEGEND_WIDTH - LOOP_AXES, height - LOOP_AXES_BELOW,
                           least=320)
         if figure.frame_width != side or figure.frame_height != side:
+            # the outer size follows the frame, its axes and the legend (a width or height set would hold it)
+            figure.width = figure.height = None
             figure.frame_width = figure.frame_height = side
 
     def offer_save(self, column: str) -> None:
@@ -2395,8 +2400,10 @@ class MpmsDcTab:
         return pn.Column(self.choice, self.area, sizing_mode="stretch_width")
 
 
-TABS = (("mpms_dc", "MPMS DC", MpmsDcTab, ("mpms_dc",)), ("mpms_ac", "χ AC", AcSusceptibilityView, ("mpms_ac",)),
-        ("chi_t", "χ–T", ChiTView, THERMOMAG_TYPES), ("curie", "Curie", CurieView, THERMOMAG_TYPES),
+# (no χ in a tab's name: the tabs are set in capitals, and a capital χ reads as an X)
+TABS = (("mpms_dc", "MPMS DC", MpmsDcTab, ("mpms_dc",)),
+        ("mpms_ac", "AC susceptibility", AcSusceptibilityView, ("mpms_ac",)),
+        ("chi_t", "Thermomagnetic", ChiTView, THERMOMAG_TYPES), ("curie", "Curie", CurieView, THERMOMAG_TYPES),
         ("hys", "Hysteresis", HysteresisTab, ("hys",)),
         ("bcr", "Backfield · IRM", BackfieldTab, ("bcr", "irm", "irm_afd")),
         ("unmix", "Unmixing", UnmixingView, ("bcr",)), ("forc", "FORC", ForcView, ("forc",)))
