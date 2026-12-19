@@ -9868,13 +9868,14 @@ def plot_backfield_data(
     return None
 
 
-def add_Bcr_to_specimens_table(specimens_df, experiment_name, Bcr, specimen_name=None):
+def add_Bcr_to_specimens_table(specimens_df, experiment_name, Bcr, specimen_name=None,
+                               protocol_code=None):
     """
     Return a copy of the specimens table with a backfield Bcr added.
 
     The value goes to ``rem_bcr`` (tesla) of the rows whose 'experiments'
-    cell names the backfield experiment, which get the method code
-    LP-BCR-BF. When no row names the experiment and ``specimen_name`` is
+    cell names the backfield experiment, which get the method code of the
+    experiment's protocol (LP-BCR-BF, or ``protocol_code``). When no row names the experiment and ``specimen_name`` is
     given, a row is added for the experiment carrying that specimen's
     identity columns (specimen, sample, citations, ...) but none of the
     method codes, description or results of its other rows: a table with
@@ -9894,6 +9895,9 @@ def add_Bcr_to_specimens_table(specimens_df, experiment_name, Bcr, specimen_name
     specimen_name : str, optional
         The specimen of the experiment, needed only when the table has no
         row for the experiment yet
+    protocol_code : str, optional
+        Laboratory-protocol method code of the experiment, e.g. 'LP-IRM-DCD'
+        for a DC demagnetization curve of an IRM. Default None: LP-BCR-BF.
 
     Returns
     -------
@@ -9908,6 +9912,7 @@ def add_Bcr_to_specimens_table(specimens_df, experiment_name, Bcr, specimen_name
     """
     if not (np.isfinite(Bcr) and Bcr > 0):
         raise ValueError(f'Bcr must be a positive finite value in tesla, not {Bcr}')
+    protocol_code = protocol_code or BCR_METHOD_CODES
     specimens_df = specimens_df.copy()
     mask = _match_specimen_rows(specimens_df, experiment_name, None)
     if not mask.any():
@@ -9919,7 +9924,7 @@ def add_Bcr_to_specimens_table(specimens_df, experiment_name, Bcr, specimen_name
                 "to add a row for the experiment.")
         specimens_df = _append_specimen_row(
             specimens_df, _specimen_identity_row(specimens_df, specimen_name,
-                                                 experiment_name, BCR_METHOD_CODES))
+                                                 experiment_name, protocol_code))
         mask = _match_specimen_rows(specimens_df, experiment_name, None)
     if 'rem_bcr' in specimens_df.columns:
         specimens_df['rem_bcr'] = pd.to_numeric(specimens_df['rem_bcr'], errors='coerce')
@@ -9927,7 +9932,7 @@ def add_Bcr_to_specimens_table(specimens_df, experiment_name, Bcr, specimen_name
         specimens_df['rem_bcr'] = np.nan
     specimens_df.loc[mask.to_numpy(), 'rem_bcr'] = float(Bcr)
     for position in np.flatnonzero(mask.to_numpy()):
-        _set_row_method_codes(specimens_df, position, BCR_METHOD_CODES)
+        _set_row_method_codes(specimens_df, position, protocol_code)
     return specimens_df
 
 
@@ -14451,7 +14456,8 @@ def _critical_temp_row(specimens_df, experiment_name, specimen_name, method_code
     return specimens_df, len(specimens_df) - 1
 
 
-def add_unmixing_to_specimens_table(specimens_df, components_df, mode='rows'):
+def add_unmixing_to_specimens_table(specimens_df, components_df, mode='rows',
+                                    protocol_code='LP-BCR-BF'):
     """
     Record coercivity unmixing results in a MagIC specimens table.
 
@@ -14480,6 +14486,10 @@ def add_unmixing_to_specimens_table(specimens_df, components_df, mode='rows'):
         Tidy components table from unmix_backfield_experiments.
     mode : str
         'rows' or 'description'.
+    protocol_code : str, optional
+        Laboratory-protocol method code of the unmixed curves, written to the
+        component rows (default 'LP-BCR-BF'; e.g. 'LP-IRM-DCD' for a DC
+        demagnetization curve).
 
     Returns
     -------
@@ -14539,7 +14549,7 @@ def add_unmixing_to_specimens_table(specimens_df, components_df, mode='rows'):
                        if col in template.index and pd.notna(template[col])}
             new_row.setdefault('specimen', first['specimen'])
             new_row.setdefault('experiments', str(experiment_name))
-            new_row['method_codes'] = 'LP-BCR-BF'
+            new_row['method_codes'] = protocol_code
             new_row['software_packages'] = pmagpy_version
             new_row['rem_cmf'] = float(row['B_median_mT']) * 1e-3  # tesla
             new_row['rem_cd'] = float(row['sd_log'])
