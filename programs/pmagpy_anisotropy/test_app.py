@@ -134,7 +134,8 @@ class TestEigenvectorsView:
         assert "from the scatter of 19 tensors" in view.table.object
         assert not view.cdf_box.visible and not view.n_bootstraps.visible
         text = code_text(view)
-        assert "pmag.aniso_tensor_table(specimens, samples, coordinates='s')" in text
+        assert "pmag.aniso_tensor_table(specimens, samples, coordinates='s', sites=sites)" in text
+        assert "sites = contribution.tables['sites'].df if 'sites' in contribution.tables else None" in text
         assert "pmag.aniso_group_statistics(list(tensors['s']), hext=True, bootstrap=False)" in text
         assert "pmagplotlib_i.aniso_mean_net(" in text and "show(row(specimen_net, mean_net))" in text
         assert "pmagpy_anisotropy" not in text and "pmagpy.anisotropy" not in text
@@ -194,7 +195,7 @@ class TestEigenvectorsView:
         specimens = pd.read_csv(os.path.join(EXAMPLE, "specimens.txt"), sep="\t", skiprows=1)
         view = EigenvectorsView(specimens[specimens["aniso_s"].notna()])
         assert view.stats["n"] == 19
-        assert "# specimens, samples: the DataFrames this view was given" in code_text(view)
+        assert "# specimens, samples, sites: the DataFrames this view was given" in code_text(view)
         assert "directory =" not in code_text(view)
         assert isinstance(view.panel(), pn.Column)
 
@@ -253,7 +254,7 @@ class TestMeanSave:
         text = code_text(view)
         assert "record = pmag.aniso_mean_record(stats, 'AARM', 'g', specimens=list(tensors['specimen']))" in text
         assert ("sites = pmag.aniso_add_mean_to_table(\n    sites,\n    'site',\n    'mc121',\n    record,\n"
-                "    parent={'location': 'McMurdo'},\n)") in text
+                "    parent={'location': 'McMurdo'},\n    below=samples,\n)") in text
         assert "contribution.add_magic_table('sites', df=sites)" in text
         # the code, run as a notebook would on a fresh copy, writes the same row
         fresh = os.path.join(copy_dir, "fresh")
@@ -282,6 +283,40 @@ class TestMeanSave:
         assert int(row["aniso_tilt_correction"]) == -1 and row["method_codes"] == "LP-AN-ARM:AE-H"
         assert "samples.py" in view.save.note.object
         assert not os.path.exists(os.path.join(copy_dir, "sites.py"))
+
+    def test_a_site_mean_carries_the_site_metadata_and_adds_no_validation_errors(self, copy_dir):
+        from pmagpy_app_magic_tools.magic_project import validation_problems
+        missing_before = validation_problems(copy_dir, ("sites",))
+        missing_before = missing_before[missing_before["message"].str.contains("missing data")]
+        s = ss.Session(copy_dir)
+        s.group, s.coordinates = "mc121", "g"
+        EigenvectorsView(s).save.save()
+        sites = pd.read_csv(os.path.join(copy_dir, "sites.txt"), sep="\t", skiprows=1)
+        row, published = sites.iloc[-1], sites[sites["site"] == "mc121"].iloc[0]
+        for column in ("location", "lat", "lon", "age", "age_unit", "age_sigma", "geologic_classes",
+                       "geologic_types", "lithologies"):
+            assert str(row[column]) == str(published[column]), column
+        assert pd.isna(row["dir_dec"]) and row["citations"] == "This study"
+        missing_after = validation_problems(copy_dir, ("sites",))
+        missing_after = missing_after[missing_after["message"].str.contains("missing data")]
+        assert len(missing_after) <= len(missing_before)
+
+    def test_sites_come_from_samples_when_the_specimens_table_has_no_site_column(self, copy_dir):
+        """A MagIC 3 specimens table (as PmagPy Directions writes it) names only the sample."""
+        path = os.path.join(copy_dir, "specimens.txt")
+        specimens = pd.read_csv(path, sep="\t", skiprows=1, dtype=str)
+        with open(path, "w") as fh:
+            fh.write("tab\tspecimens\n")
+            specimens.drop(columns=["site", "location"]).to_csv(fh, sep="\t", index=False)
+        s = ss.Session(copy_dir)
+        assert s.groups() == [ss.ALL, "mc15", "mc121", "mc142", "mc144", "mc217"]
+        assert s.groups("location") == [ss.ALL, "McMurdo"]
+        s.group = "mc121"
+        view = EigenvectorsView(s)
+        assert not view.save.button.disabled
+        view.save.save()
+        row = pd.read_csv(os.path.join(copy_dir, "sites.txt"), sep="\t", skiprows=1).iloc[-1]
+        assert row["site"] == "mc121" and row["location"] == "McMurdo"
 
     def test_a_dataframe_session_has_nowhere_to_save(self):
         specimens = pd.read_csv(os.path.join(EXAMPLE, "specimens.txt"), sep="\t", skiprows=1)
@@ -477,6 +512,50 @@ class TestReduceView:
         replaced = replaced[replaced["aniso_s"].notna()].iloc[0]
         assert replaced["sample"] == "mc121d" and replaced["software_packages"] == s.project.software_tag
         assert replaced["aniso_v1"] == "0.356621:275.2:62.3"   # lower hemisphere, where the stored one was upper
+
+    def test_a_save_keeps_rows_another_application_wrote_after_the_session_read_the_table(self, copy_dir,
+                                                                                          aarm_measurements):
+        with open(os.path.join(copy_dir, "measurements.txt"), "w") as fh:
+            fh.write("tab\tmeasurements\n")
+            aarm_measurements.to_csv(fh, sep="\t", index=False)
+        s = ss.Session(copy_dir)
+        view = ReduceView(s)
+        path = os.path.join(copy_dir, "specimens.txt")
+        specimens = pd.read_csv(path, sep="\t", skiprows=1, dtype=str)
+        extra = specimens[specimens["dir_dec"].notna()].head(3).assign(dir_tilt_correction="0", dir_dec="1.234")
+        with open(path, "w") as fh:                       # PmagPy Directions exports geographic rows meanwhile
+            fh.write("tab\tspecimens\n")
+            pd.concat([specimens, extra]).to_csv(fh, sep="\t", index=False)
+        view.save.save()
+        assert "18 rows updated" in view.save.note.object and "removed" not in view.save.note.object
+        after = pd.read_csv(path, sep="\t", skiprows=1)
+        assert len(after) == len(specimens) + 3
+        assert (pd.to_numeric(after["dir_dec"], errors="coerce") == 1.234).sum() == 3
+        assert after["software_packages"].eq(s.project.software_tag).sum() == 18
+
+    def test_geographic_rows_of_a_reduced_specimen_are_rotated_from_the_new_tensor(self, copy_dir,
+                                                                                    aarm_measurements):
+        with open(os.path.join(copy_dir, "measurements.txt"), "w") as fh:
+            fh.write("tab\tmeasurements\n")
+            aarm_measurements.to_csv(fh, sep="\t", index=False)
+        path = os.path.join(copy_dir, "specimens.txt")
+        specimens = pd.read_csv(path, sep="\t", skiprows=1, dtype=str)
+        stored = specimens[(specimens["specimen"] == "mc121d1") & specimens["aniso_s"].notna()]
+        with open(path, "w") as fh:                       # the stored tensor also in geographic coordinates
+            fh.write("tab\tspecimens\n")
+            pd.concat([specimens, stored.assign(aniso_tilt_correction="0")]).to_csv(fh, sep="\t", index=False)
+        s = ss.Session(copy_dir)
+        view = ReduceView(s)
+        assert "geographic / tilt-corrected rows rotated to match" in view.summary.object
+        view.save.save()
+        assert "19 rows updated" in view.save.note.object
+        after = pd.read_csv(path, sep="\t", skiprows=1)
+        mine = after[(after["specimen"] == "mc121d1") & after["aniso_s"].notna()].set_index("aniso_tilt_correction")
+        samples = pd.read_csv(os.path.join(copy_dir, "samples.txt"), sep="\t", skiprows=1)
+        orientation = samples[samples["sample"] == "mc121d"].iloc[0]
+        expected = pmag.dosgeo(pmag.aniso_parse_s(mine.loc[-1, "aniso_s"]), float(orientation["azimuth"]),
+                               float(orientation["dip"]))
+        np.testing.assert_allclose(pmag.aniso_parse_s(mine.loc[0, "aniso_s"]), expected, atol=1e-7)
 
     def test_a_directory_without_anisotropy_measurements_has_nothing_to_reduce(self, copy_dir):
         s = ss.Session(copy_dir)

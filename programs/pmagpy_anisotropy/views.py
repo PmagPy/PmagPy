@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 import sys
+import warnings
 from typing import Optional
 
 import numpy as np
@@ -69,8 +70,8 @@ def study_lines(session: Session, *tables: str) -> list:
         return lines + [f"# {', '.join(tables)}: the DataFrame{'s' if len(tables) > 1 else ''} this view was given"]
     lines.append("contribution = cb.Contribution(directory)")
     for table in tables:
-        if table == "samples":
-            lines.append("samples = contribution.tables['samples'].df if 'samples' in contribution.tables else None")
+        if table in ("samples", "sites"):
+            lines.append(f"{table} = contribution.tables['{table}'].df if '{table}' in contribution.tables else None")
         else:
             lines.append(f"{table} = contribution.tables['{table}'].df")
     return lines
@@ -78,10 +79,12 @@ def study_lines(session: Session, *tables: str) -> list:
 
 def preamble(session: Session) -> list:
     """The lines that get the tensors into a notebook: the tables, then ``pmag.aniso_tensor_table`` in the
-    session's frame, narrowed to the session's selection (:meth:`Session.selection`)."""
-    lines = study_lines(session, "specimens", "samples")
+    session's frame (sites for each specimen's location), narrowed to the session's selection
+    (:meth:`Session.selection`)."""
+    lines = study_lines(session, "specimens", "samples", "sites")
     lines.append(code.assign("tensors", code.call("pmag.aniso_tensor_table", code.Name("specimens"),
-                                                  code.Name("samples"), coordinates=session.coordinates)))
+                                                  code.Name("samples"), coordinates=session.coordinates,
+                                                  sites=code.Name("sites"))))
     return lines + selection_lines(session)
 
 
@@ -386,11 +389,14 @@ class EigenvectorsView:
         parents = self.tensors[parent_column].dropna().astype(str).unique() if parent_column in self.tensors else []
         parent = {parent_column: str(parents[0])} if len(parents) == 1 else None
         level, group, table = s.level, s.group, self.save.table
+        below_name = {"site": "samples", "sample": "specimens"}[level]
+        below = s.samples if level == "site" else s.specimens
         lines = [code.assign("record", code.call("pmag.aniso_mean_record", code.Name("stats"), aniso_type,
                                                  s.coordinates, specimens=code.Name("list(tensors['specimen'])"))),
                  code.assign(table, code.call("pmag.aniso_add_mean_to_table", code.Name(table), level, group,
-                                              code.Name("record"), parent=parent))]
-        self.save.offer(lambda df: anisotropy.add_mean_to_table(df, level, group, record, parent=parent),
+                                              code.Name("record"), parent=parent, below=code.Name(below_name)))]
+        self.save.offer(lambda df: anisotropy.add_mean_to_table(df, level, group, record, parent=parent,
+                                                                below=below),
                         lines, self.code.text.splitlines())
 
     def _summarize(self, stats: Optional[dict]) -> None:
@@ -607,7 +613,8 @@ class ReduceView:
     theta`` (the fifteen-position scheme when the table does not say; no
     baseline applies). The result is offered to
     ``specimens.txt`` through :class:`TableSave` (``add_tensors_to_specimens_table``:
-    an existing tensor of the same type is replaced, a new specimen gets a
+    an existing tensor of the same type is replaced, its geographic and
+    tilt-corrected rows are rotated from the new one, a new specimen gets a
     row). A directory with measurements but no specimens table starts here.
     """
 
@@ -695,24 +702,48 @@ class ReduceView:
         index = s.index()
         existing = set(index.loc[index["aniso_type"].astype(str) == kind, "specimen"].astype(str)) if len(index) else set()
         replaced = int(self.tensors["specimen"].astype(str).isin(existing).sum()) if len(self.tensors) else 0
+        tensors, samples = self.tensors, s.samples
+        rotated, removed = self.other_frames(tensors, samples)
         items = [f"{kind} from measurements", ("specimens reduced", len(self.tensors))]
         if replaced:
             items.append((f"already in specimens.txt as {kind}", replaced))
+        if rotated:
+            items.append(("geographic / tilt-corrected rows rotated to match", rotated))
         if self.failed:
             items.append(("not reduced", len(self.failed)))
         self.summary.object = kpi(items)
-        self.problems.object = "" if not self.failed else muted(
-            "not reduced: " + "; ".join(f"<b>{name}</b> — {reason}" for name, reason in self.failed.items()))
+        notes = []
+        if self.failed:
+            notes.append("not reduced: " + "; ".join(f"<b>{name}</b> — {reason}"
+                                                     for name, reason in self.failed.items()))
+        if removed:
+            notes.append("on saving, the geographic or tilt-corrected tensor stored for these specimens is taken "
+                         "off, because the new tensor cannot be rotated to replace it: "
+                         + "; ".join(f"<b>{name}</b> — {reason}" for name, reason in removed.items()))
+        self.problems.object = "".join(muted(note) for note in notes)
         if not len(self.tensors):
             self.save.decline("no specimen could be reduced — see the reasons above")
             return
-        tensors, samples = self.tensors, s.samples
         save_lines = ["samples = contribution.tables['samples'].df if 'samples' in contribution.tables else None",
                       code.assign("specimens", code.call("pmag.aniso_add_tensors_to_specimens_table",
                                                          code.Name("specimens"), code.Name("tensors"),
                                                          code.Name("samples")))]
         self.save.offer(lambda df: anisotropy.add_tensors_to_specimens_table(df, tensors, samples), save_lines,
                         self.code.text.splitlines())
+
+    def other_frames(self, tensors: pd.DataFrame, samples: Optional[pd.DataFrame]) -> tuple:
+        """What a save does to the reduced specimens' geographic and tilt-corrected rows
+        (``add_tensors_to_specimens_table``): the number rotated from the new tensors, and
+        ``{specimen: why}`` for those whose old tensor is taken off."""
+        if not len(tensors) or self.s.specimens is None or "aniso_tilt_correction" not in self.s.specimens.columns:
+            return 0, {}
+        frame = pd.to_numeric(self.s.specimens["aniso_tilt_correction"], errors="coerce")
+        if not frame.isin([anisotropy.COORDINATES["g"], anisotropy.COORDINATES["t"]]).any():
+            return 0, {}
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            preview = anisotropy.add_tensors_to_specimens_table(self.s.specimens, tensors, samples)
+        return len(preview.attrs.get("rotated", [])), dict(preview.attrs.get("removed", {}))
 
     def panel(self) -> pn.Column:
         options = pn.FlexBox(self.protocol, pn.Column(self.baseline, margin=(22, 0, 0, 10)), align="start")
