@@ -233,10 +233,19 @@ def _chooser_command(start: str, prompt: str) -> Optional[list]:
     if sys.platform.startswith("linux"):
         return ["zenity", "--file-selection", "--directory", f"--title={prompt}", f"--filename={start}/"]
     if sys.platform.startswith("win"):
-        ps = ("Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog;"
+        prompt = prompt.replace("'", "''")
+        start = start.replace("'", "''")
+        # A topmost owner keeps the dialog in front of the browser without showing another window.
+        ps = ("Add-Type -AssemblyName System.Windows.Forms;"
+              "$owner = New-Object System.Windows.Forms.Form;"
+              "try { $owner.TopMost = $true;"
+              "$d = New-Object System.Windows.Forms.FolderBrowserDialog;"
+              "try {"
               f"$d.Description = '{prompt}'; $d.SelectedPath = '{start}';"
-              "if ($d.ShowDialog() -eq 'OK') { Write-Output $d.SelectedPath }")
-        return ["powershell", "-NoProfile", "-Command", ps]
+              "if ($d.ShowDialog($owner) -eq 'OK') { Write-Output $d.SelectedPath }"
+              "} finally { $d.Dispose() }"
+              "} finally { $owner.Dispose() }")
+        return ["powershell", "-NoProfile", "-STA", "-Command", ps]
     return None
 
 
