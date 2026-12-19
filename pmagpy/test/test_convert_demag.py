@@ -994,6 +994,17 @@ class TestLdeo:
         assert result[0] is False
         assert 'AARM' in result[1]
 
+    @pytest.mark.parametrize('codelist, said', [
+        ('AF:T', 'every step would be read as thermal'), ('AF:TRM', 'every step would be read as thermal'),
+        ('S', 'Shaw experiments'), ('AF:I', 'IRM acquisition'), ('AF:D', 'double AF')])
+    def test_protocols_it_does_not_read_are_refused(self, tmp_path, codelist, said):
+        """AF with T read every step as thermal; S, I, D and G were accepted and never read"""
+        result, out, cwd = convert_into(tmp_path, lambda out: convert.ldeo(
+            'ldeo_magic_example.dat', codelist=codelist, input_dir_path=in_dir('ldeo_magic'), dir_path=out))
+        assert result[0] is False
+        assert said in result[1]
+        assert os.listdir(out) == []
+
     def test_orientation_from_the_geographic_directions(self, run):
         # every step of is031c2 rotated with azimuth 255, dip -74 gives its GDECL/GINCL
         # (e.g. 163.9/17.5 -> 337.1/74.5), and with bedding 239/5 its BDECL/BINCL
