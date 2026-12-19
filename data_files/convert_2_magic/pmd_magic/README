@@ -1,4 +1,4 @@
 UCSC: data from UCSC, added by Nick Jarboe
-IPGP: data from IPGP from France Lagroix, added by Nick Jarboe
+IPGP: data from IPGP from France Lagroix, added by Nick Jarboe; the steps are numbers alone (alternating field, mT): convert with dmg='af'
 IssykKul: PaleoMac and PMD files from Roud et al. (2021), Zenodo, CC BY 4.0; see IssykKul/README.md
 IvreaVerbano: PMD files from Siravo et al. (2025), Zenodo, CC BY 4.0; see IvreaVerbano/README.md

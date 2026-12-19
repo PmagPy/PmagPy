@@ -27,6 +27,7 @@ OPTIONS
     -A: don't average replicate measurements
     -ncn NCON: specify sample naming convention (6 and 7 not yet implemented)
     -mcd [SO-MAG,SO-SUN,SO-SIGHT...] supply how these samples were oriented
+    -stp [AF, T] type of the steps labelled with a number alone (AF in mT, T in C)
     -JR  IODP samples measured on the JOIDES RESOLUTION, in files with the components written as -z, y, x
         (not needed for files with x, y, z, such as those of Expedition 402)
     -v NUM : specify the volume in cc of the sample, default 12cc (rounded one inch diameter core, one inch length)
@@ -107,6 +108,9 @@ def main():
     if "-mcd" in sys.argv:
         ind = sys.argv.index("-mcd")
         kwargs['meth_code'] = sys.argv[ind+1]
+    if "-stp" in sys.argv:
+        ind = sys.argv.index("-stp")
+        kwargs['step_type'] = sys.argv[ind+1]
     if "-JR" in sys.argv:
         kwargs['JR'] = True
     if "-v" in sys.argv:

@@ -2937,6 +2937,9 @@ def cart2dir(cart):
     array([ 90.,   0.,   1.])
     """
     cart = np.array(cart)
+    if not np.iscomplexobj(cart):
+        # integer components (e.g. microA/m read from a .col file) would overflow when squared
+        cart = np.asarray(cart, dtype=float)
     rad = np.pi/180.  # constant to convert degrees to radians
     if len(cart.shape) > 1:
         Xs, Ys, Zs = cart[:, 0], cart[:, 1], cart[:, 2]
