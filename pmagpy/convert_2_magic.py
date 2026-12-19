@@ -5965,7 +5965,8 @@ def iodp_dscr_lore(dscr_file,dscr_ex_file="", dir_path=".", input_dir_path="",vo
     meas_file : str
         output measurement file name, default "measurements.txt"
     offline_meas_file : str
-        output measurement file for offline measurements , default "". must be specified if dscr_ex_file supplied
+        output measurement file for offline measurements , default "". must be specified if dscr_ex_file supplied;
+        the name of meas_file writes them into the measurements file, with the other measurements
     spec_file : str
         specimens file name created by, for example, convert_2_magic.iodp_samples_csv, default "specimens.txt"
         file should already be in dir_path
@@ -6147,6 +6148,7 @@ def iodp_dscr_lore(dscr_file,dscr_ex_file="", dir_path=".", input_dir_path="",vo
            irm_out_df['measurement']=irm_out_df['experiment']+strings
            irm_out_df['description']=irm_out_df['offline_treatment']
            offline_df=pd.concat([offline_df,irm_out_df])  # put the irm data into the offline dataframe
+    offline_dicts = []
     if dscr_ex_file:
         offline_df.drop(columns=['offline_list'],inplace=True)
         offline_df.drop(columns=['offline_treatment'],inplace=True)
@@ -6154,7 +6156,9 @@ def iodp_dscr_lore(dscr_file,dscr_ex_file="", dir_path=".", input_dir_path="",vo
         offline_df.drop_duplicates(subset=['sequence'],inplace=True)
         offline_df = offline_df.astype(object).fillna("")
         offline_dicts = offline_df.to_dict('records')
-        pmag.magic_write(offline_meas_out, offline_dicts, 'measurements')
+        if offline_meas_out != meas_out:
+            pmag.magic_write(offline_meas_out, offline_dicts, 'measurements')
+            offline_dicts = []
         measurements_df=meas_df # put all the non-offline treatments back into measurements_df
     if 'offline_treatment' in measurements_df.columns:
         measurements_df.drop(columns=['offline_treatment'],inplace=True)
@@ -6168,6 +6172,12 @@ def iodp_dscr_lore(dscr_file,dscr_ex_file="", dir_path=".", input_dir_path="",vo
     measurements_df.drop(columns=['comment'],inplace=True)
     meas_dicts = measurements_df.to_dict('records')
     meas_dicts=pmag.measurements_methods3(meas_dicts,noave=noave)
+    if offline_dicts:
+        # the offline measurements in the measurements file, in the order of measurement;
+        # every record gets every column (magic_write takes those of the first)
+        meas_dicts = sorted(meas_dicts + offline_dicts, key=lambda rec: int(rec.get('sequence') or 0))
+        columns = list(dict.fromkeys(key for rec in meas_dicts for key in rec))
+        meas_dicts = [{key: rec.get(key, '') for key in columns} for rec in meas_dicts]
     pmag.magic_write(meas_out, meas_dicts, 'measurements')
 
     return True, meas_out
