@@ -13663,7 +13663,7 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
         meas_file="measurements.txt", spec_file='specimens.txt',
         samp_file='samples.txt', site_file="sites.txt", loc_file="locations.txt",
         lat="", lon="", specnum=0, samp_con='1', location="unknown",
-        noave=0, meth_code="LP-NO", dmg="", agico_parameters=""):
+        noave=0, meth_code="LP-NO", dmg="", agico_parameters="", step_scale=1):
     """
     converts PMD (Enkin)  format files to MagIC format files
 
@@ -13708,6 +13708,11 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
        every step after the NRM, also to steps whose labels give another type, and a
        warning names those labels; the values are kept as written (mT read as degrees C,
        or the reverse).
+    step_scale : float
+       factor by which the step values written in the file are multiplied, default 1.
+       Some laboratories write thermal steps as alternating field steps (20mT) in tens
+       of degrees C; such files are read with dmg='t' and step_scale=10. A first step
+       that is thermal and at 30 degrees C or less after scaling is the NRM.
     agico_parameters : str
         for a file exported by AGICO's Remasoft, the orientation parameters
         P1-P4 of the Remasoft project, e.g. "12 90 12 0", default "" (see Info)
@@ -13782,6 +13787,13 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
     if dmg not in ("", "af", "t"):
         print("dmg must be 't' or 'af', not " + dmg)
         return False, "dmg must be 't' or 'af', not " + dmg
+    try:
+        step_scale = float(step_scale)
+        if step_scale <= 0:
+            raise ValueError
+    except (TypeError, ValueError):
+        print("step_scale must be a positive number")
+        return False, "step_scale must be a positive number"
 
     # format variables
     mag_file = pmag.resolve_file_name(mag_file, input_dir_path)
@@ -13960,6 +13972,13 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
                            "set dmg to 'af' or 't'").format(label)
                 print('-W- ' + message)
                 return False, message
+        scale_note = ''
+        if step_type != 'NRM' and step_scale != 1:
+            treat = _scaled_step(treat, step_scale)
+            scale_note = 'written as {} in the file; value multiplied by {:g} (step_scale)'.format(label, step_scale)
+            if step_type == 't' and not MeasRecs and treat <= ROOM_TEMPERATURE_LIMIT:
+                step_type = 'NRM'
+                scale_note += '; the first step, at {:g} degrees C, is the NRM'.format(treat)
         if label.endswith('.'):
             cut_labels.append(label)
         if step_type == previous[0] and treat < previous[1]:
@@ -13991,6 +14010,8 @@ def pmd(mag_file, dir_path=".", input_dir_path="",
             MeasRec["treat_temp"] = '%8.3e' % (
                 treat+273.)  # temp in kelvin
         MeasRec['method_codes'] = meas_type
+        if scale_note:
+            MeasRec['description'] = '; '.join(x for x in (MeasRec.get('description', ''), scale_note) if x)
         MeasRecs.append(MeasRec)
     if not MeasRecs:
         print('-W- no measurements in ' + mag_file)
@@ -14592,6 +14613,17 @@ def _rs3_limit_label(number, unit):
     return '{:g} {}'.format(number, {'T': 'mT', 'K': '\xb0C'}[unit])
 
 
+def _scaled_step(value, scale):
+    """
+    A step value multiplied by a scale factor, rounded to 6 decimals so that a
+    step and a fit limit written alike give the same number.
+    """
+    return round(float(value) * scale, 6)
+
+
+ROOM_TEMPERATURE_LIMIT = 30.  # degrees C: a first thermal step at or below it is the NRM
+
+
 def _rs3_average_repeats(rows):
     """
     Average consecutive measurement records of the same step (same treatment
@@ -14676,7 +14708,8 @@ def rs3(mag_file="", dir_path=".", input_dir_path="",
         samp_file="samples.txt", site_file="sites.txt", loc_file="locations.txt",
         specnum=0, samp_con='1', location="unknown", lat="", lon="",
         noave=True, meth_code="", instrument="", user="",
-        interpretations=True, tolerance=0.5, m_rows="", specname=False):
+        interpretations=True, tolerance=0.5, m_rows="", specname=False,
+        step_type="", step_scale=1, af_offset=0):
     """
     Convert Remasoft .rs3 files to MagIC format files.
 
@@ -14739,6 +14772,28 @@ def rs3(mag_file="", dir_path=".", input_dir_path="",
         column gives no unit (Step[ ]): 'T' for thermal steps in degrees C,
         'A' for alternating field steps in mT; default "", with which such
         files are not converted (see Measurements below)
+    step_type : str
+        type of every demagnetization step (rows with ID A, T or M), whatever the
+        file says: 'T' for thermal steps in degrees C, 'A' for alternating field
+        steps in mT; default "", the type of each row as in the file. Some
+        laboratories write thermal steps as alternating field steps (ID A, mT)
+        in tens of degrees C; such files are read with step_type='T' and
+        step_scale=10.
+    step_scale : float
+        factor by which the step values and the fit limits written in the file
+        are multiplied before they are converted, default 1. When step_type or
+        step_scale is set, a first step of the file that is thermal (after
+        step_type) and at 30 degrees C or less (after scaling) is the NRM; a
+        first step above 30 degrees C stays a thermal step.
+    af_offset : float
+        for files whose alternating field steps are written as thermal steps
+        (ID T, Step[°C]) of af_offset plus the field in mT, as in some
+        laboratory exports (a step of 165 for 65 mT with af_offset=100): every
+        row with ID T, and every fit limit in degrees C, is read as an
+        alternating field step of the value less af_offset, in mT; a step or
+        limit below af_offset stops the conversion. Default 0, with which T rows
+        are thermal steps. Use it only on files written this way; it cannot be
+        combined with step_type or step_scale.
     specname : bool
         if True, name each specimen after its file name without the extension;
         if False (default), use the name in the file (see Files below)
@@ -14866,6 +14921,29 @@ def rs3(mag_file="", dir_path=".", input_dir_path="",
         message = "m_rows must be 'T' (thermal steps in degrees C) or 'A' (alternating field steps in mT)"
         print(message)
         return False, message
+    step_type = str(step_type).strip().upper()
+    if step_type not in ('', 'T', 'A'):
+        message = "step_type must be 'T' (thermal steps in degrees C) or 'A' (alternating field steps in mT)"
+        print(message)
+        return False, message
+    try:
+        step_scale = float(step_scale)
+        if step_scale <= 0:
+            raise ValueError
+    except (TypeError, ValueError):
+        message = "step_scale must be a positive number"
+        print(message)
+        return False, message
+    try:
+        af_offset = float(af_offset or 0)
+    except (TypeError, ValueError):
+        message = "af_offset must be a number"
+        print(message)
+        return False, message
+    if af_offset and (step_type or step_scale != 1):
+        message = "af_offset cannot be combined with step_type or step_scale"
+        print(message)
+        return False, message
 
     samp_con, Z, message = pmag.parse_samp_con(samp_con)
     if message:
@@ -14983,6 +15061,74 @@ def rs3(mag_file="", dir_path=".", input_dir_path="",
                 if step['ID'] == 'M':
                     step['ID'] = m_type
                     step['note'] = m_note
+        # alternating field steps written as thermal steps of af_offset + the field in mT
+        if af_offset:
+            for step in steps:
+                if step['ID'] != 'T':
+                    continue
+                value = float(step['Step'])
+                if value < af_offset:
+                    message = ('{}: step {} is below af_offset ({:g}), so it is not an alternating field step '
+                               'written with that offset').format(file_name, step['Step'], af_offset)
+                    print(message)
+                    return False, message
+                step['ID'] = 'A'
+                step['note'] = 'written in the file as a thermal step of {}; an alternating field of {:g} mT'.format(
+                    step['Step'], value - af_offset)
+                step['Step'] = '{:g}'.format(value - af_offset)
+            for fit in fits:
+                for key in ('Limit1', 'Limit2'):
+                    label = fit[key]
+                    if label.endswith('C'):
+                        value = float(label[:-1].rstrip('\xb0\xba '))
+                        if value < af_offset:
+                            message = '{}: fit limit {} is below af_offset ({:g})'.format(file_name, label, af_offset)
+                            print(message)
+                            return False, message
+                        fit[key] = '{:g}mT'.format(value - af_offset)
+            if head.get('Step unit', '') in ('\xb0C', 'C'):
+                head['Step unit'] = 'mT'
+        # the type and scale of the steps set by step_type and step_scale
+        nrm_value = None
+        if step_type or step_scale != 1:
+            names = {'T': 'thermal', 'A': 'alternating field'}
+            units = {'T': 'degrees C', 'A': 'mT'}
+            for k, step in enumerate(steps):
+                if step['ID'] not in ('A', 'T', 'M'):
+                    continue
+                written = 'step {} with ID {}'.format(step['Step'], step['ID'])
+                new_type = step_type or step['ID']
+                value = _scaled_step(step['Step'], step_scale)
+                step['Step'] = '{:g}'.format(value)
+                if new_type == 'T' and k == 0 and value <= ROOM_TEMPERATURE_LIMIT:
+                    step['ID'] = 'N'
+                    nrm_value = value
+                    step['note'] = ('written as {} in the file; read as the NRM, at {:g} degrees C '
+                                    '(step_type={!r}, step_scale={:g})').format(written, value, step_type, step_scale)
+                    continue
+                step['ID'] = new_type
+                step['note'] = ('written as {} in the file; read as {} {} step of {:g} {} '
+                                '(step_type={!r}, step_scale={:g})').format(
+                                    written, 'an' if new_type == 'A' else 'a', names[new_type], value,
+                                    units.get(new_type, ''), step_type, step_scale)
+            print('-W- {}: steps read as {}, values multiplied by {:g}'.format(
+                file_name, names.get(step_type, 'written') if step_type else 'written', step_scale))
+            for fit in fits:
+                for key in ('Limit1', 'Limit2'):
+                    label = fit[key]
+                    if label == 'NRM':
+                        continue
+                    number = re.match(r'(\d+\.?\d*|\.\d+)\s*(mT|\xb0C|\xbaC|C)?$', label)
+                    if not number:
+                        continue
+                    unit = step_type or {'mT': 'A', None: ''}.get(number.group(2), 'T')
+                    value = _scaled_step(number.group(1), step_scale)
+                    if nrm_value is not None and value == nrm_value:
+                        fit[key] = 'NRM'
+                    elif unit:
+                        fit[key] = '{:g}{}'.format(value, {'A': 'mT', 'T': '\xb0C'}[unit])
+                    else:
+                        fit[key] = '{:g}'.format(value)
         # fit limits written as numbers alone are in the unit of the steps
         step_types = set(step['ID'] for step in steps) - set(['N'])
         if len(step_types) == 1:
