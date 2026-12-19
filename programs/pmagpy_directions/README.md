@@ -419,8 +419,10 @@ pytest programs/pmagpy_directions/test_geo.py -q                     # the pole 
 pytest programs/pmagpy_directions/test_app.py -q                          # app (needs panel/bokeh)
 DEMAG_EXTRA_DATA=/path/to/Fairchild2017 pytest pmagpy/test/test_demag.py -q   # optional external regression
 cd programs/pmagpy_directions
+export PMAGPY_APPS_OUTPUT=$(mktemp -d)   # the working copies of the examples (not ~/PmagPy)
 PMAGPY_DIRECTIONS_DIR=$PWD/../../data_files/dmag_magic \
 PMAGPY_DIRECTIONS_CHOOSER_STUB=$PWD/../../data_files/3_0/McMurdo panel serve pmagpy_directions.py --port 5100 &
+PMAGPY_DIRECTIONS_UI_WORKING_COPY=$PMAGPY_APPS_OUTPUT \
 PMAGPY_DIRECTIONS_EXTRA_DATA=/path/to/Fairchild2017 python ui_test.py http://localhost:5100/pmagpy_directions screenshots/app
 ```
 
@@ -429,7 +431,9 @@ zoom reset, net/globe circularity, and a dataset round trip
 (dmag_magic → McMurdo through the *Browse with Finder…* button, which the
 `PMAGPY_DIRECTIONS_CHOOSER_STUB` variable answers on the server, → back
 through the path field → the optional external dataset) checking every
-tab after each switch.
+tab after each switch. The examples ship with PmagPy, so the app works on copies
+of them in `PMAGPY_APPS_OUTPUT`; the export checks run there, answering the
+export's questions so that it writes the refits and the means.
 
 `ui_test.py` also asserts a rendering invariant: every equal-area net maps
 data to pixels identically in x and y (a true circle). Bokeh 3 aligns the
