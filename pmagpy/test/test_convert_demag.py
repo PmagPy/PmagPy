@@ -231,9 +231,17 @@ class TestGeneric:
         for cooling_times_list in [[], '43.6']:  # none; fewer than the steps (600.2)
             result, out, cwd = convert_into(tmp_path / str(len(cooling_times_list)), lambda out: convert.generic(
                 magfile='generic_CR.txt', input_dir_path=generic_dir('CR'), dir_path=out, experiment='CR',
-                cooling_times_list=cooling_times_list, labfield=60))
+                cooling_times_list=cooling_times_list, labfield=60, labfield_phi=0, labfield_theta=-90))
             assert result[0] is False
             assert 'cooling' in result[1]
+
+    def test_lab_field_direction_is_required(self, tmp_path):
+        """the file does not record the direction of the lab field: PI and CR need it given"""
+        result, out, cwd = convert_into(tmp_path, lambda out: convert.generic(
+            magfile='generic_izzi.txt', input_dir_path=generic_dir('PI'), dir_path=out, experiment='PI',
+            labfield=70))
+        assert result[0] is False
+        assert 'the direction of the lab field' in result[1]
 
     def test_cooling_rate_command_line(self, tmp_path):
         """generic_magic.py -exp CR 43.6,1.3,43.6 passes the rates on"""
@@ -460,6 +468,13 @@ class TestHuji:
         in_field = meas[meas['treat_dc_field'] > 0]
         assert list(in_field['treat_dc_field_phi']) == [90]
         assert list(in_field['treat_dc_field_theta']) == [30]
+        # not given: along -z, as the HUJI laboratory applies it
+        out = run('huji_pi_default', lambda out: convert.huji(magfile='thellier.txt', input_dir_path=str(tmp_path),
+                                                              dir_path=out, codelist='T', labfield=40))
+        meas = read_table(os.path.join(out, 'measurements.txt'))
+        in_field = meas[meas['treat_dc_field'] > 0]
+        assert list(in_field['treat_dc_field_phi']) == [0]
+        assert list(in_field['treat_dc_field_theta']) == [-90]
 
     def test_refuses_af_steps_as_thermal(self, tmp_path):
         result, out_dir, cwd = convert_into(tmp_path, lambda out: convert.huji(
@@ -1375,6 +1390,20 @@ class TestSio:
         assert len(meas) == 6
         assert list(meas['magn_moment'][2:]) == pytest.approx([9.0e-6, 8.0e-6, 9.1e-6, 9.05e-6])
         assert meas['method_codes'].iloc[5].startswith('LT-PTRM-I')
+
+    def test_lab_field_direction_default(self, run, tmp_path):
+        """without phi and theta the field is written along -z; given, they are kept"""
+        (tmp_path / 'pi.dat').write_text(''.join(
+            'ab1a {} 0.1 {} 20.0 45.0\n'.format(treat, moment) for treat, moment in
+            [('0.00', '1.0e-2'), ('100.00', '8.6e-3'), ('100.10', '1.0e-2')]))
+        out = run('sio_dir', lambda out: convert.sio('pi.dat', codelist='T', labfield=40,
+                                                     input_dir_path=str(tmp_path), dir_path=out))
+        meas = read_table(os.path.join(out, 'measurements.txt'))
+        assert (meas['treat_dc_field_phi'].iloc[2], meas['treat_dc_field_theta'].iloc[2]) == (0, -90)
+        out = run('sio_dir_given', lambda out: convert.sio('pi.dat', codelist='T', labfield=40, phi=0, theta=90,
+                                                           input_dir_path=str(tmp_path), dir_path=out))
+        meas = read_table(os.path.join(out, 'measurements.txt'))
+        assert (meas['treat_dc_field_phi'].iloc[2], meas['treat_dc_field_theta'].iloc[2]) == (0, 90)
 
 
 class TestUtrecht:
