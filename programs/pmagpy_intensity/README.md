@@ -105,15 +105,22 @@ share their room differently; drag the handle under the plots up to make them
 shorter (a double click on it fits them to the window again). *Reset layout*,
 above the plots, puts everything back.
 
-* **Choosing the interval.** Box-select two points on the Arai plot to set both
-  bounds, click one point to move the nearer bound, use the `T min`/`T max`
-  sliders, or click a row in the step table. `[` `]` and `{` `}` nudge the lower
+* **Choosing the interval.** Drag across Arai points to fit them; or click one
+  point (it is ringed and the line above the plots says so) and then a second
+  to fit between the two (Esc cancels the first); or choose the bounds in the
+  *from* and *to* selectors; or double-click a step in the step table (or click
+  its ● or ○) to move the nearer bound to it. `[` `]` and `{` `}` nudge the lower
   and upper bound by one step; ← and → move to the previous or next specimen.
-* **The step table** lists every measurement with its treatment, its Arai index
-  and whether it is inside the interval. Select a row and press *Flag the
-  selected step bad/good* to exclude a measurement. Flagging one half of a
-  zero-field/in-field pair removes the whole Arai point, and the application
-  says so rather than silently dropping it.
+  Every change says what it did and Ctrl+Z (⌘Z) undoes it.
+* **The step table** lists every measurement with its treatment, its moment and
+  direction, and (● ○) whether it is an Arai point inside or outside the fit.
+  Select a row and press *Flag step bad/good* to exclude a measurement; a
+  flagged one is struck through. Flagging one half of a zero-field/in-field
+  pair removes the whole Arai point, and the application says so rather than
+  silently dropping it. A step measured twice at one temperature is used once,
+  its first good measurement: the other is greyed, a note above the table says
+  so, and the result line warns when it is inside the fit; flag the first bad to
+  use the other.
 * **The result block** gives B, its uncertainty, the corrections that were
   applied and the verdict of the active criteria, with the failing statistics
   named.

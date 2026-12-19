@@ -12,8 +12,10 @@ import html
 import io
 import math
 import os
+import re
 import sys
 import threading
+import time
 from typing import Optional
 
 import numpy as np
@@ -461,11 +463,12 @@ class SpecimenView:
                       captioned(CHECKS, self.checks.fig)]
         # the decay and check plots are too small for a legend inside them that misses every curve:
         # their captions carry the key instead
-        self.decay.legend.visible = self.checks.legend.visible = False
-        #: what the last click or key did, or what a pick waits for: over the Arai plot's top right corner,
-        #: where the analyst is looking (an Arai plot runs from top left to bottom right)
+        for plot in (self.decay, self.checks):
+            plot.fig.center = [item for item in plot.fig.center if item is not plot.legend]
+        #: what the last click or key did, or what a pick waits for: over the Arai frame's bottom left
+        #: corner, where the analyst is looking and an Arai plot has no points (its legend never goes there)
         self.notice = pn.pane.HTML("", margin=0, styles={
-            "position": "absolute", "top": "4px", "right": "10px", "z-index": "2", "max-width": "70%",
+            "position": "absolute", "left": "62px", "bottom": "78px", "z-index": "2", "max-width": "calc(100% - 90px)",
             "pointer-events": "none"})
         self.arai_card = pn.Column(self.arai.fig, self.notice, name=ARAI, margin=0, styles={"position": "relative"})
         # the panels fill the pane; a panel's grip (its top left corner) moves it, a gap between
@@ -484,8 +487,8 @@ class SpecimenView:
             f'<span style="{MUTED_STYLE};cursor:help;white-space:nowrap" title="Drag a plot by its ⠿ grip '
             f'(top left) onto another plot. Dropping it in the middle swaps the two plots; dropping it at an edge '
             f'places the plot on that side. Drag the gaps between plots to resize them, and the bar below the '
-            f'plots to change their height (a double click on it fits them to the window).">arrange the plots ⓘ'
-            f'</span>', align="center", margin=(0, 4))
+            f'plots to change their height (a double click on it fits them to the window).">ⓘ</span>',
+            align="center", margin=(0, 2))
         self.reset_btn.on_click(self._reset_layout)
         self.arai.on_select(self._on_plot_select)
         self._pick = None                   # the Arai point picked as the first of two (index), or None
@@ -533,11 +536,12 @@ class SpecimenView:
                         "moment": "right"})
         self.steps.style.apply(self._step_style, axis=1)
         self.steps.on_click(self._on_step_click)
+        self._last_click = None             # (row, time) of the last click in the step table
         self.chooser.jscallback(value=self.STEPS_TO_TOP_JS, args={"steps": self.steps})
         self.steps.jscallback(height=self.STEPS_REDRAW_JS, args={"steps": self.steps})
         self.step_help = pn.pane.HTML(
-            f'<div style="{MUTED_STYLE}">Click a step\'s ● or ○ to move the nearer bound to it. '
-            f'Click anywhere else in a row to select it, then <i>Flag step bad/good</i>; that never '
+            f'<div style="{MUTED_STYLE}">Double-click a step, or click its ● or ○, to move the nearer bound '
+            f'to it. A single click elsewhere in a row selects it, for <i>Flag step bad/good</i>; that never '
             f'moves a bound. Flagging one half of a Z/I pair removes the whole Arai point. '
             f'Ctrl+Z (⌘Z) undoes.</div>', sizing_mode="stretch_width")
         self.flag_step = pn.widgets.Button(name="Flag step bad/good", width=160, align="center")
@@ -545,12 +549,14 @@ class SpecimenView:
         self.notes = pn.pane.HTML("", sizing_mode="stretch_width")
         self.repeat_note = pn.pane.HTML("", sizing_mode="stretch_width", visible=False)
         # (it may shrink beside the revert button, so that its items wrap rather than run off the pane)
-        self.header = pn.pane.HTML("", sizing_mode="stretch_width", styles={"min-width": "0", "flex": "1 1 0"})
-        self.revert_btn = pn.widgets.Button(name="Revert to published", width=170, visible=False,
+        self.header = pn.pane.HTML("", sizing_mode="stretch_width", styles={"min-width": "0", "flex": "1 1 auto"})
+        # (a line's height, as Reset layout beside it: shown or hidden, it leaves the plots where they are)
+        self.revert_btn = pn.widgets.Button(name="Revert to published", width=150, height=24, visible=False,
+                                            align="center", margin=(0, 4), stylesheets=[COMPACT_BUTTON_CSS],
                                             description="put the bounds, flag and corrections back as they "
                                                         "were imported from specimens.txt")
         self.revert_btn.on_click(self._revert)
-        self.result = pn.pane.HTML("", sizing_mode="stretch_width", min_height=48)
+        self.result = pn.pane.HTML("", sizing_mode="stretch_width", min_height=44)
         # the recorded lab-field direction against the pTRMs, with the choice of the direction they give
         self.field_msg = pn.pane.HTML("", sizing_mode="stretch_width", styles={"min-width": "0", "flex": "1 1 0"})
         compact = dict(height=24, align="center", margin=(0, 4), stylesheets=[COMPACT_BUTTON_CSS])
@@ -723,13 +729,17 @@ class SpecimenView:
             self.notice.object = ""
 
     def _on_specimen(self, event=None):
+        self._last_click = None
         self._cancel_pick()
         self._cancel_copy()
         self.notes.object = ""
 
-    #: the step-table column whose click moves a bound; a click anywhere else
-    #: only selects the row, so that selecting a step to flag it leaves the fit alone
+    #: the step-table column whose click moves a bound; a single click anywhere else only selects
+    #: the row, so that selecting a step to flag it leaves the fit alone. A double click on a row
+    #: moves the bound too, as in PmagPy Directions' step list
     BOUND_COLUMN = "step"
+    #: two clicks on one row closer together than this (seconds) are a double click
+    DOUBLE_CLICK = 0.45
 
     def _on_step_click(self, event):
         if not self.s.ready:
@@ -737,7 +747,10 @@ class SpecimenView:
         frame = self.steps.value
         if event.row is None or event.row >= len(frame):
             return
-        if getattr(event, "column", None) != self.BOUND_COLUMN:
+        now, last = time.monotonic(), self._last_click
+        self._last_click = (event.row, now)
+        double = last is not None and last[0] == event.row and now - last[1] < self.DOUBLE_CLICK
+        if getattr(event, "column", None) != self.BOUND_COLUMN and not double:
             return
         row = frame.iloc[event.row]
         index = row.get("_arai")
@@ -1025,7 +1038,10 @@ class SpecimenView:
                          f'{html.escape(origin["stored"])}</span>')
         elif origin:
             items.append(f'<span style="{MUTED_STYLE}">{html.escape(origin["text"])}</span>')
-        self.header.object = kpi_line(items)
+        # one line, cut short in a narrow pane (the whole in its tooltip), so that the plots do not move
+        tip = html.escape(re.sub(r"<[^>]+>", "", " · ".join(items)), quote=True)
+        self.header.object = (kpi_line(items).replace("flex-wrap:wrap", "flex-wrap:nowrap;overflow:hidden", 1)
+                              .replace("<div ", f'<div title="{tip}" ', 1))
 
     @staticmethod
     def _phi_theta(direction) -> str:
@@ -1071,7 +1087,7 @@ class SpecimenView:
 
     @staticmethod
     def _notice_html(inner: str) -> str:
-        return (f'<div style="{MUTED_STYLE};font-size:0.8rem;background:rgba(255,255,255,0.9);padding:1px 6px;'
+        return (f'<div style="{MUTED_STYLE};font-size:0.8rem;background:rgba(255,255,255,0.92);padding:1px 6px;'
                 f'border-radius:4px;box-shadow:0 0 0 1px #e5e7eb">{inner}</div>')
 
     def _fill_notice(self):
@@ -1129,8 +1145,12 @@ class SpecimenView:
             if twice:
                 lines.append(f'<span style="color:{WARN_COLOR}">the fit includes a repeated step '
                              f'({html.escape(", ".join(twice))}): the first measurement is used, see the step table</span>')
-        if lines:
-            out += f'<div style="font-size:0.85rem">{" · ".join(lines)}</div>'
+        # the second line always there and one line high, the whole in its tooltip: what it says changes
+        # from specimen to specimen and fit to fit, and the plots under it should not move each time
+        details = " · ".join(lines) if lines else "&nbsp;"
+        tip = html.escape(re.sub(r"<[^>]+>", "", " · ".join(lines)), quote=True)
+        out += (f'<div style="font-size:0.85rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" '
+                f'title="{tip}">{details}</div>')
         self.result.object = out
 
     CORRECTION_NAMES = {"anisotropy": "anisotropy", "nlt": "non-linear TRM", "cooling_rate": "cooling rate"}

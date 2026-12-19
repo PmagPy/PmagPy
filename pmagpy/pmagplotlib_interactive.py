@@ -1322,8 +1322,10 @@ class AraiPlot:
         if self.compact:
             px = list(x) + list(self.ptrm.data["x"]) + list(self.tail.data["x"]) + list(self.add.data["x"])
             py = list(y) + list(self.ptrm.data["y"]) + list(self.tail.data["y"]) + list(self.add.data["y"])
+            # (not the bottom left, which an Arai plot leaves empty for the application's notices)
             self.legend.location = quiet_corner(px, py, padded(px, self.fig.x_range.range_padding),
-                                                padded(py, self.fig.y_range.range_padding))
+                                                padded(py, self.fig.y_range.range_padding),
+                                                corners=("top_right", "bottom_right", "top_left"))
 
     def _draw_scat(self, fit, stats) -> None:
         threshold = stats.get("SCAT_beta_threshold")
