@@ -571,6 +571,7 @@ class TestInterpretationsView:
                 calls.append(fn)
         monkeypatch.setattr(type(pn.state), "curdoc", property(lambda self: FakeDoc()), raising=False)
         seen = []
+        session.criteria_name = "Cromwell et al. (2015) Table 1"
         session.param.watch(lambda *events: seen.append(threading.current_thread() is threading.main_thread()),
                             "version")
         view._auto(None)
@@ -587,6 +588,7 @@ class TestInterpretationsView:
         session.autosave_enabled = False
         session.set_bounds(0, 5)
         mine = session.specimen
+        session.criteria_name = "Cromwell et al. (2015) Table 1"
         view = InterpretationsView(session)
         view.set_active(True)
         view._auto(None)
@@ -633,6 +635,17 @@ class TestInterpretationsView:
         assert {name for name in after if after[name] != before.get(name)} <= {"hz05a2", "hz05a3"}
         assert after["hz05a2"][2] == after["hz05a3"][2] == "auto"
         assert view.auto_selected.name == "Auto-interpret selected"
+
+    def test_auto_interpret_without_specimen_criteria_asks_for_a_set(self, workdir):
+        src, out = workdir                          # thellier_magic: no criteria.txt, so No criteria
+        session = Session(src, out)
+        session.autosave_enabled = False
+        view = InterpretationsView(session)
+        view._auto(None)
+        assert "Choose a criteria set" in view.message.object and not session.data.interpretations
+        specimen_view = SpecimenView(session)
+        specimen_view._auto()
+        assert "Choose a criteria set" in specimen_view.notes.object and not session.data.interpretations
 
     def test_auto_interpret_selected_without_a_selection_does_nothing(self, workdir):
         src, out = workdir
@@ -1335,7 +1348,8 @@ class TestShowCode:
         corrections = CorrectionsView(session)
         corrections.set_active(True)
         corrections.alt_limit.value = 10.0
-        session.criteria_name = "TTA"
+        # a published set under which Megiddo, whose IZZI runs have no tail checks, has accepted sites
+        session.criteria_name = "PICRIT03"
         return session
 
     def test_every_view_shows_a_script_of_the_core_alone(self, study):
@@ -1360,7 +1374,7 @@ class TestShowCode:
         view.redraw()
         text = view.code.text
         assert '"quality"] = \'b\'' in text and "use_anisotropy=False" in text and "alteration_limit=10.0" in text
-        assert "ps.CRITERIA_SETS['TTA']" in text
+        assert "ps.CRITERIA_SETS['PICRIT03']" in text
         out = code.run_core_script(text, ["print('B=%r S=%r P=%r' % (result.b_anc, result.sigma, result.passed))"]
                                    + _figures_tail(["arai", "zijderveld", "net", "decay", "checks"]))
         res = edited.result

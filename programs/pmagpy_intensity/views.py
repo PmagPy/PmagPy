@@ -540,6 +540,10 @@ class SpecimenView:
     def _auto(self, event=None):
         if not self.s.ready:
             return
+        if not self.s.data.criteria.at("specimen"):
+            why = self.s.data.AUTO_NEEDS_CRITERIA.format(name=self.s.data.criteria.name)
+            self.notes.object = f'<div style="color:{FAIL_COLOR}">{html.escape(why)} (Criteria tab)</div>'
+            return
         interp = self.s.data.auto_interpret(self.s.specimen)
         self.s._changed()
         if interp is not None:
@@ -816,6 +820,11 @@ class InterpretationsView(LazyView):
         if names is not None and not names:
             self.message.object = f'<div style="{MUTED_STYLE}">check the specimens to interpret first</div>'
             return
+        if not self.s.data.criteria.at("specimen"):
+            self._reset_confirm()
+            why = self.s.data.AUTO_NEEDS_CRITERIA.format(name=self.s.data.criteria.name)
+            self.message.object = f'<div style="color:{FAIL_COLOR}">{html.escape(why)} (Criteria tab)</div>'
+            return
         button = self.auto_selected if names else self.auto_btn
         candidates = list(names) if names else list(self.s.data.specimen_names)
         existing = [n for n in candidates if self.s.data.has_interpretation(n)]
@@ -905,10 +914,12 @@ class InterpretationsView(LazyView):
         frame = pd.DataFrame(rows, columns=self.COLUMNS)
         self.table.value = frame
         accepted = sum(1 for r in self.s.data.results() if self.s.data.is_accepted(r))
+        verdicts = (f'{accepted} accepted under {html.escape(self.s.data.criteria.name)}'
+                    if self.s.data.criteria.at("specimen") else
+                    f'{accepted} not flagged bad; no specimen criteria are applied, so none has a verdict')
         self.summary.object = kpi([
             f"<b>{len(frame)}</b> interpretations",
-            f'<span style="{MUTED_STYLE}">{accepted} accepted under '
-            f'{self.s.data.criteria.name}</span>',
+            f'<span style="{MUTED_STYLE}">{verdicts}</span>',
             f'<span style="{MUTED_STYLE}">{len(self.s.data.specimens)} specimens in the '
             f'study</span>'])
 
@@ -1633,6 +1644,7 @@ class GroupView(LazyView):
         self.group = pn.widgets.Select(name="Group", options=[], sizing_mode="stretch_width")
         self.group.param.watch(lambda e: (self._redraw_plot(), self._fill_code(recheck=False)), "value")
         self._interpretations = (None, [])     # the interpretations file the code reads, as last checked
+        self._frame = pd.DataFrame()             # the means the table shows
         self.plot = IntensityGroupPlot(520, 300)
         # the figure is only in the page while it has specimens to show and its tab is shown: drawn
         # empty (a study with no interpretations yet) it gets no ranges, and the browser re-renders
@@ -1672,27 +1684,36 @@ class GroupView(LazyView):
                                               "int_abs_sigma_perc": "s (%)",
                                               "dBN_percent": "δB_N (%)",
                                               "n": "N", "n_samples": "N samples",
+                                              "n_specimens": "N specimens",
+                                              "sites_left_out": "sites failing the site criteria",
                                               "corrected": "corrected"})
-            self.table.value = display.drop(columns=["specimens", "samples", "n_accepted"],
-                                            errors="ignore")
+            self.table.value = display.drop(columns=["specimens", "samples", "n_accepted", "n_sites",
+                                                     "passed", "failures"] if level == "location" else
+                                            ["specimens", "samples", "n_accepted"], errors="ignore")
             self.group.options = list(frame[level])
             if self.group.value not in self.group.options:
                 self.group.value = self.group.options[0] if self.group.options else None
         else:
             self.table.value = pd.DataFrame()
             self.group.options = []
+        self._frame = frame
         criteria = self.s.data.criteria
-        if not criteria.site:
+        if level == "location":
+            verdict = (f'<span style="{MUTED_STYLE}">each location is the mean of its site means '
+                       f'(N = sites), the sites that '
+                       + ("pass the site criteria" if criteria.site else "have a mean")
+                       + '; no criteria are applied to a location</span>')
+        elif not criteria.site:
             verdict = (f'<span style="{MUTED_STYLE}">{criteria.name} sets no site-level '
                        f'criteria</span>')
         else:
             passed = int((frame["passed"] == True).sum()) if len(frame) and "passed" in frame else 0
             verdict = (f'<span style="{MUTED_STYLE}">{passed} of {len(frame)} pass '
                        f'{criteria.name}: {", ".join(c.describe() for c in criteria.site)}</span>')
+        averaged = int(frame["n_specimens" if level == "location" else "n"].sum()) if len(frame) else 0
         self.summary.object = kpi([
             f"<b>{len(frame)}</b> {level}s", verdict,
-            f'<span style="{MUTED_STYLE}">{int(frame["n"].sum()) if len(frame) else 0} specimens '
-            f'averaged</span>'])
+            f'<span style="{MUTED_STYLE}">{averaged} specimens averaged</span>'])
         self._fill_code()
         self._redraw_plot()
 
@@ -1732,10 +1753,19 @@ class GroupView(LazyView):
                                for n in self.s.data.specimens_in(level, name)) if r is not None]
         self._show_plot(bool(results))
         accepted = {r.specimen for r in results if self.s.data.is_accepted(r)}
-        values = [r.b_anc for r in results if r.specimen in accepted and np.isfinite(r.b_anc)]
-        stats = ps.group_statistics(values)
-        self.plot.update(results, mean=float(stats["mean"]) if stats["mean"] else None,
-                         sd=float(stats["sd"]) if stats["sd"] else None, accepted=accepted)
+        if level == "location":
+            # the location's mean and scatter are of its site means, as the table gives them
+            frame = self._frame
+            row = frame[frame["location"] == name] if "location" in frame else frame.iloc[0:0]
+            mean = float(row["int_abs"].iloc[0]) if len(row) else None
+            sd = float(row["int_abs_sigma"].iloc[0]) if len(row) and np.isfinite(row["int_abs_sigma"].iloc[0]) \
+                else None
+        else:
+            values = [r.b_anc for r in results if r.specimen in accepted and np.isfinite(r.b_anc)]
+            stats = ps.group_statistics(values)
+            mean = float(stats["mean"]) if stats["mean"] else None
+            sd = float(stats["sd"]) if stats["sd"] else None
+        self.plot.update(results, mean=mean, sd=sd, accepted=accepted)
         rejected = [r for r in results if r.specimen not in accepted]
         self.members.object = (
             f"<div><b>{name}</b>: {len(accepted)} accepted, {len(rejected)} rejected</div>"

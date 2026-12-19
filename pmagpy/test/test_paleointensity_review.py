@@ -475,8 +475,15 @@ class TestCriteriaTable:
     def test_the_study_s_site_criteria_are_read(self, mcmurdo):
         site = {c.key: c for c in pi.CRITERIA_SETS["This study"].site}
         assert site["N_samples"].value == 2 and site["dB_percent"].value == 15
-        # sites.int_abs_sigma is in tesla; the statistic is in microtesla
-        assert site["sd"].value == pytest.approx(-1e6)
+        # sites.int_abs_sigma <= -1 (tesla, as MagIC defines the column) no site can pass: it is
+        # reported, not applied (validation M8)
+        assert "sd" not in site
+        assert any("sites.int_abs_sigma <= -1 T (s cannot be negative" in w
+                   and "samples.int_abs_sigma <= -1 T" in w for w in mcmurdo.warnings)
+
+    def test_a_site_fails_only_on_what_it_could_pass(self, mcmurdo):
+        means = mcmurdo.group_results("site")
+        assert len(means) and not means["failures"].str.contains("s <=").any()
 
     def test_an_export_keeps_every_criterion_it_does_not_own(self, mcmurdo, tmp_path):
         before = read_table(os.path.join(MCMURDO, "criteria.txt"))
@@ -714,6 +721,7 @@ class TestWhereInterpretationsCameFrom:
 
     def test_sources(self, small, tmp_path):
         names = small.specimen_names
+        small.set_criteria("Cromwell et al. (2015) Table 1")
         small.set_interpretation(names[0], 0, 4)
         small.auto_interpret(names[1])
         redo = tmp_path / "old.redo"
@@ -732,6 +740,7 @@ class TestWhereInterpretationsCameFrom:
 
     def test_the_session_keeps_the_sources_and_earlier_sessions_read_as_not_recorded(self, small):
         names = small.specimen_names
+        small.set_criteria("Cromwell et al. (2015) Table 1")
         small.set_interpretation(names[0], 0, 4)
         small.auto_interpret(names[1])
         payload = json.loads(small.to_json())
@@ -761,6 +770,7 @@ class TestWhereInterpretationsCameFrom:
 
     def test_auto_interpret_all_can_leave_existing_interpretations_alone(self, small):
         names = small.specimen_names[:6]
+        small.set_criteria("Cromwell et al. (2015) Table 1")
         small.set_interpretation(names[0], 0, 4)
         out = small.auto_interpret_all(specimens=names, replace=False)
         assert names[0] not in out and set(out) == set(names[1:])
@@ -772,12 +782,62 @@ class TestWhereInterpretationsCameFrom:
     def test_auto_interpret_all_leaves_existing_interpretations_alone_by_default(self, small):
         # the core matches the app: a script's bare call keeps what is there, published ones included
         names = small.specimen_names[:6]
+        small.set_criteria("Cromwell et al. (2015) Table 1")
         small.set_interpretation(names[0], 0, 4)
         out = small.auto_interpret_all(specimens=names)
         assert names[0] not in out and set(out) == set(names[1:])
         assert (small.interpretations[names[0]].imin, small.interpretations[names[0]].imax) == (0, 4)
         assert small.interpretations[names[0]].source == "analyst"
         assert small.auto_interpret_all(specimens=names) == {}
+
+
+class TestAutoInterpretNeedsCriteria:
+    """Without specimen criteria every segment passes and FRAC x n picks the whole Arai plot
+    (validation M4): auto-interpretation is refused rather than accepting every specimen."""
+
+    def test_no_criteria_is_refused_and_nothing_is_interpreted(self, small):
+        assert small.criteria.name == pi.NO_CRITERIA
+        name = small.specimen_names[0]
+        with pytest.raises(ValueError, match="Choose a criteria set"):
+            small.auto_interpret(name)
+        with pytest.raises(ValueError, match="Choose a criteria set"):
+            small.auto_interpret_all()
+        assert not small.interpretations
+
+    def test_a_set_with_site_criteria_only_is_refused_too(self, small):
+        small.set_criteria(pi.CriteriaSet("sites only", site=(pi.Criterion("N", ">=", 3),)))
+        with pytest.raises(ValueError, match="sites only has none"):
+            small.auto_interpret(small.specimen_names[0])
+
+    def test_under_a_set_the_note_says_whether_it_passes(self, small):
+        small.set_criteria("Cromwell et al. (2015) Table 1")
+        interp = small.auto_interpret(small.specimen_names[0])
+        res = small.result(interp.specimen)
+        assert interp.notes == ("auto-interpreted; passes Cromwell et al. (2015) Table 1" if res.passed
+                                else "auto-interpreted; best available, fails: " + "; ".join(res.failures))
+
+
+class TestCriteriaRules:
+    def test_the_session_keeps_the_missing_check_rule(self, small):
+        small.set_criteria("TTA")
+        edited = small.edit_criteria(specimen=pi.CRITERIA_SETS["TTA"].specimen[:-1])
+        assert edited.missing_check_fails
+        payload = json.loads(small.to_json())
+        assert payload["criteria_set"]["missing_check_fails"] is True
+        del payload["criteria_set"]["missing_check_fails"]        # a session written before the rule
+        payload["criteria_set"]["name"] = "TTA"
+        payload["criteria"] = "TTA"
+        payload["criteria_set"]["specimen"].append(["Ziggie", "<=", 0.1])
+        small.from_json(json.dumps(payload))
+        assert small.criteria.name == "TTA" and small.criteria.missing_check_fails
+
+    def test_the_location_mean_is_of_the_site_means(self, megiddo):
+        sites = megiddo.group_results("site")
+        locations = megiddo.group_results("location")
+        for _, row in locations.iterrows():
+            members = sites[sites["site"].isin(row["sites"].split(":"))]
+            assert row["n"] == len(members)
+            assert row["int_abs"] == pytest.approx(members["int_abs"].mean(), rel=1e-12)
 
 
 # ---------------------------------------------------------------------------

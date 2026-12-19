@@ -429,6 +429,12 @@ class PintData:
                     f"{len(names)} specimens have {article} {kind} experiment in the measurements that "
                     f"could not be read, e.g. {', '.join(names[:3])}, {consequence[kind]}; check the "
                     f"experiment's steps, field directions and intensity column")
+        for why, names in aux.get("positions_assumed", {}).items():
+            self.warnings.append(
+                f"{len(names)} anisotropy experiments in the measurements take their field positions from "
+                f"the standard scheme in measurement order because {why}, e.g. {', '.join(names[:3])}: "
+                f"their tensors, and the anisotropy corrections, are right only if the laboratory measured "
+                f"the positions in that order (pmag.ANISO_POSITIONS)")
         tensor_notes, frame_assumed = aux["tensor_notes"], aux["frame_assumed"]
         if tensor_notes:
             more = f"; and {len(tensor_notes) - 5} more" if len(tensor_notes) > 5 else ""
@@ -773,7 +779,15 @@ class PintData:
         nothing passes, the segment with the fewest failures and the best
         quality factor is offered, and its failures are reported so that the
         analyst can see why.
+
+        Raises:
+            ValueError: the active criteria set has no specimen criteria (e.g. "No criteria").
+                Every segment would then "pass", and ``FRAC x n`` is largest for the whole
+                Arai plot, so each specimen would get every point, curved or altered, and be
+                accepted: auto-interpretation needs a criteria set to choose against, as the
+                legacy Thellier GUI's auto interpreter did.
         """
+        self._require_specimen_criteria()
         spec = self.specimens.get(specimen)
         if spec is None or spec.arai is None or spec.arai.n < min_n:
             return None
@@ -795,9 +809,18 @@ class PintData:
             return None
         _, start, end, verdict = best
         interp = self.set_interpretation(specimen, start, end, source="auto")
-        interp.notes = ("auto-interpreted; passes " + self.criteria.name) if verdict["passed"] else \
+        interp.notes = ("auto-interpreted; passes " + self.criteria.name) if verdict["passed"] is True else \
             ("auto-interpreted; best available, fails: " + "; ".join(verdict["failures"]))
         return interp
+
+    #: why auto-interpretation needs specimen criteria (:meth:`auto_interpret`)
+    AUTO_NEEDS_CRITERIA = ("Auto-interpretation chooses the segment that passes the specimen criteria; "
+                           "{name} has none, so every segment would pass and each specimen would get its "
+                           "whole Arai plot, accepted. Choose a criteria set with specimen criteria first.")
+
+    def _require_specimen_criteria(self) -> None:
+        if not self.criteria.at("specimen"):
+            raise ValueError(self.AUTO_NEEDS_CRITERIA.format(name=self.criteria.name))
 
     def auto_interpret_all(self, min_n: int = 4, specimens: Optional[Iterable[str]] = None,
                            progress=None, replace: bool = False) -> Dict[str, Optional[Interpretation]]:
@@ -815,7 +838,11 @@ class PintData:
         Changed after pmagpy 4.5.2 (October 2026): ``replace`` defaults to False. Before, a bare
         ``data.auto_interpret_all()`` replaced every existing interpretation; a script that relies
         on that passes ``replace=True``.
+
+        Raises:
+            ValueError: the active criteria set has no specimen criteria (:meth:`auto_interpret`).
         """
+        self._require_specimen_criteria()
         names = list(specimens) if specimens is not None else self.specimen_names
         if not replace:
             names = [name for name in names if not self.has_interpretation(name)]
@@ -886,7 +913,7 @@ class PintData:
         edited = CriteriaSet(EDITED_CRITERIA, "This study", "", description,
                              tuple(base.specimen if specimen is None else specimen),
                              tuple(base.site if site is None else site),
-                             tuple(base.sample if sample is None else sample))
+                             tuple(base.sample if sample is None else sample), base.missing_check_fails)
         self.edited_criteria = edited
         return self.set_criteria(edited)
 
@@ -913,7 +940,7 @@ class PintData:
             names = sorted(set(unread))
             self.warnings.append(
                 f"criteria.txt has {len(unread)} intensity criteria that are not applied: "
-                f"{', '.join(names)}")
+                f"{'; '.join(names)}")
         if cs is None:
             return None
         CRITERIA_SETS[cs.name] = cs
@@ -1352,7 +1379,8 @@ class PintData:
                              "doi": self.criteria.doi, "description": self.criteria.description,
                              "specimen": [[c.key, c.operation, c.value] for c in self.criteria.specimen],
                              "site": [[c.key, c.operation, c.value] for c in self.criteria.site],
-                             "sample": [[c.key, c.operation, c.value] for c in self.criteria.sample]},
+                             "sample": [[c.key, c.operation, c.value] for c in self.criteria.sample],
+                             "missing_check_fails": bool(self.criteria.missing_check_fails)},
             "criteria_set_quality": bool(self.criteria_set_quality),
             "anisotropy_policy": {"alteration_limit": self.anisotropy_alteration_limit,
                                   "require_ftest": bool(self.anisotropy_require_ftest)},
@@ -1528,11 +1556,15 @@ class PintData:
                                  crits(stored.get("sample", [])))
             except (TypeError, ValueError) as exc:
                 raise ValueError(f"the session's criteria cannot be read ({exc})") from exc
+            registered = CRITERIA_SETS.get(cs.name)
+            # a session written before the rule was recorded: a variant of a preset keeps the preset's
+            cs.missing_check_fails = bool(stored.get(
+                "missing_check_fails", registered.missing_check_fails if registered is not None else False))
             if cs.name in (EDITED_CRITERIA, "This study"):
                 return cs                   # a study's own sets are not registered for every study
-            registered = CRITERIA_SETS.get(cs.name)
-            if registered is not None and (registered.specimen, registered.site, registered.sample) == \
-                    (cs.specimen, cs.site, cs.sample):
+            if registered is not None and (registered.specimen, registered.site, registered.sample,
+                                           registered.missing_check_fails) == \
+                    (cs.specimen, cs.site, cs.sample, cs.missing_check_fails):
                 return registered
             if registered is None:
                 CRITERIA_SETS[cs.name] = cs

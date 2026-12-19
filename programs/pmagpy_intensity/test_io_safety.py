@@ -36,6 +36,7 @@ class TestFailedSwitch:
             fh.write("tab\tmagic_measurements\ner_specimen_name\nx\n")
         before = digest(b)
         s = Session(a)
+        s.criteria_name = "Cromwell et al. (2015) Table 1"
         s.auto_interpret([s.specimen])
         data, output = s.data, s.output_dir
         assert not s.load(b)
@@ -63,6 +64,7 @@ class TestDamagedFiles:
     def test_a_redo_of_another_study_changes_nothing(self, tmp_path):
         src = copy_study(tmp_path / "s")
         s = Session(src)
+        s.criteria_name = "Cromwell et al. (2015) Table 1"
         s.auto_interpret(s.data.specimen_names[:5])
         before = {n: (i.imin, i.imax) for n, i in s.data.interpretations.items()}
         other = os.path.join(str(tmp_path), "other.redo")
@@ -218,6 +220,7 @@ class TestWriteProtectedTables:
         os.chmod(os.path.join(src, "specimens.txt"), 0o444)
         protected = open(os.path.join(src, "specimens.txt"), "rb").read()
         s = Session(src)
+        s.criteria_name = "Cromwell et al. (2015) Table 1"
         s.auto_interpret([s.specimen])
         written = s.export_tables()
         assert open(os.path.join(src, "specimens.txt"), "rb").read() == protected

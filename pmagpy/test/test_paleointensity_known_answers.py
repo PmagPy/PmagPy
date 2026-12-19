@@ -326,14 +326,24 @@ class TestCorrectionsInAnyIntensityColumn:
         assert res.b_anc == pytest.approx(truth, rel=1e-9)
         assert any(c.applied for c in res.corrections.values())
 
-    def test_an_experiment_that_cannot_be_read_is_reported(self, tmp_path):
+    def test_positions_lost_in_conversion_are_assumed_and_reported(self, tmp_path):
+        """Every position recording one direction: the standard scheme in measurement order is
+        used (pmag.aniso_measurement_tensor), and the warning says so."""
         spec = synth.Specimen("a1a", 35.0, tensor=TENSOR, anc_dir=(20., 60.))
         rows = synth.atrm_rows(spec)
         for row in rows:                     # the field directions lost in conversion
             row["treat_dc_field_phi"] = row["treat_dc_field_theta"] = 45.0
         data = _open(synth.write_study(tmp_path / "bad", [spec], extra_rows=rows))
-        assert any("anisotropy experiment in the measurements that could not be read" in w
+        assert data.anisotropy["a1a"]["positions_assumed"].startswith("every position records the same")
+        assert any("take their field positions from the standard scheme" in w and "a1a (ATRM)" in w
                    for w in data.warnings)
+        assert _whole_plot(data, "a1a").b_anc == pytest.approx(35.0, rel=1e-9)
+
+    def test_recorded_positions_are_not_reported(self, tmp_path):
+        spec = synth.Specimen("a1a", 35.0, tensor=TENSOR, anc_dir=(20., 60.))
+        data = _open(synth.write_study(tmp_path / "good", [spec], extra_rows=synth.atrm_rows(spec)))
+        assert data.anisotropy["a1a"]["positions_assumed"] == ""
+        assert not any("standard scheme" in w for w in data.warnings)
 
 
 # ---------------------------------------------------------------------------

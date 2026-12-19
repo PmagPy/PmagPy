@@ -9,15 +9,19 @@ Three reference sets are used, and each answers a different question.
 |---|---|---|
 | **SPD v1.2.0 calibration**, 20 specimens, 48 statistics each | the statistics are computed as the standard defines them | `data_files/SPD_calibration` |
 | **Megiddo**, 359 published interpretations | a real study re-analysed reproduces what the legacy Thellier GUI wrote | `data_files/3_0/Megiddo` |
-| **synthetic known-answer sites** | BiCEP recovers a field it was given | `pmagpy/test/test_bicep.py` |
+| **synthetic known-answer experiments** | every protocol, check and correction gives back the field it was given | `pmagpy/test/pint_synthetic.py`, `pmagpy/test/test_paleointensity_known_answers.py` |
 
 Everything below is reproduced by the test suite; nothing here is hand-copied.
 
 ```bash
-pytest pmagpy/test/test_pint_stats.py pmagpy/test/test_paleointensity.py \
-       pmagpy/test/test_tdt.py pmagpy/test/test_bicep.py \
+pytest pmagpy/test/test_pint_stats.py pmagpy/test/test_pint_measurements.py \
+       pmagpy/test/test_pint_results.py pmagpy/test/test_paleointensity.py \
+       pmagpy/test/test_paleointensity_known_answers.py pmagpy/test/test_convert_tdt.py \
        pmagpy/test/test_intensity_environment.py -q
 ```
+
+BiCEP (§4 below) is not part of this release: it is kept on the `intensity-bicep`
+branch as a future Intensity feature (PmagPy/PmagPy#1143), with its tests.
 
 ---
 
@@ -49,7 +53,8 @@ Downloaded from <https://earthref.org/PmagPy/SPD/downloads.html> on
 ### How the comparison is run
 
 Through the **whole pipeline**, not just the arithmetic: each `.tdt` file is
-read by `pmagpy.tdt`, written as MagIC 3 tables, loaded by
+converted by `convert_2_magic.tdt` (through the conversion registry) to MagIC 3
+tables, loaded by
 `pmagpy.paleointensity.PintData`, given the published `Tmin`/`Tmax` as bounds,
 and its statistics compared. A defect anywhere from the file reader to the
 statistic would show up.
@@ -97,7 +102,7 @@ means agreement to the precision the table carries.
 | `DRATS`, `DRATS′` | 19 | 0.048, 0.047 | 0.031, 0.023 | 1 d.p. |
 | `mean DRAT`, `mean DRAT′` | 19 | 0.049, 0.049 | 0.026, 0.034 | 1 d.p. |
 | `mean DEV`, `mean DEV′` | 19 | 0.048, 0.049 | 0.026, 0.032 | 1 d.p. |
-| `δpal` | 19 | 0.048 | 0.021 | 1 d.p. |
+| `δpal` | 19 | differs by design: see §1.2 | | 1 d.p. |
 | `DRAT_tail` | 11 | 0.048 | 0.033 | 1 d.p. |
 | `δTR` | 11 | 0.047 | 0.023 | 1 d.p. |
 | `MD_VDS` | 11 | 0.047 | 0.025 | 1 d.p. |
@@ -106,8 +111,8 @@ means agreement to the precision the table carries.
 
 **Every statistic reported to 3 decimal places agrees to within 5×10⁻⁴, and
 every statistic reported to 1 decimal place agrees to within 0.05** — that is,
-to the last digit the published table carries — with the single documented
-exception below.
+to the last digit the published table carries — with the documented
+exceptions of §1.2: `δt*` for two specimens and `δpal`.
 
 `IZZI_MD` is compared for the three IZZI specimens only, because the
 application reports it as *not applicable* for a Coe-protocol experiment: it
@@ -143,10 +148,26 @@ published value to 0.15 µT.
 correction vanish (`tanh` of a very small number is linear) rather than fail
 loudly.
 
-### 1.2 The two differences, and why they are the reference's
+### 1.2 The differences, and why they are the reference's
 
-Both are in `δt*`, and both affect only specimens whose laboratory field lies
-along the **x** axis.
+**`δpal`.** No published value is reproduced: 283A is 32.64 here and 82.7 in the
+table, 187A 25.40 and 41.4, HEL2-2d 4.17 and 16.1. The SPD text (§5.3: δpTRM =
+TRM − check, TRM* = TRM + C) and Leonhardt et al. (2004a, para. 25: the cumulative
+sum of the differences between checks and pTRM* values up to step i−1 is
+subtracted from pTRM*ᵢ) give the sign implemented here, and ThellierTool's own
+output (`SPD_Test_Data.thl`, in the earthref download) agrees with it to 0.05 for
+18 of 19 specimens. The published table comes from `SPD.m`, which adds
+check − TRM, the opposite sign: recomputing with that sign from the same Arai and
+check vectors reproduces all 19 published values (max |Δ| 0.048). The legacy
+PmagPy SPD module, and so the `int_dpal` values the legacy Thellier GUI wrote to
+MagIC, follow `SPD.m`. The nineteenth specimen, AL2770-3b (54.2 here, 34.4 in the
+table, 1.9 in ThellierTool), is one where ThellierTool reverses the correction
+where the pTRM turns by more than 90°; that branch is not implemented here.
+`test_delta_pal_is_thelliertools` and `test_delta_pal_is_not_the_published_tables`
+assert both.
+
+The other two are in `δt*`, and both affect only specimens whose laboratory
+field lies along the **x** axis.
 
 | specimen | B_lab | published `δt*` | ours | agreement with SPD.m's own code |
 |---|---|---|---|---|
@@ -177,20 +198,23 @@ the difference will be visible rather than silently absorbed.
 is physically meaningful. The two published values are treated as known
 differences with the reason above.
 
-### 1.3 Two defects in the calibration set's own auxiliary file
+### 1.3 Two laboratory field directions that differ from `SPD_B_Lab.dat`
 
 Found while reproducing `θ` and `γ`, and worked around with the values recorded
-in the test file.
+in the test file (`SPD_BLAB_OVERRIDE`).
 
-| specimen | `SPD_B_Lab.dat` says | the published statistics require |
+| specimen | `SPD_B_Lab.dat` says | used to compare with the table |
 |---|---|---|
-| MCT | `0 0 1` (+z) | **−z**: with +z, θ = 12.6° and γ = 5.4°; the table gives 167.4° and 174.6°, and −z reproduces both exactly, and δt\* = 30.0 with it |
+| MCT | `0 0 1` (+z) | **−z**: with +z, θ = 12.6°, γ = 5.4° and δt\* = 28.55; the table gives 167.4°, 174.6° and 30.0, which −z reproduces exactly |
 | TS01-20A-2 | `0 0 0` — a zero vector, no direction at all | **+x**: gives θ = 76.2° and γ = 8.7°, both as published |
 
-Neither can be right as published: a zero vector has no direction, and MCT's
-sign is contradicted by two independent statistics. These are reported here so
-that the next person calibrating software against this set does not spend the
-afternoon we did.
+The file is right for MCT: its summed pTRM is (−0.022, −0.072, +0.997), acquired
+along +z, and +z gives the physically sensible θ and γ of a pTRM parallel to the
+field. The published θ, γ and δt\* were computed with the field reversed, and
+with −z the application itself warns that the pTRM was acquired against the
+recorded field. −z is used only to compare with the published numbers. For
+TS01-20A-2 the file is wrong: a zero vector has no direction, and the summed
+pTRM lies along +x (0.995, 0.013, 0.095).
 
 ### 1.4 The group statistics
 
@@ -202,12 +226,16 @@ SPD v1.2.0 Table 2, the averages of the twenty:
 | m | 49.4 µT | 49.41 |
 | s | 24.2 µT | 24.17 |
 | δB(%) | 48.9 | 48.91 |
-| δB_N(%) | 66.3 | 66.18 |
+| δB_N(%) | 66.3 | 66.06 |
 
 δB_N requires the noncentral-t quantile, which is taken from SciPy
 (`scipy.stats.nct`); it reproduces SPD's own worked value (−1.193 for ν = 1,
 δ = 1 at the 5 % level). An earlier series implementation here failed for
-tight groups (mean·√N/s above about 33).
+tight groups (mean·√N/s above about 33). The 66.3 printed is not reproduced
+from the twenty values: with the unrounded m and s (49.41, 24.165) the bound is
+66.06, a 2×10⁶-draw Monte Carlo of the quantile agrees with SciPy's to 10⁻⁴,
+and 66.18 comes only from the rounded m = 49.4 and s = 24.2. The test asserts
+66.06 to 0.01.
 
 ---
 
@@ -395,11 +423,12 @@ by several percent. The reader now writes the precision the file carried.
 
 ```bash
 # the core suites (no Panel needed)
-pytest pmagpy/test/test_pint_stats.py -q            #  69 tests
-pytest pmagpy/test/test_paleointensity.py -q        # 120 tests
-pytest pmagpy/test/test_tdt.py -q                   #  37 tests
-pytest pmagpy/test/test_bicep.py -q                 #  34 tests
-pytest pmagpy/test/test_intensity_environment.py -q #  23 tests
+pytest pmagpy/test/test_pint_stats.py pmagpy/test/test_pint_measurements.py \
+       pmagpy/test/test_pint_results.py -q
+pytest pmagpy/test/test_paleointensity.py pmagpy/test/test_paleointensity_review.py \
+       pmagpy/test/test_paleointensity_known_answers.py -q
+pytest pmagpy/test/test_convert_tdt.py -q
+pytest pmagpy/test/test_intensity_environment.py -q
 
 # the application (needs panel and bokeh)
 pytest programs/pmagpy_intensity/test_app.py -q     #  63 tests
