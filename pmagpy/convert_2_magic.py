@@ -2580,6 +2580,9 @@ def cit(dir_path=".", input_dir_path="", magfile="", user="", meas_file="measure
         line = File[ln].split()
         site_lat = line[0]
         site_lon = line[1]
+        if float(site_lon) < 0 or float(site_lon) >= 360:
+            decimals = len(site_lon.split('.')[1]) if '.' in site_lon else 0
+            site_lon = '%.*f' % (decimals, float(site_lon) % 360)
         LocRec["lat_n"] = site_lat
         LocRec["lon_e"] = site_lon
         LocRec["lat_s"] = site_lat
