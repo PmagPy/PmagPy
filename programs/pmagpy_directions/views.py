@@ -37,7 +37,7 @@ COORD_OPTIONS = {v: k for k, v in dc.COORD_NAMES.items()}
 # which plots it on the globe, rather than in this table
 MEAN_COLUMNS = ["dir_dec", "dir_inc", "dir_alpha95", "dir_k", "dir_r", "dir_n_specimens", "dir_n_samples",
                 "dir_n_sites", "dir_n_specimens_lines", "dir_n_specimens_planes"]
-SIDE_NAME_CHARS = 18   # a name in a side-column table longer than this is shortened in the middle
+SIDE_NAME_CHARS = 14   # a name in a side-column table longer than this is shortened in the middle
 SIDE_PLOT = 340      # equal-area net in the side column, inside its 360 px default width (app.SIDE_WIDTH)
 
 
@@ -85,14 +85,18 @@ def name_cells(df: pd.DataFrame, table, columns, limit: int) -> pd.DataFrame:
     characters (the table then shows those cells as HTML, each whole name in its tooltip): the
     statistics beside the names stay in view, and rows of names alike are still told apart."""
     formatters = {k: v for k, v in (table.formatters or {}).items() if k not in columns}
+    widths = {k: v for k, v in (table.widths or {}).items() if k not in columns or k not in (table.formatters or {})}
     long = [c for c in columns if c in df.columns and len(df) and df[c].astype(str).str.len().max() > limit]
     if long:
         df = df.copy()
         for c in long:
             df[c] = [middle_ellipsis(v, limit) for v in df[c]]
             formatters[c] = {"type": "html"}
+            widths[c] = int(7.5 * limit) + 18          # the shortened name whole, the columns beside it in view
     if formatters != (table.formatters or {}):
         table.formatters = formatters
+    if widths != (table.widths or {}):
+        table.widths = widths
     return df
 
 
@@ -1092,9 +1096,10 @@ class SpecimenView:
                        sizing_mode="stretch_width", styles={"min-height": f"{HEADING_ROW_HEIGHT}px"}),
             pn.FlexBox(self.comp_name, self.color_pick, self.fit_type_sel, self.tmin_sel, self.tmax_sel,
                        self.add_btn, self.del_btn, self.undo_btn),
+            # above the table, which keeps its height: in view with the fit it is about
+            self.repeat_note,
             self.comp_table,
             self.mad_note,
-            self.repeat_note,
             # the current specimen among its sample, site or location, the page's width under the fits
             self.levels.panel(self.LEVELS),
             self.code.panel(),

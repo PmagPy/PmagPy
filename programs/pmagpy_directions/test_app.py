@@ -720,8 +720,8 @@ class TestSpecimenView:
         objects = list(main.objects)
         # under the fits table: the note on a blank MAD (hidden unless needed), then the means
         assert objects.index(view.mad_note) == objects.index(view.comp_table) + 1
-        assert objects.index(view.repeat_note) == objects.index(view.comp_table) + 2
-        assert objects.index(view.levels.canvas) == objects.index(view.comp_table) + 3
+        assert objects.index(view.repeat_note) == objects.index(view.comp_table) - 1
+        assert objects.index(view.levels.canvas) == objects.index(view.comp_table) + 2
         assert view.levels.canvas.titles == [view.LEVELS]
         view.levels.canvas.width_px = 900
         w, h = view.levels.canvas.sizes[view.LEVELS]
