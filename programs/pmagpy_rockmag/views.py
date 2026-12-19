@@ -756,7 +756,8 @@ class ThermomagView(FitsRoom):
                                                      **CHOICE, margin=(24, 5, 0, 10))
         self.smooth_window = pn.widgets.IntSlider(name="smoothing window (degrees)", start=0, end=50, step=1, value=0,
                                                   width=170)
-        self.remove_holder = pn.widgets.Checkbox(name="subtract holder", value=True, width=130, margin=(28, 5, 0, 10))
+        self.remove_holder = pn.widgets.Checkbox(name="subtract branch minimum", value=False, width=190,
+                                                 margin=(28, 5, 0, 10))
         self.code = code.CodePane()
         self.figure = None
         self._quiet = False                                      # widgets being set by adopt(): hold the refresh
