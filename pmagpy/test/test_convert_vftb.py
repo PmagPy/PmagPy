@@ -160,6 +160,23 @@ class TestVftbMagic(unittest.TestCase):
             self.assertEqual(set(df['experiment']), {'PRG1-2_LP-IMT'})
             self.assertEqual(re.sub(r'(.)\1*', r'\1', codes), 'wcwc')
 
+    def test_vftb_cooling_set_begins_before_the_highest_temperature(self):
+        """
+        the points of the second set up to the highest temperature (305, 305, 306 C, after 302 C at
+        the end of the first set, as in AP01_01AI-300.rmp of Sanchez-Moreno et al.) still warm
+        """
+        header = ['name: AB1\tweight: 292 mg', '', 'Set 1:',
+                  ' field / Oe\tmag / emu / g\ttemp / centigrade\ttime / s\tstd dev / %\tsuscep / emu / g / 20']
+        rows = lambda temperatures: ['387.\t0.2\t{}.\t0.\t0.005\tn/a'.format(t) for t in temperatures]
+        lines = header + rows([20, 100, 200, 302]) + ['', 'Set 2:', header[3]] + rows([305, 305, 306, 305, 200, 25])
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            with open(os.path.join(tmp_dir, 'AB1.rmp'), 'w', encoding='latin-1') as f:
+                f.write('\n'.join(lines) + '\n')
+            self.input_dir = tmp_dir
+            df = self.convert('AB1.rmp')
+        codes = ''.join('w' if code.endswith('LP-MW') else 'c' for code in df['method_codes'])
+        self.assertEqual(codes, 'w' * 7 + 'c' * 3)
+
     def test_vftb_other_tables(self):
         """a file without a magnetization column (a susceptibility curve) is refused with a message"""
         with tempfile.TemporaryDirectory() as tmp_dir:

@@ -2280,9 +2280,15 @@ def _shape_figure(tensors, mean, xcol, ycol, x_label, y_label, title, width, hei
     if mean is not None:
         fig.scatter([mean[xcol]], [mean[ycol]], marker="diamond", size=14, color="#e76f51", line_color="white",
                     legend_label="mean tensor")
-        fig.legend.location = "top_left"
+        # under the frame, not inside it: in a corner it covered the mean itself (P′ near 1, T near ±1)
+        legend = fig.legend[0]
         fig.legend.label_text_font_size = "8pt"
-        fig.legend.background_fill_alpha = 0.7
+        fig.legend.orientation = "horizontal"
+        fig.legend.border_line_color = None
+        fig.legend.margin = 0
+        fig.legend.padding = 2
+        fig.center = [c for c in fig.center if c is not legend]
+        fig.add_layout(legend, "below")
     return fig
 
 
@@ -2440,8 +2446,29 @@ def _temperature_figure(title: str, y_label: str, height: int = 400):
     tools = [HoverTool(tooltips=[("T", "@x{0.0}"), ("y", "@y")]), "pan,box_zoom,wheel_zoom,reset,save"]
     fig = figure(title=title, x_axis_label="Temperature (K)", y_axis_label=y_label, tools=tools,
                  sizing_mode="stretch_width", height=height)
-    fig.yaxis.formatter = BasicTickFormatter(precision=2)               # 3.00e-4, not 3.000e-4, on small remanences
+    # as many digits as the ticks need to differ: a fixed two made 0.012 and 0.014 both "0.01"
+    fig.yaxis.formatter = BasicTickFormatter(precision="auto")
     return style_figure(fig)
+
+
+def bold_legend_swatches(fig, width: float = 3.0) -> None:
+    """Draw each legend entry of line renderers with a line ``width`` px wide in its own color.
+
+    A legend draws an entry with its renderer's own glyph: curves drawn 1 px wide gave
+    swatches too thin to tell orange from red or blue, and they read as black. An empty
+    line of the same color, wider, is put first in each entry (it draws nothing in the
+    plot, and hides with the curve when the legend hides it).
+    """
+    from bokeh.models import Line as LineGlyph
+    for legend in fig.legend:
+        for item in legend.items:
+            first = item.renderers[0] if item.renderers else None
+            glyph = getattr(first, "glyph", None)
+            if not isinstance(glyph, LineGlyph):
+                continue
+            swatch = fig.line([], [], line_color=glyph.line_color, line_alpha=glyph.line_alpha,
+                              line_dash=glyph.line_dash, line_width=max(width, glyph.line_width or 1))
+            item.renderers = [swatch] + list(item.renderers)
 
 
 def _series(fig, x, y, color, label, marker, size=4):
@@ -2557,3 +2584,109 @@ def forc_curves_figure(forcs, title: str = "", y_label: str = "Moment (Am²)", h
     fig.line([0, 0], [min(np.nanmin(seg.M) for seg in forcs), max(np.nanmax(seg.M) for seg in forcs)],
              line_color="#9aa1ab", line_dash="dotted")
     return style_figure(fig)
+
+
+# ---------------------------------------------------------------------------
+# IRM curves and the Day plot
+# ---------------------------------------------------------------------------
+IRM_COLOR = "#1f4e9c"
+DAY_POINT_COLOR = "#e76f51"
+
+
+def irm_figure(field_mT, magnetization, kind: str = "acquisition", title: str = "", y_label: str = "M (Am²/kg)",
+               log_field: bool = False, width: int = 620, height: int = 430):
+    """An IRM acquisition curve, or the AF demagnetization of an IRM, against the field in mT.
+
+    Args:
+        field_mT: the DC field the IRM was given in (``kind="acquisition"``), or the peak AF field
+            (``kind="af_demagnetization"``), in mT.
+        magnetization: the remanence measured after each step.
+        title: the specimen, say.
+        y_label: the remanence's label and unit.
+        log_field: a log field axis (steps at zero field are left out of it).
+    Returns:
+        A Bokeh figure.
+    """
+    x = np.asarray(field_mT, float)
+    y = np.asarray(magnetization, float)
+    good = np.isfinite(x) & np.isfinite(y) & ((x > 0) if log_field else True)
+    x_label = "IRM field (mT)" if kind == "acquisition" else "Peak AF field (mT)"
+    tools = "pan,box_zoom,wheel_zoom,reset,save"
+    fig = figure(title=title, x_axis_label=x_label, y_axis_label=y_label, tools=tools, width=width, height=height,
+                 x_axis_type="log" if log_field else "linear")
+    fig.yaxis.formatter = BasicTickFormatter(precision="auto")
+    src = ColumnDataSource(dict(x=x[good], y=y[good]))
+    fig.line("x", "y", source=src, color=IRM_COLOR, line_width=1.5)
+    points = fig.scatter("x", "y", source=src, color=IRM_COLOR, size=5)
+    fig.add_tools(HoverTool(renderers=[points], tooltips=[("B", "@x{0.0} mT"), ("M", "@y{0.000e+0}")]))
+    return style_figure(fig)
+
+
+def day_figure(points: pd.DataFrame, selected: Optional[str] = None, width: int = 520, height: int = 460,
+               sp_sizes=(10, 15, 25, 30)):
+    """The Day plot (Day et al., 1977): Mr/Ms against Bcr/Bc on log axes, as ``rockmag.plot_day`` draws it.
+
+    The SD, PSD and MD boxes, the MD slope, Dunlop's (2002) SP saturation envelope and
+    SP–SD and SD–MD mixing curves (``rockmag.SP_saturation_curve``, ``SP_SD_mixture``,
+    ``SD_MD_mixture``) are drawn under the points, which carry their specimen in a hover.
+
+    Args:
+        points: one row per loop with ``label``, ``Bcr_Bc`` and ``Mr_Ms``.
+        selected: the label of the point to ring (the loop on show).
+    Returns:
+        A Bokeh figure; tapping a point selects it in ``points``' source (``fig.select_one('day_points')``).
+    """
+    from pmagpy import rockmag              # (imported here: rockmag draws with pyplot, this module does not)
+    fig = figure(title="Day plot", x_axis_type="log", y_axis_type="log", x_range=(1, 100), y_range=(0.005, 1),
+                 x_axis_label="Bcr/Bc", y_axis_label="Mr/Ms", tools="tap,pan,wheel_zoom,box_zoom,reset,save",
+                 width=width, height=height)
+    style_figure(fig)
+    line = dict(line_color="#6b7280", line_width=0.8)
+    for y in (0.05, 0.5):
+        fig.add_layout(Span(location=y, dimension="width", **line))
+    for x in (1.5, 4):
+        fig.add_layout(Span(location=x, dimension="height", **line))
+    for text, x, y in (("SD", 1.1, 0.55), ("PSD", 2.0, 0.06), ("MD", 5.0, 0.006)):
+        fig.add_layout(Label(x=x, y=y, text=text, text_font_size="11pt", text_color="#374151"))
+    md = np.linspace(4, 20, 100)
+    fig.line(md, 45 / 480 / md, legend_label="MD slope", **line)
+    sp_x, sp_y = rockmag.SP_saturation_curve()
+    fig.line(sp_x, sp_y, line_dash="dashed", legend_label="SP saturation", **line)
+    palette = ("#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd")
+    for i, size in enumerate(sp_sizes):
+        mx, my = rockmag.SP_SD_mixture(size)
+        keep = my < np.interp(mx, sp_x, sp_y)
+        fig.line(mx[keep], my[keep], line_color=palette[i % len(palette)], line_width=0.8, line_dash="dashed",
+                 legend_label=f"SP–SD, SP {size} nm")
+    mx, my = rockmag.SD_MD_mixture()
+    keep = my < np.interp(mx, sp_x, sp_y)
+    fig.line(mx[keep], my[keep], line_dash="dashdot", legend_label="SD–MD mixture", line_color="#111111",
+             line_width=0.8)
+    data = points[["label", "Bcr_Bc", "Mr_Ms"]].dropna()
+    src = ColumnDataSource(dict(x=data["Bcr_Bc"].to_numpy(float), y=data["Mr_Ms"].to_numpy(float),
+                                label=data["label"].astype(str).to_numpy()))
+    r = fig.scatter("x", "y", source=src, size=9, color=DAY_POINT_COLOR, line_color="#2b2b2b", name="day_points",
+                    legend_label="loops", nonselection_alpha=1.0, selection_line_color="#111111")
+    fig.add_tools(HoverTool(renderers=[r], tooltips=[("", "@label"), ("Bcr/Bc", "@x{0.00}"), ("Mr/Ms", "@y{0.000}")]))
+    ring = ColumnDataSource(dict(x=[], y=[]), name="day_ring")
+    fig.scatter("x", "y", source=ring, marker="circle", size=18, fill_color=None, line_color="#111111", line_width=2)
+    ring_day_point(fig, selected)
+    fig.legend.location = "bottom_right"
+    fig.legend.label_text_font_size = "8pt"
+    fig.legend.background_fill_alpha = 0.8
+    fig.legend.spacing = 0
+    fig.legend.padding = 4
+    bold_legend_swatches(fig, width=2)
+    return fig
+
+
+def ring_day_point(fig, label: Optional[str]) -> None:
+    """Ring the point of ``label`` on a :func:`day_figure` (none when it is not there)."""
+    points = fig.select_one({"name": "day_points"}).data_source
+    ring = fig.select_one({"name": "day_ring"})
+    labels = list(points.data["label"])
+    if label in labels:
+        i = labels.index(label)
+        ring.data = dict(x=[points.data["x"][i]], y=[points.data["y"][i]])
+    else:
+        ring.data = dict(x=[], y=[])

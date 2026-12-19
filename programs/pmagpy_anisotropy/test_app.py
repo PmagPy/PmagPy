@@ -252,7 +252,8 @@ class TestMeanSave:
             script = fh.read()
         assert "# ----- mean tensor: mc121 · geographic" in script
         text = code_text(view)
-        assert "record = pmag.aniso_mean_record(stats, 'AARM', 'g', specimens=list(tensors['specimen']))" in text
+        assert "record = pmag.aniso_mean_record(" in text
+        assert "specimens=list(dict.fromkeys(tensors['specimen']))" in text
         assert ("sites = pmag.aniso_add_mean_to_table(\n    sites,\n    'site',\n    'mc121',\n    record,\n"
                 "    parent={'location': 'McMurdo'},\n    below=samples,\n)") in text
         assert "contribution.add_magic_table('sites', df=sites)" in text
@@ -326,6 +327,35 @@ class TestMeanSave:
         assert view.save.button.disabled and "in a notebook" in view.save.note.object
 
 
+class TestSeveralTensorsPerSpecimen:
+    """A specimen with AMS beside ATRM, and AMS measured twice: both types are offered, each
+    selects its specimens, the table shows the repeats, and a mean takes one tensor per specimen."""
+
+    @pytest.fixture
+    def mixed(self):
+        rows = [("a1", "AMS", "0.36:0.33:0.31:0.01:0:0"), ("a1", "ATRM", "0.30:0.36:0.34:0.01:0:0"),
+                ("a1", "AMS", "0.72:0.66:0.62:0.02:0:0"), ("a2", "ATRM", "0.31:0.35:0.34:0.01:0:0"),
+                ("a2", "AMS", "0.35:0.33:0.32:0.005:0:0")]
+        specimens = pd.DataFrame([dict(specimen=n, sample=n[0], site="A", aniso_type=t, aniso_s=x,
+                                       aniso_tilt_correction=-1) for n, t, x in rows])
+        return ss.Session(specimens=specimens)
+
+    def test_types_specimens_repeats_and_means(self, mixed):
+        assert mixed.types() == ["AMS", "ATRM"] and mixed.n_specimens() == 2
+        mixed.aniso_type = "ATRM"
+        assert list(mixed.selection()["specimen"]) == ["a1", "a2"]
+        mixed.aniso_type = "AMS"
+        table = SpecimensView(mixed)
+        assert list(table.table.value["repeat"]) == [1, 2, 1] and "tensors" in table.summary.object
+        view = EigenvectorsView(mixed)
+        assert view.stats["n"] == 2
+        a1 = (np.array([0.36, 0.33, 0.31, 0.01, 0, 0]) + np.array([0.72, 0.66, 0.62, 0.02, 0, 0]) / 2) / 2
+        assert view.stats["s"] == pytest.approx(np.mean([a1, [0.35, 0.33, 0.32, 0.005, 0, 0]], axis=0))
+        assert "pmag.aniso_average_repeats(tensors)" in code_text(view)
+        mixed.aniso_type = ""
+        assert view.stats is None and "mixes anisotropy types" in view.summary.object
+
+
 class TestShapeView:
     def test_the_mean_tensor_and_the_specimen_ranges(self, session):
         view = ShapeView(session)
@@ -347,7 +377,8 @@ class TestSpecimensView:
     def test_the_table_shows_the_selection_in_readable_columns(self, session):
         view = SpecimensView(session)
         shown = view.table.value
-        assert len(shown) == 19 and list(shown.columns) == SpecimensView.COLUMNS
+        no_repeats = [c for c in SpecimensView.COLUMNS if c != "repeat"]          # McMurdo has one AARM each
+        assert len(shown) == 19 and list(shown.columns) == no_repeats
         row = shown[shown["specimen"] == "mc121d1"].iloc[0]
         t = session.selection().set_index("specimen").loc["mc121d1"]
         assert row["V1"] == f"{t['v1_dec']:.1f} / {t['v1_inc']:.1f}" and row["source"] == "table"
@@ -357,7 +388,7 @@ class TestSpecimensView:
         assert set(view.table.value["source"]) == {"rotated"} and "rotated here" in view.summary.object
         assert "pmag.ANISO_EIGEN_COLUMNS" in code_text(view)
         session.coordinates = "t"
-        assert view.table.value.empty and list(view.table.value.columns) == SpecimensView.COLUMNS
+        assert view.table.value.empty and list(view.table.value.columns) == no_repeats
 
 
 # ----------------------------------------------------------------------------- measurements -> tensors
@@ -477,12 +508,12 @@ class TestReduceView:
         row = view.tensors.set_index("specimen").loc["tr245f"]
         np.testing.assert_allclose(anisotropy.parse_s(row["aniso_s"]), anisotropy.parse_s(stored.loc["tr245f", "aniso_s"]),
                                    atol=1e-8)
-        assert row["aniso_s_unit"] == "SI" and row["aniso_type"] == "AMS"
+        assert row["aniso_s_unit"] == "Normalized by trace" and row["aniso_type"] == "AMS"
         path = view.save.save()
         specimens = pd.read_csv(path, sep="\t", skiprows=1)
         specimens = specimens[specimens["aniso_s"].notna()]                  # the rows naming them stay as they were
         assert len(specimens) == 8 and set(specimens["aniso_type"]) == {"AMS"}
-        assert set(specimens["method_codes"]) == {"LP-AN-MS:AE-H"} and set(specimens["aniso_s_unit"]) == {"SI"}
+        assert set(specimens["method_codes"]) == {"LP-AN-MS:AE-H"} and set(specimens["aniso_s_unit"]) == {"Normalized by trace"}
         assert list(specimens["sample"]) == list(specimens["specimen"])      # k15 names the sample on each row
         assert s.status.startswith("8 specimens with tensors (AMS)")
         # one specimen's Hext statistics use the nine degrees of freedom of fifteen scalars
@@ -668,6 +699,7 @@ class TestApp:
         template = app.create_app(EXAMPLE)
         assert template.session.n_specimens() == 19
 
-    def test_a_directory_that_cannot_be_opened_gets_a_message(self, tmp_path):
+    def test_a_directory_that_cannot_be_opened_gets_the_page_with_the_reason_and_the_dialog(self, tmp_path):
         page = app.create_app(str(tmp_path))
-        assert isinstance(page, pn.pane.Markdown) and "no specimens.txt" in page.object
+        assert isinstance(page, pn.template.FastListTemplate)
+        assert "no specimens.txt" in page.body.main.objects[0].object

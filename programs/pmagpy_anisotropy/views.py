@@ -30,14 +30,25 @@ from pmagpy import pmagplotlib_interactive as pmagplotlib_i
 from pmagpy_panel import code
 from pmagpy_panel.chooser import DirectoryChooser
 from pmagpy_panel.results import TableSave
-from pmagpy_panel.theme import MUTED_STYLE, SECTION_STYLE, kpi
-from pmagpy_panel.widgets import LayoutHold
+from pmagpy_panel.theme import CHOICE, MUTED_STYLE, SECTION_STYLE, kpi
+from pmagpy_panel.widgets import Hotkeys, LayoutHold, PlotRoom, fit_square, size_bokeh
 from .session import ALL, APP, LEVELS, RECENT_FILE, Session, as_session, env
 
 MEAN_TABLES = {"site": "sites", "sample": "samples"}      # where a group mean is written
 
 WATCHED = ["version", "coordinates", "level", "group", "aniso_type"]   # session parameters every view follows
                                                                         # (version: the tables changed — load, reload)
+
+
+#: what a view keeps of the window under its plots: the table, the save button and "Show code" start there
+ROOM_BELOW = 60
+NET_GAP = 30          # between two figures side by side (their margins)
+
+
+def size_net(fig, side: int) -> None:
+    """A net ``side`` px across (its title row, when it has one, above the circle)."""
+    title = fig.title.text if fig.title is not None else ""
+    size_bokeh(fig, side, side + (28 if title else 0))
 
 
 def section(title: str) -> pn.pane.HTML:
@@ -140,8 +151,15 @@ class SelectionView:
         # side by side in the side column's starting width (app.SIDE_WIDTH), one over the other when it is narrower
         self.level = pn.widgets.Select(name="Group by", options=list(LEVELS), value=session.level, width=100)
         self.group = pn.widgets.Select(name="Group", options=[ALL], value=ALL, width=140)
-        self.coordinates = pn.widgets.RadioButtonGroup(name="Coordinates", options=[], button_type="default",
-                                                       button_style="outline", sizing_mode="stretch_width")
+        self.coordinates = pn.widgets.RadioButtonGroup(name="Coordinates", options=[], **CHOICE,
+                                                       sizing_mode="stretch_width")
+        # the groups in turn: buttons, and the ← → keys wherever the page is (the selection is every tab's)
+        self.prev_btn = pn.widgets.Button(name="◀ previous", width=110, margin=(4, 2, 4, 10))
+        self.next_btn = pn.widgets.Button(name="next ▶", width=90, margin=(4, 5, 4, 2))
+        self.prev_btn.on_click(lambda e: self.step(-1))
+        self.next_btn.on_click(lambda e: self.step(+1))
+        self.hotkeys = Hotkeys(keys=["ArrowLeft", "ArrowRight"], width=0, height=0, margin=0)
+        self.hotkeys.param.watch(lambda e: self.step({"ArrowLeft": -1, "ArrowRight": 1}[self.hotkeys.key]), "n")
         self.aniso_type = pn.widgets.Select(name="Anisotropy type", options=[""], value="", width=130, visible=False)
         self.note = pn.pane.HTML("", sizing_mode="stretch_width")
         self._quiet = False
@@ -154,6 +172,16 @@ class SelectionView:
         self.reset()
 
     # ----- widgets -> session ---------------------------------------------------
+    def step(self, delta: int) -> None:
+        """Show the group ``delta`` places on in the picker (all specimens first; clamped to the ends)."""
+        options = list(self.group.options)
+        if not options:
+            return
+        i = options.index(self.group.value) if self.group.value in options else 0
+        j = max(0, min(len(options) - 1, i + delta))
+        if j != i:
+            self.group.value = options[j]
+
     def _on_level(self, event) -> None:
         if self._quiet:
             return
@@ -188,6 +216,8 @@ class SelectionView:
             labels.append(f"{anisotropy.COORDINATE_NAMES[k]} ({counts[k]})"
                           + (f"*" if rotated else ""))
         self._quiet = True
+        # three frames side by side do not fit a side column: one under the other
+        self.coordinates.orientation = "vertical" if len(labels) > 2 else "horizontal"
         self.coordinates.options = labels
         self.level.options = list(LEVELS)
         self.aniso_type.options = [""] + self.s.types()
@@ -210,9 +240,10 @@ class SelectionView:
         self._quiet = False
 
     def panel(self) -> pn.Column:
-        return pn.Column(section("Selection"), pn.FlexBox(self.level, self.group), self.aniso_type,
+        return pn.Column(section("Selection"), pn.FlexBox(self.level, self.group),
+                         pn.Row(self.prev_btn, self.next_btn, margin=0), self.aniso_type,
                          pn.pane.HTML(muted("Coordinates"), margin=(6, 0, 0, 10)), self.coordinates, self.note,
-                         sizing_mode="stretch_width")
+                         self.hotkeys, sizing_mode="stretch_width")
 
 
 class Inventory:
@@ -295,6 +326,8 @@ class EigenvectorsView:
                               label=lambda: self.s.selection_label())
         self.stats: Optional[dict] = None
         self.tensors = pd.DataFrame()
+        self.room = PlotRoom(room_below=ROOM_BELOW, least_height=300)
+        self.room.on_size(lambda w, h: self.fit())
 
         for w in (self.hext, self.bootstrap, self.parametric, self.cloud, self.compare, self.compare_dec,
                   self.compare_inc, self.seed):
@@ -325,7 +358,12 @@ class EigenvectorsView:
 
     # ----- the statistics ---------------------------------------------------------
     def statistics(self, tensors: pd.DataFrame) -> Optional[dict]:
-        """``group_statistics`` of the selection; one specimen's own Hext statistics when it is alone."""
+        """``group_statistics`` of the selection, one tensor per specimen (repeated measurements averaged,
+        ``average_repeats``); one specimen's own Hext statistics when it is alone; None when the selection
+        mixes anisotropy types."""
+        if tensors["aniso_type"].dropna().astype(str).nunique() > 1 if len(tensors) else False:
+            return None
+        tensors = anisotropy.average_repeats(tensors)
         if len(tensors) >= 2:
             return anisotropy.group_statistics(list(tensors["s"]), **self.statistics_options())
         if len(tensors) == 1:
@@ -355,9 +393,24 @@ class EigenvectorsView:
             self.parametric.visible = self.n_bootstraps.visible = self.seed.visible = self.cloud.visible = \
                 self.bootstrap.value
             self.compare_dec.visible = self.compare_inc.visible = self.compare.value
+            self.fit()
             self._summarize(stats)
             self._emit(stats)
             self._offer(stats)
+
+    def fit(self) -> None:
+        """The two nets side by side, each as large a circle as the room allows (the bootstrap distributions,
+        when shown, beside or under them at the nets' height)."""
+        width, height = self.room.size
+        if not width:
+            return
+        side = fit_square((width - 2 * NET_GAP) / 2, height - 28, least=260)
+        with LayoutHold.batch():
+            for pane in (self.specimen_net, self.mean_net):
+                if pane.object is not None:
+                    size_net(pane.object, side)
+            if self.cdf_box.visible and self.cdf.object is not None:
+                size_bokeh(self.cdf.object, max(320, side), max(240, int(0.75 * side)))
 
     # ----- the save ---------------------------------------------------------------
     def mean_type(self) -> Optional[str]:
@@ -384,7 +437,8 @@ class EigenvectorsView:
         if aniso_type is None:
             self.save.decline("the selection mixes anisotropy types — pick one to save its mean")
             return
-        record = anisotropy.mean_record(stats, aniso_type, s.coordinates, specimens=list(self.tensors["specimen"]))
+        record = anisotropy.mean_record(stats, aniso_type, s.coordinates,
+                                        specimens=list(dict.fromkeys(self.tensors["specimen"])))
         parent_column = {"site": "location", "sample": "site"}[s.level]
         parents = self.tensors[parent_column].dropna().astype(str).unique() if parent_column in self.tensors else []
         parent = {parent_column: str(parents[0])} if len(parents) == 1 else None
@@ -392,7 +446,8 @@ class EigenvectorsView:
         below_name = {"site": "samples", "sample": "specimens"}[level]
         below = s.samples if level == "site" else s.specimens
         lines = [code.assign("record", code.call("pmag.aniso_mean_record", code.Name("stats"), aniso_type,
-                                                 s.coordinates, specimens=code.Name("list(tensors['specimen'])"))),
+                                                 s.coordinates,
+                                                 specimens=code.Name("list(dict.fromkeys(tensors['specimen']))"))),
                  code.assign(table, code.call("pmag.aniso_add_mean_to_table", code.Name(table), level, group,
                                               code.Name("record"), parent=parent, below=code.Name(below_name)))]
         self.save.offer(lambda df: anisotropy.add_mean_to_table(df, level, group, record, parent=parent,
@@ -402,7 +457,11 @@ class EigenvectorsView:
     def _summarize(self, stats: Optional[dict]) -> None:
         label = self.s.selection_label()
         if stats is None:
-            self.summary.object = kpi([label, ("specimens", 0)]) + muted("nothing selected in this frame")
+            mixed = len(self.tensors) and self.tensors["aniso_type"].dropna().astype(str).nunique() > 1
+            self.summary.object = kpi([label, ("specimens", int(self.tensors["specimen"].nunique())
+                                               if len(self.tensors) else 0)]) + muted(
+                "the selection mixes anisotropy types — pick one for a mean" if mixed
+                else "nothing selected in this frame")
             self.table.object = ""
             return
         items = [label, ("specimens", stats["n"]), ("P′", _fmt(stats["aniso_pp"], 3)), ("T", _fmt(stats["aniso_t"], 3))]
@@ -448,6 +507,7 @@ class EigenvectorsView:
         distributions) as drawn here."""
         lines = preamble(self.s)
         if stats is not None and stats["n"] >= 2:
+            lines.append("tensors = pmag.aniso_average_repeats(tensors)   # one tensor per specimen and type")
             lines.append(code.assign("stats", code.call("pmag.aniso_group_statistics", code.Name("list(tensors['s'])"),
                                                         **self.statistics_options())))
         elif stats is not None:
@@ -479,7 +539,7 @@ class EigenvectorsView:
             w.align = "end"                       # checkboxes sit on the baseline of the slider and inputs
         # rows that wrap in a narrow pane: the nets keep their size and go one under the other
         options = pn.FlexBox(*widgets, align_items="flex-end")
-        return pn.Column(options, self.summary, pn.FlexBox(self.specimen_net, self.mean_net, self.cdf_box),
+        return pn.Column(options, self.summary, self.room, pn.FlexBox(self.specimen_net, self.mean_net, self.cdf_box),
                          self.table, self.save.panel(), self.code.panel(), sizing_mode="stretch_width")
 
 
@@ -497,8 +557,21 @@ class ShapeView:
         self.table = pn.pane.HTML("", sizing_mode="stretch_width")
         self.code = code.CodePane()
         self.mean: Optional[dict] = None
+        self.room = PlotRoom(room_below=ROOM_BELOW, least_height=300)
+        self.room.on_size(lambda w, h: self.fit())
         self.s.param.watch(lambda e: self.refresh(), WATCHED)
         self.refresh()
+
+    def fit(self) -> None:
+        """The Jelinek and Flinn plots side by side, square, as large as the room allows."""
+        width, height = self.room.size
+        if not width:
+            return
+        side = fit_square((width - 2 * NET_GAP) / 2, height, least=280)
+        with LayoutHold.batch():
+            for pane in (self.jelinek, self.flinn):
+                if pane.object is not None:
+                    size_bokeh(pane.object, side, side)
 
     def refresh(self) -> None:
         t = self.s.selection()
@@ -508,8 +581,10 @@ class ShapeView:
             self.mean = anisotropy.eigenparameters(t.iloc[0]["s"])
         else:
             self.mean = None
-        self.jelinek.object = pmagplotlib_i.jelinek_plot(t, self.mean)
-        self.flinn.object = pmagplotlib_i.flinn_plot(t, self.mean)
+        with LayoutHold.batch():
+            self.jelinek.object = pmagplotlib_i.jelinek_plot(t, self.mean)
+            self.flinn.object = pmagplotlib_i.flinn_plot(t, self.mean)
+            self.fit()
         label = self.s.selection_label()
         if self.mean is None:
             self.summary.object = kpi([label, ("specimens", 0)])
@@ -548,7 +623,7 @@ class ShapeView:
         self.code.set(lines)
 
     def panel(self) -> pn.Column:
-        return pn.Column(self.summary, pn.FlexBox(self.jelinek, self.flinn), self.table, self.code.panel(),
+        return pn.Column(self.summary, self.room, pn.FlexBox(self.jelinek, self.flinn), self.table, self.code.panel(),
                          sizing_mode="stretch_width")
 
 
@@ -557,12 +632,12 @@ class SpecimensView:
     """The tensor table of the selection: eigenparameters and shape of every specimen, in the chosen frame."""
 
     TYPE = "specimens"
-    COLUMNS = ["specimen", "sample", "site", "aniso_type", "source", "tau1", "tau2", "tau3", "V1", "V2", "V3",
-               "aniso_p", "aniso_pp", "aniso_t", "aniso_s_sigma", "aniso_s_n_measurements"]
-    TITLES = {"aniso_type": "type", "tau1": "τ1", "tau2": "τ2", "tau3": "τ3", "V1": "V1 dec / inc",
+    COLUMNS = ["specimen", "sample", "site", "aniso_type", "repeat", "source", "tau1", "tau2", "tau3", "V1", "V2",
+               "V3", "aniso_p", "aniso_pp", "aniso_t", "aniso_s_sigma", "aniso_s_n_measurements"]
+    TITLES = {"aniso_type": "type", "repeat": "repeat", "tau1": "τ1", "tau2": "τ2", "tau3": "τ3", "V1": "V1 dec / inc",
               "V2": "V2 dec / inc", "V3": "V3 dec / inc", "aniso_p": "P", "aniso_pp": "P′", "aniso_t": "T",
               "aniso_s_sigma": "σ", "aniso_s_n_measurements": "n"}
-    WIDTHS = {"specimen": 105, "sample": 90, "site": 70, "aniso_type": 60, "source": 65, "tau1": 65, "tau2": 65,
+    WIDTHS = {"specimen": 105, "sample": 90, "site": 70, "aniso_type": 60, "repeat": 55, "source": 65, "tau1": 65, "tau2": 65,
               "tau3": 65, "V1": 105, "V2": 105, "V3": 105, "aniso_p": 65, "aniso_pp": 65, "aniso_t": 65,
               "aniso_s_sigma": 65, "aniso_s_n_measurements": 40}
 
@@ -581,14 +656,16 @@ class SpecimensView:
         t = self.s.selection().copy()
         for i in (1, 2, 3):                                     # one readable column per eigenvector
             t[f"V{i}"] = [f"{d:.1f} / {inc:.1f}" for d, inc in zip(t[f"v{i}_dec"], t[f"v{i}_inc"])]
-        cols = [c for c in self.COLUMNS if c in t.columns]
+        cols = [c for c in self.COLUMNS if c in t.columns and (c != "repeat" or (t["n_repeats"] > 1).any())]
         shown = t[cols].copy() if len(t) else pd.DataFrame(columns=cols)
         for c in shown.columns:
             if shown[c].dtype.kind == "f":
                 shown[c] = shown[c].round(4)
         self.table.value = shown
         rotated = int((t["source"] == "rotated").sum()) if len(t) else 0
-        items = [self.s.selection_label(), ("specimens", len(t))]
+        items = [self.s.selection_label(), ("specimens", int(t["specimen"].nunique()) if len(t) else 0)]
+        if len(t) and len(t) > t["specimen"].nunique():
+            items.append(("tensors", len(t)))
         if rotated:
             items.append(("rotated here", rotated))
         self.summary.object = kpi(items)

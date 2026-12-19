@@ -121,6 +121,10 @@ BUTTON_GROUP_CSS = """
     background-color: #1f4e9c !important; border-color: #1f4e9c !important; font-weight: 600; }
 .bk-btn-group .bk-btn { color: #1f2937; }
 """
+#: the keyword arguments of a RadioButtonGroup whose chosen option stands out (a filled button among outlined
+#: ones): ``pn.widgets.RadioButtonGroup(options=..., **CHOICE)``. With Panel's default buttons the chosen one
+#: was a shade lighter than the rest, and could not be told from them
+CHOICE = dict(button_type="primary", button_style="outline", stylesheets=[BUTTON_GROUP_CSS])
 
 
 def kpi(items) -> str:

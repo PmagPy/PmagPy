@@ -485,6 +485,90 @@ class TestCurieLandauFit:
         assert reported == pytest.approx(np.std(recovered), rel=0.4)
 
 
+class TestCurieLandauWindow:
+    """The default Landau window, T >= 0.8 Tc in kelvin (Moskowitz, 1981, p. 87, for the
+    mean-field law the Landau equation of state reduces to without a field)."""
+
+    @staticmethod
+    def distributed_tc_curve(beta, tc_K=TC_K, spread_K=3.0):
+        """M = (1 - T/Tc)**beta averaged over a Gaussian spread of Tc: a critical exponent
+        other than the mean-field 1/2 and a rounded transition, as in real Ms(T)."""
+        T_K = np.arange(293.15, 973.16, 2.0)
+        x = np.linspace(-2.5, 2.5, 51)
+        weights = np.exp(-0.5 * x ** 2)
+        M = sum(w * np.clip(1 - T_K / (tc_K + spread_K * xi), 0, None) ** beta
+                for w, xi in zip(weights, x)) / weights.sum()
+        return T_K - 273.15, M
+
+    @pytest.mark.parametrize("beta, tolerance, whole_curve_bias", [(0.5, 1.0, -1.0), (0.43, 3.5, 7.0),
+                                                                     (0.36, 7.0, 15.0)])
+    def test_default_window_reduces_the_bias_of_the_whole_curve(self, beta, tolerance, whole_curve_bias):
+        """beta = 0.43 and 0.36: the whole curve gives 588 and 598 C for Tc = 580 C, the window
+        582.6 and 586.0 C. The formal uncertainty (0.3-0.7 C) does not cover the remaining bias."""
+        T, M = self.distributed_tc_curve(beta)
+        result = rmag.curie_landau_fit(T, M, temp_unit="C")
+        assert result["curie_temp"] == pytest.approx(580.0, abs=tolerance)
+        assert result["params"]["window"] == "T >= 0.8 Tc (K)"
+        lo, hi = result["params"]["fit_range"]
+        assert lo + 273.15 >= 0.8 * (result["curie_temp"] + 273.15) - 2.0
+        assert hi == pytest.approx(T.max())
+        assert result["params"]["tc_whole_curve"] > 580.0 + whole_curve_bias
+        whole = rmag.curie_landau_fit(T, M, temp_unit="C", fit_range=(T.min(), T.max()))
+        assert whole["curie_temp"] == pytest.approx(result["params"]["tc_whole_curve"])
+
+    def test_too_few_points_in_the_window_fits_the_whole_curve(self):
+        T_K = np.linspace(293.15, 573.15, 57)
+        M = landau_curve_K(T_K, tc_K=853.15, h=1e-3)
+        T_K = T_K[::8]
+        M = M[::8]
+        result = rmag.curie_landau_fit(T_K, M, temp_unit="K")
+        assert "whole curve" in result["params"]["warning"]
+        assert result["params"]["n_points"] == T_K.size
+
+
+class TestCurieFitsSeeTheMeasuredSignal:
+    """remove_holder subtracts each branch's minimum for the derivative and two-tangent
+    estimates; the Curie-Weiss, Ms^2 and Landau fits must not see it (a mean-field
+    Ms(T) ending at 540 C with Tc = 580 C gave Ms^2 527 C and Landau 468 C with it)."""
+
+    def test_ms_squared_and_landau_extrapolations(self):
+        T = np.arange(20.0, 540.1, 2.0)
+        M = np.sqrt(1 - (T + 273.15) / TC_K)
+        df = pd.DataFrame({"meas_temp": T + 273.15, "magn_mass": M,
+                           "specimen": "s", "experiment": "e"})
+        kwargs = dict(magnetic_column="magn_mass", branches=("heating",),
+                      methods=("ms_squared_extrapolation", "landau"),
+                      method_kwargs={"ms_squared_extrapolation": {"fit_range": (450, 540)}})
+        for remove_holder in (True, False):
+            e = rmag.curie_temperature_estimates(df, remove_holder=remove_holder, **kwargs)
+            tc = e.set_index("method")["curie_temp"]
+            assert tc["ms_squared_extrapolation"] == pytest.approx(580.0, abs=0.1)
+            assert tc["landau"] == pytest.approx(580.0, abs=0.5)
+
+    def test_curie_weiss_theta(self):
+        T = np.arange(20.0, 700.1, 2.0)
+        theta = 585.0
+        chi = np.where(T > 590, 2.0 / (T - theta), 1.0 - 0.9 / (1 + np.exp(-(T - 575) / 3)))
+        chi = np.where(T > 590, chi, np.maximum(chi, 2.0 / (590 - theta)))
+        df = pd.DataFrame({"meas_temp": T + 273.15, "susc_chi_volume": chi,
+                           "specimen": "s", "experiment": "e"})
+        for remove_holder in (True, False):
+            e = rmag.curie_temperature_estimates(
+                df, magnetic_column="susc_chi_volume", branches=("heating",),
+                methods=("inverse_susceptibility",), remove_holder=remove_holder,
+                method_kwargs={"inverse_susceptibility": {"fit_range": (600, 700)}})
+            assert e["curie_temp"].iloc[0] == pytest.approx(theta, abs=0.1)
+
+    def test_branches_carry_the_value_subtracted(self, heat_cool_experiment):
+        heating = rmag.prepare_thermomag_branches(heat_cool_experiment, magnetic_column="magn_mass")["heating"]
+        measured = heat_cool_experiment["magn_mass"].iloc[:300]
+        assert heating["holder"] == pytest.approx(measured.min())
+        assert heating["raw_y"].min() == 0.0
+        assert heating["raw_y"].max() + heating["holder"] == pytest.approx(measured.max())
+        assert rmag.prepare_thermomag_branches(heat_cool_experiment, magnetic_column="magn_mass",
+                                               remove_holder=False)["heating"]["holder"] == 0.0
+
+
 class TestCurieMsSquaredExtrapolation:
     def test_exact_recovery_of_tc(self):
         # Js proportional to (Tc - T)^(1/2), so Js**2 is exactly linear in T
@@ -601,8 +685,12 @@ class TestCurieTemperatureEstimates:
         }
 
     def test_bias_ordering_documented(self, heat_cool_experiment):
+        # the Landau fit sees the curve as measured, so the constant offset
+        # of the fixture is taken off here: the minimum of a branch is not a
+        # holder measurement
         estimates = rmag.curie_temperature_estimates(
-            heat_cool_experiment, magnetic_column="magn_mass"
+            heat_cool_experiment.assign(magn_mass=heat_cool_experiment["magn_mass"] - 0.05),
+            magnetic_column="magn_mass"
         )
         heating = estimates[estimates["branch"] == "heating"].set_index("method")
         tc = heating["curie_temp"]
@@ -626,7 +714,8 @@ class TestCurieTemperatureEstimates:
         # the cooling branch (scaled Landau curve, same Tc) must yield a
         # correct Curie temperature, not merely a well-shaped table row
         estimates = rmag.curie_temperature_estimates(
-            heat_cool_experiment, magnetic_column="magn_mass"
+            heat_cool_experiment.assign(magn_mass=heat_cool_experiment["magn_mass"] - 0.05),
+            magnetic_column="magn_mass"
         )
         cooling = estimates[estimates["branch"] == "cooling"].set_index("method")
         assert cooling.loc["inflection", "curie_temp"] == pytest.approx(

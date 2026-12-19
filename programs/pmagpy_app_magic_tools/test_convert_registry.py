@@ -79,7 +79,7 @@ def test_a_conversion_that_writes_no_tables_is_not_reported_as_one(tmp_path):
     empty = tmp_path / "no_tdt_here"
     empty.mkdir()
     result = reg.convert_files(reg.FORMATS["tdt"], [str(empty)], {}, str(empty))
-    assert not result.ok and "no MagIC tables" in result.message
+    assert not result.ok and "No .tdt files" in result.message
     assert not os.path.exists(empty / reg.CONVERSION_LOG)
     rel, values = reg.FORMATS["tdt"].examples[0]
     shutil.copytree(example_path(rel), str(tmp_path / "tdt"))
@@ -357,8 +357,10 @@ class TestConvertFiles:
         both = reg.convert_files(cit, [first, second], {"samp_con": "1"}, str(tmp_path))
         assert both.ok and both.tables["measurements"] > one.tables["measurements"]
         assert both.message.startswith("2 files converted")
-        specs = read_table(tmp_path / "specimens.txt")["specimen"]
-        assert specs.is_unique
+        specs = read_table(tmp_path / "specimens.txt")
+        # one row of each specimen without a fit, and the fits of 7325B.LSQ in three coordinate systems
+        assert specs[specs["dir_comp"] == ""]["specimen"].is_unique
+        assert (specs["dir_tilt_correction"] == "0").sum() == 20
 
     def test_a_bad_file_is_reported_and_the_rest_convert(self, tmp_path):
         bad = tmp_path / "junk.jr6"
@@ -995,3 +997,49 @@ class TestConvertAgain:
     def test_again_needs_append(self, tmp_path):
         with pytest.raises(ValueError, match="append"):
             reg.convert_files(reg.FORMATS["jr6_jr6"], ["AF.jr6"], {}, str(tmp_path), again=["AF.jr6"])
+
+
+# ----- options added for the Convert validation (converter-fixes) ---------------------------------
+
+class TestConverterOptions:
+    def test_cit_fits_of_the_lsq_file_beside_the_sam(self, tmp_path):
+        cit = reg.FORMATS["cit"]
+        sam = example_path("cit_magic/MIT/7325B/7325B.sam")
+        assert os.path.basename(reg.lsq_beside(sam)) == "7325B.LSQ"
+        key, roles, certain = reg.recognise_files(os.listdir(os.path.dirname(sam)), os.path.dirname(sam))
+        assert key == "cit" and roles["7325B.LSQ"] == "CIT fits (PaleoMag .LSQ)"
+        result = reg.convert_files(cit, [sam], {"samp_con": "1"}, str(tmp_path / "with"))
+        assert result.ok, result.log
+        specs = read_table(tmp_path / "with" / "specimens.txt")
+        assert (specs["dir_tilt_correction"] == "0").sum() == 20
+        result = reg.convert_files(cit, [sam], {"samp_con": "1", "lsq_file": False}, str(tmp_path / "without"))
+        assert result.ok and "dir_dec" not in read_table(tmp_path / "without" / "specimens.txt")
+
+    def test_ldeo_intensity_units(self, tmp_path):
+        lines = ["U1438 Hole E filtered for pc ends and disturbed intervals", "LAT:  0.00  LON:   0.00",
+                 "  ID       TREAT  I  CD    J    CDECL CINCL  GDECL GINCL  BDECL BINCL  SUSC  M/V", "_" * 80,
+                 "8E051R2010  0  SD  0  0.19775  346.6  60.4  346.6  60.4  346.6  60.4  0  0"]
+        path = tmp_path / "hole.ldgo"
+        path.write_bytes(("\r".join(lines) + "\r").encode())
+        result = reg.convert_files(reg.FORMATS["ldeo"], [str(path)], {"codelist": ["AF"], "intensity_units": "A/m"},
+                                   str(tmp_path / "out"))
+        assert result.ok, result.log
+        assert list(read_table(tmp_path / "out" / "measurements.txt")["magn_volume"]) == ["0.19775"]
+
+    def test_rs3_thermal_steps_written_as_af_steps(self, tmp_path):
+        path = example_path("rs3_magic/ivrea_verbano/IVB1402_T.rs3")
+        result = reg.convert_files(reg.FORMATS["rs3"], [path], {"step_type": "T", "step_scale": 10}, str(tmp_path))
+        assert result.ok, result.log
+        meas = read_table(tmp_path / "measurements.txt")
+        assert meas["method_codes"].iloc[0].startswith("LT-NO")
+        assert [float(t) - 273 for t in meas["treat_temp"].iloc[1:4]] == [200, 230, 260]
+
+    def test_no_default_lab_field_direction_or_placeholder_iodp_metadata(self):
+        for key in ("sio", "huji", "generic", "2g_bin"):
+            fields = {f.name: f for f in reg.FORMATS[key].fields}
+            assert fields["phi"].default is None and fields["theta"].default is None
+        for key in ("iodp_samples", "iodp_srm"):
+            fields = {f.name: f for f in reg.FORMATS[key].fields}
+            assert not fields["comp_depth_key"].default
+        fields = {f.name: f for f in reg.FORMATS["iodp_samples"].fields}
+        assert fields["age_low"].default is None and fields["age_high"].default is None

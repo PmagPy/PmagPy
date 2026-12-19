@@ -693,6 +693,81 @@ class TestSufar4FiducialMark:
         assert 'O.P.' in result[1]
 
 
+# ALB2810 of ALB28.asc (Feriozzi et al., Zenodo, https://doi.org/10.5281/zenodo.17975895,
+# CC BY 4.0): a diamagnetic limestone specimen, mean susceptibility -1.890E-06
+SAFYR7_ALB2810 = """ALB2810          ANISOTROPY OF SUSCEPTIBILITY    Program Safyr7
+*******
+
+Azi   125      O.P. :  12   0  12   0                 Nom. vol. 10.00
+
+Dip    71      Demag. fac. :  NO   Holder  10.3E-06   Act. vol.  9.50
+
+
+T1          F1          L1                T2          F2          L2
+
+B0        38/30        0/0                00         0/0         0/0
+
+  Field         Mean      Standard              Tests for anisotropy
+
+  [A/m]         susc.     err. [%]             F        F12        F23
+
+ 400 F1      -1.890E-06    1.4739            2.0        1.7        0.8
+
+
+          Normed principal                     95% confidence angles
+
+          susceptibilities                   Ax1        Ax2        Ax3
+
+  -0.9701     -1.0032     -1.0267           43.9       51.6       28.3
+
++- 0.0104      0.0107      0.0111           28.3       43.8       51.5
+
+           Anisotropy factors (principal values positive)
+
+       L       F       P      Pj           T       U       Q       E
+
+   1.023   1.034   1.058   1.059       0.185  -0.171   0.828   1.011
+
+
+
+                  Principal directions             Normed tensor
+
+Specimen  D          4     267     128       -0.9749  -1.0063  -1.0188
+system    I         16      22      62        0.0048  -0.0070   0.0150
+
+Geograph  D        312      55     152       -1.0106  -1.0006  -0.9887
+system    I         54       9      34        0.0011  -0.0168   0.0201
+
+Paleo 1   D        345     236     129       -0.9919  -1.0103  -0.9978
+system    I         43      19      41        0.0022  -0.0133   0.0232
+
+Tecto 1   D        345     236     129       -0.9919  -1.0103  -0.9978
+system    I         43      19      41        0.0022  -0.0133   0.0232
+"""
+
+
+def test_sufar4_diamagnetic_specimen(tmp_path_factory):
+    """
+    The tensor of a diamagnetic specimen is AGICO's normed tensor / 3 (trace -1), and
+    pmag.doseigs gives the axes AGICO prints, Ax1 the least negative, in each coordinate
+    system; the record says that the specimen is diamagnetic
+    """
+    from pmagpy import pmag
+    out = convert_block(tmp_path_factory, SAFYR7_ALB2810)
+    specimens = read_table(os.path.join(out, 'specimens.txt'))
+    printed = {-1: [(4, 16), (267, 22), (128, 62)], 0: [(312, 54), (55, 9), (152, 34)],
+               100: [(345, 43), (236, 19), (129, 41)]}
+    for tilt_correction, axes in printed.items():
+        row = ams_row(specimens, 'ALB2810', tilt_correction)
+        s = tensor(row['aniso_s'])
+        assert sum(s[:3]) == pytest.approx(-1, abs=0.001)
+        tau, V = pmag.doseigs(s)
+        assert tau[0] > tau[1] > tau[2] and tau[0] < 0
+        for (dec, inc), v in zip(axes, V):
+            assert pmag.angle([dec, inc], v)[0] < 1.5 or pmag.angle([dec, inc], [v[0] + 180, -v[1]])[0] < 1.5
+        assert 'diamagnetic' in row['description']
+
+
 def test_sufar4_orientation_convention(tmp_path_factory):
     # with or_con, Azi and Dip are converted with that convention and not with
     # the O.P.: in convention 1 the lab arrow dip is minus the field dip, which

@@ -44,6 +44,7 @@ OPTIONS
 
     -ncn NCON:  specify naming convention: default is #1 below
     -A: don't average replicate measurements
+    -J UNITS: unit of the J column: "1e-4 emu" (default), "emu", "Am^2", "A/m" or "emu/cc"
    Sample naming convention:
         [1] XXXXY: where XXXX is an arbitrary length site designation and Y
             is the single character sample designation.  e.g., TG001a is the
@@ -72,7 +73,7 @@ is031c2       .0  SD  0 461.600 163.9  17.5  337.1  74.5  319.1  74.4    .0   .0
     TREAT:  treatment step
     I:  Instrument
     CD:  Circular standard devation
-    J: intensity.  assumed to be total moment in 10^-4 (emu)
+    J: intensity.  assumed to be total moment in 10^-4 (emu); see -J for other units
     CDECL:  Declination in specimen coordinate system
     CINCL:  Declination in specimen coordinate system
     GDECL:  Declination in geographic coordinate system
@@ -138,6 +139,9 @@ def main():
         kwargs['location'] = sys.argv[ind+1]
     if "-A" in sys.argv:
         kwargs['noave'] = True
+    if "-J" in sys.argv:
+        ind = sys.argv.index("-J")
+        kwargs['intensity_units'] = sys.argv[ind+1]
     if "-ncn" in sys.argv:
         ind = sys.argv.index("-ncn")
         kwargs['samp_con'] = sys.argv[ind+1]

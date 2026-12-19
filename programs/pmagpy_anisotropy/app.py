@@ -18,6 +18,8 @@ DEFAULT_EXAMPLE = "McMurdo"
 # the side column's starting width: the dataset, the selection and the tensors fit in it, and the
 # nets beside it keep their size in a laptop's window (the analyst drags it wider from there)
 SIDE_WIDTH = 300
+#: in a window narrower than this the side column starts folded away: the two nets need the width
+SIDE_FOLD_BELOW = 1100
 
 
 def build_body(session: Session) -> shell.Body:
@@ -31,7 +33,8 @@ def build_body(session: Session) -> shell.Body:
     body = shell.Body(info=APP, main=tabs,
                       side=pn.Column(dataview.sidebar(), selection.panel(), inventory.panel(),
                                      sizing_mode="stretch_width"),
-                      header=shell.status_line(session), modal=dataview.modal(), side_width=SIDE_WIDTH)
+                      header=shell.status_line(session), modal=dataview.modal(), side_width=SIDE_WIDTH,
+                      side_collapse_below=SIDE_FOLD_BELOW)
     body.views = views                    # handy for tests
     body.selection = selection
     dataview.change_btn.on_click(lambda e: body.open_modal())
@@ -39,12 +42,22 @@ def build_body(session: Session) -> shell.Body:
     return body
 
 
+def failure_body(session: Session, directory: str) -> shell.Body:
+    """The page for a directory that could not be opened: the header, why, and the dialog to open another."""
+    reason = session.status or "it could not be read"
+    return shell.Body(info=APP, main=DataView(session).failure_page(directory, reason),
+                      header=pn.pane.HTML(f'<span style="{shell.STATUS_STYLE}">no study open</span>'))
+
+
 def create_app(directory: str):
-    """Build the page for a MagIC directory. Returns a servable Panel template."""
+    """Build the page for a MagIC directory. Returns a servable Panel template.
+
+    A directory that cannot be read (a mistyped or moved ``?dir=``, a stale recent entry) gets the
+    application's page with the reason and the dialog to open another, not a bare message.
+    """
     session = Session(directory)
-    if session.specimens is None:
-        return pn.pane.Markdown(f"## Could not load `{directory}`\n\n{session.status}")
-    template = shell.template(build_body(session), logo=LOGO, hub_url=runtime.hub_url())
+    body = failure_body(session, directory) if session.specimens is None else build_body(session)
+    template = shell.template(body, logo=LOGO, hub_url=runtime.hub_url())
     template.session = session
     return template
 

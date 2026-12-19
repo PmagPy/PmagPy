@@ -13,7 +13,7 @@ import time
 from playwright.sync_api import sync_playwright
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # programs/
-from pmagpy_panel.ui_checks import drag_divider, drop_tile, tiles  # noqa: E402
+from pmagpy_panel.ui_checks import drag_divider, drag_side_handle, drop_tile, tiles  # noqa: E402
 
 url = sys.argv[1]
 prefix = sys.argv[2]
@@ -106,6 +106,12 @@ with sync_playwright() as p:
     check("PmagPy Directions" in page.title(), f"window title is '{page.title()}'")
     check_nets_circular(page, "specimen tab")
     page.screenshot(path=f"{prefix}_specimen.png")
+
+    # the side column's handle can be grabbed anywhere along it, and a drag moves the boundary (and back)
+    side = drag_side_handle(page, 120)
+    check(side and side["height"] > 300 and abs(side["side_after"] - side["side_before"] - 120) <= 2,
+          f"the side column's handle moves the boundary: {side}")
+    drag_side_handle(page, -120)
 
     # the plots are tiled over the canvas: a title dropped on another panel's edge puts the
     # panel there (its old place goes to its neighbour), on its middle swaps the two, a divider
