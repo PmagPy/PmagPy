@@ -6044,6 +6044,29 @@ def process_hyst_loops(
 HYST_METHOD_CODES = 'LP-HYS'
 
 
+#: the hysteresis-loop columns of a specimens row: what a loop's result replaces
+_HYST_LOOP_COLUMNS = ('hyst_ms_mass', 'hyst_ms_volume', 'hyst_ms_moment', 'hyst_mr_mass',
+                      'hyst_mr_volume', 'hyst_mr_moment', 'hyst_xhf', 'hyst_xhf_mass',
+                      'hyst_xhf_volume', 'hyst_bc', 'hyst_bc_offset', 'hyst_mr_ms',
+                      'hyst_bcr_bc', 'hyst_sq', 'hyst_ss', 'hyst_th')
+
+
+def _clear_hyst_loop_result(specimens_df, position):
+    """Blank the hysteresis-loop columns (_HYST_LOOP_COLUMNS) of the row at
+    `position` and drop its SM-* method codes, which describe how an earlier
+    processing reached its values (in place)."""
+    for col in _HYST_LOOP_COLUMNS:
+        if col in specimens_df.columns:
+            specimens_df.iloc[position, specimens_df.columns.get_loc(col)] = np.nan
+    if 'method_codes' in specimens_df.columns:
+        specimens_df['method_codes'] = specimens_df['method_codes'].astype(object)
+        col = specimens_df.columns.get_loc('method_codes')
+        codes = specimens_df.iloc[position, col]
+        if isinstance(codes, str):
+            kept = [c.strip() for c in codes.split(':') if c.strip() and not c.strip().startswith('SM-')]
+            specimens_df.iloc[position, col] = ':'.join(kept) if kept else np.nan
+
+
 def add_hyst_stats_to_specimens_table(specimens_df, hyst_results, overwrite=True,
                                       exclude_open=False):
     '''
@@ -6082,6 +6105,15 @@ def add_hyst_stats_to_specimens_table(specimens_df, hyst_results, overwrite=True
         NaN in the description JSON; Mr is kept. The closure statistics go to
         the description JSON either way. Default False: every value is
         written.
+
+    The row a loop's result is written to is that loop's: its hysteresis
+    columns that an earlier processing wrote (Ms, Mr, Bc, the high-field
+    susceptibility in any normalization, hyst_bc_offset, hyst_mr_ms,
+    hyst_bcr_bc, hyst_sq, hyst_ss, hyst_th) are cleared, and so are its SM-*
+    method codes (e.g. SM-REG-LIN:SM-SLOPE of IRM's processing), before the
+    result is written. hyst_bc_offset is the field offset the loop centering
+    removed (tesla) and hyst_mr_ms is Mr/Ms; hyst_bcr_bc is recomputed when
+    the row has hyst_bcr. hyst_bcr itself (from a backfield curve) is kept.
 
     Returns
     -------
@@ -6137,7 +6169,7 @@ def add_hyst_stats_to_specimens_table(specimens_df, hyst_results, overwrite=True
 
     result_keys_MagIC = ['Ms', 'Mr', 'Bc', 'chi_HF']
     MagIC_columns = sorted({col for unit in set(hyst_results['magn_unit'])
-                            for col in magic_columns(unit)})
+                            for col in magic_columns(unit)} | {'hyst_bc_offset', 'hyst_mr_ms'})
 
     additional_keys = ['Q', 'Qf', 'sigma',
                 'Brh', 'FNL', 'FNL60', 'FNL70', 'FNL80',
@@ -6161,7 +6193,7 @@ def add_hyst_stats_to_specimens_table(specimens_df, hyst_results, overwrite=True
     # MagIC tables are read as text, so these arrive as string dtype under
     # pandas >= 3.0 (future.infer_string), which rejects assigning a float
     # (numeric stats) or a description string into a string-dtype column.
-    for col in MagIC_columns:
+    for col in sorted(set(MagIC_columns) | (set(_HYST_LOOP_COLUMNS) & set(specimens_df.columns))):
         specimens_df[col] = pd.to_numeric(specimens_df[col], errors='coerce')
     specimens_df['description'] = specimens_df['description'].astype(object)
 
@@ -6187,16 +6219,33 @@ def add_hyst_stats_to_specimens_table(specimens_df, hyst_results, overwrite=True
             ipos = len(specimens_df) - 1
         _set_row_method_codes(specimens_df, ipos, HYST_METHOD_CODES)
 
+        _clear_hyst_loop_result(specimens_df, ipos)
+
         # write MagIC columns (Ms and Mr go to the columns for this row's
         # magnetization unit); optionally withhold the slope-dependent
         # parameters of open loops, and their standard errors below
         withhold = (exclude_open and row.get('closure_state') == 'open')
+        written = {}
         for result_key, col in zip(result_keys_MagIC,
                                    magic_columns(row['magn_unit'])):
             value = row[result_key]
             if withhold and result_key in ('Ms', 'Bc', 'chi_HF'):
                 value = np.nan
             specimens_df.iloc[ipos, specimens_df.columns.get_loc(col)] = value
+            written[result_key] = value
+        centering = row.get('loop_centering_results')
+        H_offset = centering.get('opt_H_offset', np.nan) if isinstance(centering, dict) else np.nan
+        Ms, Mr, Bc = (pd.to_numeric(written[key], errors='coerce') for key in ('Ms', 'Mr', 'Bc'))
+        specimens_df.iloc[ipos, specimens_df.columns.get_loc('hyst_bc_offset')] = H_offset
+        specimens_df.iloc[ipos, specimens_df.columns.get_loc('hyst_mr_ms')] = (
+            Mr / Ms if np.isfinite(Ms) and Ms > 0 and np.isfinite(Mr) else np.nan)
+        if 'hyst_bcr' in specimens_df.columns:
+            Bcr = pd.to_numeric(specimens_df.iloc[ipos, specimens_df.columns.get_loc('hyst_bcr')],
+                                errors='coerce')
+            if np.isfinite(Bcr) and np.isfinite(Bc) and Bc > 0:
+                if 'hyst_bcr_bc' not in specimens_df.columns:
+                    specimens_df['hyst_bcr_bc'] = np.nan
+                specimens_df.iloc[ipos, specimens_df.columns.get_loc('hyst_bcr_bc')] = Bcr / Bc
 
         # merge the additional stats into the description cell using the
         # shared 'free text | JSON' convention, so hysteresis and unmixing

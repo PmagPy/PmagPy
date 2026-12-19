@@ -2004,8 +2004,33 @@ class TestHystStatsDescriptionJSON:
         assert out.loc[0, 'hyst_xhf_volume'] == pytest.approx(1e-7)
         assert 'hyst_xhf_mass' not in out.columns
         assert 'hyst_xhf' not in out.columns
-        # the pre-existing mass column is left untouched
-        assert out.loc[0, 'hyst_ms_mass'] == pytest.approx(7.0)
+        # an Ms an earlier processing wrote in another normalization is not left beside it
+        assert np.isnan(out.loc[0, 'hyst_ms_mass'])
+
+    def test_a_row_written_by_other_software_is_replaced_whole(self):
+        """Over an IRM-processed row the result keeps no stale processing codes or loop
+        columns (IRM's mass-normalized value in the moment column hyst_xhf), and writes
+        hyst_bc_offset (the centering's field offset), hyst_mr_ms and hyst_bcr_bc."""
+        specimens = pd.DataFrame([{'specimen': 'spec1', 'experiments': 'spec1-HYS1',
+                                   'method_codes': 'LP-HYS:SM-REG-LIN:SM-SLOPE:LP-HYS-M',
+                                   'hyst_ms_mass': 1.1, 'hyst_mr_mass': 0.5, 'hyst_bc': 0.04,
+                                   'hyst_xhf': 2e-7, 'hyst_bc_offset': 0.0009, 'hyst_mr_ms': 0.45,
+                                   'hyst_bcr': 0.075, 'hyst_bcr_bc': 1.9, 'hyst_sq': 0.45}])
+        results = self._hyst_results()
+        results['loop_centering_results'] = [{'opt_H_offset': 0.0004, 'opt_M_offset': 0.0}]
+        out = rmag.add_hyst_stats_to_specimens_table(specimens, results)
+        row = out.loc[0]
+        assert set(row['method_codes'].split(':')) == {'LP-HYS', 'LP-HYS-M'}
+        assert (row['hyst_ms_mass'], row['hyst_mr_mass'], row['hyst_bc']) == (1.0, 0.4, 0.05)
+        assert row['hyst_xhf_mass'] == pytest.approx(1e-7) and np.isnan(row['hyst_xhf'])
+        assert row['hyst_bc_offset'] == pytest.approx(0.0004)
+        assert row['hyst_mr_ms'] == pytest.approx(0.4)
+        assert row['hyst_bcr'] == pytest.approx(0.075)
+        assert row['hyst_bcr_bc'] == pytest.approx(0.075 / 0.05)
+        assert np.isnan(row['hyst_sq'])
+        # without a centering result the offset is not known
+        out = rmag.add_hyst_stats_to_specimens_table(specimens, self._hyst_results())
+        assert np.isnan(out.loc[0, 'hyst_bc_offset'])
 
     def test_unit_spelling_variant_maps_to_magic_column(self):
         results = self._hyst_results()
