@@ -16334,6 +16334,18 @@ def sufar4(ascfile, meas_output='measurements.txt', spec_infile=None,
                 AniRec[aniso_description_col] = ("tensor rotated by {:.0f} degrees about the specimen z axis, "
                                                  "from the fiducial mark to the 12 o'clock line (AGICO P1 = {})").format(rotation, P1)
             AniRec['aniso_s'] = ":".join([v.strip() for v in vals])
+            try:
+                diamagnetic = float(MeasRec.get(chi_vol_col, '')) < 0
+            except ValueError:
+                diamagnetic = False
+            if diamagnetic:
+                # AGICO norms the tensor by the absolute value of the mean susceptibility;
+                # its trace is then -1, and the largest axis is the least negative (Ax1)
+                note = ("diamagnetic: mean susceptibility {}; tensor normalized by the absolute value of "
+                        "its trace (trace -1)").format(MeasRec[chi_vol_col])
+                AniRec[aniso_description_col] = "; ".join(
+                    x for x in (AniRec.get(aniso_description_col, ''), note) if x)
+                print("-W- {}: {}".format(specimen, note))
             #
             AniRec[aniso_tilt_corr_col] = '-1'
             AniRecs.append(AniRec)
@@ -16343,8 +16355,11 @@ def sufar4(ascfile, meas_output='measurements.txt', spec_infile=None,
             for key in list(AniRec.keys()):
                 AniRecT[key] = AniRec[key]
             # the rotation note is about the specimen coordinates only
-            AniRecG.pop(aniso_description_col, None)
-            AniRecT.pop(aniso_description_col, None)
+            if diamagnetic:
+                AniRecG[aniso_description_col] = AniRecT[aniso_description_col] = note
+            else:
+                AniRecG.pop(aniso_description_col, None)
+                AniRecT.pop(aniso_description_col, None)
             sbar = [float(v) for v in vals]
             sbarg = pmag.dosgeo(sbar, labaz, labdip)
             s1_g = '%12.10f' % (sbarg[0])
