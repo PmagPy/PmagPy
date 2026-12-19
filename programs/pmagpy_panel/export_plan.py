@@ -21,6 +21,7 @@ from typing import Callable, Optional
 import pandas as pd
 import panel as pn
 
+from pmagpy_panel import runtime
 from pmagpy_panel.theme import MUTED_STYLE
 
 #: rows listed per group; the rest are counted
@@ -111,7 +112,8 @@ class ExportQuestions:
         write, answers = self._write, self.answers()
         self.close()
         if write is not None:
-            write(answers)
+            # a button's callback runs without the document lock, and writing the refits redraws the figures
+            runtime.locked(lambda: write(answers))
 
     def close(self) -> None:
         self.layout.visible = False
@@ -150,8 +152,11 @@ class StoredDifferences:
                                 styles=_NOTICE_STYLES)
 
     def _apply(self, use_recomputed: bool) -> None:
-        self._choose(use_recomputed)
-        self.update()
+        # a button's callback runs without the document lock, and the choice redraws the figures
+        def apply():
+            self._choose(use_recomputed)
+            self.update()
+        runtime.locked(apply)
 
     def update(self) -> None:
         self._update()

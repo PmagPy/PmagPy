@@ -501,7 +501,7 @@ with sync_playwright() as p:
         """Answer the export's questions so that it writes everything it computes: the refits of stored fits
         that differ, and the means in place of (or beside) the published ones of the example."""
         for label in ("Write the refits", "Replace them", "Write them beside the published rows"):
-            choice = page.get_by_text(label, exact=True)
+            choice = page.get_by_text(label, exact=True).locator("visible=true")
             if choice.count():
                 choice.first.click()
 
@@ -553,10 +553,11 @@ with sync_playwright() as p:
     page.get_by_role("button", name="Write MagIC tables").click()
     # the export first lists what it would replace (published means, refits that differ), or, with
     # nothing to ask, asks before replacing the study's own tables
-    answer = page.get_by_role("button", name=re.compile("^(Write the tables|Confirm: replace the tables)$"))
+    answer = page.get_by_role("button", name=re.compile("^(Write the tables|Confirm: replace the tables)$")).locator(
+        "visible=true")
     if wc_base:
         # (the questions take a while on a large study; with none to ask, the tables are written at once)
-        wrote = page.get_by_text(re.compile("Wrote to the working copy of"))
+        wrote = page.get_by_text(re.compile("Wrote to the working copy of")).locator("visible=true")
         for _ in range(360):
             if answer.count() or wrote.count():
                 break
@@ -615,8 +616,8 @@ with sync_playwright() as p:
     pol_box.check()
     page.get_by_text(re.compile("present geographic north pole")).first.wait_for(timeout=30000)
     page.get_by_role("button", name="Write MagIC tables").click()
-    answer = page.get_by_role("button", name="Write the tables")
-    wrote = page.get_by_text(re.compile(re.escape(os.path.join(folder, "specimens.txt"))))
+    answer = page.get_by_role("button", name="Write the tables").locator("visible=true")
+    wrote = page.get_by_text(re.compile(re.escape(os.path.join(folder, "specimens.txt")))).locator("visible=true")
     for _ in range(360):
         if answer.count() or wrote.count():
             break
