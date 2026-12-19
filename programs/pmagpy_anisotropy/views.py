@@ -40,8 +40,19 @@ MEAN_TABLES = {"site": "sites", "sample": "samples"}      # where a group mean i
 HEXT_ELLIPSE_OPTIONS = {"95% confidence of the mean": "mean", "dispersion of the tensors": "dispersion"}
 HEXT_ELLIPSE_LABELS = {"mean": "confidence of the mean", "dispersion": "dispersion"}
 
-WATCHED = ["version", "coordinates", "level", "group", "aniso_type"]   # session parameters every view follows
-                                                                        # (version: the tables changed — load, reload)
+WATCHED = ["version", "coordinates", "level", "group", "aniso_type", "mean_signs"]   # session parameters every
+                                                                        # view follows (version: the tables changed)
+
+#: what the mean of a selection that mixes diamagnetic and positive tensors is of (anisotropy.tensors_for_mean)
+MEAN_SIGN_OPTIONS = {"the more numerous sign": "auto", "diamagnetic specimens only": "negative",
+                     "positive specimens only": "positive", "both together": "together"}
+MEAN_SIGN_KEPT = {"negative": "the diamagnetic specimens only", "positive": "the specimens of positive mean only",
+                  "together": "all of them together, as chosen"}
+WARN_COLOR = "#b45309"
+DIAMAGNETIC_NOTE = ("as AGICO gives them: each tensor is normalized by the absolute value of its trace (trace −1), "
+                    "so its τ are negative and in algebraic order, V1 the least negative susceptibility (AGICO's "
+                    "Ax1) and V3 the most negative; P, P′, L, F and T come from |τ| ordered by magnitude, as AGICO "
+                    "prints them (“principal values positive”)")
 
 
 #: what a view keeps of the window under its plots: the table, the save button and "Show code" start there
@@ -128,6 +139,40 @@ def _fmt(value, digits: int = 4) -> str:
     except (TypeError, ValueError):
         return str(value)
     return "—" if not np.isfinite(v) else f"{v:.{digits}f}"
+
+
+def sign_notes(tensors: pd.DataFrame, info: Optional[dict] = None) -> str:
+    """What the selection's diamagnetic and mixed-sign tensors mean here, and, when the selection mixes
+    diamagnetic and positive tensors, which of them the mean is of (``anisotropy.tensors_for_mean``'s info)."""
+    if not len(tensors):
+        return ""
+    notes = []
+    if info is not None and info["mixed"]:
+        notes.append(f'<div style="color:{WARN_COLOR};font-size:0.85rem">This selection mixes '
+                     f'{info["n_negative"]} tensors of negative mean susceptibility (diamagnetic) with '
+                     f'{info["n_positive"]} of positive mean susceptibility. Normalized by the absolute values of '
+                     f'their traces they partly cancel in a mean, so the mean here is of '
+                     f'{MEAN_SIGN_KEPT[info["kept"]]}; “Mean of” chooses.</div>')
+    signs = tensors["sign"] if "sign" in tensors.columns else pd.Series(1, index=tensors.index)
+    n_diamagnetic, n_mixed = int((signs == -1).sum()), int((signs == 0).sum())
+    if n_diamagnetic:
+        notes.append(muted(f"{n_diamagnetic} diamagnetic tensor{'s' if n_diamagnetic > 1 else ''}, "
+                           + DIAMAGNETIC_NOTE + "."))
+    if n_mixed:
+        names = ", ".join(dict.fromkeys(tensors.loc[signs == 0, "specimen"].astype(str)))
+        notes.append(muted(f"Principal susceptibilities of both signs ({names}): no shape parameters, and "
+                           f"normalized by the absolute value of a trace near zero such a tensor can dominate a mean."))
+    return "".join(notes)
+
+
+def mean_sign_lines(info: dict) -> list:
+    """The script's filter for a mixed selection whose mean is of one sign (:func:`anisotropy.tensors_for_mean`)."""
+    if not info["mixed"] or info["kept"] == "together":
+        return []
+    op = "<" if info["kept"] == "negative" else ">="
+    what = "diamagnetic" if info["kept"] == "negative" else "positive mean susceptibility"
+    return [f"tensors = tensors[[s[0] + s[1] + s[2] {op} 0 for s in tensors['s']]].reset_index(drop=True)"
+            f"   # the {what} only"]
 
 
 def _table(head: list, rows: list) -> str:
@@ -327,6 +372,9 @@ class EigenvectorsView:
         self.compare = pn.widgets.Checkbox(name="comparison direction", value=False, width=160)
         self.compare_dec = pn.widgets.FloatInput(name="dec", value=0.0, start=0, end=360, step=1, width=80)
         self.compare_inc = pn.widgets.FloatInput(name="inc", value=90.0, start=-90, end=90, step=1, width=80)
+        # a selection that mixes diamagnetic and positive tensors: which of them the mean is of
+        self.mean_signs = pn.widgets.Select(name="Mean of", options=MEAN_SIGN_OPTIONS, value=self.s.mean_signs,
+                                            width=200, visible=False)
         self.summary = pn.pane.HTML("", sizing_mode="stretch_width")
         self.specimen_net = pn.pane.Bokeh()
         self.mean_net = pn.pane.Bokeh()
@@ -339,8 +387,11 @@ class EigenvectorsView:
                               label=lambda: self.s.selection_label())
         self.stats: Optional[dict] = None
         self.tensors = pd.DataFrame()
+        self.mean_tensors = pd.DataFrame()      # the tensors of the mean: one per specimen, of one sign
+        self.signs: dict = {"mixed": False, "kept": ""}
         self.room = PlotRoom(room_below=ROOM_BELOW, least_height=300)
         self.room.on_size(lambda w, h: self.fit())
+        self.mean_signs.param.watch(lambda e: setattr(self.s, "mean_signs", e.new), "value")
 
         for w in (self.hext, self.ellipse, self.bootstrap, self.parametric, self.cloud, self.compare,
                   self.compare_dec, self.compare_inc, self.seed):
@@ -375,13 +426,18 @@ class EigenvectorsView:
     # ----- the statistics ---------------------------------------------------------
     def statistics(self, tensors: pd.DataFrame) -> Optional[dict]:
         """``group_statistics`` of the selection, one tensor per specimen (repeated measurements averaged,
-        ``average_repeats``); one specimen's own Hext statistics when it is alone; None when the selection
-        mixes anisotropy types."""
+        ``average_repeats``), of one sign of mean susceptibility when the selection mixes diamagnetic and
+        positive tensors (``tensors_for_mean`` with the session's ``mean_signs``); one specimen's own Hext
+        statistics when it is alone; None when the selection mixes anisotropy types."""
+        self.mean_tensors, self.signs = pd.DataFrame(), {"mixed": False, "kept": ""}
         if tensors["aniso_type"].dropna().astype(str).nunique() > 1 if len(tensors) else False:
             return None
         tensors = anisotropy.average_repeats(tensors)
+        tensors, self.signs = anisotropy.tensors_for_mean(tensors, self.s.mean_signs)
+        self.mean_tensors = tensors
         if len(tensors) >= 2:
-            return anisotropy.group_statistics(list(tensors["s"]), **self.statistics_options())
+            return anisotropy.group_statistics(list(tensors["s"]), **self.statistics_options(),
+                                               **({"mixed_signs": True} if self.signs["kept"] == "together" else {}))
         if len(tensors) == 1:
             row = tensors.iloc[0]
             stats = {"n": 1, "s": np.asarray(row["s"], float), "hext": None, "bootstrap": None}
@@ -411,6 +467,7 @@ class EigenvectorsView:
                 self.bootstrap.value
             self.compare_dec.visible = self.compare_inc.visible = self.compare.value
             self.ellipse.visible = bool(self.hext.value) and stats is not None and stats["n"] >= 2
+            self.mean_signs.visible = bool(self.signs["mixed"])
             self.fit()
             self._summarize(stats)
             self._emit(stats)
@@ -456,7 +513,7 @@ class EigenvectorsView:
             self.save.decline("the selection mixes anisotropy types — pick one to save its mean")
             return
         record = anisotropy.mean_record(stats, aniso_type, s.coordinates,
-                                        specimens=list(dict.fromkeys(self.tensors["specimen"])))
+                                        specimens=list(dict.fromkeys(self.mean_tensors["specimen"])))
         parent_column = {"site": "location", "sample": "site"}[s.level]
         parents = self.tensors[parent_column].dropna().astype(str).unique() if parent_column in self.tensors else []
         parent = {parent_column: str(parents[0])} if len(parents) == 1 else None
@@ -480,7 +537,7 @@ class EigenvectorsView:
                                                if len(self.tensors) else 0)]) + muted(
                 "the selection mixes anisotropy types — pick one for a mean" if mixed
                 else "nothing selected in this frame")
-            self.table.object = ""
+            self.table.object = sign_notes(self.tensors)
             return
         items = [label, ("specimens", stats["n"]), ("P′", _fmt(stats["aniso_pp"], 3)), ("T", _fmt(stats["aniso_t"], 3))]
         h = stats.get("hext")
@@ -541,6 +598,7 @@ class EigenvectorsView:
         elif self.hext.value and stats["n"] == 2 and stats.get("hext_ellipse") == "mean":
             html += muted("A 95% confidence region of the mean needs at least three specimens; "
                           "choose the dispersion ellipses to see the scatter of two.")
+        html += sign_notes(self.tensors, self.signs)
         if boot is not None:
             kind = "parametric" if boot["parametric"] else "non-parametric"
             html += muted(f"{kind} bootstrap of {boot['n_bootstraps']} draws (seed {self.seed.value}); ellipses are "
@@ -557,9 +615,16 @@ class EigenvectorsView:
         lines = preamble(self.s)
         if stats is not None and stats["n"] >= 2:
             lines.append("tensors = pmag.aniso_average_repeats(tensors)   # one tensor per specimen and type")
+            lines += mean_sign_lines(self.signs)
+            options = self.statistics_options()
+            if self.signs["kept"] == "together":
+                options["mixed_signs"] = True     # diamagnetic and positive tensors averaged together, as chosen
             lines.append(code.assign("stats", code.call("pmag.aniso_group_statistics", code.Name("list(tensors['s'])"),
-                                                        **self.statistics_options())))
+                                                        **options)))
         elif stats is not None:
+            if mean_sign_lines(self.signs):
+                lines.append("tensors = pmag.aniso_average_repeats(tensors)   # one tensor per specimen and type")
+                lines += mean_sign_lines(self.signs)
             lines += ["# one specimen: its tensor, with the Hext statistics of its own measurement scatter"
                       if stats.get("specimen_hext") else "# one specimen: its tensor",
                       "specimen = tensors.iloc[0]",
@@ -583,7 +648,7 @@ class EigenvectorsView:
 
     def panel(self) -> pn.Column:
         widgets = (self.hext, self.ellipse, self.bootstrap, self.parametric, self.n_bootstraps, self.seed, self.cloud,
-                   self.compare, self.compare_dec, self.compare_inc)
+                   self.compare, self.compare_dec, self.compare_inc, self.mean_signs)
         for w in widgets:
             w.align = "end"                       # checkboxes sit on the baseline of the slider and inputs
         # rows that wrap in a narrow pane: the nets keep their size and go one under the other
@@ -624,10 +689,13 @@ class ShapeView:
 
     def refresh(self) -> None:
         t = self.s.selection()
-        if len(t) >= 2:
-            self.mean = anisotropy.group_statistics(list(t["s"]), hext=False)
-        elif len(t) == 1:
-            self.mean = anisotropy.eigenparameters(t.iloc[0]["s"])
+        # the mean of one sign of mean susceptibility when the selection mixes diamagnetic and positive tensors
+        mean_t, signs = anisotropy.tensors_for_mean(t, self.s.mean_signs)
+        if len(mean_t) >= 2:
+            self.mean = anisotropy.group_statistics(list(mean_t["s"]), hext=False,
+                                                    **({"mixed_signs": True} if signs["kept"] == "together" else {}))
+        elif len(mean_t) == 1:
+            self.mean = anisotropy.eigenparameters(mean_t.iloc[0]["s"])
         else:
             self.mean = None
         with LayoutHold.batch():
@@ -640,7 +708,7 @@ class ShapeView:
             self.table.object = ""
         else:
             m = self.mean
-            shape = "oblate" if m["aniso_t"] > 0 else "prolate"
+            shape = "—" if not _finite(m["aniso_t"]) else "oblate" if m["aniso_t"] > 0 else "prolate"
             self.summary.object = kpi([label, ("specimens", len(t)), ("P", _fmt(m["aniso_p"], 3)),
                                        ("P′", _fmt(m["aniso_pp"], 3)), ("T", f"{_fmt(m['aniso_t'], 3)} ({shape})"),
                                        ("L", _fmt(m["aniso_l"], 3)), ("F", _fmt(m["aniso_f"], 3))])
@@ -657,12 +725,18 @@ class ShapeView:
             head = ["parameter", "mean tensor"] + (["min", "max"] if len(t) >= 2 else [])
             self.table.object = _table(head, rows) + muted(
                 "Shape parameters of the mean tensor (not the mean of the specimens' parameters); "
-                "min/max across the selected specimens. MagIC columns: " + ", ".join(names))
+                "min/max across the selected specimens. MagIC columns: " + ", ".join(names)) + sign_notes(t, signs)
         lines = preamble(self.s)
-        if len(t) >= 2:
-            lines.append("mean = pmag.aniso_group_statistics(list(tensors['s']), hext=False)   # the mean tensor's shape")
-        elif len(t) == 1:
-            lines.append("mean = pmag.aniso_eigenparameters(tensors.iloc[0]['s'])")
+        source = "tensors"
+        if mean_sign_lines(signs) and len(mean_t):
+            lines.append("mean_tensors = " + mean_sign_lines(signs)[0].split(" = ", 1)[1])
+            source = "mean_tensors"
+        if len(mean_t) >= 2:
+            together = ", mixed_signs=True" if signs["kept"] == "together" else ""
+            lines.append(f"mean = pmag.aniso_group_statistics(list({source}['s']), hext=False{together})"
+                         "   # the mean tensor's shape")
+        elif len(mean_t) == 1:
+            lines.append(f"mean = pmag.aniso_eigenparameters({source}.iloc[0]['s'])")
         else:
             lines.append("mean = None")
         lines += ["shape = tensors[['specimen'] + pmag.ANISO_SHAPE_COLUMNS]",
@@ -717,7 +791,7 @@ class SpecimensView:
             items.append(("tensors", len(t)))
         if rotated:
             items.append(("rotated here", rotated))
-        self.summary.object = kpi(items)
+        self.summary.object = kpi(items) + sign_notes(t)
         lines = preamble(self.s)
         lines += ["table = tensors[['specimen', 'sample', 'site', 'aniso_type', 'source'] + pmag.ANISO_EIGEN_COLUMNS "
                   "+ pmag.ANISO_SHAPE_COLUMNS]",

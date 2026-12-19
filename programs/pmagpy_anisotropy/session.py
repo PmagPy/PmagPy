@@ -68,6 +68,9 @@ class Session(param.Parameterized):
     level = param.Selector(default="site", objects=[*LEVELS], doc="what a group is")
     group = param.String(default=ALL, doc="the group being looked at, or ALL")
     aniso_type = param.String(default="", doc="AMS / AARM / ATRM ...; '' for every type")
+    mean_signs = param.Selector(default="auto", objects=list(anisotropy.MEAN_SIGNS),
+                                doc="what the mean of a selection that mixes diamagnetic and positive tensors is of "
+                                    "(anisotropy.tensors_for_mean)")
     status = param.String(default="")
     version = param.Integer(default=0, doc="bumped whenever the tables change (a load, a reload after a save)")
 

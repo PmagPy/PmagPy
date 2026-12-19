@@ -12,7 +12,11 @@ Conventions (Tauxe, Essentials of Paleomagnetism, chapter 13): a tensor is
 ``s = [s11, s22, s33, s12, s23, s13]``, normalised to trace 1 in MagIC;
 eigenvalues ``tau1 >= tau2 >= tau3``; eigenvectors V1, V2, V3 are reported in
 the lower hemisphere. ``aniso_tilt_correction`` names the frame: -1 specimen,
-0 geographic, 100 tilt-corrected.
+0 geographic, 100 tilt-corrected. A diamagnetic tensor (negative mean
+susceptibility) follows AGICO: normalised by the absolute value of its trace
+(trace -1), its eigenvalues negative in algebraic order (V1 the least
+negative, AGICO's Ax1), its shape parameters from the absolute eigenvalues
+ordered by magnitude.
 """
 from __future__ import annotations
 
@@ -54,6 +58,54 @@ tensor_record = pmag.aniso_tensor_record
 reduce_measurements = pmag.aniso_reduce_measurements
 add_tensors_to_specimens_table = pmag.aniso_add_tensors_to_specimens_table
 average_repeats = pmag.aniso_average_repeats
+tensor_sign = pmag.aniso_tensor_sign
+sign_note = pmag.aniso_sign_note
+
+#: what the mean of a selection that mixes diamagnetic and positive tensors is of (tensors_for_mean)
+MEAN_SIGNS = ('auto', 'negative', 'positive', 'together')
+
+
+def negative_mean(tensors: pd.DataFrame) -> pd.Series:
+    """True for the tensors (``tensor_table`` rows) of negative trace: a negative mean susceptibility,
+    a diamagnetic specimen."""
+    return pd.Series([float(s[0] + s[1] + s[2]) < 0 for s in tensors['s']], index=tensors.index, dtype=bool)
+
+
+def tensors_for_mean(tensors: pd.DataFrame, mean_signs: str = 'auto') -> tuple:
+    """
+    The tensors a group mean is taken of.
+
+    Tensors of negative mean susceptibility (diamagnetic, trace -1) and of
+    positive mean susceptibility partly cancel in a mean, which
+    ``group_statistics`` refuses unless asked (``mixed_signs=True``). A
+    selection that mixes them is averaged one sign at a time.
+
+    Parameters
+    ----------
+    tensors : ``tensor_table`` rows
+    mean_signs : 'auto' (the more numerous sign; the diamagnetic tensors on a
+        tie), 'negative', 'positive', or 'together' (all of them, as the
+        analyst chooses)
+
+    Returns
+    -------
+    (the tensors of the mean, {'n_negative', 'n_positive', 'mixed': whether
+    the selection mixes the signs, 'kept': 'negative', 'positive' or
+    'together' for a mixed selection, else ''})
+    """
+    if mean_signs not in MEAN_SIGNS:
+        raise ValueError('mean_signs is one of {}, not {!r}'.format(', '.join(MEAN_SIGNS), mean_signs))
+    negative = negative_mean(tensors) if len(tensors) else pd.Series(dtype=bool)
+    n_negative, n_positive = int(negative.sum()), int((~negative).sum())
+    info = {'n_negative': n_negative, 'n_positive': n_positive, 'mixed': bool(n_negative and n_positive),
+            'kept': ''}
+    if not info['mixed']:
+        return tensors, info
+    kept = mean_signs if mean_signs != 'auto' else 'negative' if n_negative >= n_positive else 'positive'
+    info['kept'] = kept
+    if kept == 'together':
+        return tensors, info
+    return tensors[negative if kept == 'negative' else ~negative].reset_index(drop=True), info
 
 
 def specimen_index(specimens: pd.DataFrame, samples: Optional[pd.DataFrame] = None,
