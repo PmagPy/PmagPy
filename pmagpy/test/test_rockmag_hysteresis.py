@@ -341,7 +341,7 @@ class TestCentering:
 class TestLinearityTest:
     def test_paramagnet_is_linear(self):
         # pure paramagnetic response with noise: no significant nonlinearity
-        H, M = synthetic_loop(Ms=0.0, Bc=0.0, chi=1.0, noise=5e-3)
+        H, M = synthetic_loop(Ms=0.0, Bc=0.0, chi=1.0, noise=5e-3, rng=np.random.default_rng(342))
         gH, gM = rmag.grid_hyst_loop(H, M)
         results = rmag.hyst_linearity_test(gH, gM)
         assert results['loop_is_linear']
