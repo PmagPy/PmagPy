@@ -12,17 +12,42 @@ already have a row: the writers put a result on the row of its experiment,
 or add a row for the experiment that carries the specimen's identity
 columns, so a directory without ``specimens.txt`` is pointed to the
 Metadata page.
+
+Before anything is written the save says what it would do to the table as it
+is: the values stored for this result now (a result saved earlier, by this
+application or another), and whether the save adds a row or replaces them.
+Values that another program or a publication stored are replaced only when
+the analyst says so, as the other applications' exports ask
+(:class:`pmagpy_panel.export_plan.ExportQuestions`): rows this application
+wrote itself are replaced without asking.
 """
 from __future__ import annotations
 
+import html
 import os
+from dataclasses import dataclass
+from typing import Optional
 
+import numpy as np
+import pandas as pd
+import panel as pn
+
+from pmagpy_app_magic_tools.magic_project import ExportGroup, written_by
 from pmagpy_panel import code
+from pmagpy_panel.export_plan import ExportQuestions
 from pmagpy_panel.results import FAIL_COLOR, OK_COLOR, TableSave, changed_rows  # noqa: F401  (re-exported for tests)
+from pmagpy_panel.theme import MUTED_STYLE
 from .session import APP, Session
 
 TABLE = "specimens"
 SCRIPT = "specimens.py"
+#: the hidden column a dry run marks the table's rows with, to find them again in the writer's result
+ROW_MARK = "_stored_row"
+#: columns that say how or by whom a result was made, not what it is: a change in them replaces no stored value
+BOOKKEEPING = {"software_packages", "description", "method_codes", ROW_MARK}
+#: changed columns and rows listed in the note before a save
+SHOWN_COLUMNS = 4
+SHOWN_ROWS = 3
 
 
 def _missing(directory: str) -> str:
@@ -30,9 +55,260 @@ def _missing(directory: str) -> str:
             "Metadata page first, then the results have a row to go to")
 
 
+def _cell(value) -> str:
+    """A cell as it is compared and shown: a number to 4 significant figures, text stripped, a blank as ''."""
+    if value is None or (isinstance(value, float) and np.isnan(value)) or value is pd.NA:
+        return ""
+    number = pd.to_numeric(pd.Series([value]), errors="coerce").iloc[0]
+    if pd.notna(number) and not isinstance(value, bool):
+        return f"{float(number):.4g}"
+    return str(value).strip()
+
+
+def _same(a, b) -> bool:
+    """Whether two cells hold the same value (numbers to 12 significant figures, every blank alike)."""
+    x, y = (pd.to_numeric(pd.Series([v]), errors="coerce").iloc[0] for v in (a, b))
+    if pd.notna(x) and pd.notna(y):
+        return f"{float(x):.12g}" == f"{float(y):.12g}"
+    return _cell(a) == _cell(b)
+
+
+@dataclass
+class StoredChange:
+    """What a save would do to one stored row: the values it replaces, or the row it removes."""
+    position: int                  # the row's position in the table as read
+    name: str                      # specimen · experiment
+    old: dict                      # column -> stored value (the replaced ones; every result cell of a removed row)
+    new: dict                      # column -> value written in its place (empty for a removed row)
+    filled: dict                   # column -> value written into a cell that was blank
+    own: bool                      # the row was written by this application
+    citation: str
+    software: str
+    removed: bool = False
+
+    @property
+    def source(self) -> str:
+        """Its citation and software, as the export questions show them."""
+        return "; ".join(p for p in (self.citation, self.software) if p)
+
+
+@dataclass
+class SavePlan:
+    """A dry run of a save against the table as it is: the rows it adds, and the stored values it replaces."""
+    added: int
+    changes: list
+
+    @property
+    def others(self) -> list:
+        """The changes that replace or remove values another program or a publication stored."""
+        return [c for c in self.changes if not c.own and c.old]
+
+
+def plan_save(before: pd.DataFrame, update, app_id: str) -> SavePlan:
+    """Run ``update`` (a writer of the table) on a copy of ``before`` and say what it would change.
+
+    A stored value is replaced when a non-blank cell of a row of ``before``
+    other than the bookkeeping columns (software, description, method codes)
+    differs after the writer ran; a row the writer drops is removed. Rows of
+    ``before`` are told apart by their position, which a hidden column carries
+    through the writer.
+    """
+    before = before.reset_index(drop=True)
+    marked = before.assign(**{ROW_MARK: np.arange(len(before))})
+    after = update(marked.copy()).reset_index(drop=True)
+    positions = pd.to_numeric(after[ROW_MARK], errors="coerce") if ROW_MARK in after else \
+        pd.Series(np.nan, index=after.index)
+    own = written_by(before, app_id)
+    columns = [c for c in before.columns if c not in BOOKKEEPING]
+    changes = []
+    kept = set()
+
+    def describe(i: int) -> tuple:
+        row = before.iloc[i]
+        name = " · ".join(_cell(row.get(c)) for c in ("specimen", "experiments") if _cell(row.get(c)))
+        return name, bool(own.iloc[i]), _cell(row.get("citations")), _cell(row.get("software_packages"))
+
+    for j, i in positions.items():
+        if pd.isna(i):
+            continue
+        i = int(i)
+        kept.add(i)
+        old, new, filled = {}, {}, {}
+        for c in [*columns, *(c for c in after.columns if c not in before.columns and c not in BOOKKEEPING)]:
+            stored = before.iat[i, before.columns.get_loc(c)] if c in before.columns else np.nan
+            written = after.at[j, c] if c in after.columns else np.nan
+            if _cell(stored) == "":
+                if _cell(written) != "":
+                    filled[c] = written
+            elif not _same(stored, written):
+                old[c], new[c] = stored, written
+        if old or filled:
+            changes.append(StoredChange(i, *describe(i)[:1], old, new, filled, *describe(i)[1:]))
+    for i in range(len(before)):
+        if i not in kept:
+            old = {c: before.iat[i, before.columns.get_loc(c)] for c in columns
+                   if _cell(before.iat[i, before.columns.get_loc(c)]) != ""
+                   and c not in ("specimen", "sample", "experiments", "citations")}
+            changes.append(StoredChange(i, *describe(i)[:1], old, {}, {}, *describe(i)[1:], removed=True))
+    return SavePlan(added=int(positions.isna().sum()), changes=changes)
+
+
+def _values(values: dict) -> str:
+    shown = [f"{c} {_cell(v) or '—'}" for c, v in list(values.items())[:SHOWN_COLUMNS]]
+    more = len(values) - SHOWN_COLUMNS
+    return ", ".join(shown) + (f" and {more} more" if more > 0 else "")
+
+
+def _replacements(change: StoredChange) -> str:
+    """``column old → new`` for the values a change replaces."""
+    pairs = [f"{c} {_cell(v) or '—'} → {_cell(change.new.get(c)) or '—'}"
+             for c, v in list(change.old.items())[:SHOWN_COLUMNS]]
+    more = len(change.old) - SHOWN_COLUMNS
+    return ", ".join(pairs) + (f" and {more} more" if more > 0 else "")
+
+
+def _whose(change: StoredChange) -> str:
+    if change.own:
+        return "saved earlier by this application"
+    who = f"stored by {change.software}" if change.software else "stored by another program"
+    cited = change.citation if change.citation.lower() not in ("", "this study") else ""
+    return who + (f", cited to {cited}" if cited else "")
+
+
+def describe_plan(plan: SavePlan) -> str:
+    """The note under the save button: what specimens.txt holds for this result and what saving does to it."""
+    if not plan.added and not plan.changes:
+        return "specimens.txt holds this result as shown"
+    parts = []
+    removed_own = [c for c in plan.changes if c.removed and c.own]
+    if removed_own:
+        parts.append(f"replaces the {len(removed_own)} row{'s' if len(removed_own) != 1 else ''} of "
+                     f"{removed_own[0].name} it saved earlier")
+    listed = [c for c in plan.changes if not (c.removed and c.own)]
+    for change in listed[:SHOWN_ROWS]:
+        if change.removed:
+            parts.append(f"removes the row {change.name} ({_whose(change)}: {_values(change.old)})")
+            continue
+        if change.old:
+            parts.append(f"replaces on the row {change.name} ({_whose(change)}) {_replacements(change)}")
+        if change.filled:
+            parts.append(f"writes {_values(change.filled)} on the row {change.name}")
+    if len(listed) > SHOWN_ROWS:
+        parts.append(f"and changes {len(listed) - SHOWN_ROWS} more rows")
+    if plan.added:
+        parts.append(f"adds {plan.added} row{'s' if plan.added != 1 else ''}")
+    text = "Saving " + "; ".join(parts)
+    if plan.others:
+        text += ". Values another program stored, or values cited to a publication, are replaced only if you confirm"
+    return text
+
+
+class StoredResults(ExportGroup):
+    """The question asked before a save replaces values that another program or a publication stored."""
+
+    @property
+    def title(self) -> str:
+        return "Values in specimens.txt that this save would replace, stored by another program or a publication"
+
+    @property
+    def choices(self) -> tuple:
+        return ("Keep the stored values (this result is not written)", "Replace them")
+
+
+class SaveQuestions(ExportQuestions):
+    """The toolkit's export questions, worded for one result written into specimens.txt."""
+
+    INTRO = ("Saving this result would replace values below that were stored by another program or are cited to "
+             "a publication. They are kept unless you choose otherwise; results this application saved earlier are "
+             "replaced without asking.")
+
+
 class SpecimenSave(TableSave):
-    """The "Save to specimens.txt" step under a rock-magnetic view's result."""
+    """The "Save to specimens.txt" step under a rock-magnetic view's result.
+
+    Each offer is tried on the table first (:func:`plan_save`): the note says
+    what is stored for this result now and what saving does to it, a writer
+    that cannot place the result says why with the button disabled, and a
+    save that would replace values another program or a publication stored
+    asks before it writes (:class:`SaveQuestions`).
+    """
 
     def __init__(self, session: Session, code_pane: code.CodePane, what: str):
+        self.questions = SaveQuestions()
+        self.stored = pn.pane.HTML("", sizing_mode="stretch_width", margin=(0, 0, 0, 12))
+        self.plan: Optional[SavePlan] = None
         super().__init__(session, code_pane, what, table=TABLE, app=APP, label=lambda: session.specimen,
                          missing=_missing)
+
+    # ----- the offer ------------------------------------------------------------
+    def reset(self) -> None:
+        super().reset()
+        self.plan = None
+        self.stored.object = ""
+        self.questions.close()
+
+    def offer(self, update, lines: list, analysis: list) -> None:
+        super().offer(update, lines, analysis)
+        self.questions.close()
+        self.plan = None
+        self.stored.object = ""
+        if self.button.disabled:                        # no table to try it on
+            return
+        try:
+            self.plan = plan_save(self.project.table(self.table), update, self.project.app_id)
+        except (ValueError, KeyError) as ex:            # the writer cannot place the result: say why, offer nothing
+            self.button.disabled = True
+            self.note.object = f'<span style="{MUTED_STYLE}">cannot be saved: {html.escape(str(ex))}</span>'
+            return
+        self.stored.object = f'<div style="{MUTED_STYLE}">{html.escape(describe_plan(self.plan))}</div>'
+
+    # ----- the save -------------------------------------------------------------
+    def save(self) -> Optional[str]:
+        """Write the result, asking first when it would replace values another program or a publication stored.
+
+        Returns the path written, or None when nothing was written (yet: a
+        question is open, answered by :meth:`answer` or the dialog's buttons).
+        """
+        if self.update is None or self.project is None:
+            return None
+        try:
+            self.project.reload_table(self.table)
+            table = self.project.table(self.table)
+            plan = plan_save(table, self.update, self.project.app_id) if table is not None else None
+        except (OSError, ValueError, KeyError):
+            plan = None                                 # the save itself reports it
+        if plan is None or not plan.others:
+            return self._write()
+        rows = pd.DataFrame([{"table": self.table, "name": c.name, "stored": _values(c.old),
+                              "new": "row removed" if c.removed else _values(c.new), "source": c.source}
+                             for c in plan.others])
+        self.questions.ask([StoredResults("published", self.table, rows)], self._answered)
+        self._say("Not saved yet: answer the question below", MUTED_COLOR)
+        return None
+
+    def answer(self, replace: bool) -> Optional[str]:
+        """Answer an open question from code (a notebook, a test): replace the stored values, or keep them."""
+        if not self.questions.groups:
+            return None
+        self.questions.close()
+        return self._answered({"published": bool(replace)})
+
+    def _answered(self, choices: dict) -> Optional[str]:
+        if choices.get("published"):
+            return self._write()
+        self._say("Not saved: the stored values were kept", MUTED_COLOR)
+        return None
+
+    def _write(self) -> Optional[str]:
+        path = super().save()
+        if path is not None and self.update is not None:
+            self.stored.object = f'<div style="{MUTED_STYLE}">specimens.txt holds this result as shown</div>'
+        return path
+
+    # ----- layout ---------------------------------------------------------------
+    def panel(self) -> pn.Column:
+        return pn.Column(super().panel(), self.stored, self.questions.panel(), sizing_mode="stretch_width",
+                         margin=0)
+
+
+MUTED_COLOR = "#6b7280"

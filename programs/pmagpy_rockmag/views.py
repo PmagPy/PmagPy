@@ -1501,6 +1501,7 @@ class HysteresisStudyView(FitsRoom):
                                           margin=(5, 10, 5, 0))
         self.plot = pn.pane.Bokeh(margin=(5, 0, 5, 10))
         self.code = code.CodePane()
+        self.save = SpecimenSave(self.s, self.code, "hysteresis parameters of every loop")
         self.figure = None
         self.loops: Optional[pd.DataFrame] = None         # one row per loop, as tabulated
         self._cache: dict = {}                            # (experiment, options) -> the loop's row
@@ -1557,6 +1558,9 @@ class HysteresisStudyView(FitsRoom):
                     except Exception as ex:                    # one bad loop is reported in its row, not raised
                         r, row["state"] = None, f"failed: {ex}"
                 if r is not None:
+                    # what the specimens writer takes, as the one-loop view saves it
+                    row["_results"] = dict({k: v for k, v in r.items() if np.ndim(v) == 0 and k != "plot"},
+                                           specimen=specimen, experiment=experiment_name)
                     value = lambda k: float(r[k]) if r.get(k) is not None and np.isfinite(r.get(k)) else np.nan
                     row.update(Ms=value("Ms"), Mr=value("Mr"), Bc=value("Bc"), Brh=value("Brh"),
                                chi_HF=value("chi_HF"), Q=value("Q"), Ms_linear=value("Ms_linear"),
@@ -1587,6 +1591,7 @@ class HysteresisStudyView(FitsRoom):
 
     # ----- the view --------------------------------------------------------------
     def refresh(self) -> None:
+        self.save.reset()
         if self.s.measurements is None or not len(self.s.experiments_of(self.TYPE)):
             self.loops = None
             self.table.value = pd.DataFrame(columns=[c for c, _ in self.COLUMNS])
@@ -1630,6 +1635,19 @@ class HysteresisStudyView(FitsRoom):
             "← → step through the loops")
         self.show(self.day_figure())
         self._emit(options)
+        self.offer_save()
+
+    def offer_save(self) -> None:
+        """Every processed loop's parameters to the row of its experiment: ``add_hyst_stats_to_specimens_table`` on
+        the results of all loops at once, as the one-loop view saves one."""
+        results = [r for r in self.loops.get("_results", pd.Series(dtype=object)) if isinstance(r, dict)]
+        if not results:
+            self.save.decline("not saved: no loop could be processed")
+            return
+        self.save.offer(lambda specimens: rockmag.add_hyst_stats_to_specimens_table(specimens, pd.DataFrame(results)),
+                        ["for r in results:",
+                         "    specimens = rmag.add_hyst_stats_to_specimens_table(specimens, r)"],
+                        self.code.text.splitlines())
 
     def day_figure(self):
         points = self.loops.assign(label=[f"{s} · {e}" for s, e in zip(self.loops["specimen"], self.loops["experiment"])])
@@ -1650,7 +1668,7 @@ class HysteresisStudyView(FitsRoom):
         bcr = {spec: Bcr for spec, (Bcr, _) in self.backfield_bcr().items()}
         lines = preamble(self.s, imports=("import pandas as pd",)) + [
             "units = {'magn_mass': {}, 'magn_volume': {'magn_unit': 'A/m'}, 'magn_moment': {'magn_unit': 'Am²'}}",
-            "rows = []",
+            "rows, results = [], []",
             "is_loop = measurements['method_codes'].astype(str).str.contains('LP-HYS')",
             "for name in measurements.loc[is_loop, 'experiment'].unique():",
             "    experiment = rmag.experiment_selection(measurements, name)",
@@ -1661,6 +1679,7 @@ class HysteresisStudyView(FitsRoom):
             "    rows.append(dict(specimen=specimen, experiment=name, Ms=r['Ms'], Ms_fit=r['hf_fit'],",
             "                     Ms_linear=r['Ms_linear'], Ms_nonlinear=r['Ms_nonlinear'], Mr=r['Mr'], Bc=r['Bc'],",
             "                     Brh=r['Brh'], chi_HF=r['chi_HF']))",
+            "    results.append(dict(r, specimen=specimen, experiment=name))",
             "loops = pd.DataFrame(rows)",
             "# Bcr (T) of each specimen's backfield curve, from process_backfield_data as the app found it",
             code.assign("bcr", repr(bcr)),
@@ -1707,7 +1726,7 @@ class HysteresisStudyView(FitsRoom):
 
     def panel(self) -> pn.Column:
         return pn.Column(self.summary, self.room, pn.Row(self.table, self.plot, sizing_mode="stretch_width"),
-                         self.code.panel(), sizing_mode="stretch_width")
+                         self.save.panel(), self.code.panel(), sizing_mode="stretch_width")
 
 
 class HysteresisTab:
