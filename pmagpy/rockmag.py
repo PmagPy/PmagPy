@@ -8677,7 +8677,7 @@ def plot_curie_estimates(
     branches=("heating", "cooling"),
     method_kwargs=None,
     figsize=(10, 10),
-    legend_loc="lower left",
+    legend_loc=None,
     xlim=None,
     ylim=None,
     return_figure=False,
@@ -8714,7 +8714,8 @@ def plot_curie_estimates(
         Figure size in inches (default (10, 10)).
     legend_loc : str, optional
         Legend location for the main panel, passed to
-        ``matplotlib.axes.Axes.legend`` (default 'lower left').
+        ``matplotlib.axes.Axes.legend``. Default None: every panel's legend
+        beside the panel, right of the axes, where it covers no data.
     xlim : tuple of float, optional
         Temperature-axis limits ``(tmin, tmax)`` in ``temp_unit``, applied
         to all panels (they share the x axis). Each panel's y axis is then
@@ -8812,7 +8813,7 @@ def plot_curie_estimates(
                 row["curie_temp"],
                 color=_CURIE_METHOD_COLORS[row["method"]],
                 linestyle=style["linestyle"], linewidth=1.2, alpha=0.9,
-                label=f"{row['method']} ({branch}): "
+                label=f"{CURIE_METHOD_LABELS.get(row['method'], row['method'])} ({branch}): "
                       f"{row['curie_temp']:.0f} {unit_label}",
                 zorder=3,
             )
@@ -8838,8 +8839,11 @@ def plot_curie_estimates(
         landau_result = method_results.get((branch, "landau"))
         if landau_result is not None and "landau" in accepted:
             d = landau_result["diagnostics"]
+            # the model over the interval it was fitted to (and on past Tc): the mean-field form does not
+            # describe M(T) far below Tc, where the default fit leaves it out
+            fitted = d["model_T"] >= np.min(d["T_fit"])
             ax_main.plot(
-                d["model_T"], d["model_M"] - data.get("holder", 0.0),
+                d["model_T"][fitted], d["model_M"][fitted] - data.get("holder", 0.0),
                 color=_CURIE_METHOD_COLORS["landau"],
                 linestyle="-", linewidth=1.2, alpha=0.9, zorder=3,
             )
@@ -8892,7 +8896,7 @@ def plot_curie_estimates(
              if "specimen" in experiment else "")
     ax_main.set_title(title)
     ax_main.set_ylabel(y_label)
-    ax_main.legend(fontsize=8, loc=legend_loc)
+    ax_main.legend(fontsize=8, loc=legend_loc or "best")
     if ax_deriv is not None:
         ax_deriv.set_ylabel("dy/dT")
         ax_deriv.legend(fontsize=8, loc="lower left")
@@ -8912,6 +8916,9 @@ def plot_curie_estimates(
         ax_main.set_ylim(ylim)
     for ax in axes:
         ax.grid(True, alpha=0.4)
+        # beside the panel rather than over the curves (an explicit legend_loc keeps the main one inside)
+        if ax.get_legend() is not None and not (ax is ax_main and legend_loc is not None):
+            ax.legend(fontsize=8, loc="upper left", bbox_to_anchor=(1.01, 1.0), borderaxespad=0.0)
 
     fig.tight_layout()
     if save_path is not None:
@@ -9071,6 +9078,15 @@ def curie_inverse_susceptibility_interactive(
 
 # MagIC statistical-method codes of the Curie-temperature estimators; the
 # Landau fit has one only when it extrapolates from below Tc
+#: how figures and tables name the Curie temperature methods
+CURIE_METHOD_LABELS = {
+    "inflection": "inflection",
+    "max_curvature": "maximum curvature",
+    "two_tangent": "two-tangent",
+    "landau": "Landau fit",
+    "inverse_susceptibility": "Curie-Weiss θ",
+    "ms_squared_extrapolation": "Ms² extrapolation",
+}
 _CURIE_SM_CODES = {
     "inflection": "SM-1DMAX",
     "max_curvature": "SM-2DMAX",

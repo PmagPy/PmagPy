@@ -1071,7 +1071,7 @@ class TestPlotCurieEstimates:
             return_figure=True,
         )
         labels = [line.get_label() for line in axes[0].get_lines()]
-        assert any(label.startswith("ms_squared_extrapolation") for label in labels)
+        assert any(label.startswith("Ms² extrapolation") for label in labels)
         import matplotlib.pyplot as plt
         plt.close(fig)
 
