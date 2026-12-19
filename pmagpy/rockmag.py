@@ -462,8 +462,11 @@ def extract_mpms_data_dc(measurements, specimen_name):
     MagIC measurement method codes. It specifically extracts data corresponding to
     'LP-FC' (Field Cooled), 'LP-ZFC' (Zero Field Cooled), 'LP-CW-SIRM:LP-MC' (Room
     Temperature SIRM measured upon cooling), and 'LP-CW-SIRM:LP-MW' (Room Temperature
-    SIRM measured upon Warming). For each method code, if the data is not available,
-    an empty DataFrame with the same columns as the specimen data is returned.
+    SIRM measured upon Warming). A row belongs to a curve when its method codes
+    include the curve's codes, in any order. For each method code, if the data is
+    not available, an empty DataFrame with the same columns as the specimen data is
+    returned. Several experiments of one kind (two FC curves) are returned
+    together; their 'experiment' column tells them apart.
 
     Parameters:
         measurements (pd.DataFrame): DataFrame containing MPMS measurement data.
@@ -487,31 +490,19 @@ def extract_mpms_data_dc(measurements, specimen_name):
     if "method_codes" not in specimen_df.columns:
         return empty_df, empty_df, empty_df, empty_df
 
-    # Filter for each method code if available, otherwise use empty DataFrame.
-    fc_data = (
-        specimen_df[specimen_df["method_codes"].str.contains("LP-FC", na=False)]
-        if specimen_df["method_codes"].str.contains("LP-FC", na=False).any()
-        else empty_df
-    )
-    zfc_data = (
-        specimen_df[specimen_df["method_codes"].str.contains("LP-ZFC", na=False)]
-        if specimen_df["method_codes"].str.contains("LP-ZFC", na=False).any()
-        else empty_df
-    )
-    rtsirm_cool_data = (
-        specimen_df[
-            specimen_df["method_codes"].str.contains("LP-CW-SIRM:LP-MC", na=False)
-        ]
-        if specimen_df["method_codes"].str.contains("LP-CW-SIRM:LP-MC", na=False).any()
-        else empty_df
-    )
-    rtsirm_warm_data = (
-        specimen_df[
-            specimen_df["method_codes"].str.contains("LP-CW-SIRM:LP-MW", na=False)
-        ]
-        if specimen_df["method_codes"].str.contains("LP-CW-SIRM:LP-MW", na=False).any()
-        else empty_df
-    )
+    # a row belongs to a curve when its method codes include all of the
+    # curve's codes, in any order ('LP-MW:LP-CW-SIRM' is an RTSIRM warming)
+    code_sets = specimen_df["method_codes"].map(
+        lambda codes: {c.strip() for c in str(codes).split(":")} if pd.notna(codes) else set())
+
+    def rows_with(*codes):
+        mask = code_sets.map(lambda present: set(codes) <= present).astype(bool)
+        return specimen_df[mask] if mask.any() else empty_df
+
+    fc_data = rows_with("LP-FC")
+    zfc_data = rows_with("LP-ZFC")
+    rtsirm_cool_data = rows_with("LP-CW-SIRM", "LP-MC")
+    rtsirm_warm_data = rows_with("LP-CW-SIRM", "LP-MW")
 
     return fc_data, zfc_data, rtsirm_cool_data, rtsirm_warm_data
 
@@ -907,10 +898,20 @@ def calc_verwey_estimate(temps, mags,
         Maximum temperature to exclude from the background fitting range. Default is 150.
     poly_deg : int, optional
         Degree of the polynomial for background fitting. Default is 3.
+
+    The curve is put in order of increasing temperature, non-finite points
+    are dropped and magnetizations logged at the same temperature are
+    averaged before dM/dT is formed (a repeated temperature would otherwise
+    divide by zero, and a curve listed from hot to cold would reverse the
+    sign of the derivative). The returned series are on that ordered,
+    deduplicated curve; the inputs are not modified.
     """
-    
-    temps.reset_index(drop=True, inplace=True)
-    mags.reset_index(drop=True, inplace=True)
+    temps = np.asarray(temps, dtype=float)
+    mags = np.asarray(mags, dtype=float)
+    finite = np.isfinite(temps) & np.isfinite(mags)
+    unique_temps, mean_mags = _dedupe_temperatures(temps[finite], mags[finite])
+    temps = pd.Series(unique_temps)
+    mags = pd.Series(mean_mags)
 
     dM_dT_df = thermomag_derivative(temps, mags)
     temps_dM_dT = dM_dT_df['T']
@@ -6504,6 +6505,8 @@ def add_hyst_stats_to_specimens_table(specimens_df, hyst_results, overwrite=True
         desc_col = specimens_df.columns.get_loc('description')
         text, description_dict = parse_specimen_description(
             specimens_df.iloc[ipos, desc_col])
+        description_dict = {key: value for key, value in description_dict.items()
+                            if key not in additional_keys and key != 'Ms_method'}
         description_dict.update(_to_native_python(additional_stats_dict))
         payload = json.dumps(description_dict)
         specimens_df.iloc[ipos, desc_col] = (f'{text} | {payload}' if text
@@ -7846,7 +7849,7 @@ def landau_magnetization(tau, h):
 
 
 def curie_landau_fit(T, M, fit_range=None, temp_unit="C", tc_bounds=None,
-                     n_grid=40, window_fraction=0.8):
+                     n_grid=40, window_fraction=0.8, background="auto"):
     """
     Fit the in-field Landau equation of state to a magnetization curve M(T).
 
@@ -7884,6 +7887,21 @@ def curie_landau_fit(T, M, fit_range=None, temp_unit="C", tc_bounds=None,
     uncertainty then underestimates the true (model-dependence dominated)
     uncertainty.
 
+    A measured curve that levels off above Tc at a value other than zero
+    (the holder, paramagnetic minerals) is fitted with a constant added to
+    the model, ``M(T) = M0 * m(tau; h) + c``: without it the fit has to bend
+    the ferromagnetic curve down to that level, and an offset twice the
+    ferromagnetic signal gave Tc = 1343 °C for a synthetic curve with
+    Tc = 580 °C (579.9 °C with the constant). By default
+    (``background='auto'``) the constant is fitted when the curve passes its
+    steepest descent below the top tenth of its temperature span and lies
+    there more than a tenth of its range away from zero; the
+    constant is then kept from rising above the lowest fitted points (the
+    model adds the field-induced tail on top of it) and Tc within the fitted
+    interval, which keeps a constant far below the data from trading off
+    against an extrapolated Tc. A curve that falls to about zero, or a run that
+    ends below Tc (where the level is not constrained), is fitted without it.
+
     Caveats: the model describes a single ferromagnetic phase near its
     transition; admixed paramagnetic signal, multiple phases, or alteration
     during heating violate it — restrict ``fit_range`` to isolate one
@@ -7914,12 +7932,17 @@ def curie_landau_fit(T, M, fit_range=None, temp_unit="C", tc_bounds=None,
     window_fraction : float, optional
         Lower end of the default window as a fraction of Tc in kelvin
         (default 0.8, Moskowitz, 1981). Not used with ``fit_range``.
+    background : {'auto', True, False}, optional
+        Fit a constant background ``c`` with the model (see above). Default
+        'auto': when the curve levels off above its transition away from
+        zero.
 
     Returns
     -------
     dict
         ``curie_temp`` and ``curie_temp_stderr`` in ``temp_unit``, ``params``
-        with ``M0``, ``h``, ``rss``, ``n_points``, ``fit_range`` (the
+        with ``M0``, ``h``, ``background`` (c, 0 when not fitted), ``rss``,
+        ``n_points``, ``fit_range`` (the
         interval fitted), ``tc_bounds``, ``extrapolation`` (True when the
         highest fitted temperature is below the fitted Tc) and, for the
         default window, ``window`` (its definition) and ``tc_whole_curve``,
@@ -7935,13 +7958,16 @@ def curie_landau_fit(T, M, fit_range=None, temp_unit="C", tc_bounds=None,
     M = M[finite]
 
     T_K = convert_temperature(T, temp_unit, "K")
+    if background == "auto":
+        background = _levels_off_above_transition(T, M)
+    background = bool(background)
     if fit_range is not None:
         result = _landau_fit_points(T, T_K, M, (T >= fit_range[0]) & (T <= fit_range[1]),
-                                    temp_unit, tc_bounds, n_grid)
+                                    temp_unit, tc_bounds, n_grid, background)
         result["params"]["fit_range"] = (float(fit_range[0]), float(fit_range[1]))
         return result
 
-    whole = _landau_fit_points(T, T_K, M, np.ones(T.size, dtype=bool), temp_unit, tc_bounds, n_grid)
+    whole = _landau_fit_points(T, T_K, M, np.ones(T.size, dtype=bool), temp_unit, tc_bounds, n_grid, background)
     if not np.isfinite(whole["curie_temp"]):
         return whole
     tc_whole = whole["curie_temp"]
@@ -7958,7 +7984,7 @@ def curie_landau_fit(T, M, fit_range=None, temp_unit="C", tc_bounds=None,
         if np.array_equal(new_mask, mask):
             break
         mask = new_mask
-        trial = _landau_fit_points(T, T_K, M, mask, temp_unit, tc_bounds, n_grid)
+        trial = _landau_fit_points(T, T_K, M, mask, temp_unit, tc_bounds, n_grid, background)
         if not np.isfinite(trial["curie_temp"]):
             result = whole
             result["params"]["warning"] = f"no fit at {window}: the whole curve was fitted"
@@ -7969,8 +7995,36 @@ def curie_landau_fit(T, M, fit_range=None, temp_unit="C", tc_bounds=None,
     return result
 
 
-def _landau_fit_points(T, T_K, M, fit_mask, temp_unit, tc_bounds, n_grid):
-    """curie_landau_fit of the points in ``fit_mask``; ``fit_range`` is their span."""
+def _levels_off_above_transition(T, M):
+    """Whether a curve levels off above its transition at a level away from zero.
+
+    The curve's steepest descent (the steepest slope fitted by least squares
+    over any twentieth of its temperature span, so that a noisy point does
+    not decide) must lie below the top tenth of the span, and the curve must
+    lie there more than a tenth of its range from zero. A run that ends
+    below Tc descends most steeply at its end.
+    """
+    T, M = _dedupe_temperatures(T, M)
+    if T.size < 10:
+        return False
+    span = T.max() - T.min()
+    starts = np.linspace(T.min(), T.max() - 0.05 * span, 40)
+    slopes = []
+    for t in starts:
+        window = (T >= t) & (T <= t + 0.05 * span)
+        slopes.append(np.polyfit(T[window], M[window], 1)[0] if window.sum() >= 3 else np.nan)
+    slopes = np.asarray(slopes)
+    if not np.isfinite(slopes).any() or np.nanmin(slopes) >= 0:
+        return False
+    steepest_end = starts[int(np.nanargmin(slopes))] + 0.05 * span
+    top = T >= T.max() - 0.1 * span
+    level = float(np.median(M[top]))
+    return bool(steepest_end < T.max() - 0.1 * span and abs(level) > 0.1 * (M.max() - M.min()))
+
+
+def _landau_fit_points(T, T_K, M, fit_mask, temp_unit, tc_bounds, n_grid, background=False):
+    """curie_landau_fit of the points in ``fit_mask``; ``fit_range`` is their span. With ``background`` a
+    constant is fitted with the model."""
     T_fit = T_K[fit_mask]
     M_fit = M[fit_mask]
     span = convert_temperature(T_fit, "K", temp_unit) if T_fit.size else T_fit
@@ -7999,32 +8053,44 @@ def _landau_fit_points(T, T_K, M, fit_mask, temp_unit, tc_bounds, n_grid):
     h_init = 1e-3
 
     def coarse_rss(tc):
+        """Best M0 (and constant) for Tc = tc at h_init, by linear least squares, and the misfit."""
         m = landau_magnetization((T_fit - tc) / tc, h_init)
-        denom = float(np.sum(m**2))
-        if denom == 0:
-            return np.inf, 0.0
-        m0 = float(np.sum(m * M_norm)) / denom
-        return float(np.sum((M_norm - m0 * m) ** 2)), m0
+        design = np.column_stack([m, np.ones_like(m)]) if background else m[:, None]
+        if not np.any(m):
+            return np.inf, 0.0, 0.0
+        coefficients = np.linalg.lstsq(design, M_norm, rcond=None)[0]
+        misfit = float(np.sum((M_norm - design @ coefficients) ** 2))
+        return misfit, float(coefficients[0]), float(coefficients[1]) if background else 0.0
 
-    tc_grid = np.linspace(tc_bounds[0], tc_bounds[1], n_grid)
+    tc_high = min(tc_bounds[1], float(T_fit.max())) if background else tc_bounds[1]
+    tc_grid = np.linspace(tc_bounds[0], max(tc_high, tc_bounds[0] + 1.0), n_grid)
     grid_results = [coarse_rss(tc) for tc in tc_grid]
     best_i = int(np.argmin([r[0] for r in grid_results]))
     tc0 = float(tc_grid[best_i])
     m00 = max(grid_results[best_i][1], 1e-6)
+    c0 = grid_results[best_i][2]
 
     def residuals(params):
-        m0, tc, h = params
+        m0, tc, h = params[:3]
+        c = params[3] if background else 0.0
         m = landau_magnetization((T_fit - tc) / tc, h)
-        return m0 * m - M_norm
+        return m0 * m + c - M_norm
 
-    fit = least_squares(
-        residuals,
-        x0=[m00, tc0, h_init],
-        bounds=([0.0, tc_bounds[0], 0.0], [np.inf, tc_bounds[1], 10.0]),
-    )
+    lower, upper, x0 = [0.0, tc_bounds[0], 0.0], [np.inf, tc_bounds[1], 10.0], [m00, tc0, h_init]
+    if background:
+        # the constant is the level the curve reaches above Tc, which the fitted points then include: it lies
+        # below their lowest value (the model adds the field-induced tail on top of it), and Tc lies within
+        # them; left free, a constant far below the data trades off against an extrapolated Tc
+        lowest, spread = float(M_norm.min()), float(M_norm.max() - M_norm.min())
+        c_bounds = (lowest - 1.0 * spread, lowest + 0.02 * spread)
+        upper[1] = min(upper[1], max(float(T_fit.max()), lower[1] + 1.0))
+        x0 = [m00, min(max(tc0, lower[1]), upper[1]), h_init, min(max(c0, c_bounds[0]), c_bounds[1])]
+        lower, upper = lower + [c_bounds[0]], upper + [c_bounds[1]]
+    fit = least_squares(residuals, x0=x0, bounds=(lower, upper))
 
-    m0, tc_K, h = fit.x
-    n, n_params = T_fit.size, 3
+    m0, tc_K, h = fit.x[:3]
+    c = float(fit.x[3]) if background else 0.0
+    n, n_params = T_fit.size, len(fit.x)
     rss = 2.0 * fit.cost  # least_squares cost is 0.5 * sum(residuals**2)
 
     tc_stderr_K = np.nan
@@ -8040,13 +8106,14 @@ def _landau_fit_points(T, T_K, M, fit_mask, temp_unit, tc_bounds, n_grid):
     # dense model curve across the data range, extended past Tc for
     # extrapolation fits
     T_dense_K = np.linspace(T_K.min(), max(T_K.max(), tc_K * 1.05), 500)
-    M_dense = m0 * m_scale * landau_magnetization((T_dense_K - tc_K) / tc_K, h)
+    M_dense = m_scale * (m0 * landau_magnetization((T_dense_K - tc_K) / tc_K, h) + c)
 
     result["curie_temp"] = curie_temp
     result["curie_temp_stderr"] = tc_stderr_K  # kelvin- and celsius-degree intervals are equal
     result["params"].update({
         "M0": float(m0 * m_scale),
         "h": float(h),
+        "background": float(c * m_scale),
         "rss": float(rss * m_scale**2),
         "tc_bounds": (float(tc_bounds[0]), float(tc_bounds[1])),
         "extrapolation": bool(T_fit.max() < tc_K),
@@ -8084,8 +8151,8 @@ _CURIE_CHI_METHOD_CAVEATS = {
 
 _CURIE_METHOD_NOTES = {
     "inflection": (
-        "inflection point (minimum of dy/dT); for in-field M(T) this is the "
-        "Curie temperature (Fabian et al., 2013)"
+        "inflection point (minimum of dM/dT or dχ/dT); for in-field M(T) "
+        "this is the Curie temperature (Fabian et al., 2013)"
     ),
     "max_curvature": (
         "maximum of d2y/dT2 (Ade-Hall et al., 1965; legacy ipmag.curie); "
@@ -8610,7 +8677,7 @@ def plot_curie_estimates(
     branches=("heating", "cooling"),
     method_kwargs=None,
     figsize=(10, 10),
-    legend_loc="lower left",
+    legend_loc=None,
     xlim=None,
     ylim=None,
     return_figure=False,
@@ -8647,7 +8714,8 @@ def plot_curie_estimates(
         Figure size in inches (default (10, 10)).
     legend_loc : str, optional
         Legend location for the main panel, passed to
-        ``matplotlib.axes.Axes.legend`` (default 'lower left').
+        ``matplotlib.axes.Axes.legend``. Default None: every panel's legend
+        beside the panel, right of the axes, where it covers no data.
     xlim : tuple of float, optional
         Temperature-axis limits ``(tmin, tmax)`` in ``temp_unit``, applied
         to all panels (they share the x axis). Each panel's y axis is then
@@ -8670,6 +8738,7 @@ def plot_curie_estimates(
 
     data_type = _resolve_thermomag_data_type(data_type, magnetic_column)
     is_susceptibility = data_type == "susceptibility"
+    derivative_label = "dχ/dT" if is_susceptibility else "dM/dT"
     if methods is None:
         if is_susceptibility:
             methods = ("inflection", "max_curvature", "inverse_susceptibility")
@@ -8745,7 +8814,7 @@ def plot_curie_estimates(
                 row["curie_temp"],
                 color=_CURIE_METHOD_COLORS[row["method"]],
                 linestyle=style["linestyle"], linewidth=1.2, alpha=0.9,
-                label=f"{row['method']} ({branch}): "
+                label=f"{CURIE_METHOD_LABELS.get(row['method'], row['method'])} ({branch}): "
                       f"{row['curie_temp']:.0f} {unit_label}",
                 zorder=3,
             )
@@ -8771,8 +8840,11 @@ def plot_curie_estimates(
         landau_result = method_results.get((branch, "landau"))
         if landau_result is not None and "landau" in accepted:
             d = landau_result["diagnostics"]
+            # the model over the interval it was fitted to (and on past Tc): the mean-field form does not
+            # describe M(T) far below Tc, where the default fit leaves it out
+            fitted = d["model_T"] >= np.min(d["T_fit"])
             ax_main.plot(
-                d["model_T"], d["model_M"] - data.get("holder", 0.0),
+                d["model_T"][fitted], d["model_M"][fitted] - data.get("holder", 0.0),
                 color=_CURIE_METHOD_COLORS["landau"],
                 linestyle="-", linewidth=1.2, alpha=0.9, zorder=3,
             )
@@ -8786,7 +8858,7 @@ def plot_curie_estimates(
                 ax_deriv.plot(d["T"], d["dy_dT"],
                               color=style["line_color"],
                               linestyle=style["linestyle"], linewidth=1.2,
-                              label=f"dy/dT ({branch})")
+                              label=f"{derivative_label} ({branch})")
                 if "inflection" in accepted:
                     ax_deriv.axvline(r["inflection_temp"],
                                      color=_CURIE_METHOD_COLORS["inflection"],
@@ -8825,9 +8897,9 @@ def plot_curie_estimates(
              if "specimen" in experiment else "")
     ax_main.set_title(title)
     ax_main.set_ylabel(y_label)
-    ax_main.legend(fontsize=8, loc=legend_loc)
+    ax_main.legend(fontsize=8, loc=legend_loc or "best")
     if ax_deriv is not None:
-        ax_deriv.set_ylabel("dy/dT")
+        ax_deriv.set_ylabel(derivative_label)
         ax_deriv.legend(fontsize=8, loc="lower left")
     if ax_inv is not None and ax_inv.has_data():
         ax_inv.set_ylabel("1/χ")
@@ -8845,6 +8917,9 @@ def plot_curie_estimates(
         ax_main.set_ylim(ylim)
     for ax in axes:
         ax.grid(True, alpha=0.4)
+        # beside the panel rather than over the curves (an explicit legend_loc keeps the main one inside)
+        if ax.get_legend() is not None and not (ax is ax_main and legend_loc is not None):
+            ax.legend(fontsize=8, loc="upper left", bbox_to_anchor=(1.01, 1.0), borderaxespad=0.0)
 
     fig.tight_layout()
     if save_path is not None:
@@ -9004,6 +9079,15 @@ def curie_inverse_susceptibility_interactive(
 
 # MagIC statistical-method codes of the Curie-temperature estimators; the
 # Landau fit has one only when it extrapolates from below Tc
+#: how figures and tables name the Curie temperature methods
+CURIE_METHOD_LABELS = {
+    "inflection": "inflection",
+    "max_curvature": "maximum curvature",
+    "two_tangent": "two-tangent",
+    "landau": "Landau fit",
+    "inverse_susceptibility": "Curie-Weiss θ",
+    "ms_squared_extrapolation": "Ms² extrapolation",
+}
 _CURIE_SM_CODES = {
     "inflection": "SM-1DMAX",
     "max_curvature": "SM-2DMAX",
@@ -9014,6 +9098,8 @@ _CURIE_SM_CODES = {
 }
 # MagIC laboratory-protocol codes by thermomagnetic data type
 _THERMOMAG_LP_CODES = {"susceptibility": "LP-X-T", "magnetization": "LP-MST"}
+# MagIC codes of the branch an estimate was made on
+_THERMOMAG_BRANCH_CODES = {"heating": "LP-MW", "cooling": "LP-MC"}
 
 
 def _curie_method_codes(row, protocol_code=None):
@@ -9030,7 +9116,8 @@ def _curie_method_codes(row, protocol_code=None):
     params = row["params"] if isinstance(row["params"], dict) else {}
     if row["method"] == "landau" and params.get("extrapolation"):
         sm_code = "SM-EXT-NL2"
-    return ":".join(code for code in (protocol_code, sm_code) if code)
+    branch_code = _THERMOMAG_BRANCH_CODES.get(row.get("branch") if hasattr(row, "get") else None)
+    return ":".join(code for code in (protocol_code, branch_code, sm_code) if code)
 
 
 def add_curie_estimates_to_specimens_table(
@@ -9057,8 +9144,9 @@ def add_curie_estimates_to_specimens_table(
 
     The row gets ``critical_temp`` (in Kelvin, per the MagIC data model),
     ``critical_temp_type`` and the method codes of the protocol (LP-X-T for
-    susceptibility, LP-MST for magnetization, or ``protocol_code``) and of
-    the estimator: SM-1DMAX (inflection, the maximum of the first
+    susceptibility, LP-MST for magnetization, or ``protocol_code``), of the
+    branch (LP-MW for heating, LP-MC for cooling) and of the estimator:
+    SM-1DMAX (inflection, the maximum of the first
     derivative), SM-2DMAX (maximum curvature), SM-2TAN (two tangents),
     SM-EXT-NL2 (Ms^2 extrapolation, and the Landau fit when it extrapolates
     from below Tc) and SM-EXT-LIN (Curie-Weiss). The method, branch,
@@ -9191,7 +9279,7 @@ def add_curie_estimates_to_specimens_table(
         ]
     if params.get("smooth_window"):
         curie_description["curie_smooth_window_K"] = round(float(params["smooth_window"]), 2)
-    _write_description_record(specimens_df, position, curie_description)
+    _write_description_record(specimens_df, position, curie_description, replaces=('curie_',))
     return specimens_df
 
 
@@ -9276,7 +9364,7 @@ def add_verwey_to_specimens_table(specimens_df, experiment_name, specimen_name,
         record["verwey_background_r_squared"] = round(float(r_squared), 4)
     if parameters:
         record["verwey_parameters"] = dict(parameters)
-    _write_description_record(specimens_df, position, record)
+    _write_description_record(specimens_df, position, record, replaces=('verwey_',))
     return specimens_df
 
 
@@ -9861,13 +9949,14 @@ def plot_backfield_data(
     return None
 
 
-def add_Bcr_to_specimens_table(specimens_df, experiment_name, Bcr, specimen_name=None):
+def add_Bcr_to_specimens_table(specimens_df, experiment_name, Bcr, specimen_name=None,
+                               protocol_code=None):
     """
     Return a copy of the specimens table with a backfield Bcr added.
 
     The value goes to ``rem_bcr`` (tesla) of the rows whose 'experiments'
-    cell names the backfield experiment, which get the method code
-    LP-BCR-BF. When no row names the experiment and ``specimen_name`` is
+    cell names the backfield experiment, which get the method code of the
+    experiment's protocol (LP-BCR-BF, or ``protocol_code``). When no row names the experiment and ``specimen_name`` is
     given, a row is added for the experiment carrying that specimen's
     identity columns (specimen, sample, citations, ...) but none of the
     method codes, description or results of its other rows: a table with
@@ -9887,6 +9976,9 @@ def add_Bcr_to_specimens_table(specimens_df, experiment_name, Bcr, specimen_name
     specimen_name : str, optional
         The specimen of the experiment, needed only when the table has no
         row for the experiment yet
+    protocol_code : str, optional
+        Laboratory-protocol method code of the experiment, e.g. 'LP-IRM-DCD'
+        for a DC demagnetization curve of an IRM. Default None: LP-BCR-BF.
 
     Returns
     -------
@@ -9901,6 +9993,7 @@ def add_Bcr_to_specimens_table(specimens_df, experiment_name, Bcr, specimen_name
     """
     if not (np.isfinite(Bcr) and Bcr > 0):
         raise ValueError(f'Bcr must be a positive finite value in tesla, not {Bcr}')
+    protocol_code = protocol_code or BCR_METHOD_CODES
     specimens_df = specimens_df.copy()
     mask = _match_specimen_rows(specimens_df, experiment_name, None)
     if not mask.any():
@@ -9912,7 +10005,7 @@ def add_Bcr_to_specimens_table(specimens_df, experiment_name, Bcr, specimen_name
                 "to add a row for the experiment.")
         specimens_df = _append_specimen_row(
             specimens_df, _specimen_identity_row(specimens_df, specimen_name,
-                                                 experiment_name, BCR_METHOD_CODES))
+                                                 experiment_name, protocol_code))
         mask = _match_specimen_rows(specimens_df, experiment_name, None)
     if 'rem_bcr' in specimens_df.columns:
         specimens_df['rem_bcr'] = pd.to_numeric(specimens_df['rem_bcr'], errors='coerce')
@@ -9920,7 +10013,7 @@ def add_Bcr_to_specimens_table(specimens_df, experiment_name, Bcr, specimen_name
         specimens_df['rem_bcr'] = np.nan
     specimens_df.loc[mask.to_numpy(), 'rem_bcr'] = float(Bcr)
     for position in np.flatnonzero(mask.to_numpy()):
-        _set_row_method_codes(specimens_df, position, BCR_METHOD_CODES)
+        _set_row_method_codes(specimens_df, position, protocol_code)
     return specimens_df
 
 
@@ -14375,15 +14468,23 @@ def _set_row_method_codes(specimens_df, position, codes):
     specimens_df.iloc[position, col] = _merge_method_codes(specimens_df.iloc[position, col], codes)
 
 
-def _write_description_record(specimens_df, position, record):
+def _write_description_record(specimens_df, position, record, replaces=()):
     """Merge `record` into the JSON part of the description cell at `position`
-    (in place), keeping its free text ('text | JSON' convention)."""
+    (in place), keeping its free text ('text | JSON' convention).
+
+    Keys that start with one of `replaces` are the writer's own: they are
+    removed before `record` is merged, so that a result saved again does not
+    keep entries of the earlier save that the new one does not have (a
+    fitting window that is no longer used, an uncertainty that is not
+    defined). Keys of other writers are kept."""
     if 'description' not in specimens_df.columns:
         specimens_df['description'] = pd.Series([None] * len(specimens_df), dtype=object,
                                                 index=specimens_df.index)
     specimens_df['description'] = specimens_df['description'].astype(object)
     col = specimens_df.columns.get_loc('description')
     text, data = parse_specimen_description(specimens_df.iloc[position, col])
+    if replaces:
+        data = {key: value for key, value in data.items() if not str(key).startswith(tuple(replaces))}
     data.update(_to_native_python(record))
     payload = json.dumps(data)
     specimens_df.iloc[position, col] = f'{text} | {payload}' if text else payload
@@ -14439,7 +14540,8 @@ def _critical_temp_row(specimens_df, experiment_name, specimen_name, method_code
     return specimens_df, len(specimens_df) - 1
 
 
-def add_unmixing_to_specimens_table(specimens_df, components_df, mode='rows'):
+def add_unmixing_to_specimens_table(specimens_df, components_df, mode='rows',
+                                    protocol_code='LP-BCR-BF'):
     """
     Record coercivity unmixing results in a MagIC specimens table.
 
@@ -14468,6 +14570,10 @@ def add_unmixing_to_specimens_table(specimens_df, components_df, mode='rows'):
         Tidy components table from unmix_backfield_experiments.
     mode : str
         'rows' or 'description'.
+    protocol_code : str, optional
+        Laboratory-protocol method code of the unmixed curves, written to the
+        component rows (default 'LP-BCR-BF'; e.g. 'LP-IRM-DCD' for a DC
+        demagnetization curve).
 
     Returns
     -------
@@ -14527,7 +14633,7 @@ def add_unmixing_to_specimens_table(specimens_df, components_df, mode='rows'):
                        if col in template.index and pd.notna(template[col])}
             new_row.setdefault('specimen', first['specimen'])
             new_row.setdefault('experiments', str(experiment_name))
-            new_row['method_codes'] = 'LP-BCR-BF'
+            new_row['method_codes'] = protocol_code
             new_row['software_packages'] = pmagpy_version
             new_row['rem_cmf'] = float(row['B_median_mT']) * 1e-3  # tesla
             new_row['rem_cd'] = float(row['sd_log'])
@@ -14689,9 +14795,9 @@ def plot_day(Mr, Ms, Bcr, Bc,
         MD_Bcr_Bc = np.linspace(4, 20, 100)
         MD_Mr_Ms = 1/MD_Bcr_Bc * 45/480
         ax.plot(MD_Bcr_Bc, MD_Mr_Ms, color = lc, lw = lw, label = 'MD slope')
+    # the SP saturation curve bounds both mixing curves
+    Bcr_Bc_SP, Mr_Ms_SP = SP_saturation_curve()
     if len(plot_SP_SD_mixing) > 0:
-        # get the SP saturation curve
-        Bcr_Bc_SP, Mr_Ms_SP = SP_saturation_curve()
         ax.plot(Bcr_Bc_SP, Mr_Ms_SP, color = lc, lw = lw, ls='--', label = 'SP saturation curve')
         for i, SP_size in enumerate(plot_SP_SD_mixing):
             mixing_Bcr_Bc, mixing_Mr_Ms = SP_SD_mixture(SP_size)

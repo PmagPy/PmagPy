@@ -274,6 +274,12 @@ WEAK_LOSS = 0.005
 """A remanence loss below this fraction of the curve's range is called out as no clear transition."""
 
 
+def has_codes(method_codes, *codes) -> bool:
+    """Whether a colon-delimited ``method_codes`` cell holds every one of ``codes``, in any order."""
+    present = {c.strip() for c in str(method_codes or "").split(":")}
+    return set(codes) <= present
+
+
 class VerweyView(FitsRoom):
     """The Verwey transition from an FC or ZFC warming curve: ``rockmag.calc_verwey_estimate``.
 
@@ -290,6 +296,8 @@ class VerweyView(FitsRoom):
         self.specimen = pn.widgets.Select(name="Specimen", options=[], width=320)
         self.method = pn.widgets.RadioButtonGroup(name="Curve", options={v: k for k, v in VERWEY_METHODS.items()},
                                                   **CHOICE, width=140, sizing_mode="fixed", margin=(24, 5, 0, 10))
+        # a specimen with two FC (or ZFC) curves: which one is fitted (hidden when there is one)
+        self.run = pn.widgets.Select(name="Experiment", options=[], width=300, visible=False)
         self.background = pn.widgets.RangeSlider(name="Background fit range (K)", start=0, end=300, step=1,
                                                  value=VERWEY_DEFAULTS["background"], width=300)
         self.excluded = pn.widgets.RangeSlider(name="Excluded from the fit (K)", start=0, end=300, step=1,
@@ -306,7 +314,9 @@ class VerweyView(FitsRoom):
         self.estimate = None                      # (T_v, remanence loss, r²) of what is plotted
 
         self.specimen.param.watch(self._on_specimen, "value")
-        self.method.param.watch(lambda e: self.refresh(), "value")
+        self.method.param.watch(self._on_curve, "value")
+        self.run.param.watch(lambda e: self._quiet or self.refresh(), "value")
+        self._quiet = False
         for w in (self.background, self.excluded, self.poly_deg):
             w.param.watch(lambda e: self.refresh(), "value_throttled")     # once the slider is released
         self.reset_btn.on_click(lambda e: self.set_parameters(**VERWEY_DEFAULTS))
@@ -315,9 +325,15 @@ class VerweyView(FitsRoom):
         self.reset()
 
     # ----- state --------------------------------------------------------------
+    def _curve_experiments(self, spec: str, curve: str) -> list:
+        """The experiments of a specimen whose method codes hold ``curve`` (LP-FC or LP-ZFC)."""
+        exps = self.s.experiments
+        own = exps[(exps["specimen"] == spec) & exps["method_codes"].map(lambda c: has_codes(c, curve))]
+        return list(dict.fromkeys(own["experiment"]))
+
     def reset(self) -> None:
         exps = self.s.experiments
-        has_curve = exps["method_codes"].isin(list(VERWEY_METHODS))
+        has_curve = exps["method_codes"].map(lambda c: any(has_codes(c, m) for m in VERWEY_METHODS))
         options = list(dict.fromkeys(exps.loc[has_curve, "specimen"]))
         before = self.specimen.value
         self.specimen.options = options
@@ -342,35 +358,53 @@ class VerweyView(FitsRoom):
             self.refresh()
             return
         self.s.specimen = spec
-        own = set(self.s.experiments.loc[self.s.experiments["specimen"] == spec, "method_codes"])
         before = self.method.value
-        self.method.options = {label: m for m, label in VERWEY_METHODS.items() if m in own}
+        self.method.options = {label: m for m, label in VERWEY_METHODS.items() if self._curve_experiments(spec, m)}
         if self.method.value not in self.method.options.values() and self.method.options:
             self.method.value = next(iter(self.method.options.values()))
         if self.method.value == before:                       # otherwise the change itself refreshed
-            self.refresh()
+            self._on_curve(None)
+
+    def _on_curve(self, event) -> None:
+        """Offer the experiments of the curve when the specimen has more than one, and fit the first."""
+        runs = self._curve_experiments(self.specimen.value, self.method.value) if self.specimen.value else []
+        self._quiet = True
+        try:
+            self.run.options = runs
+            self.run.value = runs[0] if runs else None
+            self.run.visible = len(runs) > 1
+        finally:
+            self._quiet = False
+        self.refresh()
 
     def _follow_session(self, event) -> None:
         if event.new in self.specimen.options and event.new != self.specimen.value:
             self.specimen.value = event.new
 
     # ----- the estimate -------------------------------------------------------
-    def curve(self):
-        """``(temps, mags)`` of the chosen specimen's FC or ZFC curve, or None."""
+    def data(self):
+        """The rows of the chosen curve (one experiment of it, when the specimen has several), or None."""
         if not self.specimen.value or self.s.measurements is None:
             return None
         fc, zfc, _, _ = rockmag.extract_mpms_data_dc(self.s.measurements, self.specimen.value)
         df = fc if self.method.value == "LP-FC" else zfc
         if df is None or df.empty:
             return None
+        if len(self.run.options) > 1 and "experiment" in df:
+            df = df[df["experiment"] == self.run.value]
+        return df if len(df) else None
+
+    def curve(self):
+        """``(temps, mags)`` of the chosen specimen's FC or ZFC curve, or None."""
+        df = self.data()
+        if df is None:
+            return None
         column = rockmag.mpms_magnetization_column(df)
         return df["meas_temp"].reset_index(drop=True).astype(float), df[column].reset_index(drop=True).astype(float)
 
     def unit(self) -> str:
         """The unit of the curve's magnetization column."""
-        fc, zfc, _, _ = rockmag.extract_mpms_data_dc(self.s.measurements, self.specimen.value)
-        df = fc if self.method.value == "LP-FC" else zfc
-        return rockmag.MPMS_MAGNETIZATION_UNITS[rockmag.mpms_magnetization_column(df)]
+        return rockmag.MPMS_MAGNETIZATION_UNITS[rockmag.mpms_magnetization_column(self.data())]
 
     def parameters(self) -> dict:
         """The keyword arguments the sliders stand for, in the function's order."""
@@ -418,9 +452,8 @@ class VerweyView(FitsRoom):
 
     def experiment_name(self) -> Optional[str]:
         """The experiment of the curve shown, when the measurements name one."""
-        fc, zfc, _, _ = rockmag.extract_mpms_data_dc(self.s.measurements, self.specimen.value)
-        df = fc if self.method.value == "LP-FC" else zfc
-        if "experiment" not in df or df["experiment"].dropna().nunique() != 1:
+        df = self.data()
+        if df is None or "experiment" not in df or df["experiment"].dropna().nunique() != 1:
             return None
         return str(df["experiment"].dropna().iloc[0])
 
@@ -441,20 +474,22 @@ class VerweyView(FitsRoom):
         self.save.offer(update, [code.assign("specimens", code.call(
             "rmag.add_verwey_to_specimens_table", code.Name("specimens"), experiment, specimen,
             code.Name("verwey_temperature"), remanence_loss=code.Name("remanence_loss"), curve=curve,
-            parameters=params))], self.code.text.splitlines())
+            r_squared=code.Name("r_squared"), parameters=params))], self.code.text.splitlines())
 
     def _code(self, params: dict) -> list:
         """The estimate as the view makes it (``calc_verwey_estimate`` on the curve), and its two panels."""
         df = "fc_data" if self.method.value == "LP-FC" else "zfc_data"
         title = f"{self.specimen.value} · {VERWEY_METHODS[self.method.value]}"
+        one_run = [f"{df} = {df}[{df}['experiment'] == {self.run.value!r}]"] if len(self.run.options) > 1 else []
         return preamble(self.s, figures=True) + [
             code.assign(["fc_data", "zfc_data", "rtsirm_cool_data", "rtsirm_warm_data"],
                         code.call("rmag.extract_mpms_data_dc", code.Name("measurements"), self.specimen.value)),
+            *one_run,
             f"temps = {df}['meas_temp'].reset_index(drop=True).astype(float)",
             f"mags = {df}[rmag.mpms_magnetization_column({df})].reset_index(drop=True).astype(float)",
             code.assign("result", code.call("rmag.calc_verwey_estimate", code.Name("temps.copy()"),
                                             code.Name("mags.copy()"), **params)),
-            "verwey_temperature, remanence_loss = float(result[1]), float(result[2])",
+            "verwey_temperature, remanence_loss, r_squared = float(result[1]), float(result[2]), float(result[3])",
             code.assign(["m_fig", "d_fig"], code.call("pmagplotlib_i.verwey_figures", code.Name("temps"),
                                                       code.Name("mags"), code.Name("result"),
                                                       tuple(int(v) for v in self.excluded.value), title=title)),
@@ -463,7 +498,7 @@ class VerweyView(FitsRoom):
 
     # ----- layout -------------------------------------------------------------
     def panel(self) -> pn.Column:
-        return pn.Column(pn.FlexBox(self.specimen, self.method),
+        return pn.Column(pn.FlexBox(self.specimen, self.method, self.run),
                          pn.FlexBox(self.background, self.excluded, self.poly_deg, self.reset_btn),
                          self.result, self.room, self.plot, self.save.panel(), self.code.panel(),
                          sizing_mode="stretch_width")
@@ -510,8 +545,9 @@ class GoethiteView(FitsRoom):
     def reset(self) -> None:
         """Offer the specimens with both RTSIRM curves."""
         exps = self.s.experiments
-        by_spec = exps[exps["method_codes"].isin(["LP-CW-SIRM:LP-MC", "LP-CW-SIRM:LP-MW"])].groupby("specimen")["method_codes"].nunique()
-        options = [spec for spec in dict.fromkeys(exps["specimen"]) if by_spec.get(spec, 0) == 2]
+        cooling = set(exps.loc[exps["method_codes"].map(lambda c: has_codes(c, "LP-CW-SIRM", "LP-MC")), "specimen"])
+        warming = set(exps.loc[exps["method_codes"].map(lambda c: has_codes(c, "LP-CW-SIRM", "LP-MW")), "specimen"])
+        options = [spec for spec in dict.fromkeys(exps["specimen"]) if spec in cooling and spec in warming]
         before = self.specimen.value
         self.specimen.options = options
         self.specimen.value = self.s.specimen if self.s.specimen in options else (options[0] if options else None)
@@ -759,7 +795,7 @@ class ThermomagView(FitsRoom):
                                                      **CHOICE, margin=(24, 5, 0, 10))
         self.smooth_window = pn.widgets.IntSlider(name="smoothing window (degrees)", start=0, end=50, step=1, value=0,
                                                   width=170)
-        self.remove_holder = pn.widgets.Checkbox(name="subtract branch minimum (holder)", value=True, width=230,
+        self.remove_holder = pn.widgets.Checkbox(name="subtract branch minimum", value=False, width=190,
                                                  margin=(28, 5, 0, 10))
         self.code = code.CodePane()
         self.figure = None
@@ -804,13 +840,9 @@ class ThermomagView(FitsRoom):
             self.refresh()
 
     def adopt(self, experiment) -> None:
-        """Defaults that follow the run: kelvin for a low-temperature (MPMS) one, °C for a furnace one; the branch
-        minimum is subtracted as the holder's signal only from a furnace run, which passes the Curie temperature
-        (a low-temperature run's minimum is the sample's own magnetization)."""
+        """Defaults that follow the run: kelvin for a low-temperature (MPMS) one, °C for a furnace one."""
         temps = experiment["meas_temp"].dropna() if "meas_temp" in experiment else []
-        low = bool(len(temps)) and temps.max() < self.LOW_TEMPERATURE
-        self.temp_unit.value = "K" if low else "C"
-        self.remove_holder.value = not low
+        self.temp_unit.value = "K" if len(temps) and temps.max() < self.LOW_TEMPERATURE else "C"
 
     def _follow_session(self, event) -> None:
         exps = self._experiments()
@@ -902,6 +934,15 @@ CURIE_DEFAULTS = {"susceptibility": ("inflection", "max_curvature", "inverse_sus
 BRANCHES = ("heating", "cooling")
 CURIE_TABLE_WIDTH = 400
 """The estimates table beside the Curie plot."""
+CURIE_SMOOTHING = 0
+"""The smoothing window (degrees) the Curie view starts with: none, the curve as measured; the analyst chooses to
+smooth (densely logged KLY runs need about 10 degrees before their derivative estimates mean anything)."""
+TRANSITION_TYPES = {"Curie": "Curie", "Néel": "Neel", "Morin": "Morin", "Verwey": "Verwey", "Besnus": "Besnus",
+                    "Hopkinson": "Hopkinson", "Unblocking": "Unblocking", "Phase transition": "Phase Transition",
+                    "Unknown": "Unknown"}
+"""The MagIC ``critical_temp_type`` values (vocabulary temp_type) offered for a saved estimate, Curie first."""
+THERMOMAG_PROTOCOLS = ("LP-IMT", "LP-MST", "LP-X-T")
+"""The protocol codes a thermomagnetic run may carry, the one recorded with its estimates first."""
 CURIE_WINDOWS = {"derivative": ("derivative range", ("inflection", "max_curvature"), "t_range", (0.0, 1.0)),
                  "inverse_susceptibility": ("Curie–Weiss fit range", ("inverse_susceptibility",), "fit_range", (0.8, 1.0)),
                  "ms_squared_extrapolation": ("Ms² fit range", ("ms_squared_extrapolation",), "fit_range", (0.6, 1.0)),
@@ -927,7 +968,10 @@ class CurieView(ThermomagView):
         self.estimates = None
         self.data_type = None
         self.chosen = pn.widgets.Select(name="Estimate to save", options={}, width=300, margin=(0, 5, 5, 10))
+        self.transition = pn.widgets.Select(name="Transition type", options=TRANSITION_TYPES, value="Curie", width=150,
+                                            margin=(0, 5, 5, 10))
         self.save = SpecimenSave(self.s, self.code, "Curie temperature")
+        self.smooth_window.value = CURIE_SMOOTHING
         self.windows = {key: pn.widgets.RangeSlider(name=label, start=0, end=1, step=1, value=(0, 1), width=230)
                         for key, (label, _, _, _) in CURIE_WINDOWS.items()}
         self.min_chi = pn.widgets.FloatInput(name="Curie–Weiss: min χ", value=0.0, start=0.0, width=150)
@@ -939,6 +983,7 @@ class CurieView(ThermomagView):
             slider.param.watch(self._changed, "value_throttled")
         self.min_chi.param.watch(self._changed, "value")
         self.chosen.param.watch(lambda e: self._quiet or self.offer_save(), "value")
+        self.transition.param.watch(lambda e: self._quiet or self.offer_save(), "value")
         self.reset()
 
     def adopt(self, experiment) -> None:
@@ -1082,15 +1127,32 @@ class CurieView(ThermomagView):
             return
         method, branch = self.chosen.value
         estimates, experiment = self.estimates, self.experiment.value
+        # the Curie-Weiss intercept is the paramagnetic Curie temperature: described, not a critical temperature
+        self.transition.disabled = method == "inverse_susceptibility"
+        kwargs = {}
+        if method != "inverse_susceptibility" and self.transition.value != "Curie":
+            kwargs["critical_temp_type"] = self.transition.value
+        protocol = self.protocol_code()
+        if protocol is not None:
+            kwargs["protocol_code"] = protocol
 
         def update(specimens):
             return rockmag.add_curie_estimates_to_specimens_table(specimens, experiment, estimates, method=method,
-                                                                  branch=branch)
+                                                                  branch=branch, **kwargs)
         self.save.offer(update, [code.assign("specimens", code.call("rmag.add_curie_estimates_to_specimens_table",
                                                                     code.Name("specimens"), experiment,
                                                                     code.Name("estimates"), method=method,
-                                                                    branch=branch))],
+                                                                    branch=branch, **kwargs))],
                         self.code.text.splitlines())
+
+    def protocol_code(self) -> Optional[str]:
+        """The run's own protocol code (LP-IMT for induced magnetization, LP-MST, LP-X-T), for its estimates' rows."""
+        exps = self.s.experiments
+        codes = exps.loc[exps["experiment"] == self.experiment.value, "method_codes"]
+        for protocol in THERMOMAG_PROTOCOLS:
+            if any(has_codes(c, protocol) for c in codes):
+                return protocol
+        return None
 
     @staticmethod
     def _panels(methods) -> int:
@@ -1132,7 +1194,8 @@ class CurieView(ThermomagView):
 
     def panel(self) -> pn.Column:
         label = lambda text: pn.pane.HTML(f'<div style="{SECTION_STYLE}">{text}</div>', width=80, margin=(12, 0, 0, 0))
-        side = pn.Column(self.table, self.chosen, self.save.panel(), width=CURIE_TABLE_WIDTH, margin=(0, 0, 0, 10))
+        side = pn.Column(self.table, self.chosen, self.transition, self.save.panel(), width=CURIE_TABLE_WIDTH,
+                         margin=(0, 0, 0, 10))
         return pn.Column(self.controls(), pn.FlexBox(label("Methods"), self.methods), pn.FlexBox(label("Branches"), self.branches),
                          pn.FlexBox(label("Windows"), *self.windows.values(), self.min_chi),
                          self.room, pn.Row(self.plot, side), self.code.panel(),
@@ -1597,6 +1660,7 @@ class HysteresisStudyView(FitsRoom):
         self.plot = pn.pane.Bokeh(margin=(5, 0, 5, 10))
         self.plot_kind = pn.widgets.RadioButtonGroup(options=self.PLOTS, value="day", margin=(0, 0, 0, 10), **CHOICE)
         self.code = code.CodePane()
+        self.save = SpecimenSave(self.s, self.code, "hysteresis parameters of every loop")
         self.figure = None
         self.loops: Optional[pd.DataFrame] = None         # one row per loop, as tabulated
         self._cache: dict = {}                            # (experiment, options) -> the loop's row
@@ -1654,6 +1718,9 @@ class HysteresisStudyView(FitsRoom):
                     except Exception as ex:                    # one bad loop is reported in its row, not raised
                         r, row["state"] = None, f"failed: {ex}"
                 if r is not None:
+                    # what the specimens writer takes, as the one-loop view saves it
+                    row["_results"] = dict({k: v for k, v in r.items() if np.ndim(v) == 0 and k != "plot"},
+                                           specimen=specimen, experiment=experiment_name)
                     value = lambda k: float(r[k]) if r.get(k) is not None and np.isfinite(r.get(k)) else np.nan
                     row.update(Ms=value("Ms"), Mr=value("Mr"), Bc=value("Bc"), Brh=value("Brh"),
                                chi_HF=value("chi_HF"), Q=value("Q"), Ms_linear=value("Ms_linear"),
@@ -1684,6 +1751,7 @@ class HysteresisStudyView(FitsRoom):
 
     # ----- the view --------------------------------------------------------------
     def refresh(self) -> None:
+        self.save.reset()
         if self.s.measurements is None or not len(self.s.experiments_of(self.TYPE)):
             self.loops = None
             self.table.value = pd.DataFrame(columns=[c for c, _ in self.COLUMNS])
@@ -1739,6 +1807,19 @@ class HysteresisStudyView(FitsRoom):
             + ". Pick a row or a point to show the loop; ← → step through the loops")
         self.show(self.day_figure() if day else self.neel_figure())
         self._emit(options)
+        self.offer_save()
+
+    def offer_save(self) -> None:
+        """Every processed loop's parameters to the row of its experiment: ``add_hyst_stats_to_specimens_table`` on
+        the results of all loops at once, as the one-loop view saves one."""
+        results = [r for r in self.loops.get("_results", pd.Series(dtype=object)) if isinstance(r, dict)]
+        if not results:
+            self.save.decline("not saved: no loop could be processed")
+            return
+        self.save.offer(lambda specimens: rockmag.add_hyst_stats_to_specimens_table(specimens, pd.DataFrame(results)),
+                        ["for r in results:",
+                         "    specimens = rmag.add_hyst_stats_to_specimens_table(specimens, r)"],
+                        self.code.text.splitlines())
 
     def _points(self) -> pd.DataFrame:
         return self.loops.assign(label=[f"{s} · {e}" for s, e in zip(self.loops["specimen"], self.loops["experiment"])])
@@ -1768,7 +1849,7 @@ class HysteresisStudyView(FitsRoom):
         bcr = {spec: Bcr for spec, (Bcr, _) in self.backfield_bcr().items()}
         lines = preamble(self.s, imports=("import pandas as pd",)) + [
             "units = {'magn_mass': {}, 'magn_volume': {'magn_unit': 'A/m'}, 'magn_moment': {'magn_unit': 'Am²'}}",
-            "rows = []",
+            "rows, results = [], []",
             "is_loop = measurements['method_codes'].astype(str).str.contains('LP-HYS')",
             "for name in measurements.loc[is_loop, 'experiment'].unique():",
             "    experiment = rmag.experiment_selection(measurements, name)",
@@ -1779,6 +1860,7 @@ class HysteresisStudyView(FitsRoom):
             "    rows.append(dict(specimen=specimen, experiment=name, Ms=r['Ms'], Ms_fit=r['hf_fit'],",
             "                     Ms_linear=r['Ms_linear'], Ms_nonlinear=r['Ms_nonlinear'], Mr=r['Mr'], Bc=r['Bc'],",
             "                     Brh=r['Brh'], chi_HF=r['chi_HF']))",
+            "    results.append(dict(r, specimen=specimen, experiment=name))",
             "loops = pd.DataFrame(rows)",
             "# Bcr (T) of each specimen's backfield curve, from process_backfield_data as the app found it",
             code.assign("bcr", repr(bcr)),
@@ -1828,7 +1910,7 @@ class HysteresisStudyView(FitsRoom):
     def panel(self) -> pn.Column:
         return pn.Column(self.summary, self.room,
                          pn.Row(self.table, pn.Column(self.plot_kind, self.plot, margin=0), sizing_mode="stretch_width"),
-                         self.code.panel(), sizing_mode="stretch_width")
+                         self.save.panel(), self.code.panel(), sizing_mode="stretch_width")
 
 
 class HysteresisTab(ChoiceTab):
@@ -2012,6 +2094,15 @@ class BackfieldBase:
         processed, Bcr = rockmag.process_backfield_data(experiment, **kwargs)
         return processed, float(Bcr), column, kwargs
 
+    def protocol_kwargs(self) -> dict:
+        """``protocol_code`` for the writers when the curve is not a backfield one (LP-BCR-BF, their default): a DC
+        demagnetization of an IRM (LP-IRM-DCD), say."""
+        exps = self.s.experiments
+        codes = [c.strip() for cell in exps.loc[exps["experiment"] == self.experiment.value, "method_codes"]
+                 for c in str(cell).split(":")]
+        protocol = next((c for c in codes if c.startswith("LP-BCR") or c == "LP-IRM-DCD"), None)
+        return {"protocol_code": protocol} if protocol not in (None, "LP-BCR-BF") else {}
+
     def process_lines(self, kwargs: dict) -> list:
         """The code that gets the processed curve: the preamble, the selection and the processing call."""
         return preamble(self.s) + [
@@ -2077,12 +2168,13 @@ class BackfieldView(FitsRoom, BackfieldBase):
         """The writer for this curve: ``add_Bcr_to_specimens_table`` on the row of this experiment (``rem_bcr``, T),
         a row added for the experiment when the table has none."""
         experiment, Bcr, specimen = self.experiment.value, self.Bcr, self.s.specimen
+        protocol = self.protocol_kwargs()
 
         def update(specimens):
-            return rockmag.add_Bcr_to_specimens_table(specimens, experiment, Bcr, specimen_name=specimen)
+            return rockmag.add_Bcr_to_specimens_table(specimens, experiment, Bcr, specimen_name=specimen, **protocol)
         self.save.offer(update, [code.assign("specimens", code.call("rmag.add_Bcr_to_specimens_table",
                                                                     code.Name("specimens"), experiment, code.Name("Bcr"),
-                                                                    specimen_name=specimen))],
+                                                                    specimen_name=specimen, **protocol))],
                         self.code.text.splitlines())
 
     def panel(self) -> pn.Column:
@@ -2356,15 +2448,16 @@ class UnmixingView(FitsRoom, BackfieldBase):
         ``rem_bcr``), replacing the rows of an earlier fit of the same experiment.
         """
         result, experiment, specimen, Bcr = self.result, self.experiment.value, self.s.specimen, self.Bcr
+        protocol = self.protocol_kwargs()
 
         def update(specimens):
             components = rockmag.coercivity_components_table(result, experiment, specimen, Bcr=Bcr)
-            return rockmag.add_unmixing_to_specimens_table(specimens, components)
+            return rockmag.add_unmixing_to_specimens_table(specimens, components, **protocol)
         self.save.offer(update, [
             code.assign("components", code.call("rmag.coercivity_components_table", code.Name("result"), experiment,
                                                 specimen, Bcr=code.Name("Bcr"))),
             code.assign("specimens", code.call("rmag.add_unmixing_to_specimens_table", code.Name("specimens"),
-                                               code.Name("components"))),
+                                               code.Name("components"), **protocol)),
         ], self.code.text.splitlines())
 
     def _table_html(self) -> str:
