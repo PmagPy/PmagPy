@@ -734,8 +734,8 @@ class SpecimenView:
             self._copy_pending = key
             self.copy_btn.name, self.copy_btn.button_type, self.copy_btn.width = \
                 f"Confirm: copy to {n}", "danger", 150
-            colour = FAIL_COLOR if replaced else WARN_COLOR
-            self.copy_msg.object = (f'<div style="color:{colour};font-size:0.85rem">{text}. '
+            color = FAIL_COLOR if replaced else WARN_COLOR
+            self.copy_msg.object = (f'<div style="color:{color};font-size:0.85rem">{text}. '
                                     f'Click <i>Confirm: copy to {n}</i> to go on.</div>')
             return
         self._copy_pending = None

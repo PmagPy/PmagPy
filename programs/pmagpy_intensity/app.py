@@ -16,7 +16,7 @@ TABS_NARROW_CSS = """
 }
 """
 
-#: the folded notice: the notice's own colours, one line high
+#: the folded notice: the notice's own colors, one line high
 NOTICE_FOLD_CSS = """
 :host(.card) { border:0; border-left:4px solid #e9a800; border-radius:0; background:rgba(233, 168, 0, 0.08);
     padding-bottom:2px }
