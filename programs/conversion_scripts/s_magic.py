@@ -27,7 +27,9 @@ def main():
         -loc location specify location/study name
         -spc NUM : specify number of characters to
               designate a  specimen, default = 0
-        -spn SPECNAME, this specimen has the name SPECNAME
+        -spn SPECNAME, this specimen has the name SPECNAME (several lines without names:
+             SPECNAME_1, SPECNAME_2 ...)
+        -sit SITENAME, every specimen is in site SITENAME (in place of the naming convention)
         -n first column has specimen name
         -crd [s,g,t], specify coordinate system of data
            s=specimen,g=geographic,t=tilt adjusted, default is 's'
@@ -73,7 +75,7 @@ def main():
         anisfile = pmag.get_named_arg("-F", "specimens.txt")
     location = pmag.get_named_arg("-loc", "unknown")
     user = pmag.get_named_arg("-usr", "")
-    sitename = pmag.get_named_arg("unknown", "")
+    sitename = pmag.get_named_arg("-sit", "")
     specnum = pmag.get_named_arg("-spc", 0)
     specnum = -int(specnum)
     dir_path = pmag.get_named_arg("-WD", ".")

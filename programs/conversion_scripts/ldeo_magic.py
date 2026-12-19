@@ -25,14 +25,13 @@ OPTIONS
     -LP [colon delimited list of protocols, include all that apply], required
         AF:  af demag
         T: thermal including thellier but not trm acquisition
-        S: Shaw method
-        I: IRM (acquisition)
         N: NRM only
         TRM: trm acquisition
-        ANI: anisotropy experiment
-        D: double AF demag
-        G: triple AF demag (GRM protocol)
-    -V [1,2,3] units of IRM field in volts using ASC coil #1,2 or 3
+        ANI: anisotropy experiment, with T (ATRM)
+        AF with T or TRM is refused (convert AF and thermal files separately);
+        S (Shaw), I (IRM), D and G (double and triple AF) and AF with ANI (AARM)
+        are refused: the format does not document the coding of their steps
+    -V [1,2,3] units of IRM field in volts using ASC coil #1,2 or 3 (refused: IRM is not read)
     -spc NUM : specify number of characters to designate a  specimen, default = 0
     -loc LOCNAME : specify location
     -dc B [PHI THETA]: dc lab field (in micro tesla) and phi,theta; without PHI THETA the
@@ -40,8 +39,8 @@ OPTIONS
           NB: use PHI, THETA = -1 -1 to signal that it changes, i.e. in anisotropy experiment
     -ac B : peak AF field (in mT) for ARM acquisition, default is none
 
-    -ARM_dc # default value is 50e-6
-    -ARM_temp # default is 600c
+    -ARM_dc # default value is 50e-6 (Shaw experiments, which are not read: not used)
+    -ARM_temp # default is 600c (Shaw experiments, which are not read: not used)
 
     -ncn NCON:  specify naming convention: default is #1 below
     -A: don't average replicate measurements

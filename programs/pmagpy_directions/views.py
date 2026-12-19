@@ -100,6 +100,46 @@ def name_cells(df: pd.DataFrame, table, columns, limit: int) -> pd.DataFrame:
     return df
 
 
+# the width (px) of a character in a table's bold 14 px text: the wider of Arial (macOS, Windows) and DejaVu
+# Sans (a Linux fallback, a quarter wider), so that a column sized by them holds its text in either
+_CHAR_PX = {ch: px for chars, px in (("0123456789", 9.7), (".,:;!|'", 5.3), ("-()[]", 6.4), (" ", 4.9), ("–", 7.8),
+                                     ("°", 7.0), ("ijl", 4.8), ("t", 6.7), ("r", 6.9), ("f", 6.2), ("mw", 14.6),
+                                     ("MW", 15.4)) for ch in chars}
+
+
+def text_px(text) -> float:
+    """The width in pixels of ``text`` in a table cell's bold 14 px font, generously (see ``_CHAR_PX``)."""
+    return sum(_CHAR_PX.get(ch, 11.6 if ch.isupper() else 10.0) for ch in str(text))
+
+
+def column_widths(df: pd.DataFrame, floors: dict, extra: dict = None) -> dict:
+    """{column: width in px} that holds every cell and the header of ``df``, and at least what ``floors``
+    holds (texts the column may show), so that the widths stay put from one specimen to the next."""
+    widths = {}
+    for col in df.columns:
+        texts = [col, *floors.get(col, ()), *df[col]]
+        # Tabulator's cell padding (4 px a side) and its border, and its 40 px least width
+        widths[col] = max(40, int(max(text_px(t) for t in texts) + 10 + (extra or {}).get(col, 0) + 0.999))
+    return widths
+
+
+def bound_options(labels) -> dict:
+    """Step label -> step index; a label shared by several steps (two NRM measurements, a repeated step)
+    is told apart by its place among them: "NRM (1)", "NRM (2)"."""
+    labels = list(labels)
+    if len(set(labels)) == len(labels):
+        return {lab: i for i, lab in enumerate(labels)}
+    repeated = {lab for lab in labels if labels.count(lab) > 1}
+    seen: dict = {}
+    options = {}
+    for i, lab in enumerate(labels):
+        if lab in repeated:
+            seen[lab] = seen.get(lab, 0) + 1
+            lab = f"{lab} ({seen[lab]})"
+        options[lab] = i
+    return options
+
+
 REPEAT_TIP = ("Flag one of them bad (right-click it in the step list) if only one is meant to be in the fit.")
 
 
@@ -448,19 +488,42 @@ class LevelMeansCard:
         level, name = self._group()
         coord = s.coord
         if not name:
+            self._drawn = None
             self.plot.update([], [], [], title="")
             self.stats.object = f'<div style="{MUTED_STYLE}">this specimen has no {level}</div>'
             return
+        # what the group's fits and means follow: every edit of a fit, a flag or the criteria moves the
+        # session's version, so the next specimen of the same group redraws only the mark of its fit
+        drawn = (id(s.data), s.version, level, name, coord, self.stat.value, s.unify_polarity, s.flip_polarity)
+        if drawn == getattr(self, "_drawn", None):
+            mark = self._mark(level, name, coord)
+        else:
+            mark = self._draw(level, name, coord)
+            self._drawn = drawn
+        if mark is None:
+            self.plot.mark()
+        else:
+            self.plot.mark(mark[0], mark[1], plane=mark[2], color=mark[3])
+
+    def _mark(self, level, name, coord):
+        """(dec, inc, is plane, colour) of the current fit when it is one of the group's good fits, else None."""
+        s, cur = self.s, self.s.current
+        spec = s.data.specimens.get(cur.specimen) if cur is not None else None
+        if spec is None or cur.quality != "g" or getattr(spec, level) != name:
+            return None
+        res = s.data.fit(cur, coord)
+        return None if res is None else (res.dir_dec, res.dir_inc, res.direction_type == "p", s.color_of(cur.name))
+
+    def _draw(self, level, name, coord):
+        """The group's fits, means and table of means; returns the current fit's mark (see :meth:`_mark`)."""
+        s = self.s
         dirs, planes, vectors, mark = self._collect(level, name, coord)
         means = self._means(level, name, coord, dirs)
         n_spec = len(s.data.specimens_in(level, name))
         self.plot.update(dirs, planes, means, title=f"{level} {name} · {dc.COORD_NAMES[coord]}", plane_vectors=vectors)
         self.plot.set_size(self.plot.fig.width)          # the title row may have appeared
-        if mark is None:
-            self.plot.mark()
-        else:
-            self.plot.mark(mark[0], mark[1], plane=mark[2], color=mark[3])
         self.stats.object = self._table(means, n_spec, len(dirs), len(planes))
+        return mark
 
     def _table(self, means, n_spec, n_lines, n_planes):
         bingham = self.stat.value == "bingham"
@@ -578,8 +641,11 @@ class SpecimenView:
         self.comp_table = pn.widgets.Tabulator(
             pd.DataFrame(), height=150, show_index=False, disabled=True, selectable=1, sortable=False, margin=(0, 5, 5, 5),
             configuration={"headerSort": False}, sizing_mode="stretch_width", text_align="right",
-            layout="fit_data_table",
+            # widths of our own (see _fit_widths), not measured from the cells: Tabulator measures every cell
+            # again on each change of the data, and in Safari each measure lays the whole page out again
+            layout="fit_columns",
             stylesheets=[TABLE_ROW_CSS])
+        self._floors_key = None
         self.comp_table.param.watch(self._on_comp_select, "selection")
         # why a fit's MAD is blank: shown only while the specimen has such a fit
         self.mad_note = pn.pane.HTML(
@@ -774,18 +840,8 @@ class SpecimenView:
         return list(self.s.spec.steps["label"])
 
     def _bound_options(self) -> dict:
-        """The bound selectors' options, label -> step index; a label shared by several steps (two NRM
-        measurements, a repeated step) is told apart by its place among them: "NRM (1)", "NRM (2)"."""
-        labels = self._labels()
-        repeated = {lab for lab in labels if labels.count(lab) > 1}
-        seen: dict = {}
-        options = {}
-        for i, lab in enumerate(labels):
-            if lab in repeated:
-                seen[lab] = seen.get(lab, 0) + 1
-                lab = f"{lab} ({seen[lab]})"
-            options[lab] = i
-        return options
+        """The bound selectors' options, label -> step index (see :func:`bound_options`)."""
+        return bound_options(self._labels())
 
     def _on_logger_click(self, event):
         click = event.new
@@ -998,13 +1054,17 @@ class SpecimenView:
         rows = []
         for comp, res, color in fits:
             row = dict(fit=comp.name, type=comp.fit_type, bounds=f"{labels[comp.imin]} – {labels[comp.imax]}",
-                       dec="–", inc="–", MAD="–", DANG="–", α95="–", n=0, q=comp.quality)
+                       dec="–", inc="–", MAD="–", DANG="–", α95="–", n="0", q=comp.quality)
             if res is not None:
                 row.update(bounds=f"{labels[res.imin]} – {labels[res.imax]}", dec=_fmt(res.dir_dec),
                            inc=_fmt(res.dir_inc), MAD=_fmt(res.dir_mad_free), DANG=_fmt(res.dir_dang),
-                           α95=_fmt(res.dir_alpha95), n=res.dir_n_measurements)
+                           α95=_fmt(res.dir_alpha95), n=str(res.dir_n_measurements))
             rows.append(row)
-        df = pd.DataFrame(rows, columns=["fit", "type", "bounds", "dec", "inc", "MAD", "DANG", "α95", "n", "q"])
+        # every column text, whatever the specimen: a column's type is part of the table's configuration, and a
+        # change of it (n numbers, then an empty table) rebuilds the whole table in the page
+        df = pd.DataFrame(rows, columns=["fit", "type", "bounds", "dec", "inc", "MAD", "DANG", "α95", "n", "q"],
+                          dtype=object)
+        widths = self._fit_widths(df)
         self.mad_note.visible = any(res is not None and res.fit_type == "DE-BFL" and np.isnan(res.dir_mad_free)
                                     for _, res, _ in fits)
         repeats = repeats_html([(comp, s.data.repeated_in_fit(comp)) for comp, _, _ in fits])
@@ -1019,6 +1079,8 @@ class SpecimenView:
         colors = [color for _, _, color in fits]
         self._syncing = True
         try:
+            if widths != self.comp_table.widths:
+                self.comp_table.widths = widths
             new_data = not df.equals(getattr(self, "_comp_df", None))
             look = (colors, wanted)
             if new_data or look != getattr(self, "_comp_look", None):
@@ -1053,6 +1115,24 @@ class SpecimenView:
         self.orientation.object = orientation_html(spec.orientation)
         if self.code.toggle.value:
             self._fill_code()
+
+    def _fit_widths(self, df: pd.DataFrame) -> dict:
+        """The fits table's column widths: wide enough for this specimen's fits and for what the columns hold
+        anywhere in the study (its fit names and step labels), so that they rarely change from one specimen
+        to the next; a change of them builds the table in the page anew."""
+        s = self.s
+        names = frozenset(c.name for c in s.data.components)
+        if self._floors_key != (id(s.data), names):
+            labels = set()
+            for spec in s.data.specimens.values():
+                labels.update(bound_options(spec.steps["label"]))
+            longest = max(labels, key=text_px, default="")
+            self._floors = {"fit": names, "type": list(dc.FIT_TYPES), "bounds": [f"{longest} – {longest}"],
+                            "dec": ["359.9"], "inc": ["-90.0"], "MAD": ["90.0"], "DANG": ["180.0"],
+                            "α95": ["180.0"], "n": ["999"]}
+            self._floors_key = (id(s.data), names)
+        # the first column carries the fit's colour, a 6 px stripe
+        return column_widths(df, self._floors, extra={"fit": 6})
 
     def _fill_code(self):
         if self.s.ready:

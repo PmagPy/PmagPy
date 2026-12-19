@@ -49,6 +49,8 @@ OPTIONS
           direction is inferred from the pTRMs of the data
           NB: use PHI, THETA = -1 -1 to signal that it changes, i.e. in anisotropy experiment
     -ac B : peak AF field (in mT) for ARM acquisition, default is none
+    -ARM_dc B : DC field (in micro tesla) of the ARM steps of a Shaw experiment (-LP S)
+    -ARM_temp T : temperature (in C) of the total TRM step of a Shaw experiment (-LP S)
     -ncn NCON:  specify naming convention: default is #1 below
     -A: don't average replicate measurements
     -lat: site latitude (will also be used for bounding lattitudes of location)
@@ -164,6 +166,12 @@ def main():
     if "-ac" in sys.argv:
         ind = sys.argv.index("-ac")
         kwargs['peakfield'] = float(sys.argv[ind+1])
+    if "-ARM_dc" in sys.argv:
+        ind = sys.argv.index("-ARM_dc")
+        kwargs['arm_labfield'] = float(sys.argv[ind+1])
+    if "-ARM_temp" in sys.argv:
+        ind = sys.argv.index("-ARM_temp")
+        kwargs['trm_peakT'] = float(sys.argv[ind+1])
     if "-spc" in sys.argv:
         ind = sys.argv.index("-spc")
         kwargs['specnum'] = int(sys.argv[ind+1])

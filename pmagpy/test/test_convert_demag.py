@@ -984,6 +984,33 @@ class TestJr6Jr6:
         meas = read_table(os.path.join(str(tmp_path), 'measurements.txt'))
         assert meas['treat_temp'].max() > 773
 
+    @pytest.mark.parametrize('jr', [False, True])
+    def test_step_type_and_sample_method_codes_are_separate(self, tmp_path, jr):
+        """
+        one meth_code gave the type of the steps labelled with a number alone and the samples'
+        method codes: orientation codes could not be given with it, and with JR=True the IODP
+        codes added to it made LP-DIR-AF no longer read as a step type. step_type now gives the
+        type, meth_code the samples' codes only
+        """
+        with open(str(tmp_path / 'num.jr6'), 'w') as f:
+            for step in ('NRM', '10', '20'):
+                f.write('BR14B   {:>6}      -1.01  1.02 -6.95  -1 342  28   0   0   0   0 12 90 12  0   1\n'.format(step))
+        for k, kwargs in enumerate((dict(step_type='AF', meth_code='SO-SUN'), dict(meth_code='LP-DIR-AF:SO-SUN'))):
+            (tmp_path / str(k)).mkdir()
+            result, out, cwd = convert_into(tmp_path / str(k), lambda out: convert.jr6_jr6(
+                'num.jr6', input_dir_path=str(tmp_path), dir_path=out, specnum=0, JR=jr, **kwargs))
+            assert result[0] is True, result
+            meas = read_table(os.path.join(out, 'measurements.txt'))
+            assert [code.split(':')[0] for code in meas['method_codes']] == ['LT-NO', 'LT-AF-Z', 'LT-AF-Z']
+            assert list(meas['treat_ac_field']) == pytest.approx([0, 0.01, 0.02])
+            samples = read_table(os.path.join(out, 'samples.txt'))
+            expected = 'SO-SUN:FS-C-DRILL-IODP:SP-SS-C:SO-V' if jr else 'SO-SUN'
+            assert list(samples['method_codes']) == [expected]
+        (tmp_path / 'none').mkdir()
+        result, out, cwd = convert_into(tmp_path / 'none', lambda out: convert.jr6_jr6(
+            'num.jr6', input_dir_path=str(tmp_path), dir_path=out, specnum=0, JR=jr))
+        assert result[0] is False and 'step_type' in result[1]
+
     def test_files_beside_the_input_folder_are_kept(self, tmp_path):
         # jr6_jr6 used to delete '<path up to the first dot>.tmp', which for an
         # input folder with a dot in its name is a file outside that folder
@@ -1072,6 +1099,17 @@ class TestLdeo:
             'ldeo_magic_example.dat', codelist='AF:ANI', input_dir_path=in_dir('ldeo_magic'), dir_path=out))
         assert result[0] is False
         assert 'AARM' in result[1]
+
+    @pytest.mark.parametrize('codelist, said', [
+        ('AF:T', 'every step would be read as thermal'), ('AF:TRM', 'every step would be read as thermal'),
+        ('S', 'Shaw experiments'), ('AF:I', 'IRM acquisition'), ('AF:D', 'double AF')])
+    def test_protocols_it_does_not_read_are_refused(self, tmp_path, codelist, said):
+        """AF with T read every step as thermal; S, I, D and G were accepted and never read"""
+        result, out, cwd = convert_into(tmp_path, lambda out: convert.ldeo(
+            'ldeo_magic_example.dat', codelist=codelist, input_dir_path=in_dir('ldeo_magic'), dir_path=out))
+        assert result[0] is False
+        assert said in result[1]
+        assert os.listdir(out) == []
 
     def test_orientation_from_the_geographic_directions(self, run):
         # every step of is031c2 rotated with azimuth 255, dip -74 gives its GDECL/GINCL
@@ -1332,6 +1370,59 @@ class TestLivdb:
             specimens = read_table(os.path.join(out, 'specimens.txt')).set_index('specimen')
             assert specimens.loc[specimen, 'volume'] == pytest.approx(volume)
 
+    @staticmethod
+    def izzi_file(path, experiment, microwave=False, af=0):
+        """
+        one IZZI specimen: NRM, then 100 IZ and 200 ZI, in a 30 uT field along -z, heated
+        (TH column) or by microwaves (Microwave Power and Step Number), with an AF peak field
+        given with every heating line
+        """
+        lines = ['SYN01A ,99,999,0,0,0,0,0,0,0,{},Someone,2G,Oven,,20130828,DB,10.0,2500'.format(experiment)]
+        steps = [(0, 'NRM', 0), (100, 'I', 30), (100, 'Z', 0), (200, 'Z', 0), (200, 'I', 30)]
+        for i, (temp, kind, field) in enumerate(steps):
+            power, number = (50 if temp else 0, temp // 100) if microwave else (0, temp)
+            lines.append('{},{},{},{},0,{},25,{},0,{},01-15-2014,10:0{}:00,,{},{},0,0,0,0,0,{},{}'.format(
+                number, power, 5 if power else 0, 100.0 - 20 * i, -10.0 * (kind == 'I'), field,
+                -90 if field else 0, i, number, kind, af if temp else 0, 0 if microwave else temp))
+        lines.append('END')
+        path.write_text('\n'.join(lines) + '\n')
+
+    @pytest.mark.parametrize('experiment, microwave, expected', [
+        ('IZZI+', False, 'TH-PI-IZZI+'), ('IZZI+', True, 'MW-PI-IZZI+'), ('THAF-PI-IZZI+', False, 'TH-PI-IZZI+'),
+        ('TH-IZZI+', False, 'TH-PI-IZZI+')])
+    def test_protocol_types_read_with_the_heating_of_their_lines(self, run, tmp_path, experiment, microwave,
+                                                                   expected):
+        """
+        a protocol named without its heating (Lloyd et al., 2026: 'IZZI+', 'THAF-PI-IZZI+') is read
+        with the heating its lines give: peak temperatures (thermal) or microwave powers
+        """
+        self.izzi_file(tmp_path / 'syn.csv', experiment, microwave)
+        out = run('livdb_type', lambda out: convert.livdb(str(tmp_path), output_dir_path=out))
+        meas = read_table(os.path.join(out, 'measurements.txt'))
+        protocols = {'TH-PI-IZZI+': 'LP-PI-TRM:LP-PI-BT-IZZI:LP-PI-ALT-PTRM',
+                     'MW-PI-IZZI+': 'LP-PI-M:LP-PI-BT-IZZI:LP-PI-ALT-PMRM'}[expected]
+        steps = ['LT-M-I', 'LT-M-Z', 'LT-M-Z', 'LT-M-I'] if microwave else ['LT-T-I', 'LT-T-Z', 'LT-T-Z', 'LT-T-I']
+        assert [code.split(':')[0] for code in meas['method_codes']] == ['LT-NO'] + steps
+        assert all(code.endswith(protocols) for code in meas['method_codes'])
+
+    @pytest.mark.parametrize('experiment, why', [('1/0/1900', 'a date'), ('0', 'no experiment type')])
+    def test_headers_without_a_protocol_are_left_out_and_said(self, tmp_path, experiment, why, capsys):
+        self.izzi_file(tmp_path / 'syn.csv', experiment)
+        ok, message = convert.livdb(str(tmp_path), output_dir_path=str(tmp_path))
+        assert not ok
+        printed = capsys.readouterr().out
+        assert "1 specimen(s) left out, 5 measurements: experiment type '{}' is {}".format(experiment, why) in printed
+
+    def test_af_field_given_with_every_heating_step(self, run, tmp_path):
+        """an AF peak field written on every heating line is kept in the description, not as a treatment"""
+        self.izzi_file(tmp_path / 'syn.csv', 'TH-PI-IZZI+', af=50)
+        out = run('livdb_af', lambda out: convert.livdb(str(tmp_path), output_dir_path=out))
+        meas = read_table(os.path.join(out, 'measurements.txt'))
+        assert (meas['treat_ac_field'].fillna(0) == 0).all()
+        assert [code.split(':')[0] for code in meas['method_codes']][:2] == ['LT-NO', 'LT-T-I']
+        assert meas['description'].iloc[1:].str.contains('AF peak field given with this heating step in the '
+                                                         'file: 50 mT').all()
+
     @pytest.mark.parametrize('experiment, af_column, th_column, field, code', [
         ('AF-D', ['0', '10', '20'], ['999', '999', '999'], 'treat_ac_field', 'LT-AF-Z:LP-DIR-AF'),
         ('TH-D', ['999', '999', '999'], ['0', '100', '200'], 'treat_temp', 'LT-T-Z:LP-DIR-T')])
@@ -1510,6 +1601,58 @@ class TestSio:
                                                           input_dir_path=str(tmp_path), dir_path=out))
         meas = read_table(os.path.join(out, 'measurements.txt'))
         assert (meas['treat_dc_field_phi'].iloc[2], meas['treat_dc_field_theta'].iloc[2]) == (0, -90)
+
+
+    def test_protocols_the_file_cannot_tell_apart_are_refused(self, tmp_path):
+        """
+        the steps of the example are written alike for AF and thermal: without a protocol every
+        step was written as the NRM, and AF with T read every step as thermal; both are refused
+        """
+        for codelist in ('', 'AF:T', 'AF:TRM'):
+            ok, message = convert.sio('sio_af_example.dat', codelist=codelist, input_dir_path=in_dir('sio_magic'),
+                                      dir_path=str(tmp_path))
+            assert not ok and 'codelist' in message
+        assert not (tmp_path / 'measurements.txt').exists()
+
+    def test_steps_with_their_units_are_read_as_given(self, run, tmp_path):
+        """
+        the newest SIO format gives the unit of each step in the comment field (C or mT): AF with
+        T, or no protocol, then reads each step as its line says
+        """
+        (tmp_path / 'both.dat').write_text(''.join(
+            'ab1a {} 0.2 {} 10.0 45.0 11/09/15;15:41;{};0.000;microT;shelby;G34; 1\n'.format(treat, moment, unit)
+            for treat, moment, unit in [('0.00', '1.0E-2', 'mT'), ('20.00', '8.0E-3', 'mT'),
+                                        ('300.00', '5.0E-3', 'C'), ('500.00', '2.0E-3', 'C')]))
+        for codelist in ('AF:T', ''):
+            out = run('sio_units' + codelist.replace(':', ''), lambda out: convert.sio(
+                'both.dat', codelist=codelist, noave=True, input_dir_path=str(tmp_path), dir_path=out))
+            meas = read_table(os.path.join(out, 'measurements.txt'))
+            assert [code.split(':')[0] for code in meas['method_codes']] == ['LT-NO', 'LT-AF-Z', 'LT-T-Z', 'LT-T-Z']
+            assert list(meas['treat_ac_field']) == pytest.approx([0, 0.02, 0, 0])
+            assert list(meas['treat_temp']) == pytest.approx([273, 273, 573, 773])
+
+    def test_shaw_fields_are_arguments(self, run, tmp_path):
+        """
+        the Shaw protocol asked for the ARM field and the TRM temperature at a prompt; they are
+        arguments now (microtesla, Celsius), and the conversion is refused without them
+        """
+        (tmp_path / 'shaw.dat').write_text(''.join(
+            'sh01a {} 0.3 {} 10.0 45.0\n'.format(treat, moment) for treat, moment in
+            [('0.00', '1.0E-2'), ('20.00', '8.0E-3'), ('0.01', '5.0E-3'), ('20.01', '4.0E-3'),
+             ('0.02', '2.0E-2'), ('20.02', '1.6E-2'), ('0.03', '4.8E-3'), ('20.03', '3.9E-3')]))
+        ok, message = convert.sio('shaw.dat', codelist='S', labfield=40, peakfield=100,
+                                  input_dir_path=str(tmp_path), dir_path=str(tmp_path))
+        assert not ok and 'arm_labfield' in message and 'trm_peakT' in message
+        out = run('sio_shaw', lambda out: convert.sio(
+            'shaw.dat', codelist='S', labfield=40, peakfield=100, arm_labfield=50, trm_peakT=600, phi=0, theta=90,
+            noave=True, input_dir_path=str(tmp_path), dir_path=out))
+        meas = read_table(os.path.join(out, 'measurements.txt'))
+        steps = [code.split(':')[0] for code in meas['method_codes']]
+        assert steps == ['LT-NO', 'LT-AF-Z', 'LT-AF-I', 'LT-AF-Z', 'LT-T-I', 'LT-AF-Z', 'LT-AF-I-2', 'LT-AF-Z']
+        # ARM steps: 50 uT DC field at the 100 mT peak field; total TRM: 40 uT at 600 C
+        assert list(meas['treat_dc_field']) == pytest.approx([0, 0, 50e-6, 0, 40e-6, 0, 50e-6, 0])
+        assert list(meas['treat_ac_field']) == pytest.approx([0, 0.02, 0.1, 0.02, 0, 0.02, 0.1, 0.02])
+        assert meas['treat_temp'].iloc[4] == pytest.approx(873)
 
 
 class TestLabFieldDirection:
