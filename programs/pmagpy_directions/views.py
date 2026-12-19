@@ -37,6 +37,7 @@ COORD_OPTIONS = {v: k for k, v in dc.COORD_NAMES.items()}
 # which plots it on the globe, rather than in this table
 MEAN_COLUMNS = ["dir_dec", "dir_inc", "dir_alpha95", "dir_k", "dir_r", "dir_n_specimens", "dir_n_samples",
                 "dir_n_sites", "dir_n_specimens_lines", "dir_n_specimens_planes"]
+SIDE_NAME_CHARS = 18   # a name in a side-column table longer than this is shortened in the middle
 SIDE_PLOT = 340      # equal-area net in the side column, inside its 360 px default width (app.SIDE_WIDTH)
 
 
@@ -65,6 +66,34 @@ HEADING_ROW_HEIGHT = 28
 COMPACT_BUTTON_CSS = """
 .bk-btn { height: 24px !important; min-height: 0 !important; padding: 0 10px !important; line-height: 22px !important; }
 """
+
+
+def middle_ellipsis(name: str, limit: int) -> str:
+    """A long name as its start and its end (where names that share a prefix differ), the whole in its
+    tooltip; HTML for a table cell."""
+    name = str(name)
+    whole = html.escape(name, quote=True)
+    if len(name) <= limit:
+        return f'<span title="{whole}">{whole}</span>'
+    head = max(4, (limit - 1) // 2 - 2)
+    tail = limit - 1 - head
+    return f'<span title="{whole}">{html.escape(name[:head])}…{html.escape(name[-tail:])}</span>'
+
+
+def name_cells(df: pd.DataFrame, table, columns, limit: int) -> pd.DataFrame:
+    """The frame with the names in ``columns`` shortened in the middle when any is longer than ``limit``
+    characters (the table then shows those cells as HTML, each whole name in its tooltip): the
+    statistics beside the names stay in view, and rows of names alike are still told apart."""
+    formatters = {k: v for k, v in (table.formatters or {}).items() if k not in columns}
+    long = [c for c in columns if c in df.columns and len(df) and df[c].astype(str).str.len().max() > limit]
+    if long:
+        df = df.copy()
+        for c in long:
+            df[c] = [middle_ellipsis(v, limit) for v in df[c]]
+            formatters[c] = {"type": "html"}
+    if formatters != (table.formatters or {}):
+        table.formatters = formatters
+    return df
 
 
 REPEAT_TIP = ("Flag one of them bad (right-click it in the step list) if only one is meant to be in the fit.")
@@ -300,9 +329,10 @@ class LevelMeansCard:
     """
 
     STATS = {"Fisher": "fisher", "by polarity": "polarity", "Bingham": "bingham"}
-    NET = 300                # the net's largest size: the section spans the page's width under the fits
+    NET = 520                # the net's largest size: the section spans the page's width under the fits
     CONTROLS_WIDTH = 420     # the level and statistic buttons, with the table of means under them
-    HEIGHT = 340             # the panel's height, its title bar included
+    HEIGHT = 340             # the panel's height, its title bar included, in a laptop's window
+    TALLEST = 580            # ... and in a wide one, where the net grows with the panel
 
     def __init__(self, session: Session):
         self.s = session
@@ -337,6 +367,11 @@ class LevelMeansCard:
         """Size the net to its panel: as tall as the panel allows, beside the controls."""
         if not (width and height):
             return
+        # a wide window: the panel taller, and the net with it (beside the controls, never past the panel)
+        wanted = int(max(self.HEIGHT, min(self.TALLEST, (width - self.CONTROLS_WIDTH - 24) * 0.45 + 44)))
+        if wanted != self.canvas.height:
+            self.canvas.height = wanted
+            return                              # the browser reports the new size, and the net follows
         # (the net's title row, "site … · geographic", is drawn above the circle)
         size = int(max(160, min(self.NET, height - 44, width - self.CONTROLS_WIDTH - 24)))
         if size != self.plot.fig.width:
@@ -1394,7 +1429,7 @@ class MeansView(LazyView):
             return pd.DataFrame(css, index=frame.index, columns=frame.columns)
         if len(df):
             table.style.apply(style_rows, axis=None)
-        table.value = df
+        table.value = name_cells(df, table, ("specimen", "sample", "site", "location"), SIDE_NAME_CHARS)
 
     def redraw(self, *events):
         if self.s.data is None or not self.name.value:
@@ -1740,8 +1775,16 @@ class PolesView(LazyView):
                                                f'{pole["site_lon"]:.1f}°E)</span>'))
             self.pole.object = kpi(items)
         else:
-            self.pole.object = (f'<div style="{MUTED_STYLE}">fewer than two VGPs available '
-                                '(site latitude/longitude needed)</div>')
+            level = self.level.value
+            placed = means.dropna(subset=["vgp_lat", "vgp_lon"]) if len(means) and "vgp_lat" in means.columns else means
+            if not len(means):
+                why = f"No {level} means of component {self.comp.value or '–'}: a pole needs fits of it at two or more {level}s."
+            elif len(placed) < len(means) and len(placed) < 2:
+                why = (f"{len(placed)} of {len(means)} {level} means have a VGP: a pole needs two or more, and a VGP "
+                       "needs the site's latitude and longitude (sites.txt lat, lon).")
+            else:
+                why = f"{len(placed)} {level} VGP{'' if len(placed) == 1 else 's'}: a pole needs two or more."
+            self.pole.object = f'<div style="{MUTED_STYLE}">{html.escape(why)}</div>'
         self._notes(self.plot.hidden)
         key = self.level.value
         table, names, chosen = self._table_rows(means, vgps, key)
@@ -1751,6 +1794,8 @@ class PolesView(LazyView):
         table[num] = table[num].astype(float).round(1)
         table = table.rename(columns={"dir_dec": "dec", "dir_inc": "inc", "dir_alpha95": "α95",
                                       "dir_n_specimens": "n", "vgp_lat": "plat", "vgp_lon": "plon", "flipped": "↺"})
+        if "n" in table.columns:
+            table["n"] = table["n"].round().astype("Int64")
         self._syncing = True                 # the ticks set here are not a choice of the analyst's
         try:
             self._candidates = names if key == "site" else []
@@ -1760,7 +1805,7 @@ class PolesView(LazyView):
             # the sites are ticked in and out; at sample level the rows follow their site's tick
             self.table.selectable = "checkbox" if key == "site" else False
             # the names whole; the counts and the flip mark need little
-            self.table.widths = {key: 66, "α95": 42, "n": 34, "↺": 24}
+            self.table.widths = {key: 66, "α95": 42, "n": 40, "↺": 24}
             self.table.stylesheets = [POLE_TABLE_CSS] + ([POLE_SITES_CSS] if key == "site" else [])
             self.table.style.clear()
             left = [not c for c in chosen]
@@ -1770,7 +1815,7 @@ class PolesView(LazyView):
                                      for i in range(len(frame))], index=frame.index, columns=frame.columns)
             if len(table) and key != "site":
                 self.table.style.apply(style_rows, axis=None)
-            self.table.value = table
+            self.table.value = name_cells(table, self.table, (key,), 9)
             self.table.selection = [i for i, c in enumerate(chosen) if c] if key == "site" else []
         finally:
             self._syncing = False
@@ -1926,8 +1971,10 @@ class InterpretationsView(LazyView):
         try:
             for name in names:
                 if name not in self.pickers:
-                    picker = pn.widgets.ColorPicker(name=name, value=self.s.color_of(name), width=64,
-                                                    margin=(0, 8, 0, 0))
+                    # as wide as its name, so that the names above the swatches never run into each other
+                    label = name if len(name) <= 16 else name[:15] + "…"
+                    picker = pn.widgets.ColorPicker(name=label, value=self.s.color_of(name),
+                                                    width=max(64, min(140, 8 * len(label) + 12)), margin=(0, 8, 0, 0))
                     picker.param.watch(lambda e, n=name: self._on_color(n, e.new), "value")
                     self.pickers[name] = picker
                     self.colors_row.append(picker)
@@ -2131,7 +2178,8 @@ class InterpretationsView(LazyView):
                              dec=_fmt(res.dir_dec) if res else "–", inc=_fmt(res.dir_inc) if res else "–",
                              MAD=_fmt(res.dir_mad_free) if res else "–", n=res.dir_n_measurements if res else 0,
                              q=comp.quality))
-        self.table.value = pd.DataFrame(rows, columns=self.COLUMNS).astype({"n": "int64"})
+        self.table.value = name_cells(pd.DataFrame(rows, columns=self.COLUMNS).astype({"n": "int64"}), self.table,
+                                      ("specimen", "site"), 28)
         info = s.study_summary()
         self.summary.object = kpi([f'<b>{info["fits"]}</b> fits',
                                    f'<b>{info["interpreted"]}</b> of {info["specimens"]} specimens interpreted',
