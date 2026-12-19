@@ -498,8 +498,9 @@ def carry_annotations(new: pd.DataFrame, existing: Optional[pd.DataFrame], key: 
 def directional_rows(existing: pd.DataFrame) -> pd.Series:
     """Boolean mask of rows that hold a *directional* result."""
     mask = pd.Series(False, index=existing.index)
-    if "dir_dec" in existing.columns:
-        mask |= pd.to_numeric(existing["dir_dec"], errors="coerce").notna()
+    for col in ("dir_dec", "vgp_lat", "pole_lat"):        # a direction, a VGP or a pole
+        if col in existing.columns:
+            mask |= pd.to_numeric(existing[col], errors="coerce").notna()
     if "method_codes" in existing.columns:
         codes = existing["method_codes"].fillna("").astype(str)
         # an interpretation code; an LP-DIR-* protocol code alone describes the
