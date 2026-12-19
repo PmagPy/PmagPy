@@ -278,16 +278,17 @@ def _net(fig, labels=("N", "E", "S", "W"), label_size="9pt"):
 
 
 def declutter_labels(x, y, labels, min_sep: float = 0.035):
-    """Keep step labels that are at least ``min_sep`` of the plot extent apart (first and last always)."""
+    """Keep step labels that are at least ``min_sep`` of the plot extent apart (first and last always, and
+    the others kept clear of them too)."""
     x, y = np.asarray(x, float), np.asarray(y, float)
     if len(x) == 0:
         return labels
     extent = max(np.ptp(x), np.ptp(y), 1e-9)
-    out, placed = [], []
+    ends = {0, len(x) - 1}
+    out, placed = [], [(x[i], y[i]) for i in sorted(ends)]
     for i, (xi, yi, lab) in enumerate(zip(x, y, labels)):
-        keep = i in (0, len(x) - 1) or not placed or \
-            min(np.hypot(xi - px, yi - py) for px, py in placed) >= min_sep * extent
-        if keep:
+        keep = i in ends or min(np.hypot(xi - px, yi - py) for px, py in placed) >= min_sep * extent
+        if keep and i not in ends:
             placed.append((xi, yi))
         out.append(lab if keep else "")
     return np.array(out, dtype=object)
