@@ -2860,7 +2860,7 @@ def forc_measured_figure(field_T, moment, y_label: str = "Magnetic moment (Am²)
     fig.add_tools(HoverTool(renderers=[lines], tooltips=[("curve", "@curve"), ("reversal field", "@ha{0.0} mT")],
                             line_policy="nearest"))
     if singles[0]:
-        cal = fig.scatter(singles[0], singles[1], size=3, color="#9aa1ab", legend_label="single readings")
+        cal = fig.scatter(singles[0], singles[1], size=3, color="#9aa1ab", legend_label="readings between curves")
         fig.add_tools(HoverTool(renderers=[cal], tooltips=[("B", "@x{0.0} mT"), ("M", "@y{0.000e+0}")]))
         fig.legend.location = "bottom_right"
         fig.legend.label_text_font_size = "9pt"

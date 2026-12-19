@@ -1077,7 +1077,9 @@ class InspectorView:
 
     def _overview_html(self, modes: List[str], counts: Dict[str, int]) -> str:
         """The line that says what the study holds, kind by kind."""
-        parts = [f"{VIEW_LABELS.get(m, m).lower() if m != LOW_T else 'low temperature'} "
+        def word(label: str) -> str:              # "Hysteresis" -> "hysteresis"; "TRM vs field", "AC ..." kept
+            return label[:1].lower() + label[1:] if label[1:2].islower() else label
+        parts = [f"{word(VIEW_LABELS.get(m, m))} "
                  f"<b>{counts[m]:,}</b> {VIEW_UNITS.get(m, 'experiments' if m in EXPERIMENT_VIEWS else 'specimens')}"
                  for m in modes if m != ALL]
         if not parts:
