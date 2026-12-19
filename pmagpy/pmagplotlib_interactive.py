@@ -40,9 +40,9 @@ import pandas as pd
 try:
     from bokeh import layouts
     from bokeh.events import Reset, Tap
-    from bokeh.models import (BasicTickFormatter, BoxAnnotation, BoxZoomTool, ColumnDataSource, CustomJS, FactorRange, HoverTool, Label,
-                              LabelSet, Legend, LegendItem, LogTicker, LogTickFormatter, NoOverlap, PanTool, ResetTool, SaveTool, Span,
-                              TapTool, Whisker, WheelZoomTool)
+    from bokeh.models import (BasicTickFormatter, BoxAnnotation, BoxZoomTool, ColumnDataSource, CustomJS, FactorRange, FixedTicker,
+                              HoverTool, Label, LabelSet, Legend, LegendItem, LogTicker, LogTickFormatter, NoOverlap,
+                              NumeralTickFormatter, PanTool, ResetTool, SaveTool, Span, TapTool, Whisker, WheelZoomTool)
     from bokeh.plotting import figure
 except ImportError as err:
     raise ImportError("bokeh is required for interactive plotting. Install it with: pip install bokeh") from err
@@ -2648,6 +2648,11 @@ def day_figure(points: pd.DataFrame, selected: Optional[str] = None, width: int 
                  x_axis_label="Bcr/Bc", y_axis_label="Mr/Ms", tools="tap,pan,wheel_zoom,box_zoom,reset,save",
                  width=width, height=height)
     style_figure(fig)
+    # the ticks of rockmag.plot_day, as plain numbers
+    fig.xaxis.ticker = FixedTicker(ticks=[1, 2, 5, 10, 20, 50, 100])
+    fig.yaxis.ticker = FixedTicker(ticks=[0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1])
+    for axis in (fig.xaxis, fig.yaxis):
+        axis.formatter = NumeralTickFormatter(format="0.[00]")
     line = dict(line_color="#6b7280", line_width=0.8)
     for y in (0.05, 0.5):
         fig.add_layout(Span(location=y, dimension="width", **line))
@@ -2684,6 +2689,40 @@ def day_figure(points: pd.DataFrame, selected: Optional[str] = None, width: int 
     fig.legend.spacing = 0
     fig.legend.padding = 4
     bold_legend_swatches(fig, width=2)
+    return fig
+
+
+def neel_figure(points: pd.DataFrame, selected: Optional[str] = None, width: int = 520, height: int = 460):
+    """The squareness–coercivity (Néel) plot: Mr/Ms against Bc, as ``rockmag.plot_neel`` draws it.
+
+    Every loop with Mr/Ms and Bc is on it (no Bcr needed); a dashed line marks Mr/Ms = 0.5, the
+    value for non-interacting uniaxial single-domain grains. Tapping and ringing a point work as on
+    :func:`day_figure` (``fig.select_one('day_points')``, :func:`ring_day_point`).
+
+    Args:
+        points: one row per loop with ``label``, ``Bc_mT`` and ``Mr_Ms``.
+        selected: the label of the point to ring (the loop on show).
+    Returns:
+        A Bokeh figure.
+    """
+    data = points[["label", "Bc_mT", "Mr_Ms"]].dropna()
+    top = max(0.6, 1.1 * float(data["Mr_Ms"].max())) if len(data) else 0.6
+    right = 1.1 * float(data["Bc_mT"].max()) if len(data) else 50.0
+    fig = figure(title="Néel plot (squareness–coercivity)", x_range=(0, right), y_range=(0, top),
+                 x_axis_label="Bc (mT)", y_axis_label="Mr/Ms", tools="tap,pan,wheel_zoom,box_zoom,reset,save",
+                 width=width, height=height)
+    style_figure(fig)
+    fig.add_layout(Span(location=0.5, dimension="width", line_color="#6b7280", line_width=0.8, line_dash="dashed"))
+    fig.add_layout(Label(x=0, y=0.5, x_offset=6, y_offset=4, text="Mr/Ms = 0.5 (uniaxial SD)", text_font_size="9pt",
+                         text_color="#4b5563"))
+    src = ColumnDataSource(dict(x=data["Bc_mT"].to_numpy(float), y=data["Mr_Ms"].to_numpy(float),
+                                label=data["label"].astype(str).to_numpy()))
+    r = fig.scatter("x", "y", source=src, size=9, color=DAY_POINT_COLOR, line_color="#2b2b2b", name="day_points",
+                    nonselection_alpha=1.0, selection_line_color="#111111")
+    fig.add_tools(HoverTool(renderers=[r], tooltips=[("", "@label"), ("Bc", "@x{0.0} mT"), ("Mr/Ms", "@y{0.000}")]))
+    ring = ColumnDataSource(dict(x=[], y=[]), name="day_ring")
+    fig.scatter("x", "y", source=ring, marker="circle", size=18, fill_color=None, line_color="#111111", line_width=2)
+    ring_day_point(fig, selected)
     return fig
 
 

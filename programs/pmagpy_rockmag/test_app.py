@@ -474,6 +474,11 @@ class TestHysteresisView:
         assert row["Ms_nonlinear"] == pytest.approx(loop.results["Ms_nonlinear"])
         assert set(loops["Ms_fit"]) <= {"linear", "approach to sat.", ""}
         assert "Ms_fit=r['hf_fit']" in study.code.text and "Ms_nonlinear=r['Ms_nonlinear']" in study.code.text
+        # the Néel plot needs no Bcr: every loop is on it, and the script draws it with core's plot_neel
+        day_points = len(study.figure.select_one({"name": "day_points"}).data_source.data["x"])
+        study.plot_kind.value = "neel"
+        assert len(study.figure.select_one({"name": "day_points"}).data_source.data["x"]) == len(loops) > day_points
+        assert "rmag.plot_neel(neel['Mr'], neel['Ms'], neel['Bc'])" in study.code.text
 
     def test_the_controls_are_the_functions_arguments(self, ecmb):
         view = HysteresisView(ecmb)
@@ -1004,10 +1009,11 @@ class TestApp:
 
     def test_the_body_has_the_index_and_the_views(self, session):
         body = app.build_body(session)
-        assert list(body.views) == ["mpms_dc", "mpms_ac", "chi_t", "curie", "hys", "bcr", "unmix", "forc",
-                                    "curves", "verwey", "goethite", "hys_study", "irm"]
+        assert list(body.views) == ["mpms_dc", "mpms_ac", "thermo", "hysteresis", "backfield", "forc",
+                                    "curves", "verwey", "goethite", "chi_t", "curie", "hys", "hys_study", "bcr",
+                                    "unmix", "irm"]
         assert [name for name, _ in zip(body.tabs._names, body.tabs)] == [
-            "MPMS DC", "AC susceptibility", "Thermomagnetic", "Curie", "Hysteresis", "Backfield · IRM", "Unmixing", "FORC"]
+            "MPMS DC", "AC susceptibility", "Thermomagnetic", "Hysteresis", "Backfield · IRM", "FORC"]
         assert body.views["verwey"].specimen.value == body.views["curves"].specimen.value
         # the tabs of experiments the data does not have are greyed out
         present = app.present_types(session)

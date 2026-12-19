@@ -11,9 +11,11 @@ notebook — straight from a measurements DataFrame::
 """
 from __future__ import annotations
 
+import html
 import importlib.util
 import os
 import sys
+import traceback
 import warnings
 from typing import Optional
 
@@ -46,6 +48,8 @@ MPMS_DC_SERIES = (("fc_data", "FC"), ("zfc_data", "ZFC"), ("rtsirm_cool_data", "
 
 #: what a view keeps of the window under its plots: the save button and "Show code"
 ROOM_BELOW = 100
+#: a choice of plot above a plot (Day or Néel)
+PLOT_CHOICE_HEIGHT = 40
 #: margins of a Bokeh or Matplotlib pane, left and right together
 PANE_MARGINS = 24
 
@@ -721,7 +725,8 @@ class ThermomagView(FitsRoom):
                                                      **CHOICE, margin=(24, 5, 0, 10))
         self.smooth_window = pn.widgets.IntSlider(name="smoothing window (degrees)", start=0, end=50, step=1, value=0,
                                                   width=170)
-        self.remove_holder = pn.widgets.Checkbox(name="subtract holder", value=True, width=130, margin=(28, 5, 0, 10))
+        self.remove_holder = pn.widgets.Checkbox(name="subtract branch minimum (holder)", value=True, width=230,
+                                                 margin=(28, 5, 0, 10))
         self.code = code.CodePane()
         self.figure = None
         self._quiet = False                                      # widgets being set by adopt(): hold the refresh
@@ -765,9 +770,13 @@ class ThermomagView(FitsRoom):
             self.refresh()
 
     def adopt(self, experiment) -> None:
-        """Defaults that follow the run: kelvin for a low-temperature (MPMS) one, °C for a furnace one."""
+        """Defaults that follow the run: kelvin for a low-temperature (MPMS) one, °C for a furnace one; the branch
+        minimum is subtracted as the holder's signal only from a furnace run, which passes the Curie temperature
+        (a low-temperature run's minimum is the sample's own magnetization)."""
         temps = experiment["meas_temp"].dropna() if "meas_temp" in experiment else []
-        self.temp_unit.value = "K" if len(temps) and temps.max() < self.LOW_TEMPERATURE else "C"
+        low = bool(len(temps)) and temps.max() < self.LOW_TEMPERATURE
+        self.temp_unit.value = "K" if low else "C"
+        self.remove_holder.value = not low
 
     def _follow_session(self, event) -> None:
         exps = self._experiments()
@@ -1143,6 +1152,100 @@ class Stepper:
         return [self.prev_btn, self.next_btn]
 
 
+class FailedView:
+    """What stands in for a view that could not be built: the error, in its place, and the rest of the page working."""
+
+    def __init__(self, label: str, exc: BaseException):
+        self.label, self.exc = label, exc
+        traceback.print_exception(type(exc), exc, exc.__traceback__)     # the whole story on the server's console
+        self.views = {}
+
+    def panel(self) -> pn.pane.HTML:
+        return pn.pane.HTML(f'<div style="color:#b91c1c;margin:12px 10px">The {html.escape(self.label)} view could '
+                            f'not be built for this study: {html.escape(type(self.exc).__name__)}: '
+                            f'{html.escape(str(self.exc))}</div>', sizing_mode="stretch_width")
+
+
+def build_view(label: str, make):
+    """``make()``, or a :class:`FailedView` saying why it failed: one view's error does not take the page down."""
+    try:
+        return make()
+    except Exception as exc:                          # any failure is shown in the view's place and logged in full
+        return FailedView(label, exc)
+
+
+class ChoiceTab:
+    """A tab for one kind of experiment: its curves and the analyses of them, chosen in a bar above the plots.
+
+    Subclasses list ``CHOICES`` (key, label) and make the views; :meth:`available` says which of them the data
+    has, and the bar offers those only (none when there is one). The ← → keys step the experiments of the view on
+    show when it has a :class:`Stepper`.
+    """
+
+    CHOICES: tuple = ()
+
+    def __init__(self, session, views: dict):
+        self.s = as_session(session)
+        self.views = views
+        self.panels = {}
+        for key, label in self.CHOICES:
+            try:
+                self.panels[key] = views[key].panel()
+            except Exception as exc:                  # shown in the view's place, logged in full
+                views[key] = FailedView(label, exc)
+                self.panels[key] = views[key].panel()
+        first = self.CHOICES[0][0]
+        self.choice = pn.widgets.RadioButtonGroup(options={label: key for key, label in self.CHOICES}, value=first,
+                                                  margin=(6, 10, 4, 10), sizing_mode="fixed", **CHOICE)
+        self.area = pn.Column(self.panels[first], sizing_mode="stretch_width", margin=0)
+        self.hotkeys = Hotkeys(self._on_key, keys=["ArrowLeft", "ArrowRight"])
+        self.choice.param.watch(self._on_choice, "value")
+        self.s.param.watch(lambda e: self.follow_data(), "directory")
+        self.follow_data()
+
+    @property
+    def stepper(self) -> Optional[Stepper]:
+        return getattr(self.views[self.choice.value], "stepper", None)
+
+    def _on_key(self, key: str) -> None:
+        if self.stepper is not None:
+            self.stepper.on_key(key)
+
+    def available(self) -> list:
+        """The keys of the views the data has something for, in the bar's order."""
+        return [key for key, _ in self.CHOICES]
+
+    def follow_data(self) -> None:
+        keys = self.available() or [self.CHOICES[0][0]]
+        self.choice.options = {label: key for key, label in self.CHOICES if key in keys}
+        self.choice.visible = len(keys) > 1
+        if self.choice.value not in keys:
+            self.choice.value = keys[0]
+
+    def _on_choice(self, event) -> None:
+        with LayoutHold.batch():
+            self.shown(event.old, event.new)
+            self.area.objects = [self.panels[event.new]]
+
+    def shown(self, old: str, new: str) -> None:
+        """What changes when the view on show changes from ``old`` to ``new`` (before it is put on the page)."""
+
+    def follow_experiment(self, old: str, new: str) -> None:
+        """Show the experiment the other view showed, when the new one offers it."""
+        source, target = self.views.get(old), self.views.get(new)
+        picker = getattr(target, "experiment", None)
+        value = getattr(getattr(source, "experiment", None), "value", None)
+        if picker is not None and value is not None and value in self._values(picker) and picker.value != value:
+            picker.value = value
+
+    @staticmethod
+    def _values(picker) -> list:
+        return list(picker.options.values()) if isinstance(picker.options, dict) else list(picker.options)
+
+    def panel(self) -> pn.Column:
+        return pn.Column(self.choice, self.area, self.hotkeys, sizing_mode="stretch_width")
+
+
 class HysteresisView(FitsRoom):
     """One hysteresis loop through the IRM decision tree: ``rockmag.process_hyst_loop``.
 
@@ -1418,10 +1521,12 @@ class HysteresisStudyView(FitsRoom):
     """
 
     TYPE = "hys"
-    COLUMNS = (("specimen", "specimen"), ("Ms", "Ms"), ("Ms_fit", "Ms from"), ("Ms_linear", "Ms linear"),
-               ("Ms_nonlinear", "Ms approach to sat."), ("Mr", "Mr"), ("Mr_Ms", "Mr/Ms"), ("Bc_mT", "Bc (mT)"),
-               ("Bcr_mT", "Bcr (mT)"), ("Bcr_Bc", "Bcr/Bc"), ("Brh_mT", "Brh (mT)"), ("chi_HF", "χHF"),
-               ("Q", "Q"), ("state", "loop"))
+    COLUMNS = (("specimen", "specimen"), ("Mr_Ms", "Mr/Ms"), ("Bcr_Bc", "Bcr/Bc"), ("Bc_mT", "Bc (mT)"),
+               ("Bcr_mT", "Bcr (mT)"), ("Brh_mT", "Brh (mT)"), ("Ms", "Ms"), ("Mr", "Mr"), ("chi_HF", "χHF"),
+               ("Q", "Q"), ("state", "loop"), ("Ms_fit", "Ms from"), ("Ms_linear", "Ms linear"),
+               ("Ms_nonlinear", "Ms approach to sat."))
+    """The table's columns: the ratios of the plots first, then the parameters, then how M<sub>s</sub> was found."""
+    PLOTS = {"Day plot": "day", "Néel plot": "neel"}
 
     def __init__(self, session, loop_view: "HysteresisView"):
         self.s = as_session(session)
@@ -1432,6 +1537,7 @@ class HysteresisStudyView(FitsRoom):
                                           titles=dict(self.COLUMNS), frozen_columns=["specimen"],
                                           margin=(5, 10, 5, 0))
         self.plot = pn.pane.Bokeh(margin=(5, 0, 5, 10))
+        self.plot_kind = pn.widgets.RadioButtonGroup(options=self.PLOTS, value="day", margin=(0, 0, 0, 10), **CHOICE)
         self.code = code.CodePane()
         self.figure = None
         self.loops: Optional[pd.DataFrame] = None         # one row per loop, as tabulated
@@ -1440,6 +1546,7 @@ class HysteresisStudyView(FitsRoom):
         self._quiet = False
         self._make_room()
         self.table.param.watch(self._on_row, "selection")
+        self.plot_kind.param.watch(lambda e: self.loops is not None and self._draw(), "value")
         self.s.param.watch(lambda e: self._forget(), "directory")
         self.s.param.watch(lambda e: self._follow(), "specimen")
 
@@ -1548,36 +1655,57 @@ class HysteresisStudyView(FitsRoom):
             self._select_current()
         finally:
             self._quiet = False
-        on_day = loops.dropna(subset=["Mr_Ms", "Bcr_Bc"])
-        missing = len(loops) - len(on_day)
+        self._draw()
+
+    def _draw(self) -> None:
+        """The summary, the plot chosen and its script, for the loops tabulated."""
+        loops = self.loops
+        day = self.plot_kind.value == "day"
+        on_plot = loops.dropna(subset=["Mr_Ms", "Bcr_Bc"] if day else ["Mr_Ms", "Bc_mT"])
+        missing = len(loops) - len(on_plot)
         options = self.loop_view.options()
         options.pop("fit_linear_loop", None)
         said = ", ".join(f"{k}={v}" for k, v in options.items()) or "the function's defaults"
-        self.summary.object = kpi([("loops", len(loops)), ("on the Day plot", len(on_day))]) + muted(
+        name = "Day plot" if day else "Néel plot"
+        if not missing:
+            left_out = ""
+        elif day:
+            left_out = (f" — {plural(missing, 'loop')} without one (or without M<sub>r</sub>/M<sub>s</sub>) not on the "
+                        "Day plot; the Néel plot needs no B<sub>cr</sub>")
+        else:
+            left_out = f" — {plural(missing, 'loop')} without M<sub>r</sub>/M<sub>s</sub> or B<sub>c</sub> not on the plot"
+        self.summary.object = kpi([("loops", len(loops)), (f"on the {name}", len(on_plot))]) + muted(
             f"each loop processed with process_hyst_loop ({said}). Ms is the approach-to-saturation fit where the "
             "high field is not linear (Jackson & Solheid, 2010), else the linear high-field fit ('Ms from'); both "
-            "estimates are listed. B<sub>cr</sub> from the specimen's backfield "
-            "curve" + (f" — {plural(missing, 'loop')} without one (or without M<sub>r</sub>/M<sub>s</sub>) "
-                       "not on the Day plot" if missing else "") + ". Pick a row or a point to show the loop; "
-            "← → step through the loops")
-        self.show(self.day_figure())
+            "estimates are listed. B<sub>cr</sub> from the specimen's backfield curve" + left_out
+            + ". Pick a row or a point to show the loop; ← → step through the loops")
+        self.show(self.day_figure() if day else self.neel_figure())
         self._emit(options)
 
-    def day_figure(self):
-        points = self.loops.assign(label=[f"{s} · {e}" for s, e in zip(self.loops["specimen"], self.loops["experiment"])])
-        fig = pmagplotlib_i.day_figure(points, selected=self._current_label())
+    def _points(self) -> pd.DataFrame:
+        return self.loops.assign(label=[f"{s} · {e}" for s, e in zip(self.loops["specimen"], self.loops["experiment"])])
+
+    def _pickable(self, fig):
         source = fig.select_one({"name": "day_points"}).data_source
         source.selected.on_change("indices", lambda attr, old, new: self._on_point(source, new))
         return fig
 
+    def day_figure(self):
+        return self._pickable(pmagplotlib_i.day_figure(self._points(), selected=self._current_label()))
+
+    def neel_figure(self):
+        return self._pickable(pmagplotlib_i.neel_figure(self._points(), selected=self._current_label()))
+
     def fit(self, figure, width: int, height: int) -> None:
-        """The Day plot square beside the table, which takes the rest of the width and the room's height."""
-        side = fit_square(min(width * 0.45, width - 560), height, least=320)
+        """The plot square beside the table (under the Day / Néel choice), the table the rest of the width and the
+        room's height."""
+        side = fit_square(min(width * 0.45, width - 560), height - PLOT_CHOICE_HEIGHT, least=320)
         size_bokeh(figure, int(side), int(side))
         self.table.height = int(max(260, height))
 
     def _emit(self, options: dict) -> None:
-        """The script: every loop through ``process_hyst_loop``, and the Day plot of core PmagPy (``rmag.plot_day``)."""
+        """The script: every loop through ``process_hyst_loop``, and the Day or Néel plot of core PmagPy
+        (``rmag.plot_day``, ``rmag.plot_neel``)."""
         extra = "".join(f", {k}={v!r}" for k, v in options.items())
         bcr = {spec: Bcr for spec, (Bcr, _) in self.backfield_bcr().items()}
         lines = preamble(self.s, imports=("import pandas as pd",)) + [
@@ -1597,9 +1725,11 @@ class HysteresisStudyView(FitsRoom):
             "# Bcr (T) of each specimen's backfield curve, from process_backfield_data as the app found it",
             code.assign("bcr", repr(bcr)),
             "loops['Bcr'] = loops['specimen'].map(bcr)",
-            "day = loops.dropna(subset=['Bcr', 'Mr', 'Ms', 'Bc'])",
-            "rmag.plot_day(day['Mr'], day['Ms'], day['Bcr'], day['Bc'])",
-        ]
+        ] + (["day = loops.dropna(subset=['Bcr', 'Mr', 'Ms', 'Bc'])",
+              "rmag.plot_day(day['Mr'], day['Ms'], day['Bcr'], day['Bc'])"]
+             if self.plot_kind.value == "day" else
+             ["neel = loops.dropna(subset=['Mr', 'Ms', 'Bc'])",
+              "rmag.plot_neel(neel['Mr'], neel['Ms'], neel['Bc'])"])
         self.code.set(lines)
 
     # ----- picking a loop ----------------------------------------------------------
@@ -1638,41 +1768,40 @@ class HysteresisStudyView(FitsRoom):
             self.loop_view.experiment.value = experiment
 
     def panel(self) -> pn.Column:
-        return pn.Column(self.summary, self.room, pn.Row(self.table, self.plot, sizing_mode="stretch_width"),
+        return pn.Column(self.summary, self.room,
+                         pn.Row(self.table, pn.Column(self.plot_kind, self.plot, margin=0), sizing_mode="stretch_width"),
                          self.code.panel(), sizing_mode="stretch_width")
 
 
-class HysteresisTab:
-    """The Hysteresis tab: one loop at a time, or every loop of the study with the Day plot, chosen above."""
+class HysteresisTab(ChoiceTab):
+    """The Hysteresis tab: one loop at a time, or every loop of the study with the Day plot."""
 
-    CHOICES = (("hys", "One loop"), ("hys_study", "All loops · Day plot"))
+    CHOICES = (("hys", "One loop"), ("hys_study", "All loops · Day and Néel plots"))
 
     def __init__(self, session):
-        loop = HysteresisView(session)
-        self.views = {"hys": loop, "hys_study": HysteresisStudyView(session, loop)}
-        self.panels = {key: view.panel() for key, view in self.views.items()}
-        self.choice = pn.widgets.RadioButtonGroup(options={label: key for key, label in self.CHOICES}, value="hys",
-                                                  margin=(6, 10, 4, 10), **CHOICE)
-        self.area = pn.Column(self.panels["hys"], sizing_mode="stretch_width", margin=0)
-        self.hotkeys = Hotkeys(lambda key: loop.stepper.on_key(key), keys=["ArrowLeft", "ArrowRight"])
-        self.choice.param.watch(self._on_choice, "value")
+        loop = build_view("hysteresis loop", lambda: HysteresisView(session))
+        views = {"hys": loop}
+        views["hys_study"] = build_view("hysteresis study", lambda: HysteresisStudyView(session, loop))
+        super().__init__(session, views)
         study = self.views["hys_study"]
-        # the study's table and Day plot follow the options of the one-loop view
-        for w in (loop.centering, loop.nl_fit):
-            w.param.watch(lambda e: study.refresh() if self.choice.value == "hys_study" else study._forget(), "value")
+        if isinstance(loop, HysteresisView) and isinstance(study, HysteresisStudyView):
+            # the study's table and Day plot follow the options of the one-loop view
+            for w in (loop.centering, loop.nl_fit):
+                w.param.watch(lambda e: study.refresh() if self.choice.value == "hys_study" else study._forget(),
+                              "value")
 
     @property
-    def stepper(self) -> Stepper:
-        return self.views["hys"].stepper
+    def stepper(self) -> Optional[Stepper]:
+        """The loops' stepper, in either view (the study view rings the loop it steps to)."""
+        return getattr(self.views["hys"], "stepper", None)
 
-    def _on_choice(self, event) -> None:
-        with LayoutHold.batch():
-            self.area.objects = [self.panels[event.new]]
-            if event.new == "hys_study":
-                self.views["hys_study"].refresh()
+    def follow_data(self) -> None:
+        super().follow_data()
+        self.choice.visible = True                    # the study view is there for one loop too
 
-    def panel(self) -> pn.Column:
-        return pn.Column(self.choice, self.area, self.hotkeys, sizing_mode="stretch_width")
+    def shown(self, old: str, new: str) -> None:
+        if new == "hys_study" and isinstance(self.views[new], HysteresisStudyView):
+            self.views[new].refresh()
 
 
 # ----------------------------------------------------------------------------- backfield
@@ -1996,40 +2125,6 @@ class IrmView(FitsRoom):
                          self.plot, self.code.panel(), sizing_mode="stretch_width")
 
 
-class BackfieldTab:
-    """The Backfield tab: backfield curves (LP-BCR-*, LP-IRM-DCD), or IRM curves (LP-IRM acquisition, LP-IRM-AFD AF
-    demagnetization of an IRM), chosen above the plots. A study with IRM curves only opens on them."""
-
-    CHOICES = (("bcr", "Backfield curves"), ("irm", "IRM curves"))
-
-    def __init__(self, session):
-        self.s = as_session(session)
-        self.views = {"bcr": BackfieldView(session), "irm": IrmView(session)}
-        self.panels = {key: view.panel() for key, view in self.views.items()}
-        self.choice = pn.widgets.RadioButtonGroup(options={label: key for key, label in self.CHOICES}, value="bcr",
-                                                  margin=(6, 10, 4, 10), **CHOICE)
-        self.area = pn.Column(self.panels["bcr"], sizing_mode="stretch_width", margin=0)
-        self.hotkeys = Hotkeys(lambda key: self.views[self.choice.value].stepper.on_key(key),
-                               keys=["ArrowLeft", "ArrowRight"])
-        self.choice.param.watch(lambda e: setattr(self.area, "objects", [self.panels[e.new]]), "value")
-        self.s.param.watch(lambda e: self.follow_data(), "directory")
-        self.follow_data()
-
-    @property
-    def stepper(self) -> Stepper:
-        return self.views[self.choice.value].stepper
-
-    def follow_data(self) -> None:
-        """Offer only the curves the data has; open on backfield curves when there are any."""
-        has = {key: bool(len(self.s.experiments[self.s.experiments["type"].isin(types)]))
-               for key, types in (("bcr", ("bcr",)), ("irm", IrmView.TYPES))}
-        self.choice.visible = has["bcr"] and has["irm"]
-        self.choice.value = "bcr" if has["bcr"] or not has["irm"] else "irm"
-
-    def panel(self) -> pn.Column:
-        return pn.Column(self.choice, self.area, self.hotkeys, sizing_mode="stretch_width")
-
-
 UNMIX_METHODS = {"spectrum": "spectrum (dM/dlog B)", "curve": "curve (cumulative)", "maxunmix": "MAX UnMix (bootstrap)",
                  "bayes": "Bayesian (nested sampling)"}
 """The built-in ``unmix_coercivity`` methods with the labels the view shows; Bayes needs dynesty."""
@@ -2175,14 +2270,41 @@ class UnmixingView(FitsRoom, BackfieldBase):
                          f"(residual reduced by each added component — {gains})")
         return html + muted(" · ".join(notes[:3])) + ("".join(muted(n) for n in notes[3:]))
 
+    def controls(self) -> pn.Row:
+        """The experiment and the unmixing's own arguments: the fit is of the measured curve, so the backfield
+        view's smoothing has no part in it."""
+        return pn.FlexBox(self.experiment, *self.stepper.buttons(), self.drop_first, self.method, self.n_components,
+                          self.vary_skew, self.select_btn)
+
     def panel(self) -> pn.Column:
-        return pn.Column(self.controls(), pn.FlexBox(self.method, self.n_components, self.vary_skew, self.select_btn),
-                         self.table, self.room, self.plot, self.save.panel(), self.code.panel(),
+        return pn.Column(self.controls(), self.table, self.room, self.plot, self.save.panel(), self.code.panel(),
                          sizing_mode="stretch_width")
 
     def fit(self, figure, width: int, height: int) -> None:
         """The data and components over the residuals, as wide as the pane; no taller than 0.8 of the width."""
         fit_matplotlib(self.plot, figure, width, max(320, min(height, int(0.8 * width))))
+
+
+class BackfieldTab(ChoiceTab):
+    """The Backfield tab: backfield curves (LP-BCR-*, LP-IRM-DCD) with B<sub>cr</sub>, their coercivity unmixing, and
+    IRM curves (LP-IRM acquisition, LP-IRM-AFD AF demagnetization of an IRM). A study with IRM curves only opens
+    on them; the unmixing opens on the curve the backfield view shows, and the other way round."""
+
+    CHOICES = (("bcr", "Backfield curves"), ("unmix", "Coercivity unmixing"), ("irm", "IRM curves"))
+
+    def __init__(self, session):
+        super().__init__(session, {"bcr": build_view("backfield", lambda: BackfieldView(session)),
+                                   "unmix": build_view("unmixing", lambda: UnmixingView(session)),
+                                   "irm": build_view("IRM", lambda: IrmView(session))})
+
+    def available(self) -> list:
+        exps = self.s.experiments
+        has_bcr = bool(len(exps[exps["type"] == "bcr"]))
+        has_irm = bool(len(exps[exps["type"].isin(IrmView.TYPES)]))
+        return ["bcr", "unmix"] * has_bcr + ["irm"] * has_irm
+
+    def shown(self, old: str, new: str) -> None:
+        self.follow_experiment(old, new)
 
 
 # ----------------------------------------------------------------------------- FORC
@@ -2449,31 +2571,38 @@ class ForcView(FitsRoom):
 
 
 # ----------------------------------------------------------------------------- the set of views
-class MpmsDcTab:
-    """The MPMS DC tab: the FC / ZFC / RTSIRM curves, and the Verwey transition and goethite analyses of
-    them, chosen above the plots (one tab for one kind of experiment)."""
+class MpmsDcTab(ChoiceTab):
+    """The MPMS DC tab: the FC / ZFC / RTSIRM curves, and the Verwey transition and goethite analyses of them."""
 
-    CHOICES = (("curves", "FC / ZFC / RTSIRM curves", MpmsDcView), ("verwey", "Verwey transition", VerweyView),
-               ("goethite", "Goethite", GoethiteView))
+    CHOICES = (("curves", "FC / ZFC / RTSIRM curves"), ("verwey", "Verwey transition"), ("goethite", "Goethite"))
 
     def __init__(self, session):
-        self.views = {key: cls(session) for key, _, cls in self.CHOICES}
-        self.panels = {key: view.panel() for key, view in self.views.items()}
-        self.choice = pn.widgets.RadioButtonGroup(options={label: key for key, label, _ in self.CHOICES}, value="curves",
-                                                  margin=(6, 10, 4, 10), **CHOICE)
-        self.area = pn.Column(self.panels["curves"], sizing_mode="stretch_width", margin=0)
-        self.choice.param.watch(lambda e: setattr(self.area, "objects", [self.panels[e.new]]), "value")
+        super().__init__(session, {"curves": build_view("MPMS DC curves", lambda: MpmsDcView(session)),
+                                   "verwey": build_view("Verwey", lambda: VerweyView(session)),
+                                   "goethite": build_view("goethite", lambda: GoethiteView(session))})
 
-    def panel(self) -> pn.Column:
-        return pn.Column(self.choice, self.area, sizing_mode="stretch_width")
+
+class ThermomagTab(ChoiceTab):
+    """The Thermomagnetic tab: χ(T) and in-field M(T) curves, and the Curie temperature estimated from them; the
+    estimate opens on the run the curves show, and the other way round."""
+
+    CHOICES = (("chi_t", "Curves"), ("curie", "Curie temperature"))
+
+    def __init__(self, session):
+        super().__init__(session, {"chi_t": build_view("thermomagnetic curves", lambda: ChiTView(session)),
+                                   "curie": build_view("Curie temperature", lambda: CurieView(session))})
+
+    def shown(self, old: str, new: str) -> None:
+        self.follow_experiment(old, new)
 
 
 # (no χ in a tab's name: the tabs are set in capitals, and a capital χ reads as an X)
 TABS = (("mpms_dc", "MPMS DC", MpmsDcTab, ("mpms_dc",)),
         ("mpms_ac", "AC susceptibility", AcSusceptibilityView, ("mpms_ac",)),
-        ("chi_t", "Thermomagnetic", ChiTView, THERMOMAG_TYPES), ("curie", "Curie", CurieView, THERMOMAG_TYPES),
-        ("hys", "Hysteresis", HysteresisTab, ("hys",)),
-        ("bcr", "Backfield · IRM", BackfieldTab, ("bcr", "irm", "irm_afd")),
-        ("unmix", "Unmixing", UnmixingView, ("bcr",)), ("forc", "FORC", ForcView, ("forc",)))
-"""``(key, tab label, view class, the experiment types it shows)`` in tab order. A tab whose types are not in the
-data is greyed out. Experiment types without a view are listed in the index only."""
+        ("thermo", "Thermomagnetic", ThermomagTab, THERMOMAG_TYPES),
+        ("hysteresis", "Hysteresis", HysteresisTab, ("hys",)),
+        ("backfield", "Backfield · IRM", BackfieldTab, ("bcr", "irm", "irm_afd")),
+        ("forc", "FORC", ForcView, ("forc",)))
+"""``(key, tab label, view class, the experiment types it shows)`` in tab order: one tab per kind of experiment, the
+analyses of it chosen inside the tab. A tab whose types are not in the data is greyed out. Experiment types without
+a view are listed in the index only."""
