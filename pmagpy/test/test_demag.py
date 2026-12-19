@@ -1590,3 +1590,155 @@ class TestPoleSites:
         del old["pole_sites"]
         again.components_from_json(json.dumps(old))
         assert again.pole_choices == {}
+
+
+class TestExportOwnership:
+    """What an export may change in specimens.txt and the means tables (magic_project.plan_results):
+    a row goes only when the analyst changed or deleted what it stores, or chose to replace it."""
+
+    def _study(self, tmp_path, edit=None):
+        directory = _copy_study(DMAG_DIR, tmp_path / "dmag")
+        if edit is not None:
+            _edit_specimens(directory, edit)
+        data = DemagData.from_directory(directory)
+        data.load_components_from_specimens_table()
+        return directory, data
+
+    @staticmethod
+    def _lines(path):
+        """The lines of a table, without the empty cells a column added after them gives each row."""
+        with open(path, encoding="utf-8") as fh:
+            return [line.rstrip("\t") for line in fh.read().splitlines()]
+
+    def _write_all(self, data, out):
+        os.makedirs(out, exist_ok=True)
+        data.write_specimens(out)
+        for level in ("sample", "site", "location"):
+            data.write_means(level, out, coords=(COORD_GEOGRAPHIC, COORD_TILT))
+
+    def test_an_export_with_no_edits_changes_no_row(self, tmp_path):
+        directory, data = self._study(tmp_path)
+        out = str(tmp_path / "out")
+        self._write_all(data, out)
+        for table in ("specimens", "sites", "locations"):
+            before = self._lines(os.path.join(directory, f"{table}.txt"))
+            after = self._lines(os.path.join(out, f"{table}.txt"))
+            # every row as it was (new columns after its own); rows added only after them
+            assert all(a.startswith(b) for a, b in zip(after[2:len(before)], before[2:])), table
+            assert after[1].startswith(before[1]), table
+        sites_after = self._lines(os.path.join(out, "sites.txt"))
+        assert len(sites_after) == len(self._lines(os.path.join(directory, "sites.txt")))
+
+    def test_a_changed_fit_replaces_its_rows_in_place(self, tmp_path):
+        directory, data = self._study(tmp_path)
+        comp = next(c for c in data.components if c.specimen == "jm002a1")
+        comp.imax -= 1
+        out = str(tmp_path / "out")
+        data.write_specimens(out)
+        before, after = self._lines(os.path.join(directory, "specimens.txt")), \
+            self._lines(os.path.join(out, "specimens.txt"))
+        changed = [i for i, (a, b) in enumerate(zip(before, after)) if not a.startswith(b)]
+        assert changed == [1, 2, 3, 4] and len(after) == len(before)       # new columns; its three systems in place
+        written = pd.read_csv(os.path.join(out, "specimens.txt"), sep="\t", header=1, dtype=str)
+        mine = written[written["specimen"] == "jm002a1"]
+        assert (mine["software_packages"].str.contains("pmagpy_directions")).all() and len(mine) == 3
+
+    def test_a_deleted_fit_is_removed_and_its_specimen_keeps_a_valid_row(self, tmp_path):
+        directory, data = self._study(tmp_path)
+        data.remove_component(next(c for c in data.components if c.specimen == "jm002a1"))
+        out = str(tmp_path / "out")
+        data.write_specimens(out)
+        written = pd.read_csv(os.path.join(out, "specimens.txt"), sep="\t", header=1, dtype=str)
+        rows = written[written["specimen"] == "jm002a1"]
+        assert len(rows) == 1 and rows["dir_dec"].isna().all()
+        assert rows.iloc[0]["citations"] == "This study" and rows.iloc[0]["method_codes"] == "LP-DIR-AF"
+
+    def test_every_stored_fit_of_a_name_is_imported(self, tmp_path):
+        def edit(df):
+            extra = df[df["specimen"] == "jm002a1"].copy()
+            extra["meas_step_max"] = "0.08"
+            extra["result_quality"] = "b"
+            for values in extra.values:
+                df.loc[len(df)] = values
+        _, data = self._study(tmp_path, edit)
+        fits = sorted((c.name, c.quality) for c in data.components if c.specimen == "jm002a1")
+        assert fits == [("A", "g"), ("A (2)", "b")]
+        assert any("share a component name" in w and "jm002a1 A -> A (2)" in w for w in data.warnings)
+
+    def test_a_fit_is_bad_when_any_of_its_rows_says_so(self, tmp_path):
+        def edit(df):
+            df.loc[(df["specimen"] == "jm002a1") & (df["dir_tilt_correction"] == "0"), "result_quality"] = "b"
+        _, data = self._study(tmp_path, edit)
+        assert next(c for c in data.components if c.specimen == "jm002a1").quality == "b"
+
+    def test_stored_fits_that_cannot_be_refit_are_kept_and_averaged(self, tmp_path):
+        def edit(df):
+            df.loc[df["specimen"] == "jm002a1", ["meas_step_min", "meas_step_max"]] = ""
+        directory, data = self._study(tmp_path, edit)
+        assert not data.components_for("jm002a1")
+        assert any("cannot be refit here (no step bounds: 3)" in w for w in data.warnings)
+        mean = data.mean_directions("site", COORD_GEOGRAPHIC, "A", group="jm002").iloc[0]
+        assert "jm002a1" in mean["stored_specimens"].split(":") and "jm002a1" in mean["specimens"].split(":")
+        out = str(tmp_path / "out")
+        data.write_specimens(out)
+        written = pd.read_csv(os.path.join(out, "specimens.txt"), sep="\t", header=1, dtype=str)
+        assert written[written["specimen"] == "jm002a1"]["dir_dec"].notna().sum() == 3
+
+    def test_a_refit_that_differs_keeps_the_stored_values_until_chosen(self, tmp_path):
+        directory, data = self._study(tmp_path)
+        comp = next(c for c in data.components if c.specimen == "jm003h1")
+        assert comp.use_stored and "measured more than once" in comp.difference
+        assert data.uses_stored(comp, COORD_GEOGRAPHIC)
+        stored = comp.stored[COORD_GEOGRAPHIC]
+        assert data.fit_for_means(comp, COORD_GEOGRAPHIC).dir_dec == stored["dec"]
+        out = str(tmp_path / "out")
+        data.write_specimens(out)
+        [refits] = [g for g in data.last_plans["specimens"].groups() if g.name == "refits"]
+        assert "jm003h1" in set(refits.rows["name"]) and not refits.replace
+        assert self._lines(os.path.join(out, "specimens.txt")) == self._lines(os.path.join(directory, "specimens.txt"))
+        data.use_stored_values([comp], False)
+        data.write_specimens(out)
+        written = pd.read_csv(os.path.join(out, "specimens.txt"), sep="\t", header=1, dtype=str)
+        rows = written[written["specimen"] == "jm003h1"]
+        assert rows["software_packages"].str.contains("pmagpy_directions").all()
+        assert set(rows["dir_n_measurements"]) == {"11"}
+
+    def test_a_replaced_fit_leaves_the_other_results_of_its_row(self, tmp_path):
+        def edit(df):
+            df.loc[df["specimen"] == "jm002a1", "susc_chi_volume"] = "0.00030"
+        directory, data = self._study(tmp_path, edit)
+        next(c for c in data.components if c.specimen == "jm002a1").imax -= 1
+        out = str(tmp_path / "out")
+        data.write_specimens(out)
+        written = pd.read_csv(os.path.join(out, "specimens.txt"), sep="\t", header=1, dtype=str)
+        rows = written[written["specimen"] == "jm002a1"]
+        kept = rows[rows["susc_chi_volume"].notna()]
+        assert len(kept) == 1 and kept["dir_dec"].isna().all() and float(kept.iloc[0]["susc_chi_volume"]) == 3e-4
+        assert rows["dir_dec"].notna().sum() == 3
+
+    def test_published_means_are_replaced_only_when_chosen(self, tmp_path):
+        directory, data = self._study(tmp_path)
+        out = str(tmp_path / "out")
+        data.write_means("site", out, coords=(COORD_GEOGRAPHIC,))
+        [published] = [g for g in data.last_plans["sites"].groups() if g.name == "published"]
+        assert "jm002" in set(published.rows["name"])
+        assert self._lines(os.path.join(out, "sites.txt")) == self._lines(os.path.join(directory, "sites.txt"))
+        data.export_choices = {"published": True}
+        data.write_means("site", out, coords=(COORD_GEOGRAPHIC,))
+        written = pd.read_csv(os.path.join(out, "sites.txt"), sep="\t", header=1, dtype=str)
+        jm002 = written[(written["site"] == "jm002") & written["dir_dec"].notna()]
+        assert jm002["software_packages"].str.contains("pmagpy_directions").all()
+
+    def test_the_provenance_survives_the_autosave(self, tmp_path):
+        directory, data = self._study(tmp_path)
+        data.remove_component(next(c for c in data.components if c.specimen == "jm002a1"))
+        path = str(tmp_path / "session.json")
+        data.save_components(path)
+        again = DemagData.from_directory(directory)
+        again.load_components(path)
+        comp = next(c for c in again.components if c.specimen == "jm003h1")
+        assert comp.origin and comp.use_stored and comp.stored[COORD_GEOGRAPHIC]["rows"]
+        out = str(tmp_path / "out")
+        again.write_specimens(out)
+        written = pd.read_csv(os.path.join(out, "specimens.txt"), sep="\t", header=1, dtype=str)
+        assert written[written["specimen"] == "jm002a1"]["dir_dec"].isna().all()

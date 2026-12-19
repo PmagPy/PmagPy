@@ -2263,7 +2263,8 @@ class DemagData:
 
     @staticmethod
     def _app_code(code: str) -> bool:
-        return code.startswith(("DE-", "DA-DIR"))
+        # the interpretation, its coordinate transformation and the orientation it rests on
+        return code.startswith(("DE-", "DA-DIR", "SO-"))
 
     @staticmethod
     def _specimen_kind(df: pd.DataFrame) -> pd.Series:

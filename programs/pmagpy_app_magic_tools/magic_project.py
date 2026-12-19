@@ -649,16 +649,24 @@ def result_keys(df: pd.DataFrame, key: str, match=("component", "dir_tilt_correc
 
 
 def holds_other_results(df: pd.DataFrame, app_column: Callable[[str], bool]) -> pd.Series:
-    """Rows that hold a result outside the application's columns (an intensity, a susceptibility,
-    a hysteresis parameter, a field test ...)."""
+    """Rows that hold a result outside the application's columns: a number in a result column (an
+    intensity, a susceptibility, a hysteresis parameter, an anisotropy tensor ...) or a field test.
+
+    Qualifiers of a result (``int_corr``, units, step ranges, verdicts) are not results by themselves:
+    an ``int_corr`` 'u' left on a directional row by old software holds no intensity.
+    """
     mask = pd.Series(False, index=df.index)
-    shared = {"result_quality", "result_type", "result_name"}
     for c in df.columns:
-        if app_column(c) or c in shared:
+        if app_column(c) or c.startswith(("meas_", "treat_", "result_")) or c.endswith("_unit"):
             continue
-        if c.startswith(_RESULT_PREFIXES) or c in FIELD_TEST_COLUMNS:
-            values = df[c]
+        values = df[c]
+        if c in FIELD_TEST_COLUMNS or c in ("aniso_s", "aniso_v1", "aniso_v2", "aniso_v3"):
             mask |= values.notna() & (values.astype(str).str.strip() != "")
+        elif c.startswith(("int_", "vadm", "vdm", "pint", "padm", "pdm")):
+            if c in INTENSITY_VALUE_COLUMNS:
+                mask |= pd.to_numeric(values, errors="coerce").notna()
+        elif c.startswith(_RESULT_PREFIXES):
+            mask |= pd.to_numeric(values, errors="coerce").notna()
     return mask
 
 
