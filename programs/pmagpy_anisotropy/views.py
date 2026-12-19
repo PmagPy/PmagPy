@@ -36,6 +36,10 @@ from .session import ALL, APP, LEVELS, RECENT_FILE, Session, as_session, env
 
 MEAN_TABLES = {"site": "sites", "sample": "samples"}      # where a group mean is written
 
+#: the Hext ellipses of a group mean (pmag.aniso_group_statistics' hext_ellipse), as the selector shows them
+HEXT_ELLIPSE_OPTIONS = {"95% confidence of the mean": "mean", "dispersion of the tensors": "dispersion"}
+HEXT_ELLIPSE_LABELS = {"mean": "confidence of the mean", "dispersion": "dispersion"}
+
 WATCHED = ["version", "coordinates", "level", "group", "aniso_type"]   # session parameters every view follows
                                                                         # (version: the tables changed — load, reload)
 
@@ -109,6 +113,13 @@ def selection_lines(session: Session) -> list:
     if lines:
         lines.append("tensors = tensors.reset_index(drop=True)")
     return lines
+
+
+def _finite(value) -> bool:
+    try:
+        return bool(np.isfinite(float(value)))
+    except (TypeError, ValueError):
+        return False
 
 
 def _fmt(value, digits: int = 4) -> str:
@@ -305,6 +316,8 @@ class EigenvectorsView:
         self.s = as_session(session)
         # check boxes with widths: in a row that wraps, one without a width takes a line of its own
         self.hext = pn.widgets.Checkbox(name="Hext statistics", value=True, width=120)
+        # what a group's Hext ellipses and F tests are (pmag.aniso_group_statistics' hext_ellipse)
+        self.ellipse = pn.widgets.Select(name="Hext ellipses", options=HEXT_ELLIPSE_OPTIONS, value="mean", width=230)
         self.bootstrap = pn.widgets.Checkbox(name="bootstrap", value=False, width=90)
         self.parametric = pn.widgets.Checkbox(name="parametric", value=False, width=95)
         self.n_bootstraps = pn.widgets.IntSlider(name="bootstraps", start=100, end=5000, step=100, value=1000,
@@ -329,8 +342,8 @@ class EigenvectorsView:
         self.room = PlotRoom(room_below=ROOM_BELOW, least_height=300)
         self.room.on_size(lambda w, h: self.fit())
 
-        for w in (self.hext, self.bootstrap, self.parametric, self.cloud, self.compare, self.compare_dec,
-                  self.compare_inc, self.seed):
+        for w in (self.hext, self.ellipse, self.bootstrap, self.parametric, self.cloud, self.compare,
+                  self.compare_dec, self.compare_inc, self.seed):
             w.param.watch(lambda e: self.refresh(), "value")
         self.n_bootstraps.param.watch(lambda e: self.refresh(), "value_throttled")
         self.s.param.watch(lambda e: self.refresh(), WATCHED)
@@ -350,7 +363,10 @@ class EigenvectorsView:
 
     def statistics_options(self) -> dict:
         """``pmag.aniso_group_statistics``'s options, as the widgets set them."""
-        options = dict(hext=bool(self.hext.value), bootstrap=bool(self.bootstrap.value))
+        options = dict(hext=bool(self.hext.value))
+        if self.hext.value:
+            options["hext_ellipse"] = self.ellipse.value
+        options["bootstrap"] = bool(self.bootstrap.value)
         if self.bootstrap.value:
             options.update(parametric=bool(self.parametric.value), n_bootstraps=int(self.n_bootstraps.value),
                            random_seed=int(self.seed.value))
@@ -376,6 +392,7 @@ class EigenvectorsView:
                     and anisotropy.degrees_of_freedom(int(n), aniso_type) > 0:
                 stats["hext"] = anisotropy.specimen_hext(row["s"], float(sigma), int(n), aniso_type)
                 stats["specimen_hext"] = True
+                stats["n_measurements"] = int(n)
             return stats
         return None
 
@@ -393,6 +410,7 @@ class EigenvectorsView:
             self.parametric.visible = self.n_bootstraps.visible = self.seed.visible = self.cloud.visible = \
                 self.bootstrap.value
             self.compare_dec.visible = self.compare_inc.visible = self.compare.value
+            self.ellipse.visible = bool(self.hext.value) and stats is not None and stats["n"] >= 2
             self.fit()
             self._summarize(stats)
             self._emit(stats)
@@ -466,12 +484,16 @@ class EigenvectorsView:
             return
         items = [label, ("specimens", stats["n"]), ("P′", _fmt(stats["aniso_pp"], 3)), ("T", _fmt(stats["aniso_t"], 3))]
         h = stats.get("hext")
+        mean_region = h is not None and h.get("ellipse") == "mean"
         if h is not None:
-            items.append(("F", f"{_fmt(h['F'], 2)} (crit {h['F_crit']})"))
+            items.append(("F", f"{_fmt(h['F'], 2)} (crit {_fmt(h['F_crit'], 4)})" if _finite(h["F"])
+                          else "— (needs 6 specimens)"))
+            items.append(("Hext ellipses", HEXT_ELLIPSE_LABELS.get(h.get("ellipse"), "this specimen's scatter")))
         self.summary.object = kpi(items)
         head = ["axis", "τ", "dec", "inc"]
         if h is not None:
-            head += ["Hext ellipse semi-axes"]
+            head += ["95% region of the mean ζ / η" if mean_region else
+                     "Hext dispersion semi-axes" if h.get("ellipse") == "dispersion" else "Hext ellipse semi-axes"]
         boot = stats.get("bootstrap")
         if boot is not None:
             head += ["bootstrap ζ / η", "τ 95% bounds"]
@@ -480,7 +502,9 @@ class EigenvectorsView:
         pairs = {"v1": ("e12", "e13"), "v2": ("e23", "e12"), "v3": ("e13", "e23")}   # ellipse axes, as plot_ell
         for i, key in enumerate(("v1", "v2", "v3"), start=1):
             row = [f"V{i}", _fmt(stats[f"tau{i}"]), _fmt(stats[f"{key}_dec"], 1), _fmt(stats[f"{key}_inc"], 1)]
-            if h is not None:
+            if mean_region:
+                row += [f"{_fmt(h[f'{key}_zeta'], 1)}° / {_fmt(h[f'{key}_eta'], 1)}°"]
+            elif h is not None:
                 a, b = pairs[key]
                 row += [f"{_fmt(h[a], 1)}° / {_fmt(h[b], 1)}°"]
             if boot is not None:
@@ -490,16 +514,41 @@ class EigenvectorsView:
             rows.append(row)
         html = _table(head, rows)
         if h is not None:
-            source = "from this specimen's measurement scatter (σ, n)" if stats.get("specimen_hext") \
-                else f"from the scatter of {stats['n']} tensors (ν = {stats['nf']})"
-            ftests = (f"F = {_fmt(h['F'], 2)} (critical {h['F_crit']}) · F12 = {_fmt(h['F12'], 2)} · "
-                      f"F23 = {_fmt(h['F23'], 2)} (critical {h['F12_crit']})")
-            verdict = "anisotropic at 95%" if float(h["F"]) > float(h["F_crit"]) else "not distinguishable from isotropic at 95%"
+            n = stats["n"]
+            if stats.get("specimen_hext"):
+                source = "from this specimen's measurement scatter (σ, n)"
+                factor = float(h.get("sigma_factor", 1.0))
+                if abs(factor - 1) > 1e-9:
+                    source += (f", σ × {factor:.4f} for the element variance of its "
+                               f"{int(stats.get('n_measurements', 0)) or ''}-position design")
+            elif mean_region:
+                source = (f"of the mean of {n} tensors: 95% confidence regions from their covariance divided by N "
+                          f"and Hotelling's T² (ellipses and F12, F23 against F(2, {n - 2}); F against "
+                          f"F(5, N − 5), defined from 6 specimens)")
+            else:
+                source = (f"of the dispersion of {n} tensors (σ of the specimens, ν = {stats['nf']}, as aniso_magic): "
+                          f"the ellipses describe the scatter of the specimens, not the uncertainty of the mean")
+            f_text = f"F = {_fmt(h['F'], 2)} (critical {_fmt(h['F_crit'], 4)})" if _finite(h["F"]) else "F —"
+            ftests = (f"{f_text} · F12 = {_fmt(h['F12'], 2)} · F23 = {_fmt(h['F23'], 2)} "
+                      f"(critical {_fmt(h['F12_crit'], 4)})")
+            if not _finite(h["F"]):
+                verdict = "the whole-tensor F test needs at least 6 specimens"
+            elif float(h["F"]) > float(h["F_crit"]):
+                verdict = "anisotropic at 95%"
+            else:
+                verdict = "not distinguishable from isotropic at 95%"
             html += muted(f"Hext statistics {source}: {ftests} — {verdict}.")
+        elif self.hext.value and stats["n"] == 2 and stats.get("hext_ellipse") == "mean":
+            html += muted("A 95% confidence region of the mean needs at least three specimens; "
+                          "choose the dispersion ellipses to see the scatter of two.")
         if boot is not None:
             kind = "parametric" if boot["parametric"] else "non-parametric"
             html += muted(f"{kind} bootstrap of {boot['n_bootstraps']} draws (seed {self.seed.value}); ellipses are "
                           f"dashed on the net, eigenvalue bounds are the 95% quantiles of the distributions.")
+            if stats["n"] < 10:
+                html += muted(f"With {stats['n']} specimens the bootstrap ellipses under-cover: in simulations "
+                              "73–77% of groups of 6 and 82–86% of 10 contain the true axis in the nominal 95% "
+                              "ellipse.")
         self.table.object = html
 
     def _emit(self, stats: Optional[dict]) -> None:
@@ -533,7 +582,7 @@ class EigenvectorsView:
         self.code.set(lines)
 
     def panel(self) -> pn.Column:
-        widgets = (self.hext, self.bootstrap, self.parametric, self.n_bootstraps, self.seed, self.cloud,
+        widgets = (self.hext, self.ellipse, self.bootstrap, self.parametric, self.n_bootstraps, self.seed, self.cloud,
                    self.compare, self.compare_dec, self.compare_inc)
         for w in widgets:
             w.align = "end"                       # checkboxes sit on the baseline of the slider and inputs

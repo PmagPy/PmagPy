@@ -1095,6 +1095,10 @@ HYST_PARAMETERS = (("Ms", "M<sub>s</sub>", "mag"), ("Mr", "M<sub>r</sub>", "mag"
 HYST_QUALITY = (("Q", "Q"), ("Qf", "Q<sub>f</sub>"), ("FNL", "F<sub>NL</sub>"), ("FNL60", "F<sub>NL60</sub>"),
                 ("FNL70", "F<sub>NL70</sub>"), ("FNL80", "F<sub>NL80</sub>"), ("Fnl_lin", "F<sub>nl/lin</sub>"))
 """The Jackson & Solheid (2010) data-quality statistics, in the order shown."""
+MS_FIT_NAMES = {"linear": "linear high-field fit", "inverse_field": "approach-to-saturation fit"}
+"""How the one-loop view and the study table name the fit that gave M<sub>s</sub> (``results['hf_fit']``)."""
+MS_KEYS = ("hf_fit", "Ms", "Ms_linear", "linear_HF_cutoff", "Ms_nonlinear", "Ms_nonlinear_ci95")
+"""The results that say which fit gave M<sub>s</sub> and hold both estimates, as Show code lists them."""
 
 
 def magnetization_column(experiment) -> Optional[str]:
@@ -1260,6 +1264,8 @@ class HysteresisView(FitsRoom):
             code.assign("experiment", code.call("rmag.experiment_selection", code.Name("measurements"), self.experiment.value)),
             code.assign("results", code.call("rmag.process_hyst_loop", code.Name(f"experiment['{HYST_FIELD}']"),
                                              code.Name(f"experiment['{column}']"), self.s.specimen, **options)),
+            "# the fit that gave Ms (hf_fit), and both estimates: linear and approach-to-saturation",
+            f"ms = {{key: results[key] for key in {MS_KEYS!r}}}",
         ])
         self.offer_save(column)
 
@@ -1326,7 +1332,7 @@ class HysteresisView(FitsRoom):
         items = [(label, self._value(kind, r.get(name), unit)) for name, label, kind in HYST_PARAMETERS]
         if all(np.isfinite(r.get(k, np.nan)) for k in ("Mr", "Ms")) and r["Ms"]:
             items.insert(2, ("M<sub>r</sub>/M<sub>s</sub>", f"{r['Mr'] / r['Ms']:.3f}"))
-        html = kpi(items)
+        html = kpi(items) + self._ms_html(unit)
         if r["loop_is_linear"] and not self.fit_linear.value:
             html += muted("the loop is statistically linear (paramagnetic or diamagnetic material dominates): only "
                           f"χ<sub>HF</sub> from the whole-loop regression is reported. Check <i>{FIT_LINEAR_LABEL}</i> "
@@ -1342,6 +1348,34 @@ class HysteresisView(FitsRoom):
                 html += muted(str(w.message))
         return html
 
+    def _ms_html(self, unit) -> str:
+        """Which fit gave M<sub>s</sub>, and both estimates: the approach-to-saturation fit (with its
+        bootstrap interval) and the linear high-field fit."""
+        r = self.results
+        fit = r.get("hf_fit")
+        if fit not in MS_FIT_NAMES or not np.isfinite(r.get("Ms", np.nan)):
+            return ""
+        mag = lambda v: self._value("mag", v, unit)
+        lo, hi = r.get("Ms_nonlinear_ci95") or (np.nan, np.nan)
+        nonlinear = mag(r.get("Ms_nonlinear"))
+        if np.isfinite(lo) and np.isfinite(hi):
+            nonlinear += f" (95%: {lo:.4g}–{hi:.4g})"
+        cutoff = r.get("linear_HF_cutoff", np.nan)
+        linear = mag(r.get("Ms_linear")) + (f" (from {100 * cutoff:.0f}% of the peak field)" if np.isfinite(cutoff) else "")
+        reported = ("approach-to-saturation fit (Jackson & Solheid, 2010; the default when the high field is "
+                    "not linear)" if fit == "inverse_field" else "linear high-field fit (the loop is saturated)")
+        rows = [("approach-to-saturation fit", nonlinear, fit == "inverse_field"),
+                ("linear high-field fit", linear, fit == "linear")]
+        cells = "".join(f'<tr><td>{"<b>" if bold else ""}M<sub>s</sub>, {name}{" (reported)" if bold else ""}'
+                        f'{"</b>" if bold else ""}</td><td style="padding-left:12px">{text}</td></tr>'
+                        for name, text, bold in rows)
+        ms_nl, ms_lin = r.get("Ms_nonlinear", np.nan), r.get("Ms_linear", np.nan)
+        diff = (f"; the approach-to-saturation M<sub>s</sub> is {100 * (ms_nl / ms_lin - 1):+.1f}% of the linear one"
+                if np.isfinite(ms_nl) and np.isfinite(ms_lin) and ms_lin else "")
+        return (f'<table style="border-collapse:collapse;font-size:13px;margin:4px 0">{cells}</table>'
+                + muted(f"M<sub>s</sub> reported from the {reported}{diff}. Both are written to the specimen's "
+                        "description (Ms_method, Ms_linear, Ms_nonlinear)."))
+
     def _quality_html(self) -> str:
         r = self.results
         rows = []
@@ -1354,8 +1388,8 @@ class HysteresisView(FitsRoom):
                               ("loop_is_saturated", "saturated", "not saturated")):
             if r.get(name) is not None:
                 flags.append(yes if r[name] else no)
-        if r.get("loop_is_saturated") is not None and r.get("Ms") is not None and np.isfinite(r.get("Ms", np.nan)):
-            flags.append("linear high-field fit" if r["loop_is_saturated"] else "non-linear high-field fit")
+        if r.get("hf_fit") in MS_FIT_NAMES and np.isfinite(r.get("Ms", np.nan)):
+            flags.append(f"M<sub>s</sub> from the {MS_FIT_NAMES[r['hf_fit']]}")
         if r.get("measured_descending_first") is not None:
             flags.append("measured from " + ("positive" if r["measured_descending_first"] else "negative") + " saturation")
         return ('<table style="border-collapse:collapse;font-size:13px">'
@@ -1383,7 +1417,8 @@ class HysteresisStudyView(FitsRoom):
     """
 
     TYPE = "hys"
-    COLUMNS = (("specimen", "specimen"), ("Ms", "Ms"), ("Mr", "Mr"), ("Mr_Ms", "Mr/Ms"), ("Bc_mT", "Bc (mT)"),
+    COLUMNS = (("specimen", "specimen"), ("Ms", "Ms"), ("Ms_fit", "Ms from"), ("Ms_linear", "Ms linear"),
+               ("Ms_nonlinear", "Ms approach to sat."), ("Mr", "Mr"), ("Mr_Ms", "Mr/Ms"), ("Bc_mT", "Bc (mT)"),
                ("Bcr_mT", "Bcr (mT)"), ("Bcr_Bc", "Bcr/Bc"), ("Brh_mT", "Brh (mT)"), ("chi_HF", "χHF"),
                ("Q", "Q"), ("state", "loop"))
 
@@ -1455,7 +1490,10 @@ class HysteresisStudyView(FitsRoom):
                 if r is not None:
                     value = lambda k: float(r[k]) if r.get(k) is not None and np.isfinite(r.get(k)) else np.nan
                     row.update(Ms=value("Ms"), Mr=value("Mr"), Bc=value("Bc"), Brh=value("Brh"),
-                               chi_HF=value("chi_HF"), Q=value("Q"))
+                               chi_HF=value("chi_HF"), Q=value("Q"), Ms_linear=value("Ms_linear"),
+                               Ms_nonlinear=value("Ms_nonlinear"),
+                               Ms_fit={"linear": "linear", "inverse_field": "approach to sat."}.get(r.get("hf_fit"), "")
+                               if np.isfinite(value("Ms")) else "")
                     state = ["linear" if r.get("loop_is_linear") else "",
                              {True: "closed", False: "open"}.get(r.get("loop_is_closed"), ""),
                              {True: "saturated", False: "not saturated"}.get(r.get("loop_is_saturated"), "")]
@@ -1489,7 +1527,7 @@ class HysteresisStudyView(FitsRoom):
             return
         self.loops = loops = self.compute()
         shown = loops.reindex(columns=[c for c, _ in self.COLUMNS]).copy()
-        for c in ("Ms", "Mr", "chi_HF"):
+        for c in ("Ms", "Ms_linear", "Ms_nonlinear", "Mr", "chi_HF"):
             shown[c] = [f"{v:.4g}" if np.isfinite(v) else "" for v in shown[c].astype(float)]
         for c, digits in (("Mr_Ms", 3), ("Bc_mT", 1), ("Brh_mT", 1), ("Bcr_mT", 1), ("Bcr_Bc", 2), ("Q", 2)):
             shown[c] = shown[c].astype(float).round(digits)
@@ -1497,7 +1535,8 @@ class HysteresisStudyView(FitsRoom):
         unit = units[0] if len(units) == 1 else ""
         titles = dict(self.COLUMNS)
         if unit:                                            # one unit for the study: in the headings
-            titles.update(Ms=f"Ms ({unit})", Mr=f"Mr ({unit})",
+            titles.update(Ms=f"Ms ({unit})", Mr=f"Mr ({unit})", Ms_linear=f"Ms linear ({unit})",
+                          Ms_nonlinear=f"Ms approach to sat. ({unit})",
                           chi_HF=f"χHF ({rockmag._hyst_param_unit('chi_HF', unit)})")
         else:                                               # several: each row says its own
             shown["unit"] = loops["unit"]
@@ -1514,7 +1553,9 @@ class HysteresisStudyView(FitsRoom):
         options.pop("fit_linear_loop", None)
         said = ", ".join(f"{k}={v}" for k, v in options.items()) or "the function's defaults"
         self.summary.object = kpi([("loops", len(loops)), ("on the Day plot", len(on_day))]) + muted(
-            f"each loop processed with process_hyst_loop ({said}); B<sub>cr</sub> from the specimen's backfield "
+            f"each loop processed with process_hyst_loop ({said}). Ms is the approach-to-saturation fit where the "
+            "high field is not linear (Jackson & Solheid, 2010), else the linear high-field fit ('Ms from'); both "
+            "estimates are listed. B<sub>cr</sub> from the specimen's backfield "
             "curve" + (f" — {plural(missing, 'loop')} without one (or without M<sub>r</sub>/M<sub>s</sub>) "
                        "not on the Day plot" if missing else "") + ". Pick a row or a point to show the loop; "
             "← → step through the loops")
@@ -1548,7 +1589,8 @@ class HysteresisStudyView(FitsRoom):
             "    specimen = experiment['specimen'].iloc[0]",
             "    r = rmag.process_hyst_loop(experiment['meas_field_dc'], experiment[column], specimen,",
             f"                               show_results_table=False, show_plot=False{extra}, **units[column])",
-            "    rows.append(dict(specimen=specimen, experiment=name, Ms=r['Ms'], Mr=r['Mr'], Bc=r['Bc'],",
+            "    rows.append(dict(specimen=specimen, experiment=name, Ms=r['Ms'], Ms_fit=r['hf_fit'],",
+            "                     Ms_linear=r['Ms_linear'], Ms_nonlinear=r['Ms_nonlinear'], Mr=r['Mr'], Bc=r['Bc'],",
             "                     Brh=r['Brh'], chi_HF=r['chi_HF']))",
             "loops = pd.DataFrame(rows)",
             "# Bcr (T) of each specimen's backfield curve, from process_backfield_data as the app found it",

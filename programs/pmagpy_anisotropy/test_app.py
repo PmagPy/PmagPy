@@ -131,15 +131,25 @@ class TestEigenvectorsView:
         assert stats["hext"]["F"] == pytest.approx(expected["hext"]["F"])
         assert stats["v1_dec"] == pytest.approx(expected["v1_dec"])
         assert "F</" in view.summary.object or "F" in view.summary.object
-        assert "from the scatter of 19 tensors" in view.table.object
+        assert "of the mean of 19 tensors: 95% confidence regions" in view.table.object
+        assert "Hext ellipses <b>confidence of the mean</b>" in view.summary.object
+        assert "95% region of the mean ζ / η" in view.table.object and view.ellipse.visible
         assert not view.cdf_box.visible and not view.n_bootstraps.visible
         text = code_text(view)
         assert "pmag.aniso_tensor_table(specimens, samples, coordinates='s', sites=sites)" in text
         assert "sites = contribution.tables['sites'].df if 'sites' in contribution.tables else None" in text
-        assert "pmag.aniso_group_statistics(list(tensors['s']), hext=True, bootstrap=False)" in text
+        assert ("stats = pmag.aniso_group_statistics(\n    list(tensors['s']),\n    hext=True,\n    hext_ellipse='mean',\n"
+                "    bootstrap=False,\n)") in text
         assert "pmagplotlib_i.aniso_mean_net(" in text and "show(row(specimen_net, mean_net))" in text
         assert "pmagpy_anisotropy" not in text and "pmagpy.anisotropy" not in text
         assert "tensors[tensors[" not in text                              # the whole table: no filter line
+        # the legacy ellipses, the scatter of the specimens, on request
+        view.set_parameters(ellipse="dispersion")
+        spread = anisotropy.group_statistics(list(session.selection()["s"]), hext_ellipse="dispersion")
+        assert view.stats["hext"]["F"] == pytest.approx(spread["hext"]["F"])
+        assert "of the dispersion of 19 tensors" in view.table.object and "not the uncertainty of the mean" in view.table.object
+        assert "Hext ellipses <b>dispersion</b>" in view.summary.object
+        assert "hext_ellipse='dispersion'" in code_text(view)
 
     def test_bootstrap_follows_the_widgets_and_is_seeded(self, session):
         session.group = "mc121"
@@ -158,8 +168,9 @@ class TestEigenvectorsView:
         assert "tensors = tensors[tensors['site'].astype(str) == 'mc121']" in text
         assert "coordinates='g'" in text
         # a long call is wrapped one argument per line
-        assert ("stats = pmag.aniso_group_statistics(\n    list(tensors['s']),\n    hext=True,\n    bootstrap=True,\n"
-                "    parametric=False,\n    n_bootstraps=300,\n    random_seed=7,\n)") in text
+        assert ("stats = pmag.aniso_group_statistics(\n    list(tensors['s']),\n    hext=True,\n    hext_ellipse='mean',\n"
+                "    bootstrap=True,\n    parametric=False,\n    n_bootstraps=300,\n    random_seed=7,\n)") in text
+        assert "With 5 specimens the bootstrap ellipses under-cover" in view.table.object
         assert "pmagplotlib_i.aniso_eigenvalue_cdf(taus, pmag.aniso_bootstrap_eigenvalue_bounds(taus))" in text
         assert "show(row(specimen_net, mean_net, cdf))" in text
         view.set_parameters(parametric=True)
@@ -178,6 +189,7 @@ class TestEigenvectorsView:
         assert stats["hext"]["F"] == pytest.approx(expected["F"])
         assert stats["hext"]["e12"] == pytest.approx(expected["e12"])
         assert "from this specimen's measurement scatter" in view.table.object
+        assert "σ × 0.8165 for the element variance of its 9-position design" in view.table.object
         text = code_text(view)
         assert ("stats['hext'] = pmag.aniso_specimen_hext(specimen['s'], specimen['aniso_s_sigma'], "
                 "specimen['aniso_s_n_measurements'], specimen['aniso_type'])") in text
@@ -241,7 +253,10 @@ class TestMeanSave:
         assert row["method_codes"] == "LP-AN-ARM:AE-H" and row["specimens"] == "mc121d1:mc121f2:mc121g1:mc121k1:mc121k2"
         assert row["software_packages"] == s.project.software_tag and row["citations"] == "This study"
         expected = anisotropy.mean_record(view.stats, "AARM", "g")
-        assert row["aniso_v1"] == expected["aniso_v1"] and float(row["aniso_ftest"]) == pytest.approx(expected["aniso_ftest"])
+        # five specimens: the confidence of the mean has no whole-tensor F (6 needed), F12 and F23 it has
+        assert "aniso_ftest" not in expected and "aniso_ftest" not in sites.columns
+        assert row["aniso_v1"] == expected["aniso_v1"] and float(row["aniso_ftest23"]) == pytest.approx(expected["aniso_ftest23"])
+        assert "Hext F tests and 95% ellipses: confidence of the mean" in row["description"]
         # the other rows are as they were, the original is kept and the calls are on record
         for column in before.columns:
             assert (sites.iloc[:len(before)][column].fillna("").astype(str).to_numpy()
@@ -281,7 +296,9 @@ class TestMeanSave:
         samples = pd.read_csv(path, sep="\t", skiprows=1)
         row = samples.iloc[-1]
         assert row["sample"] == "mc121k" and row["site"] == "mc121" and row["specimens"] == "mc121k1:mc121k2"
-        assert int(row["aniso_tilt_correction"]) == -1 and row["method_codes"] == "LP-AN-ARM:AE-H"
+        # two specimens have no confidence region of their mean: the mean tensor without Hext statistics
+        assert int(row["aniso_tilt_correction"]) == -1 and row["method_codes"] == "LP-AN-ARM"
+        assert "needs at least three specimens" in view.table.object
         assert "samples.py" in view.save.note.object
         assert not os.path.exists(os.path.join(copy_dir, "sites.py"))
 
@@ -423,7 +440,8 @@ class TestReduceView:
         stored = stored[stored["aniso_s"].notna()].set_index("specimen")
         row = shown[shown["specimen"] == "mc121d1"].iloc[0]
         assert row["V1"] == "275.2 / 62.3" and row["aniso_s_n_measurements"] == 9      # positions, as aarm_magic counts
-        assert row["aniso_ftest"] == pytest.approx(stored.loc["mc121d1", "aniso_ftest"], abs=1e-3)
+        # the stored F (thellier_gui) is without the 9-position design factor sqrt(2/3) on sigma
+        assert row["aniso_ftest"] * 2 / 3 == pytest.approx(stored.loc["mc121d1", "aniso_ftest"], abs=1e-3)
         assert "specimens reduced" in view.summary.object and "not reduced" not in view.summary.object
         assert view.problems.object == "" and not view.save.button.disabled
         assert "tensors, problems = pmag.aniso_reduce_measurements(measurements, 'AARM', baseline=True)" in code_text(view)
@@ -646,12 +664,14 @@ class TestShowCode:
         session.group, session.coordinates = "mc121", "g"
         view = EigenvectorsView(session)
         view.set_parameters(bootstrap=True, n_bootstraps=200, seed=3, cloud=True, compare=True, compare_dec=20.0)
-        found = run_shown(view, ["specimen_net", "mean_net", "cdf"], self.STATS, "float(stats['hext']['F'])")
+        found = run_shown(view, ["specimen_net", "mean_net", "cdf"], self.STATS, "float(stats['hext']['F23'])",
+                          "float(stats['hext']['v1_zeta'])")
         assert found["FIGS"] == figures_json({"specimen_net": view.specimen_net.object,
                                               "mean_net": view.mean_net.object, "cdf": view.cdf.object})
         for key, value in found[self.STATS].items():
             assert value == pytest.approx(float(view.stats[key]), rel=1e-12)
-        assert found["float(stats['hext']['F'])"] == pytest.approx(float(view.stats["hext"]["F"]), rel=1e-12)
+        for key in ("F23", "v1_zeta"):
+            assert found[f"float(stats['hext']['{key}'])"] == pytest.approx(float(view.stats["hext"][key]), rel=1e-12)
 
     def test_one_specimen_with_its_own_hext_statistics(self, session, quiet_show):
         session.group = "mc217"
