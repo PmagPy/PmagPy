@@ -351,12 +351,31 @@ class TestSMagic:
                                    [0.33455709, 0.33192658, 0.33351630,
                                     -0.00043562, 0.00092779, 0.00105006])
         assert set(specimens['aniso_type']) == {'AMS'}
-        assert set(specimens['specimen']) == {'abcd-efg'}
+        # eight lines without names: eight specimens, numbered after the name given
+        assert list(specimens['specimen']) == ['abcd-efg_{}'.format(n) for n in range(1, 9)]
         samples = read_table(os.path.join(out, 'samples.txt'))
         # one character off the specimen name, then the site name up to the '-'
         assert set(zip(samples['sample'], samples['site'])) == {('abcd-ef', 'abcd')}
         sites = read_table(os.path.join(out, 'sites.txt'))
         assert list(sites['location']) == ['place']
+
+    def test_one_line_without_a_name(self, run, tmp_path):
+        (tmp_path / 'one.s').write_text('0.33455709 0.33192658 0.33351630 -0.00043562 0.00092779 0.00105006\n')
+        out = run('s_magic_one', lambda out: convert.s_magic('one.s', input_dir_path=str(tmp_path), dir_path=out,
+                                                             spec='tg001a1', specnum=1))
+        specimens = read_table(os.path.join(out, 'specimens.txt'))
+        assert list(specimens['specimen']) == ['tg001a1']
+
+    def test_site_name_given_is_used(self, run, tmp_path):
+        """a site name given puts every specimen in it, whatever the naming convention"""
+        (tmp_path / 'named.s').write_text(''.join(
+            '{} 0.334 0.332 0.334 0.0 0.0 0.0\n'.format(name) for name in ('tg001a', 'tg002b')))
+        for sitename, sites in (('', {'tg001', 'tg002'}), ('LS1', {'LS1'})):
+            out = run('s_magic_site', lambda out: convert.s_magic(
+                'named.s', input_dir_path=str(tmp_path), dir_path=out, name_in_file=True, samp_con='1',
+                sitename=sitename))
+            samples = read_table(os.path.join(out, 'samples.txt'))
+            assert set(samples['site']) == sites
 
     def test_coordinates_and_method_codes(self, run):
         """the coordinate system, unit and method codes are written also without sigma"""
