@@ -1887,6 +1887,15 @@ class BackfieldBase:
         processed, Bcr = rockmag.process_backfield_data(experiment, **kwargs)
         return processed, float(Bcr), column, kwargs
 
+    def protocol_kwargs(self) -> dict:
+        """``protocol_code`` for the writers when the curve is not a backfield one (LP-BCR-BF, their default): a DC
+        demagnetization of an IRM (LP-IRM-DCD), say."""
+        exps = self.s.experiments
+        codes = [c.strip() for cell in exps.loc[exps["experiment"] == self.experiment.value, "method_codes"]
+                 for c in str(cell).split(":")]
+        protocol = next((c for c in codes if c.startswith("LP-BCR") or c == "LP-IRM-DCD"), None)
+        return {"protocol_code": protocol} if protocol not in (None, "LP-BCR-BF") else {}
+
     def process_lines(self, kwargs: dict) -> list:
         """The code that gets the processed curve: the preamble, the selection and the processing call."""
         return preamble(self.s) + [
@@ -1950,12 +1959,13 @@ class BackfieldView(FitsRoom, BackfieldBase):
         """The writer for this curve: ``add_Bcr_to_specimens_table`` on the row of this experiment (``rem_bcr``, T),
         a row added for the experiment when the table has none."""
         experiment, Bcr, specimen = self.experiment.value, self.Bcr, self.s.specimen
+        protocol = self.protocol_kwargs()
 
         def update(specimens):
-            return rockmag.add_Bcr_to_specimens_table(specimens, experiment, Bcr, specimen_name=specimen)
+            return rockmag.add_Bcr_to_specimens_table(specimens, experiment, Bcr, specimen_name=specimen, **protocol)
         self.save.offer(update, [code.assign("specimens", code.call("rmag.add_Bcr_to_specimens_table",
                                                                     code.Name("specimens"), experiment, code.Name("Bcr"),
-                                                                    specimen_name=specimen))],
+                                                                    specimen_name=specimen, **protocol))],
                         self.code.text.splitlines())
 
     def panel(self) -> pn.Column:
@@ -2210,15 +2220,16 @@ class UnmixingView(FitsRoom, BackfieldBase):
         ``rem_bcr``), replacing the rows of an earlier fit of the same experiment.
         """
         result, experiment, specimen, Bcr = self.result, self.experiment.value, self.s.specimen, self.Bcr
+        protocol = self.protocol_kwargs()
 
         def update(specimens):
             components = rockmag.coercivity_components_table(result, experiment, specimen, Bcr=Bcr)
-            return rockmag.add_unmixing_to_specimens_table(specimens, components)
+            return rockmag.add_unmixing_to_specimens_table(specimens, components, **protocol)
         self.save.offer(update, [
             code.assign("components", code.call("rmag.coercivity_components_table", code.Name("result"), experiment,
                                                 specimen, Bcr=code.Name("Bcr"))),
             code.assign("specimens", code.call("rmag.add_unmixing_to_specimens_table", code.Name("specimens"),
-                                               code.Name("components"))),
+                                               code.Name("components"), **protocol)),
         ], self.code.text.splitlines())
 
     def _table_html(self) -> str:
