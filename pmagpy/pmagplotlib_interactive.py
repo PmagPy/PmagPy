@@ -2339,8 +2339,7 @@ def aniso_net(tensors: pd.DataFrame, stats: Optional[dict] = None, size: int = T
             fig.add_tools(HoverTool(renderers=[r], tooltips=[(f"mean {label}", "@dec{0.0} / @inc{0.0}"),
                                                              ("τ", "@tau{0.0000}")]))
         mean_label = "mean" if stats.get("n", 1) > 1 else "tensor"
-        items.append(LegendItem(label=mean_label, renderers=[_legend_glyph(fig, "square", "#6b7280", 12,
-                                                                           line_color="white", line_width=1.4)]))
+        items.append(LegendItem(label=mean_label + " (large)", renderers=[_legend_glyph(fig, "square", "#6b7280", 12)]))
         if drawn_hext:
             label = ANISO_ELLIPSE_LABELS.get(hpars.get("ellipse"), "Hext 95%")
             if stats.get("n", 1) == 1:
@@ -2359,8 +2358,8 @@ def aniso_net(tensors: pd.DataFrame, stats: Optional[dict] = None, size: int = T
         r = fig.scatter(x, y, marker="star", size=16, color=COMPARISON_COLOR, line_color="white")
         items.append(LegendItem(label="comparison", renderers=[r]))
     if legend and items:
-        fig.add_layout(Legend(items=items, orientation="horizontal", label_text_font_size="8.5pt", glyph_width=22,
-                              glyph_height=22, spacing=6, padding=2, margin=0, border_line_color=None,
+        fig.add_layout(Legend(items=items, orientation="horizontal", label_text_font_size="8.5pt", glyph_width=30,
+                              glyph_height=30, spacing=6, padding=2, margin=0, border_line_color=None,
                               background_fill_alpha=0, label_standoff=3), "above")
     return fig
 
@@ -2443,9 +2442,10 @@ def aniso_shape_plot(tensors: pd.DataFrame, mean: Optional[dict] = None, kind: s
                         line_width=1.2)
         if legend:
             # above the frame: inside it the legend covered the mean itself (P′ near 1, T near ±1)
-            fig.add_layout(Legend(items=[LegendItem(label="mean tensor", renderers=[r])], location="top_right",
+            key = _legend_glyph(fig, "diamond", "#e76f51", 15)
+            fig.add_layout(Legend(items=[LegendItem(label="mean tensor", renderers=[key])], location="top_right",
                                   orientation="horizontal", label_text_font_size="8pt", padding=0, margin=0,
-                                  spacing=0, glyph_width=22, glyph_height=18, border_line_color=None,
+                                  spacing=0, glyph_width=30, glyph_height=26, border_line_color=None,
                                   background_fill_alpha=0), "above")
     return fig
 
