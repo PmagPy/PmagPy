@@ -9017,6 +9017,8 @@ _CURIE_SM_CODES = {
 }
 # MagIC laboratory-protocol codes by thermomagnetic data type
 _THERMOMAG_LP_CODES = {"susceptibility": "LP-X-T", "magnetization": "LP-MST"}
+# MagIC codes of the branch an estimate was made on
+_THERMOMAG_BRANCH_CODES = {"heating": "LP-MW", "cooling": "LP-MC"}
 
 
 def _curie_method_codes(row, protocol_code=None):
@@ -9033,7 +9035,8 @@ def _curie_method_codes(row, protocol_code=None):
     params = row["params"] if isinstance(row["params"], dict) else {}
     if row["method"] == "landau" and params.get("extrapolation"):
         sm_code = "SM-EXT-NL2"
-    return ":".join(code for code in (protocol_code, sm_code) if code)
+    branch_code = _THERMOMAG_BRANCH_CODES.get(row.get("branch") if hasattr(row, "get") else None)
+    return ":".join(code for code in (protocol_code, branch_code, sm_code) if code)
 
 
 def add_curie_estimates_to_specimens_table(
@@ -9060,8 +9063,9 @@ def add_curie_estimates_to_specimens_table(
 
     The row gets ``critical_temp`` (in Kelvin, per the MagIC data model),
     ``critical_temp_type`` and the method codes of the protocol (LP-X-T for
-    susceptibility, LP-MST for magnetization, or ``protocol_code``) and of
-    the estimator: SM-1DMAX (inflection, the maximum of the first
+    susceptibility, LP-MST for magnetization, or ``protocol_code``), of the
+    branch (LP-MW for heating, LP-MC for cooling) and of the estimator:
+    SM-1DMAX (inflection, the maximum of the first
     derivative), SM-2DMAX (maximum curvature), SM-2TAN (two tangents),
     SM-EXT-NL2 (Ms^2 extrapolation, and the Landau fit when it extrapolates
     from below Tc) and SM-EXT-LIN (Curie-Weiss). The method, branch,
