@@ -307,6 +307,64 @@ STEPS = [('0.00', '1.0', '10', '40'), ('100.00', '0.9', '11', '41'), ('100.11', 
          ('300.11', '1.0', '16', '46')]
 
 
+class TestTdtLabFieldDirection(unittest.TestCase):
+    """
+    The files do not record the direction of the lab field: when it is not given it is
+    inferred from the pTRMs (in-field step minus the zero-field step at the same temperature,
+    or half the difference of a Thellier-Thellier pair), as by the other converters.
+    """
+
+    @staticmethod
+    def thellier(field, antiparallel=False):
+        """an NRM along 20/45 (mA/m) that loses 0.2 of itself a step while a pTRM grows along field"""
+        nrm = np.array(pmag.dir2cart([20., 45., 10.]))
+        ptrm = np.array(field, dtype=float) * 2.
+        rows = [('0.00', nrm)]
+        for k, temp in enumerate((100, 200, 300)):
+            remaining, gained = nrm * (1 - 0.2 * (k + 1)), ptrm * (k + 1)
+            if antiparallel:
+                rows += [('%d.11' % temp, remaining + gained), ('%d.50' % temp, remaining - gained)]
+            else:
+                rows += [('%d.00' % temp, remaining), ('%d.11' % temp, remaining + gained)]
+        lines = []
+        for step, vector in rows:
+            dec, inc, moment = pmag.cart2dir(vector)
+            lines.append('AB1\t{}\t{:.6f}\t{:.2f}\t{:.2f}'.format(step, moment, dec, inc))
+        return HEADER + '\n'.join(lines) + '\n'
+
+    def directions(self, df, code):
+        rows = df[df['method_codes'].str.startswith(code)]
+        return {(round(float(phi), 1), round(float(theta), 1))
+                for phi, theta in zip(rows['treat_dc_field_phi'], rows['treat_dc_field_theta'])}
+
+    def test_inferred_along_each_axis(self):
+        for field, expected in (([0, 0, -1], (0., -90.)), ([0, 0, 1], (0., 90.)), ([0, 1, 0], (90., 0.))):
+            res, df, printed = _convert_text({'AB1.tdt': self.thellier(field)})
+            self.assertTrue(res, df)
+            self.assertEqual(self.directions(df, 'LT-T-I'), {expected})
+            self.assertIn('the direction of the lab field was not given', printed)
+
+    def test_given_direction_is_kept(self):
+        res, df, printed = _convert_text({'AB1.tdt': self.thellier([0, 0, -1])}, lab_dec=0, lab_inc=90)
+        self.assertEqual(self.directions(df, 'LT-T-I'), {(0., 90.)})
+        self.assertNotIn('was not given', printed)
+
+    def test_thellier_thellier_pair(self):
+        # .11 along -z, .50 antiparallel to it
+        res, df, _ = _convert_text({'AB1.tdt': self.thellier([0, 0, -1], antiparallel=True)})
+        self.assertTrue(res, df)
+        phis = [(float(p), float(t)) for p, t in zip(df['treat_dc_field_phi'], df['treat_dc_field_theta'])]
+        self.assertEqual(phis[1:], [(0., -90.), (0., 90.)] * 3)
+
+    def test_not_inferred_without_ptrms(self):
+        # no zero-field step at the temperature of the in-field step: +z, as before, with a warning
+        text = HEADER + 'AB1\t0.00\t1.0\t10\t40\nAB1\t100.11\t1.1\t12\t42\n'
+        res, df, printed = _convert_text({'AB1.tdt': text})
+        self.assertTrue(res, df)
+        self.assertEqual(self.directions(df, 'LT-T-I'), {(0., 90.)})
+        self.assertIn('cannot be inferred', printed)
+
+
 class TestTdtRows(unittest.TestCase):
     """Separators, empty files, column names, units and specimens in two files."""
 
@@ -356,12 +414,23 @@ class TestTdtRows(unittest.TestCase):
     def test_unreadable_file_left_out(self):
         """a file that cannot be read is left out with a warning, and the other files are converted"""
         good = HEADER + '\n'.join('AB1\t' + '\t'.join(s) for s in STEPS) + '\n'
-        bad = HEADER + 'AB2\tNRM\t1.0\t10\t40\n'
+        bad = HEADER + 'AB2\tNRM\t1.0\t10\t40\nAB2\t125C\t0.9\t10\t40\n'
         res, df, printed = _convert_text({'AB1.tdt': good, 'AB2.tdt': bad})
         self.assertTrue(res, df)
         self.assertEqual(sorted(df['specimen'].unique()), ['AB1'])
         self.assertIn('AB2.tdt: data row not understood', printed)
+        self.assertIn('a step labelled with a temperature and C', printed)
         self.assertIn('the file is left out', printed)
+
+    def test_first_step_labelled_nrm(self):
+        """a first step labelled NRM is the step 0.00"""
+        rows = ['AB1\t' + '\t'.join(s) for s in STEPS]
+        rows[0] = 'AB1\tNRM\t' + '\t'.join(STEPS[0][1:])
+        res, df, _ = _convert_text({'AB1.tdt': HEADER + '\n'.join(rows) + '\n'}, lab_dec=0, lab_inc=90)
+        self.assertTrue(res, df)
+        self.assertEqual(len(df), len(STEPS))
+        self.assertTrue(df['method_codes'].iloc[0].startswith('LT-NO'))
+        self.assertAlmostEqual(float(df['treat_temp'].iloc[0]), 273.)
 
     def test_specimen_name_choice_as_text(self):
         """spec_name_con given as the text '1' or '2', as a form gives it"""
