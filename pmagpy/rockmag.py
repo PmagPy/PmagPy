@@ -14711,9 +14711,9 @@ def plot_day(Mr, Ms, Bcr, Bc,
         MD_Bcr_Bc = np.linspace(4, 20, 100)
         MD_Mr_Ms = 1/MD_Bcr_Bc * 45/480
         ax.plot(MD_Bcr_Bc, MD_Mr_Ms, color = lc, lw = lw, label = 'MD slope')
+    # the SP saturation curve bounds both mixing curves
+    Bcr_Bc_SP, Mr_Ms_SP = SP_saturation_curve()
     if len(plot_SP_SD_mixing) > 0:
-        # get the SP saturation curve
-        Bcr_Bc_SP, Mr_Ms_SP = SP_saturation_curve()
         ax.plot(Bcr_Bc_SP, Mr_Ms_SP, color = lc, lw = lw, ls='--', label = 'SP saturation curve')
         for i, SP_size in enumerate(plot_SP_SD_mixing):
             mixing_Bcr_Bc, mixing_Mr_Ms = SP_SD_mixture(SP_size)
