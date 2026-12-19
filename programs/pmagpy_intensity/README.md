@@ -127,7 +127,9 @@ interval of at least four points on every specimen, prefers the ones that pass
 the active criteria and, among those, takes the largest FRAC × n — the most of
 the NRM over the most steps. Where nothing passes it offers the segment with
 the fewest failures and says which they are. It reports progress while it runs,
-and the interface stays responsive.
+and the interface stays responsive. It needs a criteria set with specimen
+criteria: under *No criteria* every interval would pass and FRAC × n would give
+each specimen its whole Arai plot, so the button asks for a set instead.
 
 Auto-interpretation leaves existing interpretations alone: it interprets only
 the specimens that have none. To redo them as well, check *replace existing
@@ -211,9 +213,12 @@ non-linear TRM and cooling rate). The anisotropy alteration limit defaults to
 
 ### Groups
 
-Sample, site and location means of the accepted specimens, with the number
-averaged, the scatter in µT and per cent, δB_N, and a VADM where there are
-coordinates. A dot plot shows every specimen in the selected group against the
+Sample and site means of the accepted specimens, with the number averaged, the
+scatter in µT and per cent, δB_N, and a VADM where there are coordinates. A
+location mean is the mean of its site means (N is the number of sites, each
+counted once whatever its number of specimens), of the sites that pass the site
+criteria, as MagIC's locations table holds it; no criteria are applied to it.
+A dot plot shows every specimen in the selected group against the
 mean and its band, so an outlier is visible before it is argued about. The
 members list says which specimens were used and which were rejected, and why.
 

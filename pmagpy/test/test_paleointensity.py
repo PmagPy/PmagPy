@@ -35,9 +35,12 @@ MEGIDDO = os.path.join(REPO, "data_files", "3_0", "Megiddo")
 THELLIER_MAGIC = os.path.join(REPO, "data_files", "thellier_magic")
 SPD_DIR = os.path.join(REPO, "data_files", "SPD_calibration")
 
-#: SPD_B_Lab.dat is wrong for these two specimens; the direction below is the
-#: one the published reference statistics were computed with (see the
-#: validation document)
+#: the laboratory field directions the published reference statistics were computed with
+#: (see the validation document). TS01-20A-2: SPD_B_Lab.dat gives a zero vector, and +x,
+#: along which its summed pTRM lies, reproduces the published theta and gamma. MCT: the
+#: file's +z is the direction its pTRM was acquired in, but the published theta, gamma and
+#: dt* were computed with the field reversed; -z is used only to compare with them (the
+#: application warns that the field is then reversed)
 SPD_BLAB_OVERRIDE = {"MCT": (0.0, -90.0), "TS01-20A-2": (0.0, 0.0)}
 #: SPD.m computes the horizontal component of the NRM from (x, y) instead of
 #: (y, z) when B_lab lies along x, so its published dt* differs from the

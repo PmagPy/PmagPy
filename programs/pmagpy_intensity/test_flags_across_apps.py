@@ -69,6 +69,7 @@ class TestTheOtherApplicationsFlags:
     def test_intensity_reopening_keeps_a_directions_flag(self, tmp_path):
         src = study(tmp_path)
         pint = IntensitySession(src)                          # works first, and leaves an autosave
+        pint.criteria_name = "Cromwell et al. (2015) Table 1"
         pint.auto_interpret([pint.specimen])
         pint.flush_autosave()
         pint.autosave()

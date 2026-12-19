@@ -82,6 +82,7 @@ class TestExportScript:
         session = Session(src, out)
         session.autosave_enabled = False
         names = session.data.specimen_names[:6]
+        session.criteria_name = "Cromwell et al. (2015) Table 1"
         session.auto_interpret(names)
         # decisions an auto-interpretation would not make
         session.data.interpretations[names[0]].quality = "b"
@@ -112,6 +113,7 @@ class TestExportPane:
         src, _ = study
         session = Session(src, src)
         session.autosave_enabled = False
+        session.criteria_name = "Cromwell et al. (2015) Table 1"
         session.auto_interpret(session.data.specimen_names[:2])
         view = ExportView(session)
         view._export()
@@ -156,6 +158,7 @@ class TestTwoApplicationsOnOneStudy:
         src, _ = study
         intensity = Session(src, src)             # opened first, before Directions writes
         intensity.autosave_enabled = False
+        intensity.criteria_name = "Cromwell et al. (2015) Table 1"
         intensity.auto_interpret(intensity.data.specimen_names[:3])
         directions = DirectionsSession(src)
         directions.autosave_enabled = False
@@ -177,6 +180,7 @@ class TestTwoApplicationsOnOneStudy:
         directions.add_component("A", 1, 5)
         intensity = Session(src, src)
         intensity.autosave_enabled = False
+        intensity.criteria_name = "Cromwell et al. (2015) Table 1"
         intensity.auto_interpret(intensity.data.specimen_names[:3])
         intensity.export_tables(levels=())
         directions.export_tables(levels=())

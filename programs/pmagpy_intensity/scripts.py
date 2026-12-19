@@ -82,6 +82,8 @@ def criteria_lines(data: pint.PintData) -> List[str]:
         if crits:
             items = ", ".join(code.call("ps.Criterion", c.key, c.operation, c.value) for c in crits)
             lines.append(f"    {level}=({items},),")
+    if criteria.missing_check_fails:
+        lines.append("    missing_check_fails=True,  # a check criterion fails when there is no such check")
     lines.append(")")
     return lines
 
@@ -247,7 +249,18 @@ def group_script(session, level: str, only_accepted: bool, weighted: bool, corre
     lines = reading(data, session.directory, figures=bool(group)) + [""] + \
         study_lines(session, interpretations_file, why)
     lines += ["", code.assign("means", means_call(level, only_accepted, weighted, corrected_only)), "print(means)"]
-    if group:
+    if group and level == "location":
+        lines += ["",
+                  f"# the specimens of location {group}; its mean and scatter are of its site means",
+                  f"members = [r for r in results if r.location == {group!r}]",
+                  "accepted = {r.specimen for r in members if pim.is_accepted(r)}",
+                  f"row = means[means['location'] == {group!r}].iloc[0]",
+                  "plot = pmagplotlib_i.IntensityGroupPlot()",
+                  "plot.update(members, mean=float(row['int_abs']),",
+                  "            sd=float(row['int_abs_sigma']) if np.isfinite(row['int_abs_sigma']) else None,",
+                  "            accepted=accepted)",
+                  "show(plot.fig)"]
+    elif group:
         lines += ["",
                   f"# the specimens of {level} {group}, the accepted ones' mean and scatter",
                   f"members = [r for r in results if r.{level} == {group!r}]",
