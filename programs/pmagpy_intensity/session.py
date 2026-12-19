@@ -259,8 +259,9 @@ class Session(param.Parameterized):
             try:
                 n = data.load_session(autosave)
                 held = len(getattr(data, "_set_aside", {}))
-                if n or held or data.step_flag_changes():
-                    # interpretations, fits set aside by a bad-step flag, or flags: work, not an empty file
+                if n or held or data.step_flag_changes() or data.lab_field_used:
+                    # interpretations, fits set aside by a bad-step flag, flags or lab-field directions: work,
+                    # not an empty file
                     extra = f" and {held} set aside by a flag" if held else ""
                     return "; ".join([f"restored {n} interpretations{extra} from the autosave"] + notes)
                 notes.append("the autosave had no interpretations and was skipped")
@@ -550,6 +551,32 @@ class Session(param.Parameterized):
         self._changed()
         return changed
 
+    def use_ptrm_field_direction(self, specimens: Optional[Iterable[str]] = None, use: bool = True) -> int:
+        """Compute specimens against the lab-field direction their pTRMs give (``use``), or against the
+        recorded one again (``PintData.use_ptrm_field_direction``); returns how many changed.
+
+        ``specimens`` defaults to every specimen whose recorded direction differs from its pTRMs, and for
+        ``use=False`` to every specimen using its pTRMs' direction. One edit, which Undo takes back.
+        """
+        if self.data is None:
+            return 0
+        if specimens is None:
+            specimens = self.data.lab_field_differs() if use else list(self.data.lab_field_used)
+        names = [n for n in specimens if n in self.data.specimens]
+        if not names:
+            return 0
+        what = "lab-field direction from the pTRMs" if use else "recorded lab-field direction"
+        edit = self.begin_edit(names, f"{names[0]}: {what}" if len(names) == 1
+                               else f"{len(names)} specimens: {what}", self.specimen)
+        changed = self.data.use_ptrm_field_direction(names, use)
+        if not changed:
+            return 0
+        if len(changed) != len(names):
+            edit["label"] = f"{changed[0]}: {what}" if len(changed) == 1 else f"{len(changed)} specimens: {what}"
+        self.end_edit(edit)
+        self._changed()
+        return len(changed)
+
     def auto_interpret_one(self) -> Optional[pint.Interpretation]:
         """Auto-interpret the current specimen (replacing its interpretation)."""
         if not self.ready:
@@ -678,8 +705,9 @@ class Session(param.Parameterized):
     def revert_to_stored(self, specimen: Optional[str] = None) -> Optional[str]:
         """Put an edited published interpretation back as it was imported: bounds, flag and corrections.
 
-        Step flags changed since are not changed back (they are the specimen's, not the fit's); the
-        returned note says so. Returns None when there is nothing to revert.
+        Step flags changed since, and a lab-field direction taken from the pTRMs, are not changed back
+        (they are the specimen's, not the fit's); the returned note says so. Returns None when there is
+        nothing to revert.
         """
         name = specimen or self.specimen
         interp = self.data.interpretations.get(name)
@@ -697,9 +725,12 @@ class Session(param.Parameterized):
         self.end_edit(edit)
         self._changed()
         flags = self.data.specimen_flag_changes(name)
-        return (f"{len(flags)} step flag{'s' if len(flags) != 1 else ''} of {name} still differ from "
-                f"measurements.txt; flag {'them' if len(flags) != 1 else 'it'} again to change "
-                f"{'them' if len(flags) != 1 else 'it'} back") if flags else ""
+        notes = [(f"{len(flags)} step flag{'s' if len(flags) != 1 else ''} of {name} still differ from "
+                  f"measurements.txt; flag {'them' if len(flags) != 1 else 'it'} again to change "
+                  f"{'them' if len(flags) != 1 else 'it'} back") if flags else "",
+                 f"{name} is still computed against the lab-field direction its pTRMs give; "
+                 f"Use the recorded direction to change it back" if name in self.data.lab_field_used else ""]
+        return "; ".join(n for n in notes if n)
 
     # ------------------------------------------------------------------ criteria
     @staticmethod
@@ -1185,6 +1216,8 @@ class Session(param.Parameterized):
         results = self.data.results()
         accepted = [r for r in results if self.data.is_accepted(r)]
         return {"specimens": len(self.data.specimens),
+                "lab_field_differs": len(self.data.lab_field_differs()),
+                "lab_field_used": len(self.data.lab_field_used),
                 "interpreted": len(self.data.interpretations),
                 "accepted": len(accepted),
                 "sites": len(self.data.names_at("site")),

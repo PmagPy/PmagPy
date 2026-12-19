@@ -22,6 +22,7 @@ import panel as pn
 from bokeh.models.widgets.tables import HTMLTemplateFormatter
 
 import pmagpy.paleointensity as pint
+from pmagpy import pint_measurements as pim
 from pmagpy import pint_stats as ps
 from . import tdt_check as tdt_reader
 from pmagpy_app_magic_tools import convert_registry as reg
@@ -506,6 +507,14 @@ class SpecimenView:
                                                         "were imported from specimens.txt")
         self.revert_btn.on_click(self._revert)
         self.result = pn.pane.HTML("", sizing_mode="stretch_width", min_height=48)
+        # the recorded lab-field direction against the pTRMs, with the choice of the direction they give
+        self.field_msg = pn.pane.HTML("", sizing_mode="stretch_width", styles={"min-width": "0", "flex": "1 1 0"})
+        self.field_btn = pn.widgets.Button(name=self.FIELD_USE, width=190, align="center")
+        self.field_all_btn = pn.widgets.Button(name=self.FIELD_USE, width=190, align="center")
+        self.field_btn.on_click(self._use_field)
+        self.field_all_btn.on_click(self._use_field_all)
+        self.field_row = pn.Row(self.field_msg, self.field_btn, self.field_all_btn, sizing_mode="stretch_width",
+                                visible=False)
         #: one line under the result: what the last click or key did, or what a pick waits for
         self.notice = pn.pane.HTML("", sizing_mode="stretch_width", height=20, margin=(0, 10))
         # the handle under the figures: its value is the Arai frame, and the
@@ -531,6 +540,7 @@ class SpecimenView:
         self._sync()
 
     FLAG_BAD, FLAG_GOOD = "Flag interpretation bad", "Flag interpretation good"
+    FIELD_USE, FIELD_RECORDED = "Use the pTRMs' direction", "Use the recorded direction"
     COPY = "Copy"
     MIN_FRAME, MAX_FRAME = 240, 1200
 
@@ -696,6 +706,14 @@ class SpecimenView:
         self._cancel_pick()
         self.s.delete_interpretation()
 
+    def _use_field(self, event=None):
+        if self.s.ready:
+            self.s.use_ptrm_field_direction([self.s.specimen], self.s.specimen not in self.s.data.lab_field_used)
+
+    def _use_field_all(self, event=None):
+        if self.s.ready:
+            self.s.use_ptrm_field_direction(None, self.s.specimen not in self.s.data.lab_field_used)
+
     def _revert(self, event=None):
         note = self.s.revert_to_stored()
         if note:
@@ -792,6 +810,7 @@ class SpecimenView:
         self._fill_steps(spec, bounds)
         self._fill_bound_widgets(spec, bounds)
         self._fill_header(spec)
+        self._fill_field(spec)
         self._fill_result(stats)
         self._fill_notice()
         self._fill_code(spec, bounds)
@@ -872,6 +891,43 @@ class SpecimenView:
         elif origin:
             items.append(f'<span style="{MUTED_STYLE}">{html.escape(origin["text"])}</span>')
         self.header.object = kpi(items)
+
+    @staticmethod
+    def _phi_theta(direction) -> str:
+        return f"phi {round(direction[0], 1):g}, theta {round(direction[1], 1):g}"
+
+    def _fill_field(self, spec):
+        """Whether the recorded lab-field direction agrees with the pTRMs, and the choice of theirs where not."""
+        data = self.s.data
+        check = data.lab_field_check(spec.name)
+        used = data.lab_field_used.get(spec.name)
+        if used is None and (check is None or not check["differs"]):
+            self.field_row.visible = False
+            return
+        given = (lambda c: f"{c['axis']} ({self._phi_theta(c['direction'])})" if c["axis"]
+                 else f"the mean pTRM ({self._phi_theta(c['direction'])}), off the coordinate axes")
+        recorded = check["recorded"] if check is not None else None
+        if used is not None:
+            text = (f"<b>Lab-field direction from the pTRMs</b>: {self._phi_theta(used)}, in place of the "
+                    f"recorded {self._phi_theta(recorded) if recorded else 'direction'}. Theta, gamma, δt*, CRM% "
+                    f"and the anisotropy correction use it, and the export says so.")
+            color, label = MUTED_STYLE, self.FIELD_RECORDED
+            others = len(data.lab_field_used)
+            all_label = f"Use the recorded for all {others}"
+        else:
+            text = (f"<b>Recorded lab-field direction</b> ({self._phi_theta(recorded)}) is "
+                    f"{check['angle']:.1f}° from the mean pTRM ({check['n']} steps, a median {check['median']:.1f}° "
+                    f"from their mean; anisotropy up to P = 1.7 deflects a pTRM by at most "
+                    f"{pim.LAB_FIELD_TOLERANCE:g}°). The pTRMs give {given(check)}. Theta, gamma, δt*, CRM% and "
+                    f"the anisotropy correction use the recorded direction.")
+            color, label = f"color:{WARN_COLOR}", self.FIELD_USE
+            others = len([n for n in data.lab_field_differs() if n not in data.lab_field_used])
+            all_label = f"Use the pTRMs' for all {others}"
+        self.field_msg.object = f'<div style="{color};font-size:0.85rem">{text}</div>'
+        self.field_btn.name = label
+        self.field_all_btn.name = all_label
+        self.field_all_btn.visible = others > 1
+        self.field_row.visible = True
 
     def _fill_notice(self):
         if self._pick is not None:
@@ -955,7 +1011,7 @@ class SpecimenView:
                              align_items="flex-start", gap=f"{self.COMPANION_GAP}px",
                              styles={"width": "100%", "min-width": "0"})
         top = pn.Row(self.header, self.revert_btn, sizing_mode="stretch_width")
-        return pn.Column(top, self.result, self.notice, self.probe, figures, self.plot_size,
+        return pn.Column(top, self.field_row, self.result, self.notice, self.probe, figures, self.plot_size,
                          self.code.panel(), sizing_mode="stretch_width",
                          styles={"min-width": "0", "align-self": "stretch"})
 

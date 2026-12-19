@@ -134,6 +134,10 @@ def build_body(session: Session) -> shell.Body:
         line = (f'{datasets.study_name(session.directory)} · {summary["specimens"]} specimens'
                 f' · {summary["interpreted"]} interpreted · {accepted}'
                 f' · {summary["sites_accepted"]}/{summary["sites"]} sites with a mean')
+        if summary["lab_field_differs"]:
+            used = summary["lab_field_used"]
+            line += (f' · lab-field direction ≠ pTRMs: {summary["lab_field_differs"]} specimens'
+                     + (f' ({used} using the pTRMs\')' if used else ""))
         return f"{line} · {note}" if note else line
 
     header = shell.status_line(session, status)

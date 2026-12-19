@@ -407,9 +407,11 @@ def test_a_reversed_recorded_field_is_reported(tmp_path):
     synth.write_table(os.path.join(path, "measurements.txt"), "measurements", meas.to_dict("records"))
     data = _open(path)
     assert float(_whole_plot(data, "Ra").stats["gamma"]) == pytest.approx(180.0, abs=1e-6)
-    assert any("acquired their pTRM against the laboratory field" in w for w in data.warnings)
+    assert any("more than 15° from the pTRMs they gained" in w and "1 of them points against it" in w
+               for w in data.warnings)
+    assert data.lab_field_differs() == ["Ra"]
     ordinary = _open(synth.write_study(tmp_path / "ok", [synth.Specimen("Oa", 25.0, protocol="Coe")]))
-    assert not any("against the laboratory field" in w for w in ordinary.warnings)
+    assert not any("from the pTRMs they gained" in w for w in ordinary.warnings)
 
 
 def test_criteria_the_core_cannot_apply_are_named(tmp_path):

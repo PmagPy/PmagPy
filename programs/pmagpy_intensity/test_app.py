@@ -1515,6 +1515,79 @@ class TestShowCode:
 
 
 # ---------------------------------------------------------------------------
+class TestLabFieldDirection:
+    """McMurdo records every specimen's field along +z; the pTRMs of 232 point elsewhere (231 along -z)."""
+
+    @pytest.fixture(scope="class")
+    def mcmurdo(self, tmp_path_factory):
+        src = tmp_path_factory.mktemp("labfield") / "McMurdo"
+        shutil.copytree(MCMURDO, src)
+        session = Session(str(src))
+        session.autosave_delay = 0                       # outside a server: written at every change
+        return session
+
+    @staticmethod
+    def gamma(session, name):
+        return float(session.data.result(name).stats["gamma"])
+
+    def test_said_in_the_messages_the_header_and_the_specimen_view(self, mcmurdo):
+        data = mcmurdo.data
+        assert len(data.lab_field_differs()) == 232
+        assert any(w.startswith("232 specimens record a laboratory field direction") for w in data.warnings)
+        assert mcmurdo.study_summary()["lab_field_differs"] == 232
+        mcmurdo.specimen = "mc01b"
+        view = SpecimenView(mcmurdo)
+        view.redraw()
+        assert view.field_row.visible and view.field_btn.name == view.FIELD_USE
+        assert "The pTRMs give -z (phi 0, theta -90)" in view.field_msg.object
+        assert view.field_all_btn.visible and view.field_all_btn.name == "Use the pTRMs' for all 232"
+
+    def test_one_specimen_then_all_and_undo(self, mcmurdo):
+        mcmurdo.specimen = "mc01b"
+        view = SpecimenView(mcmurdo)
+        before = self.gamma(mcmurdo, "mc01b")
+        view._use_field()
+        assert mcmurdo.data.lab_field_used == {"mc01b": (0.0, -90.0)}
+        assert self.gamma(mcmurdo, "mc01b") == pytest.approx(180.0 - before, abs=1e-9)
+        assert mcmurdo.last_edit == "mc01b: lab-field direction from the pTRMs"
+        view.redraw()
+        assert view.field_btn.name == view.FIELD_RECORDED and "in place of the recorded" in view.field_msg.object
+        mcmurdo.undo()
+        assert mcmurdo.data.lab_field_used == {} and self.gamma(mcmurdo, "mc01b") == pytest.approx(before, abs=1e-9)
+        mcmurdo.redo()
+        assert "mc01b" in mcmurdo.data.lab_field_used
+        mcmurdo.specimen = "mc02f"                    # one still on the recorded direction: the button uses the pTRMs'
+        view._use_field_all()
+        assert len(mcmurdo.data.lab_field_used) == 232 and mcmurdo.last_edit == ("231 specimens: lab-field "
+                                                                                  "direction from the pTRMs")
+        assert mcmurdo.data.lab_field_used["mc152e1"][1] == pytest.approx(-74.5, abs=0.1)   # off the axes: the mean
+        mcmurdo.undo()
+        assert list(mcmurdo.data.lab_field_used) == ["mc01b"]
+
+    def test_the_export_and_the_session_keep_it(self, mcmurdo):
+        mcmurdo.use_ptrm_field_direction(["mc01b"])
+        table = mcmurdo.data.specimens_table()
+        row = table[table["specimen"] == "mc01b"].iloc[0]
+        assert ("laboratory field direction taken from the pTRMs, phi 0, theta -90 (recorded phi 0, theta 90)"
+                in row["description"])
+        assert mcmurdo.data.interpretation_edited(mcmurdo.data.interpretations["mc01b"])
+        reopened = Session(mcmurdo.directory)
+        reopened.autosave_enabled = False
+        assert "mc01b" in reopened.data.lab_field_used
+        assert self.gamma(reopened, "mc01b") == pytest.approx(self.gamma(mcmurdo, "mc01b"), abs=1e-12)
+
+    def test_show_code_writes_it_out(self, mcmurdo, monkeypatch):
+        monkeypatch.setenv("BOKEH_BROWSER", "none")
+        mcmurdo.use_ptrm_field_direction(["mc01b"])
+        mcmurdo.specimen = "mc01b"
+        view = SpecimenView(mcmurdo)
+        view.redraw()
+        assert "pim.use_lab_field_direction(specimens['mc01b'], (0.0, -90.0))" in view.code.text
+        out = code.run_core_script(view.code.text, ["print('G=%r B=%r' % (float(result.stats['gamma']), result.b_anc))"])
+        res = mcmurdo.result
+        assert f"G={float(res.stats['gamma'])!r} B={res.b_anc!r}" in out
+
+
 class TestDataView:
     def test_the_native_chooser_loads_what_it_returns(self, workdir, tmp_path):
         src, out = workdir

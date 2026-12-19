@@ -14,6 +14,7 @@ import numpy as np
 import pandas as pd
 import pmagpy.pmag as pmag
 import pmagpy.contribution_builder as cb
+from pmagpy import pint_measurements as pim
 
 
 ### shared by the converters
@@ -110,10 +111,6 @@ class _TwoGBinHeaderError(ValueError):
     """a 2G binary header whose fields are not where they are in other 2G files"""
 
 
-# the directions of the six coordinate axes, along which laboratories apply their fields
-_AXIS_NAMES = {(0, 1): '+x', (0, -1): '-x', (1, 1): '+y', (1, -1): '-y', (2, 1): '+z', (2, -1): '-z'}
-
-
 def _lab_field_unknown(value):
     """True for a lab-field direction left to be inferred: written as nan, or blank."""
     return str(value).strip().lower() in ('nan', '')
@@ -121,60 +118,11 @@ def _lab_field_unknown(value):
 
 def _lab_field_direction_from_ptrms(ptrms, tolerance=15.):
     """
-    The direction of a lab field from the pTRMs it gave.
-
-    Parameters
-    ----------
-    ptrms : list of array-like
-        cartesian pTRM vectors (in-field minus zero-field step at the same
-        temperature, or half the difference of an antiparallel pair), in
-        specimen coordinates
-    tolerance : float
-        largest angle (degrees) between the mean pTRM and a coordinate axis for
-        the field to be taken along that axis
-
-    Returns
-    -------
-    dict with 'direction' (dec, inc) of the field: the nearest axis (+x, -x,
-    +y, -y, +z, -z) when the mean pTRM is within tolerance of it, else the mean
-    itself; 'axis' (its name, or '' for the mean); 'mean' (dec, inc) of the
-    vector sum of the pTRMs; 'offset' (angle of the mean to the direction);
-    'n' (number of pTRMs); 'median' and 'max' (angles of the pTRMs to the
-    mean); None when there is no pTRM or their sum is zero
-
-    Notes
-    -----
-    The vector sum weights each pTRM by its size, so the small pTRMs of the
-    first steps, whose directions are the least certain, count least.
-    Anisotropy deflects a pTRM from the field by at most
-    atan((P - 1) / (2 sqrt(P))) for a degree of anisotropy P: 5 degrees for
-    P = 1.2, 11.5 for P = 1.5 and 15 for P = 1.7. The default tolerance of 15
-    degrees takes a field along an axis for all but the most anisotropic
-    specimens, and is a third of the 45 degrees that separate an axis from the
-    bisector of two axes.
+    The direction of a lab field from the pTRMs it gave
+    (pmagpy.pint_measurements.lab_field_from_ptrms, which PmagPy Intensity
+    uses to compare a recorded direction with the pTRMs).
     """
-    vectors = np.array([v for v in ptrms if np.all(np.isfinite(v)) and np.any(v)], dtype=float)
-    if not len(vectors):
-        return None
-    total = vectors.sum(axis=0)
-    if not np.any(total):
-        return None
-    unit = total / np.linalg.norm(total)
-    angles = np.degrees(np.arccos(np.clip(np.dot(vectors, unit) / np.linalg.norm(vectors, axis=1), -1, 1)))
-    k = int(np.argmax(np.abs(unit)))
-    sign = 1 if unit[k] > 0 else -1
-    offset = float(np.degrees(np.arccos(min(1., abs(unit[k])))))
-    mean = pmag.cart2dir(unit)[:2]
-    if offset <= tolerance:
-        axis = np.zeros(3)
-        axis[k] = sign
-        direction, name = pmag.cart2dir(axis)[:2], _AXIS_NAMES[(k, sign)]
-    else:
-        direction, name, offset = mean, '', 0.
-    return {'direction': (float(direction[0]) % 360., float(direction[1])), 'axis': name,
-            'mean': (float(mean[0]), float(mean[1])), 'offset': offset, 'n': len(vectors),
-            'median': float(np.median(angles)), 'max': float(np.max(angles)), 'vector': unit,
-            'angles': angles}
+    return pim.lab_field_from_ptrms(ptrms, tolerance)
 
 
 def _lab_field_ptrms(records):

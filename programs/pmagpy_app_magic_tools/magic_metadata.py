@@ -939,12 +939,83 @@ def site_age_spans(directory: str) -> Tuple[Dict[str, Dict[str, str]], List[str]
     return spans, mixed
 
 
-def fill_ages(directory: str, table: str, df: pd.DataFrame) -> Tuple[pd.DataFrame, Dict[str, int], List[str]]:
+def _location_ages(directory: str) -> Dict[str, Tuple[Dict[str, str], str]]:
+    """location -> (age cells, the table they are from): ``locations.txt``, else the location's row in ``ages.txt``."""
+    above = {name: (cells, "locations.txt") for name, cells in table_ages(directory, "locations").items()}
+    for name, cells in ages_at(directory, "location").items():
+        above.setdefault(name, (cells, "ages.txt"))
+    return above
+
+
+def location_datings(directory: str) -> List[Dict[str, object]]:
+    """The sites without an age that their location's age would date.
+
+    A site with an age or an age range, or a row of its own in ``ages.txt``,
+    is not listed: :func:`complete_from_tables` dates it from that without
+    asking. Sites named only by the samples table are included, as
+    :func:`complete_from_tables` adds them.
+
+    Returns:
+        one dict per site, in file order: ``site``, ``location``, ``cells`` (the age cells it
+        would take) and ``source`` ("locations.txt" or "ages.txt").
+    """
+    df = editor_frame(directory, "sites").df
+    if not len(df) or not {"site", "location"} <= set(df.columns):
+        return []
+    own = ages_at(directory, "site")
+    above = _location_ages(directory)
+    out = []
+    for i in df.index[~is_dated(df)]:
+        site, location = str(df.at[i, "site"]).strip(), str(df.at[i, "location"]).strip()
+        if not site or site in own or location not in above:
+            continue
+        cells, source = above[location]
+        out.append({"site": site, "location": location, "cells": dict(cells), "source": source})
+    return out
+
+
+def describe_age(cells: Dict[str, str]) -> str:
+    """Age cells in words: "1100 ± 5 Ma", "1100–1200 Ma"."""
+    unit = cells.get("age_unit", "")
+    if cells.get("age"):
+        text = cells["age"] + (f" ± {cells['age_sigma']}" if cells.get("age_sigma") else "")
+        if cells.get("age_low") or cells.get("age_high"):
+            text += f" ({cells.get('age_low', '')}–{cells.get('age_high', '')})"
+    else:
+        text = f"{cells.get('age_low', '')}–{cells.get('age_high', '')}"
+    return f"{text} {unit}".strip()
+
+
+def date_from_location(directory: str, sites: Iterable[str]) -> List[str]:
+    """Date the sites named from their location's age (the choice :func:`location_datings` offers), and save.
+
+    Only sites still without an age are dated. Returns one line per thing done, as
+    :func:`complete_from_tables` does.
+    """
+    chosen = {str(s) for s in sites}
+    if not chosen:
+        return []
+    frame = editor_frame(directory, "sites")
+    df, counts, _ = fill_ages(directory, "sites", frame.df, from_location=chosen)
+    n = counts.get("location", 0)
+    if not n and not counts.get("ages"):
+        return []
+    save_table(directory, "sites", df)
+    done = [f"sites: {n} row{'s' if n != 1 else ''} dated from the location"] if n else []
+    if counts.get("ages"):
+        k = counts["ages"]
+        done.append(f"sites: {k} row{'s' if k != 1 else ''} dated from ages.txt")
+    return done
+
+
+def fill_ages(directory: str, table: str, df: pd.DataFrame, from_location: Optional[Iterable[str]] = None
+              ) -> Tuple[pd.DataFrame, Dict[str, int], List[str]]:
     """Date the undated rows of a sites or locations frame from what the other tables know.
 
     A site takes the age of its row in ``ages.txt`` (site level), else its
     location's age -- from ``locations.txt`` or the location's row in
-    ``ages.txt``. A location takes its row in ``ages.txt`` (location level),
+    ``ages.txt`` -- when ``from_location`` is None (every site) or names it.
+    A location takes its row in ``ages.txt`` (location level),
     else the span of its dated sites (:func:`site_age_spans`). A row that
     already has an age or a range is left as it is, whole: the five age
     cells travel together, so an ``age_unit`` is never put beside someone
@@ -969,10 +1040,9 @@ def fill_ages(directory: str, table: str, df: pd.DataFrame) -> Tuple[pd.DataFram
             df[c] = ""
     # (source name, name -> age cells, the frame column holding the name)
     sources: List[Tuple[str, Dict[str, Dict[str, str]], str]] = [("ages", ages_at(directory, key), key)]
+    allowed = None if from_location is None else {str(s) for s in from_location}
     if table == "sites":
-        above = table_ages(directory, "locations")
-        for name, cells in ages_at(directory, "location").items():
-            above.setdefault(name, cells)
+        above = {name: cells for name, (cells, _) in _location_ages(directory).items()}
         sources.append(("location", above, "location"))
     else:
         spans, mixed = site_age_spans(directory)
@@ -983,6 +1053,8 @@ def fill_ages(directory: str, table: str, df: pd.DataFrame) -> Tuple[pd.DataFram
         if not lookup or by not in df.columns:
             continue
         for i in df.index[undated]:
+            if source == "location" and allowed is not None and str(df.at[i, key]).strip() not in allowed:
+                continue
             cells = lookup.get(str(df.at[i, by]).strip())
             if not cells:
                 continue
@@ -1183,7 +1255,7 @@ def _fill_lookup(df: pd.DataFrame, key: str, column_name: str, lookup: Dict[str,
     return df, len(values)
 
 
-def complete_from_tables(directory: str) -> List[str]:
+def complete_from_tables(directory: str, date_from_location: Iterable[str] = ()) -> List[str]:
     """Fill in what MagIC asks for and the study's own tables already say, and save.
 
     Only blank cells are filled, except that longitudes below zero are written
@@ -1192,8 +1264,9 @@ def complete_from_tables(directory: str) -> List[str]:
     * a row for every sample, site and location that the table beneath names;
     * ``citations`` "This study" where there is none (samples, sites, specimens);
     * a site's ``method_codes`` from its samples, specimens and measurements (:func:`site_methods`);
-    * a site's age from ``ages.txt`` or its location, a location's from
-      ``ages.txt`` or the span of its sites (:func:`fill_ages`);
+    * a site's age from its row in ``ages.txt``, and from its location's age only for the sites
+      named in ``date_from_location`` (the analyst's choice of those :func:`location_datings`
+      lists); a location's from ``ages.txt`` or the span of its sites (:func:`fill_ages`);
     * a location's bounds from its sites' coordinates, and its
       ``geologic_classes`` and ``lithologies`` from those of its sites.
 
@@ -1225,7 +1298,8 @@ def complete_from_tables(directory: str) -> List[str]:
             say(table, n, f"row{'s' if n != 1 else ''} given method_codes from {'their' if n != 1 else 'its'} samples, specimens and measurements")
             changes += n
         if table in AGED_TABLES:
-            df, counts, notes = fill_ages(directory, table, df)
+            df, counts, notes = fill_ages(directory, table, df,
+                                          from_location=date_from_location if table == "sites" else None)
             said = {"ages": "ages.txt", "location": "the location", "sites": "the span of the sites"}
             for source, n in counts.items():
                 say(table, n, f"row{'s' if n != 1 else ''} dated from {said[source]}")
