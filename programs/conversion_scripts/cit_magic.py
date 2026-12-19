@@ -31,6 +31,7 @@ OPTIONS
     -sn SITENAME: specify site name for all samples
     -sampname SAMPLENAME: specify a sample for all specimens
     -mcd [FS-FD:SO-MAG,.....] colon delimited list for method codes applied to all specimens in .sam file
+    -lsq FILE: PaleoMag .LSQ file of fits, written to the specimens table
     -dc B PHI THETA: dc lab field (in microTesla), phi,and theta (in degrees) must be spaced after flag (i.e -dc 30 0 -90)
     -ac B : peak AF field (in mT) for ARM acquisition, default is none
     -mno: specify measurement orientation number (meas_n_orient in data model 3.0) (default = 8)
@@ -94,6 +95,9 @@ def main():
     if '-loc' in sys.argv:
         ind = sys.argv.index("-loc")
         kwargs['locname'] = sys.argv[ind+1]
+    if '-lsq' in sys.argv:
+        ind = sys.argv.index('-lsq')
+        kwargs['lsq_file'] = sys.argv[ind+1]
     if '-mcd' in sys.argv:
         ind = sys.argv.index("-mcd")
         kwargs['methods'] = sys.argv[ind+1]
