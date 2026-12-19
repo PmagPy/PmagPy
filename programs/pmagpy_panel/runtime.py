@@ -270,17 +270,24 @@ def lighten_browser_patches() -> bool:
     # table of seven rows). Only for a table the page has had for TABLE_SETTLED_S: one still being built
     # takes its data whole.
     TABLE_SETTLED_S = 2.0
-    tables = {}                     # a source's id -> whether a Tabulator shows it
+    tables = set()                  # the ids of the sources Tabulators show
+    scanned = []                    # the documents whose models have all been looked at once
     shown = {}                      # a table's source id -> (its data as the page has it, when it was sent whole)
 
+    def note_tables(doc) -> None:
+        """Note the Tabulators' sources: of every model once, then of the models new to the page (cheap)."""
+        models = doc.models
+        if doc not in scanned:
+            scanned.append(doc)
+            candidates = list(models)
+        else:
+            candidates = list(getattr(models, "_new_models", ()))
+        for model in candidates:
+            if type(model).__name__ == "DataTabulator" and getattr(model, "source", None) is not None:
+                tables.add(model.source.id)
+
     def of_table(source) -> bool:
-        known = tables.get(source.id)
-        if known is None:
-            doc = source.document
-            known = tables[source.id] = doc is not None and any(
-                getattr(model, "source", None) is source and type(model).__name__ == "DataTabulator"
-                for model in list(doc.models))
-        return known
+        return source.id in tables
 
     def copied(source) -> dict:
         return {name: (column.copy() if hasattr(column, "copy") else list(column))
@@ -349,6 +356,7 @@ def lighten_browser_patches() -> bool:
         return converted
 
     def process_document_events(doc, events):
+        note_tables(doc)
         events = [as_cells(doc, event) if isinstance(event, ColumnDataChangedEvent) else event
                   for event in events if not unchanged(event)]
         serializer = SourceSerializer(doc.models)
