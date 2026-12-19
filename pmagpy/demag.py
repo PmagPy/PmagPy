@@ -1350,7 +1350,11 @@ class DemagData:
             if not np.isnan(n) and int(n) != int(result.dir_n_measurements):
                 what.append(f"n {int(result.dir_n_measurements)} (stored {int(n)})")
             if what:
-                notes.append(f"{COORD_NAMES.get(system, system)}: " + ", ".join(what))
+                notes.append((COORD_NAMES.get(system, system), ", ".join(what)))
+        # the same difference in every system is said once
+        if len(notes) > 1 and len({what for _, what in notes}) == 1:
+            notes = [("every coordinate system", notes[0][1])]
+        notes = [f"{system}: {what}" for system, what in notes]
         if self._bound_repeated(spec, comp.imin) or self._bound_repeated(spec, comp.imax):
             notes.insert(0, "bounded on a treatment measured more than once")
         if notes:
