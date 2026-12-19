@@ -207,3 +207,187 @@ class TestDostilt:
         result = pmag.dostilt(s, 45, 30)
         trace_rot = result[0] + result[1] + result[2]
         assert_allclose(trace_rot, trace_orig, atol=1e-4)
+
+
+# ---------------------------------------------------------------------------
+# Diamagnetic tensors (negative trace): AGICO's convention
+# ---------------------------------------------------------------------------
+
+# AGICO's normed tensors (Specimen system) of two diamagnetic limestone
+# specimens, SAFYR 7 printouts of Feriozzi et al. (Zenodo,
+# https://doi.org/10.5281/zenodo.17975895, CC BY 4.0), divided by 3 as sufar4 writes them;
+# with the printed axes (Ax1, Ax2, Ax3), anisotropy factors ("principal values positive")
+# and F tests
+AGICO_PRINTOUTS = {
+    'ALB2810': {'s': np.array([-0.9749, -1.0063, -1.0188, 0.0048, -0.0070, 0.0150]) / 3,
+                'axes': [(4, 16), (267, 22), (128, 62)],
+                'L': 1.023, 'F': 1.034, 'P': 1.058, 'Pj': 1.059, 'T': 0.185, 'F12': 1.7, 'F23': 0.8},
+    'ALB2901': {'s': np.array([-0.9927, -0.9834, -1.0240, 0.0105, -0.0093, 0.0132]) / 3,
+                'axes': [(238, 1), (328, 26), (146, 64)],
+                'L': 1.041, 'F': 1.015, 'P': 1.057, 'Pj': 1.059, 'T': -0.449, 'F12': 0.5, 'F23': 3.6},
+}
+
+
+def _tensor(principal, axes):
+    """six-element tensor with the given principal values along the given (dec, inc) axes"""
+    R = np.array([pmag.dir2cart([dec, inc, 1.]) for dec, inc in axes]).T
+    A = R @ np.diag(principal) @ R.T
+    return np.array([A[0, 0], A[1, 1], A[2, 2], A[0, 1], A[1, 2], A[0, 2]])
+
+
+def _angle(a, b):
+    """angle between two axes (either polarity), degrees"""
+    u, v = pmag.dir2cart([a[0], a[1], 1.]), pmag.dir2cart([b[0], b[1], 1.])
+    return np.degrees(np.arccos(min(1., abs(float(np.dot(u, v))))))
+
+
+# three orthogonal axes, and a diamagnetic tensor (SI) with its least negative
+# susceptibility along the first and its most negative along the third
+DIAMAGNETIC_AXES = [(30., 20.), (120., 0.), (210., 70.)]
+DIAMAGNETIC_K = np.array([-1.00e-5, -1.05e-5, -1.10e-5])
+
+
+class TestDiamagnetic:
+    """A negative-trace tensor keeps its sign (trace -1); axes in algebraic order; shape from |k|."""
+
+    def test_synthetic_axes_in_algebraic_order(self):
+        s = _tensor(DIAMAGNETIC_K, DIAMAGNETIC_AXES)
+        normalized = pmag.aniso_normalize_s(s)
+        assert_allclose(normalized[:3].sum(), -1.)
+        tau, V = pmag.doseigs(normalized)
+        assert_allclose(tau, DIAMAGNETIC_K / abs(DIAMAGNETIC_K.sum()), rtol=1e-6)
+        for found, expected in zip(V, DIAMAGNETIC_AXES):
+            assert _angle(found, expected) < 1e-4
+        e = pmag.aniso_eigenparameters(s)
+        assert e['sign'] == -1
+        assert_allclose([e['tau1'], e['tau2'], e['tau3']], DIAMAGNETIC_K, rtol=1e-6)
+        for i, expected in enumerate(DIAMAGNETIC_AXES, start=1):
+            assert _angle((e['v{}_dec'.format(i)], e['v{}_inc'.format(i)]), expected) < 1e-4
+        # shape parameters from the absolute values ordered by magnitude: |k3| > |k2| > |k1|
+        k = np.abs(DIAMAGNETIC_K)[::-1]
+        n = np.log(k)
+        assert_allclose(e['aniso_p'], k[0] / k[2])
+        assert_allclose(e['aniso_l'], k[0] / k[1])
+        assert_allclose(e['aniso_f'], k[1] / k[2])
+        assert_allclose(e['aniso_pp'], np.exp(np.sqrt(2 * np.sum((n - n.mean()) ** 2))))
+        assert_allclose(e['aniso_t'], (2 * n[1] - n[0] - n[2]) / (n[0] - n[2]))
+
+    def test_hext_follows_the_algebraic_order(self):
+        s = pmag.aniso_normalize_s(_tensor(DIAMAGNETIC_K, DIAMAGNETIC_AXES))
+        h = pmag.dohext(9, 0.002, list(s))
+        lam = DIAMAGNETIC_K / abs(DIAMAGNETIC_K.sum())
+        assert_allclose([h['t1'], h['t2'], h['t3']], lam, rtol=1e-6)
+        assert_allclose(h['F12'], 0.5 * ((lam[0] - lam[1]) / 0.002) ** 2, rtol=1e-6)
+        assert_allclose(h['F23'], 0.5 * ((lam[1] - lam[2]) / 0.002) ** 2, rtol=1e-6)
+        assert _angle((h['v1_dec'], h['v1_inc']), DIAMAGNETIC_AXES[0]) < 1e-4
+
+    def test_fit_from_measurements_keeps_the_sign(self):
+        s_true = _tensor(DIAMAGNETIC_K, DIAMAGNETIC_AXES)
+        A = pmag.s2a(s_true)
+        chi = [pmag.dir2cart([d, i, 1.]) @ A @ pmag.dir2cart([d, i, 1.]) for d, i in pmag.ANISO_POSITIONS[15]]
+        fit = pmag.fit_susceptibility_tensor(chi, pmag.ANISO_POSITIONS[15])
+        assert_allclose(fit['trace'], DIAMAGNETIC_K.sum(), rtol=1e-6)
+        assert_allclose(fit['s'], s_true / abs(DIAMAGNETIC_K.sum()), atol=1e-6)
+        sbar, sigma, bulk = pmag.dok15_s(np.array(chi))
+        assert_allclose(sbar, fit['s'], atol=1e-6)
+        assert_allclose(bulk, DIAMAGNETIC_K.mean(), rtol=1e-6)
+
+    def test_reduced_record_says_diamagnetic(self):
+        import pandas as pd
+        s_true = _tensor(DIAMAGNETIC_K, DIAMAGNETIC_AXES)
+        A = pmag.s2a(s_true)
+        rng = np.random.default_rng(0)
+        chi = [pmag.dir2cart([d, i, 1.]) @ A @ pmag.dir2cart([d, i, 1.]) + rng.normal(0, 1e-8)
+               for d, i in pmag.ANISO_POSITIONS[15]]
+        rows = pd.DataFrame({'specimen': 's1', 'method_codes': 'LP-AN-MS', 'susc_chi_volume': chi,
+                             'treat_step_num': range(1, 16)})
+        tensors, problems = pmag.aniso_reduce_measurements(rows, 'AMS')
+        assert not problems
+        rec = tensors.iloc[0]
+        assert rec['aniso_s_unit'] == 'Normalized by trace'
+        assert_allclose(pmag.aniso_parse_s(rec['aniso_s'])[:3].sum(), -1., atol=1e-7)
+        assert float(rec['aniso_v1'].split(':')[0]) > float(rec['aniso_v3'].split(':')[0])
+        assert rec['aniso_p'] > 1 and rec['aniso_pp'] > 1
+        assert 'diamagnetic' in rec['description']
+        assert 'V1 the least negative susceptibility (AGICO Ax1)' in rec['description']
+
+    @pytest.mark.parametrize('name', sorted(AGICO_PRINTOUTS))
+    def test_agico_printouts(self, name):
+        """AGICO's axes, anisotropy factors and the pairing of F12/F23 for its two diamagnetic printouts"""
+        printed = AGICO_PRINTOUTS[name]
+        e = pmag.aniso_eigenparameters(printed['s'])
+        assert e['sign'] == -1
+        for i, axis in enumerate(printed['axes'], start=1):
+            assert _angle((e['v{}_dec'.format(i)], e['v{}_inc'.format(i)]), axis) < 1.5
+        for column, key in (('aniso_l', 'L'), ('aniso_f', 'F'), ('aniso_p', 'P'), ('aniso_pp', 'Pj'),
+                            ('aniso_t', 'T')):
+            assert round(e[column], 3) == printed[key], column
+        # F12/F23 is ((tau1 - tau2) / (tau2 - tau3))^2 whatever the sigma: within the rounding of the
+        # printed values in the algebraic order, and not in the order of magnitudes
+        h = pmag.dohext(9, 0.005, list(printed['s']))
+        lo = (printed['F12'] - 0.05) / (printed['F23'] + 0.05)
+        hi = (printed['F12'] + 0.05) / (printed['F23'] - 0.05)
+        assert lo <= h['F12'] / h['F23'] <= hi
+        assert not lo <= h['F23'] / h['F12'] <= hi
+
+    def test_mixed_sign_has_no_shape_parameters(self):
+        s = _tensor([2e-6, -0.5e-6, -1e-6], DIAMAGNETIC_AXES)
+        assert pmag.aniso_tensor_sign(s) == 0
+        with pytest.warns(UserWarning, match='both signs'):
+            e = pmag.aniso_eigenparameters(s)
+        assert e['sign'] == 0
+        assert all(np.isnan(e[c]) for c in pmag.ANISO_SHAPE_COLUMNS)
+        assert_allclose([e['tau1'], e['tau2'], e['tau3']], [2e-6, -0.5e-6, -1e-6], rtol=1e-6)
+
+    def test_mixed_sign_record_in_si(self):
+        import pandas as pd
+        s_true = _tensor([2e-6, -0.5e-6, -1e-6], DIAMAGNETIC_AXES)
+        A = pmag.s2a(s_true)
+        rng = np.random.default_rng(0)
+        chi = [pmag.dir2cart([d, i, 1.]) @ A @ pmag.dir2cart([d, i, 1.]) + rng.normal(0, 1e-11)
+               for d, i in pmag.ANISO_POSITIONS[15]]
+        rows = pd.DataFrame({'specimen': 's1', 'method_codes': 'LP-AN-MS', 'susc_chi_volume': chi,
+                             'treat_step_num': range(1, 16)})
+        with pytest.warns(UserWarning, match='both signs'):
+            tensors, problems = pmag.aniso_reduce_measurements(rows, 'AMS')
+        rec = tensors.iloc[0]
+        assert rec['aniso_s_unit'] == 'SI'
+        assert_allclose(pmag.aniso_parse_s(rec['aniso_s']), s_true, atol=1e-10)
+        assert 'both signs' in rec['description'] and 'not normalized' in rec['description']
+        assert all(np.isnan(float(rec[c])) for c in pmag.ANISO_SHAPE_COLUMNS if c in rec.index)
+
+    def test_group_means(self):
+        rng = np.random.default_rng(1)
+        positive = [pmag.aniso_normalize_s(_tensor([1.1, 1.05, 1.0] + rng.normal(0, .005, 3),
+                                                   DIAMAGNETIC_AXES)) for _ in range(8)]
+        diamagnetic = [-s for s in positive]
+        with pytest.raises(ValueError, match='diamagnetic'):
+            pmag.aniso_group_statistics(positive[:4] + diamagnetic[4:])
+        with pytest.warns(UserWarning, match='averaged together'):
+            mixed = pmag.aniso_group_statistics(positive[:4] + diamagnetic[4:], mixed_signs=True)
+        assert mixed['mixed_signs'] and mixed['n_negative'] == 4
+        plus = pmag.aniso_group_statistics(positive)
+        minus = pmag.aniso_group_statistics(diamagnetic)
+        assert minus['sign'] == -1 and not minus['mixed_signs']
+        assert_allclose(minus['s'], -plus['s'])
+        # the axes of the negated tensors are in the reverse order, the shape parameters the same
+        for i, j in ((1, 3), (2, 2), (3, 1)):
+            assert _angle((minus['v{}_dec'.format(i)], minus['v{}_inc'.format(i)]),
+                          (plus['v{}_dec'.format(j)], plus['v{}_inc'.format(j)])) < 1e-6
+        for i, j in (('e12', 'e23'), ('e23', 'e12'), ('e13', 'e13')):
+            assert_allclose(minus['hext'][i], plus['hext'][j])
+        for column in ('aniso_p', 'aniso_pp', 'aniso_l', 'aniso_f', 'aniso_t'):
+            assert_allclose(minus[column], plus[column])
+        record = pmag.aniso_mean_record(minus, 'AMS', 's')
+        assert 'diamagnetic' in record['description']
+
+    def test_positive_tensors_as_before(self):
+        """For a positive trace, normalizing by its absolute value is normalizing by it"""
+        rng = np.random.default_rng(5)
+        for _ in range(50):
+            M = rng.normal(size=(3, 3)) * 0.1
+            A = M @ M.T + np.eye(3)
+            s = [A[0, 0], A[1, 1], A[2, 2], A[0, 1], A[1, 2], A[0, 2]]
+            tau, _ = pmag.doseigs(s)
+            assert_allclose(tau, np.sort(np.linalg.eigvalsh(A) / np.trace(A))[::-1], rtol=1e-10)
+            assert pmag.aniso_eigenparameters(s)['sign'] == 1
