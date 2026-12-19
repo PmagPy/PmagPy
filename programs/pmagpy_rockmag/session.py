@@ -68,7 +68,9 @@ EXPERIMENT_TYPES = [
     ExperimentType("mpms_dc", "MPMS DC", MPMS_DC_CODES),
     ExperimentType("mpms_ac", "AC susceptibility", ("LP-X-F",)),
     ExperimentType("chi_t", "χ–T", ("LP-X-T",)),
-    ExperimentType("ms_t", "Ms–T", ("LP-MST", "LP-IMT")),
+    # an in-field curve measured while warming or cooling (LP-MW-I, LP-MC-I: the MST and VFTB converters) is an
+    # induced magnetization against temperature
+    ExperimentType("ms_t", "Ms–T", ("LP-MST", "LP-IMT", "LP-MW-I", "LP-MC-I")),
     ExperimentType("hys", "Hysteresis", ("LP-HYS", "LP-HYS-")),
     # a DC demagnetization (LP-IRM-DCD) of a saturation remanence is a backfield curve
     ExperimentType("bcr", "Backfield", ("LP-BCR", "LP-BCR-", "LP-IRM-DCD")),

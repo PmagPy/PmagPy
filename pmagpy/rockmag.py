@@ -12989,12 +12989,15 @@ def mineral_priors(mineral_names, tighten=1.0, widen=1.0, field_max_mT=None,
 
 
 def _format_mT_axis(ax):
-    """Label a log10(B) axis with field values in mT."""
-    from matplotlib.ticker import FuncFormatter
+    """Label a log10(B) axis with field values in mT: a tick at each decade, minor ticks at 2-9 times it."""
+    from matplotlib.ticker import FixedLocator, FuncFormatter, MultipleLocator
 
     def _fmt(value, _pos):
         field = 10 ** value
         return f'{field:g}' if field < 1000 else f'{field:.0f}'
+    decades = np.arange(-3, 7)                          # 1 µT to 10 T and beyond, whatever the limits become
+    ax.xaxis.set_major_locator(MultipleLocator(1))
+    ax.xaxis.set_minor_locator(FixedLocator((decades[:, None] + np.log10(np.arange(2, 10))[None, :]).ravel()))
     ax.xaxis.set_major_formatter(FuncFormatter(_fmt))
 
 

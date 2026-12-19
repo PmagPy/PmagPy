@@ -3,14 +3,13 @@ from __future__ import annotations
 
 import html
 import os
-import traceback
 
 import panel as pn
 
 from pmagpy_panel import runtime, shell
 from pmagpy_panel.theme import TABS_CSS
 from .session import APP, EXPERIMENT_TYPES, Session, session_directory
-from .views import TABS, DataView, ExperimentIndex, muted
+from .views import TABS, DataView, ExperimentIndex, FailedView, build_view, muted
 
 shell.setup()
 
@@ -31,28 +30,6 @@ def present_types(session: Session) -> set:
     """The experiment types in the session's data."""
     exps = session.experiments
     return set(exps["type"]) - {""} if exps is not None and len(exps) else set()
-
-
-class FailedView:
-    """What stands in for a view that could not be built: the error, in its tab, and the rest of the page working."""
-
-    def __init__(self, label: str, exc: BaseException):
-        self.label, self.exc = label, exc
-        traceback.print_exception(type(exc), exc, exc.__traceback__)     # the whole story on the server's console
-        self.views = {}
-
-    def panel(self) -> pn.pane.HTML:
-        return pn.pane.HTML(f'<div style="color:#b91c1c;margin:12px 10px">The {html.escape(self.label)} view could '
-                            f'not be built for this study: {html.escape(type(self.exc).__name__)}: '
-                            f'{html.escape(str(self.exc))}</div>', sizing_mode="stretch_width")
-
-
-def build_view(label: str, make):
-    """``make()``, or a :class:`FailedView` saying why it failed: one view's error does not take the page down."""
-    try:
-        return make()
-    except Exception as exc:                          # any failure is shown in the view's tab and logged in full
-        return FailedView(label, exc)
 
 
 def nothing_to_show(session: Session) -> str:
@@ -111,14 +88,14 @@ def build_body(session: Session) -> shell.Body:
         # the ← → keys step the experiments of the tab on show only
         for i, (key, _, _, _) in enumerate(TABS):
             for view in [views[key], *getattr(views[key], "views", {}).values()]:
-                if hasattr(view, "stepper"):
+                if getattr(view, "stepper", None) is not None:
                     view.stepper.shown = lambda i=i: body.tabs.active == i
 
     body = shell.Body(info=APP, main=holder,
                       side=pn.Column(dataview.sidebar(), index.panel(), sizing_mode="stretch_width"),
                       header=shell.status_line(session), modal=dataview.modal(), side_width=SIDE_WIDTH,
                       side_collapse_below=SIDE_FOLD_BELOW)
-    # handy for tests: every view, those of the tabs' choices (MPMS DC, Hysteresis, Backfield) included
+    # handy for tests: every view, those of the tabs' choices (the curves and the analyses of them) included
     body.views = {key: view for key, view in views.items()}
     for view in list(views.values()):
         body.views.update(getattr(view, "views", {}))
