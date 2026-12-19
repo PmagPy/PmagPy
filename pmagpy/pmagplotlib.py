@@ -763,7 +763,7 @@ def _zij_fit_ends(treatments, XYZ, fit, angle):
         raise ValueError("no good step with treatment measurement_step_max = "
                          "{} at or after measurement_step_min = {}".format(
                              fit['measurement_step_max'], fit['measurement_step_min']))
-    steps = XYZ[start:start + ends[0] + 1]
+    steps = XYZ[start:start + ends[-1] + 1]
     center, direction, along = pmag.fit_line_position(
         steps, fit['specimen_dec'] - angle, fit['specimen_inc'], calculation_type)
     sense = np.sign(along[0] - along[-1]) or 1.
