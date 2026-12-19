@@ -29,7 +29,7 @@ works on it. The hub takes the inventory of a directory and only opens the
 doors the measurements support — Intensity's door opens when the directory has
 Thellier experiments in it.
 
-* **[What it does](#what-it-does)** · [Tabs](#the-seven-tabs) ·
+* **[What it does](#what-it-does)** · [Tabs](#the-six-tabs) ·
   [Keyboard](#keyboard) · [Files it writes](#files-it-writes)
 * **[Coming from Thellier GUI](#coming-from-thellier-gui)** —
   [what is the same](#what-you-can-carry-over) ·
@@ -71,7 +71,7 @@ Nothing needs the internet after installation.
 
 ---
 
-## The seven tabs
+## The six tabs
 
 The side column changes with the tab; the main pane holds the work. Drag the
 handle between them to give either more room, and the handle under the plots to
@@ -79,10 +79,12 @@ resize the plots themselves.
 
 ### Specimen
 
-Where an interpretation is made. The Arai plot on the left, at the size you set;
-beside it a 2 × 2 block of the four companions — **Zijderveld**, **equal area**,
-**NRM and pTRM** decay, **alteration checks** — each captioned, all four the
-same width so the block reads as one thing. The Zijderveld diagram and the
+Where an interpretation is made. The specimen and its result (B, its
+uncertainty, the verdict and the failing statistics) are at the top; under them
+the five plots fill the rest of the pane: the Arai plot on the left, and beside
+it a 2 × 2 block of the four companions — **Zijderveld**, **equal area**,
+**NRM and pTRM** decay, **alteration checks** — each captioned. They are panels
+of one canvas, laid out as PmagPy Directions lays out its plots. The Zijderveld diagram and the
 equal-area net (and the publication figure's Zijderveld inset) are drawn in
 geographic coordinates when the specimen's sample has an orientation (an azimuth
 and a dip in `samples.txt`, chosen as PmagPy Directions chooses them), with the
@@ -91,13 +93,17 @@ coordinates, the system `measurements.txt` holds, named x, y and −z (the net's
 x, y, −x, −y). The caption says which. Only the drawing is rotated: every
 statistic (DANG, MAD, the angles to the laboratory field) is computed from the
 directions in specimen coordinates. The step table is in the side
-column and the current result runs along the bottom.
+column, as tall as the window lets it be.
 
-The whole tab fits a 1440-wide window without scrolling. Narrower than that and
-the pane scrolls sideways; drag the handle between the columns, or drag the
-handle under the plots up — it scales the companions with the Arai plot
-(double-click resets it). Dragging it down enlarges the plots until they fill
-the pane's width, and no further, so the companions stay beside the Arai plot.
+The plots take the pane's width and the window's height, whatever the window:
+the Arai plot is kept close to square, the Zijderveld diagram and the net over
+the decay and check plots. In a pane narrower than about 760 px the companions
+go under the Arai plot and the pane scrolls down to them. The layout is yours to
+change: drag a plot by its ⠿ grip (top left) onto another to swap the two, or
+onto another's edge to put it on that side; drag the gap between two plots to
+share their room differently; drag the handle under the plots up to make them
+shorter (a double click on it fits them to the window again). *Reset layout*,
+above the plots, puts everything back.
 
 * **Choosing the interval.** Box-select two points on the Arai plot to set both
   bounds, click one point to move the nearer bound, use the `T min`/`T max`

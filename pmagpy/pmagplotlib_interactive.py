@@ -1156,12 +1156,21 @@ class AraiPlot:
         """The figure's outer width for a square frame of ``frame`` pixels."""
         return frame + 70
 
-    def set_frame(self, frame: int) -> None:
+    def set_frame(self, frame: int, frame_height: Optional[int] = None) -> None:
+        """Draw the frame ``frame`` pixels wide and ``frame_height`` tall (square if not given)."""
+        height = frame if frame_height is None else frame_height
         self.frame = frame
         self.fig.frame_width = frame
-        self.fig.frame_height = frame
+        self.fig.frame_height = height
         self.fig.width = self.outer_width(frame)
-        self.fig.height = frame + self.CHROME
+        self.fig.height = height + self.CHROME
+
+    def fit(self, width: int, height: int, least: int = 120) -> None:
+        """Take the whole of a ``width`` x ``height`` box; the frame is not necessarily square."""
+        frame_w = max(least, int(width) - self.outer_width(0))
+        frame_h = max(least, int(height) - self.CHROME)
+        if (frame_w, frame_h) != (self.fig.frame_width, self.fig.frame_height):
+            self.set_frame(frame_w, frame_h)
 
     # ----- drawing ----------------------------------------------------------
     def update(self, spec, bounds, stats=None, normalize=True, show_checks=True,
@@ -1478,12 +1487,22 @@ class SpecimenZijderveldPlot:
         self.lbl_top.text = f'{axes["top_h"]}, {axes["top_v"]}'
         self.lbl_bottom.text = f'{axes["bottom_h"]}, {axes["bottom_v"]}'
 
-    def set_size(self, size: int) -> None:
+    def set_size(self, size: int, height: Optional[int] = None) -> None:
+        """Draw the frame ``size`` pixels wide and ``height`` tall (square if not given); the data keep
+        their aspect (``match_aspect``), so a wider frame shows more of the diagram's width."""
+        height = size if height is None else height
         self.size = size
-        self.fig.frame_width = self.fig.frame_height = size
-        self.fig.width, self.fig.height = size + self.CHROME_W, size + self.CHROME_H
+        self.fig.frame_width, self.fig.frame_height = size, height
+        self.fig.width, self.fig.height = size + self.CHROME_W, height + self.CHROME_H
         self.lbl_right.x = size - 4
-        self.lbl_top.y = size - 4
+        self.lbl_top.y = height - 4
+
+    def fit(self, width: int, height: int, least: int = 80) -> None:
+        """Take the whole of a ``width`` x ``height`` box."""
+        size = max(least, int(width) - self.CHROME_W)
+        frame_h = max(least, int(height) - self.CHROME_H)
+        if (size, frame_h) != (self.fig.frame_width, self.fig.frame_height):
+            self.set_size(size, frame_h)
 
     def update(self, spec, bounds) -> None:
         if spec is None or spec.arai is None:
@@ -1544,6 +1563,12 @@ class StepNetPlot:
         # constraining the frame as well -- see the note there
         self.size = size
         self.fig.width = self.fig.height = size
+
+    def fit(self, width: int, height: int, least: int = 80) -> None:
+        """The largest net that fits a ``width`` x ``height`` box."""
+        size = max(least, min(int(width), int(height)))
+        if size != self.fig.width:
+            self.set_size(size)
 
     def update(self, spec, bounds, stats=None) -> None:
         if spec is None or spec.arai is None:
@@ -1630,6 +1655,12 @@ class AraiDecayPlot:
         self.fig.width, self.fig.height = size + self.CHROME_W, height + self.CHROME_H
         _temperature_label(self.fig, size)
 
+    def fit(self, width: int, height: int, least: int = 60) -> None:
+        """Take the whole of a ``width`` x ``height`` box."""
+        size, frame_h = max(least, int(width) - self.CHROME_W), max(least, int(height) - self.CHROME_H)
+        if (size, frame_h) != (self.fig.frame_width, self.fig.frame_height):
+            self.set_size(size, frame_h)
+
     def update(self, spec, bounds) -> None:
         if spec is None or spec.arai is None:
             for src in (self.nrm, self.trm, self.bounds):
@@ -1697,6 +1728,12 @@ class ChecksPlot:
         self.fig.width, self.fig.height = size + self.CHROME_W, height + self.CHROME_H
         self.no_fit.x, self.no_fit.y = 0.5 * size, 0.8 * height
         _temperature_label(self.fig, size)
+
+    def fit(self, width: int, height: int, least: int = 60) -> None:
+        """Take the whole of a ``width`` x ``height`` box."""
+        size, frame_h = max(least, int(width) - self.CHROME_W), max(least, int(height) - self.CHROME_H)
+        if (size, frame_h) != (self.fig.frame_width, self.fig.frame_height):
+            self.set_size(size, frame_h)
 
     def _show_ranges(self, shown: bool) -> None:
         """Hold the axes with an invisible pair of points while there are no checks to show.

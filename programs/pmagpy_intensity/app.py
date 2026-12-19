@@ -32,10 +32,9 @@ shell.setup()
 ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
 LOGO = os.path.join(ASSETS, "pmagpy_logo_white.png")
 
-#: The Specimen tab wants the Arai plot and a 2 x 2 block of companions beside
-#: it, which needs about 910 px of main pane -- what a 1440-wide laptop has
-#: left over at this width.
-SIDE_WIDTH = 400
+#: The side column holds the step table, whose columns need this much; every pixel
+#: more goes to the plots.
+SIDE_WIDTH = 376
 
 
 def key_handler(session: Session, specimen: SpecimenView):
@@ -60,7 +59,10 @@ def folded_notice(session: Session, notice) -> pn.Card:
     Open, it is the whole notice with its choice; folded, its title says how many differ and which
     values are used, so that it takes one line above the tabs rather than a fifth of a laptop's screen.
     """
-    card = pn.Card(notice.panel(), title="", collapsed=True, sizing_mode="stretch_width", margin=(2, 5, 4, 5),
+    # a header of our own: a title is drawn as a heading in a shadow root of its own, out of reach of the
+    # card's stylesheets, with a heading's margins that made the folded line 48 px tall
+    title = pn.pane.HTML("", margin=0, styles={"font-size": "0.88rem", "font-weight": "600", "line-height": "20px"})
+    card = pn.Card(notice.panel(), header=title, collapsed=True, sizing_mode="stretch_width", margin=(2, 5, 4, 5),
                    stylesheets=[FOLD_CSS, NOTICE_FOLD_CSS])
 
     def follow(*events):
@@ -74,7 +76,7 @@ def folded_notice(session: Session, notice) -> pn.Card:
         stored = int(rows["use_stored"].astype(bool).sum())
         using = ("the stored values are used" if stored == n else "the recomputed values are used" if not stored
                  else f"the stored values are used for {stored}")
-        card.title = (f"{n} imported interpretation{'s' if n != 1 else ''} differ from specimens.txt; {using}")
+        title.object = (f"{n} imported interpretation{'s' if n != 1 else ''} differ from specimens.txt; {using}")
     session.param.watch(follow, ["version", "directory"])
     follow()
     return card
