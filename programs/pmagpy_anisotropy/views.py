@@ -224,7 +224,7 @@ class SelectionView:
         self.coordinates.param.watch(self._on_coordinates, "value")
         self.aniso_type.param.watch(self._on_type, "value")
         session.param.watch(lambda e: self.reset(), "version")
-        session.param.watch(lambda e: self.follow(), ["coordinates", "level", "group", "aniso_type"])
+        session.param.watch(lambda *events: self.follow(), ["coordinates", "level", "group", "aniso_type"])
         self.reset()
 
     # ----- widgets -> session ---------------------------------------------------
@@ -397,7 +397,7 @@ class EigenvectorsView:
                   self.compare_dec, self.compare_inc, self.seed):
             w.param.watch(lambda e: self.refresh(), "value")
         self.n_bootstraps.param.watch(lambda e: self.refresh(), "value_throttled")
-        self.s.param.watch(lambda e: self.refresh(), WATCHED)
+        self.s.param.watch(lambda *events: self.refresh(), WATCHED)
         self.refresh()
 
     def set_parameters(self, **values) -> None:
@@ -673,7 +673,7 @@ class ShapeView:
         self.mean: Optional[dict] = None
         self.room = PlotRoom(room_below=ROOM_BELOW, least_height=300)
         self.room.on_size(lambda w, h: self.fit())
-        self.s.param.watch(lambda e: self.refresh(), WATCHED)
+        self.s.param.watch(lambda *events: self.refresh(), WATCHED)
         self.refresh()
 
     def fit(self) -> None:
@@ -772,7 +772,7 @@ class SpecimensView:
                                           titles=self.TITLES, widths=self.WIDTHS, text_align={"specimen": "left", "sample": "left",
                                                                           "site": "left"})
         self.code = code.CodePane()
-        self.s.param.watch(lambda e: self.refresh(), WATCHED)
+        self.s.param.watch(lambda *events: self.refresh(), WATCHED)
         self.refresh()
 
     def refresh(self) -> None:

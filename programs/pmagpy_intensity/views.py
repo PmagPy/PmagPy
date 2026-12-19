@@ -388,7 +388,7 @@ class EditHistoryBar:
         self.undo_btn.on_click(lambda e: self.s.undo())
         self.redo_btn.on_click(lambda e: self.s.redo())
         self.last = pn.pane.HTML("", sizing_mode="stretch_width", margin=(0, 10, 4, 10))
-        session.param.watch(lambda e: self.refresh(), ["history", "last_edit"])
+        session.param.watch(lambda *events: self.refresh(), ["history", "last_edit"])
         self.refresh()
 
     def refresh(self) -> None:
@@ -2193,7 +2193,7 @@ def stored_differences_notice(session: Session) -> StoredDifferences:
     notice = StoredDifferences(lambda: session.data.stored_differences(), session.apply_stored_choice,
                                what="interpretations",
                                columns={"specimen": "specimen", "difference": "difference", "using": "using"})
-    session.param.watch(lambda e: notice.update(), ["version", "directory"])
+    session.param.watch(lambda *events: notice.update(), ["version", "directory"])
     notice.update()
     return notice
 

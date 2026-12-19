@@ -1394,6 +1394,9 @@ class InspectorView:
             pn.Row(self.mode, sizing_mode="stretch_width"), pn.Row(self.coord, self.keys), self.view_note,
             self.one, self.all, self.depth_page, self.curve_page, self.chi_page, self.tensor_box,
             sizing_mode="stretch_width", max_width=1300, margin=(18, 40, 40, 40),
+            # as tall as what it shows: Bokeh caps a layout at its parent's height (max-height: 100%), and the
+            # plots of a specimen taller than the window (with its Arai plot, say) ran over the buttons below
+            stylesheets=[":host { max-height: none !important; }"],
         )
 
     def panel(self) -> pn.Column:

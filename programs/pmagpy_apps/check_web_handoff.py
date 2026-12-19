@@ -76,18 +76,31 @@ def small_study(folder: str) -> list:
     return paths
 
 
-def opened(page, module: str, seconds: int = 420) -> str:
-    """The name of the study the application on `page` has open, once it has one ('' when it never does)."""
+#: what the worker says when it has opened a study (``pmagpyMount`` in setup_scripts/build_web_app.py), kept by the page
+LISTEN_JS = """() => { window.pmagpyCheckOpened = null;
+  pyodideWorker.addEventListener('message', (e) => { if (e.data && e.data.type === 'pmagpy-opened') window.pmagpyCheckOpened = e.data }) }"""
+
+
+def listen(page) -> None:
+    """Keep the worker's report of the study it opens (before it can have opened one: Python is still loading)."""
+    page.wait_for_function("() => typeof pyodideWorker !== 'undefined'", timeout=60_000)
+    page.evaluate(LISTEN_JS)
+
+
+def opened(page, seconds: int = 420) -> str:
+    """The name of the study the application on `page` has opened, by the worker's report ('' when it never does).
+
+    Nothing is evaluated in the worker: Playwright's evaluation of Python there while Pyodide is still loading
+    imports the application's modules alongside the loading itself, which then fails ("PmagPy could not be
+    loaded", WebKit), and in Firefox an evaluation in a busy worker crashes the tab. No visitor's page does either.
+    """
     end = time.time() + seconds
     while time.time() < end:
-        for worker in page.workers:
-            try:
-                name = worker.evaluate(f"() => String(self.pyodide.runPython(\"from {module} import PAGE; "
-                                       f"PAGE.get('name', '') if PAGE.get('session') is not None else ''\"))")
-            except Exception:
-                continue
-            if name:
-                return name
+        report = page.evaluate("() => window.pmagpyCheckOpened")
+        if report:
+            if not report.get("ok"):
+                print("   ", report.get("msg"))
+            return report.get("key", "") if report.get("ok") else ""
         page.wait_for_timeout(2000)
     return ""
 
@@ -178,7 +191,8 @@ def main() -> int:
         for folder, name, module in APPS:
             page = context.new_page()
             page.goto(root + "convert/" + hrefs[folder])
-            got = opened(page, module)
+            listen(page)
+            got = opened(page)
             check(got == study, f"{name} opens the study Convert kept ({got or 'nothing'})")
             shot(f"4_{folder}")
             page.close()

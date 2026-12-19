@@ -2341,8 +2341,8 @@ _add(Format(
     "pmd", "PMD (Enkin)", convert.pmd,
     fields=(LOCATION, SAMP_CON, SPECNUM, LAT, LON, NOAVE, ORIENTATION_METHODS,
             Field("dmg", "choice", "Demagnetization", "The type of the steps: read from each step label (A20, 20mT; "
-                  "T350, 350C) unless set here. Steps labelled with a number alone need it (in PAL files they are "
-                  "read as thermal). When set, it applies to every step after the NRM.",
+                  "T350, 350C) unless set here. Steps labelled with a number alone need it: the file does not say "
+                  "whether they are AF or thermal. When set, it applies to every step after the NRM.",
                   choices=(("", "read from the step labels"), ("af", "alternating field, mT"), ("t", "thermal, °C"))),
             Field("agico_parameters", "choice", "Remasoft orientation parameters",
                   "For PMD files exported by AGICO Remasoft (first line \"JR6 file\") without an .rs3 file of the "
@@ -2354,7 +2354,8 @@ _add(Format(
                                      "the NRM. Each step's description says what the file wrote.")),
     prepare_file=_pmd_file,
     extensions=(".pmd",),
-    examples=(("pmd_magic/UCSC/PMD/ss0207a.pmd", {}), ("pmd_magic/IPGP/0110C.PMD", {}), ("pmd_magic/IPGP/0210C.pmd", {})),
+    examples=(("pmd_magic/UCSC/PMD/ss0207a.pmd", {}), ("pmd_magic/IPGP/0110C.PMD", {"dmg": "af"}),
+              ("pmd_magic/IPGP/0210C.pmd", {"dmg": "af"})),
     notes="One .pmd file per specimen; choose all of them. A PMD file exported by Remasoft (first line \"JR6 file\") "
           "is converted with the orientation parameters P1–P4 from the .rs3 file of the same name in the same "
           "folder, or with those set below. Without either, it is not converted."))

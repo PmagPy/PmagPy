@@ -3751,8 +3751,8 @@ def domean(data, start, end, calculation_type):
 #: method codes of the zero-field steps of a demagnetization experiment (and of the NRM)
 DEMAG_STEP_CODES = ('LT-NO', 'LT-AF-Z', 'LT-T-Z', 'LT-M-Z', 'LT-LT-Z')
 #: experiments whose steps are never demagnetization data, though they may carry those codes
-DEMAG_EXCLUDED_PROTOCOLS = ('LP-AN-ARM', 'LP-AN-TRM', 'LP-ARM-AFD', 'LP-ARM2-AFD', 'LP-TRM-AFD', 'LP-TRM',
-                            'LP-TRM-TD', 'LP-X', 'LP-PI-ARM')
+DEMAG_EXCLUDED_PROTOCOLS = ('LP-AN-ARM', 'LP-AN-TRM', 'LP-ARM', 'LP-ARM-AFD', 'LP-ARM2-AFD', 'LP-IRM-AFD',
+                            'LP-TRM-AFD', 'LP-TRM', 'LP-TRM-TD', 'LP-X', 'LP-PI-ARM')
 #: the columns of a demagnetization step table holding each coordinate system's directions
 DEMAG_COORD_COLUMNS = {-1: ('dec_s', 'inc_s'), 0: ('dec_g', 'inc_g'), 100: ('dec_t', 'inc_t')}
 #: the method codes of a fit in each coordinate system (dir_tilt_correction)
@@ -3853,7 +3853,7 @@ def demag_step_table(rows, intensity_column='magn_moment', azimuth=np.nan, dip=n
 
     The steps are the NRM and the zero-field steps (DEMAG_STEP_CODES: AF,
     thermal, microwave, low-temperature) of experiments that are not
-    anisotropy, TRM or ARM experiments (DEMAG_EXCLUDED_PROTOCOLS). A row
+    anisotropy, TRM, ARM or IRM experiments (DEMAG_EXCLUDED_PROTOCOLS). A row
     without a direction is left out, and so is a row without an intensity or
     a treatment (which warnings says). Repeated steps are kept, as measured:
     the quality column says which are flagged bad.
