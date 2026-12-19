@@ -1550,17 +1550,19 @@ class CriteriaView(LazyView):
         self.code.set(lines)
 
     def _fill_summary(self, frame, verdict):
-        tested = frame[frame["verdict"] != ""]
+        untested = int((frame["verdict"] == "not tested").sum())
+        tested = frame[frame["verdict"].isin(["pass", "fail"])]
         failed = list(tested[tested["verdict"] == "fail"]["statistic"])
         passed = int((tested["verdict"] == "pass").sum())
-        if not len(tested):
+        if not len(tested) and not untested:
             note = f'<span style="{MUTED_STYLE}">this set tests none of these</span>'
         elif failed:
             note = (f'<span style="color:{FAIL_COLOR}">fails {", ".join(failed)}</span>')
         else:
             note = f'<span style="color:{PASS_COLOR}">passes every criterion</span>'
         self.summary.object = kpi([f"<b>{len(frame)}</b> statistics",
-                                   f"<b>{passed}</b> of {len(tested)} criteria met", note])
+                                   f"<b>{passed}</b> of {len(tested)} criteria met", note]
+                                  + ([f'<span style="{MUTED_STYLE}">{untested} not tested</span>'] if untested else []))
 
     # ----- the selected statistic ------------------------------------------
     def _show_detail(self):

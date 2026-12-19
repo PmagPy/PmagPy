@@ -1711,8 +1711,7 @@ class ChecksPlot:
             arai = spec.arai if spec is not None else None
             n_checks = (len(arai.ptrm_checks) + len(arai.tail_checks) + len(arai.additivity_checks)
                         if arai is not None else 0)
-            self.no_fit.text = f"{n_checks} check{'s' if n_checks != 1 else ''}; shown with a fit" if n_checks \
-                else "no checks"
+            self.no_fit.text = "no fit chosen" if n_checks else "no checks"
             self._show_ranges(False)
             return
         self.no_fit.text = ""
