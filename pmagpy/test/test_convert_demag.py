@@ -1512,6 +1512,58 @@ class TestSio:
         assert (meas['treat_dc_field_phi'].iloc[2], meas['treat_dc_field_theta'].iloc[2]) == (0, -90)
 
 
+    def test_protocols_the_file_cannot_tell_apart_are_refused(self, tmp_path):
+        """
+        the steps of the example are written alike for AF and thermal: without a protocol every
+        step was written as the NRM, and AF with T read every step as thermal; both are refused
+        """
+        for codelist in ('', 'AF:T', 'AF:TRM'):
+            ok, message = convert.sio('sio_af_example.dat', codelist=codelist, input_dir_path=in_dir('sio_magic'),
+                                      dir_path=str(tmp_path))
+            assert not ok and 'codelist' in message
+        assert not (tmp_path / 'measurements.txt').exists()
+
+    def test_steps_with_their_units_are_read_as_given(self, run, tmp_path):
+        """
+        the newest SIO format gives the unit of each step in the comment field (C or mT): AF with
+        T, or no protocol, then reads each step as its line says
+        """
+        (tmp_path / 'both.dat').write_text(''.join(
+            'ab1a {} 0.2 {} 10.0 45.0 11/09/15;15:41;{};0.000;microT;shelby;G34; 1\n'.format(treat, moment, unit)
+            for treat, moment, unit in [('0.00', '1.0E-2', 'mT'), ('20.00', '8.0E-3', 'mT'),
+                                        ('300.00', '5.0E-3', 'C'), ('500.00', '2.0E-3', 'C')]))
+        for codelist in ('AF:T', ''):
+            out = run('sio_units' + codelist.replace(':', ''), lambda out: convert.sio(
+                'both.dat', codelist=codelist, noave=True, input_dir_path=str(tmp_path), dir_path=out))
+            meas = read_table(os.path.join(out, 'measurements.txt'))
+            assert [code.split(':')[0] for code in meas['method_codes']] == ['LT-NO', 'LT-AF-Z', 'LT-T-Z', 'LT-T-Z']
+            assert list(meas['treat_ac_field']) == pytest.approx([0, 0.02, 0, 0])
+            assert list(meas['treat_temp']) == pytest.approx([273, 273, 573, 773])
+
+    def test_shaw_fields_are_arguments(self, run, tmp_path):
+        """
+        the Shaw protocol asked for the ARM field and the TRM temperature at a prompt; they are
+        arguments now (microtesla, Celsius), and the conversion is refused without them
+        """
+        (tmp_path / 'shaw.dat').write_text(''.join(
+            'sh01a {} 0.3 {} 10.0 45.0\n'.format(treat, moment) for treat, moment in
+            [('0.00', '1.0E-2'), ('20.00', '8.0E-3'), ('0.01', '5.0E-3'), ('20.01', '4.0E-3'),
+             ('0.02', '2.0E-2'), ('20.02', '1.6E-2'), ('0.03', '4.8E-3'), ('20.03', '3.9E-3')]))
+        ok, message = convert.sio('shaw.dat', codelist='S', labfield=40, peakfield=100,
+                                  input_dir_path=str(tmp_path), dir_path=str(tmp_path))
+        assert not ok and 'arm_labfield' in message and 'trm_peakT' in message
+        out = run('sio_shaw', lambda out: convert.sio(
+            'shaw.dat', codelist='S', labfield=40, peakfield=100, arm_labfield=50, trm_peakT=600, phi=0, theta=90,
+            noave=True, input_dir_path=str(tmp_path), dir_path=out))
+        meas = read_table(os.path.join(out, 'measurements.txt'))
+        steps = [code.split(':')[0] for code in meas['method_codes']]
+        assert steps == ['LT-NO', 'LT-AF-Z', 'LT-AF-I', 'LT-AF-Z', 'LT-T-I', 'LT-AF-Z', 'LT-AF-I-2', 'LT-AF-Z']
+        # ARM steps: 50 uT DC field at the 100 mT peak field; total TRM: 40 uT at 600 C
+        assert list(meas['treat_dc_field']) == pytest.approx([0, 0, 50e-6, 0, 40e-6, 0, 50e-6, 0])
+        assert list(meas['treat_ac_field']) == pytest.approx([0, 0.02, 0.1, 0.02, 0, 0.02, 0.1, 0.02])
+        assert meas['treat_temp'].iloc[4] == pytest.approx(873)
+
+
 class TestLabFieldDirection:
     """
     The direction of a lab field the user did not give, from the pTRMs of the data
