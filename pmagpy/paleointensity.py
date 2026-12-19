@@ -32,7 +32,7 @@ import json
 import math
 import os
 from collections import Counter
-from dataclasses import dataclass, field, asdict, fields as dataclass_fields
+from dataclasses import dataclass, field, asdict, fields as dataclass_fields, replace as dc_replace
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -105,9 +105,41 @@ class Interpretation:
     #: (auto-interpretation), "analyst" (bounds chosen or copied by hand), a .redo file's name,
     #: or "" (a session written before this was recorded)
     source: str = ""
+    #: for an interpretation imported from specimens.txt: what it was when imported (bounds, verdict,
+    #: corrections), so an export can tell whether the analyst changed it
+    origin: Optional[dict] = None
+    #: for an interpretation imported from specimens.txt: the stored rows it stands for (``rows``, see
+    #: :func:`stored_row_key`) and the stored values (``int_abs`` in tesla, ``int_n_measurements`` ...)
+    stored: Optional[dict] = None
+    #: use the stored result (in the means; its rows are kept on export) rather than the recomputed one
+    use_stored: bool = False
+    #: how the recomputed result differs from the stored one (empty when it agrees within its rounding)
+    difference: str = ""
+    #: the stored 'b' was written because the result failed the criteria, not by the analyst
+    criteria_failed: bool = False
 
     def key(self) -> tuple:
         return (self.specimen, self.name)
+
+    def signature(self) -> dict:
+        return {"imin": int(self.imin), "imax": int(self.imax), "quality": self.quality,
+                "use_anisotropy": self.use_anisotropy, "use_nlt": self.use_nlt,
+                "use_cooling_rate": self.use_cooling_rate, "anisotropy_type": self.anisotropy_type}
+
+
+def _text(value) -> str:
+    number = mp.to_float(value)
+    if not np.isnan(number):
+        return repr(float(f"{number:.9g}"))
+    return "" if mp.is_null(value) else str(value).strip()
+
+
+def stored_row_key(row) -> tuple:
+    """The identity of a stored intensity row of specimens.txt (specimen, bounds, int_corr, int_abs), which
+    stays the same however the table is reordered."""
+    get = row.get
+    return (str(get("specimen", "")).strip(), _text(get("meas_step_min")), _text(get("meas_step_max")),
+            _text(get("int_corr")), _text(get("int_abs")))
 
 
 #: a study-wide correction setting that is not one choice: the specimens' own choices differ
@@ -259,6 +291,11 @@ class PintData:
         #: them (as the legacy Thellier GUI does), naming the failures in its description;
         #: with no criteria, or with this off, only the analyst's flag decides
         self.criteria_set_quality: bool = True
+        #: the stored rows interpretations were imported from (:func:`stored_row_key`)
+        self.imported_rows: set = set()
+        #: the analyst's answers to the export's questions (:class:`magic_project.ExportGroup`), by name
+        self.export_choices: dict = {}
+        self.last_plans: dict = {}
         self._build()
 
     # ----- construction ----------------------------------------------------
@@ -907,7 +944,21 @@ class PintData:
         kept = existing[~mine]
         if len(new) == 0:
             return kept.reset_index(drop=True)
-        return pd.concat([kept, new], ignore_index=True, sort=False)
+
+        def same(row):
+            return (str(row.get("criterion", "")).strip(), str(row.get("table_column", "")).strip(),
+                    str(row.get("criterion_operation", "")).strip(), mp.to_float(row.get("criterion_value")))
+        # a criterion the study states already is kept as written (its own definition text included)
+        written = {}
+        for i, row in existing[mine].iterrows():
+            written.setdefault(same(row), i)
+        rows = []
+        for _, row in new.iterrows():
+            i = written.pop(same(row), None)
+            rows.append(existing.loc[i] if i is not None else row)
+        merged = pd.concat([kept, pd.DataFrame(rows)], ignore_index=True, sort=False)
+        merged.attrs.update(existing.attrs)
+        return merged
 
     # ----- group results ----------------------------------------------------
     def group_results(self, level: str = "site", only_accepted: bool = True,
@@ -922,12 +973,23 @@ class PintData:
         result_quality 'b' rather than left out. ``scatter_bound`` False leaves
         ``dBN_percent`` blank (it is slow to compute, and no table has a column for it).
         """
-        return pim.group_means(self.results(), level, self.criteria, only_accepted=only_accepted,
+        return pim.group_means(self._results_for_means(), level, self.criteria, only_accepted=only_accepted,
                                weighted=weighted, corrected_only=corrected_only,
                                include_rejected=include_rejected, scatter_bound=scatter_bound,
                                site_coords=self.site_coords, sample_coords=self.sample_coords,
                                sample_sites=self.sample_sites(),
                                site_incs=self._site_inclinations() if level == "site" else None)
+
+    def _results_for_means(self) -> List[PintResult]:
+        """Every result, with the stored intensity for the imported interpretations that use their stored
+        values (:meth:`uses_stored`)."""
+        out = []
+        for res in self.results():
+            interp = self.interpretations.get(res.specimen)
+            b = mp.to_float((interp.stored or {}).get("int_abs")) if interp is not None and self.uses_stored(interp) \
+                else np.nan
+            out.append(dc_replace(res, b_anc=b * 1e6) if not np.isnan(b) else res)
+        return out
 
     def sample_sites(self) -> Dict[str, str]:
         """sample -> its site, from the specimens read."""
@@ -984,21 +1046,107 @@ class PintData:
 
     def merged_specimens_table(self, analysts: Optional[str] = None,
                                only_accepted: bool = False) -> pd.DataFrame:
-        """The specimens table merged into the contribution's own under the export policy."""
+        """The specimens table merged into the contribution's own under the export plan
+        (:func:`pmagpy_app_magic_tools.magic_project.plan_results`).
+
+        The stored rows of an imported interpretation the analyst has not changed are kept as they are
+        (unless its recomputed result differs and the analyst chose it); those of one they changed are
+        replaced, and those of one they deleted removed. Directional and rock-magnetic rows, and stored
+        results that were not imported, are kept.
+        """
         new = self.specimens_table(analysts, only_accepted)
         existing = self._table("specimens")
-        owned = set(self.specimens)
+        decided = self._specimen_decisions(existing)
+        if len(new):
+            new["_source"] = [self._source_id(self.interpretations.get(str(name))) for name in new["specimen"]]
+        merged = self._plan("specimens", existing, new, decided=decided, extra=self._stored_questions(),
+                            ask_beside=False)
+        return self._keep_the_hierarchy_whole(merged)
 
-        def owns(df):
-            # this application owns the *intensity* rows of the specimens it has
-            # measurements for; directional rows and rock-magnetic rows are inherited
-            return mp.intensity_rows(df)
-        merged = mp.merge_results(existing, new, "specimen", owned, owns=owns)
-        merged = self._keep_the_hierarchy_whole(merged)
-        warnings: List[str] = []
-        merged = trim_to_model(merged, "specimens", warnings)
-        self.warnings.extend(warnings)
-        return merged
+    # ----- the export plan ------------------------------------------------------
+    @staticmethod
+    def _app_column(column: str) -> bool:
+        return column.startswith(("int_", "vadm", "vdm", "pint", "padm", "pdm"))
+
+    @staticmethod
+    def _specimen_app_column(column: str) -> bool:
+        # on a specimen row the step range and the NRM direction belong to the intensity interpretation
+        return column.startswith(("int_", "meas_step_", "dir_"))
+
+    @staticmethod
+    def _app_code(code: str) -> bool:
+        return code.startswith(("IE-", "DA-AC", "DA-CR", "DA-NL", "LP-PI"))
+
+    @staticmethod
+    def _source_id(interp: Optional[Interpretation]) -> str:
+        return f"int{id(interp)}" if interp is not None and interp.stored else ""
+
+    def _plan(self, table: str, existing: Optional[pd.DataFrame], new: pd.DataFrame, decided=None, extra=(),
+              ask_beside: bool = True) -> pd.DataFrame:
+        if len(new):
+            hidden = {c: new[c] for c in new.columns if c.startswith("_")}
+            new = trim_to_model(new, table)
+            for c, values in hidden.items():
+                new[c] = values
+        level = table[:-1]
+        fallback = {}
+        for spec in self.specimens.values():
+            name = spec.name if level == "specimen" else getattr(spec, level, "")
+            if name:
+                fallback.setdefault(str(name), set()).update(c for c in spec.method_codes if c.startswith("LP-"))
+        fallback = {k: join_codes(v) or "LP-NO" for k, v in fallback.items()}
+        fallback[""] = "LP-NO"
+        plan = mp.plan_results(existing, new, table, app_id=APP_ID, kind=mp.intensity_rows,
+                               app_column=self._specimen_app_column if table == "specimens" else self._app_column,
+                               app_code=self._app_code, match=(), decided=decided, produced=None,
+                               fallback_codes=fallback, extra_groups=extra, ask_beside=ask_beside,
+                               warnings=self.warnings)
+        self.last_plans[table] = plan
+        return plan.apply(self.export_choices)
+
+    def _specimen_decisions(self, existing: Optional[pd.DataFrame]) -> dict:
+        """What the analyst did to each stored row an interpretation was imported from (see
+        :meth:`merged_specimens_table`)."""
+        if existing is None or len(existing) == 0 or "specimen" not in existing.columns:
+            return {}
+        claimed, others = {}, set()
+        for interp in self.interpretations.values():
+            for k in (interp.stored or {}).get("rows", []):
+                claimed[tuple(k)] = interp
+            others.update(tuple(k) for k in (interp.stored or {}).get("other_rows", []))
+        rows = existing[mp.intensity_rows(existing)]
+        decided = {}
+        if not len(rows) or not (claimed or self.imported_rows or others):
+            return decided
+        for i, key in rows.apply(stored_row_key, axis=1).items():
+            interp = claimed.get(key)
+            if interp is None:
+                if key in others:
+                    decided[i] = "keep"
+                elif key in self.imported_rows:
+                    decided[i] = "remove"              # the analyst deleted the interpretation
+                continue
+            sid = self._source_id(interp)
+            if self.interpretation_edited(interp) or (interp.difference and not interp.use_stored):
+                decided[i] = ("replace", sid)
+            else:
+                decided[i] = ("keep", sid)
+        return decided
+
+    def _stored_questions(self) -> list:
+        differing = [i for i in self.interpretations.values() if i.difference and not self.interpretation_edited(i)]
+        if not differing:
+            return []
+        rows = []
+        for interp in differing:
+            res = self.result(interp.specimen)
+            b = mp.to_float((interp.stored or {}).get("int_abs"))
+            rows.append({"table": "specimens", "name": interp.specimen, "component": "", "system": "",
+                         "stored": f"{b * 1e6:.2f} µT" if not np.isnan(b) else "",
+                         "new": f"{res.b_anc:.2f} µT" if res is not None and np.isfinite(res.b_anc) else "",
+                         "source": interp.difference})
+        return [mp.ExportGroup("refits", "specimens", pd.DataFrame(rows),
+                               replace=not any(i.use_stored for i in differing))]
 
     def _keep_the_hierarchy_whole(self, specimens: pd.DataFrame) -> pd.DataFrame:
         """Give every measured specimen a row, even without an interpretation.
@@ -1019,7 +1167,9 @@ class PintData:
                                                                  if c.startswith("LP-"))) or "LP-NO",
                                "citations": "This study"} for name in missing])
         stubs = carry_metadata(stubs, self._table("specimens"), "specimen")
-        return pd.concat([specimens, stubs], ignore_index=True, sort=False)
+        merged = pd.concat([specimens, stubs], ignore_index=True, sort=False)
+        merged.attrs.update(specimens.attrs)
+        return merged
 
     def sites_table(self, analysts: Optional[str] = None, level: str = "site",
                     weighted: bool = False) -> pd.DataFrame:
@@ -1057,10 +1207,7 @@ class PintData:
         """
         new = self.sites_table(analysts, level=level, weighted=weighted)
         existing = self._table(level + "s")
-        owned = {getattr(self.specimens[name], level) for name in self.interpretations
-                 if name in self.specimens and getattr(self.specimens[name], level)}
-        merged = mp.merge_results(existing, new, level, owned, owns=mp.intensity_rows)
-        return trim_to_model(merged, level + "s", self.warnings)
+        return self._plan(level + "s", existing, new)
 
     def measurements_table(self) -> pd.DataFrame:
         """The measurements table with the current good/bad flags written back."""
@@ -1200,6 +1347,7 @@ class PintData:
             # false: never, "mixed"); each interpretation still carries its own use_* switches
             "correction_settings": dict(self.correction_settings),
             "interpretations": [asdict(i) for i in self.interpretations.values()],
+            "imported_rows": sorted(list(k) for k in self.imported_rows),
             # version 3: the flags that differ from the measurements table on disk, and only
             # those, so that a flag another application set there is not undone on reopening
             "step_flag_changes": self.step_flag_changes(),
@@ -1305,10 +1453,11 @@ class PintData:
                 imin, imax = int(item.get("imin", 0)), int(item.get("imax", 0))
             interp = self.set_interpretation(name, imin, imax, source=str(item.get("source") or ""))
             for key in ("quality", "name", "notes", "use_anisotropy", "use_nlt", "use_cooling_rate",
-                        "anisotropy_type"):
+                        "anisotropy_type", "origin", "stored", "use_stored", "difference", "criteria_failed"):
                 if key in item:
                     setattr(interp, key, item[key])
             count += 1
+        self.imported_rows = {tuple(k) for k in payload.get("imported_rows", []) or []}
         known = {f.name for f in dataclass_fields(Interpretation)}
         for held in payload.get("set_aside", []) or []:
             try:
@@ -1454,21 +1603,108 @@ class PintData:
         (:meth:`_settle_correction_settings`); a new interpretation takes the study-wide
         setting. A stored correction this study cannot recompute is reported.
         """
-        stored, problems = pim.interpretations_from_specimens_table(self._table("specimens"), self.specimens)
+        table = self._table("specimens")
+        stored, problems = pim.interpretations_from_specimens_table(table, self.specimens, APP_ID)
         if not stored and problems:
             return 0, problems
         for name, record in stored.items():
             interp = self.set_interpretation(name, record["imin"], record["imax"], source="specimens.txt")
             interp.quality = record["quality"]
+            interp.criteria_failed = bool(record.get("criteria_failed"))
             for key in ("use_anisotropy", "use_nlt", "use_cooling_rate", "anisotropy_type"):
                 if key in record:
                     setattr(interp, key, record[key])
+            if record.get("cooling_rate_factor_one") and name in self.cooling_rate:
+                # a factor printed as 1 (two decimals) was applied when the factor rounds to 1.00
+                factor = self._cooling_rate_factor(name)
+                interp.use_cooling_rate = bool(np.isfinite(factor) and round(factor, 2) == 1.0)
+            rows = [table.loc[i] for i in record.get("rows", []) if i in table.index]
+            others = [table.loc[i] for i in record.get("other_rows", []) if i in table.index]
+            interp.stored = {"rows": [list(stored_row_key(r)) for r in rows],
+                             "other_rows": [list(stored_row_key(r)) for r in others],
+                             **{k: (None if mp.is_null(v) else (float(v) if isinstance(v, (int, float, np.number))
+                                                                 else str(v)))
+                                for k, v in (record.get("stored") or {}).items()}}
+            interp.origin = interp.signature()
+            self.imported_rows.update(stored_row_key(r) for r in rows)
             problems.extend(self._correction_problems(interp))
         if stored:
             # each specimen keeps the choice its row records; the study-wide setting starts at the default
             self._settle_correction_settings()
         self.invalidate()
+        for name in stored:
+            self._compare_with_stored(self.interpretations[name])
+        differing = [i for i in self.interpretations.values() if i.difference]
+        if differing:
+            problems.append(f"{len(differing)} imported results differ from their stored values; the stored values "
+                            "are used and kept on export until you choose the recomputed ones")
         return len(stored), problems
+
+    def _cooling_rate_factor(self, name: str) -> float:
+        interp = self.interpretations[name]
+        saved = interp.use_cooling_rate
+        interp.use_cooling_rate = True
+        self.invalidate(name)
+        res = self.result(name)
+        interp.use_cooling_rate = saved
+        self.invalidate(name)
+        corr = res.corrections.get("cooling_rate") if res is not None else None
+        return float(corr.factor) if corr is not None and corr.applied else np.nan
+
+    @staticmethod
+    def _significant(value: float) -> int:
+        text = f"{abs(value):.12g}"
+        digits = text.split("e")[0].replace(".", "").lstrip("0")
+        return max(1, len(digits))
+
+    def _compare_with_stored(self, interp: Interpretation) -> None:
+        """Set ``difference`` (and ``use_stored``) where the recomputed result differs from the stored row."""
+        res = self.result(interp.specimen)
+        stored = interp.stored or {}
+        b = mp.to_float(stored.get("int_abs"))
+        if res is None or np.isnan(b) or not np.isfinite(res.b_anc):
+            return
+        notes = []
+        recomputed = res.b_anc * 1e-6
+        tolerance = max(2e-3, 0.5 * 10 ** (1 - self._significant(b)))
+        if abs(recomputed - b) > tolerance * abs(b):
+            note = f"{recomputed * 1e6:.2f} µT recomputed, {b * 1e6:.2f} µT stored"
+            uncorrected = res.b_anc_uncorrected * 1e-6
+            if res.corrected and np.isfinite(uncorrected) and abs(uncorrected - b) <= tolerance * abs(b):
+                note += " (the stored value is the uncorrected one although its method codes record corrections)"
+            notes.append(note)
+        n = mp.to_float(stored.get("int_n_measurements"))
+        n_here = res.stats.get("n")
+        if not np.isnan(n) and n_here and n_here.value is not None and int(n) != int(float(n_here.value)):
+            notes.append(f"n {int(float(n_here.value))} (stored {int(n)})")
+        if notes:
+            interp.difference = "; ".join(notes)
+            interp.use_stored = True
+
+    def interpretation_edited(self, interp: Interpretation) -> bool:
+        """True when the analyst changed an imported interpretation: its bounds, verdict or corrections, or a
+        step flag of its specimen (against the measurements table on disk)."""
+        if interp.origin is None:
+            return False
+        return interp.signature() != interp.origin or bool(self.specimen_flag_changes(interp.specimen))
+
+    def uses_stored(self, interp: Interpretation) -> bool:
+        return bool(interp.stored) and interp.use_stored and not self.interpretation_edited(interp)
+
+    def stored_differences(self) -> pd.DataFrame:
+        """The imported interpretations whose recomputed result differs from the stored one."""
+        rows = [{"specimen": i.specimen, "difference": i.difference, "use_stored": i.use_stored,
+                 "edited": self.interpretation_edited(i)} for i in self.interpretations.values() if i.difference]
+        return pd.DataFrame(rows, columns=["specimen", "difference", "use_stored", "edited"])
+
+    def use_stored_values(self, specimens, use: bool = True) -> int:
+        n = 0
+        for name in specimens:
+            interp = self.interpretations.get(name)
+            if interp is not None and interp.stored and interp.use_stored != bool(use):
+                interp.use_stored = bool(use)
+                n += 1
+        return n
 
     def _correction_problems(self, interp: Interpretation) -> List[str]:
         """The corrections an imported interpretation records that this study cannot recompute."""

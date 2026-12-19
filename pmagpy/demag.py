@@ -2218,7 +2218,9 @@ class DemagData:
             if samples is not None:
                 stub = carry_metadata(stub, samples, "sample",
                                       columns=("geologic_classes", "geologic_types", "lithologies"))
+            attrs = dict(merged.attrs)
             merged = pd.concat([merged, stub], ignore_index=True, sort=False)
+            merged.attrs.update(attrs)
         unplaced = [n for n in self.specimen_names if not self.specimens[n].sample]
         if unplaced:
             self._warn_once(f"{len(unplaced)} specimens have no sample (in specimens.txt or measurements.txt), "
