@@ -2582,7 +2582,8 @@ def aniso_net_axes(ax, tensors: pd.DataFrame, stats: Optional[dict] = None, show
         ax.scatter(x, y, marker="*", s=90, c=COMPARISON_COLOR, edgecolors="white", linewidths=0.6, zorder=6)
         handles.append(Line2D([], [], marker="*", color=COMPARISON_COLOR, ls="none", ms=7, label="comparison"))
     if legend and handles:
-        ncol = min(len(handles), 3 if len(handles) > 4 else len(handles))
+        inches = ax.get_position().width * ax.figure.get_figwidth()
+        ncol = min(len(handles), 2 if inches < 2.4 else 3 if len(handles) > 4 else len(handles))
         rows = int(np.ceil(len(handles) / ncol))
         # matplotlib fills a legend column by column: put the handles in that order so that it reads by row
         order = [handles[r * ncol + c] for c in range(ncol) for r in range(rows) if r * ncol + c < len(handles)]
@@ -2709,7 +2710,7 @@ def aniso_figure(tensors: pd.DataFrame, stats: Optional[dict] = None, panels: Se
             rows = int(np.ceil(n / cols))
             cell = width / cols
             fig = Figure(figsize=(width, cell * rows * (1.02 if "net" in panels else 0.85)))
-            grid = fig.add_gridspec(rows, cols, wspace=0.38, hspace=0.42)
+            grid = fig.add_gridspec(rows, cols, wspace=0.45, hspace=0.42)
             axes = {key: fig.add_subplot(grid[i // cols, i % cols]) for i, key in enumerate(panels)}
         mean = stats
         for key, ax in axes.items():
