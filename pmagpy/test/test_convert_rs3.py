@@ -923,3 +923,86 @@ class TestRs3AfOffset(unittest.TestCase):
         program_ran, message = convert.rs3(input_dir_path=self.input_dir, mag_file='CVC2-7A.rs3', af_offset=100,
                                            step_scale=10)
         self.assertFalse(program_ran)
+
+
+class TestRs3ShiftedHeader(unittest.TestCase):
+    """
+    A header whose orientation values are written a character off their field
+    names (BK24.11.rs3 of Cengiz, 2023), copies of it with other headers made
+    in a temporary folder, and a header of the same site written in its
+    columns (BK24.1A.rs3).
+    """
+
+    def setUp(self):
+        import tempfile
+        os.chdir(WD)
+        self.input_dir = os.path.join(WD, 'data_files', 'convert_2_magic', 'rs3_magic', 'pontides')
+        self.filelist = ['specimens.txt', 'samples.txt', 'sites.txt', 'locations.txt', 'measurements.txt']
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        import shutil
+        pmag.remove_files(self.filelist, WD)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        os.chdir(WD)
+
+    def read(self, table):
+        return cb.MagicDataFrame(os.path.join(WD, table + '.txt')).df
+
+    def with_header(self, values):
+        """a copy of BK24.11.rs3 whose second line, after the name, holds `values` from the column of Fm"""
+        with open(os.path.join(self.input_dir, 'BK24.11.rs3'), encoding='latin-1', newline='') as f:
+            lines = f.read().split('\r\n')
+        fm = lines[0].index('Fm')
+        lines[1] = (lines[1][:fm] + values).ljust(len(lines[0]))
+        path = os.path.join(self.tmp, 'BK24.11.rs3')
+        with open(path, 'w', encoding='latin-1', newline='') as f:
+            f.write('\r\n'.join(lines))
+        return path
+
+    def orientation(self, head):
+        return [head[k] for k in ('SDec', 'SInc', 'BDec', 'BInc', 'FDec', 'FInc', 'P1', 'P2', 'P3', 'P4')]
+
+    def test_shifted_header_eight_numbers(self):
+        head, steps, fits = convert._rs3_read_file(os.path.join(self.input_dir, 'BK24.11.rs3'))
+        self.assertTrue(head['shifted header'])
+        self.assertEqual(self.orientation(head), ['200', '90', '244', '64', '', '', '12', '90', '12', '90'])
+
+    def test_shifted_header_ten_numbers(self):
+        head, _, _ = convert._rs3_read_file(self.with_header('  200   90   244   64   10   5    12 90 12 90'))
+        self.assertEqual(self.orientation(head), ['200', '90', '244', '64', '10', '5', '12', '90', '12', '90'])
+
+    def test_shifted_header_six_numbers(self):
+        head, _, _ = convert._rs3_read_file(self.with_header('  200   90                         12 90 12 90'))
+        self.assertEqual(self.orientation(head), ['200', '90', '', '', '', '', '12', '90', '12', '90'])
+
+    def test_shifted_header_with_formation_and_note(self):
+        head, _, _ = convert._rs3_read_file(self.with_header('Kp 200   90    244   64  12 90 12 90  core broken'))
+        self.assertEqual(self.orientation(head), ['200', '90', '244', '64', '', '', '12', '90', '12', '90'])
+        self.assertEqual((head['Fm'], head['Note']), ('Kp', 'core broken'))
+
+    def test_unreadable_header_stops(self):
+        with self.assertRaises(ValueError):
+            convert._rs3_read_file(self.with_header('  200   90    244   64  12 90 12'))
+
+    def test_header_in_its_columns_unchanged(self):
+        head, steps, fits = convert._rs3_read_file(os.path.join(self.input_dir, 'BK24.1A.rs3'))
+        self.assertNotIn('shifted header', head)
+        self.assertEqual([head[k] for k in ('BDec', 'BInc', 'P1', 'P2', 'P3', 'P4')],
+                         ['244', '64', '12', '90', '12', '90'])
+
+    def test_shifted_header_converts_and_warns(self):
+        import contextlib
+        import io
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            ok, message = convert.rs3(os.path.join(self.input_dir, 'BK24.11.rs3'), dir_path=WD, samp_con='2')
+        self.assertTrue(ok, message)
+        self.assertIn('-W- BK24.11.rs3: the orientation fields of the header are written off their columns',
+                      output.getvalue())
+        samples = self.read('samples')
+        # azimuth = SDec, dip = SInc - 90 (P1-P3 = 12 90 12); bedding as strike 244, dip 64
+        self.assertAlmostEqual(float(samples['azimuth'].iloc[0]), 200)
+        self.assertAlmostEqual(float(samples['dip'].iloc[0]), 0)
+        self.assertAlmostEqual(float(samples['bed_dip_direction'].iloc[0]), 334)
+        self.assertAlmostEqual(float(samples['bed_dip'].iloc[0]), 64)
