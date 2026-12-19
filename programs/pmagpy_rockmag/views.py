@@ -1856,6 +1856,9 @@ class HysteresisTab(ChoiceTab):
     def follow_data(self) -> None:
         super().follow_data()
         self.choice.visible = True                    # the study view is there for one loop too
+        study = self.views.get("hys_study")
+        if self.choice.value == "hys_study" and isinstance(study, HysteresisStudyView):
+            study.refresh()                           # another study: its loops, not the last one's
 
     def shown(self, old: str, new: str) -> None:
         if new == "hys_study" and isinstance(self.views[new], HysteresisStudyView):
