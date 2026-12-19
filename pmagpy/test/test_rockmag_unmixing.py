@@ -743,7 +743,7 @@ class TestBatchProcessing:
                 vary_skew=False, verbose=False)
             classes = rmag.aggregate_by_class(
                 components_df, boundaries_mT=500.0,
-                class_names=['soft', 'hard']).iloc[0]
+                class_names=['soft', 'hard'], mode='assign').iloc[0]
             assert [classes['soft_remanence'], classes['hard_remanence']] == \
                 pytest.approx(TWO_COMPONENT_TRUTH['contribution'].tolist(),
                               rel=0.1)
@@ -835,7 +835,7 @@ class TestAggregateByClass:
 
     def test_split_component_is_robust(self):
         out = rmag.aggregate_by_class(
-            self._components(), boundaries_mT=200.0,
+            self._components(), boundaries_mT=200.0, mode='assign',
             class_names=['magnetite', 'hematite'])
         row_a = out[out['experiment'] == 'A'].iloc[0]
         # the spurious two-way split of one mineral is summed back to 1.0
@@ -847,7 +847,7 @@ class TestAggregateByClass:
 
     def test_passthrough_columns_carried(self):
         out = rmag.aggregate_by_class(
-            self._components(), boundaries_mT=200.0,
+            self._components(), boundaries_mT=200.0, mode='assign',
             class_names=['magnetite', 'hematite'])
         assert set(['specimen', 'r_squared']).issubset(out.columns)
         assert out[out['experiment'] == 'A'].iloc[0]['specimen'] == 'sA'
@@ -856,7 +856,7 @@ class TestAggregateByClass:
         """Fitted contributions are component remanences for backfield and
         acquisition curves alike, so they are summed without a divisor."""
         out = rmag.aggregate_by_class(
-            self._components(), boundaries_mT=200.0,
+            self._components(), boundaries_mT=200.0, mode='assign',
             class_names=['magnetite', 'hematite'])
         row_a = out[out['experiment'] == 'A'].iloc[0]
         assert row_a['magnetite_remanence'] == pytest.approx(1.0)
@@ -865,7 +865,7 @@ class TestAggregateByClass:
 
     def test_three_classes_from_two_boundaries(self):
         out = rmag.aggregate_by_class(
-            self._components(), boundaries_mT=[45.0, 200.0],
+            self._components(), boundaries_mT=[45.0, 200.0], mode='assign',
             class_names=['soft', 'mid', 'hard'])
         row_a = out[out['experiment'] == 'A'].iloc[0]
         # 40 mT -> soft, 60 mT -> mid
@@ -874,18 +874,18 @@ class TestAggregateByClass:
         assert row_a['hard_fraction'] == pytest.approx(0.0)
 
     def test_default_class_names(self):
-        out = rmag.aggregate_by_class(self._components(), boundaries_mT=200.0)
+        out = rmag.aggregate_by_class(self._components(), boundaries_mT=200.0, mode='assign')
         assert 'class_1_fraction' in out.columns
         assert 'class_2_fraction' in out.columns
 
     def test_wrong_class_name_count_raises(self):
         with pytest.raises(ValueError):
-            rmag.aggregate_by_class(self._components(), boundaries_mT=200.0,
+            rmag.aggregate_by_class(self._components(), boundaries_mT=200.0, mode='assign',
                                     class_names=['only_one'])
 
     def test_missing_coercivity_column_raises(self):
         with pytest.raises(KeyError):
-            rmag.aggregate_by_class(self._components(), boundaries_mT=200.0,
+            rmag.aggregate_by_class(self._components(), boundaries_mT=200.0, mode='assign',
                                     coercivity_column='nope')
 
     def test_end_to_end_from_batch(self):
@@ -1053,6 +1053,64 @@ class TestSpecimensExport:
         assert list(data) == ['coercivity_unmixing']
 
 
+class TestCoercivityComponentsTable:
+    """coercivity_components_table turns one unmix_coercivity result into
+    the per-component rows the batch driver builds, so a single fit can feed
+    add_unmixing_to_specimens_table."""
+
+    def test_single_result_matches_batch_rows(self):
+        measurements = make_magic_measurements()
+        experiment = 'synthetic-LP-BCR-BF-1'
+        batch, results = rmag.unmix_backfield_experiments(
+            measurements, n_components=2, vary_skew=False, verbose=False)
+        table = rmag.coercivity_components_table(
+            results[experiment], experiment, 'spec1',
+            Bcr=batch['Bcr_mT'].iloc[0] * 1e-3)
+        expected = batch[batch['experiment'] == experiment].reset_index(
+            drop=True)
+        pd.testing.assert_frame_equal(table, expected)
+        assert list(table['component']) == [1, 2]
+        assert table['Bcr_mT'].notna().all()
+
+    def test_feeds_the_specimens_writer(self):
+        measurements = make_magic_measurements()
+        experiment = 'synthetic-LP-BCR-BF-1'
+        _batch, results = rmag.unmix_backfield_experiments(
+            measurements, n_components=2, vary_skew=False, verbose=False)
+        table = rmag.coercivity_components_table(
+            results[experiment], experiment, 'spec1')
+        specimens = pd.DataFrame({'specimen': ['spec1'],
+                                  'experiments': [experiment]})
+        updated = rmag.add_unmixing_to_specimens_table(specimens, table,
+                                                       mode='rows')
+        new_rows = updated[updated['rem_cmf'].notna()]
+        assert len(new_rows) == 2
+        # no Bcr given -> no rem_bcr on the component rows
+        assert 'rem_bcr' not in updated.columns or \
+            new_rows['rem_bcr'].isna().all()
+
+    def test_uncertainty_columns_follow_bootstrap(self):
+        measurements = make_magic_measurements()
+        experiment = 'synthetic-LP-BCR-BF-1'
+        _batch, results = rmag.unmix_backfield_experiments(
+            measurements, n_components=2, vary_skew=False, verbose=False)
+        plain = rmag.coercivity_components_table(
+            results[experiment], experiment, 'spec1')
+        assert 'B_mean_mT_std' not in plain.columns
+        with_bootstrap = dict(results[experiment])
+        summary = pd.DataFrame(
+            {f'{name}_{stat}': [0.1, 0.2]
+             for name in ['proportion', 'B_mean_mT', 'sd_log']
+             for stat in ['std', 'p2_5', 'p97_5']},
+            index=with_bootstrap['params'].index)
+        with_bootstrap['bootstrap'] = {'param_summary': summary}
+        table = rmag.coercivity_components_table(
+            with_bootstrap, experiment, 'spec1')
+        assert list(table['B_mean_mT_std']) == [0.1, 0.2]
+        assert {'proportion_std', 'B_mean_mT_p2_5', 'sd_log_p97_5'} <= set(
+            table.columns)
+
+
 class TestSpecimenStatExport:
     """add_Bcr_to_specimens_table experiment matching."""
 
@@ -1061,7 +1119,7 @@ class TestSpecimenStatExport:
         is matched by the experiment substring, not exact equality."""
         specs = pd.DataFrame({
             'specimen': ['S1'], 'experiments': ['S1_LP-BCR-BF:S1_LP-HYS']})
-        rmag.add_Bcr_to_specimens_table(specs, 'S1_LP-BCR-BF', 0.045)
+        specs = rmag.add_Bcr_to_specimens_table(specs, 'S1_LP-BCR-BF', 0.045)
         assert specs.loc[0, 'rem_bcr'] == 0.045
 
     def test_bcr_raises_when_experiment_absent(self):
@@ -1091,7 +1149,8 @@ class TestMultistart:
         # solutions are ranked: the first row is the best fit
         assert solutions['delta_aic'].iloc[0] == 0
         assert solutions['akaike_weight'].sum() == pytest.approx(1.0)
-        assert solutions['n_hits'].sum() == multistart['n_converged']
+        assert solutions['n_hits'].sum() == multistart['n_converged'] - multistart['n_dropped']
+        assert solutions['hit_share'].sum() == pytest.approx(1.0)
         # per-component columns exist
         assert 'B_mean_mT_c1' in solutions.columns
         assert 'proportion_c2' in solutions.columns
