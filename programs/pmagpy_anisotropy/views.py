@@ -902,14 +902,18 @@ class EigenvectorsView:
         self.code.set(lines)
 
     def panel(self) -> pn.Column:
-        widgets = (self.hext, self.ellipse, self.bootstrap, self.parametric, self.n_bootstraps, self.seed, self.cloud,
-                   self.compare, self.compare_dec, self.compare_inc, self.mean_signs, self.upper_kind, self.lower_kind)
-        for w in widgets:
+        main = (self.hext, self.ellipse, self.bootstrap, self.compare, self.mean_signs, self.upper_kind,
+                self.lower_kind)
+        details = (self.parametric, self.n_bootstraps, self.seed, self.cloud, self.compare_dec, self.compare_inc)
+        for w in main + details:
             w.align = "end"                       # checkboxes sit on the baseline of the slider and inputs
-        # rows that wrap in a narrow pane: the plots keep their size and go under the net
-        options = pn.FlexBox(*widgets, align_items="flex-end")
+        # one row above the plots, whatever is ticked: the plots are sized to the window under it, so a row that
+        # wrapped when the bootstrap's settings appeared would push them past the bottom; those settings and the
+        # comparison direction go under the plots
+        options = pn.FlexBox(*main, align_items="flex-end")
+        more = pn.FlexBox(*details, align_items="flex-end")
         plots = pn.FlexBox(self.net, pn.Column(self.upper, self.lower, margin=0), align_items="flex-start")
-        return pn.Column(options, self.summary, self.room, plots, self.table, self.stored,
+        return pn.Column(options, self.summary, self.room, plots, more, self.table, self.stored,
                          pn.pane.HTML(muted("Specimens of the selection — untick “in mean” to leave one out of the "
                                             "mean (it stays on the plots, hollow)"), margin=(8, 0, 0, 10)),
                          self.specimens, self.preview, pn.Row(self.save.panel(), self.replace_ok,

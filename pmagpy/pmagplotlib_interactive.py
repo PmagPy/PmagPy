@@ -2467,9 +2467,15 @@ def aniso_eigenvalue_cdf(taus: np.ndarray, bounds: Optional[dict] = None, width:
             for edge in bounds[f"tau{i + 1}"]:
                 fig.add_layout(Span(location=edge, dimension="height", line_color=color, line_dash="dashed",
                                     line_width=1))
-    fig.legend.location = "bottom_right"
-    fig.legend.label_text_font_size = "8pt"
-    fig.legend.background_fill_alpha = 0.7
+    # above the frame: inside it the legend lay over the τ1 curve
+    legend = fig.legend[0]
+    legend.orientation = "horizontal"
+    legend.label_text_font_size = "8pt"
+    legend.border_line_color = None
+    legend.margin = legend.padding = 0
+    legend.location = "top_right"
+    fig.center = [c for c in fig.center if c is not legend]
+    fig.add_layout(legend, "above")
     return fig
 
 
