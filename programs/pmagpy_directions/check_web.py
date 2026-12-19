@@ -270,7 +270,7 @@ def main():
         tab("Export")
         stamp = page.evaluate(STAMP_JS, [where, folder, "specimens.txt"])
         page.get_by_role("button", name="Write MagIC tables").click()
-        confirm = page.get_by_role("button", name="Confirm: replace the tables")
+        confirm = page.get_by_role("button", name=re.compile("^(Write the tables|Confirm: replace the tables)$")).first
         try:
             confirm.wait_for(timeout=30_000)
             confirm.click()

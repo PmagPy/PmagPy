@@ -532,17 +532,24 @@ with sync_playwright() as p:
     pol_box = page.locator("div.bk-Checkbox").filter(has_text="write dir_polarity").locator("input")
     check(not pol_box.is_checked(), "dir_polarity is not asked for by default")
     page.get_by_role("button", name="Write MagIC tables").click()
+    # the export first lists what it would replace (published means, refits that differ), or, with
+    # nothing to ask, asks before replacing the study's own tables
+    answer = page.get_by_role("button", name=re.compile("^(Write the tables|Confirm: replace the tables)$"))
     if wc_base:
+        try:
+            answer.first.wait_for(timeout=30000)
+            answer.first.click()
+        except Exception:
+            pass
         check(wait_text("Wrote to the working copy of") and wait_text(re.escape(spec_path)),
-              "export into the working copy: one click writes the tables, and says where")
+              "export into the working copy: written once the questions are answered, and says where")
     else:
-        confirm = page.get_by_role("button", name="Confirm: replace the tables")
-        confirm.wait_for(timeout=30000)
-        asked = page.get_by_text(re.compile("This writes into")).count() > 0
+        answer.first.wait_for(timeout=30000)
+        asked = page.get_by_text(re.compile("writes to the data directory itself")).count() > 0
         check((os.path.getmtime(spec_path) if stamp else None) == stamp and asked,
               "export in place: the first click asks and writes nothing")
-        confirm.click()
-        check(wait_text(re.escape(spec_path)), "export in place: the second click writes the tables")
+        answer.first.click()
+        check(wait_text(re.escape(spec_path)), "export in place: the answer writes the tables")
     check(os.path.getmtime(spec_path) != stamp and os.path.isdir(os.path.join(workdir, "backup_before_pmagpy_directions")),
           "specimens.txt replaced, the originals kept in backup_before_pmagpy_directions/")
     meas = read_table(workdir, "measurements")
@@ -584,6 +591,11 @@ with sync_playwright() as p:
     pol_box.check()
     page.get_by_text(re.compile("present geographic north pole")).first.wait_for(timeout=30000)
     page.get_by_role("button", name="Write MagIC tables").click()
+    try:
+        page.get_by_role("button", name="Write the tables").wait_for(timeout=30000)
+        page.get_by_role("button", name="Write the tables").click()
+    except Exception:
+        pass
     check(wait_text(re.escape(os.path.join(folder, "specimens.txt"))) and os.path.exists(os.path.join(folder, "specimens.txt"))
           and os.path.exists(os.path.join(folder, "measurements.txt")),
           "an export to another folder writes with one click, with the companion tables")
