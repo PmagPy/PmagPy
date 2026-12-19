@@ -1209,6 +1209,8 @@ class TestCriteria:
     def test_mcmurdo_criteria_cascade(self):
         data = DemagData.from_directory(MCMURDO_DIR)
         data.load_components_from_specimens_table()
+        assert "A" in data.pole_choices                  # the published pole's sites
+        data.pole_choices = {}                           # every site: the criteria alone decide
         n_sites = len(data.mean_directions("site", COORD_GEOGRAPHIC))
         assert data.load_criteria() == 8
         failing = data.failing_components()
