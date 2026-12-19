@@ -72,6 +72,7 @@ class Session(param.Parameterized):
     mean_signs = param.Selector(default="auto", objects=list(inventory.MEAN_SIGNS),
                                 doc="what the mean of a selection that mixes diamagnetic and positive tensors is of "
                                     "(inventory.tensors_for_mean)")
+    excluded = param.List(default=[], doc="specimens left out of group means (they stay on the plots)")
     status = param.String(default="")
     version = param.Integer(default=0, doc="bumped whenever the tables change (a load, a reload after a save)")
 
@@ -152,10 +153,31 @@ class Session(param.Parameterized):
             if protocols:
                 return f"{self.directory or 'this directory'}: no tensors yet — {waiting} (Reduce)"
             return f"{self.directory}: no anisotropy tensors (aniso_s) in specimens.txt"
-        types = ", ".join(self.types()) or "untyped"
-        frames = self.frames()
-        return (f"{n} specimens with tensors ({types}) · {frames['s']} specimen"
-                f" / {frames['g']} geographic / {frames['t']} tilt-corrected")
+        return self.summary()
+
+    def summary(self) -> str:
+        """The study in one line, for the Data card: ``19 AARM tensors · 5 sites`` (``19 specimens: 19 AMS,
+        4 AARM`` when a specimen has several types)."""
+        index = self.index()
+        if not len(index):
+            return "no anisotropy tensors"
+        counts = index["aniso_type"].fillna("untyped").astype(str).value_counts(sort=False)
+        n = int(index["specimen"].nunique())
+        if len(counts) == 1:
+            text = f"{n} {counts.index[0]} tensor{'s' if n != 1 else ''}"
+        else:
+            text = f"{n} specimens: " + ", ".join(f"{c} {t}" for t, c in counts.items())
+        sites = len(self.groups("site")) - 1
+        return text + (f" · {sites} site{'s' if sites != 1 else ''}" if sites else "")
+
+    def header(self) -> str:
+        """The header line: what is on show — ``site mc121 · AARM · geographic``."""
+        if not self.n_specimens():
+            return self.status
+        where = f"{self.level} {self.group}" if self.group != ALL else f"all {self.level}s pooled"
+        parts = [where] + ([self.aniso_type] if self.aniso_type else []) + \
+                [f"{pmag.ANISO_COORDINATE_NAMES[self.coordinates]} coordinates"]
+        return " · ".join(parts)
 
     def protocols(self) -> dict:
         """Specimens with measurements of each reducible type, ``{'AMS': n, 'AARM': n, 'ATRM': n}``
@@ -175,16 +197,25 @@ class Session(param.Parameterized):
         self.version += 1
 
     def _reset_selection(self) -> None:
+        """New data: geographic coordinates when every specimen can be shown in them, else the frame most of
+        the table is in; the first group of the first level the table has (a study's specimens pooled
+        across its sites are rarely what one wants to average); every specimen in the means."""
         counts = self.frame_counts()
-        if not counts[self.coordinates] and any(counts.values()):
-            self.coordinates = max(counts, key=counts.get)        # the frame most of the table is in
+        n = self.n_specimens()
+        geographic = self.tensors("g")
+        if n and len(geographic) and geographic["specimen"].nunique() >= n:
+            self.coordinates = "g"
+        elif not counts[self.coordinates] and any(counts.values()):
+            self.coordinates = max(counts, key=counts.get)
         index = self.index()
         levels = [level for level in LEVELS if index[level].notna().any()] if len(index) else []
         if self.level not in levels:
             self.level = levels[0] if levels else "site"
-        self.group = ALL                                          # new data: start from the whole table
+        groups = self.groups(self.level)
+        self.group = groups[1] if len(groups) > 1 else ALL
         if self.aniso_type not in self.types():
             self.aniso_type = ""
+        self.excluded = []
 
     # ------------------------------------------------------------------ the tensors
     def tensors(self, coordinates: Optional[str] = None) -> pd.DataFrame:

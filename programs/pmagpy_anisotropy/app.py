@@ -28,12 +28,14 @@ def build_body(session: Session) -> shell.Body:
     selection = SelectionView(session)
     inventory = Inventory(session)
     views = {key: cls(session) for key, _, cls in TABS}
+    header = shell.status_line(session, session.header)
+    session.param.watch(lambda *events: header.refresh(), ["level", "group", "aniso_type", "coordinates", "version"])
     tabs = shell.lazy_tabs(*[(label, views[key].panel()) for key, label, _ in TABS], stylesheets=[TABS_CSS])
 
     body = shell.Body(info=APP, main=tabs,
                       side=pn.Column(dataview.sidebar(), selection.panel(), inventory.panel(),
                                      sizing_mode="stretch_width"),
-                      header=shell.status_line(session), modal=dataview.modal(), side_width=SIDE_WIDTH,
+                      header=header, modal=dataview.modal(), side_width=SIDE_WIDTH,
                       side_collapse_below=SIDE_FOLD_BELOW)
     body.views = views                    # handy for tests
     body.selection = selection

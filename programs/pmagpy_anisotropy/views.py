@@ -16,6 +16,7 @@ draws the same figures with PmagPy alone. A view is built from a
 """
 from __future__ import annotations
 
+import html as _html
 import os
 import sys
 import warnings
@@ -38,10 +39,10 @@ from .session import ALL, APP, LEVELS, RECENT_FILE, Session, as_session, env
 MEAN_TABLES = {"site": "sites", "sample": "samples"}      # where a group mean is written
 
 #: the Hext ellipses of a group mean (pmag.aniso_group_statistics' hext_ellipse), as the selector shows them
-HEXT_ELLIPSE_OPTIONS = {"95% confidence of the mean": "mean", "dispersion of the tensors": "dispersion"}
+HEXT_ELLIPSE_OPTIONS = {"Jelinek 1978 (mean)": "mean", "Hext dispersion": "dispersion"}
 HEXT_ELLIPSE_LABELS = {"mean": "confidence of the mean", "dispersion": "dispersion"}
 
-WATCHED = ["version", "coordinates", "level", "group", "aniso_type", "mean_signs"]   # session parameters every
+WATCHED = ["version", "coordinates", "level", "group", "aniso_type", "mean_signs", "excluded"]   # session parameters every
                                                                         # view follows (version: the tables changed)
 
 #: what the mean of a selection that mixes diamagnetic and positive tensors is of (inventory.tensors_for_mean)
@@ -65,6 +66,10 @@ def size_net(fig, side: int) -> None:
     """A net ``side`` px across (its title row, when it has one, above the circle)."""
     title = fig.title.text if fig.title is not None else ""
     size_bokeh(fig, side, side + (28 if title else 0))
+
+
+def html_escape(text) -> str:
+    return _html.escape(str(text))
 
 
 def section(title: str) -> pn.pane.HTML:
@@ -92,7 +97,7 @@ def study_lines(session: Session, *tables: str) -> list:
         lines.append("")
     lines += ["import pandas as pd", "import pmagpy.contribution_builder as cb", "import pmagpy.pmag as pmag",
               "from pmagpy import pmagplotlib_interactive as pmagplotlib_i",
-              "from bokeh.io import show", "from bokeh.layouts import row", ""]
+              "from bokeh.io import show", "from bokeh.layouts import column, row", ""]
     if not session.directory:
         return lines + [f"# {', '.join(tables)}: the DataFrame{'s' if len(tables) > 1 else ''} this view was given"]
     lines.append("contribution = cb.Contribution(directory)")
@@ -193,7 +198,7 @@ class DataView(DirectoryChooser):
         super().__init__(
             session, recent_file=RECENT_FILE, chooser=chooser, chooser_available=chooser_available,
             chooser_stub=env("CHOOSER_STUB"), require_measurements=False,
-            count=lambda s: f"{s.n_specimens()} specimens with tensors · {len(s.groups('site')) - 1} sites",
+            count=lambda s: s.summary(),
             note="A MagIC directory whose specimens.txt carries anisotropy tensors (aniso_s) — from a Kappabridge "
                  "converter, from aarm_magic/atrm_magic or from the Reduce tab here, which fits them to the "
                  "AARM/ATRM steps in measurements.txt. Sample orientations in samples.txt let specimen "
@@ -264,26 +269,38 @@ class SelectionView:
     # ----- session -> widgets ---------------------------------------------------
     def reset(self) -> None:
         """New data: offer the groups, the frames that have tensors, the types when there are several."""
-        counts = self.s.frame_counts()
-        frames = self.s.frames()
-        self._frame_keys = [k for k in pmag.ANISO_COORDINATES if counts[k]]
-        labels = []
-        for k in self._frame_keys:
-            rotated = counts[k] - frames[k]
-            labels.append(f"{pmag.ANISO_COORDINATE_NAMES[k]} ({counts[k]})"
-                          + (f"*" if rotated else ""))
+        reach = {k: (int(self.s.tensors(k)["specimen"].nunique()) if len(self.s.tensors(k)) else 0)
+                 for k in pmag.ANISO_COORDINATES}
+        self._frame_keys = [k for k in pmag.ANISO_COORDINATES if reach[k]]
+        labels = [pmag.ANISO_COORDINATE_NAMES[k] for k in self._frame_keys]
         self._quiet = True
-        # three frames side by side do not fit a side column: one under the other
-        self.coordinates.orientation = "vertical" if len(labels) > 2 else "horizontal"
+        self.coordinates.orientation = "horizontal"
         self.coordinates.options = labels
         self.level.options = list(LEVELS)
         self.aniso_type.options = [""] + self.s.types()
         self.aniso_type.visible = len(self.s.types()) > 1
         self._quiet = False
         self.follow()
-        rotated_any = any(counts[k] > frames[k] for k in self._frame_keys)
-        self.note.object = muted("* includes tensors rotated here from specimen coordinates with the sample "
-                                 "orientations") if rotated_any else ""
+        self.note.object = self.frame_note(reach)
+
+    def frame_note(self, reach: dict) -> str:
+        """Availability, said only where it is partial or absent, and which frames are rotated here."""
+        n = self.s.n_specimens()
+        if not n:
+            return ""
+        notes = []
+        for k in ("g", "t"):
+            name = pmag.ANISO_COORDINATE_NAMES[k]
+            need = "sample orientations" if k == "g" or not reach["g"] else "bedding (bed_dip_direction, bed_dip)"
+            if not reach[k]:
+                notes.append(f"no {name}: samples.txt lacks the {need}")
+            elif reach[k] < n:
+                notes.append(f"{name}: {reach[k]} of {n} specimens (the others lack {need})")
+        frames = self.s.frames()
+        rotated = [pmag.ANISO_COORDINATE_NAMES[k] for k in ("g", "t") if reach[k] > frames[k]]
+        if rotated:
+            notes.append(f"{' and '.join(rotated)} tensors rotated here from specimen coordinates")
+        return muted("; ".join(notes)) if notes else ""
 
     def follow(self) -> None:
         """Show the session's selection in the widgets without echoing it back."""
@@ -317,43 +334,81 @@ class Inventory:
         if not len(index):
             self.html.object = muted("no anisotropy tensors in specimens.txt")
             return
-        rows = []
-        for t, sub in index.groupby(index["aniso_type"].fillna("untyped").astype(str), sort=False):
-            frames = "".join(f'<td style="text-align:right;{MUTED_STYLE}">'
-                             f'{int(sub["frames"].str.contains(k).sum())}</td>' for k in pmag.ANISO_COORDINATES)
-            rows.append(f'<tr><td>{t}</td><td style="text-align:right"><b>{len(sub)}</b></td>{frames}</tr>')
-        head = (f'<tr style="{MUTED_STYLE}"><th style="text-align:left;font-weight:normal">type</th>'
-                f'<th style="text-align:right;font-weight:normal">specimens</th>'
-                f'<th style="text-align:right;font-weight:normal">s</th>'
-                f'<th style="text-align:right;font-weight:normal">g</th>'
-                f'<th style="text-align:right;font-weight:normal">t</th></tr>')
-        counts = self.s.frame_counts()
-        frames = self.s.frames()
-        rotatable = counts["g"] - frames["g"]
-        tilt = counts["t"] - frames["t"]
-        notes = []
-        if rotatable:
-            notes.append(f"{rotatable} rotatable to geographic")
-        if tilt:
-            notes.append(f"{tilt} to tilt-corrected")
-        note = muted(" · ".join(notes) + " with sample orientations") if notes else ""
-        self.html.object = f'<table style="width:100%;border-collapse:collapse">{head}{"".join(rows)}</table>{note}'
+        names = pmag.ANISO_COORDINATE_NAMES
+        lines = []
+        groups = list(index.groupby(index["aniso_type"].fillna("untyped").astype(str), sort=False))
+        for t, sub in groups:
+            stored = {k: int(sub["frames"].str.contains(k).sum()) for k in pmag.ANISO_COORDINATES}
+            kept = {k: c for k, c in stored.items() if c}
+            if len(kept) == 1 and next(iter(kept.values())) == len(sub):
+                where = f"in {names[next(iter(kept))]} coordinates"
+            else:
+                where = ", ".join(f"{c} in {names[k]}" for k, c in kept.items())
+            lines.append(f"{t + ': ' if len(groups) > 1 else ''}"
+                         f"{str(len(sub)) + ' tensors, ' if len(groups) > 1 else ''}stored {where}")
+        self.html.object = muted("<br>".join(lines))
 
     def panel(self) -> pn.Column:
-        return pn.Column(section("Tensors"), self.html, sizing_mode="stretch_width")
+        return pn.Column(section("Stored tensors"), self.html, sizing_mode="stretch_width")
 
 
-# ----------------------------------------------------------------------------- eigenvectors
+# ----------------------------------------------------------------------------- fabric
+#: the shape diagrams a view offers beside its net (pmagplotlib_interactive.ANISO_SHAPE_DIAGRAMS), and the
+#: bootstrap's eigenvalue distributions
+SHAPE_OPTIONS = {"P′–T (Jelinek)": "jelinek", "F–L (Flinn)": "flinn", "ln F–ln L (Ramsay)": "ramsay",
+                 "P–T": "pt", "P′–U": "pj_u", "Km–P′": "km_pj", "Km–T": "km_t",
+                 "bootstrap τ distributions": "cdf"}
+LEGEND_ROW = 30       # the one-line legend above a net
+SPECIMEN_COLUMNS = ["in mean", "specimen", "sample", "tau1", "tau2", "tau3", "V1", "V3", "aniso_pp", "aniso_t"]
+SPECIMEN_TITLES = {"tau1": "τ1", "tau2": "τ2", "tau3": "τ3", "V1": "V1 dec / inc", "V3": "V3 dec / inc",
+                   "aniso_pp": "P′", "aniso_t": "T"}
+
+
+def exclusion_lines(session: Session, tensors: pd.DataFrame) -> list:
+    """The script's filter that leaves the specimens the analyst left out of the mean (Session.excluded)."""
+    names = [n for n in dict.fromkeys(tensors["specimen"].astype(str))] if len(tensors) else []
+    out = [n for n in names if n in set(session.excluded)]
+    if not out:
+        return []
+    return [f"left_out = {out!r}                     # specimens left out of the mean",
+            "tensors = tensors[~tensors['specimen'].astype(str).isin(left_out)].reset_index(drop=True)"]
+
+
+def shape_figure(kind: str, tensors: pd.DataFrame, mean: Optional[dict], stats: Optional[dict], width: int,
+                 height: int, excluded=()):
+    """One of the plots beside a net: a shape diagram, or the bootstrap's eigenvalue distributions."""
+    if kind == "cdf":
+        boot = stats.get("bootstrap") if stats else None
+        taus = boot["taus"] if boot is not None else np.empty((0, 3))
+        bounds = pmag.aniso_bootstrap_eigenvalue_bounds(taus) if len(taus) else None
+        return pmagplotlib_i.aniso_eigenvalue_cdf(taus, bounds, width=width, height=height)
+    return pmagplotlib_i.aniso_shape_plot(tensors, mean, kind, width=width, height=height, excluded=list(excluded))
+
+
+def shape_figure_line(name: str, kind: str, source: str = "tensors", mean: str = "stats", excluded: bool = False) -> str:
+    """The script's call that draws one of the plots beside a net (:func:`shape_figure`)."""
+    if kind == "cdf":
+        return (f"{name} = pmagplotlib_i.aniso_eigenvalue_cdf({mean}['bootstrap']['taus'], "
+                f"pmag.aniso_bootstrap_eigenvalue_bounds({mean}['bootstrap']['taus']))")
+    return code.assign(name, code.call("pmagplotlib_i.aniso_shape_plot", code.Name(source), code.Name(mean), kind,
+                                       **({"excluded": code.Name("left_out")} if excluded else {})))
+
+
 class EigenvectorsView:
-    """Eigenvectors on equal-area nets and the statistics of the selection's mean tensor.
+    """The fabric of a group: its specimens' eigenvectors and the mean tensor's axes with their confidence
+    regions on one net, and two shape diagrams beside it.
 
-    The specimens' V1/V2/V3 on one net; the mean tensor's eigenvectors with
-    their Hext (1963) ellipses and, when asked, the bootstrap ellipses of
-    ``pmag.sbootpars`` on the other. The options are ``group_statistics``'s
-    arguments; a single specimen gets the Hext statistics of its own
-    measurement scatter. A site's or sample's mean can be saved to its row
-    of ``sites.txt``/``samples.txt`` (``pmag.aniso_mean_record``,
-    ``add_mean_to_table``) through the toolkit's :class:`TableSave`.
+    The net shows each specimen's V1/V2/V3 (small) and the mean tensor's
+    (large) with the Jelinek (1978) or Hext ellipses (solid) and, when asked,
+    the bootstrap ellipses of ``pmag.sbootpars`` (dashed); the diagrams beside
+    it the same specimens' shapes with the mean tensor's, so the directions of
+    the axes and their relative magnitudes are seen together. The options are
+    ``pmag.aniso_group_statistics``'s arguments; a single specimen gets the
+    Hext statistics of its own measurement scatter. Specimens can be left out
+    of the mean in the table under the plots. A site's or sample's mean can be
+    saved to its row of ``sites.txt``/``samples.txt`` (``pmag.aniso_mean_record``,
+    ``pmag.aniso_add_mean_to_table``) through the toolkit's :class:`TableSave`,
+    with the cells it writes shown first.
     """
 
     TYPE = "eigenvectors"
@@ -361,45 +416,60 @@ class EigenvectorsView:
     def __init__(self, session):
         self.s = as_session(session)
         # check boxes with widths: in a row that wraps, one without a width takes a line of its own
-        self.hext = pn.widgets.Checkbox(name="Hext statistics", value=True, width=120)
+        self.hext = pn.widgets.Checkbox(name="ellipses and F tests", value=True, width=150)
         # what a group's Hext ellipses and F tests are (pmag.aniso_group_statistics' hext_ellipse)
-        self.ellipse = pn.widgets.Select(name="Hext ellipses", options=HEXT_ELLIPSE_OPTIONS, value="mean", width=230)
+        self.ellipse = pn.widgets.Select(name="Ellipses", options=HEXT_ELLIPSE_OPTIONS, value="mean", width=175)
         self.bootstrap = pn.widgets.Checkbox(name="bootstrap", value=False, width=90)
         self.parametric = pn.widgets.Checkbox(name="parametric", value=False, width=95)
         self.n_bootstraps = pn.widgets.IntSlider(name="bootstraps", start=100, end=5000, step=100, value=1000,
-                                                 width=200)
-        self.seed = pn.widgets.IntInput(name="seed", value=0, start=0, width=90)
+                                                 width=180)
+        self.seed = pn.widgets.IntInput(name="seed", value=0, start=0, width=80)
         self.cloud = pn.widgets.Checkbox(name="bootstrap eigenvectors", value=False, width=170)
         self.compare = pn.widgets.Checkbox(name="comparison direction", value=False, width=160)
         self.compare_dec = pn.widgets.FloatInput(name="dec", value=0.0, start=0, end=360, step=1, width=80)
         self.compare_inc = pn.widgets.FloatInput(name="inc", value=90.0, start=-90, end=90, step=1, width=80)
+        self.upper_kind = pn.widgets.Select(name="Upper plot", options=SHAPE_OPTIONS, value="jelinek", width=150)
+        self.lower_kind = pn.widgets.Select(name="Lower plot", options=SHAPE_OPTIONS, value="flinn", width=150)
         # a selection that mixes diamagnetic and positive tensors: which of them the mean is of
         self.mean_signs = pn.widgets.Select(name="Mean of", options=MEAN_SIGN_OPTIONS, value=self.s.mean_signs,
                                             width=200, visible=False)
         self.summary = pn.pane.HTML("", sizing_mode="stretch_width")
-        self.specimen_net = pn.pane.Bokeh()
-        self.mean_net = pn.pane.Bokeh()
-        self.cdf = pn.pane.Bokeh()
-        self.cdf_box = pn.Column(self.cdf, visible=False)      # toggled instead of the pane: Panel's Bokeh pane
-                                                                # trips over its stylesheets when its visibility changes
+        self.net = pn.pane.Bokeh()
+        self.upper = pn.pane.Bokeh()
+        self.lower = pn.pane.Bokeh()
         self.table = pn.pane.HTML("", sizing_mode="stretch_width")
+        self.specimens = pn.widgets.Tabulator(pd.DataFrame(columns=SPECIMEN_COLUMNS), show_index=False,
+                                              sizing_mode="stretch_width", layout="fit_data_stretch",
+                                              titles=SPECIMEN_TITLES, height=260, selectable=False,
+                                              editors={c: None for c in SPECIMEN_COLUMNS if c != "in mean"},
+                                              text_align={"specimen": "left", "sample": "left"})
+        self.specimens.on_edit(self._on_edit)
         self.code = code.CodePane()
         self.save = TableSave(self.s, self.code, "mean tensor", table="sites", app=APP,
                               label=lambda: self.s.selection_label())
+        self.preview = pn.pane.HTML("", sizing_mode="stretch_width")
+        self.replace_ok = pn.widgets.Checkbox(name="replace the stored mean", value=False, width=200, visible=False)
+        self.replace_ok.param.watch(lambda e: self._gate(), "value")
         self.stats: Optional[dict] = None
         self.tensors = pd.DataFrame()
         self.mean_tensors = pd.DataFrame()      # the tensors of the mean: one per specimen, of one sign
         self.signs: dict = {"mixed": False, "kept": ""}
-        self.room = PlotRoom(room_below=ROOM_BELOW, least_height=300)
+        self._needs_confirm = False
+        self.room = PlotRoom(room_below=ROOM_BELOW, least_height=320)
         self.room.on_size(lambda w, h: self.fit())
         self.mean_signs.param.watch(lambda e: setattr(self.s, "mean_signs", e.new), "value")
 
         for w in (self.hext, self.ellipse, self.bootstrap, self.parametric, self.cloud, self.compare,
-                  self.compare_dec, self.compare_inc, self.seed):
+                  self.compare_dec, self.compare_inc, self.seed, self.upper_kind, self.lower_kind):
             w.param.watch(lambda e: self.refresh(), "value")
         self.n_bootstraps.param.watch(lambda e: self.refresh(), "value_throttled")
         self.s.param.watch(lambda *events: self.refresh(), WATCHED)
         self.refresh()
+
+    # backward-compatible names for the panes (tests, notebooks)
+    @property
+    def specimen_net(self):
+        return self.net
 
     def set_parameters(self, **values) -> None:
         """Set several widgets and refresh once (tests, notebooks)."""
@@ -408,7 +478,7 @@ class EigenvectorsView:
         self.refresh()
 
     def net_options(self) -> dict:
-        """``pmagplotlib_interactive.aniso_mean_net``'s options, as the widgets set them."""
+        """``pmagplotlib_interactive.aniso_net``'s options, as the widgets set them."""
         comparison = (float(self.compare_dec.value), float(self.compare_inc.value)) if self.compare.value else None
         return dict(show_hext=bool(self.hext.value), show_bootstrap=bool(self.bootstrap.value),
                     cloud=bool(self.cloud.value), comparison=comparison)
@@ -424,16 +494,33 @@ class EigenvectorsView:
                            random_seed=int(self.seed.value))
         return options
 
+    def plot_kinds(self) -> tuple:
+        """The two plots beside the net; the bootstrap distributions only when there is a bootstrap."""
+        kinds = []
+        for w, fallback in ((self.upper_kind, "jelinek"), (self.lower_kind, "flinn")):
+            kinds.append(w.value if w.value != "cdf" or self.bootstrap.value else fallback)
+        return tuple(kinds)
+
     # ----- the statistics ---------------------------------------------------------
+    def left_out(self) -> list:
+        """The selection's specimens the analyst left out of the mean."""
+        if not len(self.tensors):
+            return []
+        names = dict.fromkeys(self.tensors["specimen"].astype(str))
+        return [n for n in names if n in set(self.s.excluded)]
+
     def statistics(self, tensors: pd.DataFrame) -> Optional[dict]:
         """``group_statistics`` of the selection, one tensor per specimen (repeated measurements averaged,
-        ``average_repeats``), of one sign of mean susceptibility when the selection mixes diamagnetic and
-        positive tensors (``tensors_for_mean`` with the session's ``mean_signs``); one specimen's own Hext
-        statistics when it is alone; None when the selection mixes anisotropy types."""
+        ``average_repeats``), less the specimens left out, of one sign of mean susceptibility when the
+        selection mixes diamagnetic and positive tensors (``tensors_for_mean`` with the session's
+        ``mean_signs``); one specimen's own Hext statistics when it is alone; None when the selection mixes
+        anisotropy types."""
         self.mean_tensors, self.signs = pd.DataFrame(), {"mixed": False, "kept": ""}
         if tensors["aniso_type"].dropna().astype(str).nunique() > 1 if len(tensors) else False:
             return None
         tensors = pmag.aniso_average_repeats(tensors)
+        if len(tensors) and self.s.excluded:
+            tensors = tensors[~tensors["specimen"].astype(str).isin(set(self.s.excluded))].reset_index(drop=True)
         tensors, self.signs = inventory.tensors_for_mean(tensors, self.s.mean_signs)
         self.mean_tensors = tensors
         if len(tensors) >= 2:
@@ -454,16 +541,14 @@ class EigenvectorsView:
         return None
 
     def refresh(self) -> None:
-        with LayoutHold.batch():        # two nets replaced, eight visibilities: one layout
+        with LayoutHold.batch():        # three figures replaced, several visibilities: one layout
             self.tensors = t = self.s.selection()
             self.stats = stats = self.statistics(t)
-            self.specimen_net.object = pmagplotlib_i.eigenvector_net(t)
-            self.mean_net.object = pmagplotlib_i.aniso_mean_net(stats, **self.net_options())
-            boot = stats.get("bootstrap") if stats else None
-            if boot is not None:
-                self.cdf.object = pmagplotlib_i.aniso_eigenvalue_cdf(
-                    boot["taus"], pmag.aniso_bootstrap_eigenvalue_bounds(boot["taus"]))
-            self.cdf_box.visible = boot is not None
+            left_out = self.left_out()
+            self.net.object = pmagplotlib_i.aniso_net(t, stats, excluded=left_out, **self.net_options())
+            upper, lower = self.plot_kinds()
+            self.upper.object = shape_figure(upper, t, stats, stats, 420, 300, left_out)
+            self.lower.object = shape_figure(lower, t, stats, stats, 420, 300, left_out)
             self.parametric.visible = self.n_bootstraps.visible = self.seed.visible = self.cloud.visible = \
                 self.bootstrap.value
             self.compare_dec.visible = self.compare_inc.visible = self.compare.value
@@ -471,22 +556,57 @@ class EigenvectorsView:
             self.mean_signs.visible = bool(self.signs["mixed"])
             self.fit()
             self._summarize(stats)
+            self._list_specimens(t)
             self._emit(stats)
             self._offer(stats)
 
     def fit(self) -> None:
-        """The two nets side by side, each as large a circle as the room allows (the bootstrap distributions,
-        when shown, beside or under them at the nets' height)."""
+        """The net as large a square as the room allows, the two plots stacked beside it at half its height
+        each (under it, side by side, in a narrow pane)."""
         width, height = self.room.size
         if not width:
             return
-        side = fit_square((width - 2 * NET_GAP) / 2, height - 28, least=260)
+        gap = NET_GAP
+        side = fit_square(min((width - gap) / 1.55, width), height - LEGEND_ROW, least=280)
+        beside = width - side - gap
         with LayoutHold.batch():
-            for pane in (self.specimen_net, self.mean_net):
+            if self.net.object is not None:
+                size_bokeh(self.net.object, side, side + LEGEND_ROW)
+            if beside >= 260:
+                plot_h = int((side + LEGEND_ROW - 10) / 2)
+                plot_w = int(min(beside - 10, 1.45 * plot_h))
+            else:                                    # too narrow: the plots go under the net, side by side
+                plot_w = int((width - gap) / 2)
+                plot_h = int(min(plot_w, 0.8 * side))
+            for pane in (self.upper, self.lower):
                 if pane.object is not None:
-                    size_net(pane.object, side)
-            if self.cdf_box.visible and self.cdf.object is not None:
-                size_bokeh(self.cdf.object, max(320, side), max(240, int(0.75 * side)))
+                    size_bokeh(pane.object, max(240, plot_w), max(200, plot_h))
+
+    # ----- the specimens of the selection ------------------------------------------
+    def _list_specimens(self, t: pd.DataFrame) -> None:
+        """One row per specimen: whether it is in the mean, its eigenvalues, V1 and V3, P′ and T."""
+        if not len(t):
+            self.specimens.value = pd.DataFrame(columns=SPECIMEN_COLUMNS)
+            return
+        rows = pmag.aniso_average_repeats(t)
+        shown = pd.DataFrame({"in mean": ~rows["specimen"].astype(str).isin(set(self.s.excluded)),
+                              "specimen": rows["specimen"].astype(str), "sample": rows["sample"].astype(str)})
+        for c in ("tau1", "tau2", "tau3", "aniso_pp", "aniso_t"):
+            shown[c] = pd.to_numeric(rows[c], errors="coerce").round(4)
+        for i in (1, 3):
+            shown[f"V{i}"] = [f"{d:.1f} / {abs(inc):.1f}" for d, inc in zip(rows[f"v{i}_dec"], rows[f"v{i}_inc"])]
+        self.specimens.value = shown[SPECIMEN_COLUMNS].reset_index(drop=True)
+
+    def _on_edit(self, event) -> None:
+        if event.column != "in mean":
+            return
+        name = str(self.specimens.value.iloc[event.row]["specimen"])
+        self.include(name, bool(event.value))
+
+    def include(self, specimen: str, use: bool = True) -> None:
+        """Put a specimen back in the mean (``use``) or leave it out."""
+        excluded = [n for n in self.s.excluded if n != specimen] + ([] if use else [specimen])
+        self.s.excluded = excluded
 
     # ----- the save ---------------------------------------------------------------
     def mean_type(self) -> Optional[str]:
@@ -497,10 +617,15 @@ class EigenvectorsView:
         return types[0] if len(types) == 1 else None
 
     def _offer(self, stats: Optional[dict]) -> None:
-        """A site's or sample's mean of two or more tensors can go to its row; say why anything else cannot."""
+        """A site's or sample's mean of two or more tensors can go to its row; say why anything else cannot.
+        What would be written, and what it would replace, is shown first; replacing a mean the
+        application did not write needs the analyst's word."""
         s = self.s
+        self.preview.object, self._needs_confirm = "", False
+        self.replace_ok.visible = False
         if s.level not in MEAN_TABLES:
-            self.save.decline("a mean is saved for a site or a sample — group by one of those to write it")
+            self.save.decline("MagIC keeps anisotropy means on sites and samples (locations.txt has no aniso_ "
+                              "columns): group by site or sample to save a mean")
             return
         self.save.set_table(MEAN_TABLES[s.level])
         if s.group == ALL:
@@ -513,22 +638,77 @@ class EigenvectorsView:
         if aniso_type is None:
             self.save.decline("the selection mixes anisotropy types — pick one to save its mean")
             return
-        record = pmag.aniso_mean_record(stats, aniso_type, s.coordinates,
-                                        specimens=list(dict.fromkeys(self.mean_tensors["specimen"])))
+        members = list(dict.fromkeys(self.mean_tensors["specimen"]))
+        samples = list(dict.fromkeys(self.mean_tensors["sample"].astype(str))) if s.level == "site" else None
+        record = pmag.aniso_mean_record(stats, aniso_type, s.coordinates, specimens=members, samples=samples)
         parent_column = {"site": "location", "sample": "site"}[s.level]
         parents = self.tensors[parent_column].dropna().astype(str).unique() if parent_column in self.tensors else []
         parent = {parent_column: str(parents[0])} if len(parents) == 1 else None
         level, group, table = s.level, s.group, self.save.table
         below_name = {"site": "samples", "sample": "specimens"}[level]
         below = s.samples if level == "site" else s.specimens
+        extra = {"samples": code.Name("list(dict.fromkeys(tensors['sample'].astype(str)))")} if level == "site" else {}
         lines = [code.assign("record", code.call("pmag.aniso_mean_record", code.Name("stats"), aniso_type,
                                                  s.coordinates,
-                                                 specimens=code.Name("list(dict.fromkeys(tensors['specimen']))"))),
+                                                 specimens=code.Name("list(dict.fromkeys(tensors['specimen']))"),
+                                                 **extra)),
                  code.assign(table, code.call("pmag.aniso_add_mean_to_table", code.Name(table), level, group,
                                               code.Name("record"), parent=parent, below=code.Name(below_name)))]
         self.save.offer(lambda df: pmag.aniso_add_mean_to_table(df, level, group, record, parent=parent,
                                                                 below=below),
                         lines, self.code.text.splitlines())
+        self._show_record(record, table, level, group)
+        self._gate()
+
+    def _stored_row(self, table: str, level: str, group: str, record: dict) -> Optional[pd.Series]:
+        """The row of the table the mean would replace (same group, type and frame), or None."""
+        df = self.s.project.table(table) if self.s.project is not None else (self.s.sites if table == "sites"
+                                                                            else self.s.samples)
+        if df is None or level not in df.columns or "aniso_type" not in df.columns:
+            return None
+        frame = pd.to_numeric(df["aniso_tilt_correction"], errors="coerce") if "aniso_tilt_correction" in df \
+            else pd.Series(np.nan, index=df.index)
+        same = df[(df[level].astype(str) == str(group)) & (df["aniso_type"].astype(str) == str(record["aniso_type"]))
+                  & (frame == float(record["aniso_tilt_correction"]))]
+        return same.iloc[0] if len(same) else None
+
+    def _show_record(self, record: dict, table: str, level: str, group: str) -> None:
+        """What a save writes: the cells of the row, and the stored mean it replaces."""
+        stored = self._stored_row(table, level, group, record)
+        rows = []
+        for column in pmag.ANISO_MEAN_COLUMNS:
+            if column not in record:
+                continue
+            value = record[column]
+            text = str(value) if column != "description" else str(value).split(" | ")[0]
+            old = ""
+            if stored is not None and column in stored.index and not pmag._is_blank(stored[column]):
+                old = str(stored[column]) if column != "description" else str(stored[column]).split(" | ")[0]
+            rows.append([f"<code>{column}</code>", html_escape(text), html_escape(old)])
+        head = ["column", f"this mean", "stored now"] if stored is not None else ["column", "this mean", ""]
+        if stored is None:
+            where = f"a new row of {table}.txt for {level} <b>{html_escape(group)}</b> (citations “This study”)"
+        else:
+            cites = str(stored.get("citations", "")) if not pmag._is_blank(stored.get("citations", "")) else ""
+            ours = cites in ("", "This study") and str(stored.get("software_packages", "")).find("PmagPy") >= 0
+            self._needs_confirm = not ours
+            where = (f"the {level} <b>{html_escape(group)}</b> row of {table}.txt that holds its "
+                     f"{record['aniso_type']} mean in {pmag.ANISO_COORDINATE_NAMES[self.s.coordinates]} coordinates"
+                     + (f" (citations: {html_escape(cites)})" if cites else "")
+                     + ("" if ours else " — not written by PmagPy: tick “replace the stored mean” to overwrite it"))
+        note = muted("The mean tensor itself, the eigenvalue intervals and a second set of ellipses have no MagIC "
+                     "column and go into the description's JSON. Other rows and columns of the table are kept.")
+        self.preview.object = (f'<details><summary style="cursor:pointer">What “Save” writes: {where}</summary>'
+                               + _table(head, rows) + note + "</details>")
+        self.replace_ok.visible = self._needs_confirm
+        self.replace_ok.value = False
+
+    def _gate(self) -> None:
+        """A save that replaces a mean the application did not write waits for the analyst's tick."""
+        if self.save.update is None:
+            return
+        problem = self.save.problem()
+        self.save.button.disabled = problem is not None or (self._needs_confirm and not self.replace_ok.value)
 
     def _summarize(self, stats: Optional[dict]) -> None:
         label = self.s.selection_label()
@@ -537,29 +717,38 @@ class EigenvectorsView:
             self.summary.object = kpi([label, ("specimens", int(self.tensors["specimen"].nunique())
                                                if len(self.tensors) else 0)]) + muted(
                 "the selection mixes anisotropy types — pick one for a mean" if mixed
+                else "every specimen is left out of the mean" if len(self.tensors)
                 else "nothing selected in this frame")
             self.table.object = sign_notes(self.tensors)
             return
-        items = [label, ("specimens", stats["n"]), ("P′", _fmt(stats["aniso_pp"], 3)), ("T", _fmt(stats["aniso_t"], 3))]
+        n_all = int(self.tensors["specimen"].nunique()) if len(self.tensors) else 0
+        items = [label, ("specimens", stats["n"] if stats["n"] == n_all else f"{stats['n']} of {n_all}"),
+                 ("P′", _fmt(stats["aniso_pp"], 3)), ("T", _fmt(stats["aniso_t"], 3))]
         h = stats.get("hext")
         mean_region = h is not None and h.get("ellipse") == "mean"
         if h is not None:
             items.append(("F", f"{_fmt(h['F'], 2)} (crit {_fmt(h['F_crit'], 4)})" if _finite(h["F"])
                           else "— (needs 6 specimens)"))
-            items.append(("Hext ellipses", HEXT_ELLIPSE_LABELS.get(h.get("ellipse"), "this specimen's scatter")))
         self.summary.object = kpi(items)
-        head = ["axis", "τ", "dec", "inc"]
+        head = ["axis", "τ"]
+        if mean_region:
+            head += ["τ 95% (Jelinek)"]
+        head += ["dec", "inc"]
         if h is not None:
-            head += ["95% region of the mean ζ / η" if mean_region else
+            head += ["Jelinek 95% ζ / η" if mean_region else
                      "Hext dispersion semi-axes" if h.get("ellipse") == "dispersion" else "Hext ellipse semi-axes"]
         boot = stats.get("bootstrap")
         if boot is not None:
-            head += ["bootstrap ζ / η", "τ 95% bounds"]
+            head += ["bootstrap ζ / η", "τ 95% (bootstrap)"]
             bounds = pmag.aniso_bootstrap_eigenvalue_bounds(boot["taus"])
         rows = []
         pairs = {"v1": ("e12", "e13"), "v2": ("e23", "e12"), "v3": ("e13", "e23")}   # ellipse axes, as plot_ell
         for i, key in enumerate(("v1", "v2", "v3"), start=1):
-            row = [f"V{i}", _fmt(stats[f"tau{i}"]), _fmt(stats[f"{key}_dec"], 1), _fmt(stats[f"{key}_inc"], 1)]
+            row = [f"V{i}", _fmt(stats[f"tau{i}"])]
+            if mean_region:
+                lo, hi = h[f"t{i}_95"]
+                row += [f"{_fmt(lo)} – {_fmt(hi)}"]
+            row += [_fmt(stats[f"{key}_dec"], 1), _fmt(stats[f"{key}_inc"], 1)]
             if mean_region:
                 row += [f"{_fmt(h[f'{key}_zeta'], 1)}° / {_fmt(h[f'{key}_eta'], 1)}°"]
             elif h is not None:
@@ -579,13 +768,17 @@ class EigenvectorsView:
                 if abs(factor - 1) > 1e-9:
                     source += (f", σ × {factor:.4f} for the element variance of its "
                                f"{int(stats.get('n_measurements', 0)) or ''}-position design")
+                kind = "Hext statistics"
             elif mean_region:
-                source = (f"of the mean of {n} tensors: 95% confidence regions from their covariance divided by N "
-                          f"and Hotelling's T² (ellipses and F12, F23 against F(2, {n - 2}); F against "
-                          f"F(5, N − 5), defined from 6 specimens)")
+                source = (f"of the mean of {n} tensors (Jelinek 1978, the Anisoft group statistics): 95% confidence "
+                          f"regions from their covariance divided by N and Hotelling's T² (ellipses and F12, F23 "
+                          f"against F(2, {n - 2}); F against F(5, N − 5), defined from 6 specimens; τ intervals "
+                          f"from t({n - 1}))")
+                kind = "Statistics"
             else:
                 source = (f"of the dispersion of {n} tensors (σ of the specimens, ν = {stats['nf']}, as aniso_magic): "
                           f"the ellipses describe the scatter of the specimens, not the uncertainty of the mean")
+                kind = "Hext statistics"
             f_text = f"F = {_fmt(h['F'], 2)} (critical {_fmt(h['F_crit'], 4)})" if _finite(h["F"]) else "F —"
             ftests = (f"{f_text} · F12 = {_fmt(h['F12'], 2)} · F23 = {_fmt(h['F23'], 2)} "
                       f"(critical {_fmt(h['F12_crit'], 4)})")
@@ -595,7 +788,7 @@ class EigenvectorsView:
                 verdict = "anisotropic at 95%"
             else:
                 verdict = "not distinguishable from isotropic at 95%"
-            html += muted(f"Hext statistics {source}: {ftests} — {verdict}.")
+            html += muted(f"{kind} {source}: {ftests} — {verdict}.")
         elif self.hext.value and stats["n"] == 2 and stats.get("hext_ellipse") == "mean":
             html += muted("A 95% confidence region of the mean needs at least three specimens; "
                           "choose the dispersion ellipses to see the scatter of two.")
@@ -611,11 +804,13 @@ class EigenvectorsView:
         self.table.object = html
 
     def _emit(self, stats: Optional[dict]) -> None:
-        """The script: the selection's statistics as computed here, and the two nets (and the bootstrap
-        distributions) as drawn here."""
+        """The script: the selection's statistics as computed here, and the net and the two plots beside it."""
         lines = preamble(self.s)
+        left_out = self.left_out()
+        lines.append("all_tensors = tensors                  # every specimen of the selection, for the plots")
         if stats is not None and stats["n"] >= 2:
             lines.append("tensors = pmag.aniso_average_repeats(tensors)   # one tensor per specimen and type")
+            lines += exclusion_lines(self.s, self.tensors)
             lines += mean_sign_lines(self.signs)
             options = self.statistics_options()
             if self.signs["kept"] == "together":
@@ -623,9 +818,9 @@ class EigenvectorsView:
             lines.append(code.assign("stats", code.call("pmag.aniso_group_statistics", code.Name("list(tensors['s'])"),
                                                         **options)))
         elif stats is not None:
-            if mean_sign_lines(self.signs):
-                lines.append("tensors = pmag.aniso_average_repeats(tensors)   # one tensor per specimen and type")
-                lines += mean_sign_lines(self.signs)
+            lines.append("tensors = pmag.aniso_average_repeats(tensors)   # one tensor per specimen and type")
+            lines += exclusion_lines(self.s, self.tensors)
+            lines += mean_sign_lines(self.signs)
             lines += ["# one specimen: its tensor, with the Hext statistics of its own measurement scatter"
                       if stats.get("specimen_hext") else "# one specimen: its tensor",
                       "specimen = tensors.iloc[0]",
@@ -634,64 +829,95 @@ class EigenvectorsView:
                       "specimen['aniso_s_n_measurements'], specimen['aniso_type'])" if stats.get("specimen_hext")
                       else "stats['hext'] = None"]
         else:
-            lines.append("stats = None                     # nothing selected in this frame")
-        lines += [code.assign("specimen_net", code.call("pmagplotlib_i.eigenvector_net", code.Name("tensors"))),
-                  code.assign("mean_net", code.call("pmagplotlib_i.aniso_mean_net", code.Name("stats"),
-                                                    **self.net_options()))]
-        figures = ["specimen_net", "mean_net"]
-        if stats is not None and stats.get("bootstrap") is not None:
-            lines += ["taus = stats['bootstrap']['taus']",
-                      code.assign("cdf", code.call("pmagplotlib_i.aniso_eigenvalue_cdf", code.Name("taus"),
-                                                   code.Name("pmag.aniso_bootstrap_eigenvalue_bounds(taus)")))]
-            figures.append("cdf")
-        lines.append(f"show(row({', '.join(figures)}))")
+            lines += exclusion_lines(self.s, self.tensors)
+            lines.append("stats = None                     # nothing to average in this frame")
+        if left_out and not any(l.startswith("left_out = ") for l in lines):
+            lines.append(f"left_out = {left_out!r}")
+        extra = {"excluded": code.Name("left_out")} if left_out else {}
+        lines.append(code.assign("net", code.call("pmagplotlib_i.aniso_net", code.Name("all_tensors"),
+                                                  code.Name("stats"), **extra, **self.net_options())))
+        upper, lower = self.plot_kinds()
+        lines.append(shape_figure_line("upper", upper, "all_tensors", excluded=bool(left_out)))
+        lines.append(shape_figure_line("lower", lower, "all_tensors", excluded=bool(left_out)))
+        lines.append("show(row(net, column(upper, lower)))")
         self.code.set(lines)
 
     def panel(self) -> pn.Column:
         widgets = (self.hext, self.ellipse, self.bootstrap, self.parametric, self.n_bootstraps, self.seed, self.cloud,
-                   self.compare, self.compare_dec, self.compare_inc, self.mean_signs)
+                   self.compare, self.compare_dec, self.compare_inc, self.mean_signs, self.upper_kind, self.lower_kind)
         for w in widgets:
             w.align = "end"                       # checkboxes sit on the baseline of the slider and inputs
-        # rows that wrap in a narrow pane: the nets keep their size and go one under the other
+        # rows that wrap in a narrow pane: the plots keep their size and go under the net
         options = pn.FlexBox(*widgets, align_items="flex-end")
-        return pn.Column(options, self.summary, self.room, pn.FlexBox(self.specimen_net, self.mean_net, self.cdf_box),
-                         self.table, self.save.panel(), self.code.panel(), sizing_mode="stretch_width")
+        plots = pn.FlexBox(self.net, pn.Column(self.upper, self.lower, margin=0), align_items="flex-start")
+        return pn.Column(options, self.summary, self.room, plots, self.table,
+                         pn.pane.HTML(muted("Specimens of the selection — untick “in mean” to leave one out of the "
+                                            "mean (it stays on the plots, hollow)"), margin=(8, 0, 0, 10)),
+                         self.specimens, self.preview, pn.Row(self.save.panel(), self.replace_ok,
+                                                              sizing_mode="stretch_width"),
+                         self.code.panel(), sizing_mode="stretch_width")
 
 
 # ----------------------------------------------------------------------------- shape
 class ShapeView:
-    """The shape of the fabric: Jelinek P′–T and Flinn F–L plots of the selection, with the mean tensor."""
+    """The shape of the fabric in detail: two shape diagrams of the selection side by side with the mean
+    tensor, and the shape parameters of the mean tensor beside the average, spread and range of the
+    specimens' (Anisoft's "mean tensor" and "average & std. err.")."""
 
     TYPE = "shape"
+    NAMES = {"aniso_p": "P = τ1/τ3", "aniso_pp": "P′ (Jelinek)", "aniso_t": "T (Jelinek)", "U": "U (Lisle)",
+             "aniso_l": "L = τ1/τ2", "aniso_f": "F = τ2/τ3", "aniso_fl": "E = F/L", "q": "q (Granar)",
+             "aniso_ll": "ln L", "aniso_ff": "ln F", "aniso_vg": "Graham V (°)",
+             "aniso_perc": "% anisotropy (τ1−τ3)/Σ", "aniso_total": "% total (τ1−τ3)/mean",
+             "aniso_s_mean": "Km (aniso_s_mean)"}
+    #: parameters with no MagIC column on a site or sample row
+    NOT_MAGIC = ("U", "q", "aniso_s_mean")
 
     def __init__(self, session):
         self.s = as_session(session)
+        self.left_kind = pn.widgets.Select(name="Left plot", options={k: v for k, v in SHAPE_OPTIONS.items()
+                                                                      if v != "cdf"}, value="jelinek", width=180)
+        self.right_kind = pn.widgets.Select(name="Right plot", options={k: v for k, v in SHAPE_OPTIONS.items()
+                                                                        if v != "cdf"}, value="flinn", width=180)
         self.summary = pn.pane.HTML("", sizing_mode="stretch_width")
-        self.jelinek = pn.pane.Bokeh()
-        self.flinn = pn.pane.Bokeh()
+        self.left = pn.pane.Bokeh()
+        self.right = pn.pane.Bokeh()
         self.table = pn.pane.HTML("", sizing_mode="stretch_width")
         self.code = code.CodePane()
         self.mean: Optional[dict] = None
         self.room = PlotRoom(room_below=ROOM_BELOW, least_height=300)
         self.room.on_size(lambda w, h: self.fit())
+        for w in (self.left_kind, self.right_kind):
+            w.param.watch(lambda e: self.refresh(), "value")
         self.s.param.watch(lambda *events: self.refresh(), WATCHED)
         self.refresh()
 
+    @property
+    def jelinek(self):
+        return self.left
+
+    @property
+    def flinn(self):
+        return self.right
+
     def fit(self) -> None:
-        """The Jelinek and Flinn plots side by side, square, as large as the room allows."""
+        """The two diagrams side by side, square, as large as the room allows."""
         width, height = self.room.size
         if not width:
             return
         side = fit_square((width - 2 * NET_GAP) / 2, height, least=280)
         with LayoutHold.batch():
-            for pane in (self.jelinek, self.flinn):
+            for pane in (self.left, self.right):
                 if pane.object is not None:
                     size_bokeh(pane.object, side, side)
 
     def refresh(self) -> None:
         t = self.s.selection()
+        left_out = [n for n in dict.fromkeys(t["specimen"].astype(str))] if len(t) else []
+        left_out = [n for n in left_out if n in set(self.s.excluded)]
+        kept = t[~t["specimen"].astype(str).isin(left_out)] if len(t) else t
         # the mean of one sign of mean susceptibility when the selection mixes diamagnetic and positive tensors
-        mean_t, signs = inventory.tensors_for_mean(t, self.s.mean_signs)
+        mean_t, signs = inventory.tensors_for_mean(kept, self.s.mean_signs)
         if len(mean_t) >= 2:
             self.mean = pmag.aniso_group_statistics(list(mean_t["s"]), hext=False,
                                                     **({"mixed_signs": True} if signs["kept"] == "together" else {}))
@@ -700,8 +926,8 @@ class ShapeView:
         else:
             self.mean = None
         with LayoutHold.batch():
-            self.jelinek.object = pmagplotlib_i.jelinek_plot(t, self.mean)
-            self.flinn.object = pmagplotlib_i.flinn_plot(t, self.mean)
+            self.left.object = pmagplotlib_i.aniso_shape_plot(t, self.mean, self.left_kind.value, excluded=left_out)
+            self.right.object = pmagplotlib_i.aniso_shape_plot(t, self.mean, self.right_kind.value, excluded=left_out)
             self.fit()
         label = self.s.selection_label()
         if self.mean is None:
@@ -710,25 +936,36 @@ class ShapeView:
         else:
             m = self.mean
             shape = "—" if not _finite(m["aniso_t"]) else "oblate" if m["aniso_t"] > 0 else "prolate"
-            self.summary.object = kpi([label, ("specimens", len(t)), ("P", _fmt(m["aniso_p"], 3)),
+            self.summary.object = kpi([label, ("specimens", len(kept)), ("P", _fmt(m["aniso_p"], 3)),
                                        ("P′", _fmt(m["aniso_pp"], 3)), ("T", f"{_fmt(m['aniso_t'], 3)} ({shape})"),
                                        ("L", _fmt(m["aniso_l"], 3)), ("F", _fmt(m["aniso_f"], 3))])
-            names = {"aniso_p": "P = τ1/τ3", "aniso_pp": "P′ (Jelinek)", "aniso_t": "T (Jelinek)",
-                     "aniso_l": "L = τ1/τ2", "aniso_f": "F = τ2/τ3", "aniso_ll": "ln L", "aniso_ff": "ln F",
-                     "aniso_fl": "F/L", "aniso_vg": "Graham V (°)", "aniso_perc": "% anisotropy (τ1−τ3)/Σ",
-                     "aniso_total": "% total (τ1−τ3)/mean"}
             rows = []
-            for key, name in names.items():
-                row = [name, _fmt(m[key], 3)]
-                if len(t) >= 2:
-                    row += [_fmt(t[key].min(), 3), _fmt(t[key].max(), 3)]
+            many = len(kept) >= 2
+            for key, name in self.NAMES.items():
+                if key not in kept.columns:
+                    continue
+                values = pd.to_numeric(kept[key], errors="coerce")
+                if key == "aniso_s_mean" and not values.notna().any():
+                    continue
+                mean_value = m.get(key, np.nan)
+                digits = 3 if key != "aniso_s_mean" else 6
+                row = [name + ("" if key not in self.NOT_MAGIC else " *"),
+                       _fmt(mean_value, digits) if key != "aniso_s_mean" else "—"]
+                if many:
+                    row += [f"{_fmt(values.mean(), digits)} ± {_fmt(values.std(ddof=1), digits)}",
+                            _fmt(values.min(), digits), _fmt(values.max(), digits)]
                 rows.append(row)
-            head = ["parameter", "mean tensor"] + (["min", "max"] if len(t) >= 2 else [])
+            head = ["parameter", "mean tensor"] + (["specimens: average ± s.d.", "min", "max"] if many else [])
             self.table.object = _table(head, rows) + muted(
-                "Shape parameters of the mean tensor (not the mean of the specimens' parameters); "
-                "min/max across the selected specimens. MagIC columns: " + ", ".join(names)) + sign_notes(t, signs)
+                "Shape parameters of the mean tensor (what a saved mean writes) and of the specimens in the mean. "
+                "* no MagIC column; E = F/L is aniso_fl. Km is the specimens' mean susceptibility as stored "
+                "(aniso_s_mean), in the units of the measurements.") + sign_notes(kept, signs)
         lines = preamble(self.s)
+        lines.append("all_tensors = tensors")
         source = "tensors"
+        if left_out:
+            lines += [f"left_out = {left_out!r}                     # specimens left out of the mean",
+                      "tensors = tensors[~tensors['specimen'].astype(str).isin(left_out)].reset_index(drop=True)"]
         if mean_sign_lines(signs) and len(mean_t):
             lines.append("mean_tensors = " + mean_sign_lines(signs)[0].split(" = ", 1)[1])
             source = "mean_tensors"
@@ -740,14 +977,20 @@ class ShapeView:
             lines.append(f"mean = pmag.aniso_eigenparameters({source}.iloc[0]['s'])")
         else:
             lines.append("mean = None")
-        lines += ["shape = tensors[['specimen'] + pmag.ANISO_SHAPE_COLUMNS]",
-                  "jelinek = pmagplotlib_i.jelinek_plot(tensors, mean)",
-                  "flinn = pmagplotlib_i.flinn_plot(tensors, mean)",
-                  "show(row(jelinek, flinn))"]
+        extra = {"excluded": code.Name("left_out")} if left_out else {}
+        lines += ["shape = tensors[['specimen'] + pmag.ANISO_SHAPE_COLUMNS + pmag.ANISO_SHAPE_EXTRA]",
+                  code.assign("left", code.call("pmagplotlib_i.aniso_shape_plot", code.Name("all_tensors"),
+                                                code.Name("mean"), self.left_kind.value, **extra)),
+                  code.assign("right", code.call("pmagplotlib_i.aniso_shape_plot", code.Name("all_tensors"),
+                                                 code.Name("mean"), self.right_kind.value, **extra)),
+                  "show(row(left, right))"]
         self.code.set(lines)
 
     def panel(self) -> pn.Column:
-        return pn.Column(self.summary, self.room, pn.FlexBox(self.jelinek, self.flinn), self.table, self.code.panel(),
+        for w in (self.left_kind, self.right_kind):
+            w.align = "end"
+        return pn.Column(pn.FlexBox(self.left_kind, self.right_kind), self.summary, self.room,
+                         pn.FlexBox(self.left, self.right), self.table, self.code.panel(),
                          sizing_mode="stretch_width")
 
 
@@ -952,5 +1195,5 @@ class ReduceView:
                          sizing_mode="stretch_width")
 
 
-TABS = [("eigenvectors", "Eigenvectors", EigenvectorsView), ("shape", "Shape", ShapeView),
+TABS = [("eigenvectors", "Fabric", EigenvectorsView), ("shape", "Shape", ShapeView),
         ("specimens", "Specimens", SpecimensView), ("reduce", "Reduce", ReduceView)]

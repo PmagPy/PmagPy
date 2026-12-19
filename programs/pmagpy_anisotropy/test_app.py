@@ -45,15 +45,18 @@ class TestSession:
     def test_the_example_loads_in_the_frame_its_tensors_are_in(self, session):
         from pmagpy_panel import datasets
         assert session.directory == datasets.working_directory(EXAMPLE)     # the example: its copy in the PmagPy folder
-        assert session.status == "19 specimens with tensors (AARM) · 19 specimen / 0 geographic / 0 tilt-corrected"
+        assert session.status == "19 AARM tensors · 5 sites"
+        assert session.header() == "site mc15 · geographic coordinates"
         assert session.n_specimens() == 19 and session.types() == ["AARM"]
         assert session.frames() == {"s": 19, "g": 0, "t": 0}
         assert session.frame_counts() == {"s": 19, "g": 19, "t": 0}          # geographic reachable by rotation
-        assert session.coordinates == "s" and session.level == "site" and session.group == ss.ALL
+        # geographic, which every specimen reaches, and the first site rather than the study pooled
+        assert session.coordinates == "g" and session.level == "site" and session.group == "mc15"
         assert session.groups() == [ss.ALL, "mc15", "mc121", "mc142", "mc144", "mc217"]   # natural order
         assert session.groups("location") == [ss.ALL, "McMurdo"]
 
     def test_the_selection_filters_the_tensor_table(self, session):
+        session.group, session.coordinates = ss.ALL, "s"
         assert len(session.selection()) == 19 and set(session.selection()["source"]) == {"table"}
         session.group = "mc121"
         assert list(session.selection()["specimen"]) == ["mc121d1", "mc121f2", "mc121g1", "mc121k1", "mc121k2"]
@@ -93,18 +96,19 @@ class TestSession:
 # ----------------------------------------------------------------------------- the pickers
 class TestSelectionView:
     def test_widgets_follow_the_session_and_drive_it(self, session):
+        session.group, session.coordinates = ss.ALL, "s"
         view = SelectionView(session)
-        assert view.coordinates.options == ["specimen (19)", "geographic (19)*"]   # * = rotated here
-        assert view.coordinates.value == "specimen (19)"
+        assert view.coordinates.options == ["specimen", "geographic"]       # plain labels, availability in the note
+        assert view.coordinates.value == "specimen"
         assert not view.aniso_type.visible                                  # one type: nothing to pick
         assert "rotated here" in view.note.object
         # session -> widgets
         session.group = "mc142"
         assert view.group.value == "mc142"
         session.coordinates = "g"
-        assert view.coordinates.value == "geographic (19)*"
+        assert view.coordinates.value == "geographic"
         # widgets -> session
-        view.coordinates.value = "specimen (19)"
+        view.coordinates.value = "specimen"
         assert session.coordinates == "s"
         view.level.value = "sample"
         assert session.level == "sample" and session.group == ss.ALL
@@ -117,13 +121,14 @@ class TestSelectionView:
         session.group = "mc121"
         shutil.copy(os.path.join(EXAMPLE, "specimens.txt"), tmp_path / "specimens.txt")   # no samples: no rotation
         assert session.load(str(tmp_path))
-        assert view.coordinates.options == ["specimen (19)"] and view.group.value == ss.ALL
-        assert view.note.object == ""
+        assert view.coordinates.options == ["specimen"] and view.group.value == "mc15"
+        assert "no geographic" in view.note.object and "rotated here" not in view.note.object
 
 
 # ----------------------------------------------------------------------------- the views
 class TestEigenvectorsView:
     def test_all_specimens_get_hext_statistics_and_the_reproducing_code(self, session):
+        session.group, session.coordinates = ss.ALL, "s"
         view = EigenvectorsView(session)
         stats = view.stats
         assert stats["n"] == 19 and stats["hext"] is not None and stats["bootstrap"] is None
@@ -131,16 +136,15 @@ class TestEigenvectorsView:
         assert stats["hext"]["F"] == pytest.approx(expected["hext"]["F"])
         assert stats["v1_dec"] == pytest.approx(expected["v1_dec"])
         assert "F</" in view.summary.object or "F" in view.summary.object
-        assert "of the mean of 19 tensors: 95% confidence regions" in view.table.object
-        assert "Hext ellipses <b>confidence of the mean</b>" in view.summary.object
-        assert "95% region of the mean ζ / η" in view.table.object and view.ellipse.visible
-        assert not view.cdf_box.visible and not view.n_bootstraps.visible
+        assert "of the mean of 19 tensors (Jelinek 1978" in view.table.object
+        assert "Jelinek 95% ζ / η" in view.table.object and "τ 95% (Jelinek)" in view.table.object
+        assert view.ellipse.visible and not view.n_bootstraps.visible
         text = code_text(view)
         assert "pmag.aniso_tensor_table(specimens, samples, coordinates='s', sites=sites)" in text
         assert "sites = contribution.tables['sites'].df if 'sites' in contribution.tables else None" in text
         assert ("stats = pmag.aniso_group_statistics(\n    list(tensors['s']),\n    hext=True,\n    hext_ellipse='mean',\n"
                 "    bootstrap=False,\n)") in text
-        assert "pmagplotlib_i.aniso_mean_net(" in text and "show(row(specimen_net, mean_net))" in text
+        assert "pmagplotlib_i.aniso_net(" in text and "show(row(net, column(upper, lower)))" in text
         assert "pmagpy_anisotropy" not in text and "pmagpy.anisotropy" not in text
         assert "tensors[tensors[" not in text                              # the whole table: no filter line
         # the legacy ellipses, the scatter of the specimens, on request
@@ -148,7 +152,6 @@ class TestEigenvectorsView:
         spread = pmag.aniso_group_statistics(list(session.selection()["s"]), hext_ellipse="dispersion")
         assert view.stats["hext"]["F"] == pytest.approx(spread["hext"]["F"])
         assert "of the dispersion of 19 tensors" in view.table.object and "not the uncertainty of the mean" in view.table.object
-        assert "Hext ellipses <b>dispersion</b>" in view.summary.object
         assert "hext_ellipse='dispersion'" in code_text(view)
 
     def test_bootstrap_follows_the_widgets_and_is_seeded(self, session):
@@ -159,7 +162,7 @@ class TestEigenvectorsView:
         boot = view.stats["bootstrap"]
         assert boot is not None and boot["n_bootstraps"] == 300 and not boot["parametric"]
         assert boot["taus"].shape == (300, 3)
-        assert view.cdf_box.visible and view.n_bootstraps.visible and view.parametric.visible
+        assert view.n_bootstraps.visible and view.parametric.visible
         again = pmag.aniso_group_statistics(list(session.selection()["s"]), hext=True, bootstrap=True,
                                             n_bootstraps=300, random_seed=7)
         np.testing.assert_allclose(boot["taus"], again["bootstrap"]["taus"])
@@ -171,8 +174,10 @@ class TestEigenvectorsView:
         assert ("stats = pmag.aniso_group_statistics(\n    list(tensors['s']),\n    hext=True,\n    hext_ellipse='mean',\n"
                 "    bootstrap=True,\n    parametric=False,\n    n_bootstraps=300,\n    random_seed=7,\n)") in text
         assert "With 5 specimens the bootstrap ellipses under-cover" in view.table.object
-        assert "pmagplotlib_i.aniso_eigenvalue_cdf(taus, pmag.aniso_bootstrap_eigenvalue_bounds(taus))" in text
-        assert "show(row(specimen_net, mean_net, cdf))" in text
+        view.set_parameters(lower_kind="cdf")
+        text = code_text(view)
+        assert ("lower = pmagplotlib_i.aniso_eigenvalue_cdf(stats['bootstrap']['taus'], "
+                "pmag.aniso_bootstrap_eigenvalue_bounds(stats['bootstrap']['taus']))") in text
         view.set_parameters(parametric=True)
         assert view.stats["bootstrap"]["parametric"] and "parametric bootstrap" in view.table.object
         view.set_parameters(hext=False)
@@ -195,7 +200,7 @@ class TestEigenvectorsView:
                 "specimen['aniso_s_n_measurements'], specimen['aniso_type'])") in text
         assert "group_statistics" not in text
         view.set_parameters(bootstrap=True)                                  # nothing to bootstrap from one tensor
-        assert view.stats["bootstrap"] is None and not view.cdf_box.visible
+        assert view.stats["bootstrap"] is None
 
     def test_an_empty_selection_renders_empty(self, session):
         session.coordinates = "t"
@@ -206,7 +211,7 @@ class TestEigenvectorsView:
     def test_the_view_renders_from_a_dataframe(self):
         specimens = pd.read_csv(os.path.join(EXAMPLE, "specimens.txt"), sep="\t", skiprows=1)
         view = EigenvectorsView(specimens[specimens["aniso_s"].notna()])
-        assert view.stats["n"] == 19
+        assert view.stats["n"] == 5 and view.s.group == "mc15"
         assert "# specimens, samples, sites: the DataFrames this view was given" in code_text(view)
         assert "directory =" not in code_text(view)
         assert isinstance(view.panel(), pn.Column)
@@ -223,12 +228,13 @@ def copy_dir(tmp_path):
 class TestMeanSave:
     def test_the_save_waits_until_one_site_or_sample_is_picked(self, copy_dir):
         s = ss.Session(copy_dir)
+        s.group = ss.ALL
         view = EigenvectorsView(s)
         assert view.save.button.disabled and "pick one site" in view.save.note.object
         assert view.save.table == "sites" and view.save.button.name == "Save to sites.txt"
         s.level = "location"
         view.refresh()
-        assert view.save.button.disabled and "group by one of those" in view.save.note.object
+        assert view.save.button.disabled and "locations.txt has no aniso_ columns" in view.save.note.object
         s.level = "sample"
         s.group = "mc217a"                                                    # the one-specimen sample
         view.refresh()
@@ -289,7 +295,7 @@ class TestMeanSave:
 
     def test_a_sample_mean_goes_to_samples(self, copy_dir):
         s = ss.Session(copy_dir)
-        s.level, s.group = "sample", "mc121k"
+        s.level, s.group, s.coordinates = "sample", "mc121k", "s"
         view = EigenvectorsView(s)
         path = view.save.save()
         assert path == os.path.join(copy_dir, "samples.txt")
@@ -375,14 +381,16 @@ class TestSeveralTensorsPerSpecimen:
 
 class TestShapeView:
     def test_the_mean_tensor_and_the_specimen_ranges(self, session):
+        session.group, session.coordinates = ss.ALL, "s"
         view = ShapeView(session)
         m = view.mean
         expected = pmag.aniso_group_statistics(list(session.selection()["s"]), hext=False)
         assert m["aniso_pp"] == pytest.approx(expected["aniso_pp"]) and "hext" in m
         assert "P′ (Jelinek)" in view.table.object and ">min</th>" in view.table.object
+        assert "U (Lisle) *" in view.table.object and "average ± s.d." in view.table.object
         assert ("oblate" if m["aniso_t"] > 0 else "prolate") in view.summary.object
         assert "mean = pmag.aniso_group_statistics(list(tensors['s']), hext=False)" in code_text(view)
-        assert "shape = tensors[['specimen'] + pmag.ANISO_SHAPE_COLUMNS]" in code_text(view)
+        assert "shape = tensors[['specimen'] + pmag.ANISO_SHAPE_COLUMNS + pmag.ANISO_SHAPE_EXTRA]" in code_text(view)
         session.group = "mc217"
         assert view.mean["aniso_p"] == pytest.approx(session.selection().iloc[0]["aniso_p"])
         assert ">min</th>" not in view.table.object and "group_statistics" not in code_text(view)
@@ -392,6 +400,7 @@ class TestShapeView:
 
 class TestSpecimensView:
     def test_the_table_shows_the_selection_in_readable_columns(self, session):
+        session.group, session.coordinates = ss.ALL, "s"
         view = SpecimensView(session)
         shown = view.table.value
         no_repeats = [c for c in SpecimensView.COLUMNS if c != "repeat"]          # McMurdo has one AARM each
@@ -463,7 +472,7 @@ class TestReduceView:
         view = ReduceView(s)
         eigen, pickers, data = EigenvectorsView(s), SelectionView(s), DataView(s, chooser_available=False)
         assert eigen.stats is None and pickers.group.options == [ss.ALL]
-        assert "0 specimens with tensors" in data.summary.object
+        assert "no anisotropy tensors" in data.summary.object
         assert view.save.button.name == "Save to specimens.txt" and not view.save.button.disabled
         path = view.save.save()
         assert path == os.path.join(meas_dir, "specimens.txt")
@@ -476,10 +485,10 @@ class TestReduceView:
         assert specimens["sample"].isna().all()   # no sample column in these measurements, none listed in samples.txt
         # the session re-read the table it just wrote and every view moved with it
         assert s.version >= 2 and s.n_specimens() == 18
-        assert s.status.startswith("18 specimens with tensors (AARM)")
+        assert s.status == "18 AARM tensors"
         assert eigen.stats is not None and eigen.stats["n"] == 18
-        assert "18 specimens with tensors" in data.summary.object
-        assert pickers.group.options == [ss.ALL] and pickers.coordinates.value.startswith("specimen (18)")
+        assert "18 AARM tensors" in data.summary.object
+        assert pickers.group.options == [ss.ALL] and pickers.coordinates.value == "specimen"
         assert "already in specimens.txt as AARM" in view.summary.object
         assert "specimens.py" in view.save.note.object
         text = code_text(view)
@@ -533,7 +542,7 @@ class TestReduceView:
         assert len(specimens) == 8 and set(specimens["aniso_type"]) == {"AMS"}
         assert set(specimens["method_codes"]) == {"LP-AN-MS:AE-H"} and set(specimens["aniso_s_unit"]) == {"Normalized by trace"}
         assert list(specimens["sample"]) == list(specimens["specimen"])      # k15 names the sample on each row
-        assert s.status.startswith("8 specimens with tensors (AMS)")
+        assert s.status.startswith("8 AMS tensors")
         # one specimen's Hext statistics use the nine degrees of freedom of fifteen scalars
         s.level = "sample"
         s.group = "tr245f"                                                  # the sample is the specimen here
@@ -556,7 +565,7 @@ class TestReduceView:
         assert "18 rows updated" in view.save.note.object
         after = pd.read_csv(os.path.join(copy_dir, "specimens.txt"), sep="\t", skiprows=1)
         assert len(after) == len(before)                       # the 19th stored tensor has no measurements here
-        assert s.n_specimens() == 19 and s.status.startswith("19 specimens with tensors (AARM)")
+        assert s.n_specimens() == 19 and s.status == "19 AARM tensors · 5 sites"
         replaced = after[after["specimen"] == "mc121d1"]
         replaced = replaced[replaced["aniso_s"].notna()].iloc[0]
         assert replaced["sample"] == "mc121d" and replaced["software_packages"] == s.project.software_tag
@@ -664,28 +673,46 @@ class TestShowCode:
         session.group, session.coordinates = "mc121", "g"
         view = EigenvectorsView(session)
         view.set_parameters(bootstrap=True, n_bootstraps=200, seed=3, cloud=True, compare=True, compare_dec=20.0)
-        found = run_shown(view, ["specimen_net", "mean_net", "cdf"], self.STATS, "float(stats['hext']['F23'])",
+        view.set_parameters(lower_kind="cdf")
+        found = run_shown(view, ["net", "upper", "lower"], self.STATS, "float(stats['hext']['F23'])",
                           "float(stats['hext']['v1_zeta'])")
-        assert found["FIGS"] == figures_json({"specimen_net": view.specimen_net.object,
-                                              "mean_net": view.mean_net.object, "cdf": view.cdf.object})
+        assert found["FIGS"] == figures_json({"net": view.net.object, "upper": view.upper.object,
+                                              "lower": view.lower.object})
         for key, value in found[self.STATS].items():
             assert value == pytest.approx(float(view.stats[key]), rel=1e-12)
         for key in ("F23", "v1_zeta"):
             assert found[f"float(stats['hext']['{key}'])"] == pytest.approx(float(view.stats["hext"][key]), rel=1e-12)
 
+    def test_a_specimen_left_out_of_the_mean(self, session, quiet_show):
+        session.group, session.coordinates = "mc121", "g"
+        view = EigenvectorsView(session)
+        view.include("mc121f2", False)
+        assert session.excluded == ["mc121f2"] and view.stats["n"] == 4 and "4 of 5" in view.summary.object
+        assert list(view.specimens.value["in mean"]) == [True, False, True, True, True]
+        found = run_shown(view, ["net", "upper", "lower"], self.STATS, "int(stats['n'])")
+        assert found["int(stats['n'])"] == 4
+        assert found["FIGS"] == figures_json({"net": view.net.object, "upper": view.upper.object,
+                                              "lower": view.lower.object})
+        for key, value in found[self.STATS].items():
+            assert value == pytest.approx(float(view.stats[key]), rel=1e-12)
+        assert view.save.lines[0].count("mc121f2") == 0 and "mc121f2" not in str(view.mean_tensors["specimen"].tolist())
+        view.include("mc121f2")
+        assert session.excluded == [] and view.stats["n"] == 5
+
     def test_one_specimen_with_its_own_hext_statistics(self, session, quiet_show):
         session.group = "mc217"
         view = EigenvectorsView(session)
-        found = run_shown(view, ["specimen_net", "mean_net"], "float(stats['hext']['e12'])")
-        assert found["FIGS"] == figures_json({"specimen_net": view.specimen_net.object,
-                                              "mean_net": view.mean_net.object})
+        found = run_shown(view, ["net", "upper", "lower"], "float(stats['hext']['e12'])")
+        assert found["FIGS"] == figures_json({"net": view.net.object, "upper": view.upper.object,
+                                              "lower": view.lower.object})
         assert found["float(stats['hext']['e12'])"] == pytest.approx(float(view.stats["hext"]["e12"]), rel=1e-12)
 
     def test_the_shape_plots(self, session, quiet_show):
         session.coordinates = "g"
         view = ShapeView(session)
-        found = run_shown(view, ["jelinek", "flinn"], "float(mean['aniso_t'])")
-        assert found["FIGS"] == figures_json({"jelinek": view.jelinek.object, "flinn": view.flinn.object})
+        view.left_kind.value = "ramsay"
+        found = run_shown(view, ["left", "right"], "float(mean['aniso_t'])")
+        assert found["FIGS"] == figures_json({"left": view.left.object, "right": view.right.object})
         assert found["float(mean['aniso_t'])"] == pytest.approx(float(view.mean["aniso_t"]), rel=1e-12)
 
     def test_the_specimen_table(self, session):
@@ -771,15 +798,15 @@ class TestDiamagnetic:
         session = ss.Session(mixed_site)
         session.group = "lst1"
         view = EigenvectorsView(session)
-        found = run_shown(view, ["specimen_net", "mean_net"], TestShowCode.STATS, "int(stats['n'])")
+        found = run_shown(view, ["net", "upper"], TestShowCode.STATS, "int(stats['n'])")
         assert found["int(stats['n'])"] == 4
         for key, value in found[TestShowCode.STATS].items():
             assert value == pytest.approx(float(view.stats[key]), rel=1e-12)
         view.mean_signs.value = "together"
-        found = run_shown(view, ["mean_net"], "int(stats['n'])")
+        found = run_shown(view, ["net"], "int(stats['n'])")
         assert found["int(stats['n'])"] == 6
         shape = ShapeView(session)
-        found = run_shown(shape, ["jelinek"], "float(mean['aniso_t'])")
+        found = run_shown(shape, ["left"], "float(mean['aniso_t'])")
         assert found["float(mean['aniso_t'])"] == pytest.approx(float(shape.mean["aniso_t"]), rel=1e-12)
 
 
