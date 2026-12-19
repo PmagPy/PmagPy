@@ -11023,6 +11023,10 @@ def calculate_aniso_parameters(K, n_pos=6, directions=None):
             pmag.ANISO_POSITIONS) when directions is not given
         directions : (n, 2) declination, inclination of the field in each
             position (as pmag.aniso_measurement_tensor returns them)
+
+    The F tests use the fit's sigma times the design factor of
+    pmag.aniso_hext_sigma_factor (9 and 15 positions); aniso_s_sigma is the
+    sigma of the fit.
     """
     aniso_parameters = {}
     fit = pmag.fit_aniso_tensor(K, n_pos if directions is None else directions)
@@ -11052,13 +11056,16 @@ def calculate_aniso_parameters(K, n_pos=6, directions=None):
     if fit['nf'] > 0:
         n_pos = fit['n_positions']
         nf, sigma = fit['nf'], fit['sigma']
-        hpars = pmag.dohext(nf, sigma, [s1, s2, s3, s4, s5, s6])
+        factor = pmag.aniso_hext_sigma_factor('', n_pos, directions)
+        hpars = pmag.dohext(nf, sigma * factor, [s1, s2, s3, s4, s5, s6])
         aniso_parameters['aniso_tilt_correction']=-1
         aniso_parameters['aniso_s_sigma'] = "%f" % sigma
         aniso_parameters['aniso_ftest'] = "%f" % hpars["F"]
         aniso_parameters['aniso_ftest12'] = "%f" % hpars["F12"]
         aniso_parameters['aniso_ftest23'] = "%f" % hpars["F23"]
         aniso_parameters['description'] = "Critical F: %s" % (hpars['F_crit'])
+        if abs(factor - 1.) > 1e-9:
+            aniso_parameters['description'] += '; ' + pmag.aniso_hext_factor_note(factor, n_pos)
         aniso_parameters['aniso_s_n_measurements'] = '%i' % (n_pos)
         if float(hpars["F"]) > float(hpars['F_crit']): # significant anisotropy
             aniso_parameters['aniso_ftest_quality'] = 'g'
