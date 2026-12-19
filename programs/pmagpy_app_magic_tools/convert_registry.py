@@ -260,12 +260,12 @@ NOAVE = Field("noave", "bool", "Replicate measurements", "Repeated measurements 
 USER = Field("user", "text", "Analyst", "Written to the analysts column.")
 LABFIELD = Field("labfield", "float", "Lab field (μT)", "DC field of the paleointensity or ARM steps; 0 for none.",
                  default=0)
-# no default direction for the lab field: left blank, SIO and HUJI files take 0, -90 (along -z) with a
-# warning, generic and 2G binary paleointensity and cooling-rate experiments are not converted
-PHI = Field("phi", "float", "Lab field declination", "In specimen coordinates. Leave blank if the file has no lab "
-            "field; for SIO and HUJI files a blank direction is 0, −90 (along −z), and generic and 2G binary "
-            "paleointensity and cooling-rate files need it.")
-THETA = Field("theta", "float", "Lab field inclination", "In specimen coordinates (90: along +z, −90: along −z).")
+# no default direction for the lab field: left blank, the converter takes it from the pTRMs of the data
+PHI = Field("phi", "float", "Lab field declination", "In specimen coordinates. Leave blank to infer the direction "
+            "from the data: the mean direction of the pTRMs gained at the in-field steps, or the nearest "
+            "coordinate axis when within 15° of it. The conversion reports the direction it took.")
+THETA = Field("theta", "float", "Lab field inclination", "In specimen coordinates (90: along +z, −90: along −z). "
+              "Leave blank, with the declination, to infer the direction from the data.")
 PEAKFIELD = Field("peakfield", "float", "Peak AF field (mT)", "For ARM acquisition steps.", default=0)
 INSTRUMENT = Field("instrument", "text", "Instrument", "Name of the magnetometer, for the instrument_codes column.")
 VOLUME = Field("volume", "float", "Specimen volume (cm³)", "Used to convert moment to magnetization.", default=12)
