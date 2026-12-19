@@ -528,8 +528,15 @@ class Session(param.Parameterized):
         comp.imin, comp.imax = lo, hi
         if fit_type is not None and fit_type in dc.FIT_TYPES:
             comp.fit_type = fit_type
+        self.status = self.fit_status(comp)
         self._changed()
         return True
+
+    def fit_status(self, comp: dc.Component) -> str:
+        """'fit A on mc01a: 10 mT – 80 mT, best-fit line': what a fit is, for the status line."""
+        labels = self.data.specimens[comp.specimen].steps["label"]
+        return (f"fit {comp.name} on {comp.specimen}: {labels.iloc[comp.imin]} – {labels.iloc[comp.imax]}, "
+                f"{dc.FIT_TYPES.get(comp.fit_type, comp.fit_type)}")
 
     def known_name(self, name: str) -> str:
         """The spelling the study already uses for ``name``, matched ignoring case and spaces.
@@ -554,7 +561,7 @@ class Session(param.Parameterized):
             return False
         same = sum(c.name == known for c in self.data.components) - 1
         self.status = (f"fit {known}: given the color of the {same} other {known} fit{'s' if same != 1 else ''} in the study"
-                       if same else f"fit {known}: a new component, colored {self.color_of(known)}")
+                       if same else f"fit {known}: a component name new to the study, with a color of its own")
         return True
 
     def nudge_bound(self, comp: dc.Component, which: str, delta: int) -> None:
@@ -633,8 +640,11 @@ class Session(param.Parameterized):
 
     def toggle_step(self, index: int, specimen: Optional[str] = None) -> str:
         specimen = specimen or self.specimen
-        self._record(f"good/bad of step {self.data.specimens[specimen].steps['label'].iloc[int(index)]} of {specimen}")
+        label = self.data.specimens[specimen].steps['label'].iloc[int(index)]
+        self._record(f"good/bad of step {label} of {specimen}")
         new = self.data.toggle_step_quality(specimen, index)
+        self.status = (f"step {label} of {specimen} flagged bad (excluded from fits) · {UNDO_HINT}" if new == "b"
+                       else f"step {label} of {specimen} marked good")
         self._changed()
         return new
 

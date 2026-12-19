@@ -140,7 +140,13 @@ def bound_options(labels) -> dict:
     return options
 
 
-REPEAT_TIP = ("Flag one of them bad (right-click it in the step list) if only one is meant to be in the fit.")
+REPEAT_TIP = "To leave one of them out, flag it bad: right-click it in the step list."
+
+
+def _steps_text(where) -> str:
+    """[0, 2] -> "steps 0 and 2"; [0, 2, 5] -> "steps 0, 2 and 5"."""
+    where = [str(i) for i in where]
+    return "steps " + (" and ".join(where) if len(where) < 3 else ", ".join(where[:-1]) + " and " + where[-1])
 
 
 def repeats_html(found) -> str:
@@ -153,9 +159,9 @@ def repeats_html(found) -> str:
     for comp, repeated in found:
         if not repeated:
             continue
-        what = "; ".join(f"{html.escape(label)} at steps {', '.join(str(i) for i in where)}" for label, where in repeated)
-        lines.append(f"Fit <b>{html.escape(comp.name)}</b> includes measurements of one treatment more than once "
-                     f"({what}); all of them are in the fit.")
+        what = "; ".join(f"{html.escape(label)} ({_steps_text(where)})" for label, where in repeated)
+        lines.append(f"⚠ Fit <b>{html.escape(comp.name)}</b> includes a treatment measured more than once: {what}. "
+                     "Every one of these measurements is in the fit.")
     if not lines:
         return ""
     return (f'<div style="color:#b45309;font-size:0.85rem">{"<br>".join(lines)} '
@@ -572,6 +578,7 @@ class SpecimenView:
     def __init__(self, session: Session):
         self.s = session
         self._pending_bound = None
+        self._editor_for = None          # (specimen, fit key or None) the fit editor was last filled for
         self.step = None                 # the selected step (index), ringed on every plot
         self.arrow_target = self         # who takes ↑ ↓: this view, or the Means view on its tab
         self._syncing = False
@@ -634,9 +641,10 @@ class SpecimenView:
         # no width to spare); one element, so that the two can never be laid out over each other
         self.hint = heading_item(
             f'<span style="{SECTION_STYLE};margin:0">Fits · click row to select</span>'
-            f'<span style="{MUTED_STYLE};cursor:help;margin-left:14px" title="Click a point on a plot to move '
-            'the selected fit\'s nearest bound. Keys: [ ] and { } nudge the bounds, ↑ ↓ move '
-            'through the steps, ← → through the specimens.">fit tips ⓘ</span>')
+            f'<span style="{MUTED_STYLE};cursor:help;margin-left:14px" title="Click a point on a plot, or double-click '
+            'a step in the step list, to move the selected fit\'s nearest bound; with no fit selected, two such clicks '
+            'make a new fit between them. Keys: [ ] and { } nudge the lower and upper bounds, ↑ ↓ move through the '
+            'steps, ← → through the specimens, Ctrl+Z or ⌘Z undoes.">fit tips ⓘ</span>')
         # the one list of fits: statistics + selection (click a row to make it the current fit)
         self.comp_table = pn.widgets.Tabulator(
             pd.DataFrame(), height=150, show_index=False, disabled=True, selectable=1, sortable=False, margin=(0, 5, 5, 5),
@@ -851,6 +859,11 @@ class SpecimenView:
         if click["button"] == "right":
             self.s.toggle_step(row)
             return
+        if click["button"] == "double":
+            # as a click on a plot: the selected fit's nearest bound, or one end of a new fit
+            self.select_step(row)
+            self._pick(row)
+            return
         self.select_step(None if row == self.step else row)
 
     def select_step(self, i):
@@ -881,16 +894,19 @@ class SpecimenView:
         if self._pending_bound is None:
             self._pending_bound = row
             self.logger.marks = {"imin": row}
+            self.select_step(row)
             self.s.status = f"lower bound {self._labels()[row]}; now click the upper bound"
         else:
             lo, hi = sorted((self._pending_bound, row))
             self._pending_bound = None
             self.logger.marks = {}
+            self.select_step(None)
             if hi > lo:
                 comp = self.s.add_component(self.comp_name.value or self.s.next_fit_name(), lo, hi,
                                             self.fit_type_sel.value)
-                labels = self._labels()
-                self.s.status = f"fit {comp.name}: {labels[comp.imin]} – {labels[comp.imax]} · auto-saved"
+                self.s.status = self.s.fit_status(comp)
+            else:
+                self.s.status = "no fit made: the same step was clicked twice. Click a lower bound to start again"
 
     def _reset_pending(self, *events):
         """A new specimen: forget a half-built fit and the selected step."""
@@ -904,20 +920,26 @@ class SpecimenView:
     def _new_fit(self, event=None):
         """Create a fit at once and select it; clicks then move its bounds.
 
-        The fit takes the steps after the last existing fit (an analyst's next
-        component usually starts where the previous one ends), or all steps when
-        there is no fit yet or nothing is left above it.
+        With no fit selected, the fit is the one the editor shows: its name, type
+        and bounds. Otherwise it takes the steps after the last existing fit (an
+        analyst's next component usually starts where the previous one ends), or
+        all steps when nothing is left above it.
         """
         self._pending_bound = None
         self.logger.marks = {}
         labels = self._labels()
         lo, hi = 0, len(labels) - 1
+        name = self.s.next_fit_name()
         comps = self.s.components()
-        if comps and max(c.imax for c in comps) < hi:
+        if self.s.current is None:
+            name = self.comp_name.value.strip() or name
+            if isinstance(self.tmin_sel.value, int) and isinstance(self.tmax_sel.value, int):
+                lo, hi = sorted((self.tmin_sel.value, self.tmax_sel.value))
+        elif max(c.imax for c in comps) < hi:
             lo = max(c.imax for c in comps)
-        comp = self.s.add_component(self.s.next_fit_name(), lo, hi, self.fit_type_sel.value)
-        self.s.status = (f"fit {comp.name}: {labels[comp.imin]} – {labels[comp.imax]}. "
-                         "Click a point on a plot to move the nearest bound.")
+        comp = self.s.add_component(name, lo, hi, self.fit_type_sel.value)
+        self.s.status = (f"{self.s.fit_status(comp)}. Click a point on a plot, or double-click a step, to move "
+                         "the nearest bound.")
 
     def _on_bound_widget(self, event):
         if self._syncing or self.s.current is None:
@@ -931,12 +953,22 @@ class SpecimenView:
             self.s.update_component(self.s.current, fit_type=event.new)
 
     def _on_name_widget(self, event):
-        if not self._syncing and self.s.current is not None and event.new.strip():
-            # Enter in a TextInput reaches Panel (1.9) as a value change plus an
-            # enter-pressed event, and it runs the pair outside the document lock;
-            # a next-tick callback holds the lock again when the redraw touches the plots.
-            cur, name = self.s.current, event.new.strip()
-            next_tick(lambda: self.s.rename_component(cur, name))
+        if self._syncing or self.s.current is None:
+            return
+        # Enter in a TextInput reaches Panel (1.9) as a value change plus an
+        # enter-pressed event, and it runs the pair outside the document lock;
+        # a next-tick callback holds the lock again when the redraw touches the plots.
+        cur, name = self.s.current, event.new.strip()
+
+        def rename():
+            # a name refused (taken, or left empty) goes back to the fit's own
+            if not (name and self.s.rename_component(cur, name)) and self.comp_name.value != cur.name:
+                self._syncing = True
+                try:
+                    self.comp_name.value = cur.name
+                finally:
+                    self._syncing = False
+        next_tick(rename)
 
     def _on_color_widget(self, event):
         if not self._syncing and self.s.current is not None and event.new:
@@ -984,7 +1016,7 @@ class SpecimenView:
             comp = comps[event.new[0]]
             # Tabulator selection events arrive outside the Bokeh document lock;
             # the redraw touches Bokeh models, so run it on the next tick.
-            next_tick(lambda: setattr(self.s, "current", comp))
+            next_tick(lambda: self.s.param.update(current=comp, status=self.s.fit_status(comp)))
 
     # --- drawing --------------------------------------------------------------
     def _state(self) -> tuple:
@@ -1025,13 +1057,17 @@ class SpecimenView:
                 self.tmin_sel.value, self.tmax_sel.value = cur.imin, cur.imax
                 self.color_pick.value = s.color_of(cur.name)
             else:
-                # no fit selected (none yet, or the last one deleted): the editor offers the next new one
+                # no fit selected (none yet, or the last one deleted): the editor offers the next new one, over
+                # every step to begin with (New fit takes what it shows)
                 self.comp_name.value = s.next_fit_name()
-                if self.tmin_sel.value not in options.values():
+                fresh = self._editor_for != (s.specimen, None)
+                if fresh or self.tmin_sel.value not in options.values():
                     self.tmin_sel.value = 0
-                if self.tmax_sel.value not in options.values():
+                if fresh or self.tmax_sel.value not in options.values():
                     self.tmax_sel.value = last
+            self._editor_for = (s.specimen, None if cur is None else cur.key())
             self.color_pick.disabled = cur is None
+            self.del_btn.disabled = cur is None
         finally:
             self._syncing = False
 
@@ -1149,7 +1185,9 @@ class SpecimenView:
             self.info,
             section("Sample orientation"), self.orientation,
             section("Coordinates"), self.coord_sel, projection,
-            section("Steps · click = select, right-click = good/bad"),
+            section("Steps"),
+            pn.pane.HTML(f'<div style="{MUTED_STYLE};font-size:0.78rem;white-space:nowrap">click: select · '
+                         'double-click: bound · right-click: good/bad</div>', margin=(0, 5, 2, 5)),
             self.logger_room, self.logger,
         )
 
@@ -2530,7 +2568,7 @@ class ExportView:
             return
         items = "".join(
             f"<li>{html.escape(c.specimen)} <b>{html.escape(c.name)}</b>: "
-            + "; ".join(f"{html.escape(label)} at steps {', '.join(str(i) for i in where)}" for label, where in r)
+            + "; ".join(f"{html.escape(label)} ({_steps_text(where)})" for label, where in r)
             + "</li>" for c, r in found[:limit])
         more = f"<li>… and {len(found) - limit} more</li>" if len(found) > limit else ""
         self.repeats.object = (f'<div style="color:#b45309;font-size:0.88rem;margin:4px 0"><b>{len(found):,} fit'
