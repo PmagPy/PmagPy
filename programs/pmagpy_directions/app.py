@@ -7,6 +7,7 @@ import panel as pn
 
 from pmagpy_panel import datasets, runtime, shell
 from pmagpy_panel.theme import TABS_CSS
+from pmagpy_panel.widgets import LayoutHold
 from .session import APP, Session, session_directory
 from .views import AnchoredLinesNotice, stored_differences_notice, DataView, ExportView, InterpretationsView, MeansView, PolesView, SpecimenView
 
@@ -35,8 +36,8 @@ def build_body(session: Session) -> shell.Body:
     export = ExportView(session)
 
     # analysis order: interpret specimens, review every fit, then means, poles, export
-    tabs = shell.lazy_tabs(("Specimen", specimen.main()), ("Fits", interps.panel()), ("Means", means.panel()),
-                           ("Poles", poles.panel()), ("Export", export.panel()), stylesheets=[TABS_CSS])
+    contents = [specimen.main(), interps.panel(), means.panel(), poles.panel(), export.panel()]
+    tabs = shell.lazy_tabs(*zip(("Specimen", "Fits", "Means", "Poles", "Export"), contents), stylesheets=[TABS_CSS])
     lazy = {1: interps, 2: means, 3: poles}
     for i, view in lazy.items():
         view.set_active(i == tabs.active)
@@ -58,6 +59,12 @@ def build_body(session: Session) -> shell.Body:
                       header=shell.status_line(session), modal=dataview.modal(), side_width=SIDE_WIDTH)
 
     def _on_tab(event):
+        # a tab not on show is not displayed at all: Bokeh lays out (and Tabulator redraws) every
+        # displayed view on each resize of the window, the hidden tabs' included, and with every tab
+        # visited a resize cost six times what it did on a fresh page
+        with LayoutHold.batch():
+            for i, content in enumerate(contents):
+                content.visible = i == event.new
         for i, view in lazy.items():
             view.set_active(i == event.new)
         # ↑ ↓ move the selection of the table on show: steps on the Specimen tab, fits on Means
