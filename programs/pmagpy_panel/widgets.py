@@ -56,11 +56,15 @@ class Splitter(JSComponent):
     _esm = """
     export function render({ model, el }) {
       const frameEl = document.createElement('div');
-      frameEl.className = 'splitter-frame';
+      // (not 'splitter': Panel gives the element it renders into the component's name as its
+      // class, so a bar of that class shared its rules with that 14-px element, which was drawn
+      // the full height as the handle, while the bar that listens stayed 0 px tall inside it)
+      frameEl.className = 'side-handle-frame';
       const bar = document.createElement('div');
-      bar.className = 'splitter';
+      bar.className = 'side-handle';
       const toggle = document.createElement('button');
-      toggle.className = 'splitter-toggle';
+      toggle.className = 'side-handle-toggle';
+      toggle.type = 'button';
       frameEl.appendChild(bar); frameEl.appendChild(toggle);
       const host = () => el.getRootNode().host || el;
       const target = () => host().previousElementSibling;   // the side panel
@@ -110,7 +114,7 @@ class Splitter(JSComponent):
       const showGuide = () => {
         const r = host().getBoundingClientRect();
         guide = document.createElement('div');
-        guide.className = 'splitter-guide';
+        guide.className = 'side-handle-guide';
         Object.assign(guide.style, { position: 'fixed', top: r.top + 'px', left: r.left + 'px',
                                      width: r.width + 'px', height: r.height + 'px', zIndex: 10000,
                                      pointerEvents: 'none' });
@@ -139,8 +143,17 @@ class Splitter(JSComponent):
       // Folding: the panel is hidden and the row shrinks to the handle, so the main pane takes the
       // width; unfolding gives back the width it had. A narrow window starts folded where the
       // application asks for it (collapse_below), once: after that the analyst decides.
+      const label = () => {
+        toggle.textContent = model.collapsed ? '\u203a' : '\u2039';
+        toggle.title = model.collapsed ? 'show the side column' : 'hide the side column';
+        bar.title = model.collapsed ? 'click to show the side column'
+                                    : 'drag to move the boundary between the panels \u00b7 double click resets';
+        bar.classList.toggle('collapsed', model.collapsed);
+      };
+      label();
       const fold = () => {
         const t = target(), wrap = wrapper();
+        label();
         if (!t) return;
         handleW = host().getBoundingClientRect().width || handleW;
         if (model.collapsed) {
@@ -151,11 +164,6 @@ class Splitter(JSComponent):
           t.style.display = '';
           apply(model.width_px || model.panel_default);
         }
-        toggle.textContent = model.collapsed ? '\u203a' : '\u2039';
-        toggle.title = model.collapsed ? 'show the side column' : 'hide the side column';
-        bar.title = model.collapsed ? 'click to show the side column'
-                                    : 'drag to move the boundary between the panels \u00b7 double click resets';
-        bar.classList.toggle('collapsed', model.collapsed);
         relayout();
       };
       const auto = () => {
@@ -192,16 +200,17 @@ class Splitter(JSComponent):
 
     _stylesheets = ["""
     :host { display: flex; align-self: stretch; width: 14px !important; min-width: 14px; max-width: 14px; }
-    .splitter-frame { position: relative; display: flex; width: 14px; }
-    .splitter { width: 8px; min-height: 100%; cursor: col-resize; background: #e5e7eb; border-radius: 4px;
-                margin: 4px 3px; transition: background .15s; }
-    .splitter:hover { background: #9aa1ab; }
-    .splitter.dragging { background: #c7d2e5; }
-    .splitter.collapsed { cursor: pointer; background: #d5dbe5; }
-    .splitter-toggle { position: absolute; top: 4px; left: 0; width: 14px; height: 26px; padding: 0;
+    .splitter { display: flex; width: 14px; height: 100%; }
+    .side-handle-frame { position: relative; display: flex; width: 14px; height: 100%; }
+    .side-handle { box-sizing: border-box; width: 8px; height: calc(100% - 8px); cursor: col-resize; background: #e5e7eb;
+                   border-radius: 4px; margin: 4px 3px; transition: background .15s; }
+    .side-handle:hover { background: #9aa1ab; }
+    .side-handle.dragging { background: #c7d2e5; }
+    .side-handle.collapsed { cursor: pointer; background: #d5dbe5; }
+    .side-handle-toggle { position: absolute; top: 4px; left: 0; width: 14px; height: 26px; padding: 0;
                        border: 1px solid #c3c9d3; border-radius: 4px; background: #fff; color: #1f4e9c;
                        font: 700 15px/22px sans-serif; cursor: pointer; z-index: 1; }
-    .splitter-toggle:hover { background: #dbe4f3; }
+    .side-handle-toggle:hover { background: #dbe4f3; }
     """]
 
 
