@@ -440,14 +440,40 @@ class TestHysteresisView:
         assert r["loop_is_closed"] and not r["loop_is_linear"] and np.isfinite(r["Ms"])
         assert "M<sub>r</sub>/M<sub>s</sub> <b>0.178</b>" in view.result.object
         assert "B<sub>c</sub> <b>14.3 mT</b>" in view.result.object
-        assert "F<sub>NL</sub>" in view.quality.object and "· linear high-field fit" in view.quality.object
+        assert "F<sub>NL</sub>" in view.quality.object
+        assert "· M<sub>s</sub> from the linear high-field fit" in view.quality.object
+        # which fit gave Ms, and both estimates
+        assert r["hf_fit"] == "linear" and r["Ms_linear"] == r["Ms"] and np.isfinite(r["Ms_nonlinear"])
+        assert "<b>M<sub>s</sub>, linear high-field fit (reported)</b>" in view.result.object
+        assert "M<sub>s</sub>, approach-to-saturation fit</td>" in view.result.object and "(95%: " in view.result.object
+        assert "M<sub>s</sub> reported from the linear high-field fit (the loop is saturated)" in view.result.object
         assert view.figure is r["plot"] and view.plot.object is view.figure
         lines = after_preamble(view.code.text)
         assert lines == [f"experiment = rmag.experiment_selection(measurements, '{ECMB_LOOP}')",
-                         "results = rmag.process_hyst_loop(experiment['meas_field_dc'], experiment['magn_mass'], 'NED1-5c')"]
+                         "results = rmag.process_hyst_loop(experiment['meas_field_dc'], experiment['magn_mass'], 'NED1-5c')",
+                         "# the fit that gave Ms (hf_fit), and both estimates: linear and approach-to-saturation",
+                         "ms = {key: results[key] for key in ('hf_fit', 'Ms', 'Ms_linear', 'linear_HF_cutoff', "
+                         "'Ms_nonlinear', 'Ms_nonlinear_ci95')}"]
         namespace = {"rmag": rockmag, "measurements": ecmb.measurements}
         exec("\n".join(lines), namespace)
         assert namespace["results"]["Bc"] == pytest.approx(r["Bc"])
+        ms = namespace["ms"]
+        assert ms["hf_fit"] == "linear" and ms["Ms"] == pytest.approx(r["Ms"])
+        assert ms["Ms_nonlinear"] == pytest.approx(r["Ms_nonlinear"]) and ms["Ms_linear"] == pytest.approx(r["Ms_linear"])
+
+    def test_the_study_table_lists_both_Ms_estimates_and_the_fit_reported(self, ecmb):
+        from pmagpy_rockmag.views import HysteresisStudyView
+        loop = HysteresisView(ecmb)
+        study = HysteresisStudyView(ecmb, loop)
+        study.refresh()
+        shown, loops = study.table.value, study.loops
+        assert {"Ms_fit", "Ms_linear", "Ms_nonlinear"} <= set(shown.columns)
+        assert study.table.titles["Ms_nonlinear"].startswith("Ms approach to sat. (")
+        row = loops[loops["experiment"] == ECMB_LOOP].iloc[0]
+        assert row["Ms_fit"] == "linear" and row["Ms_linear"] == pytest.approx(loop.results["Ms_linear"])
+        assert row["Ms_nonlinear"] == pytest.approx(loop.results["Ms_nonlinear"])
+        assert set(loops["Ms_fit"]) <= {"linear", "approach to sat.", ""}
+        assert "Ms_fit=r['hf_fit']" in study.code.text and "Ms_nonlinear=r['Ms_nonlinear']" in study.code.text
 
     def test_the_controls_are_the_functions_arguments(self, ecmb):
         view = HysteresisView(ecmb)
@@ -456,10 +482,17 @@ class TestHysteresisView:
         assert after_preamble(view.code.text)[1:] == [
             "results = rmag.process_hyst_loop(", "    experiment['meas_field_dc'],", "    experiment['magn_mass'],",
             "    'NED1-5c',", "    NL_fit=True,", "    centering_protocol='iterative',",
-            "    fit_linear_loop=True,", ")"]
+            "    fit_linear_loop=True,", ")",
+            "# the fit that gave Ms (hf_fit), and both estimates: linear and approach-to-saturation",
+            "ms = {key: results[key] for key in ('hf_fit', 'Ms', 'Ms_linear', 'linear_HF_cutoff', "
+            "'Ms_nonlinear', 'Ms_nonlinear_ci95')}"]
         assert view.results["Bc"] == pytest.approx(legacy_bc, rel=0.05)     # the centering protocols agree here
+        # forced, the approach-to-saturation fit gives Ms and the linear one is kept beside it
+        assert view.results["hf_fit"] == "inverse_field" and view.results["Ms_nonlinear"] == view.results["Ms"]
+        assert "<b>M<sub>s</sub>, approach-to-saturation fit (reported)</b>" in view.result.object
+        assert "from 70% of the peak field" in view.result.object
         view.set_parameters(centering_protocol="legacy", NL_fit=False, fit_linear_loop=False)
-        assert view.code.text.splitlines()[-1].endswith("'NED1-5c')")
+        assert view.code.text.splitlines()[-3].endswith("'NED1-5c')")
 
     def test_changing_experiment_follows_the_specimen_both_ways(self, ecmb):
         view = HysteresisView(ecmb)
@@ -771,6 +804,10 @@ class TestSpecimenSave:
         row = after[after["experiments"] == ECMB_LOOP].iloc[0]
         assert row["hyst_bc"] == pytest.approx(view.results["Bc"])
         assert row["hyst_ms_mass"] == pytest.approx(view.results["Ms"])
+        detail = rockmag.parse_specimen_description(row["description"])[1]
+        assert detail["hf_fit"] == "linear" and detail["Ms_method"].startswith("linear high-field fit from ")
+        assert detail["Ms_linear"] == pytest.approx(view.results["Ms_linear"])
+        assert detail["Ms_nonlinear"] == pytest.approx(view.results["Ms_nonlinear"])
         assert row["software_packages"] == s.project.software_tag and row["software_packages"].endswith(":pmagpy_rockmag")
         assert len(after) == len(before)
         # only that row changed; the original is kept beside, byte for byte
@@ -785,7 +822,8 @@ class TestSpecimenSave:
         # the code pane now reads analysis then save, and the same lines went to specimens.py
         lines = view.code.text.splitlines()
         start = lines.index("specimens = contribution.tables['specimens'].df")
-        assert lines[start - 2].startswith("results = rmag.process_hyst_loop(") and lines[start - 1] == ""
+        assert lines[start - 4].startswith("results = rmag.process_hyst_loop(") and lines[start - 1] == ""
+        assert lines[start - 2].startswith("ms = {key: results[key]")
         assert lines[start + 1:start + 4] == [f"results.update(specimen='NED1-5c', experiment='{ECMB_LOOP}')",
                                               "specimens = rmag.add_hyst_stats_to_specimens_table(specimens, results)",
                                               "contribution.tables['specimens'].df = specimens"]

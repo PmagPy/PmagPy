@@ -1865,7 +1865,7 @@ class TestOpenLoopBrh:
                 for H, M in ((H_full, M_full), (H_lin, M_lin),
                              (H_open, M_open))]
         assert shown == []
-        full = {'Mr', 'Ms', 'Ms_se', 'Bc', 'Brh', 'sigma', 'Q', 'Qf', 'chi_HF',
+        full = {'Mr', 'Ms', 'Ms_se', 'Ms_linear', 'Ms_nonlinear', 'Bc', 'Brh', 'sigma', 'Q', 'Qf', 'chi_HF',
                 'FNL60', 'FNL70', 'FNL80', 'HF_Mrh_fraction'}
         assert set(res_full['summary']) == full
         assert set(res_lin['summary']) == {'chi_HF', 'FNL'}
