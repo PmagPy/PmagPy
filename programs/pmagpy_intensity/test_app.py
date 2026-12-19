@@ -1765,6 +1765,6 @@ def test_arai_points_are_coloured_by_step_order_as_in_the_legacy_gui(study):
         if step in ("ZI", "IZ"):
             assert color == ARAI_STEP_COLORS[step]
     assert plot.legend_zi.visible and plot.legend_iz.visible
-    assert data["step"][plot.legend_iz.index] == "IZ"
+    assert plot.legend_iz.renderers[0].glyph.fill_color == ARAI_STEP_COLORS["IZ"]
     outside = [a for i, a in enumerate(data["alpha"]) if not res.imin <= i <= res.imax]
     assert all(a == OUTSIDE_ALPHA for a in outside)

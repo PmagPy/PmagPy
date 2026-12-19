@@ -969,8 +969,10 @@ class InspectorView:
         self.decay = DecayPlot(size=250, frame_height=110)
         self.logger = StepLogger(height=440, width=340, sizing_mode="fixed")
         self.arai = AraiPlot(frame=360)
+        # a height of its own: shown only once a specimen has a Thellier experiment, the box would otherwise keep
+        # the height it had hidden, and the figure run over what follows the plots
         self.arai_box = pn.Column(_caption("Arai plot"), pn.pane.Bokeh(self.arai.fig), visible=False, sizing_mode="fixed",
-                                  width=self.arai.fig.width + 30)
+                                  width=self.arai.fig.width + 30, height=self.arai.fig.height + 50)
         self.fits_pane = pn.widgets.Tabulator(fits_table([]), disabled=True, show_index=False, width=430,
                                               layout="fit_data_table", theme="simple")
         self.fits_box = pn.Column(_caption("Fits in the specimens table"), self.fits_pane, visible=False)

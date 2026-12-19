@@ -1101,9 +1101,17 @@ class AraiPlot:
         # short labels and tight spacing: a legend that runs off the end of the
         # frame is worse than no legend, and these four have to fit the frame at
         # its smallest
-        # one entry per step order present, each showing that colour (index is set in update)
-        self.legend_zi = LegendItem(label="ZI", renderers=[points], index=0, visible=False)
-        self.legend_iz = LegendItem(label="IZ", renderers=[points], index=0, visible=False)
+        # one entry per step order present, each showing that colour. The entries draw glyphs of
+        # their own (one point off the plot, NaN): an entry pointing at a row of the steps' source
+        # (LegendItem.index) is drawn from that row's colour, and BokehJS throws, stopping every
+        # later paint of the page, when it paints the legend before the new rows have arrived
+        keys = {}
+        for kind in ("ZI", "IZ"):
+            keys[kind] = self.fig.scatter([np.nan], [np.nan], marker="circle", size=9,
+                                          fill_color=ARAI_STEP_COLORS[kind], line_color=POINT_EDGE)
+            keys[kind].js_link("visible", points, "visible")      # a click on the entry hides the steps
+        self.legend_zi = LegendItem(label="ZI", renderers=[keys["ZI"]], visible=False)
+        self.legend_iz = LegendItem(label="IZ", renderers=[keys["IZ"]], visible=False)
         # a check type is listed only when the specimen has such checks (update): an entry for an
         # empty renderer is drawn without its symbol
         self.legend_checks = {"ptrm": LegendItem(label="pTRM", renderers=[p], visible=False),
@@ -1180,9 +1188,7 @@ class AraiPlot:
                              text=text, seq=list(range(arai.n)), step=steps, color=colors,
                              alpha=alphas)
         for item, kind in ((self.legend_zi, "ZI"), (self.legend_iz, "IZ")):
-            where = [i for i, step in enumerate(steps) if step == kind]
-            item.visible = bool(where)
-            item.index = where[0] if where else 0
+            item.visible = kind in steps
         if bounds:
             self.sel.data = dict(x=[x[bounds[0]], x[bounds[1]]], y=[y[bounds[0]], y[bounds[1]]],
                                  label=[names[bounds[0]], names[bounds[1]]])
