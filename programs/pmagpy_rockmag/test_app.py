@@ -24,6 +24,7 @@ pn = pytest.importorskip("panel")
 from pmagpy import forc, rockmag  # noqa: E402
 from pmagpy_rockmag import app, results, session as rs  # noqa: E402
 from pmagpy_rockmag.views import (TABS, AcSusceptibilityView, BackfieldView, ChiTView, CurieView, ForcView,  # noqa: E402
+                                  HysteresisStudyView,
                                   GoethiteView, HysteresisView, MpmsDcView, UnmixingView, VerweyView)
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "pmagpy", "test"))
@@ -798,7 +799,14 @@ class TestSpecimenSave:
         view = HysteresisView(s)
         assert not view.save.button.disabled and view.save.note.object == ""
         before = read_table(os.path.join(ecmb_copy, "specimens.txt"))
-        path = view.save.save()
+        # the row holds IRM's processing of the loop: the save says it replaces those values, and asks first
+        assert "replaces on the row NED1-5c · " + ECMB_LOOP in view.save.stored.object
+        assert "hyst_ms_mass 0.03578 → " in view.save.stored.object
+        assert view.save.save() is None and view.save.questions.layout.visible
+        assert "Not saved yet" in view.save.note.object and not os.path.exists(os.path.join(ecmb_copy, "specimens.py"))
+        assert view.save.answer(False) is None and "stored values were kept" in view.save.note.object
+        assert view.save.save() is None
+        path = view.save.answer(True)
         assert path == os.path.join(ecmb_copy, "specimens.txt")
         after = read_table(path)
         row = after[after["experiments"] == ECMB_LOOP].iloc[0]
@@ -832,9 +840,10 @@ class TestSpecimenSave:
             script = f.read()
         assert script.startswith("# written by PmagPy Rock Magnetism — the calls that made specimens.txt\n")
         assert "# ----- hysteresis parameters: NED1-5c" in script and view.code.text in script
-        # the in-memory table followed the file, so a second save changes nothing
+        # the in-memory table followed the file, so a second save changes nothing, and asks nothing
         view.refresh()
         assert view.save.note.object == "" and not view.save.button.disabled
+        assert "holds this result as shown" in view.save.stored.object
         view.save.save()
         assert "nothing changed" in view.save.note.object
 
@@ -842,6 +851,7 @@ class TestSpecimenSave:
         s = rs.Session(ecmb_copy)
         view = HysteresisView(s)
         view.save.save()
+        view.save.answer(True)
         app_table = read_table(os.path.join(ecmb_copy, "specimens.txt"))
         notebook = str(tmp_path / "notebook")
         shutil.copytree(ECMB, notebook)
@@ -928,7 +938,7 @@ class TestSpecimenSave:
         table = read_table(os.path.join(d, "specimens.txt"))
         row = table[(table["specimen"] == specimen) & table["critical_temp"].notna()].iloc[0]
         assert row["critical_temp"] == pytest.approx(expected) and row["critical_temp_type"] == "Curie"  # kelvin
-        assert row["experiments"] == CHI_T and row["method_codes"] == "LP-X-T:SM-2DMAX"
+        assert row["experiments"] == CHI_T and row["method_codes"] == "LP-X-T:LP-MW:SM-2DMAX"
         assert '"curie_branch": "heating"' in row["description"]
         lines = view.code.text.splitlines()
         assert lines[-1] == f"contribution.tables['specimens'].write_magic_file(dir_path='{d}')"
@@ -947,6 +957,37 @@ class TestSpecimenSave:
         assert view.chosen.value == ("inflection", "cooling")
         view.experiment.value = CHI_T
         assert view.chosen.value == ("inflection", "heating")
+
+    def test_every_loop_is_saved_from_the_study_view_as_the_one_loop_view_saves_one(self, ecmb_copy):
+        s = rs.Session(ecmb_copy)
+        loop = HysteresisView(s)
+        study = HysteresisStudyView(s, loop)
+        study.refresh()
+        assert study.save.save() is None and study.save.questions.layout.visible       # IRM's values are on the rows
+        study.save.answer(True)
+        assert "5 rows updated" in study.save.note.object
+        table = read_table(os.path.join(ecmb_copy, "specimens.txt"))
+        row = table[table["experiments"] == ECMB_LOOP].iloc[0]
+        assert row["hyst_ms_mass"] == pytest.approx(loop.results["Ms"]) and row["hyst_bc"] == pytest.approx(loop.results["Bc"])
+        assert (table.loc[table["method_codes"].str.contains("LP-HYS", na=False), "software_packages"]
+                == s.project.software_tag).all()
+
+    def test_a_curie_estimate_is_saved_with_its_runs_protocol_and_the_transition_chosen(self, tmp_path):
+        d = str(tmp_path / "RMB")
+        shutil.copytree(EXAMPLE, d)
+        s = rs.Session(d)
+        s.specimen = "ferroxyhyte_Princeton-1985-M1-2"
+        view = CurieView(s)
+        assert view.smooth_window.value == 10
+        view.transition.value = "Neel"
+        view.save.save()
+        table = read_table(os.path.join(d, "specimens.txt"))
+        row = table[table["critical_temp"].notna()].iloc[-1]
+        assert row["critical_temp_type"] == "Neel" and row["method_codes"] == "LP-X-T:LP-MW:SM-1DMAX"
+        assert "critical_temp_type='Neel'" in view.code.text
+        # the Curie-Weiss intercept is not a transition temperature: no type to choose
+        view.set_methods(["inverse_susceptibility"])
+        assert view.transition.disabled
 
     def test_where_nothing_can_be_saved_the_button_says_why(self, tmp_path):
         in_memory = HysteresisView(hysteresis_loop())
@@ -969,7 +1010,8 @@ class TestSpecimenSave:
             f.write("tab delimited\tspecimens\n" + body)
         s = rs.Session(d)
         view = BackfieldView(s)
-        assert not view.save.button.disabled
+        assert view.save.button.disabled
+        assert "cannot be saved" in view.save.note.object and "not found in the specimens table" in view.save.note.object
         assert view.save.save() is None
         assert "Not saved:" in view.save.note.object and "not found in the specimens table" in view.save.note.object
         assert not os.path.exists(os.path.join(d, "backup_before_pmagpy_rockmag"))
