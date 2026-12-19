@@ -1879,7 +1879,10 @@ def agm(agm_file, dir_path=".", input_dir_path="",
     instrument : str
         instrument name, default ""
     bak : bool
-       IRM backfield curve, default False. The remanence column of the file
+       IRM backfield curve, default False. A file in the new MicroMag
+       format names its curve on its second line ("Remanence curves:  IRM"
+       or "Remanence curves:  DCD"), and is read as that curve: IRM
+       acquisition (LP-IRM) or DC demagnetization (LP-IRM-DCD). The remanence column of the file
        is written as magn_moment (in 2900 ASCII files the third column; the
        second is the moment measured in the back field)
     syn : bool
@@ -1979,6 +1982,20 @@ def agm(agm_file, dir_path=".", input_dir_path="",
     microemu = False
     if fmt == 'new':  # new Micromag formatted file
         end = 2
+        # the second line names a remanence curve: "Remanence curves:  IRM" for IRM
+        # acquisition, "Remanence curves:  DCD" for DC demagnetization (back field); such a
+        # file is read as that curve, whatever bak says
+        curve = Data[1].strip() if len(Data) > 1 else ''
+        if curve.startswith('Remanence curves:'):
+            curve_types = curve.split(':', 1)[1].split()
+            if curve_types == ['IRM']:
+                meth = "LP-IRM"
+            elif curve_types == ['DCD']:
+                meth = "LP-IRM-DCD"
+            else:
+                # a file with both curves has columns that this reader does not separate
+                print('-W- {}: "{}" is not a single IRM or DCD curve; read as {}'.format(
+                    agm_file, curve, meth))
         for skip in range(len(Data)):
             line = Data[skip]
             rec = line.strip('\n').strip('\r').split()
@@ -1990,11 +2007,11 @@ def agm(agm_file, dir_path=".", input_dir_path="",
                 start = skip + 2
             if ("Field" in rec) and (("Moment" in rec) or ("Remanence" in rec)) and (not start):
                 start = skip + 2
-                if meth == "LP-IRM-DCD":
+                if meth in ("LP-IRM-DCD", "LP-IRM"):
                     if "Remanence" in rec:
                         moment_col = rec.index("Remanence")
                     else:
-                        print('-W- {}: back-field file without a Remanence column; '
+                        print('-W- {}: remanence curve without a Remanence column; '
                               'the moment column is written as the remanence'.format(agm_file))
                 break
     elif fmt == 'old':
@@ -2138,7 +2155,7 @@ def agm(agm_file, dir_path=".", input_dir_path="",
     # loops are LP-M  - do this in measurements_methods function
     if meth == 'LP-HYS':
         recnum = 0
-        while float(MeasRecs[recnum]['meas_field_dc']) < float(MeasRecs[recnum + 1]['meas_field_dc']) and recnum + 1 < len(MeasRecs):  # this is LP-IMAG
+        while recnum + 1 < len(MeasRecs) and float(MeasRecs[recnum]['meas_field_dc']) < float(MeasRecs[recnum + 1]['meas_field_dc']):  # this is LP-IMAG
             MeasRecs[recnum]['method_codes'] = 'LP-IMAG'
             MeasRecs[recnum]['experiment'] = MeasRecs[recnum]['specimen'] + \
                 ":" + 'LP-IMAG'
