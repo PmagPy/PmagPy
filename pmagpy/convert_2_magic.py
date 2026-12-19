@@ -16412,10 +16412,10 @@ def tdt(input_dir_path, experiment_name="Thellier", meas_file_name="measurements
         must be one of: ["mA/m", "A/m", "emu", "Am^2"], default "mA/m".
         "mA/m" is converted to a moment (magn_moment) with the volume; "A/m" is
         written as a magnetization (magn_volume), unchanged, and needs no volume
-    spec_name_con : int 
+    spec_name_con : int or str
         1 : specimen=spec_name, where "spec_name" is the first column in the file
         2 : specimen=filename, where filename is the name of the file without the extension '.tdt' of 'TDT'
-        default = 1
+        default = 1 ("1" and "2" are read as 1 and 2)
     samp_name_con : str or int
         {1: "sample=specimen", 2: "no. of terminate characters", 3: "character delimited"}
     samp_name_chars : str or int
@@ -16574,7 +16574,16 @@ def tdt(input_dir_path, experiment_name="Thellier", meas_file_name="measurements
         print("-W- The site naming convention 'character delimited' needs a delimiter; 'site=sample' is used instead.")
         site_name_con = 'site=sample'
 
+    try:
+        spec_name_con = int(spec_name_con)
+    except (TypeError, ValueError):
+        message = "spec_name_con must be 1 (the first column) or 2 (the file name), not {!r}".format(spec_name_con)
+        print(message)
+        return False, message
+
     Data = {}
+    # files that could not be read, with the reason; the others are converted
+    skipped_files = []
 
     # -----------------------------------
     # First, read all files and sort data by specimen and by Experiment type
@@ -16595,6 +16604,7 @@ def tdt(input_dir_path, experiment_name="Thellier", meas_file_name="measurements
             tmp_header_data = {}
             line_number = 0
             continue_reading = True
+            file_error = ""
             lines = fin.readlines()
             fin.close()
             # skip empty lines at the top of the file, then ignore the first line (the title)
@@ -16630,11 +16640,12 @@ def tdt(input_dir_path, experiment_name="Thellier", meas_file_name="measurements
                         for column, field in zip(('treatment', 'moment', 'declination', 'inclination'),
                                                  this_line[1:5]):
                             if len(field.split()) > 1 and _is_number(field.split()[0]):
-                                message = ('{}: the {} field of this data row holds more than one value ({!r}), '
-                                           'so its values cannot be told apart: {}').format(
-                                               files, column, field, line.strip())
-                                print(message)
-                                return False, message
+                                file_error = ('{}: the {} field of this data row holds more than one value ({!r}), '
+                                              'so its values cannot be told apart: {}').format(
+                                                  files, column, field, line.strip())
+                                break
+                        if file_error:
+                            break
                 else:
                     this_line = line.strip('\n').split()
 
@@ -16673,10 +16684,9 @@ def tdt(input_dir_path, experiment_name="Thellier", meas_file_name="measurements
                     try:
                         float(tmp_header_data['labfield'])
                     except (KeyError, ValueError):
-                        message = "{}: the line after the title should start with the lab field in microtesla, found: {}".format(
+                        file_error = "{}: the line after the title should start with the lab field in microtesla, found: {}".format(
                             files, line.strip())
-                        print(message)
-                        return False, message
+                        break
 
                     line_number += 1
 
@@ -16694,11 +16704,10 @@ def tdt(input_dir_path, experiment_name="Thellier", meas_file_name="measurements
                         for key in ('treatment', 'moment', 'dec', 'inc'):
                             float(tmp_data[key])
                     except (KeyError, ValueError):
-                        message = ("{}: data row not understood; the step should be a ThellierTool "
-                                   "treatment code such as 125.00 or 125.11, and the moment, declination "
-                                   "and inclination numbers: {}").format(files, line.strip())
-                        print(message)
-                        return False, message
+                        file_error = ("{}: data row not understood; the step should be a ThellierTool "
+                                      "treatment code such as 125.00 or 125.11, and the moment, declination "
+                                      "and inclination numbers: {}").format(files, line.strip())
+                        break
                     tmp_body.append(tmp_data)
 
                     # ------------
@@ -16710,10 +16719,12 @@ def tdt(input_dir_path, experiment_name="Thellier", meas_file_name="measurements
                         specimen = os.path.splitext(os.path.basename(fname))[0]
                     line_number += 1
 
-            if not tmp_body:
-                message = "{}: no data rows (a specimen name, a step, the moment, declination and inclination)".format(files)
-                print(message)
-                return False, message
+            if not file_error and not tmp_body:
+                file_error = "{}: no data rows (a specimen name, a step, the moment, declination and inclination)".format(files)
+            if file_error:
+                print("-W- " + file_error + "; the file is left out")
+                skipped_files.append(file_error)
+                continue
             if specimen not in list(Data.keys()):
                 Data[specimen] = {}
             Experiment_Type = experiment_name
@@ -16731,6 +16742,16 @@ def tdt(input_dir_path, experiment_name="Thellier", meas_file_name="measurements
             Data[specimen][Experiment_Type]['volume'] = volume
             Data[specimen][Experiment_Type]['moment_units'] = moment_units
             Data[specimen][Experiment_Type]['labfield_DI'] = [lab_dec, lab_inc]
+
+    if not Data:
+        if skipped_files:
+            message = "No .tdt file could be read: " + "; ".join(skipped_files)
+        else:
+            message = "No .tdt files in " + str(input_dir_path)
+        print(message)
+        return False, message
+    if skipped_files:
+        print("-W- {} of the .tdt files were left out (see the warnings above)".format(len(skipped_files)))
 
     # -----------------------------------
     # Convert Data{} to MagIC
