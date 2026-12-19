@@ -746,11 +746,13 @@ def _zij_fit_ends(treatments, XYZ, fit, angle):
     _______
     tail, tip : X, Y, Z coordinates of the two ends of the arrow, which runs
         from just beyond the last step of the fit (tail) to just beyond the
-        first (tip); or None, None for a plane (calculation_type 'DE-BFP'),
-        which has no line to draw
+        first (tip), and from the origin for an anchored line ('DE-BFL-A');
+        or None, None for a plane ('DE-BFP') or a Fisher mean ('DE-FM'),
+        which have no line on a Zijderveld diagram (a Fisher mean is a
+        direction, for an equal-area plot)
     """
     calculation_type = fit.get('calculation_type', 'DE-BFL')
-    if calculation_type == 'DE-BFP':
+    if calculation_type in ('DE-BFP', 'DE-FM'):
         return None, None
     treatments = np.asarray(treatments, dtype=float)
     starts = np.where(np.isclose(treatments, fit['measurement_step_min']))[0]
@@ -770,6 +772,9 @@ def _zij_fit_ends(treatments, XYZ, fit, angle):
     extension = 0.08 * np.ptp(along)
     tail = center + (along[-1] - sense * extension) * direction
     tip = center + (along[0] + sense * extension) * direction
+    if calculation_type == 'DE-BFL-A' and sense * along[-1] > 0:
+        # an anchored line runs from the origin out to its steps
+        tail = np.zeros(3)
     return tail, tip
 
 
@@ -846,10 +851,11 @@ def plot_zij(fignum, datablock, angle, s, norm=True, ax=None, frame=True,
          treatments of its first and last steps) and, optionally,
          'calculation_type' (default 'DE-BFL'). The arrow is drawn along the
          direction of the fit, from its last step toward its first, through
-         the origin for anchored lines and means ('DE-BFL-A', 'DE-FM', 'DE-VM')
-         and through the center of mass of its steps otherwise; it is solid on
-         the X,Y projection and dashed on the X,Z projection. Planes ('DE-BFP')
-         are not drawn. The optional key 'color' sets the color of the arrows
+         the origin for anchored lines and vector means ('DE-BFL-A', 'DE-VM')
+         and through the center of mass of its steps otherwise; an anchored
+         line starts at the origin. It is solid on the X,Y projection and
+         dashed on the X,Z projection. Planes ('DE-BFP') and Fisher means
+         ('DE-FM') are not drawn. The optional key 'color' sets the color of the arrows
          (default 'g') and the optional key 'label' adds an entry for
          ax.legend(). The default is None (no fits).
 
@@ -1191,8 +1197,8 @@ def plot_dir(ZED, pars, datablock, angle):
     For a line fit, the best-fit direction is added to the equal area plot
     and the bounding steps and best-fit line are added to the Zijderveld
     plot. A free line is drawn through the center of mass of its steps; an
-    anchored line (DE-BFL-A) and a vector mean (DE-VM) are drawn along the
-    line through the origin. For a plane fit (DE-BFP) the bounding steps and the great circle
+    anchored line (DE-BFL-A) is drawn from the origin out to the farther of its
+    bounding steps, and a vector mean (DE-VM) along the line through the origin. For a plane fit (DE-BFP) the bounding steps and the great circle
     are added to the equal area plot. For a Fisher mean (DE-FM) only the
     mean direction is plotted.
 
@@ -1300,6 +1306,11 @@ def plot_dir(ZED, pars, datablock, angle):
             px.append((cm[0] - P[0]))
             py.append((cm[1] - P[1]))
             pz.append((cm[2] - P[2]))
+            if pars["calculation_type"] == 'DE-BFL-A':
+                # an anchored line runs from the origin out to its farther bounding step
+                reach = max((np.dot(XYZs, fit_direction), np.dot(XYZe, fit_direction)), key=abs)
+                px, py, pz = ([0., reach * fit_direction[0]], [0., reach * fit_direction[1]],
+                              [0., reach * fit_direction[2]])
 
         plt.plot(px, py, 'g', linewidth=2)
         plt.plot(px, pz, 'g', linewidth=2)
