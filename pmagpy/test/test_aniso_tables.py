@@ -213,12 +213,15 @@ class TestStatistics:
             pmag.aniso_normalize_s([0.1, -0.1, 0, 0, 0, 0])
 
     def test_specimen_hext_reproduces_the_stored_f_statistic(self, mcmurdo):
+        """McMurdo's F tests were written by thellier_gui with the fit's sigma; the 9-position design
+        factor sqrt(2/3) on sigma raises F by 3/2."""
         specimens, _ = mcmurdo
         rows = specimens[specimens["aniso_s"].notna()]
         for _, r in rows.head(5).iterrows():
-            h = pmag.aniso_specimen_hext(r["aniso_s"], r["aniso_s_sigma"], r["aniso_s_n_measurements"])
-            assert h["F"] == pytest.approx(r["aniso_ftest"], rel=0.02)
-            assert h["F12"] == pytest.approx(r["aniso_ftest12"], rel=0.02, abs=0.02)
+            h = pmag.aniso_specimen_hext(r["aniso_s"], r["aniso_s_sigma"], r["aniso_s_n_measurements"], "AARM")
+            assert h["sigma_factor"] == pytest.approx(np.sqrt(2 / 3), rel=1e-12)
+            assert h["F"] * h["sigma_factor"] ** 2 == pytest.approx(r["aniso_ftest"], rel=0.02)
+            assert h["F12"] * h["sigma_factor"] ** 2 == pytest.approx(r["aniso_ftest12"], rel=0.02, abs=0.02)
             assert isinstance(h["F"], float)                       # not the complex64 dohext hands back
 
     def test_group_statistics_are_real_valued_seeded_and_carry_the_mean(self, mcmurdo):
@@ -228,8 +231,15 @@ class TestStatistics:
         stats = pmag.aniso_group_statistics(list(site["s"]), bootstrap=True, n_bootstraps=200, random_seed=1)
         assert stats["n"] == 5 and stats["nf"] == 24                          # (n - 1) * 6
         assert_allclose(stats["s"], np.mean([s / s[:3].sum() for s in site["s"]], axis=0), rtol=1e-12)
-        assert stats["hext"]["F"] > float(stats["hext"]["F_crit"])            # the dike fabric is anisotropic
-        assert all(isinstance(v, float) for k, v in stats["hext"].items() if not k.endswith("_crit"))
+        h = stats["hext"]
+        assert stats["hext_ellipse"] == h["ellipse"] == "mean" and h["n"] == 5
+        assert np.isnan(h["F"])                                  # Hotelling's test on 5 coordinates needs 6 tensors
+        assert h["F23"] > float(h["F12_crit"]) > h["F12"]         # the dike fabric's V3 is resolved, V1 from V2 not
+        assert all(isinstance(v, float) for k, v in h.items() if not k.endswith("_crit") and k not in ("ellipse", "n"))
+        spread = pmag.aniso_group_statistics(list(site["s"]), hext_ellipse="dispersion")["hext"]
+        assert spread["ellipse"] == "dispersion" and spread["F"] > float(spread["F_crit"])
+        with pytest.raises(ValueError):
+            pmag.aniso_group_statistics(list(site["s"]), hext_ellipse="Hext")
         boot = stats["bootstrap"]
         assert boot["taus"].shape == (200, 3) and boot["vectors"].shape == (200, 3, 2)
         assert boot["taus"].dtype == np.float64 and not boot["parametric"]
@@ -243,7 +253,10 @@ class TestStatistics:
         with pytest.raises(ValueError):
             pmag.aniso_group_statistics([[0.34, 0.33, 0.33, 0, 0, 0]])
         stats = pmag.aniso_group_statistics(["0.34:0.33:0.33:0:0:0", "0.35:0.33:0.32:0.001:0:0"], hext=True)
-        assert stats["n"] == 2 and stats["bootstrap"] is None and "F" in stats["hext"]
+        assert stats["n"] == 2 and stats["bootstrap"] is None and stats["hext"] is None     # no region of the mean of 2
+        stats = pmag.aniso_group_statistics(["0.34:0.33:0.33:0:0:0", "0.35:0.33:0.32:0.001:0:0"],
+                                            hext_ellipse="dispersion")
+        assert "F" in stats["hext"]
 
     def test_hext_and_bootstrap_ellipses_have_their_semi_axes_along_the_other_eigenvectors(self):
         # orthogonal axes: V1 north-horizontal, V2 east-horizontal, V3 down
@@ -279,7 +292,7 @@ class TestMeanRecord:
         import json
         specimens, samples = mcmurdo
         g = pmag.aniso_tensor_table(specimens, samples, "g")
-        stats = pmag.aniso_group_statistics(list(g[g["site"] == "mc121"]["s"]))
+        stats = pmag.aniso_group_statistics(list(g[g["site"] == "mc121"]["s"]), hext_ellipse="dispersion")
         record = pmag.aniso_mean_record(stats, "AARM", "g")
         assert record["aniso_tilt_correction"] == 0 and record["aniso_type"] == "AARM"
         tau1, dec, inc = (float(x) for x in record["aniso_v1"].split(":"))
@@ -290,9 +303,20 @@ class TestMeanRecord:
         assert record["method_codes"] == "LP-AN-ARM:AE-H"
         text, payload = record["description"].split(" | ", 1)
         detail = json.loads(payload)
-        assert text == "mean AARM tensor of 5 specimens" and detail["n_specimens"] == 5 and detail["nf"] == stats["nf"]
+        assert text == ("mean AARM tensor of 5 specimens; Hext F tests and 95% ellipses: dispersion of the tensors "
+                        "(sbar sigma, as aniso_magic)")
+        assert detail["n_specimens"] == 5 and detail["nf"] == stats["nf"] and detail["hext"]["ellipse"] == "dispersion"
         np.testing.assert_allclose(detail["s"], stats["s"], atol=1e-8)
         assert detail["hext"]["F_crit"] == float(stats["hext"]["F_crit"]) and "bootstrap" not in detail
+        # the confidence of the mean (the default): 5 tensors give no F of the whole tensor, so no
+        # aniso_ftest or quality, and the ellipses with their own axes
+        mean = pmag.aniso_mean_record(pmag.aniso_group_statistics(list(g[g["site"] == "mc121"]["s"])), "AARM", "g")
+        assert "aniso_ftest" not in mean and "aniso_ftest_quality" not in mean and mean["aniso_ftest12"] > 0
+        assert mean["method_codes"] == "LP-AN-ARM:AE-H"
+        text, payload = mean["description"].split(" | ", 1)
+        detail = json.loads(payload)
+        assert text.endswith("confidence of the mean (covariance of the tensors / N, Hotelling T^2)")
+        assert detail["hext"]["ellipse"] == "mean" and detail["hext"]["F"] is None and detail["hext"]["v1_zeta"] > 0
         with open(os.path.join(HERE, "..", "data_model", "data_model.json"), encoding="utf-8-sig") as fh:
             model = json.load(fh)
         # the record fits a samples row and a sites row alike (the bundled model carries sites.aniso_ftest23,
@@ -318,7 +342,7 @@ class TestMeanRecord:
         sites = pd.read_csv(os.path.join(HERE, "..", "..", "data_files", "3_0", "McMurdo", "sites.txt"), sep="\t",
                             skiprows=1)
         g = pmag.aniso_tensor_table(specimens, samples, "g")
-        stats = pmag.aniso_group_statistics(list(g[g["site"] == "mc121"]["s"]))
+        stats = pmag.aniso_group_statistics(list(g[g["site"] == "mc121"]["s"]), hext_ellipse="dispersion")
         record = pmag.aniso_mean_record(stats, "AARM", "g")
         before = len(sites)
         n_mc121 = int((sites["site"] == "mc121").sum())
@@ -382,13 +406,17 @@ class TestReduce:
             assert_allclose(pmag.aniso_parse_s(row["aniso_s"]), pmag.aniso_parse_s(stored.loc[row["specimen"], "aniso_s"]),
                             atol=1e-6)
             assert row["aniso_s_sigma"] == pytest.approx(float(stored.loc[row["specimen"], "aniso_s_sigma"]), abs=2e-6)
-            assert row["aniso_ftest"] == pytest.approx(float(stored.loc[row["specimen"], "aniso_ftest"]), abs=1e-3)
+            # thellier_gui's F is without the design factor sqrt(2/3) on sigma
+            assert row["aniso_ftest"] * 2 / 3 == pytest.approx(float(stored.loc[row["specimen"], "aniso_ftest"]),
+                                                               abs=1e-3)
             assert row["aniso_s_n_measurements"] == 9 and row["aniso_s_mean"] == pytest.approx(
                 float(stored.loc[row["specimen"], "aniso_s_mean"]), rel=5e-3)          # stored to 3 figures
         row = tensors.set_index("specimen").loc["mc121d1"]
         assert row["method_codes"] == "LP-AN-ARM:AE-H" and row["aniso_ftest_quality"] == "g"
         assert row["aniso_v1"] == "0.356621:275.2:62.3"
-        assert row["description"] == "Critical F: 2.6848; aniso_s_mean in Am^2"
+        assert row["description"] == ("Critical F: 2.6848; Hext F tests and ellipses with aniso_s_sigma x 0.8165, the "
+                                      "element variance of the 9-position design (aniso_hext_sigma_factor); "
+                                      "aniso_s_mean in Am^2")
         assert row["experiments"] == "mc121d1-LP-AN-ARM" and row["aniso_s_unit"] == "Normalized by trace"
         assert row["aniso_tilt_correction"] == -1 and "aniso_alt" not in tensors.columns
         # mc15h lacks the ninth position: its eight field directions are fit as measured
