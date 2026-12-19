@@ -149,8 +149,7 @@ def next_step(inv: Inventory, hub: bool = True) -> str:
         if app and app not in apps and k.key not in inv.unsupported:
             apps.append(app)
     if not inv.is_magic and inv.has_level_tables and not apps:
-        return ("Next: convert the measurement files of these samples, with “Add to existing tables”, so that "
-                "the measurements take these orientations.")
+        return "Next: convert the measurement files of these samples into these tables, with “Add to existing tables”."
     if not hub:
         return "Next: check the converted data in the plots, then describe the study."
     open_in = f", and open the data in {' and '.join(apps)}" if apps else ""
