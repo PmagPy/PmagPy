@@ -299,7 +299,7 @@ class TestSamples:
         write_study(tmp_path, specimens=[("T1-1a", "", FLAT, DEMAG)])
         convert_study(str(tmp_path), location="Michipicoten")
         site = read(tmp_path, "sites").iloc[0]
-        assert (site["lat"], site["lon"], site["location"]) == ("47.7", "-85.8", "Michipicoten")
+        assert (site["lat"], site["lon"], site["location"]) == ("47.7", "274.2", "Michipicoten")
 
 
 class TestSpecimens:
