@@ -638,7 +638,7 @@ def result_keys(df: pd.DataFrame, key: str, match=("component", "dir_tilt_correc
             if "_component" in df.columns:
                 comp = comp.where(comp != "", df["_component"].map(_cell_text))
             if "description" in df.columns:
-                named = df["description"].fillna("").astype(str).str.extract(r"^(.+?) component\b")[0].fillna("")
+                named = df["description"].fillna("").astype(str).str.extract(r"^(.+?) component(?:;|$)")[0].fillna("")
                 comp = comp.where(comp != "", named)
             parts.append(comp)
         elif m == "dir_tilt_correction":
@@ -1012,6 +1012,10 @@ def plan_results(existing: Optional[pd.DataFrame], new: pd.DataFrame, table: str
     own = written_by(existing, app_id) & is_kind
     plan.existing_keys, plan.kind, plan.own = keys, is_kind, own
     wanted = set(new_keys)
+    if "component" in match:
+        # a published row that names no component is the mean of the name and system whatever its component
+        at = list(match).index("component") + 1
+        wanted |= {k[:at] + ("",) + k[at + 1:] for k in new_keys}
     for i in existing.index:
         if i in decided:
             action = decided[i]

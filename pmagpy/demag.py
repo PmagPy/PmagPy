@@ -2117,22 +2117,31 @@ class DemagData:
             self.warnings.append(text)
 
     def _report_stored(self, table: str, means: pd.DataFrame) -> None:
-        """Say how many stored-only interpretations the written means of ``table`` rest on."""
+        """Say how many stored interpretations the written means of ``table`` rest on: those of specimens
+        without measurements here, and the stored values of measured specimens' fits (chosen over the
+        refit, or not refittable here)."""
         if len(means) == 0 or "stored_specimens" not in means.columns:
             return
-        pairs, used = set(), 0
-        for names, comp in zip(means["stored_specimens"].fillna("").astype(str), means["dir_comp_name"]):
-            found = [n for n in names.split(":") if n]
-            pairs.update((n, str(comp)) for n in found)
-            used += bool(found)
-        if not pairs:
-            return
-        specimens = sorted({n for n, _ in pairs}, key=_natural_key)
-        means_text = "1 written mean includes" if used == 1 else f"{used} written means include"
-        self._warn_once(f"{table}: {means_text} {len(pairs)} stored interpretation{'s' if len(pairs) != 1 else ''} "
-                        f"of {len(specimens)} specimen{'s' if len(specimens) != 1 else ''} with no measurements "
-                        "here, as published in specimens.txt (not re-fitted; criteria not applied): " + ", ".join(specimens[:8])
-                        + (" ..." if len(specimens) > 8 else ""))
+        for measured in (False, True):
+            pairs, used = set(), 0
+            for names, comp in zip(means["stored_specimens"].fillna("").astype(str), means["dir_comp_name"]):
+                found = [n for n in names.split(":") if n and (n in self.specimens) == measured]
+                pairs.update((n, str(comp)) for n in found)
+                used += bool(found)
+            if not pairs:
+                continue
+            specimens = sorted({n for n, _ in pairs}, key=_natural_key)
+            means_text = "1 written mean includes" if used == 1 else f"{used} written means include"
+            listed = ", ".join(specimens[:8]) + (" ..." if len(specimens) > 8 else "")
+            n_pairs, n_specs = len(pairs), len(specimens)
+            if not measured:
+                self._warn_once(f"{table}: {means_text} {n_pairs} stored interpretation{'s' if n_pairs != 1 else ''} "
+                                f"of {n_specs} specimen{'s' if n_specs != 1 else ''} with no measurements "
+                                "here, as published in specimens.txt (not re-fitted; criteria not applied): " + listed)
+            else:
+                self._warn_once(f"{table}: {means_text} the stored values of {n_pairs} fit{'s' if n_pairs != 1 else ''} "
+                                f"of measured specimens, as published in specimens.txt (their stored values are "
+                                "chosen over the refit, or they cannot be refit here; criteria not applied): " + listed)
 
     def _stamp(self, df: pd.DataFrame, analysts: Optional[str] = None) -> pd.DataFrame:
         if len(df) == 0:
@@ -2344,24 +2353,6 @@ class DemagData:
         differing = [c for c in self.components if c.difference and not self.fit_edited(c)]
         return [mp.ExportGroup("refits", "specimens", pd.DataFrame(rows),
                                replace=bool(differing) and not any(c.use_stored for c in differing))]
-
-    def _name_stored_rows(self, existing: Optional[pd.DataFrame]) -> Optional[pd.DataFrame]:
-        """The specimens table with the component names given to its unnamed stored-only rows written in,
-        so that specimens.txt names the component its interpretation enters the means as."""
-        given = self.stored_names_given()
-        if existing is None or not given:
-            return existing
-        existing = existing.copy()
-        if "dir_comp" not in existing.columns:
-            existing["dir_comp"] = np.nan
-        existing["dir_comp"] = existing["dir_comp"].astype(object)
-        rows = [i for i in given if i in existing.index]
-        existing.loc[rows, "dir_comp"] = [given[i] for i in rows]
-        listed = sorted({f"{existing.at[i, 'specimen']} {given[i]}" for i in rows}, key=_natural_key)
-        self._warn_once(f"specimens.txt: {len(rows)} stored interpretation{'s' if len(rows) != 1 else ''} of "
-                        "specimens without measurements here written with the component name they were given "
-                        "(dir_comp was blank): " + ", ".join(listed[:8]) + (" ..." if len(listed) > 8 else ""))
-        return existing
 
     def write_specimens(self, dir_path: str, coords=(COORD_SPECIMEN, COORD_GEOGRAPHIC, COORD_TILT),
                         custom_name: Optional[str] = None, analysts: Optional[str] = None) -> Optional[str]:

@@ -763,10 +763,12 @@ class TestGroupsAndExport:
         assert len(with_vadm) >= 1
         assert (with_vadm["vadm"] > 1e21).all()
 
-    def test_the_specimens_table_only_uses_magic_columns(self, megiddo):
-        table = megiddo.merged_specimens_table()
+    def test_the_rows_written_use_only_magic_columns(self, megiddo):
+        """The rows Intensity writes hold MagIC columns only; columns of rows it keeps are written back as they are."""
         known = mp.model_columns("specimens")
-        assert set(table.columns) <= known
+        assert set(megiddo.specimens_table().columns) <= known
+        existing = megiddo.project.table("specimens")
+        assert set(existing.columns) - known <= set(megiddo.merged_specimens_table().columns)
 
     def test_the_export_replaces_intensity_rows_and_keeps_the_rest(self, megiddo):
         existing = megiddo.project.table("specimens")

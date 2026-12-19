@@ -142,6 +142,10 @@ def stored_row_key(row) -> tuple:
             _text(get("int_corr")), _text(get("int_abs")))
 
 
+#: the fields of an interpretation a session file keeps beside a set-aside one, not in it: earlier
+#: readers build ``Interpretation(**fields)`` of what they knew
+BESIDE_FIELDS = ("source", "origin", "stored", "use_stored", "difference", "criteria_failed")
+
 #: a study-wide correction setting that is not one choice: the specimens' own choices differ
 MIXED = "mixed"
 
@@ -1360,8 +1364,8 @@ class PintData:
                 for name, i in self.interpretations.items() if self.specimens.get(name)},
             # fits whose end step is flagged bad, kept to come back when it is flagged good
             # (the source beside the interpretation, which earlier readers rebuild field by field)
-            "set_aside": [{"interpretation": {k: v for k, v in asdict(i).items() if k != "source"},
-                           "source": i.source, "bounds_in_kelvin": list(bounds)}
+            "set_aside": [{"interpretation": {k: v for k, v in asdict(i).items() if k not in BESIDE_FIELDS},
+                           **{k: getattr(i, k) for k in BESIDE_FIELDS}, "bounds_in_kelvin": list(bounds)}
                           for i, bounds in self._set_aside.values()],
         }
         if writer:
@@ -1463,6 +1467,9 @@ class PintData:
             try:
                 interp = Interpretation(**{k: v for k, v in held["interpretation"].items() if k in known})
                 interp.source = str(held.get("source") or held["interpretation"].get("source") or "")
+                for k in BESIDE_FIELDS[1:]:
+                    if k in held:
+                        setattr(interp, k, held[k])
                 bounds = (float(held["bounds_in_kelvin"][0]), float(held["bounds_in_kelvin"][1]))
             except (KeyError, TypeError, ValueError, IndexError):
                 continue
@@ -1615,9 +1622,7 @@ class PintData:
                 if key in record:
                     setattr(interp, key, record[key])
             if record.get("cooling_rate_factor_one") and name in self.cooling_rate:
-                # a factor printed as 1 (two decimals) was applied when the factor rounds to 1.00
-                factor = self._cooling_rate_factor(name)
-                interp.use_cooling_rate = bool(np.isfinite(factor) and round(factor, 2) == 1.0)
+                interp.use_cooling_rate = self._factor_one_applied(interp, (record.get("stored") or {}).get("int_abs"))
             rows = [table.loc[i] for i in record.get("rows", []) if i in table.index]
             others = [table.loc[i] for i in record.get("other_rows", []) if i in table.index]
             interp.stored = {"rows": [list(stored_row_key(r)) for r in rows],
@@ -1640,16 +1645,27 @@ class PintData:
                             "are used and kept on export until you choose the recomputed ones")
         return len(stored), problems
 
-    def _cooling_rate_factor(self, name: str) -> float:
-        interp = self.interpretations[name]
-        saved = interp.use_cooling_rate
-        interp.use_cooling_rate = True
+    def _factor_one_applied(self, interp: Interpretation, stored_int_abs) -> bool:
+        """Whether a cooling-rate correction recorded with DA-CR and a factor printed as 1 was applied.
+
+        The legacy Thellier GUI printed the factor to two decimals, so a factor between 0.995 and 1.005
+        reads 1, as does one it did not apply. It was applied when the stored intensity is reproduced
+        with the correction and not without it (within the stored value's rounding); otherwise the
+        recorded 1 is read as not applied, as for an anisotropy factor of 1.
+        """
+        name = interp.specimen
+        b = {}
+        for use in (True, False):
+            interp.use_cooling_rate = use
+            self.invalidate(name)
+            res = self.result(name)
+            b[use] = res.b_anc * 1e-6 if res is not None and np.isfinite(res.b_anc) else np.nan
         self.invalidate(name)
-        res = self.result(name)
-        interp.use_cooling_rate = saved
-        self.invalidate(name)
-        corr = res.corrections.get("cooling_rate") if res is not None else None
-        return float(corr.factor) if corr is not None and corr.applied else np.nan
+        stored = mp.to_float(stored_int_abs)
+        if not np.isfinite(stored) or not (np.isfinite(b[True]) and np.isfinite(b[False])):
+            return False
+        tolerance = max(1e-3, 0.5 * 10 ** (1 - self._significant(stored))) * abs(stored)
+        return abs(b[True] - stored) <= tolerance < abs(b[False] - stored)
 
     @staticmethod
     def _significant(value: float) -> int:

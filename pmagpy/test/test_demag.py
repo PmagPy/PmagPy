@@ -33,6 +33,10 @@ def dmag():
     return DemagData.from_directory(DMAG_DIR)
 
 
+#: the answers of an analyst who replaces everything the export asks about
+REPLACE_ALL = {"refits": True, "published": True, "beside": True, "stale": True}
+
+
 @pytest.fixture(scope="module")
 def published():
     df = pd.read_csv(os.path.join(DMAG_DIR, "specimens.txt"), sep="\t", header=1)
@@ -608,9 +612,11 @@ def test_external_redo_matches_specimens_table():
 # --------------------------------------------------------------------------
 @pytest.fixture(scope="module")
 def study():
-    """dmag_magic with its published interpretations loaded (a separate instance)."""
+    """dmag_magic with its published interpretations loaded and refit (a separate instance): the fits
+    bounded on a repeated treatment, which keep their stored values on import, use their refits here."""
     data = DemagData.from_directory(DMAG_DIR)
     data.load_components_from_specimens_table()
+    data.use_stored_values(data.components, False)
     return data
 
 
@@ -1089,10 +1095,13 @@ def criteria_frame(*rows):
 
 @pytest.fixture(scope="class")
 def judged():
-    """dmag_magic with its published fits: 165 components (37 planes), 23 site means, MADs 0.7-6.9,
-    and the 14 Spitsbergen sites formed from the interpretations stored for specimens it cannot re-fit."""
+    """dmag_magic with its published fits refit: 165 components (37 planes), 23 site means, MADs 0.7-6.9,
+    and the 14 Spitsbergen sites formed from the interpretations stored for specimens it cannot re-fit.
+    The tables are written as an analyst who replaces the published means writes them."""
     data = DemagData.from_directory(DMAG_DIR)
     data.load_components_from_specimens_table()
+    data.use_stored_values(data.components, False)
+    data.export_choices = REPLACE_ALL
     return data
 
 
@@ -1373,8 +1382,9 @@ class TestStoredOnlyInterpretations:
         b = data.mean_directions("site", COORD_GEOGRAPHIC, "B", group="sp102").iloc[0]
         assert b["specimens"] == "sp102l1"
 
-    def test_the_names_given_are_written_to_specimens_txt(self, tmp_path):
-        """A stored row named on reading is exported with that dir_comp, so specimens.txt and the means agree."""
+    def test_the_names_given_are_not_written_but_given_again(self, tmp_path):
+        """A stored row named on reading is kept as stored (blank dir_comp); the next reading names it the same,
+        so the means agree."""
         directory = _copy_study(DMAG_DIR, tmp_path / "dmag")
 
         def edit(df):
@@ -1386,17 +1396,12 @@ class TestStoredOnlyInterpretations:
         data.load_components_from_specimens_table()
         before = data.mean_directions("site", COORD_GEOGRAPHIC, group="sp102")
         data.write_specimens(directory)
-        assert any(w.startswith("specimens.txt: 3 stored interpretations of specimens without measurements here "
-                                "written with the component name they were given (dir_comp was blank): "
-                                "sp102j1a A, sp102l1 B") for w in data.warnings)
         df = pd.read_csv(os.path.join(directory, "specimens.txt"), sep="\t", header=1, dtype=str)
         named = {(r.specimen, r.dir_tilt_correction): r.dir_comp
                  for r in df[df["specimen"].str.startswith("sp102") & df["dir_dec"].notna()].itertuples()}
-        assert named[("sp102j1a", "-1")] == named[("sp102j1a", "0")] == "A"
-        assert named[("sp102l1", "-1")] == "A" and named[("sp102l1", "0")] == "B"
+        assert pd.isna(named[("sp102j1a", "-1")]) and pd.isna(named[("sp102l1", "0")])
         again = DemagData.from_directory(directory)
         again.load_components_from_specimens_table()
-        assert not any("no component name" in w for w in again.warnings)
         after = again.mean_directions("site", COORD_GEOGRAPHIC, group="sp102")
         cols = ["dir_comp_name", "dir_dec", "dir_inc", "dir_n_specimens", "specimens"]
         assert after[cols].values.tolist() == before[cols].values.tolist()
@@ -1406,6 +1411,7 @@ class TestStoredOnlyInterpretations:
         mean (212.0/-51.5, 11 specimens); the published selection is now trusted: 214.1/-51.5, 13 specimens."""
         data = DemagData.from_directory(_copy_study(DMAG_DIR, tmp_path / "dmag"))
         data.load_components_from_specimens_table()
+        data.use_stored_values(data.components, False)
         data.set_criteria(criteria_frame(("DE-SPEC", "specimens.dir_n_measurements", ">=", "5")))
         mean = data.mean_directions("site", COORD_GEOGRAPHIC, group="sp102").iloc[0]
         assert (round(mean["dir_dec"], 1), round(mean["dir_inc"], 1), mean["dir_n_specimens"]) == (214.1, -51.5, 13)
@@ -1434,6 +1440,9 @@ class TestStoredOnlyInterpretations:
                                                                                        lineterminator="\n"))
         after = DemagData.from_directory(directory)
         after.load_components_from_specimens_table()
+        before.use_stored_values(before.components, False)
+        after.use_stored_values(after.components, False)
+        ref = before.mean_directions("site", COORD_GEOGRAPHIC, group=site).iloc[0]
         assert not set(gone) & set(after.specimens)
         mean = after.mean_directions("site", COORD_GEOGRAPHIC, group=site).iloc[0]
         assert set(mean["specimens"].split(":")) == set(ref["specimens"].split(":"))
@@ -1450,6 +1459,7 @@ class TestStoredOnlyInterpretations:
         directory = _copy_study(DMAG_DIR, tmp_path / "dmag")
         data = DemagData.from_directory(directory)
         data.load_components_from_specimens_table()
+        data.export_choices = REPLACE_ALL
         out = tmp_path / "out"
         out.mkdir()
         data.write_means("site", str(out), coords=(COORD_GEOGRAPHIC, COORD_TILT))
@@ -1477,6 +1487,8 @@ class TestTiltCodesWritten:
         directory = _copy_study(DMAG_DIR, tmp_path / "dmag")
         data = DemagData.from_directory(directory)
         data.load_components_from_specimens_table()
+        data.use_stored_values(data.components, False)
+        data.export_choices = REPLACE_ALL
         out = tmp_path / "out"
         out.mkdir()
         coords = (COORD_GEOGRAPHIC, COORD_TILT)

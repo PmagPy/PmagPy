@@ -327,8 +327,8 @@ class TestMagicColumns:
             dropped = set(table.columns) - mp.model_columns(level + "s")
             assert dropped == set(), (level, dropped)
         warnings = []
-        mp.trim_to_model(megiddo.merged_specimens_table(), "specimens", warnings)
-        assert not any("int_" in w for w in warnings), warnings
+        mp.trim_to_model(megiddo.specimens_table(), "specimens", warnings)
+        assert not warnings, warnings
 
 
 # ---------------------------------------------------------------------------
