@@ -508,7 +508,7 @@ with sync_playwright() as playwright:
           f"the Zijderveld names its axis ends in specimen coordinates ({zij_labels})")
     check(net_labels == ["x", "y", "−x", "−y"], f"the equal-area net names its ends x, y, −x, −y ({net_labels})")
     page_html = page.evaluate(HTML_JS)
-    check(len(re.findall(r"(Zijderveld|Equal area) <span[^>]*>specimen coordinates</span>", page_html)) >= 2,
+    check(len(re.findall(r"(Zijderveld|Equal area) <span[^>]*>specimen</span>", page_html)) >= 2,
           "the Zijderveld and equal-area captions say they are in specimen coordinates")
     page.screenshot(path=f"{prefix}_specimen.png")
 

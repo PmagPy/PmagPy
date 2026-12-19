@@ -488,21 +488,19 @@ class TestSpecimenView:
 
     def test_each_figure_is_fitted_to_its_panel(self, workdir):
         """The canvas reports its panels' sizes; every figure takes its panel, the net stays a circle."""
-        from pmagpy.pmagplotlib_interactive import AraiPlot, AraiDecayPlot, SpecimenZijderveldPlot
+        from pmagpy.pmagplotlib_interactive import SpecimenZijderveldPlot
         from pmagpy_intensity.views import ARAI, CAPTION_H, CHECKS, DECAY, EQ, ZIJ
         src, out = workdir
         view = SpecimenView(Session(src, out))
         view.canvas.sizes = {ARAI: (540, 600), ZIJ: (240, 260), EQ: (240, 260), DECAY: (240, 330),
                              CHECKS: (240, 330)}
-        assert view.arai.fig.width == 538 and view.arai.fig.height == 596
-        assert view.arai.fig.frame_width == 538 - AraiPlot.outer_width(0)
-        assert view.arai.fig.frame_height == 596 - AraiPlot.CHROME
+        # the Arai, decay and check plots are given their outer box and Bokeh fits the frame into it
+        assert (view.arai.fig.width, view.arai.fig.height, view.arai.fig.frame_width) == (538, 596, None)
         assert view.net.fig.width == view.net.fig.height == 236
         assert view.zij.fig.width == 236 and view.zij.fig.height == 260 - CAPTION_H - 4
         assert view.zij.fig.frame_width == 236 - SpecimenZijderveldPlot.CHROME_W
-        assert view.decay.fig.width == view.checks.fig.width == 236
-        assert view.decay.fig.height == 330 - CAPTION_H - 4
-        assert view.decay.fig.frame_height == view.decay.fig.height - AraiDecayPlot.CHROME_H
+        assert view.decay.fig.width == view.checks.fig.width == 236 and view.decay.fig.frame_width is None
+        assert view.decay.fig.height == view.checks.fig.height == 330 - CAPTION_H - 4
         assert all(tile.width == 240 for tile in view.tiles)
         # the sizes land as one batch: the browser lays the page out once for them
         from pmagpy_panel.widgets import LayoutHold

@@ -88,16 +88,24 @@ def kpi_line(items) -> str:
     return kpi(items).replace("gap:18px;", "column-gap:18px;row-gap:2px;", 1)
 
 
-def caption_html(caption: str, note: str = "") -> str:
+def coordinates_caption(caption: str, coordinates: int) -> str:
+    """A diagram's heading with the coordinates it is drawn in, as the coordinate choice of the PmagPy GUIs
+    names them ("specimen", "geographic"); the tooltip says it in full."""
+    name = pmagplotlib_i.coordinates_name(coordinates)
+    symbols = "; red circles the horizontal projection, blue squares the vertical" if caption == ZIJ else ""
+    return caption_html(caption, name.replace(" coordinates", ""), tip=f"{caption} in {name}{symbols}")
+
+
+def caption_html(caption: str, note: str = "", tip: str = "") -> str:
     """A tile's heading, with an optional note beside it in plain type, on one line."""
     extra = (f' <span style="text-transform:none;font-weight:400;letter-spacing:0;color:#6b7280">'
              f'{note}</span>' if note else "")
-    tip = html.escape(f"{caption} {note}".strip(), quote=True)
+    tip = html.escape(tip or f"{caption} {note}".strip(), quote=True)
     return (f'<div style="{SECTION_STYLE};margin:0;white-space:nowrap;overflow:hidden;'
             f'text-overflow:ellipsis" title="{tip}">{caption}{extra}</div>')
 
 
-def captioned(caption: str, fig, note: str = "") -> pn.Column:
+def captioned(caption: str, fig, note: str = "", heading: str = "") -> pn.Column:
     """A figure under a small heading, with an optional note beside it in plain type: a panel of the canvas.
 
     Outside the figure rather than as a Bokeh title, because ``net_figure``
@@ -105,7 +113,7 @@ def captioned(caption: str, fig, note: str = "") -> pn.Column:
     note there. Doing it the same way for all four keeps the block aligned.
     The heading is the column's first item (:func:`caption_html` rewrites it).
     """
-    label = pn.pane.HTML(caption_html(caption, note), height=CAPTION_H - 1, width=200,
+    label = pn.pane.HTML(heading or caption_html(caption, note), height=CAPTION_H - 1, width=200,
                          margin=(0, 4, 1, CAPTION_INDENT))
     return pn.Column(label, fig, name=caption, margin=0)
 
@@ -432,7 +440,7 @@ class SpecimenView:
     """
 
     #: the step table's columns: (field, title, width)
-    STEP_COLUMNS = (("step", "", 18), ("quality", "flag", 36), ("label", "step", 50), ("kind", "type", 80),
+    STEP_COLUMNS = (("step", "", 18), ("quality", "flag", 36), ("label", "step", 48), ("kind", "type", 82),
                     ("moment", "M", 66), ("dec", "dec", 40), ("inc", "inc", 40))
     #: shorter names for the step table, whose column is narrow
     KIND_SHORT = {"additivity check": "additivity"}
@@ -441,16 +449,19 @@ class SpecimenView:
     def __init__(self, session: Session):
         self.s = session
         self.active = True                  # whether the Specimen tab is the one shown (the app sets it)
-        self.arai = AraiPlot()
+        self.arai = AraiPlot(compact=True)
         self.zij = SpecimenZijderveldPlot(200)
         self.net = StepNetPlot(200)
         self.decay = AraiDecayPlot(160, 100)
         self.checks = ChecksPlot(160, 100)
         # the Zijderveld and the net name the coordinates they are drawn in (redraw() keeps the note up to date)
-        self.tiles = [captioned(ZIJ, self.zij.fig, note=pmagplotlib_i.coordinates_name(pint.COORD_SPECIMEN)),
-                      captioned(EQ, self.net.fig, note=pmagplotlib_i.coordinates_name(pint.COORD_SPECIMEN)),
-                      captioned(DECAY, self.decay.fig),
+        self.tiles = [captioned(ZIJ, self.zij.fig, heading=coordinates_caption(ZIJ, pint.COORD_SPECIMEN)),
+                      captioned(EQ, self.net.fig, heading=coordinates_caption(EQ, pint.COORD_SPECIMEN)),
+                      captioned(DECAY, self.decay.fig, heading=self.DECAY_CAPTION),
                       captioned(CHECKS, self.checks.fig)]
+        # the decay and check plots are too small for a legend inside them that misses every curve:
+        # their captions carry the key instead
+        self.decay.legend.visible = self.checks.legend.visible = False
         #: what the last click or key did, or what a pick waits for: over the Arai plot's top right corner,
         #: where the analyst is looking (an Arai plot runs from top left to bottom right)
         self.notice = pn.pane.HTML("", margin=0, styles={
@@ -577,6 +588,15 @@ class SpecimenView:
     MIN_HEIGHT, MAX_HEIGHT = 320, 1600
     #: the plots keep at least this width; the pane scrolls sideways below it
     PLOTS_MIN_WIDTH = 440
+
+    #: the decay plot's caption, its key: blue circles the NRM left, green squares the pTRM gained
+    DECAY_CAPTION = caption_html(
+        f'<span style="color:{pmagplotlib_i.VERTICAL_COLOR}">●</span> NRM and '
+        f'<span style="color:{pmagplotlib_i.PTRM_COLOR}">■</span> pTRM',
+        tip="NRM remaining (circles) and pTRM gained (squares), as fractions of the NRM, against temperature")
+    #: the check plot's key, for the kinds of check the specimen has
+    CHECK_KEYS = {"ptrm": ("▲", pmagplotlib_i.PTRM_COLOR, "pTRM"), "tail": ("■", pmagplotlib_i.TAIL_COLOR, "tail"),
+                  "add": ("◆", pmagplotlib_i.ADD_COLOR, "additivity")}
 
     # ----- sizing -----------------------------------------------------------
     #: what the handle under the plots takes from the window's height below their top
@@ -852,11 +872,18 @@ class SpecimenView:
         self.net.update(spec, bounds, stats)
         for tile, caption, coordinates in ((self.tiles[0], "Zijderveld", self.zij.coordinates),
                                            (self.tiles[1], "Equal area", self.net.coordinates)):
-            heading = caption_html(caption, pmagplotlib_i.coordinates_name(coordinates))
+            heading = coordinates_caption(caption, coordinates)
             if tile[0].object != heading:
                 tile[0].object = heading
         self.decay.update(spec, bounds)
         self.checks.update(spec, bounds)
+        shown = [kind for kind, item in self.checks.legend_items.items() if item.visible]
+        keys = " ".join(f'<span style="color:{color}">{glyph}</span>&#8239;{name}'
+                        for kind, (glyph, color, name) in self.CHECK_KEYS.items() if kind in shown)
+        heading = caption_html(CHECKS, keys, tip="Alteration checks: each check's difference from the fit, "
+                                                 "in per cent of the fit's length")
+        if self.tiles[3][0].object != heading:
+            self.tiles[3][0].object = heading
         self._fill_steps(spec, bounds)
         self._fill_bound_widgets(spec, bounds)
         self._fill_header(spec)

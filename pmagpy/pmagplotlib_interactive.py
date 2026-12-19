@@ -288,7 +288,70 @@ def declutter_labels(x, y, labels, min_sep: float = 0.035):
         if keep:
             placed.append((xi, yi))
         out.append(lab if keep else "")
+    # the last label is always kept: a label kept before it that it would overlap gives way
+    # (the first is kept too, so only labels between the two)
+    last = len(x) - 1
+    for i in range(1, last):
+        if out[i] and np.hypot(x[i] - x[last], y[i] - y[last]) < min_sep * extent:
+            out[i] = ""
     return np.array(out, dtype=object)
+
+
+LEGEND_CORNERS = ("top_right", "bottom_left", "top_left", "bottom_right")
+
+
+def quiet_corner(xs, ys, x_range: tuple, y_range: tuple, width: float = 0.4, height: float = 0.3,
+                 corners: Sequence[str] = LEGEND_CORNERS) -> str:
+    """The corner of a frame spanning ``x_range`` x ``y_range`` with the fewest of the points ``xs, ys`` in it.
+
+    A corner is ``width`` of the frame wide and ``height`` of it tall; ties go to the first of ``corners``.
+    For a legend drawn inside the frame, where it covers the least data.
+    """
+    xs, ys = np.asarray(xs, dtype=float), np.asarray(ys, dtype=float)
+    (x0, x1), (y0, y1) = x_range, y_range
+    dx, dy = (x1 - x0) or 1.0, (y1 - y0) or 1.0
+    u, v = (xs - x0) / dx, (ys - y0) / dy
+    counts = {}
+    for corner in corners:
+        vertical, horizontal = corner.split("_")
+        in_x = u >= 1 - width if horizontal == "right" else u <= width
+        in_y = v >= 1 - height if vertical == "top" else v <= height
+        counts[corner] = int(np.count_nonzero(in_x & in_y))
+    return min(corners, key=lambda c: (counts[c], corners.index(c)))
+
+
+def _along(xs, ys, per_segment: int = 6) -> tuple:
+    """Points along the polyline through ``xs, ys`` (for :func:`quiet_corner`: a line covers a corner too)."""
+    xs, ys = np.asarray(xs, dtype=float), np.asarray(ys, dtype=float)
+    if len(xs) < 2:
+        return xs, ys
+    t = np.linspace(0, 1, per_segment, endpoint=False)
+    px = (xs[:-1, None] + np.outer(np.diff(xs), t)).ravel()
+    py = (ys[:-1, None] + np.outer(np.diff(ys), t)).ravel()
+    return np.append(px, xs[-1]), np.append(py, ys[-1])
+
+
+def padded(values, padding: float) -> tuple:
+    """The span Bokeh's data range gives ``values`` with ``range_padding`` (a fraction of the span, both sides)."""
+    values = np.asarray(values, dtype=float)
+    values = values[np.isfinite(values)]
+    if not len(values):
+        return (0.0, 1.0)
+    lo, hi = float(values.min()), float(values.max())
+    span = (hi - lo) or abs(hi) or 1.0
+    return (lo - padding * span / 2, hi + padding * span / 2)
+
+
+def legend_inside(fig, legend) -> None:
+    """Move ``legend`` from beside the frame into it, on a light backing (its corner is set by the caller)."""
+    for side in ("below", "above", "left", "right"):
+        items = getattr(fig, side)
+        if legend in items:
+            setattr(fig, side, [item for item in items if item is not legend])
+    legend.update(background_fill_color="white", background_fill_alpha=0.85, padding=3, margin=4,
+                  orientation="horizontal", location="top_right")
+    if legend not in fig.center:
+        fig.add_layout(legend)
 
 
 def net_figure(title, size: int, tools="tap,pan,wheel_zoom,reset,save", labels=("N", "E", "S", "W"),
@@ -342,7 +405,8 @@ BAD_ALPHA = 0.55        # a step flagged bad stays visible on every plot, greyed
 BAD_FILL = "#e5e7eb"    # ... as a pale grey symbol with a grey edge, joined to nothing
 BAD_LINE = "#9ca3af"
 MARK_COLOR = "#1f2937"  # the ring around the selected step / fit: the same dark as the logger's side bar
-AXIS_LABEL_SIZE = "8pt"  # the Specimen tab's axis text: the diagram's axis ends, the net's N E S W, the M/M₀ axes
+AXIS_LABEL_SIZE = "8pt"
+COMPANION_AXIS_TITLE = "9pt"   # the axis titles of the Intensity companions (the decay and check plots)  # the Specimen tab's axis text: the diagram's axis ends, the net's N E S W, the M/M₀ axes
 
 
 def zoom_tools(fig, match_aspect=True):
@@ -1036,8 +1100,11 @@ class AraiPlot:
     CHROME = 74
     PICK_COLOR = "#e76f51"
 
-    def __init__(self, frame: int = FRAME, active_drag: str = "box_select"):
+    def __init__(self, frame: int = FRAME, active_drag: str = "box_select", compact: bool = False):
+        """``compact``: the legend inside the frame, in its emptiest corner, and the toolbar over the frame
+        (shown on hover), so that the frame takes all the room the figure is given but its axes."""
         self.frame = frame
+        self.compact = compact
         self.fig = figure(frame_width=frame, frame_height=frame, width=self.outer_width(frame),
                           height=frame + self.CHROME, match_aspect=False,
                           tools="box_select,box_zoom,tap,pan,wheel_zoom,reset,save",
@@ -1055,9 +1122,11 @@ class AraiPlot:
         self._resets = 0
         self.fig.js_on_change("tags", CustomJS(args=dict(fig=self.fig), code="fig.reset.emit()"))
 
-        self.scat = BoxAnnotation(fill_color=SEGMENT_COLOR, fill_alpha=0.06,
-                                  line_color=SEGMENT_COLOR, line_alpha=0.25, visible=False)
-        self.fig.add_layout(self.scat)
+        # the SCAT box (Shaar & Tauxe, 2013) as pint_stats tests it: the quadrilateral between the y
+        # intercepts and the x intercepts of the slopes b -/+ 2 sigma through the segment's centroid
+        self.scat_src = ColumnDataSource(dict(x=[], y=[]))
+        self.scat = self.fig.patch("x", "y", source=self.scat_src, fill_color=SEGMENT_COLOR, fill_alpha=0.05,
+                                   line_color=SEGMENT_COLOR, line_alpha=0.45, line_dash="dashed", visible=False)
         self.line = ColumnDataSource(dict(x=[], y=[]))
         self.fig.line("x", "y", source=self.line, color=SEGMENT_COLOR, line_width=2)
 
@@ -1117,13 +1186,23 @@ class AraiPlot:
         self.legend_checks = {"ptrm": LegendItem(label="pTRM", renderers=[p], visible=False),
                               "tail": LegendItem(label="tail", renderers=[t], visible=False),
                               "add": LegendItem(label="additivity", renderers=[a], visible=False)}
-        legend = Legend(items=[self.legend_zi, self.legend_iz, *self.legend_checks.values()],
+        self.legend_scat = LegendItem(label="SCAT box", renderers=[self.scat], visible=False)
+        legend = Legend(items=[self.legend_zi, self.legend_iz, *self.legend_checks.values(), self.legend_scat],
                         orientation="horizontal", location="center", click_policy="hide",
                         border_line_color=None, background_fill_alpha=0, padding=0, spacing=10,
                         label_text_font_size="8pt", label_text_color="#374151",
                         glyph_height=12, glyph_width=12, label_standoff=3)
         self.fig.add_layout(legend, "below")
         self.fig.min_border_bottom = 4
+        self.legend = legend
+        # the axes follow the data; the SCAT box reaches the axes' intercepts and is drawn as far as they go
+        others = [r for r in self.fig.renderers if r is not self.scat]
+        self.fig.x_range.renderers = others
+        self.fig.y_range.renderers = others
+        if compact:
+            legend_inside(self.fig, legend)
+            self.fig.toolbar_inner = True
+            self.fig.axis.axis_label_text_font_size = "10pt"
 
     # ----- interaction ------------------------------------------------------
     def on_select(self, callback):
@@ -1165,12 +1244,12 @@ class AraiPlot:
         self.fig.width = self.outer_width(frame)
         self.fig.height = height + self.CHROME
 
-    def fit(self, width: int, height: int, least: int = 120) -> None:
-        """Take the whole of a ``width`` x ``height`` box; the frame is not necessarily square."""
-        frame_w = max(least, int(width) - self.outer_width(0))
-        frame_h = max(least, int(height) - self.CHROME)
-        if (frame_w, frame_h) != (self.fig.frame_width, self.fig.frame_height):
-            self.set_frame(frame_w, frame_h)
+    def fit(self, width: int, height: int, least: int = 160) -> None:
+        """Take the whole of a ``width`` x ``height`` box, the frame whatever the axes leave of it (not
+        necessarily square)."""
+        width, height = max(least, int(width)), max(least, int(height))
+        if (self.fig.width, self.fig.height, self.fig.frame_width) != (width, height, None):
+            self.fig.update(frame_width=None, frame_height=None, width=width, height=height)
 
     # ----- drawing ----------------------------------------------------------
     def update(self, spec, bounds, stats=None, normalize=True, show_checks=True,
@@ -1179,7 +1258,7 @@ class AraiPlot:
         if arai is None or arai.n == 0:
             for src in (self.src, self.sel, self.bad, self.ptrm, self.tail, self.add, self.line):
                 src.data = {k: [] for k in src.data}
-            self.scat.visible = False
+            self.scat.visible = self.legend_scat.visible = False
             return
         scale = arai.y[0] if (normalize and arai.y[0]) else 1.0
         x, y = arai.x / scale, arai.y / scale
@@ -1226,7 +1305,7 @@ class AraiPlot:
             self.legend_checks[kind].visible = bool(len(src.data["x"]))
 
         self.line.data = dict(x=[], y=[])
-        self.scat.visible = False
+        self.scat.visible = self.legend_scat.visible = False
         if bounds and stats and stats.get("b") and stats["b"].is_value:
             b = float(stats["b"])
             xs = x[bounds[0]:bounds[1] + 1]
@@ -1236,6 +1315,11 @@ class AraiPlot:
             self.line.data = dict(x=[lo, hi],
                                   y=[fit["y_int"] + fit["b"] * lo, fit["y_int"] + fit["b"] * hi])
             self._draw_scat(fit, stats)
+        if self.compact:
+            px = list(x) + list(self.ptrm.data["x"]) + list(self.tail.data["x"]) + list(self.add.data["x"])
+            py = list(y) + list(self.ptrm.data["y"]) + list(self.tail.data["y"]) + list(self.add.data["y"])
+            self.legend.location = quiet_corner(px, py, padded(px, self.fig.x_range.range_padding),
+                                                padded(py, self.fig.y_range.range_padding))
 
     def _draw_scat(self, fit, stats) -> None:
         threshold = stats.get("SCAT_beta_threshold")
@@ -1247,9 +1331,8 @@ class AraiPlot:
         a2 = fit["ybar"] - b2 * fit["xbar"]
         if b1 == 0 or b2 == 0:
             return
-        self.scat.left, self.scat.right = 0.0, max(-a1 / b1, -a2 / b2)
-        self.scat.bottom, self.scat.top = 0.0, max(a1, a2)
-        self.scat.visible = True
+        self.scat_src.data = dict(x=[0.0, 0.0, -a2 / b2, -a1 / b1], y=[a2, a1, 0.0, 0.0])
+        self.scat.visible = self.legend_scat.visible = True
 
     def _draw_checks(self, arai, x, y, scale) -> None:
         def rows(checks, kind):
@@ -1427,8 +1510,8 @@ class SpecimenZijderveldPlot:
     #: what the figure needs around its frame. Bokeh fits the frame into
     #: whatever the outer box leaves over, so an allowance that is too small
     #: silently squashes the frame instead of failing -- these are measured.
-    #: (the legend row below the frame takes 18 of CHROME_H)
-    CHROME_W, CHROME_H = 20, 58
+    #: (no axes; the legend and the toolbar are drawn inside the frame)
+    CHROME_W, CHROME_H = 16, 8
 
     def __init__(self, size: int = 320):
         self.size = size
@@ -1437,8 +1520,9 @@ class SpecimenZijderveldPlot:
                           match_aspect=True,
                           tools="box_zoom,pan,wheel_zoom,reset,save", active_drag="box_zoom",
                           sizing_mode="fixed", min_border_left=8, min_border_right=8,
-                          min_border_top=2, toolbar_location="below", frame_align=False,
+                          min_border_top=4, min_border_bottom=4, toolbar_location="right", frame_align=False,
                           name="zijderveld")
+        self.fig.toolbar_inner = True
         style_figure(self.fig, hide_axes=True)
         self.fig.add_layout(Span(location=0, dimension="width", line_color=NET_COLOR, line_width=1))
         self.fig.add_layout(Span(location=0, dimension="height", line_color=NET_COLOR, line_width=1))
@@ -1452,12 +1536,15 @@ class SpecimenZijderveldPlot:
         # room at the frame's edges for the axis names, which stand there on the axes
         self.fig.x_range.range_padding = 0.3
         self.fig.y_range.range_padding = 0.3
-        self.fig.add_layout(Legend(items=[LegendItem(label="horizontal", renderers=[h]),
-                                          LegendItem(label="vertical", renderers=[v])],
-                                   orientation="horizontal", location="center", border_line_color=None,
-                                   background_fill_alpha=0, padding=0, spacing=10,
-                                   label_text_font_size="8pt", label_text_color="#374151",
-                                   glyph_height=12, glyph_width=12, label_standoff=3), "below")
+        self.legend = Legend(items=[LegendItem(label="horizontal", renderers=[h]),
+                                    LegendItem(label="vertical", renderers=[v])],
+                             orientation="horizontal", location="center", border_line_color=None,
+                             background_fill_alpha=0, padding=0, spacing=10,
+                             label_text_font_size="8pt", label_text_color="#374151",
+                             glyph_height=12, glyph_width=12, label_standoff=3)
+        self.fig.add_layout(self.legend, "below")
+        legend_inside(self.fig, self.legend)
+        self.legend.update(orientation="vertical", spacing=2)       # narrow: clear of the axis-end names
         self.sel = ColumnDataSource(dict(x=[], y_h=[], y_v=[], label=[]))
         self.fig.scatter("x", "y_h", source=self.sel, marker="circle", size=12, fill_color=None,
                          line_color=SEGMENT_COLOR, line_width=2)
@@ -1497,12 +1584,17 @@ class SpecimenZijderveldPlot:
         self.lbl_right.x = size - 4
         self.lbl_top.y = height - 4
 
+    #: below this frame width the legend inside the frame runs into the axis-end names: it is left out
+    #: (the caller names the symbols elsewhere)
+    LEGEND_MIN_FRAME = 240
+
     def fit(self, width: int, height: int, least: int = 80) -> None:
         """Take the whole of a ``width`` x ``height`` box."""
         size = max(least, int(width) - self.CHROME_W)
         frame_h = max(least, int(height) - self.CHROME_H)
         if (size, frame_h) != (self.fig.frame_width, self.fig.frame_height):
             self.set_size(size, frame_h)
+        self.legend.visible = min(size, frame_h) >= self.LEGEND_MIN_FRAME
 
     def update(self, spec, bounds) -> None:
         if spec is None or spec.arai is None:
@@ -1522,6 +1614,16 @@ class SpecimenZijderveldPlot:
         self.lbl_left.update(**vert)
         labels = [f"{t - KELVIN_OFFSET:.0f}°C" for t in z["temps"]]
         self.src.data = dict(x=list(z["h_x"]), y_h=list(z["h_y"]), y_v=list(z["v_y"]), label=labels)
+        # the legend in the corner with the fewest points and axis ends (the axes are drawn through 0)
+        xs = np.concatenate([z["h_x"], z["h_x"], [0.0]])
+        ys = np.concatenate([z["h_y"], z["v_y"], [0.0]])
+        x_range, y_range = padded(xs, 0.3), padded(ys, 0.3)
+        # an axis-end name runs some way along the frame's edge from where its axis meets it
+        reach = 0.35 * (x_range[1] - x_range[0])
+        ends_x = [x_range[0], x_range[1]] * 3 + [-reach, 0.0, reach] * 4
+        ends_y = [0.0, 0.0] * 3 + [y_range[0]] * 6 + [y_range[1]] * 6
+        self.legend.location = quiet_corner(np.concatenate([xs, ends_x]), np.concatenate([ys, ends_y]),
+                                            x_range, y_range, width=0.42, height=0.25)
         if bounds:
             lo, hi = bounds
             self.sel.data = dict(x=[z["h_x"][lo], z["h_x"][hi]], y_h=[z["h_y"][lo], z["h_y"][hi]],
@@ -1541,6 +1643,9 @@ class StepNetPlot:
     def __init__(self, size: int = 320):
         self.size = size
         self.fig = net_figure("", size, labels=NET_LABELS_BY_COORD[COORD_SPECIMEN])
+        # room outside the circle for its end labels (−y, −x), which a small net cut off at its edges
+        self.fig.x_range.update(start=-1.22, end=1.22)
+        self.fig.y_range.update(start=-1.22, end=1.22)
         #: the net's four end labels (top, right, bottom, left), as net_figure adds them
         self.end_labels = [r for r in self.fig.center if isinstance(r, Label)]
         self.coordinates = COORD_SPECIMEN
@@ -1621,6 +1726,8 @@ class AraiDecayPlot:
     #: axis, axis label and the legend row below the frame; no toolbar, because
     #: at this size the strip costs more than the tools are worth
     CHROME_W, CHROME_H = 80, 98
+    #: about what the axes take of the width when the figure is fitted to a box (fit)
+    AXES_W = 70
 
     def __init__(self, size: int = 320, height: int = 200):
         self.fig = figure(frame_width=size, frame_height=height,
@@ -1642,24 +1749,26 @@ class AraiDecayPlot:
         self.bounds = ColumnDataSource(dict(x=[], y=[]))
         self.fig.scatter("x", "y", source=self.bounds, marker="circle", size=13, fill_color=None,
                          line_color=SEGMENT_COLOR, line_width=2)
-        legend = Legend(items=[LegendItem(label="NRM", renderers=[n]),
-                               LegendItem(label="pTRM", renderers=[t])],
-                        orientation="horizontal", location="center", border_line_color=None,
-                        background_fill_alpha=0, padding=0, spacing=10,
-                        label_text_font_size="8pt", label_text_color="#374151",
-                        glyph_height=12, glyph_width=12, label_standoff=3)
-        self.fig.add_layout(legend, "below")
+        self.legend = Legend(items=[LegendItem(label="NRM", renderers=[n]),
+                                    LegendItem(label="pTRM", renderers=[t])],
+                             orientation="horizontal", location="center", border_line_color=None,
+                             background_fill_alpha=0, padding=0, spacing=10,
+                             label_text_font_size="8pt", label_text_color="#374151",
+                             glyph_height=12, glyph_width=12, label_standoff=3)
+        legend_inside(self.fig, self.legend)
+        self.fig.axis.axis_label_text_font_size = COMPANION_AXIS_TITLE
 
     def set_size(self, size: int, height: int) -> None:
         self.fig.frame_width, self.fig.frame_height = size, height
         self.fig.width, self.fig.height = size + self.CHROME_W, height + self.CHROME_H
         _temperature_label(self.fig, size)
 
-    def fit(self, width: int, height: int, least: int = 60) -> None:
-        """Take the whole of a ``width`` x ``height`` box."""
-        size, frame_h = max(least, int(width) - self.CHROME_W), max(least, int(height) - self.CHROME_H)
-        if (size, frame_h) != (self.fig.frame_width, self.fig.frame_height):
-            self.set_size(size, frame_h)
+    def fit(self, width: int, height: int, least: int = 120) -> None:
+        """Take the whole of a ``width`` x ``height`` box, the frame whatever the axes leave of it."""
+        width, height = max(least, int(width)), max(least, int(height))
+        if (self.fig.width, self.fig.height, self.fig.frame_width) != (width, height, None):
+            self.fig.update(frame_width=None, frame_height=None, width=width, height=height)
+            _temperature_label(self.fig, width - self.AXES_W)
 
     def update(self, spec, bounds) -> None:
         if spec is None or spec.arai is None:
@@ -1677,12 +1786,17 @@ class AraiDecayPlot:
                                     y=[arai.y[lo] / scale, arai.y[hi] / scale])
         else:
             self.bounds.data = {k: [] for k in self.bounds.data}
+        # the legend where the two curves are not (their lines as well as their points)
+        xs, ys = (np.concatenate(parts) for parts in zip(_along(temps, arai.y / scale), _along(temps, arai.x / scale)))
+        self.legend.location = quiet_corner(xs, ys, padded(xs, 0.1), padded(ys, 0.1),
+                                            corners=("top_right", "bottom_left", "bottom_right", "top_left"))
 
 
 class ChecksPlot:
     """The alteration checks as differences against temperature."""
 
     CHROME_W, CHROME_H = 80, 98
+    AXES_W = 70
 
     def __init__(self, size: int = 320, height: int = 190):
         self.fig = figure(frame_width=size, frame_height=height,
@@ -1693,10 +1807,11 @@ class ChecksPlot:
         style_figure(self.fig)
         self.fig.xaxis.axis_label = "temperature (°C)"
         self.fig.yaxis.axis_label = "difference (%)"
+        self.fig.axis.axis_label_text_font_size = COMPANION_AXIS_TITLE
         _sparse_ticks(self.fig)
-        # the differences are relative to a fit's length: without one there is nothing to draw
-        self.no_fit = Label(x=0.5 * size, y=0.8 * height, x_units="screen", y_units="screen",
-                            text="", text_align="center", text_baseline="middle",
+        # the differences are relative to a fit's length: without one there is nothing to draw (placed in the
+        # data the empty plot is held at, see _show_ranges)
+        self.no_fit = Label(x=300.0, y=0.6, text="", text_align="center", text_baseline="middle",
                             text_font_size="8pt", text_color="#6b7280")
         self.fig.add_layout(self.no_fit)
         self.fig.add_layout(Span(location=0, dimension="width", line_color=NET_COLOR,
@@ -1717,23 +1832,23 @@ class ChecksPlot:
         # never drawn, but counted in the data ranges: see _show_ranges
         self.anchor = ColumnDataSource(dict(x=[], y=[]))
         self.fig.scatter("x", "y", source=self.anchor, visible=False)
-        legend = Legend(items=renderers, orientation="horizontal", location="center",
-                        border_line_color=None, background_fill_alpha=0, padding=0, spacing=10,
-                        label_text_font_size="8pt", label_text_color="#374151",
-                        glyph_height=12, glyph_width=12, label_standoff=3)
-        self.fig.add_layout(legend, "below")
+        self.legend = Legend(items=renderers, orientation="horizontal", location="center",
+                             border_line_color=None, background_fill_alpha=0, padding=0, spacing=10,
+                             label_text_font_size="8pt", label_text_color="#374151",
+                             glyph_height=12, glyph_width=12, label_standoff=3)
+        legend_inside(self.fig, self.legend)
 
     def set_size(self, size: int, height: int) -> None:
         self.fig.frame_width, self.fig.frame_height = size, height
         self.fig.width, self.fig.height = size + self.CHROME_W, height + self.CHROME_H
-        self.no_fit.x, self.no_fit.y = 0.5 * size, 0.8 * height
         _temperature_label(self.fig, size)
 
-    def fit(self, width: int, height: int, least: int = 60) -> None:
-        """Take the whole of a ``width`` x ``height`` box."""
-        size, frame_h = max(least, int(width) - self.CHROME_W), max(least, int(height) - self.CHROME_H)
-        if (size, frame_h) != (self.fig.frame_width, self.fig.frame_height):
-            self.set_size(size, frame_h)
+    def fit(self, width: int, height: int, least: int = 120) -> None:
+        """Take the whole of a ``width`` x ``height`` box, the frame whatever the axes leave of it."""
+        width, height = max(least, int(width)), max(least, int(height))
+        if (self.fig.width, self.fig.height, self.fig.frame_width) != (width, height, None):
+            self.fig.update(frame_width=None, frame_height=None, width=width, height=height)
+            _temperature_label(self.fig, width - self.AXES_W)
 
     def _show_ranges(self, shown: bool) -> None:
         """Hold the axes with an invisible pair of points while there are no checks to show.
@@ -1778,6 +1893,12 @@ class ChecksPlot:
         shown = any(len(src.data["x"]) for src in self.sources.values())
         self.no_fit.text = "" if shown else "no checks"
         self._show_ranges(shown)
+        if shown:
+            # each check is a stem from 0 to its value: the legend where no stem is
+            x = np.concatenate([np.asarray(src.data["x"], dtype=float) for src in self.sources.values()])
+            y = np.concatenate([np.asarray(src.data["y"], dtype=float) for src in self.sources.values()])
+            xs, ys = np.concatenate([x, x, x]), np.concatenate([y, 0.5 * y, 0.0 * y])
+            self.legend.location = quiet_corner(xs, ys, padded(xs, 0.1), padded(ys, 0.1))
 
 
 class IntensityGroupPlot:
