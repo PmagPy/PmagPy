@@ -16299,7 +16299,7 @@ def sio(mag_file, dir_path=".", input_dir_path="",
 
 def s_magic(sfile, anisfile="specimens.txt", dir_path=".", atype="AMS",
             coord_type="s", sigma=False, samp_con="1", specnum=0,
-            location="unknown", spec="unknown", sitename="unknown",
+            location="unknown", spec="unknown", sitename="",
             user="", data_model_num=3, name_in_file=False, input_dir_path=""):
     """
     converts .s format data to measurements  format.
@@ -16326,9 +16326,14 @@ def s_magic(sfile, anisfile="specimens.txt", dir_path=".", atype="AMS",
     location : str
         location name, default "unknown"
     spec : str
-        specimen name, default "unknown"
+        specimen name of lines without one (name_in_file False), default
+        "unknown". When the file has more than one such line, each is a
+        specimen of its own, named spec_1, spec_2 ... in the order of the
+        lines (with a warning); their sample and site are read from spec
     sitename : str
-        site name, default "unknown"
+        site of every specimen of the file; when given, it is used in place of
+        the site read from the sample names with samp_con. Default "": the site
+        is read with samp_con
     user : str
         user name, default ""
     data_model_num : int
@@ -16420,8 +16425,16 @@ def s_magic(sfile, anisfile="specimens.txt", dir_path=".", atype="AMS",
         return False, "No such file: {}".format(sfile)
     AnisRecs = []
     citation = "This study"
+    lines = [line for line in lines if line.split()]
+    # lines without names: each tensor is a specimen of its own, numbered after the name given
+    numbered = not name_in_file and len(lines) > 1
+    base = spec
+    if numbered:
+        print("-W- {}: the {} lines have no specimen names; they are named {}_1 to {}_{} in their order, "
+              "with the sample and site of {}".format(os.path.basename(sfile), len(lines), base, base, len(lines),
+                                                      base))
     # read in data
-    for line in lines:
+    for number, line in enumerate(lines, 1):
         AnisRec = {}
         rec = line.split()
         if name_in_file:
@@ -16429,6 +16442,7 @@ def s_magic(sfile, anisfile="specimens.txt", dir_path=".", atype="AMS",
             spec = rec[0]
         else:
             k = 0
+            spec = "{}_{}".format(base, number) if numbered else base
         trace = float(rec[k])+float(rec[k+1])+float(rec[k+2])
         s1 = '%10.9e' % (float(rec[k]) / trace)
         s2 = '%10.9e' % (float(rec[k+1]) / trace)
@@ -16438,19 +16452,24 @@ def s_magic(sfile, anisfile="specimens.txt", dir_path=".", atype="AMS",
         s6 = '%10.9e' % (float(rec[k+5]) / trace)
         AnisRec[citation_col] = citation
         AnisRec[specimen_col] = spec
+        name = spec if name_in_file else base
         if specnum != 0:
-            AnisRec[sample_col] = spec[:specnum]
+            AnisRec[sample_col] = name[:specnum]
         else:
-            AnisRec[sample_col] = spec
+            AnisRec[sample_col] = name
         # if samp_con == "6":
         #    for samp in Samps:
         #        if samp['er_sample_name'] == AnisRec["er_sample_name"]:
         #            sitename = samp['er_site_name']
         #            location = samp['er_location_name']
-        if samp_con != "":
-            sitename = pmag.parse_site(AnisRec[sample_col], samp_con, Z)
+        if sitename:
+            site = sitename
+        elif samp_con != "":
+            site = pmag.parse_site(AnisRec[sample_col], samp_con, Z)
+        else:
+            site = "unknown"
         AnisRec[loc_col] = location
-        AnisRec[site_col] = sitename
+        AnisRec[site_col] = site
         AnisRec[analyst_col] = user
         if atype == 'AMS':
             AnisRec[aniso_type_col] = "AMS"
