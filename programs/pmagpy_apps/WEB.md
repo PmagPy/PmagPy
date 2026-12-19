@@ -95,3 +95,21 @@ and publishes it when its *publish* workflow is started.
   takes from PyPI, in `build_web_convert.py`. Panel decides which Pyodide
   and Bokeh go with it, and what comes from PyPI is held there; change them
   together and run the check.
+* **The other applications keep copies.** Directions, Intensity, Rock Magnetism
+  and Anisotropy work on the folder itself in Chrome and Edge. In Firefox and
+  Safari they work on a copy in the site's storage in the browser
+  (`studies/<folder>-<fingerprint of its files>`, described in `study_info/`),
+  so two folders of one name are two copies, and a folder whose files changed
+  is not opened as its earlier copy without asking whether to open that copy,
+  replace it or keep both. "Stored copies", on each application's first page,
+  lists the copies (and Convert's handoffs and the example studies) and deletes
+  them (`setup_scripts/build_web_app.py`).
+* **When the storage is full** the page says so at the top and the header stops
+  saying the study is saved, until the page is reloaded; the Study (.zip) in
+  the header still downloads everything, folders included (figures, the files
+  Show code reads, the backups of replaced tables).
+* **When Python cannot be downloaded** (a network that blocks the CDNs) the page
+  says so at once, or after two minutes without progress, instead of spinning
+  (`PAGE_COMMON` in `build_web_convert.py`, which also puts the changes Python
+  makes in one turn into one patch for the page: Safari took about 10 ms for
+  each patch it applied).
