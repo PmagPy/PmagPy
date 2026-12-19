@@ -480,6 +480,197 @@ class LeaveGuard(JSComponent):
     """
 
 
+class LabelClicks(JSComponent):
+    """Invisible component that makes a check box's text toggle it, as a ``<label>`` would.
+
+    Bokeh draws a ``Checkbox`` as an ``<input>`` and a ``<div>`` beside it, not
+    a label: a click on the words did nothing, only the 13-px box answered.
+    One listener on the page forwards a click on the words to their box (and
+    gives them the hand pointer). The shell's ``Workspace`` mounts one per page.
+    """
+
+    _esm = """
+    // module scope: one pair of listeners however often the component is drawn
+    let installed = false;
+    const boxOf = (e) => {
+      const t = e.composedPath ? e.composedPath()[0] : e.target;
+      if (!(t instanceof Element) || !t.classList.contains('bk-label')) return null;
+      const root = t.getRootNode(), host = root && root.host;
+      if (!host || !host.classList.contains('bk-Checkbox')) return null;
+      const box = root.querySelector('input[type="checkbox"]');
+      return box ? [t, box] : null;
+    };
+    export function render() {
+      if (!installed) {
+        installed = true;
+        document.addEventListener('click', (e) => {
+          const found = boxOf(e);
+          if (found && !found[1].disabled) found[1].click();
+        });
+        document.addEventListener('mouseover', (e) => {
+          const found = boxOf(e);
+          if (found) { found[0].style.cursor = found[1].disabled ? '' : 'pointer'; found[0].style.userSelect = 'none'; }
+        });
+      }
+      return document.createElement('span');
+    }
+    """
+
+
+class PlotRoom(JSComponent):
+    """Invisible marker that measures the room the window leaves for the plots under it.
+
+    Put it in a column directly above a block of figures. It reports its own
+    width (the pane's, less any margins) and, as height, what is left of the
+    window below it after ``room_below`` pixels have been kept for whatever
+    follows the plots; never less than ``least_height``. Both are reported
+    again when the window or the pane changes size (the side column's handle,
+    a tab coming into view), a short moment after the change settles.
+
+    The application sizes its figures from them in Python, so that a figure
+    bound to an aspect (a net, a hysteresis loop) can stay square while a
+    curve against temperature takes the whole width; see :func:`fit_square`
+    and :func:`fit_grid`. Use :meth:`on_size` to be called with the room.
+    """
+
+    width_px = param.Integer(default=0, doc="the width of the pane at the marker (reported by the browser)")
+    height_px = param.Integer(default=0, doc="the window height left under the marker (reported by the browser)")
+    room_below = param.Integer(default=0, doc="window height to keep under the plots for what follows them")
+    least_height = param.Integer(default=260, doc="the smallest height reported, however short the window")
+
+    _esm = """
+    export function render({ model, el }) {
+      const mark = document.createElement('div');
+      mark.style.cssText = 'width:100%;height:0';
+      // the marker's top on the page as if nothing were scrolled: the panes scroll on their own,
+      // and the room is the window's, not what happens to be in view
+      const top = () => {
+        let y = mark.getBoundingClientRect().top, n = mark;
+        while (n) { if (n.scrollTop) y += n.scrollTop; n = n.parentNode || n.host; }
+        return y;
+      };
+      let timer = null;
+      const report = () => {
+        const w = Math.round(mark.getBoundingClientRect().width);
+        if (w <= 0) return;                                  // a tab not on show has no size
+        const h = Math.max(model.least_height, Math.round(window.innerHeight - top() - model.room_below));
+        if (w !== model.width_px) model.width_px = w;
+        if (h !== model.height_px) model.height_px = h;
+      };
+      const later = () => { clearTimeout(timer); timer = setTimeout(report, model.width_px ? 150 : 0); };
+      const observer = new ResizeObserver(later);
+      observer.observe(mark);
+      window.addEventListener('resize', later);
+      model.on(['room_below', 'least_height'], later);
+      model.on('remove', () => { observer.disconnect(); window.removeEventListener('resize', later); });
+      requestAnimationFrame(later);
+      return mark;
+    }
+    """
+
+    def __init__(self, **params):
+        params.setdefault("height", 0)
+        params.setdefault("margin", 0)
+        params.setdefault("sizing_mode", "stretch_width")
+        super().__init__(**params)
+
+    def on_size(self, callback: Callable[[int, int], object]) -> None:
+        """Call ``callback(width, height)`` whenever the room changes, its changes landed in one layout pass."""
+        def changed(*events):
+            if self.width_px > 0 and self.height_px > 0:
+                with LayoutHold.batch():
+                    callback(self.width_px, self.height_px)
+        self.param.watch(changed, ["width_px", "height_px"])
+
+    @property
+    def size(self) -> tuple:
+        """``(width, height)`` last reported; ``(0, 0)`` before the browser has measured."""
+        return self.width_px, self.height_px
+
+
+def fit_square(width: int, height: int, least: int = 220, most: int = 4000) -> int:
+    """The side of the largest square that fits ``width`` × ``height``, within ``least`` and ``most``."""
+    return int(max(least, min(most, width, height)))
+
+
+def fit_grid(width: int, height: int, rows: int, cols: int, *, toolbar: int = 0, least_width: int = 200,
+             least_height: int = 150, square: bool = False) -> tuple:
+    """The ``(width, height)`` of each figure of a ``rows`` × ``cols`` grid that fills ``width`` × ``height``.
+
+    Args:
+        toolbar: room taken by a grid's shared toolbar (beside or above the figures).
+        least_width, least_height: no figure is made smaller than this; the pane scrolls instead.
+        square: give every figure the same width and height (the smaller of the two).
+    """
+    w = max(least_width, (width - toolbar) // max(cols, 1))
+    h = max(least_height, (height - toolbar) // max(rows, 1))
+    if square:
+        w = h = min(w, h)
+    return int(w), int(h)
+
+
+def size_bokeh(fig, width: int, height: int) -> None:
+    """Give a Bokeh figure (or any layout model with a fixed size) this outer size, only where it changes."""
+    if getattr(fig, "sizing_mode", None) not in (None, "fixed"):
+        fig.sizing_mode = "fixed"
+    if fig.width != width:
+        fig.width = int(width)
+    if fig.height != height:
+        fig.height = int(height)
+
+
+#: the room a Bokeh grid's shared toolbar takes beside or above its figures
+GRID_TOOLBAR = 32
+
+
+def fit_bokeh_grid(grid, width: int, height: int, *, least_width: int = 220, least_height: int = 160,
+                   max_aspect: Optional[float] = None, square: bool = False) -> tuple:
+    """Size the figures of a Bokeh ``GridPlot`` so that the grid fills ``width`` × ``height``.
+
+    Each figure gets an equal share (a figure spanning rows or columns, its
+    span's); none is made smaller than ``least_width`` × ``least_height``.
+
+    Args:
+        max_aspect: at most this height per unit of width for each figure (a
+            curve against temperature need not be taller than it is wide).
+        square: every figure as tall as it is wide.
+    Returns:
+        ``(width, height)`` of one cell.
+    """
+    cells = list(grid.children)
+    span = lambda c: (c[3] if len(c) > 3 else 1, c[4] if len(c) > 4 else 1)
+    rows = max(c[1] + span(c)[0] for c in cells)
+    cols = max(c[2] + span(c)[1] for c in cells)
+    location = getattr(grid, "toolbar_location", None)
+    beside = GRID_TOOLBAR if location in ("left", "right") else 0
+    above = GRID_TOOLBAR if location in ("above", "below") else 0
+    cell_w, cell_h = fit_grid(width - beside, height - above, rows, cols, least_width=least_width,
+                              least_height=least_height, square=square)
+    if max_aspect:
+        cell_h = max(least_height, min(cell_h, int(cell_w * max_aspect)))
+    if getattr(grid, "sizing_mode", None) not in (None, "fixed"):
+        grid.sizing_mode = "fixed"
+    for c in cells:
+        n_rows, n_cols = span(c)
+        size_bokeh(c[0], cell_w * n_cols, cell_h * n_rows)
+    return cell_w, cell_h
+
+
+def fit_matplotlib(pane, fig, width: int, height: int) -> None:
+    """Draw a Matplotlib figure in ``pane`` at ``width`` × ``height`` pixels (its layout redone for that size)."""
+    dpi = pane.dpi or fig.dpi or 100
+    fig.set_size_inches(max(width, 200) / dpi, max(height, 150) / dpi)
+    try:
+        fig.tight_layout()
+    except (ValueError, RuntimeError):        # a figure tight_layout cannot place keeps its own layout
+        pass
+    pane.param.update(width=int(width), height=int(height), sizing_mode="fixed")
+    if pane.object is fig:
+        pane.param.trigger("object")
+    else:
+        pane.object = fig
+
+
 FOLD_CSS = """
 :host(.card) { border:1px solid #dfe3e8; border-radius:8px; box-shadow:none; background:#fff; padding-bottom:6px }
 .card-header { background:transparent !important; border:0; padding:8px 10px; justify-content:flex-start }

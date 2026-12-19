@@ -30,7 +30,7 @@ from pmagpy import pmagplotlib_interactive as pmagplotlib_i
 from pmagpy_panel import code
 from pmagpy_panel.chooser import DirectoryChooser
 from pmagpy_panel.results import TableSave
-from pmagpy_panel.theme import MUTED_STYLE, SECTION_STYLE, kpi
+from pmagpy_panel.theme import CHOICE, MUTED_STYLE, SECTION_STYLE, kpi
 from pmagpy_panel.widgets import LayoutHold
 from .session import ALL, APP, LEVELS, RECENT_FILE, Session, as_session, env
 
@@ -140,7 +140,7 @@ class SelectionView:
         # side by side in the side column's starting width (app.SIDE_WIDTH), one over the other when it is narrower
         self.level = pn.widgets.Select(name="Group by", options=list(LEVELS), value=session.level, width=100)
         self.group = pn.widgets.Select(name="Group", options=[ALL], value=ALL, width=140)
-        self.coordinates = pn.widgets.RadioButtonGroup(name="Coordinates", options=[], button_type="default",
+        self.coordinates = pn.widgets.RadioButtonGroup(name="Coordinates", options=[], **CHOICE,
                                                        button_style="outline", sizing_mode="stretch_width")
         self.aniso_type = pn.widgets.Select(name="Anisotropy type", options=[""], value="", width=130, visible=False)
         self.note = pn.pane.HTML("", sizing_mode="stretch_width")

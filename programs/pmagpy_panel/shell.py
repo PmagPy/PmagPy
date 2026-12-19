@@ -29,7 +29,7 @@ import panel as pn
 
 from . import FAMILY_COLOR, AppInfo, runtime, text_on
 from .theme import ACCENT, MUTED_STYLE, RAW_CSS, asset_data_uri
-from .widgets import LayoutHold, Splitter
+from .widgets import LabelClicks, LayoutHold, Splitter
 
 SIDE_WIDTH = 450       # default width of the side column
 HANDLE_WIDTH = 14      # the drag handle between the side column and the main pane
@@ -243,9 +243,10 @@ class Workspace:
         # the widest row): without it the pane cannot give width back when the side column
         # is dragged wider, and it would grow over the column instead. The left padding
         # keeps text set flush left clear of the drag handle
-        # the layout hold is invisible; it sits here, after the body, so that every page has
-        # one mounted and the body stays the pane's first object
-        self.main_area = pn.Column(body.main, LayoutHold.of_session(), sizing_mode="stretch_both",
+        # the layout hold and the check boxes' label clicks are invisible; they sit here, after the body,
+        # so that every page has them mounted and the body stays the pane's first object
+        self.main_area = pn.Column(body.main, LayoutHold.of_session(), LabelClicks(width=0, height=0, margin=0),
+                                   sizing_mode="stretch_both",
                                    styles={"overflow-y": "auto", "overflow-x": "auto", "min-width": "0",
                                            "max-height": f"calc(100vh - {HEADER_HEIGHT + 8}px)",
                                            "padding-left": "8px" if self.side_area is not None else "0"})
