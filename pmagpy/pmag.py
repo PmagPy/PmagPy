@@ -9759,8 +9759,10 @@ def aniso_axis_ellipses(pars):
     Returns
     -------
     {'v1': (eta, eta_dec, eta_inc, zeta, zeta_dec, zeta_inc), 'v2': ..., 'v3': ...}
-    in degrees; for dohext's, zeta is the semi-angle toward the next
-    eigenvector in V1 -> V2 -> V3 -> V1 order and eta toward the other
+    in degrees; for dohext's, eta is the semi-angle toward the other
+    eigenvector of lower index and zeta toward the higher (V1: e12 toward V2,
+    e13 toward V3; V2: e12 toward V1, e23 toward V3; V3: e13 toward V1, e23
+    toward V2), the order of the site means ipmag.aniso_magic wrote to MagIC
     """
     out = {}
     if 'v1_zeta' in pars:
@@ -9768,8 +9770,8 @@ def aniso_axis_ellipses(pars):
             out[v] = tuple(float(np.real(pars['{}_{}'.format(v, k)]))
                            for k in ('eta', 'eta_dec', 'eta_inc', 'zeta', 'zeta_dec', 'zeta_inc'))
         return out
-    pairs = {'v1': (('e13', 'v3'), ('e12', 'v2')), 'v2': (('e12', 'v1'), ('e23', 'v3')),
-             'v3': (('e23', 'v2'), ('e13', 'v1'))}
+    pairs = {'v1': (('e12', 'v2'), ('e13', 'v3')), 'v2': (('e12', 'v1'), ('e23', 'v3')),
+             'v3': (('e13', 'v1'), ('e23', 'v2'))}
     for v, ((eta, eta_axis), (zeta, zeta_axis)) in pairs.items():
         out[v] = tuple(float(np.real(x)) for x in (pars[eta], pars[eta_axis + '_dec'], pars[eta_axis + '_inc'],
                                                    pars[zeta], pars[zeta_axis + '_dec'], pars[zeta_axis + '_inc']))
@@ -9832,8 +9834,8 @@ def aniso_parse_v(cell):
                           'zeta_dec': values[3], 'zeta_inc': values[4], 'zeta': values[5]}
     elif len(rest) == 6:
         values = [number(p) for p in rest]
-        out['ellipse'] = {'type': 'k15', 'zeta_dec': values[0], 'zeta_inc': values[1], 'zeta': values[2],
-                          'eta_dec': values[3], 'eta_inc': values[4], 'eta': values[5]}
+        out['ellipse'] = {'type': 'k15', 'eta_dec': values[0], 'eta_inc': values[1], 'eta': values[2],
+                          'zeta_dec': values[3], 'zeta_inc': values[4], 'zeta': values[5]}
     return out
 
 

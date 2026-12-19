@@ -307,8 +307,8 @@ class TestMeanRecord:
                         "(sbar sigma, as aniso_magic); aniso_v1-3 hold the Hext ellipses")
         assert record["aniso_n_specimens"] == 5 and "aniso_n_samples" not in record
         v1 = pmag.aniso_parse_v(record["aniso_v1"])["ellipse"]
-        assert v1["type"] == "eta/zeta" and v1["zeta"] == pytest.approx(stats["hext"]["e12"], abs=0.005)
-        assert v1["eta"] == pytest.approx(stats["hext"]["e13"], abs=0.005)
+        assert v1["type"] == "eta/zeta" and v1["eta"] == pytest.approx(stats["hext"]["e12"], abs=0.005)
+        assert v1["zeta"] == pytest.approx(stats["hext"]["e13"], abs=0.005)
         assert detail["n_specimens"] == 5 and detail["nf"] == stats["nf"] and detail["hext"]["ellipse"] == "dispersion"
         np.testing.assert_allclose(detail["s"], stats["s"], atol=1e-8)
         assert detail["hext"]["F_crit"] == float(stats["hext"]["F_crit"]) and "bootstrap" not in detail
@@ -833,7 +833,7 @@ class TestJelinekStatisticsAndCells:
                                 'zeta_dec': 200., 'zeta_inc': 70., 'zeta': 12.5}
         assert pmag.aniso_parse_v('0.3:1:2')['ellipse'] is None
         legacy = pmag.aniso_parse_v('0.34:10:20:100:0:4.5:200:70:6.5')            # the k15 converter's
-        assert legacy['ellipse']['zeta'] == 4.5 and legacy['ellipse']['eta_dec'] == 200
+        assert legacy['ellipse']['eta'] == 4.5 and legacy['ellipse']['zeta_dec'] == 200
         with pytest.raises(ValueError):
             pmag.aniso_parse_v('')
 
