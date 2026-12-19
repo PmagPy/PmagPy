@@ -68,12 +68,15 @@ def _cell(value) -> str:
     return str(value).strip()
 
 
+def _key(value) -> str:
+    """A cell as it is compared: a number to 12 significant figures, text stripped, every blank as ''."""
+    number = pd.to_numeric(pd.Series([value]), errors="coerce").iloc[0]
+    return f"{float(number):.12g}" if pd.notna(number) else _cell(value)
+
+
 def _same(a, b) -> bool:
     """Whether two cells hold the same value (numbers to 12 significant figures, every blank alike)."""
-    x, y = (pd.to_numeric(pd.Series([v]), errors="coerce").iloc[0] for v in (a, b))
-    if pd.notna(x) and pd.notna(y):
-        return f"{float(x):.12g}" == f"{float(y):.12g}"
-    return _cell(a) == _cell(b)
+    return _key(a) == _key(b)
 
 
 @dataclass
@@ -109,14 +112,25 @@ class SavePlan:
         return [c for c in self.changes if not c.own and c.old]
 
 
+def _keys(frame: pd.DataFrame, columns: list) -> pd.DataFrame:
+    """Every cell of ``columns`` as it is compared (:func:`_key`), a column at a time; a missing column is blank."""
+    keys = {}
+    for c in columns:
+        values = frame[c] if c in frame.columns else pd.Series(np.nan, index=frame.index)
+        numbers = pd.to_numeric(values, errors="coerce")
+        text = values.astype(object).where(values.notna(), "").astype(str).str.strip()
+        keys[c] = text.where(numbers.isna(), numbers.map(lambda x: f"{x:.12g}"))
+    return pd.DataFrame(keys, index=frame.index, columns=columns)
+
+
 def plan_save(before: pd.DataFrame, update, app_id: str) -> SavePlan:
     """Run ``update`` (a writer of the table) on a copy of ``before`` and say what it would change.
 
     A stored value is replaced when a non-blank cell of a row of ``before``
     other than the bookkeeping columns (software, description, method codes)
-    differs after the writer ran; a row the writer drops is removed. Rows of
-    ``before`` are told apart by their position, which a hidden column carries
-    through the writer.
+    differs after the writer ran; a row the writer drops is removed, unless it
+    adds the same row again. Rows of ``before`` are told apart by their
+    position, which a hidden column carries through the writer.
     """
     before = before.reset_index(drop=True)
     marked = before.assign(**{ROW_MARK: np.arange(len(before))})
@@ -125,54 +139,65 @@ def plan_save(before: pd.DataFrame, update, app_id: str) -> SavePlan:
         pd.Series(np.nan, index=after.index)
     own = written_by(before, app_id)
     columns = [c for c in before.columns if c not in BOOKKEEPING]
-    changes = []
-    kept = set()
+    columns += [c for c in after.columns if c not in before.columns and c not in BOOKKEEPING]
+    before_keys, after_keys = _keys(before, columns), _keys(after, columns)
 
     def describe(i: int) -> tuple:
         row = before.iloc[i]
         name = " · ".join(_cell(row.get(c)) for c in ("specimen", "experiments") if _cell(row.get(c)))
         return name, bool(own.iloc[i]), _cell(row.get("citations")), _cell(row.get("software_packages"))
 
-    for j, i in positions.items():
-        if pd.isna(i):
-            continue
-        i = int(i)
-        kept.add(i)
+    def value(frame: pd.DataFrame, k: int, c: str):
+        return frame.at[k, c] if c in frame.columns else np.nan
+
+    changes = []
+    in_place = positions.dropna().astype(int)
+    stored = before_keys.loc[in_place.to_numpy()].to_numpy()
+    written = after_keys.loc[in_place.index].to_numpy()
+    differs = stored != written
+    for r in np.flatnonzero(differs.any(axis=1)):
+        j, i = in_place.index[r], int(in_place.iloc[r])
         old, new, filled = {}, {}, {}
-        for c in [*columns, *(c for c in after.columns if c not in before.columns and c not in BOOKKEEPING)]:
-            stored = before.iat[i, before.columns.get_loc(c)] if c in before.columns else np.nan
-            written = after.at[j, c] if c in after.columns else np.nan
-            if _cell(stored) == "":
-                if _cell(written) != "":
-                    filled[c] = written
-            elif not _same(stored, written):
-                old[c], new[c] = stored, written
-        if old or filled:
-            changes.append(StoredChange(i, *describe(i)[:1], old, new, filled, *describe(i)[1:]))
-    for i in range(len(before)):
-        if i not in kept:
-            old = {c: before.iat[i, before.columns.get_loc(c)] for c in columns
-                   if _cell(before.iat[i, before.columns.get_loc(c)]) != ""
-                   and c not in ("specimen", "sample", "experiments", "citations")}
-            changes.append(StoredChange(i, *describe(i)[:1], old, {}, {}, *describe(i)[1:], removed=True))
+        for k in np.flatnonzero(differs[r]):
+            c = columns[k]
+            if stored[r, k] == "":
+                filled[c] = value(after, j, c)
+            else:
+                old[c], new[c] = value(before, i, c), value(after, j, c)
+        changes.append(StoredChange(i, *describe(i)[:1], old, new, filled, *describe(i)[1:]))
+    # a row the writer removes and adds again as it was (a component of an unmixing fit saved again) is unchanged
+    added = list(positions.index[positions.isna()])
+    removed = sorted(set(range(len(before))) - set(in_place))
+    readded = {}
+    for j in added:
+        readded.setdefault(tuple(after_keys.loc[j]), []).append(j)
+    for i in removed:
+        same = readded.get(tuple(before_keys.loc[i]))
+        if same:
+            added.remove(same.pop())
+            continue
+        old = {c: before.at[i, c] for c in columns if c in before.columns and before_keys.at[i, c] != ""
+               and c not in ("specimen", "sample", "experiments", "citations")}
+        changes.append(StoredChange(i, *describe(i)[:1], old, {}, {}, *describe(i)[1:], removed=True))
     # rows the save leaves that hold the kind of result the added rows hold, for the same specimen (a Verwey
     # temperature that another program stored without naming the experiment, say)
     beside = []
     touched = {c.position for c in changes}
-    for j in positions.index[positions.isna()]:
-        new_row = after.loc[j]
-        kind = [c for c in after.columns if c not in BOOKKEEPING | IDENTITY and _cell(new_row.get(c)) != ""
-                and c in before.columns and c != "critical_temp_type"]
+    for j in added:
+        kind = [c for c in columns if c in before.columns and c not in IDENTITY and c != "critical_temp_type"
+                and after_keys.at[j, c] != ""]
         if not kind or "specimen" not in before.columns:
             continue
-        for i in np.flatnonzero((before["specimen"].astype(str) == str(new_row.get("specimen"))).to_numpy()):
+        same_type = _keys(before, ["critical_temp_type"])["critical_temp_type"] == \
+            _keys(after.loc[[j]], ["critical_temp_type"]).iat[0, 0]
+        for i in np.flatnonzero(((before["specimen"].astype(str) == str(after.at[j, "specimen"])) & same_type).to_numpy()):
             if i in touched or i in {b.position for b in beside}:
                 continue
-            row = before.iloc[i]
-            held = {c: row[c] for c in kind if _cell(row[c]) != "" and not _same(row[c], new_row[c])}
-            if held and _cell(row.get("critical_temp_type")) == _cell(new_row.get("critical_temp_type")):
+            held = {c: before.at[i, c] for c in kind
+                    if before_keys.at[i, c] != "" and before_keys.at[i, c] != after_keys.at[j, c]}
+            if held:
                 beside.append(StoredChange(i, *describe(i)[:1], held, {}, {}, *describe(i)[1:]))
-    return SavePlan(added=int(positions.isna().sum()), changes=changes, beside=beside)
+    return SavePlan(added=len(added), changes=changes, beside=beside)
 
 
 def _values(values: dict) -> str:
