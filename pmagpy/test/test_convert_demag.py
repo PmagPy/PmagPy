@@ -1264,6 +1264,59 @@ class TestLivdb:
             specimens = read_table(os.path.join(out, 'specimens.txt')).set_index('specimen')
             assert specimens.loc[specimen, 'volume'] == pytest.approx(volume)
 
+    @staticmethod
+    def izzi_file(path, experiment, microwave=False, af=0):
+        """
+        one IZZI specimen: NRM, then 100 IZ and 200 ZI, in a 30 uT field along -z, heated
+        (TH column) or by microwaves (Microwave Power and Step Number), with an AF peak field
+        given with every heating line
+        """
+        lines = ['SYN01A ,99,999,0,0,0,0,0,0,0,{},Someone,2G,Oven,,20130828,DB,10.0,2500'.format(experiment)]
+        steps = [(0, 'NRM', 0), (100, 'I', 30), (100, 'Z', 0), (200, 'Z', 0), (200, 'I', 30)]
+        for i, (temp, kind, field) in enumerate(steps):
+            power, number = (50 if temp else 0, temp // 100) if microwave else (0, temp)
+            lines.append('{},{},{},{},0,{},25,{},0,{},01-15-2014,10:0{}:00,,{},{},0,0,0,0,0,{},{}'.format(
+                number, power, 5 if power else 0, 100.0 - 20 * i, -10.0 * (kind == 'I'), field,
+                -90 if field else 0, i, number, kind, af if temp else 0, 0 if microwave else temp))
+        lines.append('END')
+        path.write_text('\n'.join(lines) + '\n')
+
+    @pytest.mark.parametrize('experiment, microwave, expected', [
+        ('IZZI+', False, 'TH-PI-IZZI+'), ('IZZI+', True, 'MW-PI-IZZI+'), ('THAF-PI-IZZI+', False, 'TH-PI-IZZI+'),
+        ('TH-IZZI+', False, 'TH-PI-IZZI+')])
+    def test_protocol_types_read_with_the_heating_of_their_lines(self, run, tmp_path, experiment, microwave,
+                                                                   expected):
+        """
+        a protocol named without its heating (Lloyd et al., 2026: 'IZZI+', 'THAF-PI-IZZI+') is read
+        with the heating its lines give: peak temperatures (thermal) or microwave powers
+        """
+        self.izzi_file(tmp_path / 'syn.csv', experiment, microwave)
+        out = run('livdb_type', lambda out: convert.livdb(str(tmp_path), output_dir_path=out))
+        meas = read_table(os.path.join(out, 'measurements.txt'))
+        protocols = {'TH-PI-IZZI+': 'LP-PI-TRM:LP-PI-BT-IZZI:LP-PI-ALT-PTRM',
+                     'MW-PI-IZZI+': 'LP-PI-M:LP-PI-BT-IZZI:LP-PI-ALT-PMRM'}[expected]
+        steps = ['LT-M-I', 'LT-M-Z', 'LT-M-Z', 'LT-M-I'] if microwave else ['LT-T-I', 'LT-T-Z', 'LT-T-Z', 'LT-T-I']
+        assert [code.split(':')[0] for code in meas['method_codes']] == ['LT-NO'] + steps
+        assert all(code.endswith(protocols) for code in meas['method_codes'])
+
+    @pytest.mark.parametrize('experiment, why', [('1/0/1900', 'a date'), ('0', 'no experiment type')])
+    def test_headers_without_a_protocol_are_left_out_and_said(self, tmp_path, experiment, why, capsys):
+        self.izzi_file(tmp_path / 'syn.csv', experiment)
+        ok, message = convert.livdb(str(tmp_path), output_dir_path=str(tmp_path))
+        assert not ok
+        printed = capsys.readouterr().out
+        assert "1 specimen(s) left out, 5 measurements: experiment type '{}' is {}".format(experiment, why) in printed
+
+    def test_af_field_given_with_every_heating_step(self, run, tmp_path):
+        """an AF peak field written on every heating line is kept in the description, not as a treatment"""
+        self.izzi_file(tmp_path / 'syn.csv', 'TH-PI-IZZI+', af=50)
+        out = run('livdb_af', lambda out: convert.livdb(str(tmp_path), output_dir_path=out))
+        meas = read_table(os.path.join(out, 'measurements.txt'))
+        assert (meas['treat_ac_field'].fillna(0) == 0).all()
+        assert [code.split(':')[0] for code in meas['method_codes']][:2] == ['LT-NO', 'LT-T-I']
+        assert meas['description'].iloc[1:].str.contains('AF peak field given with this heating step in the '
+                                                         'file: 50 mT').all()
+
     @pytest.mark.parametrize('experiment, af_column, th_column, field, code', [
         ('AF-D', ['0', '10', '20'], ['999', '999', '999'], 'treat_ac_field', 'LT-AF-Z:LP-DIR-AF'),
         ('TH-D', ['999', '999', '999'], ['0', '100', '200'], 'treat_temp', 'LT-T-Z:LP-DIR-T')])
