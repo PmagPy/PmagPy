@@ -9,6 +9,13 @@ from pmagpy_panel import datasets, runtime, shell
 from pmagpy_panel.theme import TABS_CSS
 from pmagpy_panel.widgets import FOLD_CSS
 
+#: the six tabs on one row beside the side column of a 1024-px window
+TABS_NARROW_CSS = """
+@media (max-width: 1100px) {
+    :host .bk-header .bk-tab { padding: 0 6px !important; font-size: 0.72rem !important; }
+}
+"""
+
 #: the folded notice: the notice's own colours, one line high
 NOTICE_FOLD_CSS = """
 :host(.card) { border:0; border-left:4px solid #e9a800; border-radius:0; background:rgba(233, 168, 0, 0.08);
@@ -99,7 +106,7 @@ def build_body(session: Session) -> shell.Body:
                            ("Corrections", corrections.panel()),
                            ("Groups", groups.panel()),
                            ("Export", export.panel()),
-                           stylesheets=[TABS_CSS])
+                           stylesheets=[TABS_CSS, TABS_NARROW_CSS])
     lazy = {1: interps, 2: criteria, 3: corrections, 4: groups, 5: export}
     for index, view in lazy.items():
         view.set_active(index == tabs.active)

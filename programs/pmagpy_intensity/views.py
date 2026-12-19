@@ -30,14 +30,13 @@ from pmagpy_panel import code, runtime
 from pmagpy_panel.autosave import COPY_REPLACED, WorkingCopyReplaced
 from pmagpy_panel.chooser import DirectoryChooser, shorten
 from pmagpy_panel.export_plan import ExportQuestions, StoredDifferences
-from pmagpy_panel.widgets import HeightSplitter, LayoutHold
+from pmagpy_panel.widgets import HeightSplitter, LayoutHold, PlotRoom
 from pmagpy_panel.theme import (ACCENT, BUTTON_GROUP_CSS, CHECKBOX_CSS, INPUT_CSS, KPI_ITEM,
                                 MUTED_STYLE, SECTION_STYLE, STATS_TABLE_CSS, TABLE_ROW_CSS, kpi)
 from pmagpy import pmagplotlib_interactive as pmagplotlib_i
 from pmagpy.pmagplotlib_interactive import (AraiDecayPlot, AraiPlot, ChecksPlot, CoolingRatePlot,
                                             IntensityGroupPlot, NltPlot, SpecimenZijderveldPlot, StepNetPlot)
 from . import APP_NAME, scripts
-from .keys import PaneProbe
 from .session import AUTOSAVE_NAME, LEGACY_REDO_NAMES, RECENT_FILE, REDO_NAME, SESSION_NAME, Session, env
 
 #: The four companion figures are a 2 x 2 block beside the Arai plot, and a
@@ -516,8 +515,10 @@ class SpecimenView:
                                         px_per_value=tall, width_per_value=wide)
         self.plot_size.param.watch(self._on_plot_size, "value")
         # the block is fitted to the pane and the window until the analyst drags the handle
-        self.probe = PaneProbe(self._on_measure)
-        self.steps_probe = PaneProbe(self._on_steps_measure)
+        self.probe = PlotRoom(room_below=self.BELOW_FIGURES, least_height=200)
+        self.probe.on_size(self._on_room)
+        self.steps_probe = PlotRoom(room_below=16, least_height=200)
+        self.steps_probe.on_size(self._on_steps_room)
         self._room = None
         self._fitted = None
         self._chosen = False                # True once the analyst has set the size with the handle
@@ -533,8 +534,8 @@ class SpecimenView:
     MIN_FRAME, MAX_FRAME = 240, 1200
 
     # ----- sizing -----------------------------------------------------------
-    def _on_measure(self, width: int, top: int, window_height: int) -> None:
-        self._room = (width, top, window_height)
+    def _on_room(self, width: int, height: int) -> None:
+        self._room = (width, height)
         self._fit()
 
     def best_frame(self, width: int, height: int) -> int:
@@ -560,15 +561,14 @@ class SpecimenView:
     def _fit(self) -> None:
         if self._room is None or self._chosen:
             return
-        width, top, window_height = self._room
-        frame = self.best_frame(width - 6, window_height - top - self.BELOW_FIGURES)
+        width, height = self._room
+        frame = self.best_frame(width - 6, height)
         self._fitted = frame
         self.plot_size.default_value = frame          # a double click on the handle comes back to it
         if frame != self.plot_size.value:
             self.plot_size.value = frame
 
-    def _on_steps_measure(self, width: int, top: int, window_height: int) -> None:
-        height = max(200, window_height - top - 16)
+    def _on_steps_room(self, width: int, height: int) -> None:
         if abs(height - (self.steps.height or 0)) > 4:
             self.steps.height = height
 
@@ -991,7 +991,8 @@ class InterpretationsView(LazyView):
             formatters={"verdict": HTMLTemplateFormatter(template=self.VERDICT_FORMAT),
                         "origin": HTMLTemplateFormatter(template=self.ORIGIN_FORMAT)},
             stylesheets=[TABLE_ROW_CSS, STATS_TABLE_CSS])
-        self.probe = PaneProbe(self._on_measure)
+        self.probe = PlotRoom(room_below=40, least_height=self.MIN_ROWS * self.ROW_PX + self.TABLE_CHROME)
+        self.probe.on_size(self._on_room)
         self.goto_btn = pn.widgets.Button(name="Go to specimen", button_type="primary", width=150)
         self.flag_btn = pn.widgets.Button(name="Flag interpretations bad", button_type="warning", width=200)
         self.unflag_btn = pn.widgets.Button(name="Flag interpretations good", width=200)
@@ -1050,9 +1051,8 @@ class InterpretationsView(LazyView):
     #: rows a page holds at the least, and the height of a row and of the table's header and footer
     MIN_ROWS, ROW_PX, TABLE_CHROME = 10, 29, 96
 
-    def _on_measure(self, width: int, top: int, window_height: int) -> None:
+    def _on_room(self, width: int, height: int) -> None:
         """Page the table to the room the window leaves below its top."""
-        height = max(self.MIN_ROWS * self.ROW_PX + self.TABLE_CHROME, window_height - top - 40)
         rows = max(self.MIN_ROWS, (height - self.TABLE_CHROME) // self.ROW_PX)
         if self.table.page_size != rows or abs((self.table.height or 0) - height) > 4:
             self.table.param.update(page_size=rows, height=height)
@@ -1967,7 +1967,8 @@ class GroupView(LazyView):
         self._interpretations = (None, [])     # the interpretations file the code reads, as last checked
         self._frame = pd.DataFrame()             # the means the table shows
         self.plot = IntensityGroupPlot(520, 300)
-        self.probe = PaneProbe(self._on_measure)
+        self.probe = PlotRoom(least_height=self.PLOT_HEIGHT)
+        self.probe.on_size(self._on_room)
         # the figure is only in the page while it has specimens to show and its tab is shown: drawn
         # empty (a study with no interpretations yet) it gets no ranges, and the browser re-renders
         # it without end
@@ -2051,7 +2052,7 @@ class GroupView(LazyView):
     #: the group plot's frame height, and its smallest width
     PLOT_HEIGHT, PLOT_MIN_WIDTH = 300, 360
 
-    def _on_measure(self, width: int, top: int, window_height: int) -> None:
+    def _on_room(self, width: int, height: int) -> None:
         """Stretch the plot across the pane."""
         frame = max(self.PLOT_MIN_WIDTH, width - IntensityGroupPlot.CHROME_W - 12)
         if frame != self.plot.fig.frame_width:
