@@ -28,7 +28,7 @@ the page offers one view for each, with the number of specimens or experiments:
 
 The page has no calculation of its own. The numbers are those of
 :class:`pmagpy.demag.DemagData`, :class:`pmagpy.paleointensity.PintData` and
-:func:`pmagpy.anisotropy.tensor_table`, which do their sums in ``pmagpy.pmag``,
+:func:`pmagpy.pmag.aniso_tensor_table`, which do their sums in ``pmagpy.pmag``,
 and the figures are those of :mod:`pmagpy.pmagplotlib_interactive` and
 ``pmagpy.rockmag``, which the applications draw from too.
 
@@ -48,7 +48,7 @@ import numpy as np
 import pandas as pd
 import panel as pn
 
-from pmagpy import anisotropy, pmag
+from pmagpy import pmag
 from pmagpy import demag as dc
 from pmagpy_app_magic_tools import magic_metadata as mm
 from pmagpy_app_magic_tools import magic_project as mp
@@ -1146,7 +1146,7 @@ class InspectorView:
             self._draw_depth()
 
     def _tensors(self, coord: int) -> pd.DataFrame:
-        return anisotropy.tensor_table(self.study.specimens, self.study.samples, TENSOR_FRAME[coord])
+        return pmag.aniso_tensor_table(self.study.specimens, self.study.samples, TENSOR_FRAME[coord])
 
     def _notes_html(self, modes: List[str]) -> str:
         if not modes:

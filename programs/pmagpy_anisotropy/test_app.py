@@ -21,7 +21,7 @@ import pytest
 
 pn = pytest.importorskip("panel")
 
-from pmagpy import anisotropy, pmag  # noqa: E402
+from pmagpy import pmag  # noqa: E402
 from pmagpy_anisotropy import app, session as ss  # noqa: E402
 from pmagpy_anisotropy.views import (DataView, EigenvectorsView, ReduceView, SelectionView,  # noqa: E402
                                      ShapeView, SpecimensView)
@@ -127,7 +127,7 @@ class TestEigenvectorsView:
         view = EigenvectorsView(session)
         stats = view.stats
         assert stats["n"] == 19 and stats["hext"] is not None and stats["bootstrap"] is None
-        expected = anisotropy.group_statistics(list(session.selection()["s"]), hext=True, bootstrap=False)
+        expected = pmag.aniso_group_statistics(list(session.selection()["s"]), hext=True, bootstrap=False)
         assert stats["hext"]["F"] == pytest.approx(expected["hext"]["F"])
         assert stats["v1_dec"] == pytest.approx(expected["v1_dec"])
         assert "F</" in view.summary.object or "F" in view.summary.object
@@ -145,7 +145,7 @@ class TestEigenvectorsView:
         assert "tensors[tensors[" not in text                              # the whole table: no filter line
         # the legacy ellipses, the scatter of the specimens, on request
         view.set_parameters(ellipse="dispersion")
-        spread = anisotropy.group_statistics(list(session.selection()["s"]), hext_ellipse="dispersion")
+        spread = pmag.aniso_group_statistics(list(session.selection()["s"]), hext_ellipse="dispersion")
         assert view.stats["hext"]["F"] == pytest.approx(spread["hext"]["F"])
         assert "of the dispersion of 19 tensors" in view.table.object and "not the uncertainty of the mean" in view.table.object
         assert "Hext ellipses <b>dispersion</b>" in view.summary.object
@@ -160,7 +160,7 @@ class TestEigenvectorsView:
         assert boot is not None and boot["n_bootstraps"] == 300 and not boot["parametric"]
         assert boot["taus"].shape == (300, 3)
         assert view.cdf_box.visible and view.n_bootstraps.visible and view.parametric.visible
-        again = anisotropy.group_statistics(list(session.selection()["s"]), hext=True, bootstrap=True,
+        again = pmag.aniso_group_statistics(list(session.selection()["s"]), hext=True, bootstrap=True,
                                             n_bootstraps=300, random_seed=7)
         np.testing.assert_allclose(boot["taus"], again["bootstrap"]["taus"])
         assert "bootstrap ζ / η" in view.table.object and "non-parametric bootstrap of 300 draws (seed 7)" in view.table.object
@@ -184,7 +184,7 @@ class TestEigenvectorsView:
         stats = view.stats
         row = session.selection().iloc[0]
         assert stats["n"] == 1 and stats.get("specimen_hext") and stats["bootstrap"] is None
-        expected = anisotropy.specimen_hext(row["s"], float(row["aniso_s_sigma"]), int(row["aniso_s_n_measurements"]),
+        expected = pmag.aniso_specimen_hext(row["s"], float(row["aniso_s_sigma"]), int(row["aniso_s_n_measurements"]),
                                             row["aniso_type"])
         assert stats["hext"]["F"] == pytest.approx(expected["F"])
         assert stats["hext"]["e12"] == pytest.approx(expected["e12"])
@@ -252,7 +252,7 @@ class TestMeanSave:
         assert row["aniso_type"] == "AARM" and int(row["aniso_tilt_correction"]) == 0
         assert row["method_codes"] == "LP-AN-ARM:AE-H" and row["specimens"] == "mc121d1:mc121f2:mc121g1:mc121k1:mc121k2"
         assert row["software_packages"] == s.project.software_tag and row["citations"] == "This study"
-        expected = anisotropy.mean_record(view.stats, "AARM", "g")
+        expected = pmag.aniso_mean_record(view.stats, "AARM", "g")
         # five specimens: the confidence of the mean has no whole-tensor F (6 needed), F12 and F23 it has
         assert "aniso_ftest" not in expected and "aniso_ftest" not in sites.columns
         assert row["aniso_v1"] == expected["aniso_v1"] and float(row["aniso_ftest23"]) == pytest.approx(expected["aniso_ftest23"])
@@ -377,7 +377,7 @@ class TestShapeView:
     def test_the_mean_tensor_and_the_specimen_ranges(self, session):
         view = ShapeView(session)
         m = view.mean
-        expected = anisotropy.group_statistics(list(session.selection()["s"]), hext=False)
+        expected = pmag.aniso_group_statistics(list(session.selection()["s"]), hext=False)
         assert m["aniso_pp"] == pytest.approx(expected["aniso_pp"]) and "hext" in m
         assert "P′ (Jelinek)" in view.table.object and ">min</th>" in view.table.object
         assert ("oblate" if m["aniso_t"] > 0 else "prolate") in view.summary.object
@@ -524,7 +524,7 @@ class TestReduceView:
         assert len(shown) == 8 and "aniso_alt" not in shown.columns
         assert (shown["aniso_s_n_measurements"] == 15).all()
         row = view.tensors.set_index("specimen").loc["tr245f"]
-        np.testing.assert_allclose(anisotropy.parse_s(row["aniso_s"]), anisotropy.parse_s(stored.loc["tr245f", "aniso_s"]),
+        np.testing.assert_allclose(pmag.aniso_parse_s(row["aniso_s"]), pmag.aniso_parse_s(stored.loc["tr245f", "aniso_s"]),
                                    atol=1e-8)
         assert row["aniso_s_unit"] == "Normalized by trace" and row["aniso_type"] == "AMS"
         path = view.save.save()
@@ -539,10 +539,10 @@ class TestReduceView:
         s.group = "tr245f"                                                  # the sample is the specimen here
         eigen = EigenvectorsView(s)
         assert eigen.stats["n"] == 1 and eigen.stats.get("specimen_hext")
-        expected = anisotropy.specimen_hext(row["aniso_s"], float(row["aniso_s_sigma"]), 15, "AMS")
+        expected = pmag.aniso_specimen_hext(row["aniso_s"], float(row["aniso_s_sigma"]), 15, "AMS")
         assert eigen.stats["hext"]["e12"] == pytest.approx(expected["e12"], abs=1e-3)
         assert eigen.stats["hext"]["e12"] != pytest.approx(
-            anisotropy.specimen_hext(row["aniso_s"], float(row["aniso_s_sigma"]), 15)["e12"], abs=1e-3)
+            pmag.aniso_specimen_hext(row["aniso_s"], float(row["aniso_s_sigma"]), 15)["e12"], abs=1e-3)
 
     def test_tensors_already_in_the_table_are_counted_and_replaced(self, copy_dir, aarm_measurements):
         with open(os.path.join(copy_dir, "measurements.txt"), "w") as fh:

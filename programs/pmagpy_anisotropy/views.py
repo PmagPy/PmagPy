@@ -25,13 +25,14 @@ import numpy as np
 import pandas as pd
 import panel as pn
 
-from pmagpy import anisotropy
+from pmagpy import pmag
 from pmagpy import pmagplotlib_interactive as pmagplotlib_i
 from pmagpy_panel import code
 from pmagpy_panel.chooser import DirectoryChooser
 from pmagpy_panel.results import TableSave
 from pmagpy_panel.theme import CHOICE, MUTED_STYLE, SECTION_STYLE, kpi
 from pmagpy_panel.widgets import Hotkeys, LayoutHold, PlotRoom, fit_square, size_bokeh
+from . import inventory
 from .session import ALL, APP, LEVELS, RECENT_FILE, Session, as_session, env
 
 MEAN_TABLES = {"site": "sites", "sample": "samples"}      # where a group mean is written
@@ -43,7 +44,7 @@ HEXT_ELLIPSE_LABELS = {"mean": "confidence of the mean", "dispersion": "dispersi
 WATCHED = ["version", "coordinates", "level", "group", "aniso_type", "mean_signs"]   # session parameters every
                                                                         # view follows (version: the tables changed)
 
-#: what the mean of a selection that mixes diamagnetic and positive tensors is of (anisotropy.tensors_for_mean)
+#: what the mean of a selection that mixes diamagnetic and positive tensors is of (inventory.tensors_for_mean)
 MEAN_SIGN_OPTIONS = {"the more numerous sign": "auto", "diamagnetic specimens only": "negative",
                      "positive specimens only": "positive", "both together": "together"}
 MEAN_SIGN_KEPT = {"negative": "the diamagnetic specimens only", "positive": "the specimens of positive mean only",
@@ -143,7 +144,7 @@ def _fmt(value, digits: int = 4) -> str:
 
 def sign_notes(tensors: pd.DataFrame, info: Optional[dict] = None) -> str:
     """What the selection's diamagnetic and mixed-sign tensors mean here, and, when the selection mixes
-    diamagnetic and positive tensors, which of them the mean is of (``anisotropy.tensors_for_mean``'s info)."""
+    diamagnetic and positive tensors, which of them the mean is of (``inventory.tensors_for_mean``'s info)."""
     if not len(tensors):
         return ""
     notes = []
@@ -166,7 +167,7 @@ def sign_notes(tensors: pd.DataFrame, info: Optional[dict] = None) -> str:
 
 
 def mean_sign_lines(info: dict) -> list:
-    """The script's filter for a mixed selection whose mean is of one sign (:func:`anisotropy.tensors_for_mean`)."""
+    """The script's filter for a mixed selection whose mean is of one sign (:func:`inventory.tensors_for_mean`)."""
     if not info["mixed"] or info["kept"] == "together":
         return []
     op = "<" if info["kept"] == "negative" else ">="
@@ -265,11 +266,11 @@ class SelectionView:
         """New data: offer the groups, the frames that have tensors, the types when there are several."""
         counts = self.s.frame_counts()
         frames = self.s.frames()
-        self._frame_keys = [k for k in anisotropy.COORDINATES if counts[k]]
+        self._frame_keys = [k for k in pmag.ANISO_COORDINATES if counts[k]]
         labels = []
         for k in self._frame_keys:
             rotated = counts[k] - frames[k]
-            labels.append(f"{anisotropy.COORDINATE_NAMES[k]} ({counts[k]})"
+            labels.append(f"{pmag.ANISO_COORDINATE_NAMES[k]} ({counts[k]})"
                           + (f"*" if rotated else ""))
         self._quiet = True
         # three frames side by side do not fit a side column: one under the other
@@ -319,7 +320,7 @@ class Inventory:
         rows = []
         for t, sub in index.groupby(index["aniso_type"].fillna("untyped").astype(str), sort=False):
             frames = "".join(f'<td style="text-align:right;{MUTED_STYLE}">'
-                             f'{int(sub["frames"].str.contains(k).sum())}</td>' for k in anisotropy.COORDINATES)
+                             f'{int(sub["frames"].str.contains(k).sum())}</td>' for k in pmag.ANISO_COORDINATES)
             rows.append(f'<tr><td>{t}</td><td style="text-align:right"><b>{len(sub)}</b></td>{frames}</tr>')
         head = (f'<tr style="{MUTED_STYLE}"><th style="text-align:left;font-weight:normal">type</th>'
                 f'<th style="text-align:right;font-weight:normal">specimens</th>'
@@ -351,7 +352,7 @@ class EigenvectorsView:
     ``pmag.sbootpars`` on the other. The options are ``group_statistics``'s
     arguments; a single specimen gets the Hext statistics of its own
     measurement scatter. A site's or sample's mean can be saved to its row
-    of ``sites.txt``/``samples.txt`` (``anisotropy.mean_record``,
+    of ``sites.txt``/``samples.txt`` (``pmag.aniso_mean_record``,
     ``add_mean_to_table``) through the toolkit's :class:`TableSave`.
     """
 
@@ -432,21 +433,21 @@ class EigenvectorsView:
         self.mean_tensors, self.signs = pd.DataFrame(), {"mixed": False, "kept": ""}
         if tensors["aniso_type"].dropna().astype(str).nunique() > 1 if len(tensors) else False:
             return None
-        tensors = anisotropy.average_repeats(tensors)
-        tensors, self.signs = anisotropy.tensors_for_mean(tensors, self.s.mean_signs)
+        tensors = pmag.aniso_average_repeats(tensors)
+        tensors, self.signs = inventory.tensors_for_mean(tensors, self.s.mean_signs)
         self.mean_tensors = tensors
         if len(tensors) >= 2:
-            return anisotropy.group_statistics(list(tensors["s"]), **self.statistics_options(),
+            return pmag.aniso_group_statistics(list(tensors["s"]), **self.statistics_options(),
                                                **({"mixed_signs": True} if self.signs["kept"] == "together" else {}))
         if len(tensors) == 1:
             row = tensors.iloc[0]
             stats = {"n": 1, "s": np.asarray(row["s"], float), "hext": None, "bootstrap": None}
-            stats.update(anisotropy.eigenparameters(row["s"]))
+            stats.update(pmag.aniso_eigenparameters(row["s"]))
             sigma, n = row.get("aniso_s_sigma"), row.get("aniso_s_n_measurements")
             aniso_type = str(row.get("aniso_type") or "")
             if self.hext.value and pd.notna(sigma) and pd.notna(n) and float(sigma) > 0 \
-                    and anisotropy.degrees_of_freedom(int(n), aniso_type) > 0:
-                stats["hext"] = anisotropy.specimen_hext(row["s"], float(sigma), int(n), aniso_type)
+                    and pmag.aniso_degrees_of_freedom(int(n), aniso_type) > 0:
+                stats["hext"] = pmag.aniso_specimen_hext(row["s"], float(sigma), int(n), aniso_type)
                 stats["specimen_hext"] = True
                 stats["n_measurements"] = int(n)
             return stats
@@ -461,7 +462,7 @@ class EigenvectorsView:
             boot = stats.get("bootstrap") if stats else None
             if boot is not None:
                 self.cdf.object = pmagplotlib_i.aniso_eigenvalue_cdf(
-                    boot["taus"], anisotropy.bootstrap_eigenvalue_bounds(boot["taus"]))
+                    boot["taus"], pmag.aniso_bootstrap_eigenvalue_bounds(boot["taus"]))
             self.cdf_box.visible = boot is not None
             self.parametric.visible = self.n_bootstraps.visible = self.seed.visible = self.cloud.visible = \
                 self.bootstrap.value
@@ -512,7 +513,7 @@ class EigenvectorsView:
         if aniso_type is None:
             self.save.decline("the selection mixes anisotropy types — pick one to save its mean")
             return
-        record = anisotropy.mean_record(stats, aniso_type, s.coordinates,
+        record = pmag.aniso_mean_record(stats, aniso_type, s.coordinates,
                                         specimens=list(dict.fromkeys(self.mean_tensors["specimen"])))
         parent_column = {"site": "location", "sample": "site"}[s.level]
         parents = self.tensors[parent_column].dropna().astype(str).unique() if parent_column in self.tensors else []
@@ -525,7 +526,7 @@ class EigenvectorsView:
                                                  specimens=code.Name("list(dict.fromkeys(tensors['specimen']))"))),
                  code.assign(table, code.call("pmag.aniso_add_mean_to_table", code.Name(table), level, group,
                                               code.Name("record"), parent=parent, below=code.Name(below_name)))]
-        self.save.offer(lambda df: anisotropy.add_mean_to_table(df, level, group, record, parent=parent,
+        self.save.offer(lambda df: pmag.aniso_add_mean_to_table(df, level, group, record, parent=parent,
                                                                 below=below),
                         lines, self.code.text.splitlines())
 
@@ -554,7 +555,7 @@ class EigenvectorsView:
         boot = stats.get("bootstrap")
         if boot is not None:
             head += ["bootstrap ζ / η", "τ 95% bounds"]
-            bounds = anisotropy.bootstrap_eigenvalue_bounds(boot["taus"])
+            bounds = pmag.aniso_bootstrap_eigenvalue_bounds(boot["taus"])
         rows = []
         pairs = {"v1": ("e12", "e13"), "v2": ("e23", "e12"), "v3": ("e13", "e23")}   # ellipse axes, as plot_ell
         for i, key in enumerate(("v1", "v2", "v3"), start=1):
@@ -690,12 +691,12 @@ class ShapeView:
     def refresh(self) -> None:
         t = self.s.selection()
         # the mean of one sign of mean susceptibility when the selection mixes diamagnetic and positive tensors
-        mean_t, signs = anisotropy.tensors_for_mean(t, self.s.mean_signs)
+        mean_t, signs = inventory.tensors_for_mean(t, self.s.mean_signs)
         if len(mean_t) >= 2:
-            self.mean = anisotropy.group_statistics(list(mean_t["s"]), hext=False,
+            self.mean = pmag.aniso_group_statistics(list(mean_t["s"]), hext=False,
                                                     **({"mixed_signs": True} if signs["kept"] == "together" else {}))
         elif len(mean_t) == 1:
-            self.mean = anisotropy.eigenparameters(mean_t.iloc[0]["s"])
+            self.mean = pmag.aniso_eigenparameters(mean_t.iloc[0]["s"])
         else:
             self.mean = None
         with LayoutHold.batch():
@@ -805,7 +806,7 @@ class SpecimensView:
 class ReduceView:
     """Anisotropy tensors from the directory's anisotropy measurements.
 
-    ``anisotropy.reduce_measurements`` fits one tensor per specimen from its
+    ``pmag.aniso_reduce_measurements`` fits one tensor per specimen from its
     ``LP-AN-ARM`` (AARM) or ``LP-AN-TRM`` (ATRM) steps — the in-field moments,
     less the zero-field baseline measured before them when asked, against
     the field directions the table records — or from its ``LP-AN-MS`` (AMS)
@@ -885,7 +886,7 @@ class ReduceView:
             return
         self.baseline.disabled = kind == "AMS"          # a Kappabridge position has no zero-field step
         kwargs = {} if kind == "AMS" else {"baseline": bool(self.baseline.value)}
-        self.tensors, self.failed = anisotropy.reduce_measurements(s.measurements, kind, **kwargs)
+        self.tensors, self.failed = pmag.aniso_reduce_measurements(s.measurements, kind, **kwargs)
         lines.append(code.assign("tensors, problems", code.call("pmag.aniso_reduce_measurements",
                                                                  code.Name("measurements"), kind, **kwargs)))
         self.code.set(lines)
@@ -928,7 +929,7 @@ class ReduceView:
                       code.assign("specimens", code.call("pmag.aniso_add_tensors_to_specimens_table",
                                                          code.Name("specimens"), code.Name("tensors"),
                                                          code.Name("samples")))]
-        self.save.offer(lambda df: anisotropy.add_tensors_to_specimens_table(df, tensors, samples), save_lines,
+        self.save.offer(lambda df: pmag.aniso_add_tensors_to_specimens_table(df, tensors, samples), save_lines,
                         self.code.text.splitlines())
 
     def other_frames(self, tensors: pd.DataFrame, samples: Optional[pd.DataFrame]) -> tuple:
@@ -938,11 +939,11 @@ class ReduceView:
         if not len(tensors) or self.s.specimens is None or "aniso_tilt_correction" not in self.s.specimens.columns:
             return 0, {}
         frame = pd.to_numeric(self.s.specimens["aniso_tilt_correction"], errors="coerce")
-        if not frame.isin([anisotropy.COORDINATES["g"], anisotropy.COORDINATES["t"]]).any():
+        if not frame.isin([pmag.ANISO_COORDINATES["g"], pmag.ANISO_COORDINATES["t"]]).any():
             return 0, {}
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            preview = anisotropy.add_tensors_to_specimens_table(self.s.specimens, tensors, samples)
+            preview = pmag.aniso_add_tensors_to_specimens_table(self.s.specimens, tensors, samples)
         return len(preview.attrs.get("rotated", [])), dict(preview.attrs.get("removed", {}))
 
     def panel(self) -> pn.Column:

@@ -8,17 +8,17 @@ tilt-corrected coordinates.
 
 What is specific to anisotropy lives here; what any of the applications would
 need — the theme, choosing a MagIC directory, the launcher, "show code" —
-comes from ``pmagpy_panel``, and the science comes from ``pmagpy.anisotropy``
-over the tensor functions of ``pmagpy.pmag`` (``sbar``, ``dohext``,
-``s_boot``, ``sbootpars``).
+comes from ``pmagpy_panel``, and the science comes from the anisotropy
+functions of ``pmagpy.pmag`` (``aniso_tensor_table``, ``aniso_group_statistics``
+... over ``sbar``, ``dohext``, ``s_boot``, ``sbootpars``).
 
 Modules
 -------
+inventory    a study's tensors by type and frame, its anisotropy protocols
 session      the specimens/samples tables and the selection every view shares
              (group, coordinate frame, anisotropy type)
 views        the dataset block, the selection pickers, the inventory, and the
              Eigenvectors / Shape / Specimens views
-plots        the Bokeh figures
 app          assembles the template; ``create_app()`` is the entry point
 launch       thin wrapper over ``pmagpy_panel.launch``
 
