@@ -153,6 +153,31 @@ class TestAgm:
         assert result[0] is False
         assert 'column 3' in result[1]
 
+    @pytest.mark.parametrize('curve, code', [('IRM', 'LP-IRM'), ('DCD', 'LP-IRM-DCD')])
+    def test_new_format_remanence_curve_from_the_header(self, tmp_path, curve, code):
+        """
+        a MicroMag file in the new format names its curve on its second line, and is read as
+        that curve without bak (the layout of the Usui et al., 2020, files: Hybrid SI, field in T,
+        remanence in Am^2); an IRM acquisition curve, whose fields only rise, stopped with an
+        IndexError
+        """
+        sign = 1 if curve == 'IRM' else -1
+        rows = [(sign * f, m) for f, m in [(0.0005, -2.37e-7), (0.01, 1.2e-6), (0.1, 2.5e-6), (1.0, 2.8e-6)]]
+        text = ['MicroMag 2900/3900 Data File (Series 0016.002)', 'Remanence curves:  ' + curve, '',
+                'Units of measure                Hybrid SI', '',
+                '    Field       Remanence  ', '     (T)          (Am2)    ']
+        text += ['{:+.6E},{:+.6E}'.format(f, m) for f, m in rows]
+        text += ['', 'MicroMag 2900/3900 Data File ends']
+        (tmp_path / 'curve.dc').write_text('\n'.join(text) + '\n')
+        result, out, cwd = convert_into(tmp_path / 'run', lambda out: convert.agm(
+            'curve.dc', input_dir_path=str(tmp_path), dir_path=out, specimen='sp1'))
+        assert result[0] is True, result
+        meas = read_table(os.path.join(out, 'sp1.magic'))
+        assert set(meas['method_codes']) == {code}
+        assert list(meas['treat_dc_field']) == pytest.approx([f for f, _ in rows])
+        assert set(meas['meas_field_dc']) == {0}
+        assert list(meas['magn_moment']) == pytest.approx([m for _, m in rows], rel=1e-3)
+
     def test_input_file_with_folder(self, run):
         """
         given as a path, the file's name (without its folder) is the specimen,
