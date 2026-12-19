@@ -1056,6 +1056,75 @@ class TestLdeo:
         assert result[0] is False
         assert 'AARM' in result[1]
 
+    def test_orientation_from_the_geographic_directions(self, run):
+        # every step of is031c2 rotated with azimuth 255, dip -74 gives its GDECL/GINCL
+        # (e.g. 163.9/17.5 -> 337.1/74.5), and with bedding 239/5 its BDECL/BINCL
+        out = run('ldeo_orient', lambda out: convert.ldeo('ldeo_magic_example.dat', codelist='AF',
+                                                          input_dir_path=in_dir('ldeo_magic'), dir_path=out))
+        samples = read_table(os.path.join(out, 'samples.txt')).set_index('sample')
+        assert samples['azimuth'].notna().all() and samples['dip'].notna().all()
+        is031c2 = samples.loc['is031c2']
+        assert is031c2['azimuth'] == pytest.approx(255, abs=0.2)
+        assert is031c2['dip'] == pytest.approx(-74, abs=0.2)
+        assert (is031c2['bed_dip_direction'], is031c2['bed_dip']) == pytest.approx((239, 5), abs=0.5)
+        geo = pmag.dogeo(163.9, 17.5, is031c2['azimuth'], is031c2['dip'])
+        assert pmag.angle(geo, [337.1, 74.5])[0] < 0.25
+        tilt = pmag.dotilt(*geo, is031c2['bed_dip_direction'], is031c2['bed_dip'])
+        assert pmag.angle(tilt, [319.1, 74.4])[0] < 0.25
+
+    def test_known_orientation_is_recovered(self, run, tmp_path):
+        # directions rotated with a known orientation (x direction 123/37, beyond the
+        # vertical for the second specimen) and bedding (210/25), rounded to 0.1 degree
+        # as the format writes them
+        orientations = {'syn01a': (123., 37., 210., 25.), 'syn02a': (271., -98., 210., 25.)}
+        steps = [(0, 20., 40.), (10, 35., 30.), (20, 60., 20.), (40, 120., -10.)]
+        lines = ['synthetic file', 'LAT:   .00  LON:    .00',
+                 '    ID     TREAT  I  CD    J    CDECL CINCL  GDECL GINCL  BDECL BINCL  SUSC  M/V',
+                 '_' * 80]
+        for specimen, (az, dip, bed_az, bed_dip) in orientations.items():
+            for treat, dec, inc in steps:
+                gdec, ginc = pmag.dogeo(dec, inc, az, dip)
+                bdec, binc = pmag.dotilt(gdec, ginc, bed_az, bed_dip)
+                lines.append('{}  {:>5}  SD  0 100.0 {:.1f} {:.1f} {:.1f} {:.1f} {:.1f} {:.1f}  .0  .0'.format(
+                    specimen, treat, dec, inc, gdec, ginc, bdec, binc))
+        (tmp_path / 'syn.dat').write_text('\n'.join(lines) + '\n')
+        out = run('ldeo_known', lambda out: convert.ldeo('syn.dat', codelist='AF', input_dir_path=str(tmp_path),
+                                                         dir_path=out))
+        samples = read_table(os.path.join(out, 'samples.txt')).set_index('sample')
+        for specimen, (az, dip, bed_az, bed_dip) in orientations.items():
+            found = samples.loc[specimen]
+            assert (found['azimuth'], found['dip']) == pytest.approx((az, dip), abs=0.2)
+            assert (found['bed_dip_direction'], found['bed_dip']) == pytest.approx((bed_az, bed_dip), abs=0.2)
+
+    def test_iodp_files(self, run, tmp_path):
+        # an LDGO file exported from the IODP database (Maffione and Morris, 2022): a title
+        # of several words, carriage returns only, J in A/m with five digits, geographic
+        # directions equal to the core directions (no orientation), SUSC and M/V of 0
+        lines = ['U1438 Hole E filtered for pc ends and disturbed intervals',
+                 'LAT:  0.00  LON:   0.00',
+                 '  ID       TREAT  I  CD    J    CDECL CINCL  GDECL GINCL  BDECL BINCL  SUSC  M/V',
+                 '_' * 80,
+                 '8E051R2010  0  SD  0  0.19775  346.6  60.4  346.6  60.4  346.6  60.4  0  0',
+                 '8E051R2010  25  SD  0  0.052329  357.2  40.9  357.2  40.9  357.2  40.9  0  0']
+        (tmp_path / 'hole.ldgo').write_bytes(('\r'.join(lines) + '\r').encode())
+        out = run('ldeo_iodp', lambda out: convert.ldeo('hole.ldgo', codelist='AF', intensity_units='A/m',
+                                                        input_dir_path=str(tmp_path), dir_path=out))
+        meas = read_table(os.path.join(out, 'measurements.txt'))
+        assert list(meas['magn_volume']) == [0.19775, 0.052329]
+        assert 'magn_moment' not in meas or meas['magn_moment'].isna().all()
+        samples = read_table(os.path.join(out, 'samples.txt'))
+        assert 'azimuth' not in samples or samples['azimuth'].isna().all()
+        specimens = read_table(os.path.join(out, 'specimens.txt'))
+        for col in ['volume', 'susc_chi_volume']:
+            assert col not in specimens or specimens[col].isna().all()
+
+    def test_unknown_intensity_units_are_refused(self, tmp_path):
+        result, out, cwd = convert_into(tmp_path, lambda out: convert.ldeo(
+            'ldeo_magic_example.dat', codelist='AF', intensity_units='mA/m',
+            input_dir_path=in_dir('ldeo_magic'), dir_path=out))
+        assert result[0] is False
+        assert 'intensity_units' in result[1]
+
 
 class TestLivdb:
     """

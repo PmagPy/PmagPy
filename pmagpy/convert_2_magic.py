@@ -10907,12 +10907,174 @@ def kly4s(infile, specnum=0, locname="unknown", inst='SIO-KLY4S',
 
 ### LDEO_magic conversion
 
+# largest angle (degrees) between a direction of an LDEO file and the same direction rotated
+# from another of its columns with the orientation found: the file gives directions to 0.1 degree
+_LDEO_ORIENTATION_TOLERANCE = 0.25
+
+
+def _ldeo_angles(directions_a, directions_b):
+    """Angles in degrees between the rows [dec, inc] of two arrays."""
+    a = pmag.dir2cart(np.column_stack([directions_a, np.ones(len(directions_a))]))
+    b = pmag.dir2cart(np.column_stack([directions_b, np.ones(len(directions_b))]))
+    return np.degrees(np.arccos(np.clip(np.sum(a * b, axis=1), -1, 1)))
+
+
+def _ldeo_rotation_fit(rotate, source, target, first_angles, second_angles):
+    """
+    The two angles of a rotation (e.g. pmag.dogeo_V's azimuth and plunge) that
+    carry the directions source into the directions target.
+
+    A grid of the two angles is searched with up to six of the directions, the
+    most different ones, and the best point is refined with all of them. The
+    best rotation distinct from it (by more than 5 degrees) is refined too, so
+    that a set of directions that more than one rotation reproduces can be
+    recognised.
+
+    Parameters
+    ----------
+    rotate : function of an array of rows [dec, inc, angle1, angle2] that
+        returns arrays of the rotated declinations and inclinations
+    source, target : arrays of rows [dec, inc]
+    first_angles, second_angles : arrays of the grid values of the two angles
+
+    Returns
+    -------
+    angle1, angle2, misfit, other_misfit : the angles, the largest angle
+        between a rotated direction and its target, and the same for the best
+        distinct rotation
+    """
+    from scipy.optimize import minimize
+
+    source = np.asarray(source, dtype=float)
+    target = np.asarray(target, dtype=float)
+    # the most different directions, for the grid search
+    chosen = [0]
+    while len(chosen) < min(6, len(source)):
+        separation = np.min([_ldeo_angles(source, np.repeat(source[[k]], len(source), axis=0))
+                             for k in chosen], axis=0)
+        chosen.append(int(np.argmax(separation)))
+    grid_first, grid_second = [grid.ravel() for grid in np.meshgrid(first_angles, second_angles)]
+    misfit = np.zeros(len(grid_first))
+    for k in chosen:
+        rotated = rotate(np.column_stack([np.full(len(grid_first), source[k, 0]),
+                                          np.full(len(grid_first), source[k, 1]),
+                                          grid_first, grid_second]))
+        misfit = np.maximum(misfit, _ldeo_angles(np.column_stack(rotated),
+                                                 np.repeat(target[[k]], len(grid_first), axis=0)))
+
+    def largest_angle(angles):
+        rotated = rotate(np.column_stack([source, np.full(len(source), angles[0]),
+                                          np.full(len(source), angles[1])]))
+        return np.max(_ldeo_angles(np.column_stack(rotated), target))
+
+    def refine(k):
+        result = minimize(largest_angle, [grid_first[k], grid_second[k]], method='Nelder-Mead',
+                          options={'xatol': 1e-3, 'fatol': 1e-4})
+        return result.x, largest_angle(result.x)
+
+    # three fixed directions, whose images tell rotations apart
+    axes = np.array([[0., 0.], [90., 0.], [0., 90.]])
+
+    def images(first, second):
+        rotated = rotate(np.column_stack([axes, np.full(3, first), np.full(3, second)]))
+        return np.column_stack(rotated)
+
+    best = int(np.argmin(misfit))
+    (first, second), best_misfit = refine(best)
+    best_images = images(first, second)
+    distinct = np.ones(len(grid_first), dtype=bool)
+    for axis in range(3):
+        rotated = rotate(np.column_stack([np.full(len(grid_first), axes[axis, 0]),
+                                          np.full(len(grid_first), axes[axis, 1]),
+                                          grid_first, grid_second]))
+        distinct &= _ldeo_angles(np.column_stack(rotated),
+                                 np.repeat(best_images[[axis]], len(grid_first), axis=0)) > 5
+    other_misfit = np.inf
+    if distinct.any():
+        other = int(np.flatnonzero(distinct)[np.argmin(misfit[distinct])])
+        other_angles, other_misfit = refine(other)
+        if np.max(_ldeo_angles(images(*other_angles), best_images)) <= 5:
+            other_misfit = np.inf
+    return first % 360, second, best_misfit, other_misfit
+
+
+def _ldeo_orientations(directions, SpecRecs, SampRecs):
+    """
+    Writes to the samples records of an LDEO file the orientation and bedding
+    that its geographic (GDECL, GINCL) and tilt-corrected (BDECL, BINCL)
+    directions imply.
+
+    Parameters
+    ----------
+    directions : dict of specimen name to a list of rows
+        [CDECL, CINCL, GDECL, GINCL, BDECL, BINCL], one per step
+    SpecRecs : list of specimen records (specimen, sample)
+    SampRecs : list of sample records, given azimuth, dip, bed_dip_direction
+        and bed_dip where the directions imply them
+    """
+    tolerance = _LDEO_ORIENTATION_TOLERANCE
+    orientations = {}
+    unoriented, not_found = [], []
+    for specimen, rows in directions.items():
+        rows = np.array(rows, dtype=float)
+        specimen_dirs, geographic, tilted = rows[:, 0:2], rows[:, 2:4], rows[:, 4:6]
+        if np.max(_ldeo_angles(specimen_dirs, geographic)) <= tolerance:
+            unoriented.append(specimen)
+            continue
+        azimuth, dip, misfit, other_misfit = _ldeo_rotation_fit(
+            pmag.dogeo_V, specimen_dirs, geographic, np.arange(0., 360., 2.), np.arange(-180., 180., 2.))
+        if misfit > tolerance or other_misfit <= tolerance:
+            not_found.append(specimen)
+            continue
+        orientation = {'azimuth': azimuth, 'dip': dip}
+        if np.max(_ldeo_angles(geographic, tilted)) > tolerance:
+            dip_direction, bed_dip, misfit, other_misfit = _ldeo_rotation_fit(
+                pmag.dotilt_V, geographic, tilted, np.arange(0., 360., 2.), np.arange(0., 182., 2.))
+            if misfit <= tolerance and other_misfit > tolerance:
+                orientation.update({'bed_dip_direction': dip_direction, 'bed_dip': bed_dip})
+            else:
+                not_found.append(specimen + " (bedding)")
+        orientations[specimen] = orientation
+    sample_of = {rec['specimen']: rec['sample'] for rec in SpecRecs}
+    by_sample = {}
+    for specimen, orientation in orientations.items():
+        by_sample.setdefault(sample_of.get(specimen), []).append(orientation)
+    disagree = []
+    for rec in SampRecs:
+        found = by_sample.get(rec['sample'])
+        if not found:
+            continue
+        first = found[0]
+        same = all(abs((other['azimuth'] - first['azimuth'] + 180) % 360 - 180) <= 0.5
+                   and abs(other['dip'] - first['dip']) <= 0.5
+                   and set(other) == set(first) for other in found[1:])
+        if not same:
+            disagree.append(rec['sample'])
+            continue
+        rec['azimuth'] = '%.1f' % first['azimuth']
+        rec['dip'] = '%.1f' % first['dip']
+        if 'bed_dip' in first:
+            rec['bed_dip_direction'] = '%.1f' % first['bed_dip_direction']
+            rec['bed_dip'] = '%.1f' % first['bed_dip']
+        rec['description'] = 'orientation from the geographic and tilt-corrected directions of the file'
+    if unoriented and not orientations:
+        print("-I- the geographic directions of the file are its specimen directions: "
+              "no orientation is written")
+    if not_found:
+        print("-W- no single orientation reproduces the geographic or tilt-corrected directions of "
+              "{} specimen(s), which get none: {}".format(len(not_found), ", ".join(not_found[:10])))
+    if disagree:
+        print("-W- the specimens of {} sample(s) imply different orientations, so the samples get "
+              "none: {}".format(len(disagree), ", ".join(disagree[:10])))
+
+
 def ldeo(magfile, dir_path=".", input_dir_path="",
          meas_file="measurements.txt", spec_file="specimens.txt",
          samp_file="samples.txt", site_file="sites.txt", loc_file="locations.txt",
          specnum=0, samp_con="1", location="unknown", codelist="",
          coil="", arm_labfield=50e-6, trm_peakT=873., peakfield=0,
-         labfield=0, phi=0, theta=0, mass_or_vol="v", noave=0):
+         labfield=0, phi=0, theta=0, mass_or_vol="v", noave=0,
+         intensity_units="1e-4 emu"):
     """
     converts Lamont Doherty Earth Observatory measurement files to MagIC data base model 3.0
 
@@ -10961,6 +11123,12 @@ def ldeo(magfile, dir_path=".", input_dir_path="",
     phi, theta : direction of lab field, default 0, 0
     mass_or_vol : is the parameter in the file mass 'm' or volume 'v', default "v"
     noave : boolean, if False, average replicates, default False
+    intensity_units : unit of the J column, default "1e-4 emu"
+        The format defines J as the total moment in 10^-4 emu. Files can hold
+        other values in it, e.g. section-half magnetizations exported from
+        the IODP database in A/m. A moment ("1e-4 emu", "emu" or "Am^2") is
+        written to magn_moment (Am^2), a magnetization ("A/m" or "emu/cc")
+        to magn_volume (A/m).
 
     Returns
     --------
@@ -10969,6 +11137,20 @@ def ldeo(magfile, dir_path=".", input_dir_path="",
     Effects
     _______
     creates MagIC formatted tables
+
+    Info
+    ----
+    The orientation of each sample is found from the file itself: the
+    azimuth and dip of the x direction (as in pmag.dogeo) that rotate the
+    specimen directions (CDECL, CINCL) of every step of its specimens into
+    their geographic directions (GDECL, GINCL), and the bedding dip direction
+    and dip (as in pmag.dotilt) that rotate those into the tilt-corrected
+    directions (BDECL, BINCL). They are written when they reproduce every step
+    within 0.25 degrees (the file gives directions to 0.1 degree) and no
+    other orientation does. A file whose geographic directions equal its
+    specimen directions (e.g. IODP cores, which are not oriented) gives no
+    orientation, and tilt-corrected directions equal to the geographic ones
+    give no bedding.
     """
     # initialize some stuff
     dec = [315, 225, 180, 135, 45, 90, 270, 270, 270, 90, 180, 180, 0, 0, 0]
@@ -10996,6 +11178,19 @@ def ldeo(magfile, dir_path=".", input_dir_path="",
     else:
         print("mag_file field is required option")
         return False, "mag_file field is required option"
+
+    # the column and factor that convert J to MagIC units
+    intensity_conversions = {"1e-4 emu": ("magn_moment", 1e-7),
+                             "emu": ("magn_moment", 1e-3),
+                             "Am^2": ("magn_moment", 1.),
+                             "A/m": ("magn_volume", 1.),
+                             "emu/cc": ("magn_volume", 1e3)}
+    if intensity_units not in intensity_conversions:
+        message = "intensity_units must be one of " + \
+            ", ".join(intensity_conversions)
+        print(message)
+        return False, message
+    intensity_column, intensity_factor = intensity_conversions[intensity_units]
 
     samp_con = str(samp_con)
     samp_con, Z, message = pmag.parse_samp_con(samp_con)
@@ -11064,7 +11259,24 @@ def ldeo(magfile, dir_path=".", input_dir_path="",
     DIspec = []
     Data = infile.readlines()
     infile.close()
-    for k in range(len(Data)):
+    # An LDEO file starts with a title line (any text, often the file name),
+    # a line with LAT: and LON:, the column heading (ID TREAT I CD J ...) and a
+    # line of underscores. Data are read from the lines after the heading, so
+    # that a title of several words is not read as a measurement. A file
+    # without the heading line is read from its first line.
+    lat, lon = "", ""
+    header_lines = [k for k in range(len(Data))
+                    if Data[k].split() and Data[k].split()[0].upper() == "ID"]
+    first_data = header_lines[0] + 1 if header_lines else 0
+    for k in range(first_data):
+        rec = Data[k].split()
+        if len(rec) > 3 and rec[0].upper() == "LAT:":
+            lat, lon = rec[1], rec[3]
+    # names already given a record, so that each line is checked in constant time
+    seen = {'specimen': set(), 'sample': set(), 'site': set(), 'location': set()}
+    # the specimen, geographic and tilt-corrected directions of each step of each specimen
+    directions = {}
+    for k in range(first_data, len(Data)):
         rec = Data[k].split()
         if len(rec) <= 2:
             continue
@@ -11099,8 +11311,14 @@ def ldeo(magfile, dir_path=".", input_dir_path="",
                 susc_chi_mass = '%10.3e' % (float(rec[11])*1e-5)
         # print((specimen,sample,site,samp_con,Z))
 
+        try:
+            directions.setdefault(specimen, []).append([float(value) for value in rec[5:11]])
+        except (ValueError, IndexError):
+            pass
+
         # fill tables besides measurements
-        if specimen != "" and specimen not in [x['specimen'] if 'specimen' in list(x.keys()) else "" for x in SpecRecs]:
+        if specimen != "" and specimen not in seen['specimen']:
+            seen['specimen'].add(specimen)
             SpecRec['specimen'] = specimen
             SpecRec['sample'] = sample
             # SUSC and M/V of 0 mean not measured: leave them blank
@@ -11115,17 +11333,20 @@ def ldeo(magfile, dir_path=".", input_dir_path="",
                 if mass > 0:
                     SpecRec["weight"] = mass
             SpecRecs.append(SpecRec)
-        if sample != "" and sample not in [x['sample'] if 'sample' in list(x.keys()) else "" for x in SampRecs]:
+        if sample != "" and sample not in seen['sample']:
+            seen['sample'].add(sample)
             SampRec['sample'] = sample
             SampRec['site'] = site
             SampRecs.append(SampRec)
-        if site != "" and site not in [x['site'] if 'site' in list(x.keys()) else "" for x in SiteRecs]:
+        if site != "" and site not in seen['site']:
+            seen['site'].add(site)
             SiteRec['site'] = site
             SiteRec['location'] = location
             SiteRec['lat'] = lat
             SiteRec['lon'] = lon
             SiteRecs.append(SiteRec)
-        if location != "" and location not in [x['location'] if 'location' in list(x.keys()) else "" for x in LocRecs]:
+        if location != "" and location not in seen['location']:
+            seen['location'].add(location)
             LocRec['location'] = location
             LocRec['lat_n'] = lat
             LocRec['lon_e'] = lon
@@ -11159,7 +11380,8 @@ def ldeo(magfile, dir_path=".", input_dir_path="",
             MeasRec["dir_csd"] = rec[3]
         except ValueError:
             MeasRec["dir_csd"] = ''
-        MeasRec["magn_moment"] = '%10.3e' % (float(rec[4])*1e-7)
+        # all the digits of J (e.g. 0.17758), not three decimals of a mantissa
+        MeasRec[intensity_column] = '%.10g' % (float(rec[4]) * intensity_factor)
         MeasRec["dir_dec"] = rec[5]
         MeasRec["dir_inc"] = rec[6]
         MeasRec["citations"] = "This study"
@@ -11216,6 +11438,7 @@ def ldeo(magfile, dir_path=".", input_dir_path="",
                 meas_type = "LT-T-I"  # trm acquisition experiment
         MeasRec['method_codes'] = meas_type
         MeasRecs.append(MeasRec)
+    _ldeo_orientations(directions, SpecRecs, SampRecs)
     # need to add these
     meas_file = pmag.resolve_file_name(meas_file, output_dir_path)
     spec_file = pmag.resolve_file_name(spec_file, output_dir_path)
