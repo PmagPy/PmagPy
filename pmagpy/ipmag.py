@@ -6029,7 +6029,10 @@ def upload_to_private_contribution(contribution_id, upload_file,username="",pass
     processes it asynchronously, with no way to ask when processing has
     finished. After a successful upload this function therefore waits `wait`
     seconds before returning, so that validating or downloading the
-    contribution next sees the new tables.
+    contribution next sees the new tables. The upload is successful only when
+    the response names the contribution updated: for an ID that is not a
+    contribution in the user's workspace, the API answers HTTP 202 with an
+    empty body (or 204), which is reported as an error.
 
     Parameters
     ----------
@@ -6079,15 +6082,20 @@ def upload_to_private_contribution(contribution_id, upload_file,username="",pass
     if upload_response is None:
         return response
     if upload_response.status_code==202:
-        response['status_code']=True
-        response['errors']=None
-        # the API creates a new private contribution when the ID given is a
-        # public one, and returns the new ID
+        # the API answers with the ID of the contribution it updated (a new
+        # private one when the ID given is that of a public contribution);
+        # for an ID it does not know it answers 202 with an empty body
         try:
             body=upload_response.json()
         except ValueError:
             body=None
-        response['id']=body.get('id', contribution_id) if isinstance(body, dict) else contribution_id
+        if not isinstance(body, dict) or body.get('id') in (None, ''):
+            response['errors']=('No private contribution with ID {} in your private workspace '
+                                '(HTTP 202 without a contribution ID)'.format(contribution_id))
+            return response
+        response['status_code']=True
+        response['errors']=None
+        response['id']=body['id']
         if wait:
             time.sleep(wait)
     else:
