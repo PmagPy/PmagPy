@@ -37,7 +37,7 @@ LISTED_TABLES = TABLES[:-1]
 # the columns the inventory needs from each table — nothing else is read, so a
 # multi-million-row measurements file costs only its method codes
 COLUMNS = {
-    "measurements": ["specimen", "experiment", "method_codes"],
+    "measurements": ["specimen", "experiment", "method_codes", "meas_temp"],
     "specimens": ["specimen", "sample", "dir_dec", "int_abs", "method_codes", "aniso_s", "aniso_type"],
     "samples": ["sample", "site", "azimuth", "dip"],
     "sites": ["site", "location", "lat", "lon", "age", "age_low", "age_high", "lithologies", "dir_dec", "int_abs"],
@@ -123,6 +123,12 @@ class Inventory:
         return "measurements" in self.tables
 
     @property
+    def is_study(self) -> bool:
+        """Holds what the applications and the Plot step open: measurements, or anisotropy tensors in the
+        specimens table without them (converted from .s files or a Kappabridge), which Anisotropy reads."""
+        return self.is_magic or ("specimens" in self.tables and self.has("aniso"))
+
+    @property
     def is_magic_2_5(self) -> bool:
         """MagIC 2.5 tables (or a 2.5 contribution file) and no MagIC 3 tables: nothing here PmagPy reads,
         and MagIC's upgrade tool is the way on."""
@@ -167,7 +173,7 @@ class Inventory:
 
 # ----- experiment kinds from method codes ---------------------------------------
 
-# (key, label, prefixes that mark it, {code prefix: the word for that variant})
+# (key, label, prefixes that mark it, {code prefix: the word for that variant}): each matched on its own
 KIND_RULES = [
     ("demag", "Demagnetization", ("LP-DIR-",),
      {"LP-DIR-AF": "AF", "LP-DIR-T": "thermal", "LP-DIR-M": "microwave", "LP-DIR-CHEM": "chemical"}),
@@ -176,21 +182,50 @@ KIND_RULES = [
       "LP-PI-II": "Thellier–Thellier", "LP-PI-TRM-II": "Thellier–Thellier", "LP-PI-M": "microwave",
       "LP-PI-AFAF": "Shaw", "LP-PI-MULT": "multi-specimen", "LP-PI-REL": "relative", "LP-PI-PARM": "pseudo-Thellier",
       "LP-PI-TRM-PERP": "perpendicular"}),
-    ("hys", "Hysteresis", ("LP-HYS",), {"LP-HYS-T": "vs temperature", "LP-HYS-M": "minor loops"}),
-    ("bcr", "Backfield", ("LP-BCR",), {}),
-    ("irm", "IRM acquisition", ("LP-IRM",), {"LP-IRM-3D": "3-axis thermal demag", "LP-IRM-AFD": "AF demag"}),
-    ("arm", "ARM acquisition", ("LP-ARM",), {}),
-    ("forc", "FORC", ("LP-FORC",), {}),
-    # a bare LP-X is one bulk susceptibility (a Kappabridge reading beside an AMS tensor); the
-    # susceptibility experiments the Rock magnetism app plots are the ones against something
-    ("chi_t", "Susceptibility", ("LP-X-T", "LP-X-F", "LP-X-H"),
-     {"LP-X-T": "vs temperature", "LP-X-F": "vs frequency", "LP-X-H": "vs amplitude"}),
-    ("ms_t", "Ms–T", ("LP-MST", "LP-IMT"), {}),
-    ("low_t", "Low temperature", ("LP-FC", "LP-ZFC", "LP-PFC", "LP-CW-", "LP-MW", "LP-MC", "LP-MRT", "LP-LT"),
-     {"LP-FC": "FC", "LP-ZFC": "ZFC", "LP-CW-SIRM": "RT-SIRM cycling", "LP-CW-NRM": "RT-NRM cycling"}),
     ("aniso", "Anisotropy", ("LP-AN-",),
      {"LP-AN-ARM": "ARM", "LP-AN-TRM": "TRM", "LP-AN-MS": "AMS", "LP-AN-IRM": "IRM"}),
 ]
+
+# The rock-magnetic experiments: each experiment (one string of method codes) is one kind, the first rule it
+# matches, in the order PmagPy Rock Magnetism reads them (pmagpy_rockmag.session.EXPERIMENT_TYPES), so that
+# a kind it is offered for is one it opens. (key, label, codes, {code: the word for that variant}); a code
+# ending in "-" is a prefix, any other is matched whole (LP-X-T in LP-X:LP-X-T:LP-X-F).
+ROCK_RULES = [
+    ("low_t", "Low temperature", ("LP-FC", "LP-ZFC", "LP-CW-SIRM"),
+     {"LP-FC": "FC", "LP-ZFC": "ZFC", "LP-CW-SIRM": "RT-SIRM cycling"}),
+    ("chi_t", "Susceptibility", ("LP-X-F", "LP-X-T"), {"LP-X-T": "vs temperature", "LP-X-F": "vs frequency"}),
+    ("ms_t", "Ms–T", ("LP-MST", "LP-IMT"), {}),
+    ("hys", "Hysteresis", ("LP-HYS", "LP-HYS-"), {"LP-HYS-T": "vs temperature", "LP-HYS-M": "minor loops"}),
+    # a DC demagnetization of a saturation remanence (LP-IRM-DCD) is a backfield curve
+    ("bcr", "Backfield", ("LP-BCR", "LP-BCR-", "LP-IRM-DCD"), {}),
+    ("irm", "IRM acquisition", ("LP-IRM", "LP-IRM-AFD"), {"LP-IRM-AFD": "AF demag"}),
+    ("forc", "FORC", ("LP-FORC",), {}),
+]
+# rock-magnetic experiments no application reads yet: named, and said to be unread (Inventory.unsupported).
+# A curve measured while warming or cooling (LP-MW, LP-MC, LP-MRT) is a thermomagnetic curve above room
+# temperature and a low-temperature curve below it, told apart by its meas_temp.
+UNREAD_RULES = [
+    ("arm", "ARM acquisition", ("LP-ARM", "LP-ARM-"), {}),
+    ("lowrie", "3-axis IRM demagnetization", ("LP-IRM-3D",), {}),
+    ("chi_h", "Susceptibility", ("LP-X-H", "LP-X-DC"), {"LP-X-H": "vs amplitude", "LP-X-DC": "vs DC field"}),
+    ("lt_other", "Low-temperature curve", ("LP-PFC", "LP-PFC-", "LP-CW-NRM", "LP-LT", "LP-FC-IM", "LP-ZFC-IM"),
+     {"LP-PFC": "PFC", "LP-CW-NRM": "RT-NRM cycling", "LP-FC-IM": "FC induced", "LP-ZFC-IM": "ZFC induced"}),
+    ("thermo", "Thermomagnetic curve", ("LP-MW", "LP-MW-", "LP-MC", "LP-MC-", "LP-MRT"),
+     {"LP-MW": "warming", "LP-MC": "cooling"}),
+]
+#: why each unread kind has no application yet
+UNREAD = {
+    "arm": "not read by Rock magnetism yet",
+    "lowrie": "not read by Rock magnetism yet (LP-IRM-3D)",
+    "chi_h": "not read by Rock magnetism yet",
+    "lt_other": "Rock magnetism reads FC, ZFC and RT-SIRM cycling only (LP-FC, LP-ZFC, LP-CW-SIRM)",
+    "thermo": "Rock magnetism reads these only when coded LP-MST or LP-IMT",
+}
+#: a curve whose measurements reach above this (kelvin) is not a low-temperature one
+ROOM_TEMPERATURE = 320.0
+#: the order kinds are listed in
+KIND_ORDER = ("demag", "pi", "hys", "bcr", "irm", "arm", "lowrie", "forc", "chi_t", "chi_h", "ms_t", "low_t",
+              "lt_other", "thermo", "aniso")
 
 # codes that are checks on a paleointensity experiment, not experiments of their own
 PI_ANCILLARY = ("LP-PI-ALT", "LP-PI-BT-MD", "LP-PI-BT-BZF", "LP-PI-BT-PTRM")
@@ -200,31 +235,66 @@ def _matches(code: str, prefixes) -> bool:
     return any(code == p.rstrip("-") or code.startswith(p) for p in prefixes)
 
 
+def _has(codes, wanted) -> bool:
+    """Whether one of `codes` is one of `wanted`: whole, or by prefix for a code ending in "-"."""
+    return any(c.startswith(w) if w.endswith("-") else c == w for w in wanted for c in codes)
+
+
+def _details(seen, variants) -> List[str]:
+    details = []
+    for prefix, word in variants.items():
+        if any(c == prefix or c.startswith(prefix + "-") for c in seen) and word not in details:
+            details.append(word)
+    return details
+
+
+def _rock_kind(codes: List[str], hottest: float) -> Optional[tuple]:
+    """The rock-magnetic rule an experiment's codes fall under (first match), or None."""
+    for rule in ROCK_RULES + UNREAD_RULES:
+        if _has(codes, rule[2]):
+            if rule[0] == "thermo" and hottest == hottest and hottest <= ROOM_TEMPERATURE:   # nan: not known
+                return next(r for r in UNREAD_RULES if r[0] == "lt_other")
+            return rule
+    return None
+
+
 def experiment_kinds(measurements: pd.DataFrame) -> List[Kind]:
-    """The kinds of experiment in a measurements table, from its ``LP-`` method codes."""
+    """The kinds of experiment in a measurements table, from its ``LP-`` method codes (and, for a curve
+    against temperature, its ``meas_temp``)."""
     if "method_codes" not in measurements or "specimen" not in measurements:
         return []
     codes = measurements["method_codes"].fillna("").astype(str)
     # a table has tens of thousands of rows but only a few dozen distinct code
     # strings: each is split and matched once, and the rows follow by lookup
     distinct = {text: [c.strip() for c in text.split(":") if c.strip()] for text in codes.unique()}
-    kinds = []
+    found = {}                     # key -> (label, code strings, codes seen, variants)
     for key, label, prefixes, variants in KIND_RULES:
         matched = {text: [c for c in cs if _matches(c, prefixes)] for text, cs in distinct.items()}
         hits = {text for text, cs in matched.items() if cs}
-        if not hits:
+        if hits:
+            found[key] = (label, hits, set(c for text in hits for c in matched[text]), variants)
+    if "meas_temp" in measurements:
+        hottest = pd.to_numeric(measurements["meas_temp"], errors="coerce").groupby(codes).max().to_dict()
+    else:
+        hottest = {}
+    for text, cs in distinct.items():
+        rule = _rock_kind(cs, hottest.get(text, float("nan")))
+        if rule is None:
             continue
-        hit = codes.isin(hits)
-        n = measurements.loc[hit, "specimen"].nunique()
-        seen = set(c for text in hits for c in matched[text])
-        details = []
-        for prefix, word in variants.items():
-            if any(c == prefix or c.startswith(prefix + "-") for c in seen) and word not in details:
-                details.append(word)
+        key, label, _, variants = rule
+        _, hits, seen, _ = found.setdefault(key, (label, set(), set(), variants))
+        hits.add(text)
+        seen.update(cs)
+    kinds = []
+    for key in KIND_ORDER:
+        if key not in found:
+            continue
+        label, hits, seen, variants = found[key]
+        n = measurements.loc[codes.isin(hits), "specimen"].nunique()
         if key == "pi" and any(c.startswith("LP-PI-TRM") or c in ("LP-PI-II", "LP-PI-ZI", "LP-PI-IZ", "LP-PI-BT-IZZI")
                                for c in seen):
             label = "Thellier"
-        kinds.append(Kind(key, label, int(n), details))
+        kinds.append(Kind(key, label, int(n), _details(seen, variants)))
     return kinds
 
 
@@ -351,6 +421,7 @@ def take_inventory(directory: str) -> Inventory:
     }
     if m is not None:
         inv.kinds = experiment_kinds(m)
+        inv.unsupported.update({k.key: UNREAD[k.key] for k in inv.kinds if k.key in UNREAD})
         if any(k.key == "pi" for k in inv.kinds):
             # the test PmagPy Intensity refuses a study by: microwave-only, or ARM-based, paleointensity
             from pmagpy.paleointensity import unsupported_reason

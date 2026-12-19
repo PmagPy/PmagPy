@@ -23,7 +23,7 @@ from pmagpy_panel.widgets import LayoutHold
 from . import APP, EDITIONS, Edition, current_edition
 from .convert import ConvertView
 from .download import DownloadDialog
-from .home import HomeView, HubSession, app_link, open_directory  # noqa: F401  (app_link re-exported)
+from .home import HomeView, HubSession, OpenIn, app_link, open_directory  # noqa: F401  (app_link re-exported)
 
 shell.setup()
 
@@ -53,12 +53,24 @@ def build_body(session: HubSession, chooser_stub: str = "", edition: Optional[Ed
         tools["inspect"] = InspectorView(session)
     if edition.has_page("upload"):
         from .upload import UploadView
-        tools["upload"] = UploadView(session)
+        tools["upload"] = UploadView(session, open_table=lambda table: open_in_metadata(table),
+                                     open_validation=lambda: turn_to("validation"))
     chooser = open_directory(session, chooser_stub=chooser_stub)
     download = DownloadDialog(session)
     panes = {"chooser": chooser.modal(), "download": download.modal()}
     pages = {"home": view.panel(), "convert": convert.panel()}
     pages.update({name: tool.panel() for name, tool in tools.items()})
+    # the hand-off to the applications, under a conversion and on the pages that look at the tables
+    handoffs = {"convert": OpenIn(session, view.applications, heading="Next: analyze the converted data", follow=False)}
+    handoffs.update({name: OpenIn(session, view.applications) for name in ("inspect", "metadata") if name in tools})
+    for name, handoff in handoffs.items():
+        pages[name].append(handoff.pane)
+
+    def converted(event) -> None:
+        """Tables written by the Convert page: the applications they lead to, under the report."""
+        if pages["convert"].visible:
+            handoffs["convert"].refresh()
+    session.param.watch(converted, "directory")
     for name in pages:
         if name != "home":
             pages[name].visible = False
@@ -99,6 +111,7 @@ def build_body(session: HubSession, chooser_stub: str = "", edition: Optional[Ed
                 pass
             elif which == "convert":
                 convert.reset()
+                handoffs["convert"].hide()
             elif which in tools:
                 tools[which].reset()
 
@@ -118,11 +131,13 @@ def build_body(session: HubSession, chooser_stub: str = "", edition: Optional[Ed
     def open_inspect() -> None:
         tools["inspect"].preview = False
         turn_to("inspect")
+        handoffs["inspect"].refresh()
 
     def preview(directory: str, note: str) -> None:
         """A conversion made in a scratch folder, shown on the Inspect page before anything is written."""
         turn_to("inspect")
         tools["inspect"].show_directory(directory, preview=True, note=note)
+        handoffs["inspect"].hide()              # the preview is not the study the applications would open
 
     if "inspect" in tools:
         convert.on_preview = preview
@@ -146,6 +161,7 @@ def build_body(session: HubSession, chooser_stub: str = "", edition: Optional[Ed
     body.pages = pages           # for the tests and any host that wants to turn the page
     body.tools, body.convert = tools, convert
     body.turn_to = turn_to
+    body.handoffs = handoffs
     body.chooser, body.downloader = chooser, download
     return body
 
