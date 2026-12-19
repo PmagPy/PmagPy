@@ -861,3 +861,88 @@ class TestDrawnCoordinates:
         assert pmagplotlib_i.NET_LABELS_BY_COORD[pi.COORD_GEOGRAPHIC] == ("N", "E", "S", "W")
         assert pmagplotlib_i.NET_LABELS_BY_COORD[pi.COORD_SPECIMEN] == ("x", "y", "−x", "−y")
         assert pmagplotlib_i.coordinates_name(pi.COORD_GEOGRAPHIC) == "geographic coordinates"
+
+
+# ---------------------------------------------------------------------------
+# What an export may change (magic_project.plan_results): Megiddo, Thellier GUI's published results
+# ---------------------------------------------------------------------------
+class TestExportOwnership:
+    @pytest.fixture()
+    def study(self, tmp_path):
+        directory = tmp_path / "Megiddo"
+        shutil.copytree(MEGIDDO, directory)
+        data = pi.PintData.from_directory(str(directory))
+        data.import_from_specimens_table()
+        return str(directory), data
+
+    @staticmethod
+    def _text(directory, table):
+        with open(os.path.join(directory, table + ".txt"), encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_an_export_with_no_edits_changes_no_row(self, study, tmp_path):
+        directory, data = study
+        out = str(tmp_path / "out")
+        os.makedirs(out)
+        data.write_specimens(out)
+        assert self._text(out, "specimens") == self._text(directory, "specimens")
+        data.write_group(out, "sample")
+        samples = self._text(directory, "samples").splitlines()
+        written = self._text(out, "samples").splitlines()
+        assert [w.rstrip("\t") for w in written[2:len(samples)]] == [s.rstrip("\t") for s in samples[2:]]
+        [published] = [g for g in data.last_plans["samples"].groups() if g.name == "published"]
+        assert len(published) == 148           # Thellier GUI's sample means, kept unless replaced
+
+    def test_stored_values_that_differ_are_listed_and_used(self, study):
+        _, data = study
+        differences = data.stored_differences()
+        assert len(differences) > 300 and differences["use_stored"].all()
+        assert differences["difference"].str.contains("the stored value is the uncorrected one").any()
+        name = differences["specimen"].iloc[0]
+        interp = data.interpretations[name]
+        assert data.uses_stored(interp)
+        used = {r.specimen: r.b_anc for r in data._results_for_means()}
+        assert used[name] == pytest.approx(float(interp.stored["int_abs"]) * 1e6, rel=1e-12)
+        assert used[name] != pytest.approx(data.result(name).b_anc, rel=1e-3)
+        data.use_stored_values([name], False)
+        assert {r.specimen: r.b_anc for r in data._results_for_means()}[name] == data.result(name).b_anc
+
+    def test_a_changed_interpretation_replaces_its_row_in_place(self, study, tmp_path):
+        directory, data = study
+        name = "hz05a1"
+        interp = data.interpretations[name]
+        data.set_interpretation(name, interp.imin + 1, interp.imax)
+        out = str(tmp_path / "out")
+        os.makedirs(out)
+        data.write_specimens(out)
+        before = self._text(directory, "specimens").splitlines()
+        after = self._text(out, "specimens").splitlines()
+        assert len(after) == len(before)
+        changed = [i for i, (a, b) in enumerate(zip(before, after)) if a.rstrip("\t") != b.rstrip("\t")]
+        rows = read_table(os.path.join(out, "specimens.txt"))
+        assert len(changed) == 2 and rows.iloc[changed[1] - 2]["specimen"] == name     # the header and its row
+        assert "pmagpy_intensity" in rows.iloc[changed[1] - 2]["software_packages"]
+
+    def test_a_deleted_interpretation_leaves_a_valid_bare_row(self, study, tmp_path):
+        directory, data = study
+        data.remove_interpretation("hz05a1")
+        out = str(tmp_path / "out")
+        os.makedirs(out)
+        data.write_specimens(out)
+        rows = read_table(os.path.join(out, "specimens.txt"))
+        mine = rows[rows["specimen"] == "hz05a1"]
+        assert len(mine) == 1 and mine["int_abs"].isna().all()
+        row = mine.iloc[0]
+        codes = str(row["method_codes"]).split(":")
+        assert row["citations"] == "This study" and codes and codes != ["nan"]
+        assert not any(c.startswith(("IE-", "DA-", "LP-PI")) for c in codes)
+
+    def test_published_means_are_replaced_only_when_chosen(self, study, tmp_path):
+        _, data = study
+        out = str(tmp_path / "out")
+        os.makedirs(out)
+        data.export_choices = {"published": True}
+        data.write_group(out, "sample")
+        rows = read_table(os.path.join(out, "samples.txt"))
+        mine = rows[rows["int_abs"].notna()]
+        assert mine["software_packages"].str.contains("pmagpy_intensity").all()
