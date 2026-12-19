@@ -1005,10 +1005,16 @@ def anisotropy_from_specimens_table(spec_df: Optional[pd.DataFrame], specimen: s
     return chosen
 
 
-def hext_statistics(s6, sigma: float, nf: int) -> dict:
+def hext_statistics(s6, sigma: float, nf: int, aniso_type: str = "", n_positions=None,
+                    directions=None) -> dict:
     """``pmag.dohext``'s tests of a tensor as numbers: ``F``, ``F12``, ``F23``, ``F_crit`` (95 %),
     ``passes_ftest``, with the eigenvalues ``tau`` (normalized to a trace of 1, as ``pmag.doseigs``
     gives them) and the degree ``tau1/tau3``.
+
+    For a remanence tensor (``aniso_type`` AARM or ATRM), ``sigma`` is first multiplied by the
+    design factor of ``pmag.aniso_hext_sigma_factor`` for its positions (``n_positions``, or the
+    field ``directions`` when known), so that a 9- or 15-position experiment is tested with the
+    variance of its own design.
 
     The F statistics are NaN, and ``passes_ftest`` None, when there is no scatter to test
     against (``sigma`` 0, as for an exact fit, or no degrees of freedom).
@@ -1018,6 +1024,8 @@ def hext_statistics(s6, sigma: float, nf: int) -> dict:
            "degree": tau[0] / tau[2] if tau[2] else np.nan, "passes_ftest": None}
     if not np.isfinite(sigma) or sigma <= 0 or nf <= 0:
         return out
+    if aniso_type:
+        sigma = float(sigma) * pmag.aniso_hext_sigma_factor(aniso_type, n_positions, directions)
     hpars = pmag.dohext(nf, float(sigma), [float(v) for v in s6])
     for key in ("F", "F12", "F23", "F_crit"):
         out[key] = float(np.real(float(hpars[key]) if isinstance(hpars[key], str) else hpars[key]))
@@ -1041,7 +1049,8 @@ def tensor_from_measurements(meas: pd.DataFrame, specimen: str, aniso_type: str,
     alteration = ps.alteration_percent(core["first_moment"], core["check_moment"]) \
         if np.isfinite(core["first_moment"]) and np.isfinite(core["check_moment"]) else np.nan
     return {"s": s, "type": aniso_type, "alteration": alteration, "sigma": core["sigma"], "nf": core["nf"],
-            "hext": hext_statistics(s, core["sigma"], core["nf"]),
+            "hext": hext_statistics(s, core["sigma"], core["nf"], aniso_type, core["n_positions"],
+                                    core.get("directions")),
             "n_positions": core["n_positions"], "baseline_subtracted": core["n_baselines"] > 0,
             "positions_assumed": _aniso_positions_assumed(rows, aniso_type, core.get("temperature", np.nan)),
             "source": "measurements"}
