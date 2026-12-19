@@ -258,6 +258,12 @@ def aarm_from_measurements(meas: pd.DataFrame, specimen: str,
 # ---------------------------------------------------------------------------
 # The session object
 # ---------------------------------------------------------------------------
+def _criteria_signature(criteria: CriteriaSet) -> dict:
+    """What a criteria set tests, level by level, without its name and descriptions."""
+    return {level: {(c.key, c.operation, c.value if isinstance(c.value, bool) else round(float(c.value), 6))
+                    for c in criteria.at(level)} for level in ("specimen", "sample", "site")}
+
+
 class PintData:
     """A MagIC 3 contribution prepared for interactive paleointensity analysis.
 
@@ -943,6 +949,9 @@ class PintData:
         existing = self._table("criteria")
         if existing is None or len(existing) == 0 or "table_column" not in existing.columns:
             return new
+        stated, _ = criteria_from_table(existing)
+        if stated is not None and _criteria_signature(stated) == _criteria_signature(self.criteria):
+            return existing          # the criteria applied are the study's own, as its table states them
         owned = set(criteria_columns())
         mine = existing["table_column"].astype(str).str.strip().isin(owned)
         kept = existing[~mine]
