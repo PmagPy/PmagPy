@@ -158,7 +158,7 @@ class TestThreeStates:
         assert "1,002 specimens interpreted" in home.stages(inv)[2][2]
         bars = home.bars_html(inv)
         assert 'href="/pmagpy_directions?dir=' in bars                  # Directions is built and has demag steps
-        assert "no FORC measurements in this directory" in bars
+        assert "<h3>FORC</h3>" not in bars and "8 specimens with hysteresis" in bars     # FORC diagrams are Rock magnetism's
         # Intensity is built too now, so its door opens rather than saying "not built yet"
         assert 'href="/pmagpy_intensity?dir=' in bars
         # each door says what the application will show, by specimens, and names the application it opens
@@ -166,7 +166,6 @@ class TestThreeStates:
         assert "639 specimens with AF and thermal demagnetization" in bars
         assert 'style="--c:#00A8C8;--c-ink:#ffffff" href="/pmagpy_directions' in bars   # the door is the app's colour
         assert 'style="--c:#F4633A;--c-ink:#ffffff" href="/pmagpy_intensity' in bars
-        assert '--c:#FFB627;--c-ink:#1b1b1b' in bars                                    # shut doors keep theirs, faintly
         assert home.aside_html(inv) == ""      # the counts line says what is in the tables; the files beside them are Convert's
 
     def test_rock_magnetic_directory(self):
@@ -176,6 +175,7 @@ class TestThreeStates:
         bars = home.bars_html(inv)
         assert 'href="/pmagpy_rockmag?dir=' in bars and "low temperature (FC, ZFC, RT-SIRM cycling)" in bars
         assert "no demagnetization steps in this directory" in bars
+        assert '<div class="bar disabled" style="--c:#00A8C8' in bars                # shut doors keep their colour, faintly
 
     def test_only_a_directory_without_tables_has_an_aside(self, tmp_path):
         session = home.HubSession(MCMURDO)

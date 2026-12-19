@@ -68,9 +68,11 @@ class Application:
 APPLICATIONS = (
     Application("Directions", "pmagpy_directions", ("demag",), "no demagnetization steps in this directory"),
     Application("Intensity", "pmagpy_intensity", ("pi",), "no paleointensity experiments in this directory"),
-    Application("Rock magnetism", "pmagpy_rockmag", ("hys", "bcr", "irm", "arm", "chi_t", "ms_t", "low_t"),
+    # the kinds Rock magnetism reads (inventory.ROCK_RULES) and those it does not yet (inventory.UNREAD_RULES),
+    # whose door says so; FORC diagrams are drawn there too
+    Application("Rock magnetism", "pmagpy_rockmag", ("hys", "bcr", "irm", "forc", "chi_t", "ms_t", "low_t", "arm",
+                                                     "lowrie", "chi_h", "lt_other", "thermo"),
                 "no rock-magnetic measurements in this directory"),
-    Application("FORC", "pmagpy_forc", ("forc",), "no FORC measurements in this directory"),
     Application("Anisotropy", "pmagpy_anisotropy", ("aniso",), "no anisotropy experiments in this directory"),
 )
 
@@ -519,7 +521,9 @@ def bars_html(inv: Inventory, applications=APPLICATIONS) -> str:
             bars.append(_bar(app, f"{_qualifier(present)} · {reasons}", None, "Not yet"))
         else:
             usable = [k for k in present if k.key not in inv.unsupported]
-            bars.append(_bar(app, holds_text(usable), app_link(app.app_id, inv.directory)))
+            unread = [k for k in present if k.key in inv.unsupported]
+            fact = holds_text(usable) + "".join(f" · {_kind_words(k)}: {inv.unsupported[k.key]}" for k in unread)
+            bars.append(_bar(app, fact, app_link(app.app_id, inv.directory)))
     return f'<div class="home"><div class="section">Analyze</div><div class="bars">{"".join(bars)}</div></div>'
 
 
