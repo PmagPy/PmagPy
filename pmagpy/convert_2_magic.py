@@ -11551,6 +11551,17 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
     type - Tuple : (True or False indicating if conversion was successful, file name written)
 
 
+    Orientation
+    -----------
+    The header gives the orientation of the specimen as Sample Dec and Sample
+    Dip. They are read as the azimuth of the specimen's x direction + 90 and
+    the dip of the core (MagIC dip + 90), so that the specimens table gets
+    azimuth = Sample Dec - 90 and dip = Sample Dip - 90, with a warning. This
+    convention is not documented for the format; it is the one of the files
+    of Lloyd et al. (2026, Science Advances), where it reproduces the
+    orientations of the same specimens in Paleomagnetism.org (Utrecht)
+    files. Sample Dip 99 or Sample Dec 999 (not given) leave both blank.
+
     Input file format
     -----------------
     # --------------------------------------
@@ -11785,6 +11796,8 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
     measurement_headers = []
     ErRecs = []
     unoriented_zero = []
+    # specimens given an azimuth and dip from Sample Dec and Sample Dip
+    oriented = []
     input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, output_dir_path)
     if not os.path.isdir(input_dir_path):
         print("-W- No such input directory: {}".format(input_dir_path))
@@ -12448,16 +12461,22 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
                         ErRec[spec_lithology_col] = "Not Specified"
                         ErRec[spec_class_col] = "Not Specified"
 
-                        ErRec[spec_dip_col] = header_line['Sample Dip']
-                        if float(ErRec[spec_dip_col]) == 99:
-                            ErRec[spec_dip_col] = ""
-                        ErRec[spec_azimuth_col] = header_line['Sample Dec']
-                        if float(ErRec[spec_azimuth_col]) == 999:
-                            ErRec[spec_azimuth_col] = ""
-                        if ErRec[spec_dip_col] != "" and ErRec[spec_azimuth_col] != "" and \
-                                float(ErRec[spec_dip_col]) == 0 and float(ErRec[spec_azimuth_col]) == 0:
-                            ErRec[spec_dip_col] = ErRec[spec_azimuth_col] = ""
+                        # Sample Dec is the azimuth + 90 and Sample Dip the dip of the core
+                        # (MagIC dip + 90): an assumption, see the docstring; 99/999, and 0/0,
+                        # mean not oriented
+                        try:
+                            sample_dip = float(header_line['Sample Dip'])
+                            sample_dec = float(header_line['Sample Dec'])
+                        except ValueError:
+                            sample_dip, sample_dec = 99, 999
+                        ErRec[spec_dip_col] = ""
+                        ErRec[spec_azimuth_col] = ""
+                        if sample_dip == 0 and sample_dec == 0:
                             unoriented_zero.append(ErRec[spec_col])
+                        elif sample_dip not in (99, -99) and sample_dec not in (999, -99):
+                            ErRec[spec_dip_col] = '%g' % (sample_dip - 90)
+                            ErRec[spec_azimuth_col] = '%g' % ((sample_dec - 90) % 360)
+                            oriented.append(ErRec[spec_col])
                         ErRec[spec_height_col] = header_line['Height']
                         ErRec[spec_descr_col] = header_line['Specimen/Experiment Comment']
                         # Sample Volume is in cc; 0, 999 and -99 mean not given
@@ -12483,6 +12502,10 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
         print("-W- {} specimens have Sample Dip and Sample Dec both 0 (e.g. {}), taken as not oriented "
               "(Livdb's code for unknown is 99/999); no azimuth or dip is written for them".format(
                   len(unoriented_zero), ", ".join(unoriented_zero[:3])))
+    if oriented:
+        print("-W- the azimuth and dip of {} specimen(s) are Sample Dec - 90 and Sample Dip - 90 of the file "
+              "headers, the convention of the Liverpool files of Lloyd et al. (2026), which is not documented "
+              "for the format: check them against your field records".format(len(oriented)))
     if not MagRecs:
         if livdb_files:
             message = "no measurements of a supported experiment type in {}".format(", ".join(livdb_files))
