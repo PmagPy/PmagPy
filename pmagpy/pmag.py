@@ -7361,13 +7361,28 @@ def _aniso_positions(rows, phi_column, theta_column, schemes, what):
     The direction of each position of an anisotropy experiment: from the
     rows' phi and theta columns where they are given and not all the same,
     else the standard scheme for the number of rows (in measurement order).
+
+    The SIO converter records an AARM position k as position k of the
+    fifteen-position scheme, whatever the number of positions; aarm_magic
+    took a six-position run as the six-position scheme (+x, +y, +z, -x, -y,
+    -z) in file order. Recorded directions that are the first n of the
+    fifteen-position scheme, for an n that has a scheme of its own, are taken
+    as that scheme, with a warning.
     """
+    n = len(rows)
     if {phi_column, theta_column} <= set(rows.columns):
         phi = pd.to_numeric(rows[phi_column], errors='coerce')
         theta = pd.to_numeric(rows[theta_column], errors='coerce')
         if phi.notna().all() and theta.notna().all() and phi.nunique() + theta.nunique() > 2:
-            return np.column_stack([phi.to_numpy(dtype=float), theta.to_numpy(dtype=float)])
-    n = len(rows)
+            recorded = np.column_stack([phi.to_numpy(dtype=float), theta.to_numpy(dtype=float)])
+            if n in schemes and n < 15 and \
+                    np.allclose(recorded, np.array(ANISO_POSITIONS[15][:n], dtype=float)) and \
+                    not np.allclose(recorded, np.array(ANISO_POSITIONS[n], dtype=float)):
+                print('-W- the {} {} record the first {} directions of the fifteen-position scheme '
+                      '(as the SIO converter numbers positions); they are taken as the {}-position '
+                      'scheme in measurement order, as aarm_magic took them'.format(n, what, n, n))
+                return np.array(ANISO_POSITIONS[n], dtype=float)
+            return recorded
     if n not in schemes:
         raise ValueError('{} {} without {}/{} match no standard scheme (n={})'.format(
             n, what, phi_column, theta_column, ','.join(str(k) for k in schemes)))
