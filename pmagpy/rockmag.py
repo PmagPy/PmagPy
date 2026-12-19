@@ -6505,6 +6505,8 @@ def add_hyst_stats_to_specimens_table(specimens_df, hyst_results, overwrite=True
         desc_col = specimens_df.columns.get_loc('description')
         text, description_dict = parse_specimen_description(
             specimens_df.iloc[ipos, desc_col])
+        description_dict = {key: value for key, value in description_dict.items()
+                            if key not in additional_keys and key != 'Ms_method'}
         description_dict.update(_to_native_python(additional_stats_dict))
         payload = json.dumps(description_dict)
         specimens_df.iloc[ipos, desc_col] = (f'{text} | {payload}' if text
@@ -9192,7 +9194,7 @@ def add_curie_estimates_to_specimens_table(
         ]
     if params.get("smooth_window"):
         curie_description["curie_smooth_window_K"] = round(float(params["smooth_window"]), 2)
-    _write_description_record(specimens_df, position, curie_description)
+    _write_description_record(specimens_df, position, curie_description, replaces=('curie_',))
     return specimens_df
 
 
@@ -9277,7 +9279,7 @@ def add_verwey_to_specimens_table(specimens_df, experiment_name, specimen_name,
         record["verwey_background_r_squared"] = round(float(r_squared), 4)
     if parameters:
         record["verwey_parameters"] = dict(parameters)
-    _write_description_record(specimens_df, position, record)
+    _write_description_record(specimens_df, position, record, replaces=('verwey_',))
     return specimens_df
 
 
@@ -14373,15 +14375,23 @@ def _set_row_method_codes(specimens_df, position, codes):
     specimens_df.iloc[position, col] = _merge_method_codes(specimens_df.iloc[position, col], codes)
 
 
-def _write_description_record(specimens_df, position, record):
+def _write_description_record(specimens_df, position, record, replaces=()):
     """Merge `record` into the JSON part of the description cell at `position`
-    (in place), keeping its free text ('text | JSON' convention)."""
+    (in place), keeping its free text ('text | JSON' convention).
+
+    Keys that start with one of `replaces` are the writer's own: they are
+    removed before `record` is merged, so that a result saved again does not
+    keep entries of the earlier save that the new one does not have (a
+    fitting window that is no longer used, an uncertainty that is not
+    defined). Keys of other writers are kept."""
     if 'description' not in specimens_df.columns:
         specimens_df['description'] = pd.Series([None] * len(specimens_df), dtype=object,
                                                 index=specimens_df.index)
     specimens_df['description'] = specimens_df['description'].astype(object)
     col = specimens_df.columns.get_loc('description')
     text, data = parse_specimen_description(specimens_df.iloc[position, col])
+    if replaces:
+        data = {key: value for key, value in data.items() if not str(key).startswith(tuple(replaces))}
     data.update(_to_native_python(record))
     payload = json.dumps(data)
     specimens_df.iloc[position, col] = f'{text} | {payload}' if text else payload
