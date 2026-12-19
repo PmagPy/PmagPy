@@ -235,7 +235,7 @@ class TestStatistics:
         assert stats["hext_ellipse"] == h["ellipse"] == "mean" and h["n"] == 5
         assert np.isnan(h["F"])                                  # Hotelling's test on 5 coordinates needs 6 tensors
         assert h["F23"] > float(h["F12_crit"]) > h["F12"]         # the dike fabric's V3 is resolved, V1 from V2 not
-        assert all(isinstance(v, float) for k, v in h.items() if not k.endswith("_crit") and k not in ("ellipse", "n"))
+        assert all(isinstance(v, float) for k, v in h.items() if not k.endswith(("_crit", "_95")) and k not in ("ellipse", "n"))
         spread = pmag.aniso_group_statistics(list(site["s"]), hext_ellipse="dispersion")["hext"]
         assert spread["ellipse"] == "dispersion" and spread["F"] > float(spread["F_crit"])
         with pytest.raises(ValueError):
@@ -295,7 +295,7 @@ class TestMeanRecord:
         stats = pmag.aniso_group_statistics(list(g[g["site"] == "mc121"]["s"]), hext_ellipse="dispersion")
         record = pmag.aniso_mean_record(stats, "AARM", "g")
         assert record["aniso_tilt_correction"] == 0 and record["aniso_type"] == "AARM"
-        tau1, dec, inc = (float(x) for x in record["aniso_v1"].split(":"))
+        tau1, dec, inc = (float(x) for x in record["aniso_v1"].split(":")[:3])
         # the cell rounds tau to six decimals and the direction to a tenth of a degree
         assert tau1 == pytest.approx(stats["tau1"], abs=5e-7) and dec == pytest.approx(stats["v1_dec"], abs=0.05)
         assert inc == pytest.approx(stats["v1_inc"], abs=0.05)
@@ -304,7 +304,11 @@ class TestMeanRecord:
         text, payload = record["description"].split(" | ", 1)
         detail = json.loads(payload)
         assert text == ("mean AARM tensor of 5 specimens; Hext F tests and 95% ellipses: dispersion of the tensors "
-                        "(sbar sigma, as aniso_magic)")
+                        "(sbar sigma, as aniso_magic); aniso_v1-3 hold the Hext ellipses")
+        assert record["aniso_n_specimens"] == 5 and "aniso_n_samples" not in record
+        v1 = pmag.aniso_parse_v(record["aniso_v1"])["ellipse"]
+        assert v1["type"] == "eta/zeta" and v1["zeta"] == pytest.approx(stats["hext"]["e12"], abs=0.005)
+        assert v1["eta"] == pytest.approx(stats["hext"]["e13"], abs=0.005)
         assert detail["n_specimens"] == 5 and detail["nf"] == stats["nf"] and detail["hext"]["ellipse"] == "dispersion"
         np.testing.assert_allclose(detail["s"], stats["s"], atol=1e-8)
         assert detail["hext"]["F_crit"] == float(stats["hext"]["F_crit"]) and "bootstrap" not in detail
@@ -315,7 +319,8 @@ class TestMeanRecord:
         assert mean["method_codes"] == "LP-AN-ARM:AE-H"
         text, payload = mean["description"].split(" | ", 1)
         detail = json.loads(payload)
-        assert text.endswith("confidence of the mean (covariance of the tensors / N, Hotelling T^2)")
+        assert text.endswith("Jelinek (1978) confidence of the mean (covariance of the tensors / N, Hotelling T^2); "
+                             "aniso_v1-3 hold the Hext ellipses")
         assert detail["hext"]["ellipse"] == "mean" and detail["hext"]["F"] is None and detail["hext"]["v1_zeta"] > 0
         with open(os.path.join(HERE, "..", "data_model", "data_model.json"), encoding="utf-8-sig") as fh:
             model = json.load(fh)
@@ -413,7 +418,7 @@ class TestReduce:
                 float(stored.loc[row["specimen"], "aniso_s_mean"]), rel=5e-3)          # stored to 3 figures
         row = tensors.set_index("specimen").loc["mc121d1"]
         assert row["method_codes"] == "LP-AN-ARM:AE-H" and row["aniso_ftest_quality"] == "g"
-        assert row["aniso_v1"] == "0.356621:275.2:62.3"
+        assert row["aniso_v1"].startswith("0.356621:275.2:62.3:eta/zeta:")
         assert row["description"] == ("Critical F: 2.6848; Hext F tests and ellipses with aniso_s_sigma x 0.8165, the "
                                       "element variance of the 9-position design (aniso_hext_sigma_factor); "
                                       "aniso_s_mean in Am^2")
@@ -793,3 +798,56 @@ class TestReReducedFrames:
         assert c1["description"] == "authors' tensor"                     # the intensity's own columns stay
         assert len(out) == len(specimens) - 1
         assert pmag.aniso_tensor_table(out, samples, "g")["specimen"].tolist() == ["a1"]
+
+
+class TestJelinekStatisticsAndCells:
+    """Jelinek (1978) eigenvalue intervals, Lisle's U and Granar's q, and the data model 3 aniso_v cells."""
+
+    def test_eigenvalue_interval_is_the_t_interval_of_the_diagonal_element(self):
+        from scipy import stats
+        rng = np.random.default_rng(1)
+        N = 9
+        x = rng.normal(0, 0.002, N)
+        x -= x.mean()
+        Ss = np.array([[0.36 + xi, 0.33 - xi, 0.31, 0, 0, 0] for xi in x])     # only tau1 - tau2 varies
+        h = pmag.aniso_mean_confidence(Ss)
+        sigma = np.std(x, ddof=1) / np.sqrt(N)
+        assert h['t1_sigma'] == pytest.approx(sigma, rel=1e-9) and h['t3_sigma'] == pytest.approx(0, abs=1e-12)
+        lo, hi = h['t1_95']
+        assert hi - h['t1'] == pytest.approx(stats.t.ppf(0.975, N - 1) * sigma, rel=1e-9)
+        assert h['t1'] - lo == pytest.approx(hi - h['t1'], rel=1e-9)
+
+    def test_lisle_u_and_granar_q(self):
+        oblate = pmag.aniso_shape_parameters([1.1, 1.1, 0.8])
+        prolate = pmag.aniso_shape_parameters([1.2, 0.9, 0.9])
+        assert oblate['U'] == pytest.approx(1) and prolate['U'] == pytest.approx(-1)
+        assert oblate['q'] == pytest.approx(0) and prolate['q'] == pytest.approx(0.3 / (1.05 - 0.9))
+        assert np.isnan(pmag.aniso_shape_parameters([1, 1, 1])['U'])
+
+    def test_aniso_v_cells_round_trip(self):
+        cell = pmag.aniso_eigenparameter_cell(0.35, 10., 20., (5., 100., -3., 12.5, 200., 70.))
+        assert cell == '0.350000:10.0:20.0:eta/zeta:100.0:-3.0:5.00:200.0:70.0:12.50'
+        v = pmag.aniso_parse_v(cell)
+        assert (v['tau'], v['dec'], v['inc']) == (0.35, 10., 20.)
+        assert v['ellipse'] == {'type': 'eta/zeta', 'eta_dec': 100., 'eta_inc': -3., 'eta': 5.,
+                                'zeta_dec': 200., 'zeta_inc': 70., 'zeta': 12.5}
+        assert pmag.aniso_parse_v('0.3:1:2')['ellipse'] is None
+        legacy = pmag.aniso_parse_v('0.34:10:20:100:0:4.5:200:70:6.5')            # the k15 converter's
+        assert legacy['ellipse']['zeta'] == 4.5 and legacy['ellipse']['eta_dec'] == 200
+        with pytest.raises(ValueError):
+            pmag.aniso_parse_v('')
+
+    def test_mean_record_cells_carry_the_jelinek_ellipses_and_counts(self, mcmurdo):
+        specimens, samples = mcmurdo
+        g = pmag.aniso_tensor_table(specimens, samples, "g")
+        site = g[g["site"] == "mc121"]
+        stats = pmag.aniso_group_statistics(list(site["s"]))
+        record = pmag.aniso_mean_record(stats, "AARM", "g", specimens=list(site["specimen"]),
+                                        samples=list(site["sample"]))
+        h = stats["hext"]
+        for i in (1, 2, 3):
+            e = pmag.aniso_parse_v(record[f"aniso_v{i}"])["ellipse"]
+            assert e["zeta"] == pytest.approx(h[f"v{i}_zeta"], abs=0.005)
+            assert e["eta"] == pytest.approx(h[f"v{i}_eta"], abs=0.005)
+            assert e["zeta_dec"] == pytest.approx(h[f"v{i}_zeta_dec"] % 360, abs=0.05)
+        assert record["aniso_n_specimens"] == 5 and record["aniso_n_samples"] == len(set(site["sample"]))

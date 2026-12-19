@@ -256,7 +256,7 @@ class TestMeanSave:
         # five specimens: the confidence of the mean has no whole-tensor F (6 needed), F12 and F23 it has
         assert "aniso_ftest" not in expected and "aniso_ftest" not in sites.columns
         assert row["aniso_v1"] == expected["aniso_v1"] and float(row["aniso_ftest23"]) == pytest.approx(expected["aniso_ftest23"])
-        assert "Hext F tests and 95% ellipses: confidence of the mean" in row["description"]
+        assert "Hext F tests and 95% ellipses: Jelinek (1978) confidence of the mean" in row["description"]
         # the other rows are as they were, the original is kept and the calls are on record
         for column in before.columns:
             assert (sites.iloc[:len(before)][column].fillna("").astype(str).to_numpy()
@@ -456,7 +456,7 @@ class TestReduceView:
         assert again["aniso_v1"].loc["mc121d1"] != "0.356621:275.2:62.3"
         assert (again["aniso_s_sigma"] != sigma).all()
         view.set_parameters(baseline=True)
-        assert view.tensors.set_index("specimen")["aniso_v1"].loc["mc121d1"] == "0.356621:275.2:62.3"
+        assert view.tensors.set_index("specimen")["aniso_v1"].loc["mc121d1"].startswith("0.356621:275.2:62.3:")
 
     def test_the_save_starts_the_specimens_table_and_the_views_follow(self, meas_dir):
         s = ss.Session(meas_dir)
@@ -560,7 +560,7 @@ class TestReduceView:
         replaced = after[after["specimen"] == "mc121d1"]
         replaced = replaced[replaced["aniso_s"].notna()].iloc[0]
         assert replaced["sample"] == "mc121d" and replaced["software_packages"] == s.project.software_tag
-        assert replaced["aniso_v1"] == "0.356621:275.2:62.3"   # lower hemisphere, where the stored one was upper
+        assert replaced["aniso_v1"].startswith("0.356621:275.2:62.3:")   # lower hemisphere, where the stored one was upper
 
     def test_a_save_keeps_rows_another_application_wrote_after_the_session_read_the_table(self, copy_dir,
                                                                                           aarm_measurements):

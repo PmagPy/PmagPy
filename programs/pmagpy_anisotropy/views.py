@@ -892,7 +892,7 @@ class ReduceView:
         self.code.set(lines)
         shown = self.tensors.copy()
         for i in (1, 2, 3):
-            shown[f"V{i}"] = [":".join(cell.split(":")[1:]).replace(":", " / ") for cell in shown[f"aniso_v{i}"]] \
+            shown[f"V{i}"] = [" / ".join(cell.split(":")[1:3]) for cell in shown[f"aniso_v{i}"]] \
                 if len(shown) else []
         cols = [c for c in self.COLUMNS if c in shown.columns]
         shown = shown[cols] if len(shown) else pd.DataFrame(columns=cols)
