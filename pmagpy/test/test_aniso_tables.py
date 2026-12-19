@@ -159,9 +159,59 @@ class TestTensorTable:
         assert len(g) == 1 and g.iloc[0]["source"] == "table"
         assert_allclose(g.iloc[0]["s"], [0.35, 0.33, 0.32, 0, 0, 0])
 
+    def test_every_tensor_row_is_a_tensor(self):
+        """A specimen with AMS beside ATRM, and AMS measured twice: three tensors, each type selectable,
+        the repeats numbered; aniso_average_repeats gives one per specimen and type, the mean of the
+        repeats normalized by their traces."""
+        ams1, ams2 = [0.36, 0.33, 0.31, 0.01, 0, 0], [0.70, 0.68, 0.62, 0.02, 0, 0]       # the second in SI x 2
+        specimens = pd.DataFrame({"specimen": ["a1", "a1", "a1", "a2"], "sample": ["a"] * 4,
+                                  "aniso_type": ["AMS", "ATRM", "AMS", "ATRM"],
+                                  "aniso_s": [pmag.aniso_format_s(ams1), "0.30:0.36:0.34:0.01:0:0",
+                                              pmag.aniso_format_s(ams2), "0.31:0.35:0.34:0.01:0:0"],
+                                  "aniso_s_sigma": [0.001, 0.002, 0.002, 0.002],
+                                  "aniso_tilt_correction": [-1, -1, -1, -1]})
+        t = pmag.aniso_tensor_table(specimens, None, "s")
+        assert list(zip(t["specimen"], t["aniso_type"], t["repeat"], t["n_repeats"], t["row"])) == [
+            ("a1", "AMS", 1, 2, 0), ("a1", "AMS", 2, 2, 2), ("a1", "ATRM", 1, 1, 1), ("a2", "ATRM", 1, 1, 3)]
+        assert list(t.loc[t["aniso_type"] == "ATRM", "specimen"]) == ["a1", "a2"]
+        assert_allclose(t.iloc[1]["s"], ams2)                                  # stored values are kept
+        one = pmag.aniso_average_repeats(t)
+        assert list(zip(one["specimen"], one["aniso_type"], one["n_repeats"])) == [
+            ("a1", "AMS", 2), ("a1", "ATRM", 1), ("a2", "ATRM", 1)]
+        expected = (np.array(ams1) / 1.0 + np.array(ams2) / 2.0) / 2
+        assert_allclose(one.iloc[0]["s"], expected, rtol=1e-12)
+        assert one.iloc[0]["tau1"] == pytest.approx(pmag.aniso_eigenparameters(expected)["tau1"])
+        assert one.iloc[0]["row"] == "0:2" and np.isnan(one.iloc[0]["aniso_s_sigma"])
+        assert one.iloc[0]["aniso_s_unit"] == "Normalized by trace"
+        assert one.iloc[1]["aniso_s_sigma"] == 0.002                          # a single tensor is as it was
+        # a geographic row of one type does not hide the other type's specimen-frame row
+        both = specimens.iloc[:2].assign(aniso_tilt_correction=[0, -1])
+        g = pmag.aniso_tensor_table(both, pd.DataFrame({"sample": ["a"], "azimuth": [0.], "dip": [0.]}), "g")
+        assert list(zip(g["aniso_type"], g["source"])) == [("AMS", "table"), ("ATRM", "rotated")]
+
 
 # ----------------------------------------------------------------------------- statistics
 class TestStatistics:
+    def test_tensors_not_normalized_by_their_trace_give_the_statistics_of_the_normalized(self):
+        """MagIC tensors may be in SI or Am^2 (aniso_s_unit); the group statistics and a specimen's
+        Hext statistics are those of the tensors normalized by their traces (before: F = 1.6e11 and
+        e12 = 0 for tensors scaled by 3e-4)."""
+        rng = np.random.default_rng(3)
+        base = np.array([0.345, 0.333, 0.322, 0.002, -0.001, 0.001])
+        normalized = [b / b[:3].sum() for b in base + rng.normal(0, 0.003, (10, 6))]
+        scaled = [s * scale for s, scale in zip(normalized, 10 ** rng.uniform(-6, -3, 10))]
+        reference = pmag.aniso_group_statistics(normalized)
+        stats = pmag.aniso_group_statistics(scaled)
+        assert_allclose(stats["s"], reference["s"], rtol=1e-12)
+        for key in ("F", "F12", "F23", "e12", "e13", "e23"):
+            assert stats["hext"][key] == pytest.approx(reference["hext"][key], rel=1e-9)
+        assert 1 < reference["hext"]["e12"] < 90 and reference["hext"]["F"] < 1e4
+        si = normalized[0] * 2.8e-3
+        h = pmag.aniso_specimen_hext(si, 2.8e-3 * 4e-4, 15, "AMS")
+        assert h["F"] == pytest.approx(pmag.aniso_specimen_hext(normalized[0], 4e-4, 15, "AMS")["F"], rel=1e-9)
+        with pytest.raises(ValueError):
+            pmag.aniso_normalize_s([0.1, -0.1, 0, 0, 0, 0])
+
     def test_specimen_hext_reproduces_the_stored_f_statistic(self, mcmurdo):
         specimens, _ = mcmurdo
         rows = specimens[specimens["aniso_s"].notna()]
@@ -177,7 +227,7 @@ class TestStatistics:
         site = g[g["site"] == "mc121"]
         stats = pmag.aniso_group_statistics(list(site["s"]), bootstrap=True, n_bootstraps=200, random_seed=1)
         assert stats["n"] == 5 and stats["nf"] == 24                          # (n - 1) * 6
-        assert_allclose(stats["s"], np.mean(np.vstack(site["s"]), axis=0), rtol=1e-6)
+        assert_allclose(stats["s"], np.mean([s / s[:3].sum() for s in site["s"]], axis=0), rtol=1e-12)
         assert stats["hext"]["F"] > float(stats["hext"]["F_crit"])            # the dike fabric is anisotropic
         assert all(isinstance(v, float) for k, v in stats["hext"].items() if not k.endswith("_crit"))
         boot = stats["bootstrap"]
@@ -337,8 +387,9 @@ class TestReduce:
                 float(stored.loc[row["specimen"], "aniso_s_mean"]), rel=5e-3)          # stored to 3 figures
         row = tensors.set_index("specimen").loc["mc121d1"]
         assert row["method_codes"] == "LP-AN-ARM:AE-H" and row["aniso_ftest_quality"] == "g"
-        assert row["aniso_v1"] == "0.356621:275.2:62.3" and row["description"] == "Critical F: 2.6848"
-        assert row["experiments"] == "mc121d1-LP-AN-ARM" and row["aniso_s_unit"] == "Am^2"
+        assert row["aniso_v1"] == "0.356621:275.2:62.3"
+        assert row["description"] == "Critical F: 2.6848; aniso_s_mean in Am^2"
+        assert row["experiments"] == "mc121d1-LP-AN-ARM" and row["aniso_s_unit"] == "Normalized by trace"
         assert row["aniso_tilt_correction"] == -1 and "aniso_alt" not in tensors.columns
         # mc15h lacks the ninth position: its eight field directions are fit as measured
         h = tensors.set_index("specimen").loc["mc15h"]
@@ -443,7 +494,7 @@ class TestSusceptibility:
             assert row["aniso_s_sigma"] == pytest.approx(float(ref["aniso_s_sigma"]), abs=1e-8)
             assert row["aniso_s_mean"] == pytest.approx(float(ref["aniso_s_mean"]), rel=1e-6)   # bulk susceptibility
         first = tensors.iloc[0]
-        assert first["aniso_type"] == "AMS" and first["aniso_s_unit"] == "SI" and first["aniso_s_n_measurements"] == 15
+        assert first["aniso_type"] == "AMS" and first["aniso_s_unit"] == "Normalized by trace" and first["aniso_s_n_measurements"] == 15
         assert first["method_codes"] == "LP-AN-MS:AE-H" and first["aniso_tilt_correction"] == -1
         assert "aniso_alt" not in tensors.columns
         # the rows are put back in position order, and the scheme stands in for missing directions
@@ -466,7 +517,7 @@ class TestSusceptibility:
         as_k15 = pmag.dohext(9, float(row["aniso_s_sigma"]), list(pmag.aniso_parse_s(row["aniso_s"])))
         assert float(by_type["F_crit"]) == pytest.approx(float(as_k15["F_crit"]))
         assert by_type["e12"] == pytest.approx(float(as_k15["e12"]))
-        assert row["description"] == f"Critical F: {float(as_k15['F_crit']):.4f}"
+        assert row["description"] == f"Critical F: {float(as_k15['F_crit']):.4f}; aniso_s_mean in SI"
         # read as a remanence (3n - 6 = 39) the same scatter would look tighter
         remanence = pmag.aniso_specimen_hext(row["aniso_s"], row["aniso_s_sigma"], 15)
         assert float(remanence["F_crit"]) < float(by_type["F_crit"]) and remanence["e12"] < by_type["e12"]
@@ -534,6 +585,21 @@ class TestAddTensors:
         # a row without a frame and without a tensor (another kind of result) is left as it is
         other = old.assign(aniso_s=np.nan, aniso_type=np.nan, int_abs=4e-5)
         assert len(pmag.aniso_add_tensors_to_specimens_table(other, tensors)) == 2
+
+    def test_a_re_reduction_keeps_the_unit_and_the_row_s_other_codes(self, k15_tables):
+        """The k15 converter writes normalized tensors as 'Normalized by trace' with LP-X:AE-H:LP-AN-MS;
+        a re-reduction writes normalized tensors too, so the unit stays, and LP-X stays beside the new
+        reduction's codes (it wrote 'SI' and LP-AN-MS:AE-H before)."""
+        m, sp = k15_tables
+        tensors, _ = pmag.aniso_reduce_measurements(m, "AMS")
+        out = pmag.aniso_add_tensors_to_specimens_table(sp, tensors)
+        rows = out[out["aniso_s"].notna()]
+        assert set(rows["aniso_s_unit"]) == {"Normalized by trace"}
+        own = rows[rows["aniso_tilt_correction"].astype(str).isin(["-1", "-1.0"])]
+        codes = own["method_codes"].str.split(":").apply(set)
+        assert all({"LP-X", "LP-AN-MS", "AE-H"} <= c for c in codes)
+        assert set(sp.loc[sp["aniso_s"].notna(), "method_codes"]) == {"LP-X:AE-H:LP-AN-MS"}
+        assert all(str(d).endswith("aniso_s_mean in SI") for d in own["description"])
 
 
 # ----------------------------------------------------------------------------- the tables around the tensors
