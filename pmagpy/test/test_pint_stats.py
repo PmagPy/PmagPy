@@ -458,6 +458,14 @@ class TestCorrections:
         assert got1 == pytest.approx(a1, rel=1e-4)
         assert got2 == pytest.approx(a2, rel=1e-4)
 
+    def test_the_nlt_fit_returns_a_positive_a2(self):
+        """SPD's RS25b coefficients: the iteration ends on the mirror pair (-A1, -A2), the same curve."""
+        fields = np.array([10, 20, 30, 40, 60, 80, 100, 120, 40]) * 1e-6
+        a1, a2 = 29.04, 816.4
+        got1, got2 = ps.fit_nlt_coefficients(fields, a1 * np.tanh(a2 * fields))
+        assert got1 == pytest.approx(a1, rel=1e-9)
+        assert got2 == pytest.approx(a2, rel=1e-9)
+
     def test_the_nlt_correction_inverts_its_own_model(self):
         a2 = 8.0e3
         blab, banc = 40e-6, 55e-6
@@ -508,7 +516,12 @@ class TestGroupStatistics:
         assert float(s["dBN_percent"]) > float(s["dB_percent"])
 
     def test_the_spd_calibration_averages_are_reproduced(self):
-        """SPD v1.2.0 Table 2: N = 20, m = 49.4, s = 24.2, dB = 48.9, dBN = 66.3."""
+        """SPD v1.2.0 Table 2: N = 20, m = 49.4, s = 24.2, dB = 48.9, dBN = 66.3.
+
+        dBN from the unrounded m and s (49.41, 24.165) is 66.06; the 66.3 printed is not reproduced
+        from the twenty values (a 2e6-draw Monte Carlo of the noncentral-t quantile agrees with
+        SciPy's to 1e-4), so the value is asserted to 0.01 and the table's to 0.3.
+        """
         import pandas as pd
         path = os.path.join(SPD_DIR, "SPD_reference_averages.csv")
         table = pd.read_csv(path).head(20)          # the sheet's own summary rows follow
@@ -518,7 +531,8 @@ class TestGroupStatistics:
         assert float(s["mean"]) == pytest.approx(49.4, abs=0.05)
         assert float(s["sd"]) == pytest.approx(24.2, abs=0.05)
         assert float(s["dB_percent"]) == pytest.approx(48.9, abs=0.1)
-        assert float(s["dBN_percent"]) == pytest.approx(66.3, abs=0.5)
+        assert float(s["dBN_percent"]) == pytest.approx(66.06, abs=0.01)
+        assert float(s["dBN_percent"]) == pytest.approx(66.3, abs=0.3)
 
     @staticmethod
     def _series_dbn(n, mean, sd, alpha=0.05):
