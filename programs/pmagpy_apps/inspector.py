@@ -969,10 +969,8 @@ class InspectorView:
         self.decay = DecayPlot(size=250, frame_height=110)
         self.logger = StepLogger(height=440, width=340, sizing_mode="fixed")
         self.arai = AraiPlot(frame=360)
-        # a height of its own: shown only once a specimen has a Thellier experiment, the box would otherwise keep
-        # the height it had hidden, and the figure run over what follows the plots
         self.arai_box = pn.Column(_caption("Arai plot"), pn.pane.Bokeh(self.arai.fig), visible=False, sizing_mode="fixed",
-                                  width=self.arai.fig.width + 30, height=self.arai.fig.height + 50)
+                                  width=self.arai.fig.width + 30)
         self.fits_pane = pn.widgets.Tabulator(fits_table([]), disabled=True, show_index=False, width=430,
                                               layout="fit_data_table", theme="simple")
         self.fits_box = pn.Column(_caption("Fits in the specimens table"), self.fits_pane, visible=False)
@@ -1396,6 +1394,9 @@ class InspectorView:
             pn.Row(self.mode, sizing_mode="stretch_width"), pn.Row(self.coord, self.keys), self.view_note,
             self.one, self.all, self.depth_page, self.curve_page, self.chi_page, self.tensor_box,
             sizing_mode="stretch_width", max_width=1300, margin=(18, 40, 40, 40),
+            # as tall as what it shows: Bokeh caps a layout at its parent's height (max-height: 100%), and the
+            # plots of a specimen taller than the window (with its Arai plot, say) ran over the buttons below
+            stylesheets=[":host { max-height: none !important; }"],
         )
 
     def panel(self) -> pn.Column:
