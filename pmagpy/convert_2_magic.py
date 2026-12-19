@@ -4409,6 +4409,29 @@ def col(mag_file="", dir_path=".", input_dir_path="",
             else:
                 copies.append({'collection': collection, 'spec': spec, 'fits': fits, 'has_fits': bool(fits)})
 
+    # a copy of a specimen with the same measurements as another copy but another orientation, bedding
+    # or selection of steps, and without fits of its own, would only write the series a second time
+    # (with an orientation its sample cannot hold); it is left out
+    def series(spec):
+        return [[step.get(k) for k in ('step', 'x', 'y', 'z')] for step in spec['steps']]
+
+    left_out = []
+    for entry in list(copies):
+        if entry['fits']:
+            continue
+        if any(other is not entry and other['spec']['name'] == entry['spec']['name'] and
+               series(other['spec']) == series(entry['spec']) and other in copies and
+               (other['fits'] or copies.index(other) < copies.index(entry)) for other in copies):
+            copies.remove(entry)
+            spec = entry['spec']
+            left_out.append('{} ({}: core azimuth {}, dip {}, bedding strike {}, dip {})'.format(
+                spec['name'], entry['collection'], *[spec.get(key) for key in
+                                                     ('coreAzimuth', 'coreDip', 'beddingStrike', 'beddingDip')]))
+    if left_out:
+        print('-W- {} copies of a specimen hold the same measurements as another copy, with another orientation '
+              'or bedding and no fits, and are left out: {}{}'.format(
+                  len(left_out), '; '.join(left_out[:5]), '; ...' if len(left_out) > 5 else ''))
+
     # the demagnetization type of each specimen, and the values given for what the files lack
     untyped, unlikely, unreadable = [], [], {}
     for entry in copies:
