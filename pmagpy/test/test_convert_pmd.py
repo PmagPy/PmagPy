@@ -193,6 +193,26 @@ class TestDemagnetizationType:
         convert.pmd(path, dir_path=str(tmp_path / 'thermal' / 'out'), noave=1, dmg='t')
         assert "2mT, 20mT" in capsys.readouterr().out
 
+    def test_step_scale(self, tmp_path):
+        """
+        IVB0102 (termico): the steps 2mT to 68mT are thermal steps in tens of degrees C
+        (Siravo et al., 2025, Figure 6); with dmg='t' and step_scale=10 the first step
+        is the NRM at 20 degrees C and the others are 200 to 680 degrees C.
+        """
+        path = os.path.join(PMD_DIR, 'IvreaVerbano', 'termico', 'IVB0102.pmd')
+        result, meas, _ = run_pmd(tmp_path, path, dmg='t', step_scale=10)
+        assert result[0], result[1]
+        assert meas.iloc[0]['method_codes'].startswith('LT-NO')
+        assert (meas['method_codes'].iloc[1:].str.startswith('LT-T-Z')).all()
+        assert list(meas['treat_temp'] - 273) == pytest.approx(
+            [0, 200, 230, 260, 290, 320, 370, 420, 460, 500, 550, 600, 680])
+        assert 'written as 20mT in the file' in meas.iloc[1]['description']
+
+    def test_step_scale_must_be_positive(self, tmp_path):
+        path = os.path.join(PMD_DIR, 'IvreaVerbano', 'termico', 'IVB0102.pmd')
+        result, _, _ = run_pmd(tmp_path, path, step_scale=-1)
+        assert not result[0]
+
     def test_pal_file(self, tmp_path):
         """0110C.PMD: a PAL file, steps 0 to 200; thermal by default, alternating field with dmg='af'."""
         path = os.path.join(PMD_DIR, 'IPGP', '0110C.PMD')

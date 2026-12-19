@@ -288,11 +288,15 @@ class TestIodpSrm:
         samples = read_table(os.path.join(out, names['samp_file']))
         locations = read_table(os.path.join(out, names['loc_file']))
         assert set(meas.specimen) == set(specimens.specimen)
-        assert len(samples) == raw[['Core', 'Type']].drop_duplicates().shape[0]
-        sites = read_table(os.path.join(out, names['site_file']))
-        assert list(sites.site) == ['312-U1256D']
-        # a hole has no single depth
-        assert not {'core_depth', 'composite_depth'} & set(sites.columns)
+        # each interval is a sample and a site, with the depth CSF-A of the file
+        assert set(samples['sample']) == set(specimens.specimen)
+        sites = read_table(os.path.join(out, names['site_file'])).set_index('site')
+        assert set(sites.index) == set(specimens.specimen)
+        for row in (nrm_row, af_row):
+            site = '{}-{}{}-{}{}_{}{}-{}'.format(row['Exp'], row['Site'], row['Hole'], row['Core'].zfill(3),
+                                                row['Type'], row['Sect'], row['A/W'], row['Offset (cm)'])
+            assert sites.loc[site, 'core_depth'] == pytest.approx(float(row['Depth CSF-A (m)']))
+        assert 'composite_depth' not in sites.columns
         assert list(locations.location) == ['U1256D']
         assert locations.lat_n[0] == pytest.approx(HOLE_LAT)
 
@@ -411,6 +415,14 @@ class TestIodpSrm:
             assert rec.dir_inc == pytest.approx(row['Inclination background tray corrected (deg)'])
             assert rec.timestamp == row['Timestamp (UTC)'].replace(' ', 'T') + 'Z'
             assert rec.method_codes.split(':')[0] == ('LT-NO' if row['Demag level (mT)'] == 0 else 'LT-AF-Z')
+        # each interval is a site with the depth of the file
+        sites = read_table(os.path.join(tmp_path, 'sites.txt')).set_index('site')
+        positions = raw.drop_duplicates('Offset (cm)')
+        assert len(sites) == len(positions) == 3
+        for _, row in positions.iterrows():
+            site = '352-U1439C-019R_3A-{}'.format(row['Offset (cm)'])
+            assert sites.loc[site, 'core_depth'] == pytest.approx(row['Depth CSF-A (m)'])
+        assert set(read_table(os.path.join(tmp_path, 'samples.txt'))['sample']) == set(sites.index)
 
     @pytest.mark.parametrize('label, expected', [
         ('Declination background and drift corrected (deg)', 'Declination background & drift corrected (deg)'),

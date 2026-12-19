@@ -6,6 +6,7 @@ do_flip (antipodal directions), separate_directions (normal/reverse
 splitting), and dms2dd (degree-minute-second to decimal degree conversion).
 """
 import numpy as np
+import pytest
 from numpy.testing import assert_allclose
 
 from pmagpy import ipmag
@@ -133,3 +134,50 @@ class TestDms2dd:
         """String numeric inputs are converted correctly."""
         result = ipmag.dms2dd('45', '30', '0')
         assert_allclose(result, 45.5, atol=1e-10)
+
+
+# ---------------------------------------------------------------------------
+# orientation_magic: declination conventions
+# ---------------------------------------------------------------------------
+
+class TestOrientationMagicDeclination:
+    """
+    Declination conventions of ipmag.orientation_magic: 2 corrects azimuths and
+    bedding with the value given, 3 corrects nothing, 4 corrects azimuths only.
+    """
+
+    NOTEBOOK = ("tab\tTestLoc\n"
+                "sample_name\tmag_azimuth\tfield_dip\tdate\tlat\tlong\tbedding_dip_direction\t"
+                "bedding_dip\tsample_lithology\tsample_type\tsample_class\n"
+                "ab01a\t258\t38\t7/04/15\t45.0\t-93.0\t12\t4\tbasalt\tlava flow\tigneous\n")
+
+    def convert(self, tmp_path, **kwargs):
+        import pandas as pd
+        (tmp_path / 'orient.txt').write_text(self.NOTEBOOK)
+        ipmag.orientation_magic(or_con=1, orient_file=str(tmp_path / 'orient.txt'),
+                                output_dir_path=str(tmp_path), **kwargs)
+        samples = pd.read_csv(tmp_path / 'samples.txt', sep='\t', header=1)
+        corrected = samples[samples['method_codes'].str.contains('SO-CMD-NORTH')]
+        return samples, corrected
+
+    def test_supplied_value(self, tmp_path):
+        samples, corrected = self.convert(tmp_path, dec_correction_con=2, dec_correction=7.5)
+        assert list(corrected['azimuth']) == [265.5]
+        assert set(samples['bed_dip_direction']) == {19.5}
+
+    def test_already_corrected(self, tmp_path):
+        """a value left in the box is not applied to the bedding"""
+        samples, corrected = self.convert(tmp_path, dec_correction_con=3, dec_correction=7.5)
+        assert len(corrected) == 0
+        assert list(samples['azimuth']) == [258]
+        assert set(samples['bed_dip_direction']) == {12}
+
+    def test_azimuth_only(self, tmp_path):
+        samples, corrected = self.convert(tmp_path, dec_correction_con=4, dec_correction=7.5)
+        assert list(corrected['azimuth']) == [265.5]
+        assert set(samples['bed_dip_direction']) == {12}
+        # without a value, the IGRF declination; a notebook without hhmm
+        samples, corrected = self.convert(tmp_path, dec_correction_con=4)
+        igrf = ipmag.igrf([2015 + 184.5 / 365, 0, 45.0, 267.0])[0]
+        assert corrected['azimuth_dec_correction'].iloc[0] == pytest.approx(igrf, abs=0.05)
+        assert set(samples['bed_dip_direction']) == {12}

@@ -318,6 +318,10 @@ class Test2gBin(unittest.TestCase):
         ok, msg, printed = self.run_2g('changed.dat', experiment='PI', noave=True)
         self.assertFalse(ok)
         self.assertIn('labfield is needed', msg)
+        # the format does not record the direction of the lab field
+        ok, msg, printed = self.run_2g('changed.dat', experiment='PI', labfield=40, noave=True)
+        self.assertFalse(ok)
+        self.assertIn('the direction of the lab field', msg)
         ok, msg, printed = self.run_2g('changed.dat', experiment='PI', labfield=40, labfield_phi=0,
                                        labfield_theta=90, noave=True)
         self.assertTrue(ok, msg)
@@ -373,6 +377,10 @@ class Test2gBin(unittest.TestCase):
         self.assertIn('cooling_times_list', msg)
         ok, msg, printed = self.run_2g('changed.dat', experiment='CR', labfield=40,
                                        cooling_times_list='10,1', noave=True)
+        self.assertFalse(ok)
+        self.assertIn('the direction of the lab field', msg)
+        ok, msg, printed = self.run_2g('changed.dat', experiment='CR', labfield=40, labfield_phi=0,
+                                       labfield_theta=90, cooling_times_list='10,1', noave=True)
         self.assertTrue(ok, msg)
         meas = table(self.out, 'measurements')
         self.assertEqual([c.split(':')[0] for c in meas.method_codes[:4]],
@@ -382,8 +390,8 @@ class Test2gBin(unittest.TestCase):
                          ['cooling_rate:10:K/min', 'cooling_rate:1:K/min', 'cooling_rate:1:K/min'])
         # averaged replicates keep the rate at the end of the description
         self.write(relabel(read_bytes(MN001), [b'500.0C', b'500.1C', b'500.1C', b'500.7C']))
-        ok, msg, printed = self.run_2g('changed.dat', experiment='CR', labfield=40,
-                                       cooling_times_list='10,1', noave=False)
+        ok, msg, printed = self.run_2g('changed.dat', experiment='CR', labfield=40, labfield_phi=0,
+                                       labfield_theta=90, cooling_times_list='10,1', noave=False)
         self.assertTrue(ok, msg)
         meas = table(self.out, 'measurements')
         self.assertEqual(meas.description[1], 'mean of 2 measurements; cooling_rate:10:K/min')

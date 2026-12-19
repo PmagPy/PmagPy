@@ -3280,6 +3280,9 @@ def cart2dir(cart):
     array([ 90.,   0.,   1.])
     """
     cart = np.array(cart)
+    if not np.iscomplexobj(cart):
+        # integer components (e.g. microA/m read from a .col file) would overflow when squared
+        cart = np.asarray(cart, dtype=float)
     rad = np.pi/180.  # constant to convert degrees to radians
     if len(cart.shape) > 1:
         Xs, Ys, Zs = cart[:, 0], cart[:, 1], cart[:, 2]
@@ -3317,8 +3320,9 @@ def tauV(T):
         
     Returns
     -------
-    t : eigenvalues for the given matrix (T)
-    V : eigenvectors for the given matrix (T)
+    t : eigenvalues for the given matrix (T), normalized by the absolute value
+        of its trace, in decreasing order (negative for a negative trace)
+    V : eigenvectors for the given matrix (T), in the order of t
         
     Examples 
     --------
@@ -3339,7 +3343,6 @@ def tauV(T):
          -0.567608562961462+0.09903218351161j ])])
     """
     t, V, tr = [], [], 0.
-    ind1, ind2, ind3 = 0, 1, 2
     evalues, evectmps = linalg.eig(T)
     # a symmetric tensor has real eigenvalues; eig hands them back as complex with a zero
     # imaginary part, which would otherwise be discarded with a ComplexWarning downstream
@@ -3349,27 +3352,17 @@ def tauV(T):
     evectors = np.transpose(evectmps)
     for tau in evalues:
         tr += tau
-    if tr != 0:
-        for i in range(3):
-            evalues[i] = evalues[i] / tr
-    else:
+    if tr == 0:
         return t, V
-# sort evalues,evectors
-    t1, t2, t3 = 0., 0., 1.
-    for k in range(3):
-        if evalues[k] > t1:
-            t1, ind1 = evalues[k], k
-        if evalues[k] < t3:
-            t3, ind3 = evalues[k], k
-    for k in range(3):
-        if evalues[k] != t1 and evalues[k] != t3:
-            t2, ind2 = evalues[k], k
-    V.append(evectors[ind1])
-    V.append(evectors[ind2])
-    V.append(evectors[ind3])
-    t.append(t1)
-    t.append(t2)
-    t.append(t3)
+    # normalized by the absolute value of the trace, so that the order of the
+    # eigenvalues is that of the tensor: for a negative trace (a diamagnetic
+    # susceptibility) they stay negative, and the first is the largest (the
+    # least negative), as AGICO's Ax1
+    evalues = evalues / abs(tr)
+    # sort evalues, evectors in decreasing order
+    for k in sorted(range(3), key=lambda k: -np.real(evalues[k])):
+        t.append(evalues[k])
+        V.append(evectors[k])
     return t, V
 
 
@@ -11683,7 +11676,9 @@ def dok15_s(k15):
     bulk = t / 3.  # bulk susceptibility
     Kbar = np.dot(A, sbar)  # get best fit values for K
     dels = k15 - Kbar  # get deltas
-    dels, sbar = dels / t, sbar / t  # normalize by trace
+    # normalize by the absolute value of the trace: the tensor of a diamagnetic
+    # specimen keeps its sign (trace -1), and its largest axis is the least negative
+    dels, sbar = dels / abs(t), sbar / abs(t)
     So = sum(dels**2)
     sigma = np.sqrt(So / 9.)  # standard deviation
     return sbar, sigma, bulk

@@ -231,9 +231,17 @@ class TestGeneric:
         for cooling_times_list in [[], '43.6']:  # none; fewer than the steps (600.2)
             result, out, cwd = convert_into(tmp_path / str(len(cooling_times_list)), lambda out: convert.generic(
                 magfile='generic_CR.txt', input_dir_path=generic_dir('CR'), dir_path=out, experiment='CR',
-                cooling_times_list=cooling_times_list, labfield=60))
+                cooling_times_list=cooling_times_list, labfield=60, labfield_phi=0, labfield_theta=-90))
             assert result[0] is False
             assert 'cooling' in result[1]
+
+    def test_lab_field_direction_is_required(self, tmp_path):
+        """the file does not record the direction of the lab field: PI and CR need it given"""
+        result, out, cwd = convert_into(tmp_path, lambda out: convert.generic(
+            magfile='generic_izzi.txt', input_dir_path=generic_dir('PI'), dir_path=out, experiment='PI',
+            labfield=70))
+        assert result[0] is False
+        assert 'the direction of the lab field' in result[1]
 
     def test_cooling_rate_command_line(self, tmp_path):
         """generic_magic.py -exp CR 43.6,1.3,43.6 passes the rates on"""
@@ -276,6 +284,53 @@ class TestGeneric:
             'LT-NO', 'LT-T-Z', 'LT-T-I', 'LT-T-Z', 'LT-PTRM-I', 'LT-T-I', 'LT-PTRM-MD', 'LT-T-Z',
             'LT-T-I', 'LT-PTRM-MD']
         assert list(meas['treat_dc_field']) == pytest.approx([0, 0, 40e-6, 0, 40e-6, 40e-6, 0, 0, 40e-6, 0])
+
+    def test_additivity_check_in_zero_field(self, tmp_path):
+        """XXX.4, an additivity check, is a zero-field step, as in tdt"""
+        lines = ['specimen\ttreatment\ttreatment_type\tmoment\tdec_s\tinc_s']
+        for step in ['0', '100.0', '100.1', '200.0', '200.1', '100.4']:
+            lines.append('ab1a\t{}\tT\t1e-4\t10\t60'.format(step))
+        (tmp_path / 'pi.txt').write_text('\n'.join(lines) + '\n')
+        result, out, cwd = convert_into(tmp_path, lambda out: convert.generic(
+            magfile='pi.txt', input_dir_path=str(tmp_path), dir_path=out, experiment='PI', labfield=40,
+            labfield_phi=0, labfield_theta=90, noave=True))
+        assert result[0] is True
+        meas = read_table(os.path.join(out, 'measurements.txt'))
+        assert meas['method_codes'].iloc[-1].startswith('LT-PTRM-AC')
+        assert list(meas['treat_dc_field']) == pytest.approx([0, 0, 40e-6, 0, 40e-6, 0])
+
+    def test_aarm_tensor(self, tmp_path):
+        """
+        AARM 6: the in-field steps are ARMs at the peak field of the step (LT-AF-I, LP-AN-ARM), and
+        ipmag.aarm_magic recovers the tensor the synthetic moments were made with
+        """
+        from pmagpy import ipmag
+        K = np.array([[1.10, 0.05, 0.03], [0.05, 1.00, -0.02], [0.03, -0.02, 0.90]])
+        s_true = np.array([K[0, 0], K[1, 1], K[2, 2], K[0, 1], K[1, 2], K[0, 2]]) / np.trace(K)
+        baseline = np.array([1e-8, -2e-8, 3e-8])
+        lines = ['specimen\ttreatment\ttreatment_type\tmoment\tdec_s\tinc_s']
+        for k, field in enumerate(np.eye(3).tolist() + (-np.eye(3)).tolist()):
+            for code, moment in (('0', baseline), (str(k + 1), 2e-6 * K @ np.array(field) + baseline)):
+                dec, inc, intensity = pmag.cart2dir(moment)
+                lines.append('ab1a\t100.{}\tA\t{:.10e}\t{:.6f}\t{:.6f}'.format(code, intensity * 1e3, dec, inc))
+        (tmp_path / 'aarm.txt').write_text('\n'.join(lines) + '\n')
+        result, out, cwd = convert_into(tmp_path, lambda out: convert.generic(
+            magfile='aarm.txt', input_dir_path=str(tmp_path), dir_path=out, experiment='AARM 6',
+            labfield=50, noave=True))
+        assert result[0] is True
+        meas = read_table(os.path.join(out, 'measurements.txt'))
+        in_field = meas[meas['method_codes'].str.startswith('LT-AF-I')]
+        assert len(in_field) == 6
+        assert (in_field['method_codes'].str.contains('LP-AN-ARM')).all()
+        assert list(in_field['treat_ac_field']) == pytest.approx([0.1] * 6)
+        assert list(in_field['treat_temp']) == pytest.approx([273] * 6)
+        assert list(in_field['treat_dc_field']) == pytest.approx([50e-6] * 6)
+        ok, spec_file = ipmag.aarm_magic('measurements.txt', dir_path=out, input_dir_path=out)
+        assert ok, spec_file
+        specimens = read_table(spec_file)
+        s = [float(x) for x in specimens['aniso_s'].dropna().iloc[0].split(':')]
+        # the moments are written with four significant digits
+        assert s == pytest.approx(list(s_true), abs=1e-4)
 
     def test_fractional_demagnetization_steps(self, tmp_path):
         """a demagnetization step is read whole: 2.5 mT is not 2 mT"""
@@ -413,6 +468,13 @@ class TestHuji:
         in_field = meas[meas['treat_dc_field'] > 0]
         assert list(in_field['treat_dc_field_phi']) == [90]
         assert list(in_field['treat_dc_field_theta']) == [30]
+        # not given: along -z, as the HUJI laboratory applies it
+        out = run('huji_pi_default', lambda out: convert.huji(magfile='thellier.txt', input_dir_path=str(tmp_path),
+                                                              dir_path=out, codelist='T', labfield=40))
+        meas = read_table(os.path.join(out, 'measurements.txt'))
+        in_field = meas[meas['treat_dc_field'] > 0]
+        assert list(in_field['treat_dc_field_phi']) == [0]
+        assert list(in_field['treat_dc_field_theta']) == [-90]
 
     def test_refuses_af_steps_as_thermal(self, tmp_path):
         result, out_dir, cwd = convert_into(tmp_path, lambda out: convert.huji(
@@ -994,6 +1056,75 @@ class TestLdeo:
         assert result[0] is False
         assert 'AARM' in result[1]
 
+    def test_orientation_from_the_geographic_directions(self, run):
+        # every step of is031c2 rotated with azimuth 255, dip -74 gives its GDECL/GINCL
+        # (e.g. 163.9/17.5 -> 337.1/74.5), and with bedding 239/5 its BDECL/BINCL
+        out = run('ldeo_orient', lambda out: convert.ldeo('ldeo_magic_example.dat', codelist='AF',
+                                                          input_dir_path=in_dir('ldeo_magic'), dir_path=out))
+        samples = read_table(os.path.join(out, 'samples.txt')).set_index('sample')
+        assert samples['azimuth'].notna().all() and samples['dip'].notna().all()
+        is031c2 = samples.loc['is031c2']
+        assert is031c2['azimuth'] == pytest.approx(255, abs=0.2)
+        assert is031c2['dip'] == pytest.approx(-74, abs=0.2)
+        assert (is031c2['bed_dip_direction'], is031c2['bed_dip']) == pytest.approx((239, 5), abs=0.5)
+        geo = pmag.dogeo(163.9, 17.5, is031c2['azimuth'], is031c2['dip'])
+        assert pmag.angle(geo, [337.1, 74.5])[0] < 0.25
+        tilt = pmag.dotilt(*geo, is031c2['bed_dip_direction'], is031c2['bed_dip'])
+        assert pmag.angle(tilt, [319.1, 74.4])[0] < 0.25
+
+    def test_known_orientation_is_recovered(self, run, tmp_path):
+        # directions rotated with a known orientation (x direction 123/37, beyond the
+        # vertical for the second specimen) and bedding (210/25), rounded to 0.1 degree
+        # as the format writes them
+        orientations = {'syn01a': (123., 37., 210., 25.), 'syn02a': (271., -98., 210., 25.)}
+        steps = [(0, 20., 40.), (10, 35., 30.), (20, 60., 20.), (40, 120., -10.)]
+        lines = ['synthetic file', 'LAT:   .00  LON:    .00',
+                 '    ID     TREAT  I  CD    J    CDECL CINCL  GDECL GINCL  BDECL BINCL  SUSC  M/V',
+                 '_' * 80]
+        for specimen, (az, dip, bed_az, bed_dip) in orientations.items():
+            for treat, dec, inc in steps:
+                gdec, ginc = pmag.dogeo(dec, inc, az, dip)
+                bdec, binc = pmag.dotilt(gdec, ginc, bed_az, bed_dip)
+                lines.append('{}  {:>5}  SD  0 100.0 {:.1f} {:.1f} {:.1f} {:.1f} {:.1f} {:.1f}  .0  .0'.format(
+                    specimen, treat, dec, inc, gdec, ginc, bdec, binc))
+        (tmp_path / 'syn.dat').write_text('\n'.join(lines) + '\n')
+        out = run('ldeo_known', lambda out: convert.ldeo('syn.dat', codelist='AF', input_dir_path=str(tmp_path),
+                                                         dir_path=out))
+        samples = read_table(os.path.join(out, 'samples.txt')).set_index('sample')
+        for specimen, (az, dip, bed_az, bed_dip) in orientations.items():
+            found = samples.loc[specimen]
+            assert (found['azimuth'], found['dip']) == pytest.approx((az, dip), abs=0.2)
+            assert (found['bed_dip_direction'], found['bed_dip']) == pytest.approx((bed_az, bed_dip), abs=0.2)
+
+    def test_iodp_files(self, run, tmp_path):
+        # an LDGO file exported from the IODP database (Maffione and Morris, 2022): a title
+        # of several words, carriage returns only, J in A/m with five digits, geographic
+        # directions equal to the core directions (no orientation), SUSC and M/V of 0
+        lines = ['U1438 Hole E filtered for pc ends and disturbed intervals',
+                 'LAT:  0.00  LON:   0.00',
+                 '  ID       TREAT  I  CD    J    CDECL CINCL  GDECL GINCL  BDECL BINCL  SUSC  M/V',
+                 '_' * 80,
+                 '8E051R2010  0  SD  0  0.19775  346.6  60.4  346.6  60.4  346.6  60.4  0  0',
+                 '8E051R2010  25  SD  0  0.052329  357.2  40.9  357.2  40.9  357.2  40.9  0  0']
+        (tmp_path / 'hole.ldgo').write_bytes(('\r'.join(lines) + '\r').encode())
+        out = run('ldeo_iodp', lambda out: convert.ldeo('hole.ldgo', codelist='AF', intensity_units='A/m',
+                                                        input_dir_path=str(tmp_path), dir_path=out))
+        meas = read_table(os.path.join(out, 'measurements.txt'))
+        assert list(meas['magn_volume']) == [0.19775, 0.052329]
+        assert 'magn_moment' not in meas or meas['magn_moment'].isna().all()
+        samples = read_table(os.path.join(out, 'samples.txt'))
+        assert 'azimuth' not in samples or samples['azimuth'].isna().all()
+        specimens = read_table(os.path.join(out, 'specimens.txt'))
+        for col in ['volume', 'susc_chi_volume']:
+            assert col not in specimens or specimens[col].isna().all()
+
+    def test_unknown_intensity_units_are_refused(self, tmp_path):
+        result, out, cwd = convert_into(tmp_path, lambda out: convert.ldeo(
+            'ldeo_magic_example.dat', codelist='AF', intensity_units='mA/m',
+            input_dir_path=in_dir('ldeo_magic'), dir_path=out))
+        assert result[0] is False
+        assert 'intensity_units' in result[1]
+
 
 class TestLivdb:
     """
@@ -1029,6 +1160,15 @@ class TestLivdb:
             assert row['treat_dc_field'] == pytest.approx(field * 1e-6)
             expected = 'LT-NO' if temp == 0 else code[step]
             assert row['method_codes'].startswith(expected), (temp, step, row['method_codes'])
+
+    def test_orientation_of_the_header(self, run):
+        # IT1-5B.csv: Sample Dip 50, Sample Dec 250.0, read as core dip and azimuth + 90
+        # (the convention of the files of Lloyd et al., 2026)
+        out = run('livdb_orientation', lambda out: convert.livdb(
+            os.path.join(in_dir('livdb_magic'), 'AF_D_Shaw'), output_dir_path=out))
+        specimens = read_table(os.path.join(out, 'specimens.txt'))
+        it1_5b = specimens[specimens['specimen'].str.strip() == 'IT1-5B'].iloc[0]
+        assert (it1_5b['azimuth'], it1_5b['dip']) == (160, -40)
 
     @pytest.mark.parametrize('folder', ['TH_IZZI+', 'MW_C+', 'MW_IZZI+andC++', 'MW_OT+', 'MW_P'])
     def test_matches_the_reference_tables(self, run, folder):
@@ -1328,6 +1468,20 @@ class TestSio:
         assert len(meas) == 6
         assert list(meas['magn_moment'][2:]) == pytest.approx([9.0e-6, 8.0e-6, 9.1e-6, 9.05e-6])
         assert meas['method_codes'].iloc[5].startswith('LT-PTRM-I')
+
+    def test_lab_field_direction_default(self, run, tmp_path):
+        """without phi and theta the field is written along -z; given, they are kept"""
+        (tmp_path / 'pi.dat').write_text(''.join(
+            'ab1a {} 0.1 {} 20.0 45.0\n'.format(treat, moment) for treat, moment in
+            [('0.00', '1.0e-2'), ('100.00', '8.6e-3'), ('100.10', '1.0e-2')]))
+        out = run('sio_dir', lambda out: convert.sio('pi.dat', codelist='T', labfield=40,
+                                                     input_dir_path=str(tmp_path), dir_path=out))
+        meas = read_table(os.path.join(out, 'measurements.txt'))
+        assert (meas['treat_dc_field_phi'].iloc[2], meas['treat_dc_field_theta'].iloc[2]) == (0, -90)
+        out = run('sio_dir_given', lambda out: convert.sio('pi.dat', codelist='T', labfield=40, phi=0, theta=90,
+                                                           input_dir_path=str(tmp_path), dir_path=out))
+        meas = read_table(os.path.join(out, 'measurements.txt'))
+        assert (meas['treat_dc_field_phi'].iloc[2], meas['treat_dc_field_theta'].iloc[2]) == (0, 90)
 
 
 class TestUtrecht:

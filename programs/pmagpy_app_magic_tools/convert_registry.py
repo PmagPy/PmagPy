@@ -258,8 +258,12 @@ NOAVE = Field("noave", "bool", "Replicate measurements", "Repeated measurements 
 USER = Field("user", "text", "Analyst", "Written to the analysts column.")
 LABFIELD = Field("labfield", "float", "Lab field (μT)", "DC field of the paleointensity or ARM steps; 0 for none.",
                  default=0)
-PHI = Field("phi", "float", "Lab field declination", "In specimen coordinates.", default=0)
-THETA = Field("theta", "float", "Lab field inclination", "In specimen coordinates.", default=0)
+# no default direction for the lab field: left blank, SIO and HUJI files take 0, -90 (along -z) with a
+# warning, generic and 2G binary paleointensity and cooling-rate experiments are not converted
+PHI = Field("phi", "float", "Lab field declination", "In specimen coordinates. Leave blank if the file has no lab "
+            "field; for SIO and HUJI files a blank direction is 0, −90 (along −z), and generic and 2G binary "
+            "paleointensity and cooling-rate files need it.")
+THETA = Field("theta", "float", "Lab field inclination", "In specimen coordinates (90: along +z, −90: along −z).")
 PEAKFIELD = Field("peakfield", "float", "Peak AF field (mT)", "For ARM acquisition steps.", default=0)
 INSTRUMENT = Field("instrument", "text", "Instrument", "Name of the magnetometer, for the instrument_codes column.")
 VOLUME = Field("volume", "float", "Specimen volume (cm³)", "Used to convert moment to magnetization.", default=12)
@@ -1112,6 +1116,33 @@ def naming_from_names(names: Sequence[str]) -> Dict[str, object]:
     return {}
 
 
+def lsq_beside(sam_path: str) -> str:
+    """The PaleoMag .LSQ file of a CIT .sam file: the one of the same name in its folder (any case of the
+    extension, with or without the hyphen that ends many .sam names), or else the only .LSQ file there; '' if none."""
+    folder = os.path.dirname(sam_path) or "."
+    stem = os.path.splitext(os.path.basename(sam_path))[0].lower()
+    try:
+        lsqs = sorted(n for n in os.listdir(folder) if n.lower().endswith(".lsq") and not n.startswith("._"))
+    except OSError:
+        return ""
+    same = [n for n in lsqs if os.path.splitext(n)[0].lower() in (stem, stem.rstrip("-"))]
+    if same:
+        return os.path.join(folder, same[0])
+    return os.path.join(folder, lsqs[0]) if len(lsqs) == 1 else ""
+
+
+def _cit_file(path: str, values: dict, kwargs: dict) -> dict:
+    """For one .sam file, the .LSQ file of its fits (``lsq_beside``) when the form asks for them; the form's
+    ``lsq_file`` is a yes or no."""
+    kwargs = dict(kwargs)
+    wanted = kwargs.pop("lsq_file", True)
+    if wanted is True or str(wanted).lower() == "true":
+        lsq = lsq_beside(path)
+        if lsq:
+            kwargs["lsq_file"] = lsq
+    return kwargs
+
+
 def specimen_names(fmt: Format, paths: Sequence[str]) -> List[str]:
     """The specimen names in lab files, where they can be read without converting them; [] otherwise.
 
@@ -1601,6 +1632,8 @@ def recognise_files(names: Sequence[str], directory: str = "") -> Tuple[str, Dic
         for n in names:
             if n in sams:
                 roles[n] = "CIT index"
+            elif lower[n].endswith(".lsq"):
+                roles[n] = "CIT fits (PaleoMag .LSQ)"
             elif any(n.startswith(s) for s in stems):
                 roles[n] = "CIT specimen"
         return "cit", roles, True
@@ -1748,14 +1781,18 @@ _add(Format(
                   default=8),
             Field("norm", "choice", "Normalization", "Units of the volume or mass in the specimen files "
                   "(exactly 1.0 means not normalized).", default="cc",
-                  choices=(("cc", "cm³"), ("m3", "m³"), ("g", "g"), ("kg", "kg")))),
+                  choices=(("cc", "cm³"), ("m3", "m³"), ("g", "g"), ("kg", "kg"))),
+            Field("lsq_file", "bool", "Import the PaleoMag fits", "Reads the fits of the .LSQ file beside the .sam file "
+                  "(the same name, or the only .LSQ file in the folder) into the specimens table.", default=True)),
     kwargs={"mag_file": "magfile", "location": "locname"},
+    prepare_file=_cit_file,
     extensions=(".sam",),
     examples=(("cit_magic/PI47/PI47-.sam", {"location": "Slate Islands", "samp_con": "2", "specnum": 1}),
               ("cit_magic/MIT/7325B/7325B.sam", {"samp_con": "1"}),
               ("cit_magic/USGS/bl9-1/bl9-1.sam", {"samp_con": "1"})),
     notes="Choose the .sam index file; the specimen files it lists need to be in the same folder. Site latitude "
-          "and longitude are read from the .sam header (at the precision given there)."))
+          "and longitude are read from the .sam header (at the precision given there). The fits PaleoMag saved in "
+          "the .LSQ file of the same name are imported with the measurements."))
 
 _add(Format(
     "2g_bin", "2G binary", convert._2g_bin,
@@ -1831,10 +1868,29 @@ _add(Format(
             Field("coil", "choice", "IRM coil", "ASC coil used when IRM fields are in volts.",
                   choices=(("", "fields in T"), ("1", "coil 1"), ("2", "coil 2"), ("3", "coil 3"))),
             Field("mass_or_vol", "choice", "Normalized by", "What the normalization column in the file contains.", default="v",
-                  choices=(("v", "volume"), ("m", "mass")))),
+                  choices=(("v", "volume"), ("m", "mass"))),
+            Field("intensity_units", "choice", "Unit of J", "The format writes the total moment in 10⁻⁴ emu; files "
+                  "exported from the IODP database (.ldgo) hold section-half magnetizations in A/m.",
+                  default="1e-4 emu", choices=(("1e-4 emu", "moment, 10⁻⁴ emu (the format)"), ("emu", "moment, emu"),
+                                               ("Am^2", "moment, A m²"), ("A/m", "magnetization, A/m"),
+                                               ("emu/cc", "magnetization, emu/cm³")))),
     kwargs={"mag_file": "magfile"},
-    extensions=(".dat", ".txt"),
-    examples=(("ldeo_magic/ldeo_magic_example.dat", {"codelist": ["AF"]}),)))
+    extensions=(".dat", ".txt", ".ldgo"),
+    examples=(("ldeo_magic/ldeo_magic_example.dat", {"codelist": ["AF"]}),),
+    notes="The orientation and bedding of each sample are found from the file's geographic (GDECL, GINCL) and "
+          "tilt-corrected (BDECL, BINCL) directions; files whose geographic directions are the specimen "
+          "directions (IODP cores) give none."))
+
+#: steps written as another type and unit (thermal steps as AF steps in tens of degrees C, as in some
+#: Remasoft and PMD files of the Rome laboratory); used by rs3 and pmd
+STEP_TYPE = Field("step_type", "choice", "Steps are", "Every demagnetization step is read as this type, whatever "
+                  "the file says.", default="",
+                  choices=(("", "as written in the file"), ("T", "thermal, °C"), ("A", "alternating field, mT")))
+STEP_SCALE = Field("step_scale", "float", "Multiply the step values by",
+                   "10 for thermal steps written as AF steps in tens of °C (2mT for 20 °C, 64mT for 640 °C); a first "
+                   "thermal step of 30 °C or less is then the NRM. Each step's description says what the file wrote.",
+                   default=1)
+
 
 def remasoft_export(path: str) -> bool:
     """Whether a PMD file was exported by AGICO's Remasoft: its first line is "JR6 file"."""
@@ -1934,7 +1990,10 @@ _add(Format(
                   "For PMD files exported by AGICO Remasoft (first line \"JR6 file\") without an .rs3 file of the "
                   "same name in the same folder: the project's P1–P4. Only 12 90 12 0 can be recovered; for "
                   "other parameters, convert the .rs3 files.",
-                  choices=(("", "from the .rs3 file of the same name"), (REMASOFT_RECOVERABLE, REMASOFT_RECOVERABLE)))),
+                  choices=(("", "from the .rs3 file of the same name"), (REMASOFT_RECOVERABLE, REMASOFT_RECOVERABLE))),
+            replace(STEP_SCALE, help="10 for thermal steps written as AF steps in tens of °C (2mT for 20 °C), with "
+                                     "Demagnetization set to thermal; a first thermal step of 30 °C or less is then "
+                                     "the NRM. Each step's description says what the file wrote.")),
     prepare_file=_pmd_file,
     extensions=(".pmd",),
     examples=(("pmd_magic/UCSC/PMD/ss0207a.pmd", {}), ("pmd_magic/IPGP/0110C.PMD", {}), ("pmd_magic/IPGP/0210C.pmd", {})),
@@ -1968,7 +2027,11 @@ _add(Format(
             Field("specname", "bool", "Specimen name from file name",
                   "Remasoft keeps only the first 8 characters of a name read from a 2G file.", default=False),
             Field("tolerance", "float", "Orientation check (°)", "Largest angle allowed between the geographic "
-                  "directions in the file and those calculated from the converted orientation.", default=0.5)),
+                  "directions in the file and those calculated from the converted orientation.", default=0.5),
+            STEP_TYPE, STEP_SCALE,
+            Field("af_offset", "float", "AF steps written as heating steps",
+                  "For files that write each AF step as a thermal step of this offset plus the field in mT "
+                  "(T 102 for 2 mT with 100). Leave blank otherwise.")),
     together=True,
     extensions=(".rs3",),
     examples=(("rs3_magic/PRG2-1C.rs3", {}), ("rs3_magic/BO6-6-3.rs3", {})),
@@ -2082,13 +2145,12 @@ def _tdt_naming(values: dict) -> dict:
 _add(Format(
     "tdt", "TDT (ThellierTool)", convert.tdt,
     fields=(Field("experiment", "choice", "Experiment", "", default="Thellier",
-                  choices=(("Thellier", "Thellier-type paleointensity"), ("ATRM 6 pos", "anisotropy of TRM, 6 positions"),
-                           ("NLT", "non-linear TRM"))),
+                  choices=(("Thellier", "Thellier-type paleointensity"), ("ATRM 6 pos", "anisotropy of TRM, 6 positions"))),
             LOCATION, USER,
             Field("lab_dec", "float", "Lab field declination", "In specimen coordinates.", default=0),
             Field("lab_inc", "float", "Lab field inclination", "In specimen coordinates.", default=90),
             Field("moment_units", "choice", "Moment units", "As written in the files.", default="mA/m",
-                  choices=(("mA/m", "mA/m"), ("emu", "emu"), ("Am^2", "A m²"))),
+                  choices=(("mA/m", "mA/m"), ("A/m", "A/m"), ("emu", "emu"), ("Am^2", "A m²"))),
             Field("spec_name_con", "choice", "Specimen name from", "", default="1",
                   choices=(("1", "the first column"), ("2", "the file name"))),
             Field("samp_name_con", "choice", "Sample name is", "", default="sample=specimen",
@@ -2137,7 +2199,8 @@ _add(Format(
                   choices=(("new", "current MicroMag header"), ("old", "old MicroMag header"), ("xy", "two columns: field, moment"))),
             Field("units", "choice", "Units in the file", "", default="cgs", choices=(("cgs", "cgs"), ("SI", "SI"))),
             Field("bak", "bool", "Backfield (IRM) curve", "The file is a DCD (backfield) curve rather than a hysteresis loop. Its "
-                  "remanence column is written.", default=False)),
+                  "remanence column is written. Not needed for current MicroMag files, whose second line names "
+                  "the curve (DCD or IRM acquisition).", default=False)),
     file_kw="agm_file",
     outputs={"measurements": "meas_outfile", "specimens": "spec_outfile", "samples": "samp_outfile",
              "sites": "site_outfile", "locations": "loc_outfile"},
@@ -2192,13 +2255,14 @@ _add(Format(
 
 _add(Format(
     "iodp_samples", "IODP samples (LIMS)", convert.iodp_samples_csv,
-    fields=(Field("comp_depth_key", "text", "Composite depth column", "The LIMS column to use for composite depth.",
-                  default="Top depth CSF-B (m)"),
+    fields=(Field("comp_depth_key", "text", "Composite depth column",
+                  "A composite depth (CCSF) column of the file, if it has one; CSF-B is a core depth scale, not a "
+                  "composite one. Leave blank otherwise."),
             LAT, LON,
             Field("exp_name", "text", "Expedition", "For the locations table."),
             Field("exp_desc", "text", "Expedition description", ""),
-            Field("age_low", "float", "Youngest age (Ma)", "", default=0),
-            Field("age_high", "float", "Oldest age (Ma)", "", default=200)),
+            Field("age_low", "float", "Youngest age (Ma)", "Leave blank if not known."),
+            Field("age_high", "float", "Oldest age (Ma)", "Leave blank if not known.")),
     file_kw="lims_sample_file",
     outputs={"specimens": "spec_file", "samples": "samp_file", "sites": "site_file", "locations": "loc_file"},
     extensions=(".csv",),
@@ -2207,7 +2271,10 @@ _add(Format(
 
 _add(Format(
     "iodp_srm", "IODP SRM section (LORE)", convert.iodp_srm_lore,
-    fields=(Field("comp_depth_key", "text", "Composite depth column", "", default="Depth CSF-B (m)"), LAT, LON, NOAVE),
+    fields=(Field("comp_depth_key", "text", "Composite depth column",
+                  "A composite depth (CCSF) column of the file, if it has one; leave blank otherwise."), LAT, LON, NOAVE),
+    # passed even when blank: iodp_srm_lore's own default is the CSF-B column
+    prepare=lambda values: {"comp_depth_key": values.get("comp_depth_key") or ""},
     file_kw="srm_file",
     outputs={"measurements": "meas_file", "specimens": "spec_file", "samples": "samp_file", "sites": "site_file"},
     extensions=(".csv",),
