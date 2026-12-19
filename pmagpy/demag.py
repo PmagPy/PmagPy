@@ -1716,11 +1716,16 @@ class DemagData:
         the sites table flags 'b' for the component, among the sites this study
         has for the component in those locations. A row that names no component
         speaks for the study's only component. Components whose published rows
-        take every site are left out (nothing was chosen).
+        take every site are left out (nothing was chosen), and so are the rows
+        this application wrote itself.
         """
         locations, sites = self._table("locations"), self._table("sites")
         if locations is None or "sites" not in locations.columns or "location" not in locations.columns:
             return {}
+        # what this application wrote is its own earlier choice, kept with its session, not a publication's
+        locations = locations[~mp.written_by(locations, APP_ID)]
+        if sites is not None:
+            sites = sites[~mp.written_by(sites, APP_ID)]
         names = set(self.component_names())
         comp = pd.Series("", index=locations.index)
         for c in ("dir_comp_name", "pole_comp_name"):
