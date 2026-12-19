@@ -69,6 +69,15 @@ class TestVerweyEstimate:
         with pytest.raises(ValueError, match="cannot be established"):
             rockmag.calc_verwey_estimate(temps, mags, *args, order=np.zeros(len(temps)))
 
+    def test_rtsirm_cycling_curves_are_not_fitted(self):
+        temps, mags = magnetite_curve()
+        measurements = pd.DataFrame({"specimen": "sp1", "experiment": "sp1-rtsirm", "meas_temp": temps,
+                                     "magn_mass": mags, "method_codes": "LP-CW-SIRM:LP-MW"})
+        params = dict(t_range_background_min=60, t_range_background_max=250, excluded_t_min=75, excluded_t_max=150,
+                      poly_deg=3, method_codes="LP-CW-SIRM:LP-MW")
+        with pytest.raises(ValueError, match="not RTSIRM cycling curves"):
+            rockmag.verwey_estimate_multiple_specimens([{"specimen_name": "sp1", "params": params}], measurements)
+
     def test_the_order_of_measurement_comes_from_timestamps_then_sequence(self):
         rows = pd.DataFrame({"meas_temp": [10.0, 15.0, 20.0],
                              "timestamp": ["2020:01:06:21:12:37.36", "2020:01:06:21:14:00.346", "2020:01:06:21:15:00.196"],
