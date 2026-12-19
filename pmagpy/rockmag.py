@@ -7849,7 +7849,7 @@ def landau_magnetization(tau, h):
 
 
 def curie_landau_fit(T, M, fit_range=None, temp_unit="C", tc_bounds=None,
-                     n_grid=40, window_fraction=0.8):
+                     n_grid=40, window_fraction=0.8, background="auto"):
     """
     Fit the in-field Landau equation of state to a magnetization curve M(T).
 
@@ -7887,6 +7887,21 @@ def curie_landau_fit(T, M, fit_range=None, temp_unit="C", tc_bounds=None,
     uncertainty then underestimates the true (model-dependence dominated)
     uncertainty.
 
+    A measured curve that levels off above Tc at a value other than zero
+    (the holder, paramagnetic minerals) is fitted with a constant added to
+    the model, ``M(T) = M0 * m(tau; h) + c``: without it the fit has to bend
+    the ferromagnetic curve down to that level, and an offset twice the
+    ferromagnetic signal gave Tc = 1343 °C for a synthetic curve with
+    Tc = 580 °C (579.9 °C with the constant). By default
+    (``background='auto'``) the constant is fitted when the curve passes its
+    steepest descent below the top tenth of its temperature span and lies
+    there more than a tenth of its range away from zero; the
+    constant is then kept from rising above the lowest fitted points (the
+    model adds the field-induced tail on top of it) and Tc within the fitted
+    interval, which keeps a constant far below the data from trading off
+    against an extrapolated Tc. A curve that falls to about zero, or a run that
+    ends below Tc (where the level is not constrained), is fitted without it.
+
     Caveats: the model describes a single ferromagnetic phase near its
     transition; admixed paramagnetic signal, multiple phases, or alteration
     during heating violate it — restrict ``fit_range`` to isolate one
@@ -7917,12 +7932,17 @@ def curie_landau_fit(T, M, fit_range=None, temp_unit="C", tc_bounds=None,
     window_fraction : float, optional
         Lower end of the default window as a fraction of Tc in kelvin
         (default 0.8, Moskowitz, 1981). Not used with ``fit_range``.
+    background : {'auto', True, False}, optional
+        Fit a constant background ``c`` with the model (see above). Default
+        'auto': when the curve levels off above its transition away from
+        zero.
 
     Returns
     -------
     dict
         ``curie_temp`` and ``curie_temp_stderr`` in ``temp_unit``, ``params``
-        with ``M0``, ``h``, ``rss``, ``n_points``, ``fit_range`` (the
+        with ``M0``, ``h``, ``background`` (c, 0 when not fitted), ``rss``,
+        ``n_points``, ``fit_range`` (the
         interval fitted), ``tc_bounds``, ``extrapolation`` (True when the
         highest fitted temperature is below the fitted Tc) and, for the
         default window, ``window`` (its definition) and ``tc_whole_curve``,
@@ -7938,13 +7958,16 @@ def curie_landau_fit(T, M, fit_range=None, temp_unit="C", tc_bounds=None,
     M = M[finite]
 
     T_K = convert_temperature(T, temp_unit, "K")
+    if background == "auto":
+        background = _levels_off_above_transition(T, M)
+    background = bool(background)
     if fit_range is not None:
         result = _landau_fit_points(T, T_K, M, (T >= fit_range[0]) & (T <= fit_range[1]),
-                                    temp_unit, tc_bounds, n_grid)
+                                    temp_unit, tc_bounds, n_grid, background)
         result["params"]["fit_range"] = (float(fit_range[0]), float(fit_range[1]))
         return result
 
-    whole = _landau_fit_points(T, T_K, M, np.ones(T.size, dtype=bool), temp_unit, tc_bounds, n_grid)
+    whole = _landau_fit_points(T, T_K, M, np.ones(T.size, dtype=bool), temp_unit, tc_bounds, n_grid, background)
     if not np.isfinite(whole["curie_temp"]):
         return whole
     tc_whole = whole["curie_temp"]
@@ -7961,7 +7984,7 @@ def curie_landau_fit(T, M, fit_range=None, temp_unit="C", tc_bounds=None,
         if np.array_equal(new_mask, mask):
             break
         mask = new_mask
-        trial = _landau_fit_points(T, T_K, M, mask, temp_unit, tc_bounds, n_grid)
+        trial = _landau_fit_points(T, T_K, M, mask, temp_unit, tc_bounds, n_grid, background)
         if not np.isfinite(trial["curie_temp"]):
             result = whole
             result["params"]["warning"] = f"no fit at {window}: the whole curve was fitted"
@@ -7972,8 +7995,36 @@ def curie_landau_fit(T, M, fit_range=None, temp_unit="C", tc_bounds=None,
     return result
 
 
-def _landau_fit_points(T, T_K, M, fit_mask, temp_unit, tc_bounds, n_grid):
-    """curie_landau_fit of the points in ``fit_mask``; ``fit_range`` is their span."""
+def _levels_off_above_transition(T, M):
+    """Whether a curve levels off above its transition at a level away from zero.
+
+    The curve's steepest descent (the steepest slope fitted by least squares
+    over any twentieth of its temperature span, so that a noisy point does
+    not decide) must lie below the top tenth of the span, and the curve must
+    lie there more than a tenth of its range from zero. A run that ends
+    below Tc descends most steeply at its end.
+    """
+    T, M = _dedupe_temperatures(T, M)
+    if T.size < 10:
+        return False
+    span = T.max() - T.min()
+    starts = np.linspace(T.min(), T.max() - 0.05 * span, 40)
+    slopes = []
+    for t in starts:
+        window = (T >= t) & (T <= t + 0.05 * span)
+        slopes.append(np.polyfit(T[window], M[window], 1)[0] if window.sum() >= 3 else np.nan)
+    slopes = np.asarray(slopes)
+    if not np.isfinite(slopes).any() or np.nanmin(slopes) >= 0:
+        return False
+    steepest_end = starts[int(np.nanargmin(slopes))] + 0.05 * span
+    top = T >= T.max() - 0.1 * span
+    level = float(np.median(M[top]))
+    return bool(steepest_end < T.max() - 0.1 * span and abs(level) > 0.1 * (M.max() - M.min()))
+
+
+def _landau_fit_points(T, T_K, M, fit_mask, temp_unit, tc_bounds, n_grid, background=False):
+    """curie_landau_fit of the points in ``fit_mask``; ``fit_range`` is their span. With ``background`` a
+    constant is fitted with the model."""
     T_fit = T_K[fit_mask]
     M_fit = M[fit_mask]
     span = convert_temperature(T_fit, "K", temp_unit) if T_fit.size else T_fit
@@ -8002,32 +8053,44 @@ def _landau_fit_points(T, T_K, M, fit_mask, temp_unit, tc_bounds, n_grid):
     h_init = 1e-3
 
     def coarse_rss(tc):
+        """Best M0 (and constant) for Tc = tc at h_init, by linear least squares, and the misfit."""
         m = landau_magnetization((T_fit - tc) / tc, h_init)
-        denom = float(np.sum(m**2))
-        if denom == 0:
-            return np.inf, 0.0
-        m0 = float(np.sum(m * M_norm)) / denom
-        return float(np.sum((M_norm - m0 * m) ** 2)), m0
+        design = np.column_stack([m, np.ones_like(m)]) if background else m[:, None]
+        if not np.any(m):
+            return np.inf, 0.0, 0.0
+        coefficients = np.linalg.lstsq(design, M_norm, rcond=None)[0]
+        misfit = float(np.sum((M_norm - design @ coefficients) ** 2))
+        return misfit, float(coefficients[0]), float(coefficients[1]) if background else 0.0
 
-    tc_grid = np.linspace(tc_bounds[0], tc_bounds[1], n_grid)
+    tc_high = min(tc_bounds[1], float(T_fit.max())) if background else tc_bounds[1]
+    tc_grid = np.linspace(tc_bounds[0], max(tc_high, tc_bounds[0] + 1.0), n_grid)
     grid_results = [coarse_rss(tc) for tc in tc_grid]
     best_i = int(np.argmin([r[0] for r in grid_results]))
     tc0 = float(tc_grid[best_i])
     m00 = max(grid_results[best_i][1], 1e-6)
+    c0 = grid_results[best_i][2]
 
     def residuals(params):
-        m0, tc, h = params
+        m0, tc, h = params[:3]
+        c = params[3] if background else 0.0
         m = landau_magnetization((T_fit - tc) / tc, h)
-        return m0 * m - M_norm
+        return m0 * m + c - M_norm
 
-    fit = least_squares(
-        residuals,
-        x0=[m00, tc0, h_init],
-        bounds=([0.0, tc_bounds[0], 0.0], [np.inf, tc_bounds[1], 10.0]),
-    )
+    lower, upper, x0 = [0.0, tc_bounds[0], 0.0], [np.inf, tc_bounds[1], 10.0], [m00, tc0, h_init]
+    if background:
+        # the constant is the level the curve reaches above Tc, which the fitted points then include: it lies
+        # below their lowest value (the model adds the field-induced tail on top of it), and Tc lies within
+        # them; left free, a constant far below the data trades off against an extrapolated Tc
+        lowest, spread = float(M_norm.min()), float(M_norm.max() - M_norm.min())
+        c_bounds = (lowest - 1.0 * spread, lowest + 0.02 * spread)
+        upper[1] = min(upper[1], max(float(T_fit.max()), lower[1] + 1.0))
+        x0 = [m00, min(max(tc0, lower[1]), upper[1]), h_init, min(max(c0, c_bounds[0]), c_bounds[1])]
+        lower, upper = lower + [c_bounds[0]], upper + [c_bounds[1]]
+    fit = least_squares(residuals, x0=x0, bounds=(lower, upper))
 
-    m0, tc_K, h = fit.x
-    n, n_params = T_fit.size, 3
+    m0, tc_K, h = fit.x[:3]
+    c = float(fit.x[3]) if background else 0.0
+    n, n_params = T_fit.size, len(fit.x)
     rss = 2.0 * fit.cost  # least_squares cost is 0.5 * sum(residuals**2)
 
     tc_stderr_K = np.nan
@@ -8043,13 +8106,14 @@ def _landau_fit_points(T, T_K, M, fit_mask, temp_unit, tc_bounds, n_grid):
     # dense model curve across the data range, extended past Tc for
     # extrapolation fits
     T_dense_K = np.linspace(T_K.min(), max(T_K.max(), tc_K * 1.05), 500)
-    M_dense = m0 * m_scale * landau_magnetization((T_dense_K - tc_K) / tc_K, h)
+    M_dense = m_scale * (m0 * landau_magnetization((T_dense_K - tc_K) / tc_K, h) + c)
 
     result["curie_temp"] = curie_temp
     result["curie_temp_stderr"] = tc_stderr_K  # kelvin- and celsius-degree intervals are equal
     result["params"].update({
         "M0": float(m0 * m_scale),
         "h": float(h),
+        "background": float(c * m_scale),
         "rss": float(rss * m_scale**2),
         "tc_bounds": (float(tc_bounds[0]), float(tc_bounds[1])),
         "extrapolation": bool(T_fit.max() < tc_K),

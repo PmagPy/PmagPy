@@ -435,6 +435,21 @@ class TestCurieLandauFit:
         result = rmag.curie_landau_fit(T_C + 273.15, M, temp_unit="K")
         assert result["curie_temp"] == pytest.approx(TC_K, abs=1.0)
 
+    @pytest.mark.parametrize("h", [1e-3, 1e-2, 3e-2])
+    def test_a_constant_level_above_tc_is_fitted_with_the_model(self, h):
+        # the curve levels off at twice the ferromagnetic signal (holder, paramagnetic minerals): without the
+        # constant the fit bends the model down to that level and Tc comes out hundreds of degrees high
+        T = np.arange(20.0, 700.1, 2.0)
+        M = landau_curve_K(T + 273.15, tc_K=853.15, m0=1.0, h=h) + 2.0
+        fitted = rmag.curie_landau_fit(T, M, temp_unit="C")
+        assert fitted["curie_temp"] == pytest.approx(580.0, abs=0.1)
+        assert fitted["params"]["background"] == pytest.approx(2.0, abs=1e-3)
+        assert rmag.curie_landau_fit(T, M, temp_unit="C", background=False)["curie_temp"] > 1000
+        # without the level: no constant, or (a broad transition's field-induced tail away from zero) a zero one
+        alone = rmag.curie_landau_fit(T, M - 2.0, temp_unit="C")
+        assert alone["params"]["background"] == pytest.approx(0.0, abs=1e-6)
+        assert alone["curie_temp"] == pytest.approx(580.0, abs=0.1)
+
     def test_extrapolation_mode_flags_and_inflates_uncertainty(self):
         # truncate far below Tc: with measurement noise the extrapolated Tc
         # is weakly constrained and the formal uncertainty must reflect that
