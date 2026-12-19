@@ -1456,6 +1456,42 @@ class TestMetadata:
         view.show("samples")
         assert view.ages_btn.visible is False                                                  # samples carry no age
 
+    def test_saving_the_form_asks_before_dating_sites_from_their_location(self, tmp_path):
+        """The location's age is offered to the undated sites, site by site; nothing is written until chosen."""
+        import pandas as pd
+        from pmagpy_apps import enrich
+        d = small_study(tmp_path)
+        mp.magic_write(os.path.join(d, "locations.txt"),
+                       pd.DataFrame([{"location": "Zavkhan", "location_type": "Outcrop", "age_low": "1100",
+                                      "age_high": "1200", "age_unit": "Ma"}]), "locations")
+        session = home.HubSession(d)
+
+        def age_low(site):
+            sites = metadata.mm.read_table(d, "sites").set_index("site")
+            return sites["age_low"].get(site, "") if "age_low" in sites.columns else ""
+        view = enrich.EnrichView(session)
+        view.reset()
+        assert age_low("Z11") == age_low("Z12") == ""
+        assert view.datings_card.visible and [x["site"] for x in view.datings] == ["Z11", "Z12"]
+        assert list(view.datings_pick.options)[0] == "Z11: 1100–1200 Ma, from location Zavkhan (locations.txt)"
+        assert view.date_btn.name == "Date all 2 sites"
+        view.widgets["lithologies"].value = ["Basalt"]
+        assert view._apply() is True
+        assert "2 sites without an age can take their location's age" in view.form_msg.object
+        assert metadata.mm.read_table(d, "sites").set_index("site").loc["Z12", "lithologies"] == "Basalt"
+        assert age_low("Z12") == ""
+        view.datings_pick.value = ["Z11"]
+        assert view.date_btn.name == "Date 1 selected site" and view.skip_btn.name == "Skip the rest"
+        view._date_sites()
+        sites = metadata.mm.read_table(d, "sites").set_index("site")
+        assert sites.loc["Z11", ["age_low", "age_high", "age_unit"]].tolist() == ["1100", "1200", "Ma"]
+        assert sites.loc["Z12", "age_low"] == "" and not view.datings_card.visible     # Z12 skipped
+        assert "sites: 1 row dated from the location" in view.filled
+        view.reset()                                                                  # a fresh page asks again
+        assert [x["site"] for x in view.datings] == ["Z12"]
+        view._skip_datings()
+        assert not view.datings_card.visible and age_low("Z12") == ""
+
     def test_delete_needs_a_selection_and_removes_the_ticked_rows(self, tmp_path):
         session = home.HubSession(small_study(tmp_path))
         view = metadata.MetadataView(session)

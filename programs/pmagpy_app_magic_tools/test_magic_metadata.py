@@ -547,6 +547,27 @@ class TestAges:
         out, counts, notes = mm.fill_ages(dated, "locations", df)
         assert counts == {"ages": 1} and notes == ["Zavkhan: its sites are dated in more than one age unit"]
 
+    def test_the_sites_a_location_would_date_are_listed_not_dated(self, dated):
+        offered = mm.location_datings(dated)
+        assert [(d["site"], d["location"], d["source"]) for d in offered] == [
+            ("Z13", "Zavkhan", "locations.txt"), ("Z14", "Zavkhan", "locations.txt"), ("K1", "Khuvsgul", "ages.txt")]
+        assert mm.describe_age(offered[0]["cells"]) == "805 ± 2 Ma"
+        assert mm.describe_age(offered[2]["cells"]) == "500–540 Ma"
+        done = mm.complete_from_tables(dated)
+        assert "sites: 1 row dated from ages.txt" in done and not any("from the location" in d for d in done)
+        by = mm.read_table(dated, "sites").set_index("site")
+        assert by.loc["Z12", "age"] == "811" and by.loc["Z14", "age"] == "" and by.loc["K1", "age_low"] == ""
+        assert [d["site"] for d in mm.location_datings(dated)] == ["Z13", "Z14", "K1"]
+
+    def test_only_the_sites_chosen_are_dated_from_their_location(self, dated):
+        assert mm.date_from_location(dated, ["Z14", "K1"]) == ["sites: 2 rows dated from the location",
+                                                                "sites: 1 row dated from ages.txt"]
+        by = mm.read_table(dated, "sites").set_index("site")
+        assert by.loc["Z14", ["age", "age_sigma", "age_unit"]].tolist() == ["805", "2", "Ma"]
+        assert by.loc["K1", ["age_low", "age_high"]].tolist() == ["500", "540"] and by.loc["Z13", "age"] == ""
+        assert [d["site"] for d in mm.location_datings(dated)] == ["Z13"]
+        assert mm.date_from_location(dated, []) == []
+
     def test_nothing_to_date_from_is_no_change(self, study):
         df = mm.editor_frame(study, "sites").df
         out, counts, notes = mm.fill_ages(study, "sites", df)

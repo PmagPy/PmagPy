@@ -5,7 +5,10 @@ An instrument file knows nothing of the rocks, so every converted study lacks
 the same things: where the sites are, what they are made of, how old they are.
 What the study's own tables can give is filled in without asking
 (:func:`~pmagpy_app_magic_tools.magic_metadata.complete_from_tables`), each time something is
-saved. The rest is four topics (:data:`TOPICS`) and the methods of the field
+saved, except a site's age from its location's: the sites that would be dated so are listed,
+to be dated or skipped, all or site by site, and nothing is written until the analyst chooses
+(:func:`~pmagpy_app_magic_tools.magic_metadata.location_datings`). The rest is four topics
+(:data:`TOPICS`) and the methods of the field
 work, with a list that says which are complete, and two ways to give them:
 
 * *the form*, for what the sites share: it shows what they have already, and a
@@ -248,6 +251,19 @@ class EnrichView:
         self.terms_card = fold(self.terms_box, self.terms_btn, self.terms_msg, title="Values not in the MagIC vocabulary",
                                collapsed=False, visible=False)
         self.terms_btn.on_click(self._replace_terms)
+        # the sites without an age that their location's age would date, offered rather than dated
+        self.datings: List[dict] = []
+        self.skipped: set = set()                    # (site, location, age) the analyst chose not to date
+        self.datings_note = pn.pane.HTML("", stylesheets=[NEEDS_CSS], sizing_mode="stretch_width")
+        self.datings_pick = pn.widgets.CheckBoxGroup(options={}, value=[], inline=False, margin=(4, 10))
+        self.date_btn = pn.widgets.Button(name="Date the selected sites", button_type="success", width=220)
+        self.skip_btn = pn.widgets.Button(name="Skip", width=120)
+        self.datings_msg = pn.pane.HTML("", sizing_mode="stretch_width", min_height=22)
+        self.datings_card = fold(self.datings_note, self.datings_pick, pn.Row(self.date_btn, self.skip_btn),
+                                 self.datings_msg, title="Sites without an age", collapsed=False, visible=False)
+        self.date_btn.on_click(self._date_sites)
+        self.skip_btn.on_click(self._skip_datings)
+        self.datings_pick.param.watch(lambda e: self._label_datings(), "value")
 
         self.template_btn = pn.widgets.FileDownload(callback=self._template, filename="sites_to_fill_in.csv",
                                                     label="Download blank table", button_type="default", width=240)
@@ -292,9 +308,10 @@ class EnrichView:
     # ----- following the study ------------------------------------------------------------------
     def reset(self) -> None:
         """A fresh page: the study as it is now, what its own tables can give filled in, no messages from last time."""
-        for pane in (self.form_msg, self.sheet_msg, self.terms_msg):
+        for pane in (self.form_msg, self.sheet_msg, self.terms_msg, self.datings_msg):
             pane.object = ""
         self.filled = []
+        self.skipped = set()
         self._drop_sheet()
         self.only.value, self.several = [], None
         self._changed()
@@ -315,6 +332,7 @@ class EnrichView:
                 "several sessions: the study archive from the Download step can be reopened.")
         self.checklist.object = checklist_html(self.left, self._advised()) if ready else ""
         self._list_terms(mm.unknown_terms(directory) if ready else [])
+        self._list_datings(mm.location_datings(directory) if ready else [])
         self.next_btn.visible = ready and not n
         self.needs_pane.object = needs_html(self.needs)
         self.filled_pane.object = ('<div class="step">Filled in from existing tables</div><ul class="done">'
@@ -387,6 +405,65 @@ class EnrichView:
         if done:                                     # the panel goes when nothing is left in it: say so beside the form too
             say(self.form_msg, html.escape(text), FAIL_COLOR if wrong else OK_COLOR)
         return bool(done)
+
+    # ----- sites dated from their location ------------------------------------------------------------
+    @staticmethod
+    def _dating_key(d: dict) -> tuple:
+        return d["site"], d["location"], tuple(sorted(d["cells"].items()))
+
+    def _list_datings(self, datings: List[dict]) -> None:
+        """The sites without an age that their location's age would date, each to date or skip."""
+        self.datings = [d for d in datings if self._dating_key(d) not in self.skipped]
+        n = len(self.datings)
+        if not n:
+            self.datings_card.visible = False
+            return
+        locations = list(dict.fromkeys(d["location"] for d in self.datings))
+        note = (f"{n} site{'s' if n != 1 else ''} {'have' if n != 1 else 'has'} no age. The age of "
+                f"{'their locations' if len(locations) > 1 else 'its location' if n == 1 else 'their location'} "
+                "can be written into them; a location's age is often a range for the whole sequence. "
+                "Nothing is written until you choose.")
+        self.datings_note.object = f'<div class="step-note">{html.escape(note)}</div>'
+        options = {f"{d['site']}: {mm.describe_age(d['cells'])}, from location {d['location']} ({d['source']})": d["site"]
+                   for d in self.datings}
+        self.datings_pick.options = options
+        self.datings_pick.value = list(options.values())
+        self.datings_card.visible = True
+        self._label_datings()
+
+    def _label_datings(self) -> None:
+        k, n = len(self.datings_pick.value), len(self.datings)
+        self.date_btn.name = ("Date the site" if n == 1 else f"Date all {n} sites" if k == n
+                              else f"Date {k} selected site{'s' if k != 1 else ''}")
+        self.date_btn.disabled = k == 0
+        self.skip_btn.name = "Skip" if k == n else "Skip the rest" if k else "Skip all"
+
+    def _date_sites(self, event=None) -> List[str]:
+        """Date the sites selected from their location's age; those not selected are skipped."""
+        chosen = list(self.datings_pick.value)
+        if not chosen:
+            return []
+        self.skipped.update(self._dating_key(d) for d in self.datings if d["site"] not in chosen)
+        try:
+            self.s.check_folder()
+            done = mm.date_from_location(self.s.directory, chosen)
+        except (OSError, ValueError) as err:
+            say(self.datings_msg, f"Not saved: {html.escape(str(err))}", FAIL_COLOR)
+            return []
+        self.filled = list(dict.fromkeys(self.filled + done))
+        self._changed()
+        say(self.form_msg, f"{len(chosen)} site{'s' if len(chosen) != 1 else ''} dated from the location.", OK_COLOR)
+        return done
+
+    def _skip_datings(self, event=None) -> None:
+        """Leave the sites listed (or those not selected) without an age; they are not offered again on this page."""
+        chosen = set(self.datings_pick.value)
+        skip = [d for d in self.datings if d["site"] not in chosen] if chosen and len(chosen) < len(self.datings) \
+            else list(self.datings)
+        self.skipped.update(self._dating_key(d) for d in skip)
+        self._list_datings(self.datings)
+        k = len(skip)
+        say(self.form_msg, f"{k} site{'s' if k != 1 else ''} left without an age.", WARN_COLOR)
 
     def _unnamed(self) -> str:
         names = mm.read_names(self.s.directory, "locations") if self.s.directory else pd.DataFrame()
@@ -557,6 +634,10 @@ class EnrichView:
         if kept:
             text += (f" {html.escape(', '.join(kept))}: existing values were kept and blank cells filled. "
                      "Use the table editor to change individual sites.")
+        if self.datings:
+            k = len(self.datings)
+            text += (f" {k} site{'s' if k != 1 else ''} without an age can take {'their' if k != 1 else 'its'} "
+                     "location's age: see <i>Sites without an age</i> above.")
         say(self.form_msg, text, OK_COLOR)
         return True
 
@@ -711,7 +792,8 @@ class EnrichView:
     # ----- layout ------------------------------------------------------------------------------------
     def panel(self) -> pn.Column:
         return pn.Column(
-            self.heading, self.verdict, self.checklist, self.next_btn, self.terms_card, self.body, self.details,
+            self.heading, self.verdict, self.checklist, self.next_btn, self.terms_card, self.datings_card, self.body,
+            self.details,
             # room for an open pick-list at the foot of the page
             sizing_mode="stretch_width", max_width=1080, min_height=900, margin=(18, 40, 120, 40),
         )
