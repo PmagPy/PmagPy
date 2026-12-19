@@ -242,7 +242,7 @@ def _2g_bin(dir_path=".", mag_file="", dec_corr=True,meas_file='measurements.txt
             spec_file="specimens.txt", samp_file="samples.txt", site_file="sites.txt",
             loc_file="locations.txt", or_con='5', specnum=0, samp_con='2', corr='1',specname=False,
             gmeths="FS-FD:SO-POM", location="unknown", inst="", user="", noave=True, input_dir="",
-            savelast=False,lat="", lon="",labfield=0, labfield_phi=0, labfield_theta=0,
+            savelast=False,lat="", lon="",labfield=0, labfield_phi=None, labfield_theta=None,
             experiment="Demag", cooling_times_list=[]):
 
     """
@@ -319,9 +319,11 @@ def _2g_bin(dir_path=".", mag_file="", dec_corr=True,meas_file='measurements.txt
         AARM and CR experiments
     labfield_phi : float
         declination of the lab field in specimen coordinates, 0-360
-        (PI and CR; anisotropy positions give their own)
+        (PI and CR; anisotropy positions give their own). Required with
+        labfield for PI and CR: the format does not record it
     labfield_theta : float
-        inclination of the lab field in specimen coordinates, -90 - 90
+        inclination of the lab field in specimen coordinates, -90 - 90;
+        required with labfield_phi
     experiment : str
         experiment type, see info below;  default is Demag
     cooling_times_list : list
@@ -441,6 +443,12 @@ def _2g_bin(dir_path=".", mag_file="", dec_corr=True,meas_file='measurements.txt
         if not cooling_times_list:
             print('the CR experiment needs cooling_times_list')
             return False, 'the CR experiment needs cooling_times_list'
+    if experiment in ('PI', 'CR') and labfield and (labfield_phi in (None, "") or labfield_theta in (None, "")):
+        # the 2G binary format does not record the direction of the lab field
+        message = ('the direction of the lab field in specimen coordinates (labfield_phi, labfield_theta) '
+                   'is required for a {} experiment, e.g. 0, 90 for a field along +z'.format(experiment))
+        print(message)
+        return False, message
     if not mag_file:
         print("mag file is required input")
         return False, "mag file is required input"
@@ -2953,7 +2961,7 @@ def cit(dir_path=".", input_dir_path="", magfile="", user="", meas_file="measure
 
 def generic(magfile="", dir_path=".", meas_file="measurements.txt",
             spec_file="specimens.txt", samp_file="samples.txt", site_file="sites.txt",
-            loc_file="locations.txt", user="", labfield=0, labfield_phi=0, labfield_theta=0,
+            loc_file="locations.txt", user="", labfield=0, labfield_phi=None, labfield_theta=None,
             experiment="", cooling_times_list=[], sample_nc=[1, 0], site_nc=[1, 0],
             location="unknown", lat="", lon="", noave=False, input_dir_path=""):
 
@@ -2981,7 +2989,9 @@ def generic(magfile="", dir_path=".", meas_file="measurements.txt",
     labfield : float
         dc lab field (in micro tesla); written to the measurements in tesla
     labfield_phi : float
-        declination 0-360 (-1 with labfield_theta -1: not given)
+        declination 0-360 of the lab field in specimen coordinates (-1 with
+        labfield_theta -1: a direction that changes, left blank). Required
+        with labfield for PI and CR experiments: the file does not record it
     labfield_theta : float
         inclination -90 - 90
     experiment : str
@@ -3276,8 +3286,10 @@ def generic(magfile="", dir_path=".", meas_file="measurements.txt",
 
     input_dir_path, dir_path = pmag.fix_directories(input_dir_path, dir_path)
     labfield = float(labfield) * 1e-6  # microtesla to tesla
-    labfield_phi = float(labfield_phi)
-    labfield_theta = float(labfield_theta)
+    if labfield_phi not in (None, ""):
+        labfield_phi = float(labfield_phi)
+    if labfield_theta not in (None, ""):
+        labfield_theta = float(labfield_theta)
 
     if magfile:
         magfile = pmag.resolve_file_name(magfile, input_dir_path)
@@ -3325,9 +3337,15 @@ def generic(magfile="", dir_path=".", meas_file="measurements.txt",
         print("-E- " + message)
         return False, message
 
+    if experiment in ['PI', 'CR'] and labfield and (labfield_phi in (None, "") or labfield_theta in (None, "")):
+        message = ("the direction of the lab field in specimen coordinates (labfield_phi, labfield_theta) "
+                   "is required for a {} experiment, e.g. 0, -90 for a field along -z".format(experiment))
+        print("-E- " + message)
+        return False, message
     # PHI, THETA = -1, -1 stands for a field direction that changes (anisotropy);
     # it is not a direction, so it is left blank where the field is fixed
-    lab_field_direction_given = not (labfield_phi == -1 and labfield_theta == -1)
+    lab_field_direction_given = labfield_phi not in (None, "") and labfield_theta not in (None, "") and \
+        not (labfield_phi == -1 and labfield_theta == -1)
     if experiment in ['PI', 'CR'] and not lab_field_direction_given:
         print("-W- WARNING: lab field direction given as -1 -1; treat_dc_field_phi and "
               "treat_dc_field_theta are left blank")
@@ -4753,7 +4771,7 @@ def col(mag_file="", dir_path=".", input_dir_path="",
 def huji(magfile="", dir_path=".", input_dir_path="", datafile="", codelist="",
          meas_file="measurements.txt", spec_file="specimens.txt",
          samp_file="samples.txt", site_file="sites.txt", loc_file="locations.txt",
-         user="", specnum=0, samp_con="1", labfield=0, phi=0, theta=0,
+         user="", specnum=0, samp_con="1", labfield=0, phi=None, theta=None,
          location="", CR_cooling_times=None, noave=False):
     """
     Convert HUJI format file to MagIC file(s)
@@ -4790,9 +4808,11 @@ def huji(magfile="", dir_path=".", input_dir_path="", datafile="", codelist="",
     labfield : float
         dc lab field (in micro tesla)
     phi : float
-        declination of the lab field, 0-360
+        declination of the lab field in specimen coordinates, 0-360; default
+        0 with theta -90, a field along -z as the HUJI laboratory applies it
+        (the Tel Megiddo data of Shaar et al. and the generic_magic examples)
     theta : float
-        inclination of the lab field, -90 - 90
+        inclination of the lab field, -90 - 90; default -90
     location : str
         location name, default "unknown"
     CR_cooling_times : list
@@ -4835,6 +4855,11 @@ def huji(magfile="", dir_path=".", input_dir_path="", datafile="", codelist="",
     # format and validate variables
     specnum = int(specnum)
     labfield = float(labfield) * 1e-6
+    if phi in (None, "") or theta in (None, ""):
+        if labfield:
+            print("-W- the direction of the lab field was not given: phi 0, theta -90 (along -z, "
+                  "as the HUJI laboratory applies it) is written")
+        phi, theta = 0, -90
     phi = float(phi)
     theta = float(theta)
     input_dir_path, dir_path = pmag.fix_directories(input_dir_path, dir_path)
@@ -15069,7 +15094,7 @@ def sio(mag_file, dir_path=".", input_dir_path="",
         meas_file="measurements.txt", spec_file="specimens.txt",
         samp_file="samples.txt", site_file="sites.txt", loc_file="locations.txt",
         samp_infile="", institution="", syn=False, syntype="", instrument="",
-        labfield=0, phi=0, theta=0, peakfield=0,
+        labfield=0, phi=None, theta=None, peakfield=0,
         specnum=0, samp_con='1', location="unknown", lat="", lon="",
         noave=False, codelist="", cooling_rates="", coil='', timezone="UTC",
         user=""):
@@ -15091,7 +15116,9 @@ def sio(mag_file, dir_path=".", input_dir_path="",
     syntype :  sample material type, default ""
     instrument : instrument on which the measurements were made (e.g., "SIO-2G"), default ""
     labfield : lab field in microtesla for TRM, default 0
-    phi, theta : direction of lab field [-1,-1 for anisotropy experiments], default 0, 0
+    phi, theta : direction of lab field in specimen coordinates [-1,-1 for anisotropy experiments],
+        default 0, -90: a field along -z, the direction this converter writes for SIO files
+        that record their field in the comment (instruments SIO-bubba and SIO-flo)
     peakfield : peak af field in mT for ARM, default 0
     specnum : number of terminal characters distinguishing specimen from sample, default 0
     samp_con :  sample/site naming convention, default '1'
@@ -15169,6 +15196,11 @@ def sio(mag_file, dir_path=".", input_dir_path="",
     loc_file = pmag.resolve_file_name(loc_file, output_dir_path)
     mag_file = pmag.resolve_file_name(mag_file, input_dir_path)
     labfield = float(labfield) * 1e-6
+    if phi in (None, "") or theta in (None, ""):
+        if labfield:
+            print("-W- the direction of the lab field was not given: phi 0, theta -90 (along -z, "
+                  "as written for SIO files that record their field) is written")
+        phi, theta = 0, -90
     phi = float(phi)
     theta = float(theta)
     peakfield = float(peakfield) * 1e-3
