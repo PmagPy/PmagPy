@@ -318,10 +318,13 @@ class Test2gBin(unittest.TestCase):
         ok, msg, printed = self.run_2g('changed.dat', experiment='PI', noave=True)
         self.assertFalse(ok)
         self.assertIn('labfield is needed', msg)
-        # the format does not record the direction of the lab field
+        # the format does not record the direction of the lab field: it is taken from the pTRMs
+        # (here the relabelled demagnetization steps 100.1 - 100.0 and 150.1 - 150.0)
         ok, msg, printed = self.run_2g('changed.dat', experiment='PI', labfield=40, noave=True)
-        self.assertFalse(ok)
-        self.assertIn('the direction of the lab field', msg)
+        self.assertTrue(ok, msg)
+        self.assertIn('it is taken from the data', printed)
+        meas = table(self.out, 'measurements')
+        self.assertTrue(meas.treat_dc_field_phi[[2, 3, 5]].notna().all())
         ok, msg, printed = self.run_2g('changed.dat', experiment='PI', labfield=40, labfield_phi=0,
                                        labfield_theta=90, noave=True)
         self.assertTrue(ok, msg)
@@ -377,8 +380,8 @@ class Test2gBin(unittest.TestCase):
         self.assertIn('cooling_times_list', msg)
         ok, msg, printed = self.run_2g('changed.dat', experiment='CR', labfield=40,
                                        cooling_times_list='10,1', noave=True)
-        self.assertFalse(ok)
-        self.assertIn('the direction of the lab field', msg)
+        self.assertTrue(ok, msg)
+        self.assertIn('it is taken from the data', printed)
         ok, msg, printed = self.run_2g('changed.dat', experiment='CR', labfield=40, labfield_phi=0,
                                        labfield_theta=90, cooling_times_list='10,1', noave=True)
         self.assertTrue(ok, msg)

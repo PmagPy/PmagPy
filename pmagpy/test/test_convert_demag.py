@@ -235,13 +235,30 @@ class TestGeneric:
             assert result[0] is False
             assert 'cooling' in result[1]
 
-    def test_lab_field_direction_is_required(self, tmp_path):
-        """the file does not record the direction of the lab field: PI and CR need it given"""
-        result, out, cwd = convert_into(tmp_path, lambda out: convert.generic(
+    def test_lab_field_direction_from_the_data(self, tmp_path):
+        """
+        the file does not record the direction of the lab field: not given, it is taken from the
+        pTRMs (generic_izzi.txt, the HUJI laboratory's -dc 70 0 -90); given, it is kept; a CR file
+        without zero-field steps (generic_CR.txt) has no pTRM to infer it from and is not converted
+        """
+        result, out, cwd = convert_into(tmp_path / 'inferred', lambda out: convert.generic(
             magfile='generic_izzi.txt', input_dir_path=generic_dir('PI'), dir_path=out, experiment='PI',
             labfield=70))
+        assert result[0] is True
+        meas = read_table(os.path.join(out, 'measurements.txt'))
+        in_field = meas[meas['treat_dc_field'] > 0]
+        assert len(in_field) == 19
+        assert (in_field['treat_dc_field_phi'] == 0).all() and (in_field['treat_dc_field_theta'] == -90).all()
+        result, out, cwd = convert_into(tmp_path / 'given', lambda out: convert.generic(
+            magfile='generic_izzi.txt', input_dir_path=generic_dir('PI'), dir_path=out, experiment='PI',
+            labfield=70, labfield_phi=0, labfield_theta=90))
+        meas = read_table(os.path.join(out, 'measurements.txt'))
+        assert (meas[meas['treat_dc_field'] > 0]['treat_dc_field_theta'] == 90).all()
+        result, out, cwd = convert_into(tmp_path / 'cr', lambda out: convert.generic(
+            magfile='generic_CR.txt', input_dir_path=generic_dir('CR'), dir_path=out, experiment='CR',
+            cooling_times_list='43.6,1.3,43.6', labfield=60))
         assert result[0] is False
-        assert 'the direction of the lab field' in result[1]
+        assert 'cannot be inferred from the data' in result[1]
 
     def test_cooling_rate_command_line(self, tmp_path):
         """generic_magic.py -exp CR 43.6,1.3,43.6 passes the rates on"""
@@ -1392,18 +1409,124 @@ class TestSio:
         assert meas['method_codes'].iloc[5].startswith('LT-PTRM-I')
 
     def test_lab_field_direction_default(self, run, tmp_path):
-        """without phi and theta the field is written along -z; given, they are kept"""
+        """
+        without phi and theta the field is taken from the pTRM (100.10 - 100.00: along +y); given,
+        they are kept; with no pTRM to take it from, it is written along -z
+        """
+        zero = np.array(pmag.dir2cart([20., 45., 8.6]))
+        dec, inc, moment = pmag.cart2dir(zero + np.array([0., 2., 0.]))
         (tmp_path / 'pi.dat').write_text(''.join(
-            'ab1a {} 0.1 {} 20.0 45.0\n'.format(treat, moment) for treat, moment in
-            [('0.00', '1.0e-2'), ('100.00', '8.6e-3'), ('100.10', '1.0e-2')]))
+            'ab1a {} 0.1 {:.5e} {:.2f} {:.2f}\n'.format(treat, m * 1e-3, d, i) for treat, (d, i, m) in
+            [('0.00', (20., 45., 10.)), ('100.00', (20., 45., 8.6)), ('100.10', (dec, inc, moment))]))
         out = run('sio_dir', lambda out: convert.sio('pi.dat', codelist='T', labfield=40,
                                                      input_dir_path=str(tmp_path), dir_path=out))
         meas = read_table(os.path.join(out, 'measurements.txt'))
-        assert (meas['treat_dc_field_phi'].iloc[2], meas['treat_dc_field_theta'].iloc[2]) == (0, -90)
+        assert (meas['treat_dc_field_phi'].iloc[2], meas['treat_dc_field_theta'].iloc[2]) == (90, 0)
         out = run('sio_dir_given', lambda out: convert.sio('pi.dat', codelist='T', labfield=40, phi=0, theta=90,
                                                            input_dir_path=str(tmp_path), dir_path=out))
         meas = read_table(os.path.join(out, 'measurements.txt'))
         assert (meas['treat_dc_field_phi'].iloc[2], meas['treat_dc_field_theta'].iloc[2]) == (0, 90)
+        (tmp_path / 'same.dat').write_text(''.join(
+            'ab1a {} 0.1 8.6e-3 20.0 45.0\n'.format(treat) for treat in ('0.00', '100.00', '100.10')))
+        out = run('sio_dir_none', lambda out: convert.sio('same.dat', codelist='T', labfield=40,
+                                                          input_dir_path=str(tmp_path), dir_path=out))
+        meas = read_table(os.path.join(out, 'measurements.txt'))
+        assert (meas['treat_dc_field_phi'].iloc[2], meas['treat_dc_field_theta'].iloc[2]) == (0, -90)
+
+
+class TestLabFieldDirection:
+    """
+    The direction of a lab field the user did not give, from the pTRMs of the data
+    (convert_2_magic._fill_lab_field_direction): synthetic Thellier experiments with an NRM
+    along 20/45 that loses 0.15 of itself at each of 5 steps while a pTRM grows along the
+    field, deflected by a TRM anisotropy tensor of eigenvalues 1.25, 1, 0.8 (P = 1.56) whose
+    axes are 35 degrees from the coordinate axes (6.1 to 8.6 degrees of deflection).
+    """
+    AXES = {(0., 0.): [1, 0, 0], (180., 0.): [-1, 0, 0], (90., 0.): [0, 1, 0], (270., 0.): [0, -1, 0],
+            (0., 90.): [0, 0, 1], (0., -90.): [0, 0, -1]}
+    TENSOR = np.array([[1.1627, 0.1073, -0.1284], [0.1073, 1.0236, 0.0211], [-0.1284, 0.0211, 0.8637]])
+
+    def records(self, specimen, field, antiparallel=False):
+        nrm = np.array(pmag.dir2cart([20., 45., 1e-6]))
+        ptrm = self.TENSOR.dot(np.array(field, dtype=float)) * 1e-6
+        recs = []
+
+        def add(code, temp, vector, phi='nan', sense=1):
+            dec, inc, moment = pmag.cart2dir(vector)
+            rec = {'specimen': specimen, 'method_codes': code + ':LP-PI-TRM', 'treat_temp': str(temp + 273),
+                   'treat_ac_field': '0', 'dir_dec': str(dec), 'dir_inc': str(inc), 'magn_moment': str(moment),
+                   'treat_dc_field_phi': phi if code != 'LT-T-Z' else '0',
+                   'treat_dc_field_theta': phi if code != 'LT-T-Z' else '0'}
+            if sense == -1:
+                rec['_lab_field_sense'] = -1
+            recs.append(rec)
+        for k, temp in enumerate((100, 200, 300, 400, 500)):
+            remaining = nrm * (1 - 0.15 * (k + 1))
+            gained = ptrm * 0.15 * (k + 1)
+            if antiparallel:
+                add('LT-T-I', temp, remaining + gained)
+                add('LT-T-I', temp, remaining - gained, sense=-1)
+            else:
+                add('LT-T-Z', temp, remaining)
+                add('LT-T-I', temp, remaining + gained)
+        return recs
+
+    def test_each_axis(self):
+        # deflected by the anisotropy, each field is found along its axis
+        for direction, field in self.AXES.items():
+            recs = self.records('ab1a', field)
+            ok, message = convert._fill_lab_field_direction(recs, 'synthetic')
+            in_field = [rec for rec in recs if rec['method_codes'].startswith('LT-T-I')]
+            assert ok and len(in_field) == 5
+            assert {(float(rec['treat_dc_field_phi']), float(rec['treat_dc_field_theta'])) for rec in in_field} == \
+                {direction}, (direction, message)
+            assert 'it is taken from the data' in message and '5 steps of 1 specimen' in message
+
+    def test_antiparallel_pairs(self):
+        # Thellier-Thellier: half the difference of the two steps, the second written antiparallel
+        recs = self.records('ab1a', [0, 1, 0], antiparallel=True)
+        ok, message = convert._fill_lab_field_direction(recs, 'synthetic', fmt='%g')
+        assert ok and '5 steps' in message
+        assert [(rec['treat_dc_field_phi'], rec['treat_dc_field_theta']) for rec in recs] == \
+            [('90', '0'), ('270', '-0')] * 5
+        assert not any('_lab_field_sense' in rec for rec in recs)
+        recs = self.records('ab1a', [0, 0, -1], antiparallel=True)
+        convert._fill_lab_field_direction(recs, 'synthetic', fmt='%g')
+        assert [(rec['treat_dc_field_phi'], rec['treat_dc_field_theta']) for rec in recs][:2] == \
+            [('0', '-90'), ('0', '90')]
+
+    def test_off_the_axes(self):
+        # a field 30 degrees from +z: the mean pTRM itself
+        field = pmag.dir2cart([45., 60., 1.])
+        recs = self.records('ab1a', field)
+        ok, message = convert._fill_lab_field_direction(recs, 'synthetic')
+        mean = convert._lab_field_direction_from_ptrms(
+            [self.TENSOR.dot(field) * 0.15 * (k + 1) for k in range(5)])['mean']
+        phi, theta = float(recs[1]['treat_dc_field_phi']), float(recs[1]['treat_dc_field_theta'])
+        assert pmag.angle([phi, theta], list(mean))[0] < 0.1
+        assert 'off the coordinate axes' in message
+
+    def test_specimens(self):
+        # specimens that agree give the file one field, also to a specimen without pTRMs
+        recs = self.records('ab1a', [0, 0, -1]) + self.records('ab1b', [0, 0, -1])
+        recs += [{'specimen': 'ab1c', 'method_codes': 'LT-T-I:LP-PI-TRM', 'treat_temp': '373', 'dir_dec': '0',
+                  'dir_inc': '0', 'magn_moment': '1e-6', 'treat_dc_field_phi': 'nan', 'treat_dc_field_theta': 'nan'}]
+        ok, message = convert._fill_lab_field_direction(recs, 'synthetic', fmt='%g')
+        assert ok and '10 steps of 2 specimen' in message
+        assert (recs[-1]['treat_dc_field_phi'], recs[-1]['treat_dc_field_theta']) == ('0', '-90')
+        # specimens whose fields differ each take their own; one without pTRMs takes the fallback
+        recs = self.records('ab1a', [0, 0, -1]) + self.records('ab1b', [-1, 0, 0]) + recs[-1:]
+        recs[-1]['treat_dc_field_phi'] = recs[-1]['treat_dc_field_theta'] = 'nan'
+        ok, message = convert._fill_lab_field_direction(recs, 'synthetic', fallback='', fmt='%g')
+        assert ok and 'do not point to one direction' in message
+        assert (recs[1]['treat_dc_field_phi'], recs[1]['treat_dc_field_theta']) == ('0', '-90')
+        assert (recs[11]['treat_dc_field_phi'], recs[11]['treat_dc_field_theta']) == ('180', '0')
+        assert (recs[-1]['treat_dc_field_phi'], recs[-1]['treat_dc_field_theta']) == ('', '')
+        # without a fallback, the conversion stops
+        recs = recs[-1:]
+        recs[0]['treat_dc_field_phi'] = recs[0]['treat_dc_field_theta'] = 'nan'
+        ok, message = convert._fill_lab_field_direction(recs, 'synthetic')
+        assert not ok and 'cannot be inferred' in message
 
 
 class TestUtrecht:
