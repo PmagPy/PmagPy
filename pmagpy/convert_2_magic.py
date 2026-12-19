@@ -7338,10 +7338,12 @@ def iodp_samples(samp_file, output_samp_file=None, output_dir_path='.',
     fin.close()
     keys = file_input[0].replace('\n', '').split(',')
     keys = [key.strip('"').strip("'") for key in keys]
-    if "CSF-B Top (m)" in keys:
-        comp_depth_key = "CSF-B Top (m)"
-    elif "Top depth CSF-B (m)" in keys:
-        comp_depth_key = "Top depth CSF-B (m)"
+    comp_depth_key, warnings = iodp_composite_depth_key(keys)
+    for warning in warnings:
+        print('-W-', warning)
+    # in an export with a Depth Method column, Top Depth (m) is in the depth
+    # scale that column names for each sample
+    method_key = "Depth Method" if "Depth Method" in keys else ""
     # incorporate changes to LIMS data model, while maintaining backward
     # compatibility
     if "Top Depth (m)" in keys:
@@ -7418,13 +7420,17 @@ def iodp_samples(samp_file, output_samp_file=None, output_dir_path='.',
                 SampRec[citation_name] = "This study"
                 SampRec[dip] = "0"
                 SampRec[azimuth] = "0"
-                SampRec[core_depth] = ODPRec[depth_key]
+                if method_key and 'CCSF' in ODPRec[method_key].upper():
+                    SampRec[core_depth] = ""
+                    SampRec[composite_depth] = ODPRec[depth_key]
+                else:
+                    SampRec[core_depth] = ODPRec[depth_key]
                 if ODPRec[volume_key] != "":
                     SampRec['sample_volume'] = str(
                         float(ODPRec[volume_key]) * 1e-6)
                 else:
                     SampRec['sample_volume'] = '1'
-                if comp_depth_key != "":
+                if comp_depth_key != "" and ODPRec[comp_depth_key] != "":
                     SampRec[composite_depth] = ODPRec[comp_depth_key]
                 date = ""
                 if date_key:
@@ -7731,7 +7737,9 @@ def iodp_samples_csv(lims_sample_file, spec_file='specimens.txt',samp_file="samp
     loc_file : str
         output locations.txt name
     comp_depth_key : str
-        if not "", there is a composite depth model, for example 'Top depth CSF-B (m)'
+        column of the composite depth (CCSF), default "": the CCSF column of
+        the file, if it has one (see iodp_composite_depth_key). core_depth is
+        CSF-A, and CSF-A or CSF-B is never written to composite_depth.
     lat : float
         latitude of hole location
     lon : float
@@ -7849,6 +7857,9 @@ def iodp_samples_csv(lims_sample_file, spec_file='specimens.txt',samp_file="samp
     sites_df['method_codes']='FS-C-DRILL-IODP'
     sites_df['location']=holes
     sites_df['citations']="This study"
+    comp_depth_key, warnings = iodp_composite_depth_key(iodp_sample_data.columns, comp_depth_key)
+    for warning in warnings:
+        print('-W-', warning)
     if comp_depth_key: sites_df['composite_depth']=iodp_sample_data[comp_depth_key]
     # now do the samples
 
@@ -7918,7 +7929,9 @@ def iodp_samples_srm(df, spec_file='specimens.txt',samp_file="samples.txt",site_
     site_file : str
         output sites.txt file name
     comp_depth_key : str
-        if not "", there is a composite depth model, for example 'Depth CSF-B (m)'
+        column of the composite depth (CCSF), default "": the CCSF column of
+        the file, if it has one (see iodp_composite_depth_key). core_depth is
+        CSF-A, and CSF-A or CSF-B is never written to composite_depth.
     lat : float
         latitude of hole location
     lon : float
@@ -7977,10 +7990,11 @@ def iodp_samples_srm(df, spec_file='specimens.txt',samp_file="samples.txt",site_
     sites_df['method_codes']='FS-C-DRILL-IODP'
     sites_df['location']=holes[0]
     sites_df['citations']="This study"
-    if comp_depth_key in df.columns:
+    comp_depth_key, warnings = iodp_composite_depth_key(df.columns, comp_depth_key)
+    for warning in warnings:
+        print('-W-', warning)
+    if comp_depth_key:
         sites_df['composite_depth']=df[comp_depth_key]
-    elif comp_depth_key:
-        print('-W- no column {}; the composite depths are left out'.format(comp_depth_key))
     # now do the samples
 
     samples_df['method_codes']='FS-C-DRILL-IODP:SP-SS-C:SO-V' # could put in sampling tool...
@@ -8017,7 +8031,7 @@ def iodp_samples_srm(df, spec_file='specimens.txt',samp_file="samples.txt",site_
 
     return holes[0],specimens
 
-def iodp_srm_lore(srm_file, dir_path=".", input_dir_path="",noave=False,comp_depth_key='Depth CSF-B (m)',\
+def iodp_srm_lore(srm_file, dir_path=".", input_dir_path="",noave=False,comp_depth_key="",\
                   meas_file="srm_arch_measurements.txt", spec_file="srm_arch_specimens.txt",\
                   samp_file='srm_arch_samples.txt',site_file='srm_arch_sites.txt',lat="",lon=""):
     """
@@ -8048,6 +8062,10 @@ def iodp_srm_lore(srm_file, dir_path=".", input_dir_path="",noave=False,comp_dep
         sites file name as output file - these are not already in the samples table
     noave : Boolean
         if False, average replicate measurements
+    comp_depth_key : str
+        column of the composite depth (CCSF), default "": the CCSF column of
+        the file, if it has one (see iodp_composite_depth_key). core_depth is
+        the depth CSF-A, and CSF-A or CSF-B is never written to composite_depth.
 
     Returns
     --------
@@ -8168,12 +8186,61 @@ def iodp_header_label(label):
     return label.replace('(Am^2)', '(Am\u00b2)')
 
 
+def iodp_composite_depth_key(columns, comp_depth_key=""):
+    """
+    The column of an IODP file that holds the composite depth (MagIC
+    composite_depth).
+
+    In the IODP depth scales (IODP Depth Scales Terminology, version 2.0,
+    IODP-MI, April 2011) CSF-A and CSF-B are core depths below seafloor of a
+    single hole: CSF-A places each core from the top of its cored interval and
+    allows overlap, CSF-B compresses cores with recovery above 100% into their
+    cored interval. CCSF (core composite depth below seafloor) is the scale
+    built by correlating the cores of adjacent holes, the composite depth
+    that MagIC composite_depth holds; expeditions name its variants CCSF-A,
+    CCSF-D and so on. core_depth is CSF-A, and a CSF-A or CSF-B column is
+    never taken as the composite depth.
+
+    Args:
+        columns (list of str): column labels of the file
+        comp_depth_key (str): the column to use, default "": the first column
+            with CCSF in its label (a top depth where the file gives top and
+            bottom depths). A CSF-A or CSF-B column, or a column the file does
+            not have, is set aside with a warning and the CCSF column of the
+            file, if any, is used.
+
+    Returns:
+        tuple: (the column, "" if the file has no composite depth; a list of
+        warnings)
+    """
+    columns = [str(col).strip('"').strip("'") for col in columns]
+    warnings = []
+    if comp_depth_key:
+        if re.search(r'(?<!C)CSF-[AB]\b', comp_depth_key):
+            warnings.append('{} is a core depth of a single hole (CSF-A or CSF-B), not a composite depth; '
+                            'composite_depth is taken from a CCSF column, if the file has one'.format(comp_depth_key))
+        elif comp_depth_key in columns:
+            return comp_depth_key, warnings
+        else:
+            warnings.append('no column {}; composite_depth is taken from a CCSF column, if the file has '
+                            'one'.format(comp_depth_key))
+    candidates = [col for col in columns if 'CCSF' in col.upper() and not re.search(r'\bbot', col, re.I)]
+    tops = [col for col in candidates if re.search(r'\btop', col, re.I)]
+    candidates = tops or candidates
+    if not candidates:
+        return "", warnings
+    if len(candidates) > 1:
+        warnings.append('composite_depth is from {}; the file also has {} (choose another with '
+                        'comp_depth_key)'.format(candidates[0], ', '.join(candidates[1:])))
+    return candidates[0], warnings
+
+
 ### IODP_srm_magic conversion (old)
 
 def iodp_srm(csv_file="", dir_path=".", input_dir_path="",
              meas_file="measurements.txt", spec_file="specimens.txt",
              samp_file="samples.txt", site_file="sites.txt", loc_file="locations.txt",
-             lat="", lon="", noave=0):
+             lat="", lon="", noave=0, comp_depth_key=""):
 
     """
     Converts IODP LIMS and LORE SRM archive half sample format files
@@ -8186,7 +8253,8 @@ def iodp_srm(csv_file="", dir_path=".", input_dir_path="",
 
     Where the file gives the depth of each interval (Depth CSF-A (m)), the
     interval is the specimen, the sample and the site, and the site has that
-    depth (core_depth), as iodp_srm_lore writes a LORE file. In a file without
+    depth (core_depth), as iodp_srm_lore writes a LORE file, and the composite
+    depth (composite_depth) where the file has a CCSF column. In a file without
     depths the samples are cores and the sites are holes.
 
     Parameters
@@ -8214,6 +8282,10 @@ def iodp_srm(csv_file="", dir_path=".", input_dir_path="",
         longitude, default ""
     noave : bool
        do not average duplicate measurements, default False (so by default, DO average)
+    comp_depth_key : str
+        column of the composite depth (CCSF), default "": the CCSF column of
+        the file, if it has one (see iodp_composite_depth_key). CSF-A or CSF-B
+        is never written to composite_depth.
 
     Returns
     --------
@@ -8298,6 +8370,9 @@ def iodp_srm(csv_file="", dir_path=".", input_dir_path="",
                 return False, "couldn't find interval or offset amount in " + f
             # the depth of each interval, where the file has it
             depth_key = next((k for k in keys if k.startswith("Depth CSF-A")), "")
+            comp_key, warnings = iodp_composite_depth_key(keys, comp_depth_key)
+            for warning in warnings:
+                print('-W-', warning)
             if "Demag level (mT)" in keys:
                 demag_key = "Demag level (mT)"
             elif "Demag Level (mT)" in keys:
@@ -8436,7 +8511,8 @@ def iodp_srm(csv_file="", dir_path=".", input_dir_path="",
                     '-'+InRec['Core']+InRec[core_type]
                 site = expedition+'-'+location
                 core_depth = InRec.get(depth_key, "") if depth_key else ""
-                if core_depth != "":
+                composite = InRec.get(comp_key, "") if comp_key else ""
+                if core_depth != "" or composite != "":
                     # a site with its depth for each interval, as iodp_srm_lore writes them
                     sample, site = specimen, specimen
 
@@ -8473,6 +8549,8 @@ def iodp_srm(csv_file="", dir_path=".", input_dir_path="",
                     SiteRec['lon'] = lon
                     if core_depth != "":
                         SiteRec['core_depth'] = core_depth
+                    if composite != "":
+                        SiteRec['composite_depth'] = composite
                     SiteRecs.append(SiteRec)
                 if location != "" and location not in locations:
                     locations.add(location)
