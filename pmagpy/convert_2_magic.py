@@ -12359,6 +12359,77 @@ def _livdb_timestamp(date, hour, day_first=False):
     return None
 
 
+# the experiment types livdb reads
+_LIVDB_TYPES = ('MW-PI-OT+', 'MW-PI-P', 'MW-PI-C', 'MW-PI-C+', 'MW-PI-C++', 'MW-PI-IZZI', 'MW-PI-IZZI+', 'MW-PI-IZZI++',
+                'MW-PI-A', 'MW-PI-A+', 'TH-PI-C', 'TH-PI-C+', 'TH-PI-C++', 'TH-PI-IZZI', 'TH-PI-IZZI+', 'TH-PI-IZZI++',
+                'TH-PI-A', 'TH-PI-A+', 'TH-D', 'AF-D')
+
+
+def _livdb_heating(meas_data):
+    """
+    How the steps of a LIVDB experiment were made, from its lines: 'TH' when
+    they give peak temperatures (TH Demag/Remag Peak Temperature, other than
+    0 and the placeholders 999 and -99) and no microwave power, 'MW' when they
+    give a microwave power and no temperature, else None.
+    """
+    def given(line, key):
+        try:
+            value = float(line.get(key, '') or 0)
+        except ValueError:
+            return False
+        return value not in (0, 999, -99)
+    thermal = any(given(line, 'TH Demag/Remag Peak Temperature') for line in meas_data)
+    microwave = any(given(line, 'Microwave Power') for line in meas_data)
+    if thermal and not microwave:
+        return 'TH'
+    if microwave and not thermal:
+        return 'MW'
+    return None
+
+
+def _livdb_experiment_type(experiment_type, meas_data):
+    """
+    The experiment type livdb reads (one of _LIVDB_TYPES) for the type a LIVDB
+    header gives, and a note on how it was read ('' when as given).
+
+    A protocol without the heating it was made with ('IZZI+'), or with
+    another name for it ('THAF-PI-IZZI+'), takes the heating its lines show
+    (_livdb_heating): thermal when they give peak temperatures and no
+    microwave power, microwave when the reverse. 'MW-IZZI+' and 'TH-IZZI+'
+    are 'MW-PI-IZZI+' and 'TH-PI-IZZI+'. Returns (None, why) for a type that
+    names no protocol livdb reads (a date or a 0 left by a spreadsheet).
+    """
+    given = experiment_type.strip()
+    if given in _LIVDB_TYPES:
+        return given, ''
+    full = re.sub("^(MW|TH)-(?!PI-|D$)", r"\1-PI-", given)
+    if full in _LIVDB_TYPES:
+        return full, ''
+    protocols = {t.split('-PI-')[1] for t in _LIVDB_TYPES if '-PI-' in t}
+    protocol = given.split('-PI-')[-1] if '-PI-' in given else given
+    if protocol in protocols:
+        heating = _livdb_heating(meas_data)
+        named = given.split('-PI-')[0] if '-PI-' in given else ''
+        if heating is None:
+            return None, ("experiment type '{}' names the protocol {}, but its lines do not show whether the steps "
+                          "were heatings or microwave treatments (peak temperatures or microwave powers)".format(
+                              given, protocol))
+        if heating + '-PI-' + protocol in _LIVDB_TYPES:
+            return heating + '-PI-' + protocol, (
+                "experiment type '{}' is read as {}-PI-{}: {}its lines give {} and no {}".format(
+                    given, heating, protocol, "'{}' is not a LIVDB heating type; ".format(named) if named else
+                    "the type does not say how the steps were made; ",
+                    'peak temperatures' if heating == 'TH' else 'microwave powers',
+                    'microwave power' if heating == 'TH' else 'temperature'))
+    if re.fullmatch(r"\d{1,2}/\d{1,2}/\d{2,4}", given):
+        why = "a date, not an experiment type (a header altered by a spreadsheet)"
+    elif given in ('', '0'):
+        why = "no experiment type"
+    else:
+        why = "not an experiment type livdb reads"
+    return None, "experiment type '{}' is {}".format(given, why)
+
+
 def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
           spec_out="specimens.txt", samp_out="samples.txt",
           site_out="sites.txt", loc_out="locations.txt",
@@ -12506,6 +12577,14 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
     #     to MagIC.
     # (8) NRM step: NRM step is regonized either by "Applied field intensity"=0 and "Applied field Dec" =0 and "Applied Field Inc"=0
     #               or if "Step Type" = NRM
+    # (9) Experiment Type: a protocol given without how its steps were made ("IZZI+"), or with a name
+    #       livdb does not know for it ("THAF-PI-IZZI+"), is read as thermal (TH-PI-) when its lines
+    #       give peak temperatures and no microwave power, as microwave (MW-PI-) when the reverse, with
+    #       a warning. A header whose type names no protocol (a date or 0 left by a spreadsheet) is left
+    #       out, and the specimens and number of measurements left out are listed.
+    # (10) An AF peak field given with every heating (or microwave) line is kept in the description of
+    #       the step, not entered as a treatment: the format does not say what it means. An AF field on
+    #       a line of its own before the first heating is an AF cleaning step (LT-AF-Z).
     #
     #
     #
@@ -12680,6 +12759,11 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
     # -----------------------------------
 
     livdb_files = []
+    # (file, why) -> [(specimen, measurements)] of experiments left out, and
+    # (file, how) -> [specimen] of experiment types read as another
+    left_out, read_as = {}, {}
+    # specimens with an AF peak field given with their heating steps
+    af_with_heating = set()
     for files in os.listdir(input_dir_path):
         if files.endswith(".livdb") or files.endswith(".livdb.csv") or files.endswith(".csv"):
             livdb_files.append(files)
@@ -12798,13 +12882,21 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
 
             for specimen in Data:
                 for Experiment_Type in list(Data[specimen]):
-                    # "MW-IZZI+" and "TH-IZZI+" for "MW-PI-IZZI+" and "TH-PI-IZZI+"
-                    full_type = re.sub("^(MW|TH)-(?!PI-|D$)", r"\1-PI-", Experiment_Type)
-                    if full_type not in Data[specimen]:
-                        Data[specimen][full_type] = Data[specimen].pop(Experiment_Type)
                     # a specimen without measurements is left out
-                    if not Data[specimen].get(full_type, {}).get('meas_data'):
-                        Data[specimen].pop(full_type, None)
+                    if not Data[specimen][Experiment_Type].get('meas_data'):
+                        Data[specimen].pop(Experiment_Type)
+                        continue
+                    full_type, note = _livdb_experiment_type(
+                        Experiment_Type, Data[specimen][Experiment_Type]['meas_data'])
+                    if full_type is None:
+                        # left out, and said once for each type at the end
+                        left_out.setdefault((files, note), []).append(
+                            (specimen.strip(), len(Data[specimen].pop(Experiment_Type)['meas_data'])))
+                        continue
+                    if note:
+                        read_as.setdefault((files, note), []).append(specimen.strip())
+                    if full_type != Experiment_Type and full_type not in Data[specimen]:
+                        Data[specimen][full_type] = Data[specimen].pop(Experiment_Type)
             file_dates = [line['Measurement Date'].strip().strip('"') for experiments in Data.values()
                           for experiment in experiments.values() for line in experiment['meas_data']]
             file_day_first = _livdb_day_first(file_dates)
@@ -12827,9 +12919,7 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
                     #  then remagnetization perpendicular to the remaining NRM direction
                     # -----------------------------------
 
-                    supported_experiments = ['MW-PI-OT+', 'MW-PI-P', 'MW-PI-C', 'MW-PI-C+', 'MW-PI-C++', 'MW-PI-IZZI', 'MW-PI-IZZI+', 'MW-PI-IZZI++', 'MW-PI-A', 'MW-PI-A+',
-                                             'TH-PI-C', 'TH-PI-C+', 'TH-PI-C++', 'TH-PI-IZZI', 'TH-PI-IZZI+', 'TH-PI-IZZI++', 'TH-PI-A', 'TH-PI-A+',
-                                             'TH-D', 'AF-D']
+                    supported_experiments = _LIVDB_TYPES
                     if Experiment_Type in supported_experiments:
 
                         dates = [line['Measurement Date'].strip().strip('"')
@@ -13002,7 +13092,27 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
                                 t = float(t.strip())
                                 if t > 50:
                                     no_treatments_yet=False
-                            if no_treatments_yet:
+                            # a line of its own (not a heating or microwave step) with an AF peak field;
+                            # an AF field written with every heating step is not such a step
+                            heated = False
+                            for key, kind in [('TH Demag/Remag Peak Temperature', 'TH-'), ('Microwave Power', 'MW-')]:
+                                try:
+                                    heated = heated or (kind in Experiment_Type and float(meas_line[key]) != 0)
+                                except ValueError:
+                                    pass
+                            if heated:
+                                # the format does not say what an AF field given with a heating
+                                # step means; it is kept in the description, not as a treatment
+                                try:
+                                    peak = float(meas_line['AF Demag/Remag Peak Field'])
+                                except ValueError:
+                                    peak = 0
+                                if peak not in (0, 999, -99):
+                                    note = "AF peak field given with this heating step in the file: %g mT" % peak
+                                    MagRec[meas_descr_col] = (MagRec[meas_descr_col] + "; " + note
+                                                              if MagRec.get(meas_descr_col) else note)
+                                    af_with_heating.add(specimen.strip())
+                            if no_treatments_yet and not heated:
                                 if meas_line['AF Demag/Remag Peak Field'] != "" and \
                                    float(meas_line['AF Demag/Remag Peak Field']) != 999 and \
                                    float(meas_line['AF Demag/Remag Peak Field']) != -99 and \
@@ -13364,6 +13474,16 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
         print("-W- the azimuth and dip of {} specimen(s) are Sample Dec - 90 and Sample Dip - 90 of the file "
               "headers, the convention of the Liverpool files of Lloyd et al. (2026), which is not documented "
               "for the format: check them against your field records".format(len(oriented)))
+    for (name, how), specimens in sorted(read_as.items()):
+        print("-W- {}: {} ({} specimen(s): {})".format(name, how, len(specimens), ', '.join(specimens[:5]) +
+                                                      (', ...' if len(specimens) > 5 else '')))
+    for name in sorted(af_with_heating):
+        print("-W- specimen %s: the file gives an AF peak field with its heating steps; it is kept in the "
+              "measurement descriptions, not entered as a treatment" % name)
+    for (name, why), specimens in sorted(left_out.items()):
+        print("-W- {}: {} specimen(s) left out, {} measurements: {} ({})".format(
+            name, len(specimens), sum(n for _, n in specimens), why,
+            ', '.join(spec for spec, _ in specimens[:5]) + (', ...' if len(specimens) > 5 else '')))
     if not MagRecs:
         if livdb_files:
             message = "no measurements of a supported experiment type in {}".format(", ".join(livdb_files))
