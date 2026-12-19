@@ -851,3 +851,16 @@ class TestJelinekStatisticsAndCells:
             assert e["eta"] == pytest.approx(h[f"v{i}_eta"], abs=0.005)
             assert e["zeta_dec"] == pytest.approx(h[f"v{i}_zeta_dec"] % 360, abs=0.05)
         assert record["aniso_n_specimens"] == 5 and record["aniso_n_samples"] == len(set(site["sample"]))
+
+
+def test_tensors_without_a_frame_are_taken_in_the_frame_asked_for():
+    specimens = pd.DataFrame({"specimen": ["a"], "sample": ["sa"], "aniso_type": ["AMS"],
+                              "aniso_s": ["0.36:0.33:0.31:0.01:0:0"]})
+    samples = pd.DataFrame({"sample": ["sa"], "azimuth": [90.0], "dip": [0.0]})
+    as_specimen = pmag.aniso_tensor_table(specimens, samples, "g")
+    as_geographic = pmag.aniso_tensor_table(specimens, samples, "g", unlabelled="g")
+    assert as_specimen.iloc[0]["source"] == "rotated" and as_geographic.iloc[0]["source"] == "table"
+    np.testing.assert_allclose(as_geographic.iloc[0]["s"], [0.36, 0.33, 0.31, 0.01, 0, 0])
+    assert pmag.aniso_tensor_table(specimens, samples, "s", unlabelled="g").empty
+    with pytest.raises(ValueError):
+        pmag.aniso_tensor_table(specimens, samples, "g", unlabelled="x")
