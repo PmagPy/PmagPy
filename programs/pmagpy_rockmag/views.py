@@ -309,7 +309,14 @@ class VerweyView:
         df = fc if self.method.value == "LP-FC" else zfc
         if df is None or df.empty:
             return None
-        return df["meas_temp"].reset_index(drop=True).astype(float), df["magn_mass"].reset_index(drop=True).astype(float)
+        column = rockmag.mpms_magnetization_column(df)
+        return df["meas_temp"].reset_index(drop=True).astype(float), df[column].reset_index(drop=True).astype(float)
+
+    def unit(self) -> str:
+        """The unit of the curve's magnetization column."""
+        fc, zfc, _, _ = rockmag.extract_mpms_data_dc(self.s.measurements, self.specimen.value)
+        df = fc if self.method.value == "LP-FC" else zfc
+        return rockmag.MPMS_MAGNETIZATION_UNITS[rockmag.mpms_magnetization_column(df)]
 
     def parameters(self) -> dict:
         """The keyword arguments the sliders stand for, in the function's order."""
@@ -343,7 +350,7 @@ class VerweyView:
         m_fig, d_fig = pmagplotlib_i.verwey_figures(temps, mags, result, self.excluded.value, title=title)
         self.figure = gridplot([[m_fig, d_fig]], sizing_mode="stretch_width")
         self.plot.object = self.figure
-        self.result.object = kpi([("T<sub>V</sub>", f"{verwey_t:.1f} K"), ("remanence loss", f"{loss:.3g} Am²/kg"),
+        self.result.object = kpi([("T<sub>V</sub>", f"{verwey_t:.1f} K"), ("remanence loss", f"{loss:.3g} {self.unit()}"),
                                   ("background fit r²", f"{r2:.3f}")])
         lo, hi = self.excluded.value
         if loss <= WEAK_LOSS * float(mags.max() - mags.min()) or not lo <= verwey_t <= hi:
@@ -391,7 +398,7 @@ class VerweyView:
             code.assign(["fc_data", "zfc_data", "rtsirm_cool_data", "rtsirm_warm_data"],
                         code.call("rmag.extract_mpms_data_dc", code.Name("measurements"), self.specimen.value)),
             f"temps = {df}['meas_temp'].reset_index(drop=True).astype(float)",
-            f"mags = {df}['magn_mass'].reset_index(drop=True).astype(float)",
+            f"mags = {df}[rmag.mpms_magnetization_column({df})].reset_index(drop=True).astype(float)",
             code.assign("result", code.call("rmag.calc_verwey_estimate", code.Name("temps.copy()"),
                                             code.Name("mags.copy()"), **params)),
             "verwey_temperature, remanence_loss = float(result[1]), float(result[2])",
@@ -506,12 +513,17 @@ class GoethiteView:
         rows = pmagplotlib_i.goethite_figures(self.removal, self.fit_range.value, title=self.specimen.value)
         self.figure = gridplot(rows, sizing_mode="stretch_width")
         self.plot.object = self.figure
-        low = int(self.removal["warm_temps"].idxmin())                  # the warming curve's coldest point
-        measured = float(self.removal["warm_mags"].iloc[low])
-        left = float(self.removal["warm_corrected"].iloc[low])
-        removed = f"{100 * (1 - left / measured):.0f} %" if measured else "—"
-        self.result.object = kpi([(f"warming remanence at {self.removal['warm_temps'].iloc[low]:.0f} K", f"{measured:.3g} Am²/kg"),
-                                  ("after goethite removal", f"{left:.3g} Am²/kg"), ("removed", removed)])
+        r = self.removal
+        unit = rockmag.MPMS_MAGNETIZATION_UNITS.get(r["magnetization_column"], "")
+        low = int(r["warm_temps"].idxmin())
+        measured = float(r["warm_mags"].iloc[low])
+        share = f"{100 * r['reversible_fraction']:.0f} %" if np.isfinite(r["reversible_fraction"]) else "—"
+        self.result.object = kpi([(f"warming remanence at {r['T_cold']:.0f} K", f"{measured:.3g} {unit}"),
+                                  (f"reversible gain, {r['T_warm']:.0f} → {r['T_cold']:.0f} K (fit)",
+                                   f"{r['reversible_change']:.3g} {unit}"),
+                                  (f"share of the {r['T_cold']:.0f} K remanence", share)]) + muted(
+            "the fit also holds the remanence of every phase in the fit range, so the corrected curves are relative "
+            "to that level; the remanence goethite carries at room temperature is not separable this way")
         self.code.set(self._code(params))
 
     def _code(self, params: dict) -> list:
