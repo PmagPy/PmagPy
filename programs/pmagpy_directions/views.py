@@ -1689,6 +1689,7 @@ class MeansView(LazyView):
     def _goto(self, event=None):
         rec = self._selected_record()
         if rec is None:
+            self.s.status = "Select a row of the list in the side column first"
             return
         specimen = rec.get("specimen") or (rec.get("_specimens", "").split(":") or [None])[0]
         if specimen in self.s.data.specimens:
@@ -1702,6 +1703,8 @@ class MeansView(LazyView):
         rec = self._selected_record()
         if rec is not None and rec.get("_comp") is not None:
             self.s.toggle_component_quality(rec["_comp"])
+        else:
+            self.s.status = "Select a fit in the list in the side column first"
 
     def _figure_bytes(self):
         dirs, planes, means, _, _, vectors = self._collect()

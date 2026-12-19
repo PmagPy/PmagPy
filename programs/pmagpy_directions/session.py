@@ -628,6 +628,9 @@ class Session(param.Parameterized):
                      f"good/bad of fit {comps[0].name} on {comps[0].specimen}")
         for comp in comps:
             comp.quality = "b" if comp.quality == "g" else "g"
+        one = comps[0]
+        self.status = (f"fit {one.name} on {one.specimen} {'flagged bad' if one.quality == 'b' else 'marked good'}"
+                       if len(comps) == 1 else f"good/bad of {plural(len(comps), 'fit')} toggled") + f" · {UNDO_HINT}"
         self._changed()
         return len(comps)
 
