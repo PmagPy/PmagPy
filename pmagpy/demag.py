@@ -1123,17 +1123,21 @@ class DemagData:
         return rows.assign(dir_comp=names), given
 
     def _stored_for_means(self, coord: int, component: Optional[str] = None,
-                          include_bad: bool = False) -> pd.DataFrame:
+                          include_bad: bool = False, level: Optional[str] = None,
+                          group: Optional[str] = None, comps=None) -> pd.DataFrame:
         """The stored-only interpretations a mean in ``coord`` takes.
 
         They enter as published: the stored ``result_quality`` decides (g in, b
         out unless bad ones are included) and the DE-SPEC criteria are not
         applied to them, as they are to the fits re-fitted here -- the
         published selection is trusted where the data to judge it again are
-        missing.
+        missing. With ``level`` and ``group``, only the rows of that sample, site
+        or location; ``comps``, the fits whose stored values may be in use (all).
         """
         stored = self.stored_only_interpretations()
-        in_use = self._stored_in_use(coord, component)
+        if group is not None and len(stored):
+            stored = stored[stored[level].astype(str) == str(group)]
+        in_use = self._stored_in_use(coord, component, comps)
         if len(in_use):
             stored = pd.concat([stored, in_use], ignore_index=True, sort=False) if len(stored) else in_use
         if len(stored) == 0:
@@ -1457,10 +1461,11 @@ class DemagData:
                 results.append(result)
         return results
 
-    def _stored_in_use(self, coord: int, component: Optional[str] = None) -> pd.DataFrame:
-        """The imported fits that enter means in ``coord`` with their stored values, as stored-only rows."""
+    def _stored_in_use(self, coord: int, component: Optional[str] = None, comps=None) -> pd.DataFrame:
+        """The imported fits that enter means in ``coord`` with their stored values, as stored-only rows
+        (of ``comps``, every fit by default)."""
         rows = []
-        for comp in self.components:
+        for comp in self.components if comps is None else comps:
             if (component is not None and comp.name != component) or not self.uses_stored(comp, coord):
                 continue
             spec = self.specimens[comp.specimen]
@@ -1855,12 +1860,12 @@ class DemagData:
             if group is not None and len(means):
                 means = means[means[level].astype(str) == str(group)].reset_index(drop=True)
             return means
+        group_comps = None
         if group is not None and level != "location":
             # only the fits of the group's specimens (a location's polarity axis needs the whole study)
             members = {name for name, spec in self.specimens.items() if str(getattr(spec, level)) == str(group)}
-            results = self._fits_for_means(coord, [c for c in self.components if c.specimen in members])
-        else:
-            results = self._fits_for_means(coord)
+            group_comps = [c for c in self.components if c.specimen in members]
+        results = self._fits_for_means(coord, group_comps)
         failing = self.failing_components() if not include_bad else set()
         failing_sites = self.failing_groups("site", coord, site_over) if level == "location" and not include_bad \
             else set()
@@ -1885,7 +1890,8 @@ class DemagData:
                          "dir_type": r.direction_type, "specimen": r.specimen, "stored": False,
                          "end_dec": end_dec, "end_inc": end_inc})
         # the interpretations of specimens without measurements here, as specimens.txt stores them
-        for r in self._stored_for_means(coord, component, include_bad).to_dict("records"):
+        in_group = dict(level=level, group=group, comps=group_comps) if group_comps is not None else {}
+        for r in self._stored_for_means(coord, component, include_bad, **in_group).to_dict("records"):
             if not r[level] or (r["site"], r["dir_comp"]) in failing_sites:
                 continue
             if level == "location" and not include_bad and not self.in_pole(r["site"], r["dir_comp"]):
@@ -1960,11 +1966,14 @@ class DemagData:
         sub["lat"] = [p[0] for p in positions if p is not None]
         sub["lon"] = [p[1] for p in positions if p is not None]
         sub = pmag.mean_vgps(sub)
-        sub = sub[sub["vgp_lat"].notna()]
-        means = means.copy()
+        has_vgp = sub["vgp_lat"].notna().to_numpy()
+        rows = np.flatnonzero(placed)[has_vgp]
+        columns = {}
         for col in ("lat", "lon", "vgp_lat", "vgp_lon", "vgp_dp", "vgp_dm"):
-            means.loc[sub.index, col] = sub[col].astype(float)
-        return means
+            values = means[col].to_numpy(dtype=float, copy=True) if col in means else np.full(len(means), np.nan)
+            values[rows] = sub[col].to_numpy(dtype=float)[has_vgp]
+            columns[col] = values
+        return means.assign(**columns)
 
     def _end_of(self, result: DirectionResult, coord: int) -> tuple[float, float]:
         """The direction of the last step of a plane fit (its imax) in ``coord``; NaN for a line.
