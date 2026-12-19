@@ -7421,9 +7421,10 @@ def iodp_srm(csv_file="", dir_path=".", input_dir_path="",
     "Sample volume" column if the file has no moments), and magn_moment is their
     product; both are left blank if the file has neither.
 
-    The samples are cores and the sites are holes, which have no single depth, so
-    the depths of the intervals are not written (iodp_srm_lore makes a site with
-    its depth of every interval of a LORE file).
+    Where the file gives the depth of each interval (Depth CSF-A (m)), the
+    interval is the specimen, the sample and the site, and the site has that
+    depth (core_depth), as iodp_srm_lore writes a LORE file. In a file without
+    depths the samples are cores and the sites are holes.
 
     Parameters
     ----------
@@ -7532,6 +7533,8 @@ def iodp_srm(csv_file="", dir_path=".", input_dir_path="",
             else:
                 print("couldn't find interval or offset amount")
                 return False, "couldn't find interval or offset amount in " + f
+            # the depth of each interval, where the file has it
+            depth_key = next((k for k in keys if k.startswith("Depth CSF-A")), "")
             if "Demag level (mT)" in keys:
                 demag_key = "Demag level (mT)"
             elif "Demag Level (mT)" in keys:
@@ -7669,6 +7672,10 @@ def iodp_srm(csv_file="", dir_path=".", input_dir_path="",
                 sample = expedition+'-'+location + \
                     '-'+InRec['Core']+InRec[core_type]
                 site = expedition+'-'+location
+                core_depth = InRec.get(depth_key, "") if depth_key else ""
+                if core_depth != "":
+                    # a site with its depth for each interval, as iodp_srm_lore writes them
+                    sample, site = specimen, specimen
 
                 if not InRec[dec_key] or not InRec[inc_key]:
                     print("No dec or inc found for specimen %s, skipping" % specimen)
@@ -7701,6 +7708,8 @@ def iodp_srm(csv_file="", dir_path=".", input_dir_path="",
                     SiteRec['citations'] = citations
                     SiteRec['lat'] = lat
                     SiteRec['lon'] = lon
+                    if core_depth != "":
+                        SiteRec['core_depth'] = core_depth
                     SiteRecs.append(SiteRec)
                 if location != "" and location not in locations:
                     locations.add(location)
