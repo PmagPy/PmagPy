@@ -1713,8 +1713,9 @@ class TestInspect:
         assert view.mode.value == inspector.ONE and view.specimen.value == "28E4A"
 
     @pytest.mark.parametrize("key, modes", [
-        ("tdt", [inspector.ONE, inspector.ALL]), ("agm", [inspector.CURVES]), ("vftb", [inspector.CURVES]),
-        ("s_magic", [inspector.ANISOTROPY]), ("k15", [inspector.ANISOTROPY]), ("orient", [])])
+        ("tdt", [inspector.ONE, inspector.ALL]), ("agm", [inspector.HYSTERESIS]), ("vftb", [inspector.THERMOMAG]),
+        ("s_magic", [inspector.ANISOTROPY]), ("k15", [inspector.ANISO_MEAS, inspector.ANISOTROPY]),
+        ("kly4s", [inspector.SUSCEPTIBILITY, inspector.ANISOTROPY]), ("orient", [])])
     def test_every_kind_of_data_has_its_view(self, key, modes, tmp_path):
         from pmagpy_app_magic_tools import convert_registry as reg
         fmt = reg.FORMATS[key]
@@ -1727,10 +1728,35 @@ class TestInspect:
             view.mode.value = mode
         assert view.arai_box.visible == (key == "tdt")
         if key == "agm":
-            curve = view.study.curves[0]
-            assert "Field (T)" in curve.x_label and curve.x.min() < -1 < 1 < curve.x.max()
+            view.mode.value = inspector.HYSTERESIS
+            assert view.drawn.model is not None and view.drawn.shape == "square"
+            assert "field -1202 to 1201 mT" in view.drawn.facts
         if not modes:
             assert "No measurements to draw" in view.notes_pane.object
+
+    @pytest.mark.parametrize("example, modes", [
+        ("3_0/ECMB_rockmag", [inspector.HYSTERESIS, inspector.BACKFIELD, inspector.LOW_T]),
+        ("3_0/FORC_example", [inspector.FORC]),
+        ("3_0/RMB_oxyhydroxides", [inspector.THERMOMAG, inspector.LOW_T, inspector.AC]),
+        ("atrm_magic", [inspector.ANISO_MEAS]), ("irmaq_magic", [inspector.IRM, inspector.SINGLES]),
+        ("core_depthplot", [inspector.ONE, inspector.ALL, inspector.DEPTH, inspector.SUSCEPTIBILITY, inspector.CURVES,
+                            inspector.SINGLES])])
+    def test_every_view_of_the_example_data_draws(self, example, modes):
+        # a kind of experiment the page sorts into a view of its own must give that view a figure
+        directory = os.path.normpath(os.path.join(os.path.dirname(MCMURDO), "..", example))
+        view = inspector.InspectorView(home.HubSession())
+        view.show_directory(directory)
+        assert view.study.modes() == modes
+        for mode in modes:
+            view.mode.value = mode
+            if mode in inspector.EXPERIMENT_VIEWS:
+                for i in list(view.curve.options.values())[:3]:
+                    view.curve.value = i
+                    assert view.drawn.model is not None, (mode, view.drawn.facts)
+            elif mode == inspector.DEPTH:
+                assert view.depth_pane.object is not None and view.treatment.value
+            elif mode in (inspector.SUSCEPTIBILITY, inspector.SINGLES):
+                assert view.chi_pane.object is not None
 
     def test_signs_of_a_unit_read_wrongly_are_named(self, tmp_path):
         import pandas as pd

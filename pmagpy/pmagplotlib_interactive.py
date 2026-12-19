@@ -2350,7 +2350,7 @@ def _numbers(rows: pd.DataFrame, column: str) -> np.ndarray:
     return pd.to_numeric(rows[column], errors="coerce").to_numpy(dtype=float)
 
 
-def _label(column: str) -> str:
+def column_label(column: str) -> str:
     """A measurements column's label with its unit, from the MagIC data model: "Magnetic Moment (Am^2)"."""
     model = _measurement_model()
     if column not in model.index:
@@ -2359,6 +2359,7 @@ def _label(column: str) -> str:
     return f"{label} ({unit})" if isinstance(unit, str) and unit else label
 
 
+_label = column_label
 _MODEL: dict = {}
 
 
@@ -2403,19 +2404,6 @@ def curves(measurements: Optional[pd.DataFrame], leave_out=()) -> List[Curve]:
         if curve is not None:
             out.append(curve)
     return out
-
-
-def curve_figure(curve: Curve, width: int = 620, height: int = 430):
-    """One curve, its points joined in the order they were measured."""
-    fig = figure(width=width, height=height, tools="box_zoom,wheel_zoom,pan,reset,save", active_drag="box_zoom",
-                 x_axis_label=curve.x_label, y_axis_label=curve.y_label, sizing_mode="fixed", name="measured_curve")
-    style_figure(fig)
-    fig.toolbar.logo = None
-    fig.yaxis.formatter = BasicTickFormatter(precision=2)
-    fig.line(curve.x, curve.y, color="#1f4e9c", line_width=1, line_alpha=0.6)
-    points = fig.scatter(curve.x, curve.y, color="#1f4e9c", size=4 if len(curve.x) < 400 else 2)
-    fig.add_tools(HoverTool(renderers=[points], tooltips=[(curve.x_label, "@x{0.000}"), (curve.y_label, "@y{0.000e+0}")]))
-    return fig
 
 
 def figure_data(fig) -> dict:
@@ -2599,15 +2587,18 @@ def forc_curves_figure(forcs, title: str = "", y_label: str = "Moment (Am²)", h
 # ---------------------------------------------------------------------------
 IRM_COLOR = "#1f4e9c"
 DAY_POINT_COLOR = "#e76f51"
+#: the field axis of each kind of :func:`irm_figure`
+IRM_FIELD_LABELS = {"acquisition": "IRM field (mT)", "backfield": "Back field (mT)",
+                    "af_demagnetization": "Peak AF field (mT)"}
 
 
 def irm_figure(field_mT, magnetization, kind: str = "acquisition", title: str = "", y_label: str = "M (Am²/kg)",
                log_field: bool = False, width: int = 620, height: int = 430):
-    """An IRM acquisition curve, or the AF demagnetization of an IRM, against the field in mT.
+    """An IRM acquisition curve, a backfield curve, or the AF demagnetization of an IRM, against the field in mT.
 
     Args:
-        field_mT: the DC field the IRM was given in (``kind="acquisition"``), or the peak AF field
-            (``kind="af_demagnetization"``), in mT.
+        field_mT: the DC field the IRM was given in (``kind="acquisition"``), the back field as
+            recorded, negative (``kind="backfield"``), or the peak AF field (``kind="af_demagnetization"``), in mT.
         magnetization: the remanence measured after each step.
         title: the specimen, say.
         y_label: the remanence's label and unit.
@@ -2618,7 +2609,7 @@ def irm_figure(field_mT, magnetization, kind: str = "acquisition", title: str = 
     x = np.asarray(field_mT, float)
     y = np.asarray(magnetization, float)
     good = np.isfinite(x) & np.isfinite(y) & ((x > 0) if log_field else True)
-    x_label = "IRM field (mT)" if kind == "acquisition" else "Peak AF field (mT)"
+    x_label = IRM_FIELD_LABELS.get(kind, "Peak AF field (mT)")
     tools = "pan,box_zoom,wheel_zoom,reset,save"
     fig = figure(title=title, x_axis_label=x_label, y_axis_label=y_label, tools=tools, width=width, height=height,
                  x_axis_type="log" if log_field else "linear")
@@ -2627,6 +2618,8 @@ def irm_figure(field_mT, magnetization, kind: str = "acquisition", title: str = 
     fig.line("x", "y", source=src, color=IRM_COLOR, line_width=1.5)
     points = fig.scatter("x", "y", source=src, color=IRM_COLOR, size=5)
     fig.add_tools(HoverTool(renderers=[points], tooltips=[("B", "@x{0.0} mT"), ("M", "@y{0.000e+0}")]))
+    if kind == "backfield":
+        fig.add_layout(Span(location=0, dimension="width", line_color="#9aa1ab", line_dash="dotted"))
     return style_figure(fig)
 
 
@@ -2698,3 +2691,322 @@ def ring_day_point(fig, label: Optional[str]) -> None:
         ring.data = dict(x=[points.data["x"][i]], y=[points.data["y"][i]])
     else:
         ring.data = dict(x=[], y=[])
+
+
+# ---------------------------------------------------------------------------
+# Measurements as they were measured: the figures of the Convert app's Plot step
+# ---------------------------------------------------------------------------
+#: the colors of the series of one figure, in turn
+SERIES_COLORS = ("#1f4e9c", "#c8102e", "#2a9d8f", "#e76f51", "#7b3294", "#6b7280", "#b45309", "#0e7490")
+HEATING_COLOR = "#c8102e"
+COOLING_COLOR = "#1f4e9c"
+STEP_KIND_COLORS = {"zero field": "#1f4e9c", "in field": "#c8102e", "check": "#2a9d8f", "measurement": "#4b5563"}
+DEPTH_COLOR = "#1f4e9c"
+CORE_BREAK_COLOR = "#9aa1ab"
+
+
+def _plain_figure(x_label: str, y_label: str, title: str = "", width: int = 620, height: int = 430,
+                  x_log: bool = False, y_log: bool = False, name: str = "measured", tools: str = ""):
+    fig = figure(width=width, height=height, title=title or None, x_axis_label=x_label, y_axis_label=y_label,
+                 tools=tools or "box_zoom,wheel_zoom,pan,reset,save", active_drag="box_zoom", sizing_mode="fixed",
+                 x_axis_type="log" if x_log else "linear", y_axis_type="log" if y_log else "linear", name=name)
+    style_figure(fig)
+    for axis, log in ((fig.xaxis, x_log), (fig.yaxis, y_log)):
+        if not log:
+            axis.formatter = BasicTickFormatter(precision="auto")
+    return fig
+
+
+def _number_format(values) -> str:
+    """A hover format that shows ``values`` without losing their digits: plain for ordinary numbers, else exponent."""
+    finite = np.abs(np.asarray(values, float))
+    finite = finite[np.isfinite(finite) & (finite > 0)]
+    if not len(finite):
+        return "{0.000}"
+    return "{0.000e+0}" if finite.max() >= 1e5 or finite.min() < 1e-2 else "{0.000}"
+
+
+def series_figure(series: Sequence[dict], x_label: str, y_label: str, title: str = "", x_log: bool = False,
+                  y_log: bool = False, width: int = 620, height: int = 430, name: str = "measured_series",
+                  joined: bool = True):
+    """Measured series against what was varied, each joined in the order measured, with hover.
+
+    Args:
+        series: one dict per series with ``x`` and ``y`` (numbers), ``label`` (in the legend when there are
+            several), and optionally ``color`` and ``hover``: ``{column title: values}`` shown with each point
+            (the step's name, its description ...).
+        x_log, y_log: logarithmic axes (points at zero or below are left out of them).
+        joined: join the points of a series by a line.
+    Returns:
+        A Bokeh figure; each series' points are a renderer named ``series_points``.
+    """
+    fig = _plain_figure(x_label, y_label, title, width, height, x_log, y_log, name)
+    xs = np.concatenate([np.asarray(s["x"], float) for s in series]) if series else np.array([])
+    ys = np.concatenate([np.asarray(s["y"], float) for s in series]) if series else np.array([])
+    x_format, y_format = _number_format(xs), _number_format(ys)
+    legend = len(series) > 1
+    for k, one in enumerate(series):
+        x, y = np.asarray(one["x"], float), np.asarray(one["y"], float)
+        good = np.isfinite(x) & np.isfinite(y) & ((x > 0) if x_log else True) & ((y > 0) if y_log else True)
+        extra = {f"extra{i}": np.asarray(values, dtype=object)[good] for i, values in enumerate(one.get("hover", {}).values())}
+        src = ColumnDataSource(dict(x=x[good], y=y[good], n=np.flatnonzero(good) + 1, **extra))
+        color = one.get("color") or SERIES_COLORS[k % len(SERIES_COLORS)]
+        label = {"legend_label": str(one.get("label") or f"series {k + 1}")} if legend else {}
+        if joined:
+            fig.line("x", "y", source=src, color=color, line_width=1.2, line_alpha=0.7, **label)
+        points = fig.scatter("x", "y", source=src, color=color, size=5 if good.sum() < 400 else 2.5,
+                             name="series_points", **label)
+        tooltips = ([("", str(one["label"]))] if one.get("label") else []) + \
+            [("#", "@n"), (x_label, f"@x{x_format}"), (y_label, f"@y{y_format}")] + \
+            [(title_, f"@extra{i}") for i, title_ in enumerate(one.get("hover", {}))]
+        fig.add_tools(HoverTool(renderers=[points], tooltips=tooltips))
+    if legend:
+        _legends([fig])
+        fig.legend.location = "top_right"
+        bold_legend_swatches(fig, width=2)
+    return fig
+
+
+def branches(x) -> np.ndarray:
+    """The run each point of a measured sweep belongs to: a new run where the sweep turns back.
+
+    A thermomagnetic run heats and then cools; a hysteresis loop descends and then rises. A
+    turn is where the direction of the steps changes sign and keeps it for the next step too,
+    so a single step back (a reading repeated, a field overshot) does not start a run.
+    Returns an integer array, 0 for the first run.
+    """
+    x = np.asarray(x, float)
+    if len(x) < 3:
+        return np.zeros(len(x), dtype=int)
+    sign = np.sign(np.diff(x))
+    out = np.zeros(len(x), dtype=int)
+    run, current = 0, 0.0
+    for i, s in enumerate(sign):
+        if s and not current:
+            current = s
+        elif s and s != current and (i + 1 >= len(sign) or sign[i + 1] in (s, 0)):
+            run, current = run + 1, s
+        out[i + 1] = run
+    return out
+
+
+def thermomagnetic_figure(temperature_C, values, y_label: str, title: str = "", width: int = 620, height: int = 430):
+    """A thermomagnetic run as measured: magnetization or susceptibility against temperature (°C), each
+    heating run red and each cooling run blue, in the order measured."""
+    t, v = np.asarray(temperature_C, float), np.asarray(values, float)
+    run = branches(t)
+    series = []
+    for r in np.unique(run):
+        part = run == r
+        rising = t[part][-1] >= t[part][0]
+        series.append(dict(x=t[part], y=v[part], label=f"{'heating' if rising else 'cooling'} {r // 2 + 1}"
+                           if run.max() > 1 else ("heating" if rising else "cooling"),
+                           color=HEATING_COLOR if rising else COOLING_COLOR))
+    if len(series) == 1:
+        series[0].pop("color")
+    return series_figure(series, "Temperature (°C)", y_label, title, width=width, height=height,
+                         name="thermomagnetic")
+
+
+def loop_figure(field_T, moment, y_label: str = "Magnetic moment (Am²)", title: str = "", size: int = 520):
+    """A hysteresis loop as measured: moment against field (mT), its two branches colored, no correction.
+
+    Args:
+        field_T: the applied field of each reading, in tesla (``meas_field_dc``).
+        moment: the moment or magnetization read at it.
+    """
+    b = 1e3 * np.asarray(field_T, float)
+    m = np.asarray(moment, float)
+    run = branches(b)
+    names = {0: "first branch", 1: "second branch"}
+    series = [dict(x=b[run == r], y=m[run == r], label=names.get(r, f"branch {r + 1}")) for r in np.unique(run)]
+    fig = series_figure(series, "Field (mT)", y_label, title, width=size, height=size, name="hysteresis_loop")
+    for dimension in ("width", "height"):
+        fig.add_layout(Span(location=0, dimension=dimension, line_color="#9aa1ab", line_dash="dotted"))
+    if len(series) > 1:
+        fig.legend.location = "bottom_right"
+    return fig
+
+
+def forc_measured_figure(field_T, moment, y_label: str = "Magnetic moment (Am²)", title: str = "",
+                         width: int = 620, height: int = 460):
+    """The readings of a FORC run as measured, before any drift correction or gridding.
+
+    In measurement order a new curve starts where the field drops back by more than half the
+    typical field step (the rule of ``pmagpy.forc``'s reader). Readings left alone between two
+    drops (the calibration readings MicroMag takes between curves) are drawn as grey points.
+    """
+    b, m = 1e3 * np.asarray(field_T, float), np.asarray(moment, float)
+    good = np.isfinite(b) & np.isfinite(m)
+    b, m = b[good], m[good]
+    steps = np.diff(b)
+    rising = steps[steps > 0]
+    step = float(np.median(rising)) if len(rising) else 0.0
+    starts = np.concatenate([[0], np.flatnonzero(steps < -0.5 * step) + 1, [len(b)]]) if len(b) else np.array([0, 0])
+    xs, ys, ks, singles = [], [], [], ([], [])
+    for k in range(len(starts) - 1):
+        lo, hi = starts[k], starts[k + 1]
+        if hi - lo >= 2:
+            xs.append(b[lo:hi])
+            ys.append(m[lo:hi])
+            ks.append(len(xs))
+        elif hi > lo:
+            singles[0].append(b[lo])
+            singles[1].append(m[lo])
+    fig = _plain_figure("Field (mT)", y_label, title, width, height, name="forc_measured")
+    curves_src = ColumnDataSource(dict(xs=xs, ys=ys, curve=ks, ha=[float(x[0]) for x in xs]))
+    lines = fig.multi_line("xs", "ys", source=curves_src, line_color=SERIES_COLORS[0], line_width=0.8, line_alpha=0.6,
+                           hover_line_color="#c8102e", hover_line_alpha=1.0)
+    fig.add_tools(HoverTool(renderers=[lines], tooltips=[("curve", "@curve"), ("reversal field", "@ha{0.0} mT")],
+                            line_policy="nearest"))
+    if singles[0]:
+        cal = fig.scatter(singles[0], singles[1], size=3, color="#9aa1ab", legend_label="single readings")
+        fig.add_tools(HoverTool(renderers=[cal], tooltips=[("B", "@x{0.0} mT"), ("M", "@y{0.000e+0}")]))
+        fig.legend.location = "bottom_right"
+        fig.legend.label_text_font_size = "9pt"
+    fig.add_layout(Span(location=0, dimension="height", line_color="#9aa1ab", line_dash="dotted"))
+    return fig
+
+
+def steps_figure(values, kinds=None, y_label: str = "Magnetic moment (Am²)", title: str = "", hover: Optional[dict] = None,
+                 y_log: bool = False, width: int = 620, height: int = 400, x_label: str = "Measurement, in the order made"):
+    """Measurements in the order they were made, for an experiment where nothing varies along a scale
+    (the positions of an anisotropy run, the steps of a multispecimen or cooling-rate experiment).
+
+    Args:
+        values: the value measured at each step.
+        kinds: each step's kind (``"zero field"``, ``"in field"``, ``"check"`` ...), one color each.
+        hover: ``{column title: values}`` shown with each point (the field direction, the description ...).
+    """
+    y = np.asarray(values, float)
+    kinds = list(kinds) if kinds is not None else ["measurement"] * len(y)
+    hover = hover or {}
+    fig = _plain_figure(x_label, y_label, title, width, height, y_log=y_log, name="measured_steps")
+    fig.xaxis.formatter = BasicTickFormatter()
+    y_format = _number_format(y)
+    order = list(dict.fromkeys(kinds))
+    fig.line(np.arange(1, len(y) + 1), y, color="#9aa1ab", line_width=0.8)
+    for k, kind in enumerate(order):
+        pick = np.array([c == kind for c in kinds], dtype=bool) & np.isfinite(y)
+        extra = {f"extra{i}": np.asarray(v, dtype=object)[pick] for i, v in enumerate(hover.values())}
+        src = ColumnDataSource(dict(x=np.flatnonzero(pick) + 1, y=y[pick], **extra))
+        color = STEP_KIND_COLORS.get(kind, SERIES_COLORS[k % len(SERIES_COLORS)])
+        r = fig.scatter("x", "y", source=src, size=8, color=color, line_color=POINT_EDGE, line_width=0.5,
+                        legend_label=str(kind), name="step_points")
+        fig.add_tools(HoverTool(renderers=[r], tooltips=[("#", "@x"), ("", str(kind)), (y_label, f"@y{y_format}")]
+                                + [(t, f"@extra{i}") for i, t in enumerate(hover)]))
+    if len(order) > 1:
+        # under the frame, where it covers no step
+        legend = fig.legend[0]
+        legend.orientation = "horizontal"
+        legend.label_text_font_size = "9pt"
+        legend.border_line_color = None
+        legend.click_policy = "hide"
+        fig.center = [c for c in fig.center if c is not legend]
+        fig.add_layout(legend, "below")
+    elif order:
+        fig.legend.visible = False
+    return fig
+
+
+def directions_net(field_dec, field_inc, dec, inc, labels=None, size: int = 360, title: str = ""):
+    """Measured directions beside the directions of the field applied for them, step by step, on an
+    equal-area net: the applied field as open red triangles, the measured moment as blue circles (filled
+    down, open up), each numbered by its step; the hover says which is which. A remanence anisotropy run whose measured moments do not
+    lie near its fields is the sign of a field direction read in another convention.
+
+    Args:
+        field_dec, field_inc: the applied field's direction for each step (NaN where none was applied).
+        dec, inc: the measured moment's direction.
+        labels: the step numbers (1, 2, ... by default).
+    """
+    fig = net_figure(title or None, size, tools="pan,wheel_zoom,reset,save")
+    fd, fi = np.asarray(field_dec, float), np.asarray(field_inc, float)
+    md, mi = np.asarray(dec, float), np.asarray(inc, float)
+    labels = [str(v) for v in (labels if labels is not None else range(1, len(md) + 1))]
+    has_field = np.isfinite(fd) & np.isfinite(fi)
+    if has_field.any():
+        x, y = pmag.dimap_V(fd[has_field], np.abs(fi[has_field])).T
+        src = ColumnDataSource(dict(x=x, y=y, dec=fd[has_field], inc=fi[has_field],
+                                    step=np.asarray(labels, dtype=object)[has_field]))
+        r = fig.scatter("x", "y", source=src, marker="triangle", size=11, fill_color=None, line_color=HORIZONTAL_COLOR,
+                        line_width=1.5)
+        fig.add_tools(HoverTool(renderers=[r], tooltips=[("step", "@step"), ("field", "@dec{0.0} / @inc{0.0}")]))
+    measured = np.isfinite(md) & np.isfinite(mi)
+    if measured.any():
+        x, y = pmag.dimap_V(md[measured], mi[measured]).T
+        src = ColumnDataSource(dict(x=x, y=y, dec=md[measured], inc=mi[measured],
+                                    step=np.asarray(labels, dtype=object)[measured],
+                                    fill=np.where(mi[measured] < 0, "white", VERTICAL_COLOR)))
+        r = fig.scatter("x", "y", source=src, size=7, fill_color="fill", line_color=VERTICAL_COLOR)
+        fig.add_tools(HoverTool(renderers=[r], tooltips=[("step", "@step"), ("measured", "@dec{0.0} / @inc{0.0}")]))
+        fig.add_layout(LabelSet(x="x", y="y", text="step", source=src, x_offset=5, y_offset=2, text_font_size="7pt",
+                                text_color="#374151"))
+    return fig
+
+
+def values_figure(names, values, y_label: str, title: str = "", log: bool = True, width: int = 620, height: int = 360):
+    """One value for each specimen (a bulk susceptibility, say), in the order measured, with its name in a hover.
+    Tapping a point selects it in the renderer named ``value_points``."""
+    v = np.asarray(values, float)
+    names = [str(n) for n in names]
+    good = np.isfinite(v) & ((v > 0) if log else True)
+    fig = _plain_figure("Specimen, in the order measured", y_label, title, width, height, y_log=log,
+                        name="specimen_values", tools="tap,box_zoom,wheel_zoom,pan,reset,save")
+    fig.xaxis.formatter = BasicTickFormatter()
+    src = ColumnDataSource(dict(x=np.flatnonzero(good) + 1, y=v[good], name=np.asarray(names, dtype=object)[good]))
+    r = fig.scatter("x", "y", source=src, size=6, color=SERIES_COLORS[0], alpha=0.8, nonselection_alpha=0.8,
+                    name="value_points")
+    fig.add_tools(HoverTool(renderers=[r], tooltips=[("", "@name"), (y_label, f"@y{_number_format(v[good])}")]))
+    return fig
+
+
+def depth_figures(depth, panels: Sequence[dict], names=None, depth_label: str = "Depth (m)", breaks=(),
+                  width: int = 900, height: int = 600):
+    """Measurements against depth down a core, one panel each, depth increasing downward and shared.
+
+    Args:
+        depth: the depth of each point, for panels that do not give their own.
+        panels: one dict per panel with ``label`` (the x axis), ``values`` and optionally ``depth`` (its own
+            depths, when the panel's points are not those of ``depth``), ``names`` (its own names),
+            ``log`` (a logarithmic axis) and ``range`` (fixed limits, as (0, 360) for a declination).
+        names: the specimen of each point, shown in the hover; tapping a point selects it in its panel's
+            renderer, named ``depth_points``.
+        breaks: depths to mark across every panel with a dashed line (the tops of the cores).
+    Returns:
+        A Bokeh ``GridPlot`` of the panels side by side, one toolbar for all.
+    """
+    depth = np.asarray(depth, float)
+    names = [str(n) for n in names] if names is not None else [""] * len(depth)
+    all_depths = np.concatenate([np.asarray(p.get("depth", depth), float) for p in panels]) if panels else depth
+    finite = all_depths[np.isfinite(all_depths)]
+    top, bottom = (float(finite.min()), float(finite.max())) if len(finite) else (0.0, 1.0)
+    pad = max(0.02 * (bottom - top), 0.01)
+    y_range = None
+    figures = []
+    for k, panel in enumerate(panels):
+        d = np.asarray(panel.get("depth", depth), float)
+        v = np.asarray(panel["values"], float)
+        who = [str(n) for n in panel.get("names", names)]
+        log = bool(panel.get("log"))
+        good = np.isfinite(d) & np.isfinite(v) & ((v > 0) if log else True)
+        fig = figure(width=max(200, width // max(len(panels), 1)), height=height, x_axis_label=panel["label"],
+                     y_axis_label=depth_label if k == 0 else "", tools="tap,box_zoom,wheel_zoom,pan,reset,save",
+                     active_drag="box_zoom", x_axis_type="log" if log else "linear",
+                     y_range=y_range or (bottom + pad, top - pad), name=f"depth_{k}")
+        y_range = y_range or fig.y_range
+        style_figure(fig)
+        if not log:
+            fig.xaxis.formatter = BasicTickFormatter(precision="auto")
+        if panel.get("range"):
+            fig.x_range.start, fig.x_range.end = panel["range"]
+        for b in breaks:
+            fig.add_layout(Span(location=float(b), dimension="width", line_color=CORE_BREAK_COLOR, line_dash="dashed",
+                                line_width=0.8))
+        src = ColumnDataSource(dict(x=v[good], y=d[good], name=np.asarray(who, dtype=object)[good]))
+        r = fig.scatter("x", "y", source=src, size=4 if good.sum() < 2000 else 2.5, color=DEPTH_COLOR, alpha=0.8,
+                        nonselection_alpha=0.8, name="depth_points")
+        fig.add_tools(HoverTool(renderers=[r], tooltips=[("", "@name"), ("depth", "@y{0.00}"),
+                                                         (panel["label"], f"@x{_number_format(v[good])}")]))
+        figures.append(fig)
+    return layouts.gridplot([figures], toolbar_location="right", merge_tools=True)
