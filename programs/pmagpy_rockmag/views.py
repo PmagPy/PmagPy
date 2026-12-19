@@ -676,6 +676,11 @@ class AcSusceptibilityView(FitsRoom):
             self.plot.object = None
             self.code.set(preamble(self.s))
             return
+        one_temperature = self.one_temperature(experiment)
+        self.frequency.visible = self.phase.visible = not one_temperature
+        if one_temperature:
+            self.frequency_plot(experiment)
+            return
         kwargs = dict(phase=self.phase.value, interactive=True, return_figure=True, show_plot=False)
         if self.frequency.value != ALL_FREQUENCIES:
             kwargs["frequency"] = self.frequency.value
@@ -688,6 +693,31 @@ class AcSusceptibilityView(FitsRoom):
             code.assign("experiment", code.call("rmag.experiment_selection", code.Name("measurements"), self.experiment.value)),
             code.call("rmag.plot_mpms_ac", code.Name("experiment"), **shown),
         ])
+
+    @staticmethod
+    def one_temperature(experiment) -> bool:
+        """Whether the frequencies were measured at one temperature (a dual-frequency bridge at room temperature):
+        such an experiment is drawn against frequency, not against temperature."""
+        temps = pd.to_numeric(experiment["meas_temp"], errors="coerce").dropna() if "meas_temp" in experiment else []
+        return len(temps) > 0 and float(temps.max() - temps.min()) < 1.0
+
+    def frequency_plot(self, experiment) -> None:
+        """The in-phase susceptibility against frequency, each measurement a point."""
+        column, _, unit = rockmag.mpms_susceptibility_column(experiment)
+        temp = float(pd.to_numeric(experiment["meas_temp"], errors="coerce").dropna().iloc[0])
+        title = f"{self.s.specimen} · in-phase χ at {temp:.0f} K"
+        y_label = f"χ ({unit})"
+        series = [dict(x=pd.to_numeric(experiment["meas_freq"], errors="coerce"),
+                       y=pd.to_numeric(experiment[column], errors="coerce"))]
+        self.show(pmagplotlib_i.series_figure(series, "Frequency (Hz)", y_label, title=title, x_log=True,
+                                              joined=False))
+        self.code.set(preamble(self.s, figures=True) + [
+            code.assign("experiment", code.call("rmag.experiment_selection", code.Name("measurements"),
+                                                self.experiment.value)),
+            f"series = [dict(x=experiment['meas_freq'], y=experiment['{column}'])]",
+            code.assign("fig", code.call("pmagplotlib_i.series_figure", code.Name("series"), "Frequency (Hz)", y_label,
+                                         title=title, x_log=True, joined=False)),
+            "show(fig)"])
 
     def panel(self) -> pn.Column:
         return pn.Column(pn.FlexBox(self.experiment, self.phase, self.frequency), self.room, self.plot,
@@ -2140,7 +2170,7 @@ class IrmView(FitsRoom):
                                            y_label=y_label, log_field=bool(self.log_field.value)))
         finite = field_mT[np.isfinite(field_mT)]
         self.result.object = kpi([label, ("steps", len(experiment)),
-                                  ("field", f"{finite.min():.0f}–{finite.max():.0f} mT" if len(finite) else "—")])
+                                  ("field", f"{finite.min() + 0.0:.0f}–{finite.max():.0f} mT" if len(finite) else "—")])
         kwargs = dict(kind=figure_kind, title=title, y_label=y_label)
         if self.log_field.value:
             kwargs["log_field"] = True
