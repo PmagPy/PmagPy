@@ -152,6 +152,9 @@ class TestEveryApplicationWorksThere:
         assert RockMag(study).directory == copy
         assert HubSession(study, recent_file=str(tmp_path / "hub_recent.json")).directory == copy
         # one set of tables: Directions' export is what Intensity reads, and the study is untouched
+        # (an export writes only what the analyst did, so a fit is added first)
+        d.specimen = next(n for n, sp in d.data.specimens.items() if len(sp.steps) >= 6)
+        d.add_component("X", 1, 5, "DE-BFL")
         d.export_tables()
         pint = Intensity(study)
         assert pint.directory == copy
@@ -267,7 +270,10 @@ class TestStudiesAreWorkedOnInPlace:
         assert "working copy" not in block and "<b>McMurdo</b>" in block
         assert "working copy" not in ref_html(take_inventory(study))
         assert d.writes_in_place()                                     # so an export asks first
-        # one set of tables: Directions' export is what Intensity reads
+        # one set of tables: Directions' export is what Intensity reads (an export writes only what the
+        # analyst did, so a fit is added first)
+        d.specimen = next(n for n, sp in d.data.specimens.items() if len(sp.steps) >= 6)
+        d.add_component("X", 1, 5, "DE-BFL")
         d.export_tables()
         assert "pmagpy_directions" in open(os.path.join(study, "specimens.txt")).read()
 
@@ -633,6 +639,8 @@ class TestAWindowOnACopySetAside:
         before = digest(copy)
         view = ExportView(old)
         view._write()
+        if view.questions.groups:                                # answering the export's questions writes
+            view.questions.write_btn.clicks += 1
         assert "Export failed" in view.status.object and "reload" in view.status.object
         assert digest(copy) == before
 
@@ -710,12 +718,17 @@ class TestOneClickInAWorkingCopy:
         before = digest(study)
         view = ExportView(Directions(study))
         view._write()
-        assert "data directory itself" in view.status.object and view.write_btn.name.startswith("Confirm")
+        # asked first: in the export's questions when there are any, else by the button's confirmation
+        asked = (view.questions.groups and "data directory itself" in view.questions.note.object) or \
+            ("data directory itself" in view.status.object and view.write_btn.name.startswith("Confirm"))
+        assert asked
         pint = Intensity(study)
         pint.autosave_enabled = False
         iview = IntensityExport(pint)
         iview._export()
-        assert "data directory itself" in iview.message.object and iview.export_btn.name.startswith("Confirm")
+        asked = (iview.questions.groups and "data directory itself" in iview.questions.note.object) or \
+            ("data directory itself" in iview.message.object and iview.export_btn.name.startswith("Confirm"))
+        assert asked
         assert digest(study) == before
 
 

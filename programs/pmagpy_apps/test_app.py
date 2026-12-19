@@ -251,7 +251,7 @@ class TestDownloadFromMagic:
     """The dialog with the network stubbed: the file it 'fetches' is the test's own small contribution."""
 
     def _dialog(self, session, versions=1):
-        from pmagpy.test.test_magic_project import AS_SERVED
+        from pmagpy_app_magic_tools.test_magic_project import AS_SERVED
         from pmagpy_app_magic_tools import magic_project as mp
         fetched = []
 
@@ -680,7 +680,7 @@ class TestConvert:
         assert counts["locations"] == 1 and session.inventory.is_magic
 
     def test_a_contribution_file_unpacks_on_the_same_page(self, tmp_path):
-        from pmagpy.test.test_magic_project import AS_SERVED
+        from pmagpy_app_magic_tools.test_magic_project import AS_SERVED
         (tmp_path / "magic_contribution_20549.txt").write_text(AS_SERVED)
         session = home.HubSession(str(tmp_path))
         view = convert.ConvertView(session)
@@ -692,7 +692,7 @@ class TestConvert:
 
     def test_unpacking_into_a_folder_with_tables_asks_first(self, tmp_path):
         from datetime import date
-        from pmagpy.test.test_magic_project import AS_SERVED
+        from pmagpy_app_magic_tools.test_magic_project import AS_SERVED
         from pmagpy_app_magic_tools import convert_registry as reg
         lab = tmp_path / "lab"
         lab.mkdir()
@@ -740,7 +740,7 @@ class TestConvert:
         assert (lab / "magic_contribution_20549.txt").exists()
 
     def test_an_unpacked_contribution_is_worked_on_in_place(self, tmp_path, monkeypatch):
-        from pmagpy.test.test_magic_project import AS_SERVED
+        from pmagpy_app_magic_tools.test_magic_project import AS_SERVED
         from pmagpy_app_magic_tools import convert_registry as reg
         for var in datasets.OUTPUT_BASE_VARS:
             monkeypatch.delenv(var, raising=False)
@@ -1597,12 +1597,14 @@ class TestLauncher:
         node = next(n.value for n in ast.walk(tree)
                     if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "app_packages")
         shipped = ast.literal_eval(node)
-        assert set(shipped) == {"pmagpy_panel", "pmagpy_apps", *launch.APPLICATIONS}
+        # the toolkit, the hub, the apps' shared MagIC tools (a library, not served) and every application
+        assert set(shipped) == {"pmagpy_panel", "pmagpy_apps", "pmagpy_app_magic_tools", *launch.APPLICATIONS}
         assert all(v == f"programs/{k}" and os.path.isdir(os.path.join(root, v)) for k, v in shipped.items())
         extras = next(kw.value for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "setup"
                       for kw in n.keywords if kw.arg == "extras_require")
         apps = ast.literal_eval(extras)["apps"]
-        assert {a.split(">")[0] for a in apps} == {"panel", "bokeh", "param", "requests"}   # Download/Upload need requests
+        # Download/Upload need requests; LOWESS smoothing and Bayesian unmixing need statsmodels and dynesty
+        assert {a.split(">")[0] for a in apps} == {"panel", "bokeh", "param", "requests", "statsmodels", "dynesty"}
 
 
 class TestValidation:

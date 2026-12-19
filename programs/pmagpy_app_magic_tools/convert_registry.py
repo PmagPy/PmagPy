@@ -1840,7 +1840,6 @@ _add(Format(
     examples=(("cit_magic/PI47/PI47-.sam", {"location": "Slate Islands", "samp_con": "2", "specnum": 1}),
               ("cit_magic/MIT/7325B/7325B.sam", {"samp_con": "1"}),
               ("cit_magic/USGS/bl9-1/bl9-1.sam", {"samp_con": "1"})),
-    prepare_file=_cit_file,
     notes="Choose the .sam index file; the specimen files it lists need to be in the same folder. Site latitude "
           "and longitude are read from the .sam header (at the precision given there). The fits PaleoMag saved in "
           "the .LSQ file of the same name are imported with the measurements."))
