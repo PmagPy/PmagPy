@@ -6438,7 +6438,7 @@ def iodp_kly4s_lore(kly4s_file, meas_out='measurements.txt',
     specimens_df['dip']=0
     specimens_df['aniso_s_n_measurements']=192
     specimens_df['aniso_tilt_correction']=0
-    specimens_df['aniso_s_unit']='SI'
+    specimens_df['aniso_s_unit']='Normalized by trace'
     specimens_df['aniso_s_sigma']=''
     specimens_df['method_codes']= "LP-X:AE-H:LP-AN-MS"
     specimens_df['experiments']=specimens_df['specimen'].astype('str')+'_'+ "LP-AN-MS"
@@ -6507,6 +6507,27 @@ def iodp_kly4s_lore(kly4s_file, meas_out='measurements.txt',
     v3_dec=in_df['Kmin dec (deg)']
     v3_inc=in_df['Kmin inc (deg)']
     specimens_df['aniso_v3']=tau3.astype('str')+":"+v3_dec.astype('str')+":"+v3_inc.astype('str')
+    # a tensor of negative bulk susceptibility is written with its sign (trace -1) and its axes in
+    # algebraic order, one whose principal values have both signs in SI
+    tensor_columns = ['Normalized tensor K11', 'Normalized tensor K22', 'Normalized tensor K33',
+                      'Normalized tensor K12', 'Normalized tensor K23', 'Normalized tensor K13']
+    for i in range(len(in_df)):
+        sign, tensor, s_unit, sign_note = _ams_tensor_sign(in_df[tensor_columns].iloc[i],
+                                                           measurements_df['susc_chi_volume'].iloc[i])
+        if sign == 1:
+            continue
+        row = specimens_df.index[i]
+        s_format = '{:.6e}' if s_unit == 'SI' else '{:.6f}'
+        specimens_df.loc[row, 'aniso_s'] = ':'.join(s_format.format(v) for v in tensor)
+        specimens_df.loc[row, 'aniso_s_unit'] = s_unit
+        specimens_df.loc[row, 'description'] = sign_note
+        tau, axes = pmag.doseigs(tensor)
+        scale = abs(sum(tensor[:3]))
+        for k in range(3):
+            specimens_df.loc[row, 'aniso_v{}'.format(k + 1)] = ':'.join(
+                [s_format.format(float(np.real(tau[k])) * scale), '{:.1f}'.format(axes[k][0]),
+                 '{:.1f}'.format(axes[k][1])])
+        print('-W- {}: {}'.format(specimens_df.loc[row, 'specimen'], sign_note))
 
 
 # output data files
@@ -10506,6 +10527,14 @@ def k15(k15file, dir_path='.', input_dir_path='',
                 k15.append(1e-6 * float(rec[i]))
             if linecnt == 4:
                 sbar, sigma, bulk = pmag.dok15_s(k15)
+                # a diamagnetic tensor keeps its sign (trace -1); one whose principal values
+                # have both signs is written in SI
+                sign, tensor, s_unit, sign_note = _ams_tensor_sign(sbar, bulk)
+                s_format = '{:12.10f}'
+                if s_unit == 'SI':
+                    sbar, sigma, s_format = tensor, sigma * abs(3 * bulk), '{:.6e}'
+                if sign_note:
+                    print('-W- {}: {}'.format(MeasRec[spec_name_col], sign_note))
                 hpars = pmag.dohext(9, sigma, sbar)
                 MeasRec[treat_temp_col] = '%8.3e' % (
                     273)  # room temp in kelvin
@@ -10542,12 +10571,7 @@ def k15(k15file, dir_path='.', input_dir_path='',
                 SpecRecs.append(SpecRec)
                 AnisRec[aniso_type_col] = "AMS"
                 ResRec[aniso_type_col] = "AMS"
-                s1_val = '{:12.10f}'.format(sbar[0])
-                s2_val = '{:12.10f}'.format(sbar[1])
-                s3_val = '{:12.10f}'.format(sbar[2])
-                s4_val = '{:12.10f}'.format(sbar[3])
-                s5_val = '{:12.10f}'.format(sbar[4])
-                s6_val = '{:12.10f}'.format(sbar[5])
+                s1_val, s2_val, s3_val, s4_val, s5_val, s6_val = (s_format.format(v) for v in sbar)
                 # MAgIC 2
                 if data_model_num == 2:
                     AnisRec["anisotropy_s1"] = s1_val
@@ -10563,9 +10587,11 @@ def k15(k15file, dir_path='.', input_dir_path='',
                 AnisRec[aniso_mean_col] = '%12.10f' % (bulk)
                 AnisRec[aniso_sigma_col] = '%12.10f' % (sigma)
                 AnisRec[aniso_mean_col] = '{:12.10f}'.format(bulk)
-                AnisRec[aniso_sigma_col] = '{:12.10f}'.format(sigma)
-                # dok15_s returns the tensor normalized by its trace
-                AnisRec[aniso_unit_col] = 'Normalized by trace'
+                AnisRec[aniso_sigma_col] = s_format.format(sigma)
+                # dok15_s returns the tensor normalized by the absolute value of its trace
+                AnisRec[aniso_unit_col] = s_unit
+                if sign_note:
+                    AnisRec[result_description_col] = sign_note
                 AnisRec[aniso_n_col] = '15'
                 AnisRec[aniso_tilt_corr_col] = '-1'
                 AnisRec[method_col] = 'LP-X:AE-H:LP-AN-MS'
@@ -10618,6 +10644,8 @@ def k15(k15file, dir_path='.', input_dir_path='',
                     ResRec["anisotropy_v3_zeta_semi_angle"] = '%7.1f' % (
                         hpars['e23'])
                 ResRec[result_description_col] = 'Critical F: ' + hpars["F_crit"] + ';Critical F12/F13: ' + hpars["F12_crit"]
+                if sign_note:
+                    ResRec[result_description_col] += '; ' + sign_note
                 #
                 ResRecs.append(ResRec)
                 if igeo == 1:
@@ -10626,7 +10654,7 @@ def k15(k15file, dir_path='.', input_dir_path='',
                     AnisRecG = copy.copy(AnisRec)
                     ResRecG = copy.copy(ResRec)
                     if data_model_num == 3:
-                        AnisRecG["aniso_s"] = ":".join('{:12.10f}'.format(i) for i in sbarg)
+                        AnisRecG["aniso_s"] = ":".join(s_format.format(i) for i in sbarg)
                     if data_model_num == 2:
                         AnisRecG["anisotropy_s1"] = '%12.10f' % (sbarg[0])
                         AnisRecG["anisotropy_s2"] = '%12.10f' % (sbarg[1])
@@ -10666,9 +10694,7 @@ def k15(k15file, dir_path='.', input_dir_path='',
                         ResRecG['anisotropy_v3_zeta_dec'] = ResRecG['anisotropy_v2_dec']
                         ResRecG['anisotropy_v3_zeta_inc'] = ResRecG['anisotropy_v2_inc']
                     #
-                    ResRecG[result_description_col] = 'Critical F: ' + \
-                        hpars["F_crit"] + ';Critical F12/F13: ' + \
-                        hpars["F12_crit"]
+                    ResRecG[result_description_col] = ResRec[result_description_col]
                     ResRecs.append(ResRecG)
                     AnisRecs.append(AnisRecG)
                 if itilt == 1:
@@ -10677,7 +10703,7 @@ def k15(k15file, dir_path='.', input_dir_path='',
                     AnisRecT = copy.copy(AnisRec)
                     ResRecT = copy.copy(ResRec)
                     if data_model_num == 3:
-                        AnisRecT["aniso_s"] = ":".join('{:12.10f}'.format(i) for i in sbart)
+                        AnisRecT["aniso_s"] = ":".join(s_format.format(i) for i in sbart)
                         AnisRecT[aniso_tilt_corr_col] = '100'
                         aniso_v1 = ':'.join([str(float(np.real(i))) for i in (hparst['t1'], hparst['v1_dec'], hparst['v1_inc'],  hparst['v2_dec'], hparst['v2_inc'], hparst['e12'], hparst['v3_dec'], hparst['v3_inc'], hparst['e13'])])
                         aniso_v2 = ':'.join([str(float(np.real(i))) for i in (hparst['t2'], hparst['v2_dec'], hparst['v2_inc'], hparst['v1_dec'], hparst['v1_inc'], hparst['e12'], hparst['v3_dec'], hparst['v3_inc'], hparst['e23'])])
@@ -11135,6 +11161,16 @@ def kly4s(infile, specnum=0, locname="unknown", inst='SIO-KLY4S',
             s4_val = rec[4]
             s5_val = rec[5]
             s6_val = rec[6]
+            # a tensor of negative bulk susceptibility is written with its sign (trace -1),
+            # one whose principal values have both signs in SI
+            sign, tensor, s_unit, sign_note = _ams_tensor_sign(rec[1:7], rec[8])
+            if sign != 1:
+                s_format = '%.6e' if s_unit == 'SI' else '%12.10f'
+                s1_val, s2_val, s3_val, s4_val, s5_val, s6_val = (s_format % v for v in tensor)
+                if s_unit == 'SI':
+                    rec[7] = '%.6e' % (float(rec[7]) * abs(sum(tensor[:3]) / sum(float(v) for v in rec[1:4])))
+                AniRec['description'] = sign_note
+                print('-W- {}: {}'.format(specname, sign_note))
             if data_model_num == 2:
                 AniRec['anisotropy_s1'] = s1_val
                 AniRec['anisotropy_s2'] = s2_val
@@ -11147,7 +11183,7 @@ def kly4s(infile, specnum=0, locname="unknown", inst='SIO-KLY4S',
                 AniRec['aniso_s'] = ":".join([val.strip() for val in vals])
             AniRec[aniso_sigma_col] = rec[7]
             AniRec[aniso_tilt_corr_col] = '-1'
-            AniRec[aniso_unit_col] = 'Normalized by trace'
+            AniRec[aniso_unit_col] = s_unit
             SpecRec[spec_volume_col] = '%8.3e' % (
                 1e-6 * float(rec[12]))  # volume from cc to m^3
             MeasRec[quality_col] = 'g'  # good
@@ -16394,6 +16430,60 @@ def s_magic(sfile, anisfile="specimens.txt", dir_path=".", atype="AMS",
 
 ### SUFAR 4 ASC conversion
 
+def _ams_tensor_sign(s, mean=None):
+    """
+    A susceptibility tensor as a file gives it, in the convention of AGICO
+    for one whose principal values are not all positive.
+
+    The file's tensor may be normalized by the trace, by its absolute value
+    or by AGICO's norming factor (the mean of the absolute principal
+    susceptibilities); every one of these is a multiple of the tensor, which
+    is s * 3 mean / trace(s) when the signed mean susceptibility is known.
+
+    Parameters
+    ----------
+    s : the six elements as the file gives them
+    mean : the signed mean susceptibility (SI), when the file gives it
+
+    Returns
+    -------
+    sign : 1 when the principal values are all positive, -1 when all are
+        negative (diamagnetic), 0 when they have both signs
+    s : the tensor to write: the file's for a positive one; for a
+        diamagnetic one, normalized by the absolute value of its trace
+        (trace -1); for a mixed-sign one in SI when the mean is known
+        (neither the trace nor any other norm is a meaningful scale), else
+        the file's
+    unit : aniso_s_unit
+    note : the description of a tensor that is not positive ('' otherwise)
+    """
+    s = np.asarray([float(v) for v in s], dtype=float)
+    trace = s[0] + s[1] + s[2]
+    try:
+        mean = float(mean)
+    except (TypeError, ValueError):
+        mean = np.nan
+    tensor = s * 3 * mean / trace if np.isfinite(mean) and mean != 0 and trace != 0 else s
+    w = np.linalg.eigvalsh(np.array([[tensor[0], tensor[3], tensor[5]], [tensor[3], tensor[1], tensor[4]],
+                                     [tensor[5], tensor[4], tensor[2]]]))
+    mean_text = 'mean susceptibility {:.4g} SI'.format(mean) if np.isfinite(mean) else ''
+    if np.all(w > 0):
+        return 1, s, 'Normalized by trace', ''
+    if np.all(w < 0):
+        note = '; '.join(filter(None, [
+            'diamagnetic' + (': ' + mean_text if mean_text else ''),
+            'tensor normalized by the absolute value of its trace (trace -1)',
+            'principal axes in algebraic order, V1 the least negative susceptibility (AGICO Ax1)',
+            "P, P', L, F, T from the absolute principal values ordered by magnitude, as AGICO prints them"]))
+        return -1, tensor / abs(tensor[0] + tensor[1] + tensor[2]), 'Normalized by trace', note
+    note = '; '.join(filter(None, [
+        'principal susceptibilities of both signs' + (' (' + mean_text + ')' if mean_text else ''),
+        'principal axes in algebraic order', 'no shape parameters']))
+    if tensor is s:
+        return 0, s, 'Normalized by trace', note + "; tensor as the file gives it, whose trace is {:.4f}".format(trace)
+    return 0, tensor, 'SI', note + '; tensor in SI, not normalized'
+
+
 def _rotate_s(s, angle):
     """
     Rotate a tensor in s format (s1..s6 = x11, x22, x33, x12, x23, x13) by angle
@@ -16742,16 +16832,18 @@ def sufar4(ascfile, meas_output='measurements.txt', spec_infile=None,
                 vals = tuple('%9.6f' % v for v in rotated)
                 AniRec[aniso_description_col] = ("tensor rotated by {:.0f} degrees about the specimen z axis, "
                                                  "from the fiducial mark to the 12 o'clock line (AGICO P1 = {})").format(rotation, P1)
+            # AGICO norms a tensor by the mean of its absolute principal susceptibilities: the trace
+            # of a diamagnetic one is -1, its largest axis the least negative (Ax1); a tensor whose
+            # principal values have both signs is written in SI
+            sign, tensor, unit, note = _ams_tensor_sign(vals, MeasRec.get(chi_vol_col))
+            s_format = '%12.10f'
+            if unit == 'SI':
+                scale = abs(sum(tensor[:3]) / sum(float(v) for v in vals[:3]))
+                vals, s_format = tuple('%.6e' % v for v in tensor), '%.6e'
+                AniRec[aniso_unit_col] = unit
+                AniRec[aniso_sigma_col] = '%.3e' % (float(AniRec[aniso_sigma_col]) * scale)
             AniRec['aniso_s'] = ":".join([v.strip() for v in vals])
-            try:
-                diamagnetic = float(MeasRec.get(chi_vol_col, '')) < 0
-            except ValueError:
-                diamagnetic = False
-            if diamagnetic:
-                # AGICO norms the tensor by the absolute value of the mean susceptibility;
-                # its trace is then -1, and the largest axis is the least negative (Ax1)
-                note = ("diamagnetic: mean susceptibility {}; tensor normalized by the absolute value of "
-                        "its trace (trace -1)").format(MeasRec[chi_vol_col])
+            if note:
                 AniRec[aniso_description_col] = "; ".join(
                     x for x in (AniRec.get(aniso_description_col, ''), note) if x)
                 print("-W- {}: {}".format(specimen, note))
@@ -16764,32 +16856,20 @@ def sufar4(ascfile, meas_output='measurements.txt', spec_infile=None,
             for key in list(AniRec.keys()):
                 AniRecT[key] = AniRec[key]
             # the rotation note is about the specimen coordinates only
-            if diamagnetic:
+            if note:
                 AniRecG[aniso_description_col] = AniRecT[aniso_description_col] = note
             else:
                 AniRecG.pop(aniso_description_col, None)
                 AniRecT.pop(aniso_description_col, None)
             sbar = [float(v) for v in vals]
             sbarg = pmag.dosgeo(sbar, labaz, labdip)
-            s1_g = '%12.10f' % (sbarg[0])
-            s2_g = '%12.10f' % (sbarg[1])
-            s3_g = '%12.10f' % (sbarg[2])
-            s4_g = '%12.10f' % (sbarg[3])
-            s5_g = '%12.10f' % (sbarg[4])
-            s6_g = '%12.10f' % (sbarg[5])
-            vals = (s1_g, s2_g, s3_g, s4_g, s5_g, s6_g)
+            vals = tuple(s_format % v for v in sbarg)
             AniRecG['aniso_s'] = ":".join([v.strip() for v in vals])
             AniRecG[aniso_tilt_corr_col] = '0'
             AniRecs.append(AniRecG)
             if bed_dip != "" and bed_dip != 0:  # have tilt correction
                 sbart = pmag.dostilt(sbarg, dip_direction, bed_dip)
-                s1_t = '%12.10f' % (sbart[0])
-                s2_t = '%12.10f' % (sbart[1])
-                s3_t = '%12.10f' % (sbart[2])
-                s4_t = '%12.10f' % (sbart[3])
-                s5_t = '%12.10f' % (sbart[4])
-                s6_t = '%12.10f' % (sbart[5])
-                vals = (s1_t, s2_t, s3_t, s4_t, s5_t, s6_t)
+                vals = tuple(s_format % v for v in sbart)
                 AniRecT["aniso_s"] = ":".join([v.strip() for v in vals])
                 AniRecT[aniso_tilt_corr_col] = '100'
                 AniRecs.append(AniRecT)

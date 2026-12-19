@@ -1215,6 +1215,35 @@ class TestIodpKly4sLore:
         assert (dec1, inc1) == pytest.approx((row['Kmax dec (deg)'], row['Kmax inc (deg)']))
         assert spec.aniso_type == 'AMS'
         assert spec.method_codes == 'LP-X:AE-H:LP-AN-MS'
+        assert spec.aniso_s_unit == 'Normalized by trace'
+
+    def test_diamagnetic_specimen(self, lore_out, tmp_path):
+        """
+        a specimen of negative bulk susceptibility whose LIMS tensor has a trace of +1 is
+        written with its sign (trace -1) and its axes in algebraic order, V1 the least negative
+        """
+        from pmagpy import pmag
+        results, out = lore_out
+        raw = pd.read_csv(os.path.join(U999A_DIR, 'KLY4S_data', 'ex-kappa_17_5_2019.csv'))
+        raw.loc[0, 'Bulk susceptibility(SI)'] = -raw.loc[0, 'Bulk susceptibility(SI)']
+        raw.to_csv(tmp_path / 'kappa.csv', index=False)
+        ran, meas_file = convert.iodp_kly4s_lore('kappa.csv', input_dir_path=str(tmp_path), dir_path=out,
+                                                 meas_out='dia_measurements.txt', spec_out='dia_specimens.txt',
+                                                 spec_infile='specimens.txt', actual_volume=7)
+        assert ran
+        spec = read_table(os.path.join(out, 'dia_specimens.txt')).iloc[0]
+        s_cols = ['K11', 'K22', 'K33', 'K12', 'K23', 'K13']
+        s = np.array([float(v) for v in spec.aniso_s.split(':')])
+        assert s == pytest.approx(-raw.loc[0, ['Normalized tensor ' + c for c in s_cols]].to_numpy(float) /
+                                  raw.loc[0, ['Normalized tensor ' + c for c in s_cols[:3]]].sum(), abs=1e-6)
+        assert spec.aniso_s_unit == 'Normalized by trace'
+        assert spec.description.startswith('diamagnetic')
+        taus = [float(spec['aniso_v{}'.format(i)].split(':')[0]) for i in (1, 2, 3)]
+        assert taus[0] > taus[1] > taus[2] and taus[0] < 0
+        # the least negative axis is the one of least magnitude, the third of the positive tensor
+        dec1, inc1 = (float(v) for v in spec.aniso_v1.split(':')[1:])
+        _, axes = pmag.doseigs(raw.loc[0, ['Normalized tensor ' + c for c in s_cols]].to_numpy(float))
+        assert pmag.angle([dec1, inc1], axes[2])[0] < 0.1
 
 
 class TestIodpSrmLore:
