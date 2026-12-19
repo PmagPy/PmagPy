@@ -45,6 +45,9 @@ SCRIPT = "specimens.py"
 ROW_MARK = "_stored_row"
 #: columns that say how or by whom a result was made, not what it is: a change in them replaces no stored value
 BOOKKEEPING = {"software_packages", "description", "method_codes", ROW_MARK}
+#: columns that say which specimen a row is of rather than what it holds
+IDENTITY = {"specimen", "sample", "experiments", "citations", "weight", "volume", "result_quality", "geologic_classes",
+            "geologic_types", "lithologies", "instrument_codes", "analysts"}
 #: changed columns and rows listed in the note before a save
 SHOWN_COLUMNS = 4
 SHOWN_ROWS = 3
@@ -94,9 +97,11 @@ class StoredChange:
 
 @dataclass
 class SavePlan:
-    """A dry run of a save against the table as it is: the rows it adds, and the stored values it replaces."""
+    """A dry run of a save against the table as it is: the rows it adds, the stored values it replaces, and the
+    rows it leaves that hold the same kind of result for the specimen (``beside``)."""
     added: int
     changes: list
+    beside: list
 
     @property
     def others(self) -> list:
@@ -150,7 +155,24 @@ def plan_save(before: pd.DataFrame, update, app_id: str) -> SavePlan:
                    if _cell(before.iat[i, before.columns.get_loc(c)]) != ""
                    and c not in ("specimen", "sample", "experiments", "citations")}
             changes.append(StoredChange(i, *describe(i)[:1], old, {}, {}, *describe(i)[1:], removed=True))
-    return SavePlan(added=int(positions.isna().sum()), changes=changes)
+    # rows the save leaves that hold the kind of result the added rows hold, for the same specimen (a Verwey
+    # temperature that another program stored without naming the experiment, say)
+    beside = []
+    touched = {c.position for c in changes}
+    for j in positions.index[positions.isna()]:
+        new_row = after.loc[j]
+        kind = [c for c in after.columns if c not in BOOKKEEPING | IDENTITY and _cell(new_row.get(c)) != ""
+                and c in before.columns and c != "critical_temp_type"]
+        if not kind or "specimen" not in before.columns:
+            continue
+        for i in np.flatnonzero((before["specimen"].astype(str) == str(new_row.get("specimen"))).to_numpy()):
+            if i in touched or i in {b.position for b in beside}:
+                continue
+            row = before.iloc[i]
+            held = {c: row[c] for c in kind if _cell(row[c]) != "" and not _same(row[c], new_row[c])}
+            if held and _cell(row.get("critical_temp_type")) == _cell(new_row.get("critical_temp_type")):
+                beside.append(StoredChange(i, *describe(i)[:1], held, {}, {}, *describe(i)[1:]))
+    return SavePlan(added=int(positions.isna().sum()), changes=changes, beside=beside)
 
 
 def _values(values: dict) -> str:
@@ -198,6 +220,10 @@ def describe_plan(plan: SavePlan) -> str:
     if plan.added:
         parts.append(f"adds {plan.added} row{'s' if plan.added != 1 else ''}")
     text = "Saving " + "; ".join(parts)
+    if plan.beside:
+        held = "; ".join(f"{_values(b.old)} ({b.name}, {_whose(b)})" for b in plan.beside[:SHOWN_ROWS])
+        more = len(plan.beside) - SHOWN_ROWS
+        text += (f". The table also holds, and keeps: {held}" + (f" and {more} more rows" if more > 0 else ""))
     if plan.others:
         text += ". Values another program stored, or values cited to a publication, are replaced only if you confirm"
     return text
