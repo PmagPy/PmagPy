@@ -677,10 +677,10 @@ class SpecimenView:
         # no width to spare); one element, so that the two can never be laid out over each other
         self.hint = heading_item(
             f'<span style="{SECTION_STYLE};margin:0">Fits · click row to select</span>'
-            f'<span style="{MUTED_STYLE};cursor:help;margin-left:14px" title="Click a point on a plot, or double-click '
+            f'<span style="{MUTED_STYLE};cursor:help;margin-left:10px" title="Click a point on a plot, or double-click '
             'a step in the step list, to move the selected fit\'s nearest bound; with no fit selected, two such clicks '
             'make a new fit between them. Keys: [ ] and { } nudge the lower and upper bounds, ↑ ↓ move through the '
-            'steps, ← → through the specimens, Ctrl+Z or ⌘Z undoes.">fit tips ⓘ</span>')
+            'steps, ← → through the specimens, Ctrl+Z or ⌘Z undoes.">tips ⓘ</span>')
         # the one list of fits: statistics + selection (click a row to make it the current fit)
         self.comp_table = pn.widgets.Tabulator(
             pd.DataFrame(), height=150, show_index=False, disabled=True, selectable=1, sortable=False, margin=(0, 5, 5, 5),
