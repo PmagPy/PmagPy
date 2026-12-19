@@ -21,7 +21,9 @@ OPTIONS
     -lat LAT: latitude of site (also used as bounding latitude for location)
     -lon LON: longitude of site (also used as bounding longitude for location)
     -A: don't average replicate measurements
-    -key : depth key, default "Depth CSF-B (m)"
+    -key KEY: column of the composite depth (CCSF), written to composite_depth;
+        default: the CCSF column of the file, if it has one. core_depth is the
+        depth CSF-A; a CSF-A or CSF-B column is not taken as composite depth.
 
 INPUTS
     IODP .csv file format exported from LIMS database
@@ -69,7 +71,7 @@ def main():
     if "-lon" in sys.argv:
         ind = sys.argv.index("-lon")
         kwargs['lon'] = sys.argv[ind+1]
-    kwargs['comp_depth_key'] = pmag.get_named_arg("-key", 'Depth CSF-B (m)')
+    kwargs['comp_depth_key'] = pmag.get_named_arg("-key", "")
     # do conversion
     ran, message = convert.iodp_srm_lore(**kwargs)
     if not ran:
