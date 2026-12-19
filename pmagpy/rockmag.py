@@ -6365,7 +6365,11 @@ def prepare_thermomag_branches(
     to the holder background at the highest temperatures (i.e., the experiment
     passes above the Curie temperature of all ferromagnetic phases). When that
     assumption does not hold (e.g., a run that ends below the Curie
-    temperature), set ``remove_holder=False``.
+    temperature), set ``remove_holder=False``. The value subtracted is
+    returned with each branch (``'holder'``), so that fits of the signal
+    itself (Curie-Weiss, Ms^2, Landau) can add it back: the minimum of a
+    branch is not a holder measurement, and for those fits it is part of the
+    signal being modelled.
 
     Parameters
     ----------
@@ -6412,9 +6416,10 @@ def prepare_thermomag_branches(
     dict
         ``{'heating': branch or None, 'cooling': branch or None}`` where each
         branch is a dict with keys ``'T'`` and ``'y'`` (smoothed arrays,
-        ascending temperature) and ``'raw_T'`` and ``'raw_y'`` (unsmoothed
-        arrays, ascending temperature). A branch with no measurements is
-        ``None``.
+        ascending temperature), ``'raw_T'`` and ``'raw_y'`` (unsmoothed
+        arrays, ascending temperature) and ``'holder'`` (the value subtracted
+        from ``'y'`` and ``'raw_y'``; 0 with ``remove_holder=False``). A
+        branch with no measurements is ``None``.
     """
     warm_T, warm_X, cool_T, cool_X = split_heating_cooling(
         experiment,
@@ -6428,8 +6433,8 @@ def prepare_thermomag_branches(
             branches[name] = None
             continue
         T = convert_temperature(T, input_unit, temp_unit)
-        if remove_holder:
-            y = y - np.min(y)
+        holder = float(np.min(y)) if remove_holder else 0.0
+        y = y - holder
         order = np.argsort(T, kind="stable")
         T = T[order]
         y = y[order]
@@ -6444,6 +6449,7 @@ def prepare_thermomag_branches(
             "y": np.asarray(sm_y, dtype=float),
             "raw_T": T,
             "raw_y": y,
+            "holder": holder,
         }
 
     return branches
@@ -7494,7 +7500,7 @@ def landau_magnetization(tau, h):
 
 
 def curie_landau_fit(T, M, fit_range=None, temp_unit="C", tc_bounds=None,
-                     n_grid=40):
+                     n_grid=40, window_fraction=0.8):
     """
     Fit the in-field Landau equation of state to a magnetization curve M(T).
 
@@ -7502,20 +7508,35 @@ def curie_landau_fit(T, M, fit_range=None, temp_unit="C", tc_bounds=None,
     Landau equation of state ``m**3 + tau*m = h`` with ``tau = (T - Tc)/Tc``
     in absolute temperature (Fabian et al., 2013, doi:10.1029/2012GC004440,
     eqs. 3-5). The reduced field h rounds the transition and produces the
-    field-induced tail above Tc, so the fit uses the full curve without an
-    ad-hoc baseline. In the ``h = 0`` limit the model is
+    field-induced tail above Tc. In the ``h = 0`` limit the model is
     ``M = M0*sqrt(1 - T/Tc)`` below Tc — the mean-field form underlying the
     extrapolation method of Moskowitz (1981,
     doi:10.1016/0012-821X(81)90028-5).
 
-    The fit provides the physically grounded Curie temperature (at the
-    inflection point of the in-field curve), with a formal 1-sigma
-    uncertainty. When ``fit_range`` excludes the transition (all data below
-    Tc), the fit operates in Moskowitz-style extrapolation mode: this is the
-    only option for runs that end below Tc, but the reliability of the
-    extrapolated Tc decays rapidly with the distance between the highest
-    measured temperature and Tc, and the formal uncertainty then
-    underestimates the true (model-dependence dominated) uncertainty.
+    The equation of state comes from "the approximate fourth-order expansion
+    of the zero-field free energy near TC" (Fabian et al., 2013, p. 949,
+    para. 12), so it describes M(T) only near the transition. Fabian et al.
+    (2013) do not fit it to data and give no fitting interval; they use it to
+    show that in a field Tc is at the inflection point of M(T). Moskowitz
+    (1981, p. 87) gives the interval for the same mean-field law: it "is an
+    adequate description of the temperature variation of Js near Tc for
+    T/Tc > 0.8". By default the fit is therefore restricted to
+    ``T >= window_fraction * Tc`` (in kelvin), with Tc the fit's own
+    estimate: a fit to the whole curve gives the first Tc, and the window is
+    recomputed from each new Tc until it no longer changes. Real Ms(T) does
+    not follow the mean-field shape far below Tc (critical exponents of
+    0.3-0.6 rather than 1/2; Moskowitz, 1981), and a fit from room
+    temperature biases Tc high by more than its formal uncertainty. The
+    whole-curve estimate is returned in ``params['tc_whole_curve']``; its
+    difference from ``curie_temp`` is a measure of the model dependence that
+    the formal uncertainty does not include.
+
+    When the data end below Tc the fit operates in Moskowitz-style
+    extrapolation mode: this is the only option for runs that end below Tc,
+    but the reliability of the extrapolated Tc decays rapidly with the
+    distance between the highest measured temperature and Tc, and the formal
+    uncertainty then underestimates the true (model-dependence dominated)
+    uncertainty.
 
     Caveats: the model describes a single ferromagnetic phase near its
     transition; admixed paramagnetic signal, multiple phases, or alteration
@@ -7531,26 +7552,34 @@ def curie_landau_fit(T, M, fit_range=None, temp_unit="C", tc_bounds=None,
     M : array-like
         Magnetization values.
     fit_range : tuple of (float, float), optional
-        Temperature interval (in ``temp_unit``) used in the fit. Default uses
-        all points.
+        Temperature interval (in ``temp_unit``) used in the fit. Default
+        None: the points at ``T >= window_fraction * Tc`` (kelvin), as
+        described above. Pass the span of the data to fit the whole curve.
     temp_unit : {'C', 'K'}, optional
         Unit of the input temperatures (default 'C'). The reduced temperature
         is always formed in Kelvin internally; results are returned in
         ``temp_unit``.
     tc_bounds : tuple of (float, float), optional
-        Bounds for Tc in Kelvin (default: (min(T)+1 K, 2000 K)). Tighten for
-        extrapolation fits when independent constraints exist.
+        Bounds for Tc in Kelvin (default: (min(T)+1 K, 2000 K) of the fitted
+        points). Tighten for extrapolation fits when independent constraints
+        exist.
     n_grid : int, optional
         Number of Tc values in the coarse initialization grid (default 40).
+    window_fraction : float, optional
+        Lower end of the default window as a fraction of Tc in kelvin
+        (default 0.8, Moskowitz, 1981). Not used with ``fit_range``.
 
     Returns
     -------
     dict
         ``curie_temp`` and ``curie_temp_stderr`` in ``temp_unit``, ``params``
-        with ``M0``, ``h``, ``rss``, ``n_points``, ``fit_range``,
-        ``tc_bounds``, and ``extrapolation`` (True when the highest fitted
-        temperature is below the fitted Tc), and ``diagnostics`` with the
-        fitted data and a dense model curve for plotting.
+        with ``M0``, ``h``, ``rss``, ``n_points``, ``fit_range`` (the
+        interval fitted), ``tc_bounds``, ``extrapolation`` (True when the
+        highest fitted temperature is below the fitted Tc) and, for the
+        default window, ``window`` (its definition) and ``tc_whole_curve``,
+        a ``warning`` when the window holds fewer than five points and the
+        whole curve was fitted instead, and ``diagnostics`` with the fitted data
+        and a dense model curve for plotting.
     """
     T = np.asarray(T, dtype=float)
     M = np.asarray(M, dtype=float)
@@ -7561,18 +7590,50 @@ def curie_landau_fit(T, M, fit_range=None, temp_unit="C", tc_bounds=None,
 
     T_K = convert_temperature(T, temp_unit, "K")
     if fit_range is not None:
-        fit_mask = (T >= fit_range[0]) & (T <= fit_range[1])
-    else:
-        fit_mask = np.ones(T.size, dtype=bool)
-        fit_range = (float(T.min()), float(T.max())) if T.size else (np.nan, np.nan)
+        result = _landau_fit_points(T, T_K, M, (T >= fit_range[0]) & (T <= fit_range[1]),
+                                    temp_unit, tc_bounds, n_grid)
+        result["params"]["fit_range"] = (float(fit_range[0]), float(fit_range[1]))
+        return result
 
+    whole = _landau_fit_points(T, T_K, M, np.ones(T.size, dtype=bool), temp_unit, tc_bounds, n_grid)
+    if not np.isfinite(whole["curie_temp"]):
+        return whole
+    tc_whole = whole["curie_temp"]
+    window = f"T >= {window_fraction:g} Tc (K)"
+    result, mask = whole, np.ones(T.size, dtype=bool)
+    for _ in range(20):
+        tc_K = convert_temperature(np.array([result["curie_temp"]]), temp_unit, "K")[0]
+        new_mask = T_K >= window_fraction * tc_K
+        if new_mask.sum() < 5:
+            result = whole
+            result["params"]["warning"] = (f"fewer than five points at {window}: "
+                                           "the whole curve was fitted")
+            break
+        if np.array_equal(new_mask, mask):
+            break
+        mask = new_mask
+        trial = _landau_fit_points(T, T_K, M, mask, temp_unit, tc_bounds, n_grid)
+        if not np.isfinite(trial["curie_temp"]):
+            result = whole
+            result["params"]["warning"] = f"no fit at {window}: the whole curve was fitted"
+            break
+        result = trial
+    result["params"]["window"] = window
+    result["params"]["tc_whole_curve"] = float(tc_whole)
+    return result
+
+
+def _landau_fit_points(T, T_K, M, fit_mask, temp_unit, tc_bounds, n_grid):
+    """curie_landau_fit of the points in ``fit_mask``; ``fit_range`` is their span."""
     T_fit = T_K[fit_mask]
     M_fit = M[fit_mask]
+    span = convert_temperature(T_fit, "K", temp_unit) if T_fit.size else T_fit
+    fit_range = (float(span.min()), float(span.max())) if T_fit.size else (np.nan, np.nan)
 
     result = {
         "curie_temp": np.nan,
         "curie_temp_stderr": np.nan,
-        "params": {"fit_range": (float(fit_range[0]), float(fit_range[1])),
+        "params": {"fit_range": fit_range,
                    "n_points": int(T_fit.size)},
         "diagnostics": {},
     }
@@ -7852,8 +7913,13 @@ def curie_temperature_estimates(
         Derivative-based methods generally require smoothing of noisy data;
         see ``optimize_moving_average_window``.
     remove_holder : bool, optional
-        Subtract the per-branch minimum (default True). Disable for runs that
-        end below the Curie temperature.
+        Subtract the per-branch minimum from the curves the derivative and
+        two-tangent estimates are read from (default True); a constant does
+        not move those estimates. The Curie-Weiss, Ms^2 and Landau fits
+        always see the signal as measured (the minimum added back): the
+        minimum of a branch is not a holder measurement, and subtracting it
+        moved, e.g., an Ms^2 extrapolation of a mean-field curve with
+        Tc = 580 C to 527 C and a Landau extrapolation to 468 C.
     branches : sequence of str, optional
         Branches to analyze, from ('heating', 'cooling').
     method_kwargs : dict, optional
@@ -7884,7 +7950,8 @@ def curie_temperature_estimates(
         One row per (branch, method) with columns ``specimen``,
         ``experiment``, ``branch``, ``method``, ``curie_temp``,
         ``curie_temp_stderr``, ``temp_unit``, ``params`` (dict of
-        method-specific parameters), and ``notes``. With
+        method-specific parameters, with ``smooth_window`` where the estimate
+        was read from the smoothed curve), and ``notes``. With
         ``return_method_results=True``, additionally the per-(branch,
         method) result dicts.
     """
@@ -7956,6 +8023,7 @@ def curie_temperature_estimates(
         if data is None:
             continue
         T, y = data["T"], data["y"]
+        holder = data.get("holder", 0.0)
 
         derivative_result = None
         if "inflection" in methods or "max_curvature" in methods:
@@ -7985,7 +8053,7 @@ def curie_temperature_estimates(
                 method_results[(branch, method)] = r
             elif method == "inverse_susceptibility":
                 r = curie_inverse_susceptibility(
-                    T, y, **method_kwargs.get("inverse_susceptibility", {})
+                    T, y + holder, **method_kwargs.get("inverse_susceptibility", {})
                 )
                 curie_temp, stderr, params = (r["curie_temp"],
                                               r["curie_temp_stderr"],
@@ -7994,19 +8062,23 @@ def curie_temperature_estimates(
             elif method == "landau":
                 landau_kwargs = dict(method_kwargs.get("landau", {}))
                 landau_kwargs.setdefault("temp_unit", temp_unit)
-                r = curie_landau_fit(T, y, **landau_kwargs)
+                r = curie_landau_fit(T, y + holder, **landau_kwargs)
                 curie_temp, stderr, params = (r["curie_temp"],
                                               r["curie_temp_stderr"],
                                               r["params"])
                 method_results[(branch, method)] = r
             elif method == "ms_squared_extrapolation":
                 r = curie_Ms_squared_extrapolation(
-                    T, y, **method_kwargs.get("ms_squared_extrapolation", {})
+                    T, y + holder, **method_kwargs.get("ms_squared_extrapolation", {})
                 )
                 curie_temp, stderr, params = (r["curie_temp"],
                                               r["curie_temp_stderr"],
                                               r["params"])
                 method_results[(branch, method)] = r
+
+            if smooth_window and method in ("inflection", "max_curvature", "two_tangent", "landau",
+                                             "inverse_susceptibility", "ms_squared_extrapolation"):
+                params = {**params, "smooth_window": float(smooth_window)}
 
             notes = _CURIE_METHOD_NOTES[method]
             if is_susceptibility and method in _CURIE_CHI_METHOD_CAVEATS:
@@ -8268,7 +8340,7 @@ def plot_curie_estimates(
                 landau_result["curie_temp"]):
             d = landau_result["diagnostics"]
             ax_main.plot(
-                d["model_T"], d["model_M"],
+                d["model_T"], d["model_M"] - data.get("holder", 0.0),
                 color=_CURIE_METHOD_COLORS["landau"],
                 linestyle="-", linewidth=1.2, alpha=0.9, zorder=3,
             )
@@ -8423,7 +8495,7 @@ def curie_inverse_susceptibility_interactive(
     if data is None:
         raise ValueError(f"no {branch} data in this experiment")
 
-    T_all, chi = data["T"], data["y"]
+    T_all, chi = data["T"], data["y"] + data.get("holder", 0.0)
     inv_chi = _inverse_susceptibility(chi)
     mask = np.isfinite(inv_chi)
     T = T_all[mask]
@@ -8616,6 +8688,8 @@ def add_curie_estimates_to_specimens_table(
         curie_description[description_key] = [
             round(float(value), 2) for value in interval_K
         ]
+    if params.get("smooth_window"):
+        curie_description["curie_smooth_window_K"] = round(float(params["smooth_window"]), 2)
 
     # merge with any existing description without destroying it: a dict
     # literal is updated in place, while free text is preserved and the
