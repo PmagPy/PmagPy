@@ -49,6 +49,34 @@ class TestVerweyEstimate:
         assert np.isfinite(verwey_t) and 60 <= verwey_t <= 250
         assert abs(remanence_loss) < 1e-3
 
+    def test_only_a_curve_measured_on_warming_is_fitted(self):
+        temps, mags = magnetite_curve(t_v=120.0, loss=0.3)
+        args = (60, 250, 75, 150, 3)
+        warming = rockmag.calc_verwey_estimate(temps, mags, *args)[1]
+        # the same curve measured on cooling (hot to cold): refused, not reordered
+        with pytest.raises(ValueError, match="measured on cooling"):
+            rockmag.calc_verwey_estimate(temps[::-1].reset_index(drop=True), mags[::-1].reset_index(drop=True), *args)
+        # stored hot to cold but measured cold to hot, as its sequence says: fitted
+        stored = rockmag.calc_verwey_estimate(temps[::-1], mags[::-1], *args, order=np.arange(len(temps))[::-1])[1]
+        assert stored == pytest.approx(warming)
+        # the order of measurement decides, not the order of the temperatures
+        with pytest.raises(ValueError, match="measured on cooling"):
+            rockmag.calc_verwey_estimate(temps, mags, *args, order=np.arange(len(temps))[::-1])
+        # warming and cooling in one curve, or no order to tell: refused
+        mixed = pd.Series(np.concatenate([temps[:70], temps[70:][::-1]]))
+        with pytest.raises(ValueError, match="partly on warming and partly on cooling"):
+            rockmag.calc_verwey_estimate(mixed, pd.Series(np.interp(mixed, temps, mags)), *args)
+        with pytest.raises(ValueError, match="cannot be established"):
+            rockmag.calc_verwey_estimate(temps, mags, *args, order=np.zeros(len(temps)))
+
+    def test_the_order_of_measurement_comes_from_timestamps_then_sequence(self):
+        rows = pd.DataFrame({"meas_temp": [10.0, 15.0, 20.0],
+                             "timestamp": ["2020:01:06:21:12:37.36", "2020:01:06:21:14:00.346", "2020:01:06:21:15:00.196"],
+                             "sequence": [16721, 1672, 16723]})     # a sequence number truncated on export
+        assert list(rockmag.mpms_measurement_order(rows)) == pytest.approx([0.0, 82.986, 142.836])
+        assert list(rockmag.mpms_measurement_order(rows.drop(columns="timestamp"))) == [16721, 1672, 16723]
+        assert rockmag.mpms_measurement_order(rows[["meas_temp"]]) is None
+
 
 class TestZeroCrossing:
     def test_the_crossing_is_bracketed_at_the_range_ends(self):

@@ -871,12 +871,102 @@ def plot_mpms_dc_interactive(measurements):
     _update()
     
     
+def mpms_measurement_order(data):
+    """
+    The order in which the rows of an MPMS curve were measured.
+
+    The measurement timestamps are used when every row has one that can be
+    read (MagIC's 'YYYY:MM:DD:hh:mm:ss.ss' or ISO 8601), else the
+    'sequence' column when every row has a number in it; otherwise None,
+    and the rows are taken to be in measurement order.
+
+    Parameters
+    ----------
+    data : pandas.DataFrame
+        The rows of one curve (e.g. from extract_mpms_data_dc).
+
+    Returns
+    -------
+    numpy.ndarray or None
+        A number per row that increases in the order of measurement
+        (seconds, or the sequence number), or None.
+    """
+    if data is None or not len(data):
+        return None
+    if "timestamp" in data.columns:
+        text = data["timestamp"].astype(str).str.strip()
+        times = pd.to_datetime(text, format="%Y:%m:%d:%H:%M:%S.%f", errors="coerce")
+        if times.isna().any():
+            times = pd.to_datetime(text, format="ISO8601", errors="coerce", utc=True)
+        if times.notna().all():
+            if getattr(times.dt, "tz", None) is not None:
+                times = times.dt.tz_convert(None)
+            return (times - times.min()).dt.total_seconds().to_numpy(dtype=float)
+    if "sequence" in data.columns:
+        sequence = pd.to_numeric(data["sequence"], errors="coerce")
+        if sequence.notna().all():
+            return sequence.to_numpy(dtype=float)
+    return None
+
+
+def measured_on_warming(temps, order=None, jitter=0.01):
+    """
+    Whether a temperature curve was measured on warming.
+
+    The temperatures are put in measurement order (``order``, e.g. from
+    mpms_measurement_order; None: the order given). A warming curve ends
+    warmer than it began and never falls back below the warmest temperature
+    reached so far by more than ``jitter`` times the temperature span. The
+    direction is never judged from temperatures sorted by value.
+
+    Parameters
+    ----------
+    temps : array-like
+        Temperatures of the curve.
+    order : array-like, optional
+        A number per temperature that increases in the order of measurement.
+    jitter : float, optional
+        Reversals smaller than this fraction of the temperature span are
+        ignored (default 0.01; the settling of the instrument's temperature).
+
+    Returns
+    -------
+    (bool, str)
+        True and '' for a warming curve; False and the reason otherwise
+        (measured on cooling, warming and cooling mixed, or no direction
+        that can be established).
+    """
+    temps = np.asarray(temps, dtype=float)
+    keep = np.isfinite(temps)
+    if order is not None:
+        order = np.asarray(order, dtype=float)
+        keep &= np.isfinite(order)
+        if len(np.unique(order[keep])) != keep.sum():
+            return False, "the measurement order cannot be established: rows share a place in the sequence"
+        temps = temps[keep][np.argsort(order[keep], kind="stable")]
+    else:
+        temps = temps[keep]
+    if temps.size < 3:
+        return False, "too few temperatures to tell the direction of measurement"
+    tolerance = jitter * (temps.max() - temps.min())
+    if abs(temps[-1] - temps[0]) <= tolerance:
+        return False, "the direction of measurement cannot be established: the curve ends where it began"
+    # a warming curve never falls back more than the tolerance below the warmest temperature reached so far
+    fell_back = np.max(np.maximum.accumulate(temps) - temps)
+    if temps[-1] > temps[0] and fell_back <= tolerance:
+        return True, ""
+    if temps[-1] < temps[0] and np.max(temps - np.minimum.accumulate(temps)) <= tolerance:
+        return False, "the curve was measured on cooling"
+    return False, "the curve was measured partly on warming and partly on cooling"
+
+
 def calc_verwey_estimate(temps, mags, 
                     t_range_background_min=50,
                     t_range_background_max=250,
                     excluded_t_min=75,
                     excluded_t_max=150,
-                    poly_deg=3):
+                    poly_deg=3,
+                    order=None):
     """
     Estimate the Verwey transition temperature and remanence loss of magnetite from MPMS data.
     Plots the magnetization data, background fit, and resulting magnetite curve, and 
@@ -898,14 +988,33 @@ def calc_verwey_estimate(temps, mags,
         Maximum temperature to exclude from the background fitting range. Default is 150.
     poly_deg : int, optional
         Degree of the polynomial for background fitting. Default is 3.
+    order : array-like, optional
+        A number per point that increases in the order of measurement
+        (mpms_measurement_order of the curve's rows). Default None: the
+        points are in measurement order.
 
-    The curve is put in order of increasing temperature, non-finite points
+    The Verwey transition is estimated on warming curves only (FC and ZFC
+    remanence, the warming branch of an RTSIRM cycle): a cooling curve also
+    passes the isotropic point near 130 K, whose remanence loss can obscure
+    the transition (Jackson and Moskowitz, 2020, doi:10.1093/gji/ggaa516). The direction is read from
+    the order of measurement (``order``, else the order given), never from
+    the temperatures sorted by value, and a curve measured on cooling, or
+    whose direction cannot be established, raises a ValueError. The warming
+    curve is then put in order of increasing temperature, non-finite points
     are dropped and magnetizations logged at the same temperature are
     averaged before dM/dT is formed (a repeated temperature would otherwise
-    divide by zero, and a curve listed from hot to cold would reverse the
-    sign of the derivative). The returned series are on that ordered,
-    deduplicated curve; the inputs are not modified.
+    divide by zero). The returned series are on that ordered, deduplicated
+    curve; the inputs are not modified.
+
+    Raises
+    ------
+    ValueError
+        If the curve was not measured on warming, or its direction cannot
+        be established.
     """
+    warming, reason = measured_on_warming(temps, order)
+    if not warming:
+        raise ValueError(f"no Verwey estimate: {reason}; Verwey fits use curves measured on warming")
     temps = np.asarray(temps, dtype=float)
     mags = np.asarray(mags, dtype=float)
     finite = np.isfinite(temps) & np.isfinite(mags)
@@ -972,7 +1081,8 @@ def verwey_estimate(temps, mags,
                     magnetite_marker='d', magnetite_color='RoyalBlue',
                     verwey_marker='*', verwey_color='Pink',
                     verwey_size=10,
-                    markersize=3.5):
+                    markersize=3.5,
+                    order=None):
     """
     Estimate the Verwey transition temperature and remanence loss of magnetite from MPMS data.
     Plots the magnetization data, background fit, and resulting magnetite curve, and 
@@ -1032,13 +1142,17 @@ def verwey_estimate(temps, mags,
     >>> mags = pd.Series([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
     >>> verwey_estimate(temps, mags)
     (75.0, 0.5)
+
+    The curve must have been measured on warming (``order``: as in
+    calc_verwey_estimate, which raises a ValueError otherwise).
     """
     dM_dT_df, verwey_estimate, remanence_loss, r_squared, temps_background, temps_dM_dT_background, mgt_dM_dT, dM_dT_polyfit, background_curve_adjusted, mgt_curve = calc_verwey_estimate(temps, mags,
                     t_range_background_min=t_range_background_min,
                     t_range_background_max=t_range_background_max,
                     excluded_t_min=excluded_t_min,
                     excluded_t_max=excluded_t_max,
-                    poly_deg=poly_deg)
+                    poly_deg=poly_deg,
+                    order=order)
         
     fig = plt.figure(figsize=(12,5))
     fig.canvas.header_visible = False
@@ -1147,9 +1261,11 @@ def verwey_estimate_interactive(measurements, specimen, method, figsize=(11, 5))
     if selected_method == 'LP-FC':
         temps = fc_data['meas_temp']
         mags = fc_data[mpms_magnetization_column(fc_data)]
+        order = mpms_measurement_order(fc_data)
     elif selected_method == 'LP-ZFC':
         temps = zfc_data['meas_temp']
         mags = zfc_data[mpms_magnetization_column(zfc_data)]
+        order = mpms_measurement_order(zfc_data)
     temps.reset_index(drop=True, inplace=True)
     mags.reset_index(drop=True, inplace=True)
     dM_dT_df = thermomag_derivative(temps, mags)
@@ -1224,7 +1340,8 @@ def verwey_estimate_interactive(measurements, specimen, method, figsize=(11, 5))
                     t_range_background_max=t_range_background_max,
                     excluded_t_min=excluded_t_min,
                     excluded_t_max=excluded_t_max,
-                    poly_deg=poly_deg)
+                    poly_deg=poly_deg,
+                    order=order)
     
         ax0.plot(temps, mags, marker='o', markersize=3.5, color='FireBrick', 
                 label='measurement')
@@ -1423,6 +1540,7 @@ def verwey_estimate_multiple_specimens(specimens_with_params, measurements):
         vt_estimate, rem_loss = verwey_estimate(
             temps,
             mags,
+            order=mpms_measurement_order(data),
             t_range_background_min=params['t_range_background_min'],
             t_range_background_max=params['t_range_background_max'],
             excluded_t_min=params['excluded_t_min'],
