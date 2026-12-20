@@ -2159,6 +2159,64 @@ def susceptibility_frequency_dependence(experiment, temperature=None, f_lf=None,
     return result
 
 
+# how the MagIC specimens column susc_f ("Frequency dependence, Xfd calculation", dimensionless) holds chi_fd: as a
+# fraction (0.083) or as a percentage (8.3)
+SUSC_F_AS = "fraction"
+_SUSC_F_SCALE = {"fraction": 1.0, "percent": 100.0}
+
+
+def add_frequency_dependence_to_specimens_table(specimens_df, experiment_name, result, specimen_name=None,
+                                                protocol_code="LP-X-F"):
+    """Return a copy of the specimens table with a frequency dependence of susceptibility recorded.
+
+    ``susc_f`` gets chi_fd (as :data:`SUSC_F_AS` says: a fraction), and
+    ``susc_f_low`` / ``susc_f_high`` the two frequencies (Hz), on the rows
+    whose 'experiments' cell names the AC susceptibility experiment; those
+    rows get the experiment's protocol code. When no row names the experiment
+    and ``specimen_name`` is given, a row is added for the experiment carrying
+    that specimen's identity columns, as :func:`add_Bcr_to_specimens_table`
+    does. The input DataFrame is not modified.
+
+    Args:
+        specimens_df: The MagIC specimens table.
+        experiment_name: The AC susceptibility experiment the result is of.
+        result: What :func:`susceptibility_frequency_dependence` returned
+            (``chi_fd``, ``f_lf``, ``f_hf``).
+        specimen_name: The specimen of the experiment, needed only when no row
+            names the experiment yet.
+        protocol_code: Laboratory-protocol method code of the rows (LP-X-F).
+
+    Returns:
+        pandas.DataFrame: A new specimens table with the result recorded.
+
+    Raises:
+        ValueError: If chi_fd is not finite, or no row names the experiment and
+            no specimen_name is given.
+    """
+    chi_fd = float(result["chi_fd"])
+    if not np.isfinite(chi_fd):
+        raise ValueError(f"chi_fd must be a finite number, not {result['chi_fd']}")
+    specimens_df = specimens_df.copy()
+    mask = _match_specimen_rows(specimens_df, experiment_name, None)
+    if not mask.any():
+        if specimen_name is None:
+            raise ValueError(
+                f"no specimens row matches experiment '{experiment_name}'; the frequency dependence was not "
+                "recorded. Pass specimen_name to add a row for the experiment.")
+        specimens_df = _append_specimen_row(
+            specimens_df, _specimen_identity_row(specimens_df, specimen_name, experiment_name, protocol_code))
+        mask = _match_specimen_rows(specimens_df, experiment_name, None)
+    values = {"susc_f": chi_fd * _SUSC_F_SCALE[SUSC_F_AS], "susc_f_low": float(result["f_lf"]),
+              "susc_f_high": float(result["f_hf"])}
+    for column, value in values.items():
+        specimens_df[column] = (pd.to_numeric(specimens_df[column], errors="coerce")
+                                if column in specimens_df.columns else np.nan)
+        specimens_df.loc[mask.to_numpy(), column] = value
+    for position in np.flatnonzero(mask.to_numpy()):
+        _set_row_method_codes(specimens_df, position, protocol_code)
+    return specimens_df
+
+
 def mpms_signal_blender(measurement_1, measurement_2, 
                         spec_1, spec_2,
                         experiments=['LP-ZFC', 'LP-FC', 'LP-CW-SIRM:LP-MC', 'LP-CW-SIRM:LP-MW'],
