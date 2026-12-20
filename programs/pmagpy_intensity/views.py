@@ -489,7 +489,7 @@ class SpecimenView:
             f'(top left) onto another plot. Dropping it in the middle swaps the two plots; dropping it at an edge '
             f'places the plot on that side. Drag the gaps between plots to resize them, and the bar below the '
             f'plots to change their height (a double click on it fits them to the window).">ⓘ</span>',
-            align="center", margin=(0, 2))
+            align="center", margin=(0, 6, 0, 8))
         self.reset_btn.on_click(self._reset_layout)
         self.arai.on_select(self._on_plot_select)
         self._pick = None                   # the Arai point picked as the first of two (index), or None

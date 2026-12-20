@@ -438,7 +438,14 @@ ARAI_POINTS_JS = r"""() => {
 def check_picking_and_undo(page):
     """One click on the Arai plot only picks a point; a second sets the fit, marked as edited; Ctrl+Z undoes it."""
     start = bounds_shown(page)
-    points = page.evaluate(ARAI_POINTS_JS)
+    # the plots are fitted to the pane once the tab is in view: click where the points are once they stand still
+    points, deadline = page.evaluate(ARAI_POINTS_JS), time.time() + 15
+    while time.time() < deadline:
+        time.sleep(0.7)
+        again = page.evaluate(ARAI_POINTS_JS)
+        if again == points:
+            break
+        points = again
     inner = [p for p in points if p["label"] not in start and p["label"] != "NRM"]
     if len(inner) < 2:
         check(False, f"the Arai plot has two points to pick ({len(points)} points)")

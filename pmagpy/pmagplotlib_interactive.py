@@ -1205,6 +1205,9 @@ class AraiPlot:
         self.fig.y_range.renderers = others
         if compact:
             legend_inside(self.fig, legend)
+            # over the frame's top edge, shown while the pointer is on the plot (below, it covered the
+            # application's notices at the bottom left and the points along the pTRM axis)
+            self.fig.toolbar_location = "above"
             self.fig.toolbar_inner = True
             self.fig.axis.axis_label_text_font_size = "10pt"
 
@@ -1526,7 +1529,7 @@ class SpecimenZijderveldPlot:
                           match_aspect=True,
                           tools="box_zoom,pan,wheel_zoom,reset,save", active_drag="box_zoom",
                           sizing_mode="fixed", min_border_left=8, min_border_right=8,
-                          min_border_top=4, min_border_bottom=4, toolbar_location="right", frame_align=False,
+                          min_border_top=4, min_border_bottom=4, toolbar_location="above", frame_align=False,
                           name="zijderveld")
         self.fig.toolbar_inner = True
         style_figure(self.fig, hide_axes=True)
