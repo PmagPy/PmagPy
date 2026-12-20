@@ -10080,7 +10080,8 @@ def plot_backfield_data(
     magnetization : str
         Name of the magnetization column.
     Bcr : float, optional
-        Calculated Bcr (T). If provided, will be plotted as a pink star.
+        Calculated Bcr (T). If provided, will be plotted as a pink star and
+        labelled in mT, the unit of every panel's field axis.
     figsize : tuple(float, float)
         Figure size (in inches).
     plot_raw : bool
@@ -10112,6 +10113,9 @@ def plot_backfield_data(
     missing = [c for c in req if c not in experiment.columns]
     if missing:
         raise KeyError(f"Missing columns: {missing}")
+
+    # the raw panel in mT, as the processed and spectrum panels and Bcr are given in rock magnetism
+    field_mT = 1e3 * pd.to_numeric(experiment[field], errors="coerce")
 
     # The processed panel: the remanence remagnetized by each step, rising with field like an
     # IRM acquisition curve. Raw and smoothed are flipped about the same value so they stay together
@@ -10147,29 +10151,29 @@ def plot_backfield_data(
         if plot_raw:
             p0 = figure(
                 title="Raw backfield",
-                x_axis_label="Field (T)",
+                x_axis_label="Field (mT)",
                 y_axis_label=f"Magnetization ({y_axis_units})",
                 tools=tools,
                 sizing_mode="stretch_width",
                 height=bokeh_height,
             )
             p0.scatter(
-                experiment[field],
+                field_mT,
                 experiment[magnetization],
                 legend_label="raw",
                 color=palette[0],
                 size=6,
             )
-            p0.line(experiment[field], experiment[magnetization], color=palette[0])
+            p0.line(field_mT, experiment[magnetization], color=palette[0])
             if Bcr is not None and not np.isnan(Bcr):
                 p0.scatter(
-                    [-Bcr],
+                    [-1e3 * Bcr],
                     0,
                     size=15,
                     color="pink",
                     marker="star",
                     line_color="black",
-                    legend_label=f"Bcr = {Bcr:.5f} T",
+                    legend_label=f"Bcr = {1e3 * Bcr:.1f} mT",
                 )
             p0.xaxis.axis_label_text_font_style = "normal"
             p0.yaxis.axis_label_text_font_style = "normal"
@@ -10251,27 +10255,25 @@ def plot_backfield_data(
 
     for ax, panel in zip(axes, panels):
         if panel == "raw":
-            ax.scatter(
-                experiment[field], experiment[magnetization], c="k", s=10, label="raw"
-            )
-            ax.plot(experiment[field], experiment[magnetization], c="k")
+            ax.scatter(field_mT, experiment[magnetization], c="k", s=10, label="raw")
+            ax.plot(field_mT, experiment[magnetization], c="k")
             if Bcr is not None and not np.isnan(Bcr):
                 y_min = experiment[magnetization].min()
                 y_max = experiment[magnetization].max()
                 y_mid = y_min + 0.5 * (y_max - y_min)
                 ax.scatter(
-                    -Bcr,
+                    -1e3 * Bcr,
                     y_mid,
                     marker="*",
                     s=150,
                     c="pink",
                     edgecolors="black",
-                    label=f"Bcr = {Bcr:.5f} T",
+                    label=f"Bcr = {1e3 * Bcr:.1f} mT",
                     zorder=10,
                 )
             ax.set(
                 title="raw backfield",
-                xlabel="field (T)",
+                xlabel="field (mT)",
                 ylabel=f"magnetization ({y_axis_units})",
             )
             ax.legend(loc=legend_location)
