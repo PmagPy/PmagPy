@@ -5897,7 +5897,7 @@ def process_hyst_loop(field, magnetization, specimen_name='', show_results_table
                       fit_linear_loop=False,
                       magn_unit=_DEFAULT_MAGN_UNIT, openness_tolerance=0.02,
                       closure_criterion='magnitude', quality_threshold=2.0,
-                      n_bootstrap=1000, rng=0, **deprecated_kwargs):
+                      n_bootstrap=1000, rng=0, make_plots=True, **deprecated_kwargs):
     """
     Process a magnetic hysteresis loop using the IRM decision tree workflow.
 
@@ -6022,6 +6022,12 @@ def process_hyst_loop(field, magnetization, specimen_name='', show_results_table
         0, so that the reported Ms_se, chi_HF_se and HF_Mrh_fraction_se --
         which are written to the MagIC specimens table -- are reproducible
         from run to run; pass a Generator to draw differently).
+    make_plots : bool, optional
+        If True (default), build the Bokeh figure and the summary table
+        (returned as 'plot' and 'summary_table'). False skips them, for a
+        caller that wants only the numbers (a batch of loops): both are
+        then None, nothing is shown whatever `show_plot` and
+        `show_results_table` say, and every other result is the same.
 
     Notes
     -----
@@ -6152,7 +6158,7 @@ def process_hyst_loop(field, magnetization, specimen_name='', show_results_table
               'dominated by paramagnetic or diamagnetic material and only '
               'the high-field susceptibility is reported')
         p = None
-        if _HAS_BOKEH:
+        if _HAS_BOKEH and make_plots:
             p = plot_hyst_loop(grid_fields, grid_magnetizations,
                                      specimen_name, line_color='orange',
                                      label='raw loop (statistically linear)',
@@ -6373,7 +6379,7 @@ def process_hyst_loop(field, magnetization, specimen_name='', show_results_table
 
     p = None
     p_slope_corr = None
-    if _HAS_BOKEH:
+    if _HAS_BOKEH and make_plots:
         # plot original loop
         p = plot_hyst_loop(grid_fields, grid_magnetizations, specimen_name, line_color='orange', label='raw loop', 
                                  return_figure=True, show_plot=False,
@@ -6470,6 +6476,7 @@ def process_hyst_loops(
     quality_threshold=2.0,
     n_bootstrap=1000,
     rng=0,
+    make_plots=True,
     **deprecated_kwargs,
 ):
     """
@@ -6522,6 +6529,10 @@ def process_hyst_loops(
         Passed through to process_hyst_loop: generator or seed for the
         bootstrap (default 0, reproducible; a Generator passed here is
         shared by all loops of the batch).
+    make_plots : bool, optional
+        Passed through to process_hyst_loop: False skips building each
+        loop's figure and summary table, for the numbers alone (default
+        True).
     magn_unit : str, optional
         Unit of the values in `magn_col`, used to label the plots and the
         summary table headers and recorded in the results so that
@@ -6576,6 +6587,7 @@ def process_hyst_loops(
             quality_threshold=quality_threshold,
             n_bootstrap=n_bootstrap,
             rng=rng,
+            make_plots=make_plots,
         )
         res['specimen'] = spec
         res['experiment'] = exp
