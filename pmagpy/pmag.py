@@ -8695,7 +8695,12 @@ def aniso_shape_parameters(tau):
         aniso_vg : Graham's V in degrees, sin V = sqrt((tau2-tau3)/(tau1-tau3))
         aniso_perc : 100 (tau1-tau3)/(tau1+tau2+tau3)
         aniso_total : 100 (tau1-tau3)/mean
-        T and V are NaN for an isotropic tensor.
+        U : Jelinek's (1981) and Lisle's (1985) shape parameter
+            (2 tau2 - tau1 - tau3)/(tau1 - tau3), -1 to +1
+        q : Granar's (1958) q = (tau1 - tau2)/((tau1 + tau2)/2 - tau3)
+        T, V, U and q are NaN for an isotropic tensor. U and q, which AGICO's
+        software reports, have no MagIC column; E (k2^2/(k1 k3)) is F/L,
+        aniso_fl.
 
     Raises
     ------
@@ -8715,9 +8720,10 @@ def aniso_shape_parameters(tau):
     if t1 > t3:
         params['aniso_t'] = float((2 * eta[1] - eta[0] - eta[2]) / (eta[0] - eta[2]))
         params['aniso_vg'] = float(np.degrees(np.arcsin(np.sqrt((t2 - t3) / (t1 - t3)))))
+        params['U'] = float((2 * t2 - t1 - t3) / (t1 - t3))
+        params['q'] = float((t1 - t2) / ((t1 + t2) / 2 - t3))
     else:
-        params['aniso_t'] = np.nan
-        params['aniso_vg'] = np.nan
+        params.update({'aniso_t': np.nan, 'aniso_vg': np.nan, 'U': np.nan, 'q': np.nan})
     return params
 
 
@@ -8762,13 +8768,16 @@ ANISO_COORDINATE_NAMES = {'s': 'specimen', 'g': 'geographic', 't': 'tilt-correct
 ANISO_S_ELEMENTS = ['s11', 's22', 's33', 's12', 's23', 's13']
 ANISO_SHAPE_COLUMNS = ['aniso_p', 'aniso_pp', 'aniso_t', 'aniso_l', 'aniso_f', 'aniso_ll', 'aniso_ff',
                        'aniso_fl', 'aniso_vg', 'aniso_perc', 'aniso_total']
+#: shape parameters AGICO's software reports that have no MagIC column (aniso_shape_parameters)
+ANISO_SHAPE_EXTRA = ['U', 'q']
 ANISO_EIGEN_COLUMNS = ['tau1', 'tau2', 'tau3', 'v1_dec', 'v1_inc', 'v2_dec', 'v2_inc', 'v3_dec', 'v3_inc']
 #: the laboratory protocol of each anisotropy type, for the method codes of its rows
 ANISO_TYPE_METHOD_CODES = {'AMS': 'LP-AN-MS', 'AARM': 'LP-AN-ARM', 'ATRM': 'LP-AN-TRM', 'AIRM': 'LP-AN-IRM'}
 #: the columns a group mean writes on its sites or samples row
 ANISO_MEAN_COLUMNS = ['aniso_type', 'aniso_tilt_correction', 'aniso_v1', 'aniso_v2', 'aniso_v3',
                       *ANISO_SHAPE_COLUMNS, 'aniso_ftest', 'aniso_ftest12', 'aniso_ftest23',
-                      'aniso_ftest_quality', 'method_codes', 'description', 'specimens']
+                      'aniso_ftest_quality', 'aniso_n_specimens', 'aniso_n_samples', 'method_codes', 'description',
+                      'specimens']
 #: the columns a specimen's tensor writes on its specimens row
 ANISO_TENSOR_COLUMNS = ['aniso_type', 'aniso_tilt_correction', 'aniso_s', 'aniso_s_mean', 'aniso_s_unit',
                         'aniso_s_n_measurements', 'aniso_s_sigma', 'aniso_v1', 'aniso_v2', 'aniso_v3',
@@ -8935,7 +8944,7 @@ def aniso_eigenparameters(s, warn=True):
         if warn:
             warnings.warn('a tensor whose principal values have both signs ({:.4g}, {:.4g}, {:.4g}) has no '
                           'shape parameters'.format(*tau))
-        out.update(dict.fromkeys(ANISO_SHAPE_COLUMNS, np.nan))
+        out.update(dict.fromkeys(ANISO_SHAPE_COLUMNS + ANISO_SHAPE_EXTRA, np.nan))
         out['sign'] = 0
     return out
 
@@ -9089,7 +9098,20 @@ def specimen_hierarchy(specimens, samples=None, sites=None):
     return pd.DataFrame(out, columns=columns)
 
 
-def aniso_tensor_table(specimens, samples=None, coordinates='s', sites=None):
+def _aniso_mean_susceptibility(stored, s, unit):
+    """a tensor's aniso_s_mean: the stored value, else a third of the trace of a tensor stored in its units"""
+    try:
+        value = float(stored)
+    except (TypeError, ValueError):
+        value = np.nan
+    if np.isfinite(value):
+        return value
+    if not _is_blank(unit) and str(unit).strip() not in ('Normalized by trace', 'deviatoric'):
+        return float((s[0] + s[1] + s[2]) / 3.)
+    return np.nan
+
+
+def aniso_tensor_table(specimens, samples=None, coordinates='s', sites=None, unlabelled='s'):
     """
     Every anisotropy tensor of a specimens table in one coordinate frame,
     with its eigenparameters.
@@ -9099,7 +9121,9 @@ def aniso_tensor_table(specimens, samples=None, coordinates='s', sites=None):
     one type, and each gives a row of the result, numbered by repeat within
     its specimen and type. A specimens table may also hold a tensor in
     several frames (one row each, told apart by aniso_tilt_correction; a row
-    without one is taken as the specimen frame's). Where a specimen has rows
+    without one is taken to be in the frame `unlabelled`, the specimen frame
+    unless told otherwise: some contributions store geographic tensors without
+    saying so). Where a specimen has rows
     of a type in the requested frame, those rows are used as they are;
     otherwise each of its specimen-frame rows of that type is rotated
     (aniso_rotate_s) with the specimen's own azimuth and dip where its rows
@@ -9131,13 +9155,17 @@ def aniso_tensor_table(specimens, samples=None, coordinates='s', sites=None):
     coordinates : 's' specimen, 'g' geographic or 't' tilt-corrected
     sites : MagIC sites table with location, for each specimen's location
         (default None)
+    unlabelled : the frame ('s', 'g' or 't') of tensor rows without an
+        aniso_tilt_correction, default 's'
 
     Returns
     -------
     DataFrame, one row per tensor: specimen, sample, site, location,
     aniso_type, repeat (1, 2 ... within the specimen and type), n_repeats,
     row (the index of its row in specimens), aniso_s_sigma,
-    aniso_s_n_measurements, aniso_s_unit, experiments, coordinates, source
+    aniso_s_n_measurements, aniso_s_unit, experiments, aniso_s_mean (the
+    mean susceptibility as stored, or a third of the trace of a tensor stored
+    in its units, else NaN), coordinates, source
     ('table' for a row in the frame, 'rotated' for one rotated here), s (the
     six-element array), s11 ... s13, and the aniso_eigenparameters (sign 1
     for a positive tensor, -1 for a diamagnetic one, 0 for one whose
@@ -9149,8 +9177,8 @@ def aniso_tensor_table(specimens, samples=None, coordinates='s', sites=None):
         raise ValueError('coordinates must be one of {}'.format(sorted(ANISO_COORDINATES)))
     columns = (['specimen', 'sample', 'site', 'location', 'aniso_type', 'repeat', 'n_repeats', 'row',
                 'aniso_s_sigma', 'aniso_s_n_measurements', 'aniso_s_unit', 'experiments',
-                'coordinates', 'source', 's'] + ANISO_S_ELEMENTS + ANISO_EIGEN_COLUMNS + ANISO_SHAPE_COLUMNS
-               + ['sign'])
+                'aniso_s_mean', 'coordinates', 'source', 's'] + ANISO_S_ELEMENTS + ANISO_EIGEN_COLUMNS
+               + ANISO_SHAPE_COLUMNS + ANISO_SHAPE_EXTRA + ['sign'])
     if specimens is None or 'aniso_s' not in specimens.columns:
         empty = pd.DataFrame(columns=columns)
         empty.attrs['left_out'] = {}
@@ -9161,12 +9189,14 @@ def aniso_tensor_table(specimens, samples=None, coordinates='s', sites=None):
         empty.attrs['left_out'] = {}
         return empty
     for column in ('sample', 'site', 'location', 'aniso_type', 'aniso_s_sigma', 'aniso_s_n_measurements',
-                   'aniso_s_unit', 'experiments'):
+                   'aniso_s_unit', 'aniso_s_mean', 'experiments'):
         if column not in rows.columns:
             rows[column] = np.nan
     frame = pd.to_numeric(rows['aniso_tilt_correction'], errors='coerce') \
         if 'aniso_tilt_correction' in rows.columns else pd.Series(np.nan, index=rows.index)
-    rows['_frame'] = frame.fillna(ANISO_COORDINATES['s'])
+    if unlabelled not in ANISO_COORDINATES:
+        raise ValueError('unlabelled must be one of {}'.format(sorted(ANISO_COORDINATES)))
+    rows['_frame'] = frame.fillna(ANISO_COORDINATES[unlabelled])
     rows['_type'] = rows['aniso_type'].where(rows['aniso_type'].notna(), '').astype(str).str.strip()
 
     hierarchy = specimen_hierarchy(specimens, samples, sites).set_index('specimen')
@@ -9212,6 +9242,7 @@ def aniso_tensor_table(specimens, samples=None, coordinates='s', sites=None):
                       'aniso_s_sigma': pd.to_numeric(row['aniso_s_sigma'], errors='coerce'),
                       'aniso_s_n_measurements': pd.to_numeric(row['aniso_s_n_measurements'], errors='coerce'),
                       'aniso_s_unit': row['aniso_s_unit'], 'experiments': row['experiments'],
+                      'aniso_s_mean': _aniso_mean_susceptibility(row['aniso_s_mean'], s, row['aniso_s_unit']),
                       'coordinates': coordinates, 'source': source, 's': s}
             record.update(dict(zip(ANISO_S_ELEMENTS, s)))
             record.update(aniso_eigenparameters(s, warn=False))
@@ -9411,7 +9442,7 @@ def aniso_specimen_hext(s, sigma, n_measurements, aniso_type='', directions=None
 
 #: the ellipses (and F tests) of a group's Hext statistics: what aniso_group_statistics' hext_ellipse names
 ANISO_HEXT_ELLIPSES = {
-    'mean': 'confidence of the mean (covariance of the tensors / N, Hotelling T^2)',
+    'mean': 'Jelinek (1978) confidence of the mean (covariance of the tensors / N, Hotelling T^2)',
     'dispersion': 'dispersion of the tensors (sbar sigma, as aniso_magic)',
 }
 
@@ -9425,9 +9456,10 @@ def _aniso_gradient(a, b):
 def _hotelling_f(x):
     """
     Hotelling's one-sample test that the mean of the rows of x (N, p) is zero:
-    F = (N - p) / (p (N - 1)) T^2 against F(p, N - p); NaN when N <= p or the
-    covariance is singular.
+    F = (N - p) / (p (N - 1)) T^2 against F(p, N - p) (its 95% quantile);
+    NaN when N <= p or the covariance is singular.
     """
+    from scipy import stats
     x = np.asarray(x, dtype=float)
     N, p = x.shape
     if N <= p:
@@ -9440,20 +9472,25 @@ def _hotelling_f(x):
         return np.nan, np.nan
     if not np.isfinite(t2):
         return np.nan, np.nan
-    return (N - p) / (p * (N - 1.)) * t2, float(fcalc(p, N - p))
+    return (N - p) / (p * (N - 1.)) * t2, round(float(stats.f.ppf(0.95, p, N - p)), 4)
 
 
 def aniso_mean_confidence(Ss):
     """
-    Hext-type statistics of the mean of a group of tensors that are
-    confidence statistics of the mean: F tests of its eigenvalues and 95%
-    confidence ellipses about its eigenvectors.
+    Jelinek (1978) statistics of the mean of a group of tensors: 95%
+    confidence ellipses about its eigenvectors, confidence intervals of its
+    eigenvalues, and F tests of its eigenvalues.
 
-    The sample covariance of the six elements of the N tensors, divided by
-    N, is the covariance of the mean tensor; it is propagated to first order
-    through the eigenvalue decomposition of the mean (the linear
-    perturbation of Hext (1963) and Jelinek (1978) that Constable and Tauxe
-    (1990) describe), and the regions are those of Hotelling's T^2. Unlike
+    These are the "Hext-Jelinek" group statistics of AGICO's Anisoft. The
+    sample covariance of the six elements of the N tensors, divided by N, is
+    the covariance of the mean tensor (Jelinek 1978, eqs. 13-14); it is
+    propagated to first order through the eigenvalue decomposition of the
+    mean (eqs. 20-27, the linear perturbation of Hext 1963 that Constable
+    and Tauxe 1990 also describe), and the regions are those of Hotelling's
+    T^2 (eqs. 36-41). Jelinek normalizes the tensors by their mean
+    susceptibility (trace 3) and PmagPy by their trace (trace 1): the angles
+    and F statistics do not depend on the scale, the eigenvalues and their
+    intervals are a third of his. Unlike
     dohext on sbar's sigma (the 'dispersion' of aniso_group_statistics,
     legacy aniso_magic), this uses the full covariance of the elements and
     shrinks as 1/sqrt(N). In simulations of groups of 6, 10 and 30 tensors
@@ -9470,8 +9507,12 @@ def aniso_mean_confidence(Ss):
     the two angles of V_i, the region is d^T Cv^-1 d <= 2 (N - 1) / (N - 2)
     F(2, N - 2), drawn as an ellipse whose semi-angles zeta >= eta lie along
     the eigenvectors of Cv (it need not be aligned with the other two
-    eigenvectors). e_ij is the half-width of the region of V_i toward V_j
-    (the same for V_j toward V_i).
+    eigenvectors), each the arctangent of the semi-axis in the tangent plane
+    (Jelinek 1978, eqs. 38-41). e_ij is the half-width of the region of V_i
+    toward V_j (the same for V_j toward V_i).
+
+    Eigenvalues: the variance of tau_i is e_i^T dS e_i's (eq. 34), and its
+    95% interval tau_i +- s(tau_i) t(N - 1) (eq. 35).
 
     F tests (Hotelling's one-sample test, F = (N - p) / (p (N - 1)) T^2):
     F, that the mean tensor is isotropic, on the five deviatoric
@@ -9489,7 +9530,11 @@ def aniso_mean_confidence(Ss):
     dict with dohext's keys (F, F_crit, F12, F23, F12_crit, v1_dec ...
     v3_inc, t1, t2, t3, e12, e23, e13), the ellipse of each eigenvector as
     sbootpars gives the bootstrap's (v1_zeta, v1_zeta_dec, v1_zeta_inc,
-    v1_eta, v1_eta_dec, v1_eta_inc ...), n, and ellipse 'mean'
+    v1_eta, v1_eta_dec, v1_eta_inc ...), the standard deviation of each
+    eigenvalue (t1_sigma, t2_sigma, t3_sigma) and its 95% confidence
+    interval (t1_95, t2_95, t3_95: (low, high)), n, and ellipse 'mean'.
+    The critical values are the quantiles of the F and t distributions
+    (scipy.stats), not fcalc's table, which stops at 200 degrees of freedom.
 
     Raises
     ------
@@ -9499,6 +9544,7 @@ def aniso_mean_confidence(Ss):
     N = len(Ss)
     if N < 3:
         raise ValueError('a confidence region of the mean needs at least three tensors')
+    from scipy import stats
     mean = Ss.mean(axis=0)
     A = np.array([[mean[0], mean[3], mean[5]], [mean[3], mean[1], mean[4]], [mean[5], mean[4], mean[2]]])
     evalues, evectors = np.linalg.eigh(A)
@@ -9506,12 +9552,20 @@ def aniso_mean_confidence(Ss):
     lam, E = evalues[order], evectors[:, order]
     E = E * np.where(E[2] < 0, -1., 1.)        # each eigenvector in the lower hemisphere, as dohext's
     C = np.cov(Ss.T) / N
-    crit = 2. * (N - 1.) / (N - 2.) * fcalc(2, N - 2)
-    hpars = {'n': int(N), 'ellipse': 'mean', 'F12_crit': '%s' % fcalc(2, N - 2)}
+    f2 = float(stats.f.ppf(0.95, 2, N - 2))
+    crit = 2. * (N - 1.) / (N - 2.) * f2
+    t_crit = float(stats.t.ppf(0.975, N - 1))
+    hpars = {'n': int(N), 'ellipse': 'mean', 'F12_crit': '%s' % round(f2, 4)}
+    trace = abs(lam.sum())
     for i in range(3):
         dec, inc = cart2dir(E[:, i])[:2]
         hpars['v{}_dec'.format(i + 1)], hpars['v{}_inc'.format(i + 1)] = float(dec), float(inc)
-        hpars['t{}'.format(i + 1)] = float(lam[i] / abs(lam.sum()))
+        tau = float(lam[i] / trace)
+        g = _aniso_gradient(E[:, i], E[:, i])
+        sigma = float(np.sqrt(max(float(g @ C @ g), 0.))) / trace
+        hpars['t{}'.format(i + 1)] = tau
+        hpars['t{}_sigma'.format(i + 1)] = sigma
+        hpars['t{}_95'.format(i + 1)] = (tau - t_crit * sigma, tau + t_crit * sigma)
 
     def semi_angle(variance):
         return float(np.degrees(np.arctan(np.sqrt(crit * max(variance, 0.))))) if np.isfinite(variance) else 90.
@@ -9686,18 +9740,116 @@ def aniso_bootstrap_ellipses(hpars, bpars):
     return out
 
 
-def aniso_eigenparameter_cell(tau, dec, inc):
-    """An aniso_v1 / aniso_v2 / aniso_v3 cell: tau:dec:inc"""
-    return '{:.6f}:{:.1f}:{:.1f}'.format(tau, dec, inc)
+#: the confidence-ellipse type of an aniso_v cell: two semi-angles, each with its direction (MagIC's
+#: upgrade of the data model 2.5 anisotropy_v*_eta_* and anisotropy_v*_zeta_* columns)
+ANISO_V_ELLIPSE = 'eta/zeta'
 
 
-def aniso_mean_record(stats, aniso_type, coordinates, specimens=None):
+def aniso_axis_ellipses(pars):
+    """
+    The confidence ellipse about each eigenvector as two semi-angles with
+    their directions.
+
+    Parameters
+    ----------
+    pars : dohext's dictionary (an ellipse about V_i with the semi-angles
+        e_ij toward the other two eigenvectors), or one that gives v1_zeta,
+        v1_zeta_dec ... v3_eta_inc (aniso_mean_confidence, sbootpars)
+
+    Returns
+    -------
+    {'v1': (eta, eta_dec, eta_inc, zeta, zeta_dec, zeta_inc), 'v2': ..., 'v3': ...}
+    in degrees; for dohext's, eta is the semi-angle toward the other
+    eigenvector of lower index and zeta toward the higher (V1: e12 toward V2,
+    e13 toward V3; V2: e12 toward V1, e23 toward V3; V3: e13 toward V1, e23
+    toward V2), the order of the site means ipmag.aniso_magic wrote to MagIC
+    """
+    out = {}
+    if 'v1_zeta' in pars:
+        for v in ('v1', 'v2', 'v3'):
+            out[v] = tuple(float(np.real(pars['{}_{}'.format(v, k)]))
+                           for k in ('eta', 'eta_dec', 'eta_inc', 'zeta', 'zeta_dec', 'zeta_inc'))
+        return out
+    pairs = {'v1': (('e12', 'v2'), ('e13', 'v3')), 'v2': (('e12', 'v1'), ('e23', 'v3')),
+             'v3': (('e13', 'v1'), ('e23', 'v2'))}
+    for v, ((eta, eta_axis), (zeta, zeta_axis)) in pairs.items():
+        out[v] = tuple(float(np.real(x)) for x in (pars[eta], pars[eta_axis + '_dec'], pars[eta_axis + '_inc'],
+                                                   pars[zeta], pars[zeta_axis + '_dec'], pars[zeta_axis + '_inc']))
+    return out
+
+
+def aniso_eigenparameter_cell(tau, dec, inc, ellipse=None):
+    """
+    An aniso_v1 / aniso_v2 / aniso_v3 cell: tau:dec:inc, and with an
+    ellipse (aniso_axis_ellipses' tuple for the axis) the MagIC data model 3
+    form tau:dec:inc:eta/zeta:eta_dec:eta_inc:eta:zeta_dec:zeta_inc:zeta
+    """
+    cell = '{:.6f}:{:.1f}:{:.1f}'.format(tau, dec, inc)
+    if ellipse is None:
+        return cell
+    eta, eta_dec, eta_inc, zeta, zeta_dec, zeta_inc = (float(x) for x in ellipse)
+    return cell + ':{}:{:.1f}:{:.1f}:{:.2f}:{:.1f}:{:.1f}:{:.2f}'.format(
+        ANISO_V_ELLIPSE, eta_dec % 360., eta_inc, eta, zeta_dec % 360., zeta_inc, zeta)
+
+
+def aniso_parse_v(cell):
+    """
+    An aniso_v1 / aniso_v2 / aniso_v3 cell as numbers.
+
+    Parameters
+    ----------
+    cell : tau:dec:inc, optionally followed by a confidence ellipse in the
+        data model 3 form (ellipse type, then eta_dec:eta_inc:eta and
+        zeta_dec:zeta_inc:zeta), or in the form PmagPy's k15 converter
+        writes (dec:inc:semi-angle of the two other axes, without a type)
+
+    Returns
+    -------
+    dict with tau, dec, inc and ellipse: None, or {'type', 'eta', 'eta_dec',
+    'eta_inc', 'zeta', 'zeta_dec', 'zeta_inc'} (NaN where a value is blank)
+
+    Raises
+    ------
+    ValueError when the cell does not start with three numbers
+    """
+    if not isinstance(cell, str) or _is_blank(cell):
+        raise ValueError('an aniso_v cell holds tau:dec:inc, got {!r}'.format(cell))
+    parts = [p.strip() for p in cell.split(':')]
+
+    def number(text):
+        try:
+            return float(text)
+        except ValueError:
+            return np.nan
+
+    try:
+        tau, dec, inc = (float(p) for p in parts[:3])
+    except ValueError:
+        raise ValueError('an aniso_v cell starts with tau:dec:inc, got {!r}'.format(cell)) from None
+    out = {'tau': tau, 'dec': dec, 'inc': inc, 'ellipse': None}
+    rest = parts[3:]
+    if len(rest) == 7 and np.isnan(number(rest[0])):
+        values = [number(p) for p in rest[1:]]
+        out['ellipse'] = {'type': rest[0], 'eta_dec': values[0], 'eta_inc': values[1], 'eta': values[2],
+                          'zeta_dec': values[3], 'zeta_inc': values[4], 'zeta': values[5]}
+    elif len(rest) == 6:
+        values = [number(p) for p in rest]
+        out['ellipse'] = {'type': 'k15', 'eta_dec': values[0], 'eta_inc': values[1], 'eta': values[2],
+                          'zeta_dec': values[3], 'zeta_inc': values[4], 'zeta': values[5]}
+    return out
+
+
+def aniso_mean_record(stats, aniso_type, coordinates, specimens=None, samples=None):
     """
     The MagIC sites or samples columns of a group's mean tensor.
 
-    The tables have no column for the mean tensor itself, the number of
-    specimens or the bootstrap parameters, so those go into description as
-    'text | {json}' (the convention of the rock-magnetic writers).
+    The eigenvectors go to aniso_v1 ... aniso_v3 with their 95% confidence
+    ellipses in the data model 3 form (aniso_eigenparameter_cell): the Hext
+    statistics' ellipses when the statistics have them, else the
+    bootstrap's. The tables have no column for the mean tensor itself, the
+    eigenvalue intervals or a second set of ellipses, so those go into
+    description as 'text | {json}' (the convention of the rock-magnetic
+    writers).
 
     Parameters
     ----------
@@ -9705,31 +9857,49 @@ def aniso_mean_record(stats, aniso_type, coordinates, specimens=None):
     aniso_type : AMS, AARM, ATRM ...
     coordinates : 's', 'g' or 't', the frame of the tensors
     specimens : names of the specimens in the mean, for the specimens column
+    samples : names of their samples, for a site's aniso_n_samples (leave
+        None for a sample mean: the samples table has no such column)
 
     Returns
     -------
     dict: aniso_type, aniso_tilt_correction, aniso_v1 ... aniso_v3 of the
-    mean tensor, the shape parameters, with Hext statistics aniso_ftest,
-    aniso_ftest12, aniso_ftest23, aniso_ftest_quality ('g' when F exceeds its
-    critical value; left out when a test is not defined, as F for fewer than
-    six tensors with the confidence of the mean), method_codes (the
-    protocol, AE-H for Hext, AE-BS or AE-BS-P for a bootstrap), description
-    and specimens. MagIC has one code for Hext statistics, so which ellipse
-    they are (stats' hext 'ellipse': 'mean' or 'dispersion') is written in
-    the description, in words and as hext.ellipse of its JSON
+    mean tensor, the shape parameters, aniso_n_specimens (and
+    aniso_n_samples), with Hext statistics aniso_ftest, aniso_ftest12,
+    aniso_ftest23, aniso_ftest_quality ('g' when F exceeds its critical
+    value; left out when a test is not defined, as F for fewer than six
+    tensors with the confidence of the mean), method_codes (the protocol,
+    AE-H for Hext, AE-BS or AE-BS-P for a bootstrap), description and
+    specimens. MagIC has one code for Hext statistics, so which they are
+    (stats' hext 'ellipse': 'mean', Jelinek's (1978) confidence of the mean,
+    or 'dispersion') is written in the description, in words and as
+    hext.ellipse of its JSON, as is which ellipses the aniso_v cells hold
+    (aniso_v_ellipses: 'hext' or 'bootstrap')
     """
     import json
     record = {'aniso_type': aniso_type, 'aniso_tilt_correction': ANISO_COORDINATES[coordinates]}
+    h = stats.get('hext')
+    b = stats.get('bootstrap')
+    if h is not None:
+        ellipses, cells_from = aniso_axis_ellipses(h), 'hext'
+    elif b is not None:
+        ellipses, cells_from = aniso_axis_ellipses(b['params']), 'bootstrap'
+    else:
+        ellipses, cells_from = {}, None
     for i in (1, 2, 3):
         record['aniso_v{}'.format(i)] = aniso_eigenparameter_cell(stats['tau{}'.format(i)], stats['v{}_dec'.format(i)],
-                                                                  stats['v{}_inc'.format(i)])
+                                                                  stats['v{}_inc'.format(i)],
+                                                                  ellipses.get('v{}'.format(i)))
     record.update({key: round(float(stats[key]), 6) for key in ANISO_SHAPE_COLUMNS})
+    record['aniso_n_specimens'] = int(stats['n'])
+    if samples is not None:
+        record['aniso_n_samples'] = len(set(str(name) for name in samples if not _is_blank(name)))
     codes = [ANISO_TYPE_METHOD_CODES[aniso_type]] if aniso_type in ANISO_TYPE_METHOD_CODES else ['LP-AN']
     detail = {'s': [round(float(x), 8) for x in stats['s']], 'n_specimens': int(stats['n'])}
     for key in ('nf', 'sigma'):
         if key in stats:
             detail[key] = round(float(stats[key]), 8) if key == 'sigma' else int(stats[key])
-    h = stats.get('hext')
+    if cells_from is not None:
+        detail['aniso_v_ellipses'] = cells_from
     text = 'mean {} tensor of {} specimens'.format(aniso_type, stats['n'])
     if stats.get('mixed_signs'):
         text += ('; {} of them diamagnetic, averaged with the others, each normalized by the absolute value of '
@@ -9753,12 +9923,14 @@ def aniso_mean_record(stats, aniso_type, coordinates, specimens=None):
                           'F12': number(h['F12'], 4), 'F23': number(h['F23'], 4),
                           'F12_crit': number(h['F12_crit'], 4),
                           'e12': number(h['e12'], 2), 'e13': number(h['e13'], 2), 'e23': number(h['e23'], 2)}
+        if 't1_95' in h:
+            detail['hext'].update({'tau{}_95'.format(i): [round(float(x), 6) for x in h['t{}_95'.format(i)]]
+                                   for i in (1, 2, 3)})
         if 'v1_zeta' in h:
             detail['hext'].update({'{}_{}'.format(v, k): number(h['{}_{}'.format(v, k)], 2 if k in ('zeta', 'eta')
                                                                  else 1)
                                    for v in ('v1', 'v2', 'v3')
                                    for k in ('zeta', 'zeta_dec', 'zeta_inc', 'eta', 'eta_dec', 'eta_inc')})
-    b = stats.get('bootstrap')
     if b is not None:
         codes.append('AE-BS-P' if b['parametric'] else 'AE-BS')
         p = b['params']
@@ -9768,6 +9940,8 @@ def aniso_mean_record(stats, aniso_type, coordinates, specimens=None):
                                   for v in ('v1', 'v2', 'v3') for k in ('zeta', 'eta')},
                                **{'tau{}_95'.format(i): [round(x, 6) for x in bounds['tau{}'.format(i)]]
                                   for i in (1, 2, 3)}}
+    if cells_from is not None:
+        text += '; aniso_v1-3 hold the {} ellipses'.format('Hext' if cells_from == 'hext' else 'bootstrap 95%')
     record['method_codes'] = ':'.join(codes)
     record['description'] = '{} | {}'.format(text, json.dumps(detail))
     if specimens is not None:
@@ -10010,6 +10184,10 @@ def aniso_tensor_record(fit, aniso_type, unit='Normalized by trace'):
     """
     The specimens table columns of one specimen's tensor (aniso_specimen_tensor).
 
+    With Hext statistics, aniso_v1 ... aniso_v3 carry the 95% confidence
+    ellipse of each eigenvector in the data model 3 form
+    (aniso_eigenparameter_cell, aniso_axis_ellipses).
+
     aniso_s holds the tensor normalized by the absolute value of its trace,
     so aniso_s_unit is 'Normalized by trace'; aniso_s_mean, a third of the
     trace before normalization, is in the units of the measurements (SI or
@@ -10044,15 +10222,17 @@ def aniso_tensor_record(fit, aniso_type, unit='Normalized by trace'):
         record['aniso_s_sigma'] = np.nan
     else:
         record['aniso_s_sigma'] = round(sigma, 8) if normalized else float('{:.6e}'.format(sigma))
+    h = fit.get('hext')
+    ellipses = aniso_axis_ellipses(h) if h is not None else {}
     for i in (1, 2, 3):
         tau = fit['tau{}'.format(i)] * scale
-        record['aniso_v{}'.format(i)] = (aniso_eigenparameter_cell(tau, fit['v{}_dec'.format(i)],
-                                                                   fit['v{}_inc'.format(i)]) if normalized
-                                         else '{:.6e}:{:.1f}:{:.1f}'.format(tau, fit['v{}_dec'.format(i)],
-                                                                            fit['v{}_inc'.format(i)]))
+        cell = aniso_eigenparameter_cell(tau, fit['v{}_dec'.format(i)], fit['v{}_inc'.format(i)],
+                                         ellipses.get('v{}'.format(i)))
+        if not normalized:
+            cell = '{:.6e}'.format(tau) + cell[cell.index(':'):]
+        record['aniso_v{}'.format(i)] = cell
     record.update({key: round(float(fit[key]), 6) for key in ANISO_SHAPE_COLUMNS})
     codes = [ANISO_TYPE_METHOD_CODES.get(aniso_type, 'LP-AN')]
-    h = fit.get('hext')
     if h is not None:
         record.update({'aniso_ftest': round(float(h['F']), 4), 'aniso_ftest12': round(float(h['F12']), 4),
                        'aniso_ftest23': round(float(h['F23']), 4),

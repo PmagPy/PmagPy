@@ -2261,6 +2261,199 @@ def aniso_mean_net(stats: Optional[dict], size: int = TENSOR_NET_SIZE, show_hext
     return fig
 
 
+#: the ellipses drawn about a group's mean axes, by pmag.aniso_group_statistics' hext_ellipse
+ANISO_ELLIPSE_LABELS = {"mean": "Jelinek 95% (mean)", "dispersion": "Hext dispersion", None: "Hext 95%"}
+#: specimens left out of a mean: drawn hollow, in this grey
+EXCLUDED_COLOR = "#9aa3ad"
+
+
+def _legend_glyph(fig, marker, color, size, line_color=None, line_width=1.0, fill=True):
+    """A renderer with one point off the plot (NaN), for a legend entry that describes glyphs drawn elsewhere."""
+    return fig.scatter([np.nan], [np.nan], marker=marker, size=size, fill_color=color if fill else None,
+                       line_color=line_color or color, line_width=line_width)
+
+
+def aniso_net(tensors: pd.DataFrame, stats: Optional[dict] = None, size: int = TENSOR_NET_SIZE,
+              show_hext: bool = True, show_bootstrap: bool = True, cloud: bool = False,
+              comparison: Optional[tuple] = None, excluded: Sequence[str] = (), legend: bool = True,
+              title: str = ""):
+    """The specimens' eigenvectors and their group's mean axes with confidence ellipses on one net.
+
+    The look of Anisoft and of ``ipmag.plot_aniso``: V1 red squares, V2 blue
+    triangles, V3 black circles; each specimen's axes small, the mean
+    tensor's large with a white edge, and the 95% ellipses about the mean
+    axes in the colour of their axis (solid for the Hext or Jelinek ellipses,
+    dashed for the bootstrap's). Axes are lines, so every axis and every part
+    of an ellipse is drawn in the lower hemisphere: the part of an ellipse
+    that crosses the primitive continues from the antipodal point on the
+    other side of the net (``pmag.doflip``).
+
+    Args:
+        tensors: ``pmag.aniso_tensor_table`` rows (the specimens to draw).
+        stats: ``pmag.aniso_group_statistics``'s result (or one specimen's
+            eigenparameters with its ``hext``), or None for the specimens alone.
+        show_hext, show_bootstrap: draw the ellipses the statistics contain.
+        cloud: also scatter the bootstrap eigenvectors.
+        comparison: a ``(dec, inc)`` direction to mark, a green star.
+        excluded: specimens left out of the mean, drawn hollow and grey.
+        legend: a one-line legend above the net.
+    """
+    fig = net_figure(title, size, tools="pan,wheel_zoom,reset,save")
+    items = []
+    if len(tensors):
+        left_out = tensors["specimen"].astype(str).isin([str(e) for e in excluded]).to_numpy()
+        for key, marker, color, label in TENSOR_AXES:
+            x, y = axes_xy(tensors[f"{key}_dec"], tensors[f"{key}_inc"])
+            src = ColumnDataSource(dict(x=x, y=y, specimen=tensors["specimen"].astype(str),
+                                        dec=tensors[f"{key}_dec"], inc=np.abs(tensors[f"{key}_inc"]),
+                                        tau=tensors[f"tau{key[1]}"],
+                                        fill=np.where(left_out, "white", color),
+                                        line=np.where(left_out, EXCLUDED_COLOR, color)))
+            r = fig.scatter("x", "y", source=src, marker=marker, size=7, fill_color="fill", line_color="line",
+                            fill_alpha=0.6, line_alpha=0.9)
+            items.append(LegendItem(label=label, renderers=[_legend_glyph(fig, marker, color, 9)]))
+            fig.add_tools(HoverTool(renderers=[r], tooltips=[("specimen", "@specimen"),
+                                                             (label, "@dec{0.0} / @inc{0.0}"), ("τ", "@tau{0.0000}")]))
+    if stats is not None:
+        hpars = stats.get("hext")
+        boot = stats.get("bootstrap")
+        colors = {a[0]: a[2] for a in TENSOR_AXES}
+        if cloud and boot is not None:
+            vectors = boot["vectors"]
+            for i, (key, marker, color, label) in enumerate(TENSOR_AXES):
+                x, y = axes_xy(vectors[:, i, 0], vectors[:, i, 1])
+                fig.scatter(x, y, marker=marker, size=3, color=color, alpha=0.12, line_color=None)
+        drawn_hext = drawn_boot = False
+        if show_hext and hpars is not None:
+            for key, ell in pmag.aniso_hext_ellipses(hpars).items():
+                xs, ys = _ellipse_segments(ell)
+                fig.multi_line(xs, ys, color=colors[key], line_width=1.8)
+            drawn_hext = True
+        if show_bootstrap and boot is not None and hpars is not None:
+            for key, ell in pmag.aniso_bootstrap_ellipses(hpars, boot["params"]).items():
+                xs, ys = _ellipse_segments(ell)
+                fig.multi_line(xs, ys, color=colors[key], line_width=1.6, line_dash="dashed")
+            drawn_boot = True
+        for key, marker, color, label in TENSOR_AXES:
+            x, y = axes_xy([stats[f"{key}_dec"]], [stats[f"{key}_inc"]])
+            src = ColumnDataSource(dict(x=x, y=y, dec=[stats[f"{key}_dec"]], inc=[abs(stats[f"{key}_inc"])],
+                                        tau=[stats[f"tau{key[1]}"]]))
+            r = fig.scatter("x", "y", source=src, marker=marker, size=15, color=color, line_color="white",
+                            line_width=1.6)
+            fig.add_tools(HoverTool(renderers=[r], tooltips=[(f"mean {label}", "@dec{0.0} / @inc{0.0}"),
+                                                             ("τ", "@tau{0.0000}")]))
+        mean_label = "mean" if stats.get("n", 1) > 1 else "tensor"
+        items.append(LegendItem(label=mean_label + " (large)", renderers=[_legend_glyph(fig, "square", "#6b7280", 12)]))
+        if drawn_hext:
+            label = ANISO_ELLIPSE_LABELS.get(hpars.get("ellipse"), "Hext 95%")
+            if stats.get("n", 1) == 1:
+                label = "Hext 95% (this specimen)"
+            items.append(LegendItem(label=label, renderers=[fig.line([np.nan, np.nan], [np.nan, np.nan],
+                                                                     color="#6b7280", line_width=1.8)]))
+        if drawn_boot:
+            items.append(LegendItem(label="bootstrap 95%", renderers=[fig.line([np.nan, np.nan], [np.nan, np.nan],
+                                                                               color="#6b7280", line_width=1.6,
+                                                                               line_dash="dashed")]))
+        if len(excluded):
+            items.append(LegendItem(label="left out", renderers=[_legend_glyph(fig, "circle", EXCLUDED_COLOR, 7,
+                                                                                fill=False)]))
+    if comparison is not None:
+        x, y = axes_xy([comparison[0]], [comparison[1]])
+        r = fig.scatter(x, y, marker="star", size=16, color=COMPARISON_COLOR, line_color="white")
+        items.append(LegendItem(label="comparison", renderers=[r]))
+    if legend and items:
+        fig.add_layout(Legend(items=items, orientation="horizontal", label_text_font_size="8.5pt", glyph_width=30,
+                              glyph_height=30, spacing=6, padding=2, margin=0, border_line_color=None,
+                              background_fill_alpha=0, label_standoff=3), "above")
+    return fig
+
+
+#: the shape diagrams of a group's tensors: key -> (x column, y column, x label, y label, title)
+ANISO_SHAPE_DIAGRAMS = {
+    "jelinek": ("aniso_pp", "aniso_t", "P′", "T", "P′–T (Jelinek)"),
+    "flinn": ("aniso_f", "aniso_l", "F = τ₂/τ₃", "L = τ₁/τ₂", "F–L (Flinn)"),
+    "ramsay": ("aniso_ff", "aniso_ll", "ln F", "ln L", "ln F–ln L (Ramsay)"),
+    "pt": ("aniso_p", "aniso_t", "P = τ₁/τ₃", "T", "P–T"),
+    "pj_u": ("aniso_pp", "U", "P′", "U", "P′–U"),
+    "km_pj": ("aniso_s_mean", "aniso_pp", "Km", "P′", "Km–P′"),
+    "km_t": ("aniso_s_mean", "aniso_t", "Km", "T", "Km–T"),
+}
+
+
+def aniso_shape_values(tensors: pd.DataFrame, mean: Optional[dict], kind: str) -> tuple:
+    """The x and y of a shape diagram (``ANISO_SHAPE_DIAGRAMS``) for the specimens and for the mean.
+
+    The mean tensor gives its own shape parameters; its Km, which a tensor
+    normalized by its trace does not have, is the mean of the specimens'.
+
+    Returns:
+        (x, y) arrays of the specimens and (x, y) of the mean, or None
+    """
+    xcol, ycol = ANISO_SHAPE_DIAGRAMS[kind][:2]
+    x = pd.to_numeric(tensors[xcol], errors="coerce").to_numpy(float) if xcol in tensors else np.full(len(tensors), np.nan)
+    y = pd.to_numeric(tensors[ycol], errors="coerce").to_numpy(float) if ycol in tensors else np.full(len(tensors), np.nan)
+    point = None
+    if mean is not None:
+        mx = mean.get(xcol, np.nanmean(x) if np.isfinite(x).any() else np.nan)
+        my = mean.get(ycol, np.nanmean(y) if np.isfinite(y).any() else np.nan)
+        point = (float(mx), float(my))
+    return (x, y), point
+
+
+def aniso_shape_plot(tensors: pd.DataFrame, mean: Optional[dict] = None, kind: str = "jelinek", width: int = 420,
+                     height: int = 360, excluded: Sequence[str] = (), legend: bool = True):
+    """A shape diagram of a ``pmag.aniso_tensor_table`` with the group's mean tensor
+    (``ANISO_SHAPE_DIAGRAMS``: P′–T, Flinn, Ramsay, P–T, P′–U, Km–P′, Km–T).
+
+    Km is on a logarithmic axis. Specimens left out of the mean (``excluded``)
+    are drawn hollow."""
+    xcol, ycol, x_label, y_label, title = ANISO_SHAPE_DIAGRAMS[kind]
+    log_x = xcol == "aniso_s_mean"
+    (x, y), point = aniso_shape_values(tensors, mean, kind)
+    if log_x:
+        x = np.where(x > 0, x, np.nan)
+    fig = figure(width=width, height=height, tools="pan,wheel_zoom,box_zoom,reset,save", x_axis_label=x_label,
+                 y_axis_label=y_label, title=title, x_axis_type="log" if log_x else "linear")
+    style_figure(fig)
+    fig.title.text_font_size = "10pt"
+    if len(tensors):
+        left_out = tensors["specimen"].astype(str).isin([str(e) for e in excluded]).to_numpy()
+        src = ColumnDataSource(dict(x=x, y=y, specimen=tensors["specimen"].astype(str),
+                                    fill=np.where(left_out, "white", "#8c8c8c")))
+        r = fig.scatter("x", "y", source=src, marker="circle", size=7, fill_color="fill", line_color="#2b2b2b",
+                        alpha=0.85)
+        fig.add_tools(HoverTool(renderers=[r], tooltips=[("specimen", "@specimen"), (x_label, "@x{0.000}"),
+                                                         (y_label, "@y{0.000}")]))
+    finite = np.isfinite(x) & np.isfinite(y)
+    if kind in ("jelinek", "pt"):
+        fig.add_layout(Span(location=0, dimension="width", line_color="#9aa1ab", line_dash="dotted"))
+        fig.y_range.start, fig.y_range.end = -1.05, 1.05
+        if finite.any():
+            fig.x_range.start = 1.0
+    elif kind == "pj_u":
+        fig.add_layout(Span(location=0, dimension="width", line_color="#9aa1ab", line_dash="dotted"))
+        fig.y_range.start, fig.y_range.end = -1.05, 1.05
+    elif kind == "km_t":
+        fig.add_layout(Span(location=0, dimension="width", line_color="#9aa1ab", line_dash="dotted"))
+        fig.y_range.start, fig.y_range.end = -1.05, 1.05
+    elif kind in ("flinn", "ramsay") and finite.any():
+        low = 1.0 if kind == "flinn" else 0.0
+        top = float(max(np.nanmax(x[finite]), np.nanmax(y[finite]), low + 1e-3)) * 1.02 + (0.002 if kind == "ramsay" else 0)
+        fig.line([low, top], [low, top], color="#9aa1ab", line_dash="dotted")
+        fig.x_range.start = fig.y_range.start = low
+    if point is not None and np.isfinite(point[0]) and np.isfinite(point[1]):
+        r = fig.scatter([point[0]], [point[1]], marker="diamond", size=15, color="#e76f51", line_color="white",
+                        line_width=1.2)
+        if legend:
+            # above the frame: inside it the legend covered the mean itself (P′ near 1, T near ±1)
+            key = _legend_glyph(fig, "diamond", "#e76f51", 15)
+            fig.add_layout(Legend(items=[LegendItem(label="mean tensor", renderers=[key])], location="top_right",
+                                  orientation="horizontal", label_text_font_size="8pt", padding=0, margin=0,
+                                  spacing=0, glyph_width=30, glyph_height=26, border_line_color=None,
+                                  background_fill_alpha=0), "above")
+    return fig
+
+
 def aniso_eigenvalue_cdf(taus: np.ndarray, bounds: Optional[dict] = None, width: int = 420, height: int = 300):
     """Cumulative distributions of bootstrapped eigenvalues (``pmag.aniso_group_statistics``'s
     ``bootstrap['taus']``), with ``pmag.aniso_bootstrap_eigenvalue_bounds`` as dashed vertical lines."""
@@ -2278,59 +2471,299 @@ def aniso_eigenvalue_cdf(taus: np.ndarray, bounds: Optional[dict] = None, width:
             for edge in bounds[f"tau{i + 1}"]:
                 fig.add_layout(Span(location=edge, dimension="height", line_color=color, line_dash="dashed",
                                     line_width=1))
-    fig.legend.location = "bottom_right"
-    fig.legend.label_text_font_size = "8pt"
-    fig.legend.background_fill_alpha = 0.7
-    return fig
-
-
-def _shape_figure(tensors, mean, xcol, ycol, x_label, y_label, title, width, height):
-    fig = figure(width=width, height=height, tools="pan,wheel_zoom,box_zoom,reset,save", x_axis_label=x_label,
-                 y_axis_label=y_label, title=title)
-    style_figure(fig)
-    fig.title.text_font_size = "10pt"
-    if len(tensors):
-        src = ColumnDataSource(dict(x=tensors[xcol], y=tensors[ycol], specimen=tensors["specimen"].astype(str)))
-        r = fig.scatter("x", "y", source=src, marker="circle", size=8, color="#8c8c8c", line_color="#2b2b2b",
-                        alpha=0.85)
-        fig.add_tools(HoverTool(renderers=[r], tooltips=[("specimen", "@specimen"), (x_label, "@x{0.000}"),
-                                                         (y_label, "@y{0.000}")]))
-    if mean is not None:
-        fig.scatter([mean[xcol]], [mean[ycol]], marker="diamond", size=14, color="#e76f51", line_color="white",
-                    legend_label="mean tensor")
-        # under the frame, not inside it: in a corner it covered the mean itself (P′ near 1, T near ±1)
-        legend = fig.legend[0]
-        fig.legend.label_text_font_size = "8pt"
-        fig.legend.orientation = "horizontal"
-        fig.legend.border_line_color = None
-        fig.legend.margin = 0
-        fig.legend.padding = 2
-        fig.center = [c for c in fig.center if c is not legend]
-        fig.add_layout(legend, "below")
+    # above the frame: inside it the legend lay over the τ1 curve
+    legend = fig.legend[0]
+    legend.orientation = "horizontal"
+    legend.label_text_font_size = "8pt"
+    legend.border_line_color = None
+    legend.margin = legend.padding = 0
+    legend.location = "top_right"
+    fig.center = [c for c in fig.center if c is not legend]
+    fig.add_layout(legend, "above")
     return fig
 
 
 def jelinek_plot(tensors: pd.DataFrame, mean: Optional[dict] = None, width: int = 420, height: int = 360):
     """Jelinek (1981) plot of a ``pmag.aniso_tensor_table``: shape factor T against corrected
     anisotropy degree P′ (oblate above T = 0), with the mean tensor's (``aniso_group_statistics``)."""
-    fig = _shape_figure(tensors, mean, "aniso_pp", "aniso_t", "P′", "T", "Jelinek plot", width, height)
-    fig.add_layout(Span(location=0, dimension="width", line_color="#9aa1ab", line_dash="dotted"))
-    fig.y_range.start, fig.y_range.end = -1.05, 1.05
-    if len(tensors):
-        fig.x_range.start = 1.0
-    return fig
+    return aniso_shape_plot(tensors, mean, "jelinek", width, height)
 
 
 def flinn_plot(tensors: pd.DataFrame, mean: Optional[dict] = None, width: int = 420, height: int = 360):
     """Flinn diagram of a ``pmag.aniso_tensor_table``: lineation L = τ1/τ2 against foliation
     F = τ2/τ3; the diagonal separates prolate from oblate."""
-    fig = _shape_figure(tensors, mean, "aniso_f", "aniso_l", "F = τ₂/τ₃", "L = τ₁/τ₂", "Flinn diagram",
-                        width, height)
+    return aniso_shape_plot(tensors, mean, "flinn", width, height)
+
+# ---------------------------------------------------------------------------
+# Anisotropy: figures for publication (matplotlib)
+# ---------------------------------------------------------------------------
+#: the panels an anisotropy figure can hold: the net, the shape diagrams of ANISO_SHAPE_DIAGRAMS, and the
+#: bootstrap eigenvalue distributions
+ANISO_FIGURE_PANELS = {"net": "equal-area net", **{k: v[4] for k, v in ANISO_SHAPE_DIAGRAMS.items()},
+                       "cdf": "bootstrap τ distributions"}
+#: how the panels of an anisotropy figure are arranged
+ANISO_FIGURE_LAYOUTS = ("beside", "row", "grid")
+#: journal figure widths in millimetres
+JOURNAL_WIDTHS_MM = {"single column": 84, "1.5 column": 129, "double column": 174}
+#: axis labels of the shape diagrams in a figure (mathtext)
+_PUB_SHAPE_LABELS = {"aniso_pp": r"$P'$", "aniso_t": r"$T$", "aniso_p": r"$P = \tau_1/\tau_3$",
+                     "aniso_f": r"$F = \tau_2/\tau_3$", "aniso_l": r"$L = \tau_1/\tau_2$", "aniso_ff": r"$\ln F$",
+                     "aniso_ll": r"$\ln L$", "U": r"$U$", "aniso_s_mean": r"$K_m$"}
+_PUB_AXIS_STYLE = {"v1": ("s", TENSOR_AXES[0][2]), "v2": ("^", TENSOR_AXES[1][2]), "v3": ("o", TENSOR_AXES[2][2])}
+
+
+def _pub_rc():
+    """matplotlib settings of the anisotropy figures: sans-serif 7-8 pt, thin lines, fonts kept as text."""
+    return {"font.family": "sans-serif", "font.sans-serif": ["Helvetica", "Arial", "DejaVu Sans"],
+            "font.size": 8, "axes.linewidth": 0.7, "xtick.major.width": 0.6, "ytick.major.width": 0.6,
+            "xtick.major.size": 3, "ytick.major.size": 3, "xtick.labelsize": 7, "ytick.labelsize": 7,
+            "axes.labelsize": 8, "legend.fontsize": 7, "pdf.fonttype": 42, "svg.fonttype": "none",
+            "mathtext.default": "regular"}
+
+
+def _pub_net(ax, ticks: bool = True):
+    """An equal-area net: the primitive, crosses every 10° along the N–S and E–W diameters, N."""
+    theta = np.linspace(0, 2 * np.pi, 361)
+    ax.plot(np.cos(theta), np.sin(theta), color=NET_COLOR, lw=0.8, zorder=1)
+    if ticks:
+        xy = np.array([pmag.dimap(d, i) for d, i in NET_TICKS])
+        ax.plot(xy[:, 0], xy[:, 1], "+", color=NET_COLOR, ms=3.5, mew=0.5, zorder=1)
+        ax.plot([0], [0], "+", color=NET_COLOR, ms=3.5, mew=0.5, zorder=1)
+    ax.text(0, 1.03, "N", ha="center", va="bottom", fontsize=8)
+    ax.set_xlim(-1.08, 1.08)
+    ax.set_ylim(-1.08, 1.12)
+    ax.set_aspect("equal")
+    ax.axis("off")
+
+
+def aniso_net_axes(ax, tensors: pd.DataFrame, stats: Optional[dict] = None, show_hext: bool = True,
+                   show_bootstrap: bool = True, comparison: Optional[tuple] = None, excluded: Sequence[str] = (),
+                   legend: bool = True, title: Optional[str] = None):
+    """Draw :func:`aniso_net`'s net on a matplotlib axes: the specimens' axes small, the mean tensor's
+    large with a white edge, the ellipses in the colour of their axis (dashed: bootstrap), all in the lower
+    hemisphere (the part of an ellipse past the primitive continues from the antipode)."""
+    from matplotlib.lines import Line2D
+    _pub_net(ax)
     if len(tensors):
-        top = float(max(tensors["aniso_f"].max(), tensors["aniso_l"].max(), 1.0)) * 1.02
-        fig.line([1, top], [1, top], color="#9aa1ab", line_dash="dotted")
-        fig.x_range.start = fig.y_range.start = 1.0
+        left_out = tensors["specimen"].astype(str).isin([str(e) for e in excluded]).to_numpy()
+        for key, (marker, color) in _PUB_AXIS_STYLE.items():
+            x, y = axes_xy(tensors[f"{key}_dec"], tensors[f"{key}_inc"])
+            ax.scatter(x[~left_out], y[~left_out], marker=marker, s=13, c=color, alpha=0.75, linewidths=0,
+                       zorder=3)
+            if left_out.any():
+                ax.scatter(x[left_out], y[left_out], marker=marker, s=13, facecolors="none",
+                           edgecolors=EXCLUDED_COLOR, linewidths=0.7, zorder=3)
+    handles = [Line2D([], [], marker=m, color=c, ls="none", ms=4, alpha=0.8, label=f"V{k[1]}")
+               for k, (m, c) in _PUB_AXIS_STYLE.items()] if len(tensors) else []
+    if stats is not None:
+        hpars, boot = stats.get("hext"), stats.get("bootstrap")
+        if show_hext and hpars is not None:
+            for key, ell in pmag.aniso_hext_ellipses(hpars).items():
+                for xs, ys in zip(*_ellipse_segments(ell)):
+                    ax.plot(xs, ys, color=_PUB_AXIS_STYLE[key][1], lw=1.0, zorder=4)
+            label = ANISO_ELLIPSE_LABELS.get(hpars.get("ellipse"), "Hext 95%")
+            if stats.get("n", 1) == 1:
+                label = "Hext 95%"
+            handles.append(Line2D([], [], color=PUB_GREY, lw=1.0, label=label))
+        if show_bootstrap and boot is not None and hpars is not None:
+            for key, ell in pmag.aniso_bootstrap_ellipses(hpars, boot["params"]).items():
+                for xs, ys in zip(*_ellipse_segments(ell)):
+                    ax.plot(xs, ys, color=_PUB_AXIS_STYLE[key][1], lw=0.9, ls=(0, (3, 2)), zorder=4)
+            handles.append(Line2D([], [], color=PUB_GREY, lw=0.9, ls=(0, (3, 2)), label="bootstrap 95%"))
+        for key, (marker, color) in _PUB_AXIS_STYLE.items():
+            x, y = axes_xy([stats[f"{key}_dec"]], [stats[f"{key}_inc"]])
+            ax.scatter(x, y, marker=marker, s=62, c=color, edgecolors="white", linewidths=0.9, zorder=5)
+        handles.append(Line2D([], [], marker="s", color=PUB_GREY, mec="white", ls="none", ms=7,
+                              label="mean" if stats.get("n", 1) > 1 else "tensor"))
+    if len(excluded):
+        handles.append(Line2D([], [], marker="o", mfc="none", mec=EXCLUDED_COLOR, ls="none", ms=4, label="left out"))
+    if comparison is not None:
+        x, y = axes_xy([comparison[0]], [comparison[1]])
+        ax.scatter(x, y, marker="*", s=90, c=COMPARISON_COLOR, edgecolors="white", linewidths=0.6, zorder=6)
+        handles.append(Line2D([], [], marker="*", color=COMPARISON_COLOR, ls="none", ms=7, label="comparison"))
+    if legend and handles:
+        inches = ax.get_position().width * ax.figure.get_figwidth()
+        ncol = min(len(handles), 2 if inches < 2.4 else 3 if len(handles) > 4 else len(handles))
+        rows = int(np.ceil(len(handles) / ncol))
+        # matplotlib fills a legend column by column: put the handles in that order so that it reads by row
+        order = [handles[r * ncol + c] for c in range(ncol) for r in range(rows) if r * ncol + c < len(handles)]
+        ax.legend(handles=order, loc="upper center", bbox_to_anchor=(0.5, 0.0), ncol=ncol,
+                  frameon=False, handletextpad=0.3, columnspacing=1.2, borderaxespad=0.2, fontsize=6.5)
+    if title:
+        ax.set_title(title, fontsize=8, pad=10)
+    return ax
+
+
+def aniso_shape_axes(ax, tensors: pd.DataFrame, mean: Optional[dict] = None, kind: str = "jelinek",
+                     excluded: Sequence[str] = ()):
+    """Draw :func:`aniso_shape_plot`'s diagram on a matplotlib axes: the specimens grey (hollow when
+    left out of the mean), the mean tensor an orange diamond."""
+    xcol, ycol = ANISO_SHAPE_DIAGRAMS[kind][:2]
+    (x, y), point = aniso_shape_values(tensors, mean, kind)
+    if xcol == "aniso_s_mean":
+        x = np.where(x > 0, x, np.nan)
+        ax.set_xscale("log")
+    left_out = tensors["specimen"].astype(str).isin([str(e) for e in excluded]).to_numpy() if len(tensors) \
+        else np.zeros(0, bool)
+    ax.scatter(x[~left_out], y[~left_out], s=12, c="#8c8c8c", edgecolors=PUB_EDGE, linewidths=0.4, zorder=3)
+    if left_out.any():
+        ax.scatter(x[left_out], y[left_out], s=12, facecolors="none", edgecolors=PUB_EDGE, linewidths=0.5, zorder=3)
+    finite = np.isfinite(x) & np.isfinite(y)
+    if kind in ("jelinek", "pt", "pj_u", "km_t"):
+        ax.axhline(0, color=EXCLUDED_COLOR, lw=0.6, ls=":", zorder=1)
+        ax.set_ylim(-1.02, 1.02)
+        if kind in ("jelinek", "pt") and finite.any():
+            ax.set_xlim(1.0, max(float(np.nanmax(x[finite])) * 1.01, 1.01))
+        if kind in ("jelinek", "pt", "km_t"):
+            for text, yy in (("oblate", 0.75), ("prolate", 0.25)):
+                ax.text(1.01, yy, text, transform=ax.transAxes, ha="left", va="center", rotation=90,
+                        fontsize=6.5, color=PUB_GREY)
+    elif kind in ("flinn", "ramsay") and finite.any():
+        low = 1.0 if kind == "flinn" else 0.0
+        top = float(max(np.nanmax(x[finite]), np.nanmax(y[finite]), low + 1e-3))
+        top = low + (top - low) * 1.06
+        ax.plot([low, top], [low, top], color=EXCLUDED_COLOR, lw=0.6, ls=":", zorder=1)
+        ax.set_xlim(low, top)
+        ax.set_ylim(low, top)
+    if point is not None and np.isfinite(point[0]) and np.isfinite(point[1]):
+        ax.scatter([point[0]], [point[1]], marker="D", s=34, c=PUB_MEAN, edgecolors="white", linewidths=0.7,
+                   zorder=5, label="mean tensor")
+    ax.set_xlabel(_PUB_SHAPE_LABELS.get(xcol, xcol))
+    ax.set_ylabel(_PUB_SHAPE_LABELS.get(ycol, ycol))
+    _pub_style(ax)
+    ax.tick_params(labelsize=7)
+    ax.xaxis.label.set_size(8)
+    ax.yaxis.label.set_size(8)
+    return ax
+
+
+def aniso_cdf_axes(ax, taus):
+    """The bootstrap eigenvalue distributions with their 95% bounds (dashed) on a matplotlib axes."""
+    taus = np.asarray(taus, float)
+    if taus.size:
+        frac = np.arange(1, len(taus) + 1) / len(taus)
+        bounds = pmag.aniso_bootstrap_eigenvalue_bounds(taus)
+        for i, (key, (marker, color)) in enumerate(_PUB_AXIS_STYLE.items()):
+            ax.plot(np.sort(taus[:, i]), frac, color=color, lw=1.1, label=fr"$\tau_{i + 1}$")
+            for edge in bounds[f"tau{i + 1}"]:
+                ax.axvline(edge, color=color, lw=0.6, ls=(0, (3, 2)))
+        ax.legend(frameon=False, loc="lower right", fontsize=7)
+    ax.set_xlabel(r"bootstrap $\tau$")
+    ax.set_ylabel("cumulative fraction")
+    _pub_style(ax)
+    return ax
+
+
+def _panel_letter(ax, letter: str, net: bool = False):
+    ax.text(-0.02 if net else -0.2, 1.02 if net else 1.06, letter, transform=ax.transAxes, fontsize=10,
+            fontweight="bold", va="bottom", ha="left" if net else "right")
+
+
+def aniso_figure(tensors: pd.DataFrame, stats: Optional[dict] = None, panels: Sequence[str] = ("net", "jelinek", "flinn"),
+                 layout: str = "beside", width_mm: float = 174, letters: bool = True, excluded: Sequence[str] = (),
+                 show_hext: bool = True, show_bootstrap: bool = True, comparison: Optional[tuple] = None,
+                 title: Optional[str] = None):
+    """A figure of a group's fabric for publication: any of the net and the shape diagrams, arranged.
+
+    Args:
+        tensors: ``pmag.aniso_tensor_table`` rows of the group (every specimen, those left out included).
+        stats: ``pmag.aniso_group_statistics``'s result (or one specimen's), drawn on the net and as the mean
+            on the diagrams; None for the specimens alone.
+        panels: keys of ``ANISO_FIGURE_PANELS`` in the order wanted: ``"net"``, a shape diagram
+            (``"jelinek"``, ``"flinn"``, ``"ramsay"``, ``"pt"``, ``"pj_u"``, ``"km_pj"``, ``"km_t"``) or
+            ``"cdf"`` (needs a bootstrap in ``stats``).
+        layout: ``"beside"`` (the net large, the other panels stacked beside it), ``"row"`` or ``"grid"``
+            (two columns).
+        width_mm: the figure's width (``JOURNAL_WIDTHS_MM``: 84, 129 or 174 mm).
+        letters: label the panels a, b, c ... when there are several.
+        excluded: specimens left out of the mean, drawn hollow.
+        show_hext, show_bootstrap, comparison: as :func:`aniso_net`.
+        title: a title over the figure, or None.
+
+    Returns:
+        a ``matplotlib.figure.Figure`` (no pyplot state: safe to make in a server thread).
+    """
+    import matplotlib
+    from matplotlib.figure import Figure
+    panels = [p for p in panels if p in ANISO_FIGURE_PANELS]
+    if "cdf" in panels and (stats is None or stats.get("bootstrap") is None):
+        panels.remove("cdf")
+    if not panels:
+        raise ValueError("choose at least one panel: {}".format(", ".join(ANISO_FIGURE_PANELS)))
+    if layout not in ANISO_FIGURE_LAYOUTS:
+        raise ValueError("layout is one of {}".format(", ".join(ANISO_FIGURE_LAYOUTS)))
+    width = width_mm / 25.4
+    others = [p for p in panels if p != "net"]
+    with matplotlib.rc_context(_pub_rc()):
+        if layout == "beside" and "net" in panels and others:
+            net_w = width * (0.6 if len(others) > 1 else 0.55)
+            height = net_w * 1.08
+            fig = Figure(figsize=(width, height))
+            grid = fig.add_gridspec(max(len(others), 1), 2, width_ratios=[net_w, width - net_w], wspace=0.28,
+                                    hspace=0.45 if len(others) > 1 else 0.2)
+            axes = {"net": fig.add_subplot(grid[:, 0])}
+            for i, key in enumerate(others):
+                axes[key] = fig.add_subplot(grid[i, 1])
+        else:
+            n = len(panels)
+            cols = n if layout in ("row", "beside") else min(2, n)
+            rows = int(np.ceil(n / cols))
+            cell = width / cols
+            fig = Figure(figsize=(width, cell * rows * (1.02 if "net" in panels else 0.85)))
+            grid = fig.add_gridspec(rows, cols, wspace=0.45, hspace=0.42)
+            axes = {key: fig.add_subplot(grid[i // cols, i % cols]) for i, key in enumerate(panels)}
+        mean = stats
+        for key, ax in axes.items():
+            if key == "net":
+                aniso_net_axes(ax, tensors, stats, show_hext=show_hext, show_bootstrap=show_bootstrap,
+                               comparison=comparison, excluded=excluded)
+            elif key == "cdf":
+                aniso_cdf_axes(ax, stats["bootstrap"]["taus"])
+            else:
+                aniso_shape_axes(ax, tensors, mean, key, excluded=excluded)
+        if letters and len(axes) > 1:
+            for letter, key in zip("abcdefghij", [p for p in panels if p in axes]):
+                _panel_letter(axes[key], letter, net=(key == "net"))
+        if title:
+            fig.suptitle(title, fontsize=9)
+        fig.subplots_adjust(left=0.06, right=0.97, top=0.93 if title else 0.96, bottom=0.12)
     return fig
+
+
+def aniso_group_nets_figure(groups: Sequence[tuple], columns: int = 3, width_mm: float = 174,
+                            letters: bool = False, show_hext: bool = True, show_bootstrap: bool = True):
+    """One net per group (a site, a sample, a location) with its specimens' axes and mean, for publication.
+
+    Args:
+        groups: ``(name, tensors, stats)`` for each net, in order (``stats`` None for the specimens alone).
+        columns: nets per row.
+        width_mm: the figure's width.
+        letters: label the nets a, b, c ... beside their names.
+
+    Returns:
+        a ``matplotlib.figure.Figure``
+    """
+    import matplotlib
+    from matplotlib.figure import Figure
+    groups = list(groups)
+    if not groups:
+        raise ValueError("no groups to draw")
+    columns = max(1, min(columns, len(groups)))
+    rows = int(np.ceil(len(groups) / columns))
+    width = width_mm / 25.4
+    cell = width / columns
+    with matplotlib.rc_context(_pub_rc()):
+        fig = Figure(figsize=(width, cell * rows * 1.12))
+        grid = fig.add_gridspec(rows, columns, wspace=0.08, hspace=0.3)
+        for i, (name, tensors, stats) in enumerate(groups):
+            ax = fig.add_subplot(grid[i // columns, i % columns])
+            n = int(tensors["specimen"].nunique()) if len(tensors) else 0
+            label = f"{'abcdefghijklmnopqrstuvwxyz'[i] + '  ' if letters and i < 26 else ''}{name} (n = {n})"
+            aniso_net_axes(ax, tensors, stats, show_hext=show_hext, show_bootstrap=show_bootstrap,
+                           legend=(i == len(groups) - 1), title=label)
+        fig.subplots_adjust(left=0.02, right=0.98, top=0.95, bottom=0.06)
+    return fig
+
 
 # ---------------------------------------------------------------------------
 # Measured curves: hysteresis, backfield, IRM, thermomagnetic runs

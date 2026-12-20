@@ -1,5 +1,5 @@
 """
-Tests for ``pmagpy.anisotropy``: PmagPy Anisotropy's inventory of a specimens
+Tests for ``pmagpy_anisotropy.inventory``: PmagPy Anisotropy's inventory of a specimens
 table's tensors by frame and of a measurements table's protocols.
 
 The science it names is ``pmag``'s (``aniso_tensor_table``,
@@ -9,17 +9,10 @@ import os
 
 import pandas as pd
 
-from pmagpy import anisotropy as aniso
-from pmagpy import pmag
+from pmagpy_anisotropy import inventory as aniso
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MCMURDO = os.path.join(HERE, "..", "..", "data_files", "3_0", "McMurdo")
-
-
-def test_the_app_names_are_pmag_s_functions():
-    assert aniso.tensor_table is pmag.aniso_tensor_table
-    assert aniso.group_statistics is pmag.aniso_group_statistics
-    assert aniso.reduce_measurements is pmag.aniso_reduce_measurements
 
 
 def test_the_index_and_frame_counts():

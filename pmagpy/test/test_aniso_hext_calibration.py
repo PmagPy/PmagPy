@@ -6,6 +6,7 @@ confidence statistics of a group's mean (pmag.aniso_mean_confidence, the
 default of aniso_group_statistics).
 """
 import numpy as np
+from scipy import stats
 import pytest
 
 from pmagpy import pmag
@@ -100,7 +101,7 @@ class TestMeanConfidence:
         mean = tensor(tau)
         Ss = np.array([a2s(mean + xi * (np.outer(V1, V2) + np.outer(V2, V1))) for xi in x])
         h = pmag.aniso_mean_confidence(Ss)
-        crit = 2 * (N - 1) / (N - 2) * pmag.fcalc(2, N - 2)
+        crit = 2 * (N - 1) / (N - 2) * stats.f.ppf(0.95, 2, N - 2)
         expected = np.degrees(np.arctan(np.sqrt(crit * np.var(x, ddof=1) / N) / (tau[0] - tau[1])))
         assert h['v1_zeta'] == pytest.approx(expected, rel=1e-6) and h['e12'] == pytest.approx(expected, rel=1e-6)
         assert h['v1_eta'] == pytest.approx(0., abs=1e-6) and h['e13'] == pytest.approx(0., abs=1e-6)

@@ -8,7 +8,7 @@ import panel as pn
 from pmagpy_panel import runtime, shell
 from pmagpy_panel.theme import TABS_CSS
 from .session import APP, Session, session_directory
-from .views import TABS, DataView, Inventory, SelectionView
+from .views import TABS, DataView, FigureView, Inventory, SelectionView
 
 shell.setup()
 
@@ -27,13 +27,19 @@ def build_body(session: Session) -> shell.Body:
     dataview = DataView(session)
     selection = SelectionView(session)
     inventory = Inventory(session)
-    views = {key: cls(session) for key, _, cls in TABS}
+    views = {}
+    for key, _, cls in TABS:
+        views[key] = cls(session, fabric=views["eigenvectors"]) if cls is FigureView else cls(session)
+    header = shell.status_line(session, session.header)
+    session.param.watch(lambda *events: header.refresh(), ["level", "group", "aniso_type", "coordinates", "version"])
     tabs = shell.lazy_tabs(*[(label, views[key].panel()) for key, label, _ in TABS], stylesheets=[TABS_CSS])
+    figure_tab = [key for key, _, _ in TABS].index("figure")
+    tabs.param.watch(lambda e: views["figure"].set_active(e.new == figure_tab), "active")
 
     body = shell.Body(info=APP, main=tabs,
                       side=pn.Column(dataview.sidebar(), selection.panel(), inventory.panel(),
                                      sizing_mode="stretch_width"),
-                      header=shell.status_line(session), modal=dataview.modal(), side_width=SIDE_WIDTH,
+                      header=header, modal=dataview.modal(), side_width=SIDE_WIDTH,
                       side_collapse_below=SIDE_FOLD_BELOW)
     body.views = views                    # handy for tests
     body.selection = selection

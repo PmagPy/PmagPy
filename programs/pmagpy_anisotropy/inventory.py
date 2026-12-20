@@ -1,12 +1,12 @@
 """
-Anisotropy tensors from a MagIC specimens table for PmagPy Anisotropy.
+The inventory PmagPy Anisotropy keeps of a study: a specimens table's tensors
+by type and frame, a measurements table's anisotropy protocols, and which
+tensors of a selection that mixes diamagnetic and positive specimens a group
+mean is taken of.
 
 The science is ``pmagpy.pmag``'s (``aniso_tensor_table``,
 ``aniso_group_statistics``, ``aniso_mean_record``, ``aniso_reduce_measurements``
-...), under the names the app has used; what is left here is what only the
-app needs: the inventory of a table's tensors by frame and of a measurements
-table's protocols. A notebook calls ``pmag`` directly, as the app's
-"Show code" does.
+...), which the views and their "Show code" call directly.
 
 Conventions (Tauxe, Essentials of Paleomagnetism, chapter 13): a tensor is
 ``s = [s11, s22, s33, s12, s23, s13]``, normalised to trace 1 in MagIC;
@@ -27,39 +27,8 @@ import pandas as pd
 from pmagpy import pmag
 
 COORDINATES = pmag.ANISO_COORDINATES
-COORDINATE_NAMES = pmag.ANISO_COORDINATE_NAMES
-S_ELEMENTS = pmag.ANISO_S_ELEMENTS
-SHAPE_COLUMNS = pmag.ANISO_SHAPE_COLUMNS
-EIGEN_COLUMNS = pmag.ANISO_EIGEN_COLUMNS
-TYPE_METHOD_CODES = pmag.ANISO_TYPE_METHOD_CODES
-MEAN_COLUMNS = pmag.ANISO_MEAN_COLUMNS
-TENSOR_COLUMNS = pmag.ANISO_TENSOR_COLUMNS
 AMS_CODE = 'LP-AN-MS'
-REDUCIBLE = ('AMS', *pmag.ANISO_PROTOCOLS)          # the aniso_types reduce_measurements knows how to fit
-
-parse_s = pmag.aniso_parse_s
-format_s = pmag.aniso_format_s
-eigen = pmag.aniso_eigen
-eigenparameters = pmag.aniso_eigenparameters
-rotate_s = pmag.aniso_rotate_s
-tensor_table = pmag.aniso_tensor_table
-degrees_of_freedom = pmag.aniso_degrees_of_freedom
-specimen_hext = pmag.aniso_specimen_hext
-group_statistics = pmag.aniso_group_statistics
-bootstrap_eigenvalue_bounds = pmag.aniso_bootstrap_eigenvalue_bounds
-hext_ellipses = pmag.aniso_hext_ellipses
-bootstrap_ellipses = pmag.aniso_bootstrap_ellipses
-eigenparameter_cell = pmag.aniso_eigenparameter_cell
-mean_record = pmag.aniso_mean_record
-add_mean_to_table = pmag.aniso_add_mean_to_table
-ams_rows = pmag.aniso_ams_rows
-specimen_tensor = pmag.aniso_specimen_tensor
-tensor_record = pmag.aniso_tensor_record
-reduce_measurements = pmag.aniso_reduce_measurements
-add_tensors_to_specimens_table = pmag.aniso_add_tensors_to_specimens_table
-average_repeats = pmag.aniso_average_repeats
-tensor_sign = pmag.aniso_tensor_sign
-sign_note = pmag.aniso_sign_note
+REDUCIBLE = ('AMS', *pmag.ANISO_PROTOCOLS)          # the aniso_types pmag.aniso_reduce_measurements fits
 
 #: what the mean of a selection that mixes diamagnetic and positive tensors is of (tensors_for_mean)
 MEAN_SIGNS = ('auto', 'negative', 'positive', 'together')
@@ -77,7 +46,7 @@ def tensors_for_mean(tensors: pd.DataFrame, mean_signs: str = 'auto') -> tuple:
 
     Tensors of negative mean susceptibility (diamagnetic, trace -1) and of
     positive mean susceptibility partly cancel in a mean, which
-    ``group_statistics`` refuses unless asked (``mixed_signs=True``). A
+    ``pmag.aniso_group_statistics`` refuses unless asked (``mixed_signs=True``). A
     selection that mixes them is averaged one sign at a time.
 
     Parameters
@@ -109,7 +78,7 @@ def tensors_for_mean(tensors: pd.DataFrame, mean_signs: str = 'auto') -> tuple:
 
 
 def specimen_index(specimens: pd.DataFrame, samples: Optional[pd.DataFrame] = None,
-                   sites: Optional[pd.DataFrame] = None) -> pd.DataFrame:
+                   sites: Optional[pd.DataFrame] = None, unlabelled: str = 's') -> pd.DataFrame:
     """One row per specimen and anisotropy type with a tensor: ``specimen``, ``sample``, ``site``,
     ``location``, ``aniso_type`` and ``frames`` — the frames its rows of that type are in, as ``'s'``,
     ``'g'``, ``'t'`` letters joined (``'sg'``).
@@ -123,7 +92,7 @@ def specimen_index(specimens: pd.DataFrame, samples: Optional[pd.DataFrame] = No
         return pd.DataFrame(columns=columns)
     hierarchy = pmag.specimen_hierarchy(specimens, samples, sites).set_index('specimen')
     rows = rows.reindex(columns=['specimen', 'sample', 'aniso_type', 'aniso_tilt_correction'])
-    frame = pd.to_numeric(rows['aniso_tilt_correction'], errors='coerce').fillna(COORDINATES['s'])
+    frame = pd.to_numeric(rows['aniso_tilt_correction'], errors='coerce').fillna(COORDINATES[unlabelled])
     letters = {value: key for key, value in COORDINATES.items()}
     rows = rows.assign(_letter=frame.map(letters).fillna(''))
     out = []
@@ -137,14 +106,25 @@ def specimen_index(specimens: pd.DataFrame, samples: Optional[pd.DataFrame] = No
     return pd.DataFrame(out, columns=columns)
 
 
-def frames_present(specimens: pd.DataFrame) -> dict:
+def unlabelled_count(specimens: Optional[pd.DataFrame]) -> int:
+    """Tensor rows of a specimens table that do not say their frame (no aniso_tilt_correction)."""
+    if specimens is None or 'aniso_s' not in specimens.columns:
+        return 0
+    rows = specimens[specimens['aniso_s'].notna() & (specimens['aniso_s'].astype(str).str.strip() != '')]
+    if 'aniso_tilt_correction' not in rows.columns:
+        return len(rows)
+    return int(pd.to_numeric(rows['aniso_tilt_correction'], errors='coerce').isna().sum())
+
+
+def frames_present(specimens: pd.DataFrame, unlabelled: str = 's') -> dict:
     """How many specimens have a tensor row in each frame: ``{'s': n, 'g': n, 't': n}``."""
     counts = {key: 0 for key in COORDINATES}
     if specimens is None or 'aniso_s' not in specimens.columns:
         return counts
     rows = specimens[specimens['aniso_s'].notna()]
-    frame = pd.to_numeric(rows['aniso_tilt_correction'], errors='coerce').fillna(-1) \
-        if 'aniso_tilt_correction' in rows.columns else pd.Series(-1.0, index=rows.index)
+    default = float(COORDINATES[unlabelled])
+    frame = pd.to_numeric(rows['aniso_tilt_correction'], errors='coerce').fillna(default) \
+        if 'aniso_tilt_correction' in rows.columns else pd.Series(default, index=rows.index)
     for key, value in COORDINATES.items():
         counts[key] = int(rows.loc[frame == value, 'specimen'].nunique())
     return counts
@@ -160,7 +140,7 @@ def protocol_counts(measurements: Optional[pd.DataFrame]) -> dict:
     out = {}
     if measurements is None or not len(measurements) or 'specimen' not in measurements.columns:
         return out
-    ams = ams_rows(measurements)
+    ams = pmag.aniso_ams_rows(measurements)
     if len(ams):
         n = int((ams.groupby(ams['specimen'].astype(str)).size() >= 6).sum())
         if n:

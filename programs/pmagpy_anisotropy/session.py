@@ -7,7 +7,7 @@ The tensors live in ``specimens.txt`` (``aniso_s``), written there by the
 converters (AMS from a Kappabridge) or by ``aarm_magic``/``atrm_magic`` from
 measurements; the session reads the directory through ``MagicProject`` like
 the other applications and keeps the tables. Everything computed from them
-is ``pmagpy.anisotropy``'s, so a session can also be made from DataFrames
+is ``pmagpy.pmag``'s (with the app's inventory of tables in ``inventory``), so a session can also be made from DataFrames
 already in memory — that is how the views render inside a notebook.
 """
 from __future__ import annotations
@@ -18,9 +18,10 @@ from typing import Optional
 import pandas as pd
 import param
 
-from pmagpy import anisotropy
+from pmagpy import pmag
 from pmagpy_app_magic_tools.magic_project import MagicProject, natural_key
 from pmagpy_panel import AppInfo, datasets
+from . import inventory
 
 APP = AppInfo(name="PmagPy Anisotropy", app_id="pmagpy_anisotropy", env_prefixes=("PMAGPY_ANISOTROPY_",))
 
@@ -64,13 +65,16 @@ class Session(param.Parameterized):
     """State shared by the views; views watch ``directory`` and the selection parameters."""
 
     directory = param.String(default="", doc="MagIC directory that was loaded ('' for in-memory data)")
-    coordinates = param.Selector(default="s", objects=list(anisotropy.COORDINATES), doc="s, g or t")
+    coordinates = param.Selector(default="s", objects=list(pmag.ANISO_COORDINATES), doc="s, g or t")
     level = param.Selector(default="site", objects=[*LEVELS], doc="what a group is")
     group = param.String(default=ALL, doc="the group being looked at, or ALL")
     aniso_type = param.String(default="", doc="AMS / AARM / ATRM ...; '' for every type")
-    mean_signs = param.Selector(default="auto", objects=list(anisotropy.MEAN_SIGNS),
+    mean_signs = param.Selector(default="auto", objects=list(inventory.MEAN_SIGNS),
                                 doc="what the mean of a selection that mixes diamagnetic and positive tensors is of "
-                                    "(anisotropy.tensors_for_mean)")
+                                    "(inventory.tensors_for_mean)")
+    unlabelled = param.Selector(default="s", objects=list(pmag.ANISO_COORDINATES),
+                                doc="the frame of tensor rows without aniso_tilt_correction")
+    excluded = param.List(default=[], doc="specimens left out of group means (they stay on the plots)")
     status = param.String(default="")
     version = param.Integer(default=0, doc="bumped whenever the tables change (a load, a reload after a save)")
 
@@ -114,6 +118,7 @@ class Session(param.Parameterized):
             return False
         self.project = project
         self.measurements = measurements
+        self.unlabelled = "s"
         self.set_tables(specimens if specimens is not None else pd.DataFrame(columns=["specimen"]),
                         project.table("samples"), project.table("sites"))
         self.directory = directory
@@ -151,15 +156,36 @@ class Session(param.Parameterized):
             if protocols:
                 return f"{self.directory or 'this directory'}: no tensors yet — {waiting} (Reduce)"
             return f"{self.directory}: no anisotropy tensors (aniso_s) in specimens.txt"
-        types = ", ".join(self.types()) or "untyped"
-        frames = self.frames()
-        return (f"{n} specimens with tensors ({types}) · {frames['s']} specimen"
-                f" / {frames['g']} geographic / {frames['t']} tilt-corrected")
+        return self.summary()
+
+    def summary(self) -> str:
+        """The study in one line, for the Data card: ``19 AARM tensors · 5 sites`` (``19 specimens: 19 AMS,
+        4 AARM`` when a specimen has several types)."""
+        index = self.index()
+        if not len(index):
+            return "no anisotropy tensors"
+        counts = index["aniso_type"].fillna("untyped").astype(str).value_counts(sort=False)
+        n = int(index["specimen"].nunique())
+        if len(counts) == 1:
+            text = f"{n} {counts.index[0]} tensor{'s' if n != 1 else ''}"
+        else:
+            text = f"{n} specimens: " + ", ".join(f"{c} {t}" for t, c in counts.items())
+        sites = len(self.groups("site")) - 1
+        return text + (f" · {sites} site{'s' if sites != 1 else ''}" if sites else "")
+
+    def header(self) -> str:
+        """The header line: what is on show — ``site mc121 · AARM · geographic``."""
+        if not self.n_specimens():
+            return self.status
+        where = f"{self.level} {self.group}" if self.group != ALL else f"all {self.level}s pooled"
+        parts = [where] + ([self.aniso_type] if self.aniso_type else []) + \
+                [f"{pmag.ANISO_COORDINATE_NAMES[self.coordinates]} coordinates"]
+        return " · ".join(parts)
 
     def protocols(self) -> dict:
         """Specimens with measurements of each reducible type, ``{'AMS': n, 'AARM': n, 'ATRM': n}``
-        (:func:`anisotropy.protocol_counts`)."""
-        return anisotropy.protocol_counts(self.measurements)
+        (:func:`inventory.protocol_counts`)."""
+        return inventory.protocol_counts(self.measurements)
 
     def set_tables(self, specimens: pd.DataFrame, samples: Optional[pd.DataFrame] = None,
                    sites: Optional[pd.DataFrame] = None, status: str = "") -> None:
@@ -173,39 +199,64 @@ class Session(param.Parameterized):
         self._reset_selection()
         self.version += 1
 
-    def _reset_selection(self) -> None:
+    def set_unlabelled(self, frame: str) -> None:
+        """Take the tensor rows without aniso_tilt_correction to be in ``frame`` ('s', 'g', 't') and redraw."""
+        if frame == self.unlabelled:
+            return
+        self.unlabelled = frame
+        self._tensors = {}
         counts = self.frame_counts()
         if not counts[self.coordinates] and any(counts.values()):
-            self.coordinates = max(counts, key=counts.get)        # the frame most of the table is in
+            self.coordinates = max(counts, key=counts.get)
+        self.version += 1
+
+    def unlabelled_count(self) -> int:
+        """Tensor rows that do not say which coordinates they are in."""
+        return inventory.unlabelled_count(self.specimens)
+
+    def _reset_selection(self) -> None:
+        """New data: geographic coordinates when every specimen can be shown in them, else the frame most of
+        the table is in; the first group of the first level the table has (a study's specimens pooled
+        across its sites are rarely what one wants to average); every specimen in the means."""
+        counts = self.frame_counts()
+        n = self.n_specimens()
+        geographic = self.tensors("g")
+        if n and len(geographic) and geographic["specimen"].nunique() >= n:
+            self.coordinates = "g"
+        elif not counts[self.coordinates] and any(counts.values()):
+            self.coordinates = max(counts, key=counts.get)
         index = self.index()
         levels = [level for level in LEVELS if index[level].notna().any()] if len(index) else []
         if self.level not in levels:
             self.level = levels[0] if levels else "site"
-        self.group = ALL                                          # new data: start from the whole table
+        groups = self.groups(self.level)
+        self.group = groups[1] if len(groups) > 1 else ALL
         if self.aniso_type not in self.types():
             self.aniso_type = ""
+        self.excluded = []
 
     # ------------------------------------------------------------------ the tensors
     def tensors(self, coordinates: Optional[str] = None) -> pd.DataFrame:
-        """Every specimen's tensor in a frame (``anisotropy.tensor_table``), cached per frame."""
+        """Every specimen's tensor in a frame (``pmag.aniso_tensor_table``), cached per frame."""
         coordinates = coordinates or self.coordinates
         if coordinates not in self._tensors:
-            self._tensors[coordinates] = anisotropy.tensor_table(self.specimens, self.samples, coordinates,
-                                                                 sites=self.sites)
+            self._tensors[coordinates] = pmag.aniso_tensor_table(self.specimens, self.samples, coordinates,
+                                                                 sites=self.sites, unlabelled=self.unlabelled)
         return self._tensors[coordinates]
 
     def frames(self) -> dict:
         """Specimens with a tensor row in each frame, ``{'s': n, 'g': n, 't': n}``."""
-        return anisotropy.frames_present(self.specimens)
+        return inventory.frames_present(self.specimens, self.unlabelled)
 
     def frame_counts(self) -> dict:
         """Specimens the application can show in each frame — rows in the table plus what it can rotate."""
-        return {key: len(self.tensors(key)) for key in anisotropy.COORDINATES}
+        return {key: len(self.tensors(key)) for key in pmag.ANISO_COORDINATES}
 
     def index(self) -> pd.DataFrame:
-        """One row per specimen and type with a tensor, whatever frame it is in (``anisotropy.specimen_index``)."""
+        """One row per specimen and type with a tensor, whatever frame it is in (``inventory.specimen_index``)."""
         if "index" not in self._tensors:
-            self._tensors["index"] = anisotropy.specimen_index(self.specimens, self.samples, self.sites)
+            self._tensors["index"] = inventory.specimen_index(self.specimens, self.samples, self.sites,
+                                                              self.unlabelled)
         return self._tensors["index"]
 
     def n_specimens(self) -> int:
@@ -242,7 +293,7 @@ class Session(param.Parameterized):
         parts = [self.group if self.group != ALL else ALL]
         if self.aniso_type:
             parts.append(self.aniso_type)
-        parts.append(anisotropy.COORDINATE_NAMES[self.coordinates])
+        parts.append(pmag.ANISO_COORDINATE_NAMES[self.coordinates])
         return " · ".join(parts)
 
 
