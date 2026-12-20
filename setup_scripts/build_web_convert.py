@@ -85,9 +85,23 @@ function pmagpyFlushPatches() {
 self.pmagpyFlushPatches = pmagpyFlushPatches"""
 #: the worker's reply when it has applied a change from the page; the patches it made go first
 IDLE = "    self.postMessage({type: 'idle'})\n"
+#: the end of Panel's application of a change from the page in the worker
+PANEL_APPLIED = "    } finally {\n      locals.destroy()\n    }\n" + IDLE
+#: in its place: an error in Python while it applies the change (a callback of the application that
+#: raised) is reported to the page, and the worker still says it is idle. Without the catch the error
+#: left the page waiting for the worker for good: "Working …" counted on and clicks waited
+APPLIED = ("    } catch (e) {\n      pmagpyPythonError(e)\n    } finally {\n      locals.destroy()\n    }\n"
+           "    pmagpyFlushPatches()\n" + IDLE)
 
 #: added to the worker of every page: the files it downloads while loading are counted for the page
 WORKER_PROGRESS = r"""
+// ----- PmagPy: an error in Python, for the page to say (its last line: the exception) -----
+function pmagpyPythonError(e) {
+  console.error(e)
+  const lines = String((e && e.message) || e).trim().split('\n')
+  self.postMessage({type: 'pmagpy-python-error', msg: lines[lines.length - 1]})
+}
+
 // ----- PmagPy: what the loading page reports -----
 {
   const fetchOriginal = self.fetch.bind(self)
@@ -214,6 +228,9 @@ __FEEDBACK__
       window.panelLoader?.status(`${status.replace(/ …$/, '')} (${msg.files} files downloaded${mb}) …`)
     } else if (msg.type === 'error' && !rendered) {
       loadFailed(msg.msg || 'an error while starting Python')
+    } else if (msg.type === 'pmagpy-python-error') {
+      window.pmagpyNotice(`<b>Python stopped on an error</b>: ${escapeHtml(msg.msg)}. What the page was doing is `
+        + 'incomplete; the page goes on working. "Send feedback", at the top, reports the problem.', 'fail')
     }
   })
   const watch = setInterval(() => {
@@ -248,11 +265,11 @@ def add_page_common(site: str) -> None:
     script = os.path.join(site, "index.js")
     with open(script, encoding="utf-8") as fh:
         text = fh.read()
-    for needle in (PANEL_SEND_PATCH, IDLE):
+    for needle in (PANEL_SEND_PATCH, PANEL_APPLIED):
         if text.count(needle) != 1:
             sys.exit(f"index.js no longer has {needle.splitlines()[0].strip()!r} once: look at what this Panel writes")
     first_line_end = text.index("\n") + 1          # after the import of loadPyodide
-    text = text.replace(PANEL_SEND_PATCH, SEND_PATCH).replace(IDLE, "    pmagpyFlushPatches()\n" + IDLE)
+    text = text.replace(PANEL_SEND_PATCH, SEND_PATCH).replace(PANEL_APPLIED, APPLIED)
     text = text[:first_line_end] + WORKER_PROGRESS + text[first_line_end:]
     with open(script, "w", encoding="utf-8") as fh:
         fh.write(text)
