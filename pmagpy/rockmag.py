@@ -15053,13 +15053,30 @@ def _same_transition(old_temp, old_window, new_temp, new_window):
             and float(new_window[0]) <= float(old_temp) <= float(new_window[1]))
 
 
+#: the prefixes of the specimens columns that hold a result (not a qualifier of one)
+_RESULT_COLUMN_PREFIXES = ('dir_dec', 'dir_inc', 'int_abs', 'hyst_', 'rem_', 'susc_', 'aniso_s', 'critical_temp')
+
+
+def _holds_results(row):
+    """Whether a specimens row holds a number in a result column (a direction, an intensity, a hysteresis,
+    remanence or susceptibility parameter, a tensor, a critical temperature)."""
+    for column, value in row.items():
+        if str(column).startswith(_RESULT_COLUMN_PREFIXES) and str(column) != 'critical_temp_type':
+            if pd.notna(pd.to_numeric(pd.Series([value]), errors='coerce').iloc[0]):
+                return True
+    return False
+
+
 def _critical_temp_row(specimens_df, experiment_name, specimen_name, method_codes,
                        critical_temp_type, same_estimate):
     """Find or add the specimens row for one critical-temperature estimate.
 
     A row of the experiment is reused when its description shows it holds
     an earlier save of the same estimate (`same_estimate(description dict)`),
-    or when it holds no critical temperature and no SM- estimation code yet.
+    or when it holds no result and no SM- estimation code yet; a row that
+    holds a direction, an intensity or another result (a specimen row of a
+    converted study that lists every experiment, say) is never written
+    into.
     Otherwise a row is added from the specimen's identity columns, so that
     a second estimate never replaces the first. The row of an earlier save
     of the same estimate is replaced whatever its critical_temp_type: the
@@ -15086,7 +15103,8 @@ def _critical_temp_row(specimens_df, experiment_name, specimen_name, method_code
         has_temp = pd.notna(pd.to_numeric(pd.Series([row.get('critical_temp')]), errors='coerce').iloc[0])
         has_estimate = any(code.strip().startswith('SM-')
                            for code in str(row.get('method_codes', '')).split(':'))
-        if empty_row is None and not has_temp and old_type is None and not has_estimate:
+        if empty_row is None and not has_temp and old_type is None and not has_estimate \
+                and not _holds_results(row):
             empty_row = int(position)
     if empty_row is not None:
         return specimens_df, empty_row
