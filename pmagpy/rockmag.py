@@ -1836,7 +1836,8 @@ def plot_mpms_ac(
     The susceptibility is the first of susc_chi_mass and susc_chi_volume the
     experiment gives (mpms_susceptibility_column), with its quadrature
     column (susc_chi_qdr_mass or susc_chi_qdr_volume) for the out-of-phase
-    part.
+    part. These columns, meas_temp and meas_freq are read as numbers (a
+    table read as text works too).
 
     Returns
     -------
@@ -1845,6 +1846,10 @@ def plot_mpms_ac(
     bokeh_legend_location = _map_legend_location(legend_location)
     chi_column, chi_qdr_column, chi_unit = mpms_susceptibility_column(experiment)
     chi_label = f'χ ({chi_unit})'
+    experiment = experiment.copy()
+    for column in ('meas_temp', 'meas_freq', chi_column, chi_qdr_column):
+        if column in experiment.columns:
+            experiment[column] = pd.to_numeric(experiment[column], errors='coerce')
 
     if phase not in ['in', 'out', 'both']:
         raise ValueError('phase must be "in", "out", or "both"')

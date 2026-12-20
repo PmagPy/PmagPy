@@ -41,6 +41,7 @@ def test_mpms_dc_reads_the_column_the_data_give(column, unit):
     assert axes[1, 0].get_ylabel() == f"dM/dT ({unit}/K)"
     assert np.allclose(axes[0, 0].lines[0].get_ydata(), curves[0][column])
     plt.close(fig)
+    pytest.importorskip("bokeh")
     layout = rmag.plot_mpms_dc(*curves, interactive=True, plot_derivative=True, return_figure=True,
                                show_plot=False)
     assert layout is not None
@@ -77,5 +78,6 @@ def test_ac_susceptibility_reads_the_column_the_data_give(column, quadrature, un
     assert ax1.get_ylabel() == f"χ ({unit})" and len(ax1.lines) == 3
     assert np.allclose(ax2.lines[2].get_ydata(), 1e-7)
     plt.close(fig)
+    pytest.importorskip("bokeh")
     assert rmag.plot_mpms_ac(experiment, phase="out", interactive=True, return_figure=True,
                              show_plot=False) is not None
