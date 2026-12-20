@@ -2570,18 +2570,16 @@ class UnmixingView(FitsRoom, BackfieldBase):
         lines += [code.assign("result", code.call("rmag.unmix_coercivity", code.Name("x"), code.Name("M"), **unmixing)),
                   code.call("rmag.plot_coercivity_unmixing", code.Name("result"), title=title)]
         self.code.set(lines)
-        if curve_type == "backfield":
-            self.offer_save()
-        else:
-            self.save.decline("not saved: the specimens writer records the components of backfield curves only")
+        self.offer_save()
 
     def offer_save(self) -> None:
         """The writer for this fit: the result laid out by ``coercivity_components_table`` and recorded by
         ``add_unmixing_to_specimens_table`` as one row per component (``rem_cmf``, ``rem_cd``, ``rem_n_comp``,
-        ``rem_bcr``), replacing the rows of an earlier fit of the same experiment.
+        ``rem_bcr`` of a backfield curve), replacing the rows of an earlier fit of the same experiment; the rows of
+        an IRM acquisition curve carry LP-IRM and the curve type in their description.
         """
         result, experiment, specimen, Bcr = self.result, self.experiment.value, self.s.specimen, self.Bcr
-        protocol = self.protocol_kwargs()
+        protocol = self.protocol_kwargs() if self.curve_type() == "backfield" else {}
 
         def update(specimens):
             components = rockmag.coercivity_components_table(result, experiment, specimen, Bcr=Bcr)
