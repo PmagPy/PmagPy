@@ -201,6 +201,7 @@ class TestVerweyView:
         assert view.estimate is None and "fit failed" in view.result.object
 
     def test_the_example_has_no_magnetite_and_says_so_for_every_curve(self, session):
+        session.specimen = ""                                # the shared session: whatever an earlier test left
         view = VerweyView(session)
         assert view.specimen.value == FOUR_CURVES and view.method.options == {"FC": "LP-FC", "ZFC": "LP-ZFC"}
         for method in ("LP-FC", "LP-ZFC"):
@@ -1071,6 +1072,20 @@ class TestSpecimenSave:
         assert row["critical_temp_type"] == "Neel" and row["method_codes"] == "LP-X-T:LP-MW:SM-1DMAX"
         assert "critical_temp_type='Neel'" in view.code.text
         assert "Saved for this run" in view.saved.object and "Neel" in view.saved.object
+        # a Landau estimate has a standard error: its 95% bounds are shown, saved and shown again on reopening
+        view.experiment.value = IN_FIELD_MT
+        view.chosen.value = ("landau", "cooling")
+        assert "95%" in view.table.object and "(low " in view.save.stored.object
+        view.save.save()
+        table = read_table(os.path.join(d, "specimens.txt"))
+        landau = table[table["experiments"] == IN_FIELD_MT].iloc[-1]
+        assert landau["critical_temp_high"] - landau["critical_temp"] == pytest.approx(
+            landau["critical_temp"] - landau["critical_temp_low"])
+        reopened = CurieView(rs.Session(d))
+        reopened.experiment.value = IN_FIELD_MT
+        assert f"{landau['critical_temp_low']:.1f}–{landau['critical_temp_high']:.1f}" in reopened.saved.object
+        view.experiment.value = CHI_T
+        view.transition.value = "Neel"
         # the same estimate as another type: its row is retyped, and the note says so
         view.transition.value = "Curie"
         assert "replaces Neel" in view.save.stored.object and "with Curie" in view.save.stored.object

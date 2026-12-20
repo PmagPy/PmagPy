@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import html
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 
 import numpy as np
@@ -91,7 +91,7 @@ class StoredChange:
     citation: str
     software: str
     removed: bool = False
-    transition: tuple = ()                 # (type, T in K) stored and written, for a critical-temperature row
+    transition: tuple = ()                 # (type, T, low, high in K) stored and written, for a critical-temperature row
 
     @property
     def source(self) -> str:
@@ -106,6 +106,7 @@ class SavePlan:
     added: int
     changes: list
     beside: list
+    added_transitions: list = field(default_factory=list)   # (type, T, low, high) of added critical-temperature rows
 
     @property
     def others(self) -> list:
@@ -181,9 +182,11 @@ def plan_save(before: pd.DataFrame, update, app_id: str) -> SavePlan:
             else:
                 old[c], new[c] = value(before, i, c), value(after, j, c)
         change = StoredChange(i, *describe(i)[:1], old, new, filled, *describe(i)[1:])
-        if {"critical_temp", "critical_temp_type"} & set(old):
-            change.transition = ((_cell(value(before, i, "critical_temp_type")), value(before, i, "critical_temp")),
-                                 (_cell(value(after, j, "critical_temp_type")), value(after, j, "critical_temp")))
+        if {"critical_temp", "critical_temp_type", "critical_temp_low", "critical_temp_high"} & set(old):
+            change.transition = tuple(
+                (_cell(value(frame, k, "critical_temp_type")),) + tuple(
+                    value(frame, k, c) for c in ("critical_temp", "critical_temp_low", "critical_temp_high"))
+                for frame, k in ((before, i), (after, j)))
         changes.append(change)
     # a row the writer removes and adds again as it was (a component of an unmixing fit saved again) is unchanged
     added = list(positions.index[positions.isna()])
@@ -217,13 +220,26 @@ def plan_save(before: pd.DataFrame, update, app_id: str) -> SavePlan:
                     if before_keys.at[i, c] != "" and before_keys.at[i, c] != after_keys.at[j, c]}
             if held:
                 beside.append(StoredChange(i, *describe(i)[:1], held, {}, {}, *describe(i)[1:]))
-    return SavePlan(added=len(added), changes=changes, beside=beside)
+    added_transitions = [tuple([_cell(value(after, j, "critical_temp_type"))] +
+                               [value(after, j, c) for c in ("critical_temp", "critical_temp_low", "critical_temp_high")])
+                         for j in added if _cell(value(after, j, "critical_temp"))]
+    return SavePlan(added=len(added), changes=changes, beside=beside, added_transitions=added_transitions)
 
 
 def _values(values: dict) -> str:
     shown = [f"{c} {_cell(v) or '—'}" for c, v in list(values.items())[:SHOWN_COLUMNS]]
     more = len(values) - SHOWN_COLUMNS
     return ", ".join(shown) + (f" and {more} more" if more > 0 else "")
+
+
+def _critical_temp_text(kind, temperature, low=np.nan, high=np.nan) -> str:
+    """'Curie critical_temp 853.2 K (low 850.1, high 856.3)': a critical temperature with its 95% bounds."""
+    if not _cell(temperature):
+        return f"{kind or 'untyped'} —"
+    text = f"{kind or 'untyped'} critical_temp {float(temperature):.1f} K"
+    if _cell(low) and _cell(high):
+        text += f" (low {float(low):.1f}, high {float(high):.1f})"
+    return text
 
 
 def _replacements(change: StoredChange) -> str:
@@ -257,18 +273,21 @@ def describe_plan(plan: SavePlan) -> str:
             parts.append(f"removes the row {change.name} ({_whose(change)}: {_values(change.old)})")
             continue
         if change.transition:
-            (old_type, old_t), (new_type, new_t) = change.transition
-            kelvin = lambda t: f"{float(t):.1f} K" if _cell(t) else "—"
-            parts.append(f"replaces {old_type or 'untyped'} {kelvin(old_t)} with {new_type or 'untyped'} "
-                         f"{kelvin(new_t)} on the row {change.name} ({_whose(change)})")
+            old, new = change.transition
+            parts.append(f"replaces {_critical_temp_text(*old)} with {_critical_temp_text(*new)} "
+                         f"on the row {change.name} ({_whose(change)})")
         elif change.old:
             parts.append(f"replaces on the row {change.name} ({_whose(change)}) {_replacements(change)}")
-        if change.filled:
+        if change.filled and "critical_temp" in change.filled:
+            filled = change.filled
+            parts.append(f"writes {_critical_temp_text(_cell(filled.get('critical_temp_type')), filled['critical_temp'], filled.get('critical_temp_low', np.nan), filled.get('critical_temp_high', np.nan))} on the row {change.name}")
+        elif change.filled:
             parts.append(f"writes {_values(change.filled)} on the row {change.name}")
     if len(listed) > SHOWN_ROWS:
         parts.append(f"and changes {len(listed) - SHOWN_ROWS} more rows")
     if plan.added:
-        parts.append(f"adds {plan.added} row{'s' if plan.added != 1 else ''}")
+        added = "; ".join(_critical_temp_text(*t) for t in plan.added_transitions)
+        parts.append(f"adds {plan.added} row{'s' if plan.added != 1 else ''}" + (f": {added}" if added else ""))
     text = "Saving " + "; ".join(parts)
     if plan.beside:
         held = "; ".join(f"{_values(b.old)} ({b.name}, {_whose(b)})" for b in plan.beside[:SHOWN_ROWS])
