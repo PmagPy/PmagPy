@@ -302,3 +302,14 @@ class TestFrequencyDependence:
         out = rmag.susceptibility_frequency_dependence(experiment)
         assert (out["n_lf"], out["n_hf"]) == (3, 3) and out["column"] == "susc_chi_volume"
         assert out["chi_fd"] == pytest.approx(0.05) and out["chi_fd_per_decade"] == pytest.approx(0.05)
+
+    def test_the_writer_records_a_fraction_and_the_frequencies(self):
+        specimens = pd.DataFrame({"specimen": ["a"], "sample": ["a1"], "experiments": [""], "method_codes": [""]})
+        result = {"chi_fd": 0.083, "f_lf": 470.0, "f_hf": 4700.0}
+        out = rmag.add_frequency_dependence_to_specimens_table(specimens, "a_LP-X-F", result, specimen_name="a")
+        row = out[out["experiments"] == "a_LP-X-F"].iloc[0]
+        assert rmag.SUSC_F_AS == "fraction" and row["susc_f"] == pytest.approx(0.083)
+        assert (row["susc_f_low"], row["susc_f_high"]) == (470.0, 4700.0) and "LP-X-F" in row["method_codes"]
+        assert "susc_f" not in specimens.columns
+        with pytest.raises(ValueError):
+            rmag.add_frequency_dependence_to_specimens_table(specimens, "a_LP-X-F", result)
