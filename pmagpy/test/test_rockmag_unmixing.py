@@ -969,6 +969,18 @@ class TestSpecimensExport:
         })
         return components_df, specimens
 
+    def test_an_acquisition_curve_is_recorded_as_one(self):
+        x = np.linspace(0.5, 3.2, 80)
+        acquisition = rmag.coercivity_curve_model(x, TWO_COMPONENT_TRUTH, curve_type='acquisition')
+        result = rmag.unmix_coercivity(x, acquisition, n_components=2, curve_type='acquisition', method='curve')
+        components = rmag.coercivity_components_table(result, 'spec1-LP-IRM-1', 'spec1')
+        specimens = pd.DataFrame({'specimen': ['spec1'], 'sample': ['samp1']})
+        rows = rmag.add_unmixing_to_specimens_table(specimens, components).iloc[1:]
+        assert (rows['method_codes'] == 'LP-IRM').all()
+        record = rmag.parse_specimen_description(rows['description'].iloc[0])[1]['coercivity_unmixing']
+        assert record['curve_type'] == 'acquisition'
+        assert sorted(rows['rem_cmf'] * 1e3) == pytest.approx(sorted(result['params']['B_median_mT']))
+
     def test_rows_mode_adds_component_rows(self, batch_output):
         components_df, specimens = batch_output
         updated = rmag.add_unmixing_to_specimens_table(specimens, components_df,

@@ -14373,6 +14373,7 @@ def coercivity_components_table(result, experiment, specimen, Bcr=np.nan):
             'experiment': experiment,
             'specimen': specimen,
             'method': result['method'],
+            'curve_type': result.get('curve_type', 'backfield'),
             'n_components': result['n_components'],
             'component': comp_index,
             'success': result['success'],
@@ -14923,7 +14924,7 @@ def _critical_temp_row(specimens_df, experiment_name, specimen_name, method_code
 
 
 def add_unmixing_to_specimens_table(specimens_df, components_df, mode='rows',
-                                    protocol_code='LP-BCR-BF'):
+                                    protocol_code=None):
     """
     Record coercivity unmixing results in a MagIC specimens table.
 
@@ -14954,8 +14955,10 @@ def add_unmixing_to_specimens_table(specimens_df, components_df, mode='rows',
         'rows' or 'description'.
     protocol_code : str, optional
         Laboratory-protocol method code of the unmixed curves, written to the
-        component rows (default 'LP-BCR-BF'; e.g. 'LP-IRM-DCD' for a DC
-        demagnetization curve).
+        component rows (e.g. 'LP-IRM-DCD' for a DC demagnetization curve).
+        Default None: LP-IRM for an IRM acquisition curve (``curve_type``
+        'acquisition' in components_df) and LP-BCR-BF for a backfield curve.
+        The curve type is also recorded in the description.
 
     Returns
     -------
@@ -15015,7 +15018,11 @@ def add_unmixing_to_specimens_table(specimens_df, components_df, mode='rows',
                        if col in template.index and pd.notna(template[col])}
             new_row.setdefault('specimen', first['specimen'])
             new_row.setdefault('experiments', str(experiment_name))
-            new_row['method_codes'] = protocol_code
+            curve_type = row.get('curve_type', 'backfield')
+            if pd.isna(curve_type):
+                curve_type = 'backfield'
+            new_row['method_codes'] = protocol_code or (
+                'LP-IRM' if curve_type == 'acquisition' else 'LP-BCR-BF')
             new_row['software_packages'] = pmagpy_version
             new_row['rem_cmf'] = float(row['B_median_mT']) * 1e-3  # tesla
             new_row['rem_cd'] = float(row['sd_log'])
@@ -15026,6 +15033,7 @@ def add_unmixing_to_specimens_table(specimens_df, components_df, mode='rows',
                 'method': f"rockmagpy_{row['method']}",
                 'software_version': pmagpy_version,
                 'experiment': str(experiment_name),
+                'curve_type': curve_type,
                 'record_type': _UNMIXING_ROW_MARKER,
                 'n_components': int(row['n_components']),
                 'r_squared': round(float(row['r_squared']), 5),
