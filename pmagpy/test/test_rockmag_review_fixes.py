@@ -154,6 +154,21 @@ class TestSpecimensTableWriters:
         assert len(retyped) == 3 and retyped.loc[1, 'critical_temp_type'] == 'Neel'
         assert retyped.loc[1, 'critical_temp'] == pytest.approx(out.loc[1, 'critical_temp'])
 
+    def test_a_standard_error_gives_the_95_percent_bounds(self):
+        estimates = _curie_estimates()
+        row = estimates.index[(estimates['method'] == 'inflection') & (estimates['branch'] == 'heating')][0]
+        estimates.loc[row, 'curie_temp_stderr'] = 2.0
+        out = rmag.add_curie_estimates_to_specimens_table(_one_row_table(), 'sp1-LP-MST-1', estimates)
+        new = out.iloc[1]
+        assert new['critical_temp_low'] == pytest.approx(new['critical_temp'] - 3.92)
+        assert new['critical_temp_high'] == pytest.approx(new['critical_temp'] + 3.92)
+        assert '95% interval' in rmag.parse_specimen_description(new['description'])[1]['curie_temp_interval']
+        # no standard error: no bounds, also where a saved estimate had them
+        estimates.loc[row, 'curie_temp_stderr'] = np.nan
+        again = rmag.add_curie_estimates_to_specimens_table(out, 'sp1-LP-MST-1', estimates)
+        assert len(again) == 2 and np.isnan(again['critical_temp_low'].iloc[1])
+        assert 'curie_temp_interval' not in rmag.parse_specimen_description(again['description'].iloc[1])[1]
+
     def test_two_transitions_of_one_run_go_to_two_rows(self):
         # magnetite at 580 °C and hematite at 680 °C on one heating run: an estimate made with the derivative
         # range around each drop; a refined window keeps a transition on its row

@@ -9419,6 +9419,10 @@ def _curie_estimate_window(row):
     return (-np.inf, np.inf)
 
 
+#: the multiple of an estimate's standard error that gives the bounds of its 95% interval (normal approximation)
+CRITICAL_TEMP_Z95 = 1.96
+
+
 def add_curie_estimates_to_specimens_table(
     specimens_df,
     experiment_name,
@@ -9460,6 +9464,16 @@ def add_curie_estimates_to_specimens_table(
     ``curie_lower_tangent_range_K`` and ``curie_upper_tangent_range_K`` for
     the two-tangent method, and ``curie_t_range_K`` for the derivative
     methods when a ``t_range`` was given.
+
+    Where the method gives a standard error sigma (the Landau fit, the Ms^2
+    extrapolation and the Curie-Weiss fit, from their fit covariance; not
+    the inflection, maximum-curvature or two-tangent estimates), the row's
+    ``critical_temp_low`` and ``critical_temp_high`` are critical_temp -/+
+    1.96 sigma (K), a 95% interval of the estimate that leaves out the
+    choice of window and model; the description says so
+    (``curie_temp_interval``). Without a standard error they are left empty;
+    no bounds are made from the window. They do not identify the transition,
+    which the window does.
 
     The Curie-Weiss intercept is the paramagnetic Curie temperature theta,
     not a transition temperature, so it is written to the description
@@ -9554,6 +9568,15 @@ def add_curie_estimates_to_specimens_table(
         specimens_df.iloc[position, specimens_df.columns.get_loc("critical_temp")] = curie_temp_K
         specimens_df.iloc[position, specimens_df.columns.get_loc("critical_temp_type")] = critical_temp_type
     _set_row_method_codes(specimens_df, position, method_codes)
+    # the 95% interval of the estimate from its standard error, where the method gives one; otherwise none
+    stderr = float(row["curie_temp_stderr"])
+    bounds = ((curie_temp_K - CRITICAL_TEMP_Z95 * stderr, curie_temp_K + CRITICAL_TEMP_Z95 * stderr)
+              if critical_temp_type is not None and np.isfinite(stderr) else (np.nan, np.nan))
+    for column, bound in zip(("critical_temp_low", "critical_temp_high"), bounds):
+        if column not in specimens_df.columns:
+            specimens_df[column] = np.nan
+        specimens_df[column] = pd.to_numeric(specimens_df[column], errors="coerce")
+        specimens_df.iloc[position, specimens_df.columns.get_loc(column)] = bound
 
     curie_description = {
         "curie_method": method,
@@ -9569,6 +9592,10 @@ def add_curie_estimates_to_specimens_table(
         curie_description["curie_temp_stderr"] = round(
             float(row["curie_temp_stderr"]), 2
         )
+    if np.isfinite(bounds[0]):
+        curie_description["curie_temp_interval"] = (
+            f"critical_temp_low/high: 95% interval, critical_temp -/+ {CRITICAL_TEMP_Z95} x the standard error of "
+            f"the {method} estimate")
 
     # archive the temperature interval(s) the estimate was computed over,
     # converted to Kelvin to match critical_temp, since the choice of window
@@ -9616,8 +9643,8 @@ def add_verwey_to_specimens_table(specimens_df, experiment_name, specimen_name,
     temperature is the extremum of the background-subtracted first
     derivative dM/dT. The remanence loss, the fit r^2 and the fit
     parameters go to the JSON part of ``description``, since the MagIC
-    specimens table has no column for them. A row whose
-    ``critical_temp_type`` is not 'Verwey' is never overwritten.
+    specimens table has no column for them. ``critical_temp_low`` and
+    ``critical_temp_high`` are left empty: the estimate has no standard error.
 
     Parameters
     ----------
