@@ -27,7 +27,7 @@ from bokeh.core.property.vectorization import value
 from bokeh.layouts import gridplot
 
 from pmagpy import forc, rockmag
-from pmagpy_panel import code
+from pmagpy_panel import code, runtime
 from pmagpy_panel.chooser import DirectoryChooser
 from pmagpy import pmagplotlib_interactive as pmagplotlib_i
 from pmagpy.pmagplotlib_interactive import style_figure
@@ -2082,11 +2082,36 @@ class HysteresisStudyView(FitsRoom):
             self._cache[key] = row
         return dict(self._cache[key])
 
-    def compute(self) -> pd.DataFrame:
-        """The table of every loop with the one-loop view's options, B<sub>cr</sub> from the backfield curves."""
+    def options(self) -> dict:
+        """The one-loop view's options that apply to every loop."""
         options = self.loop_view.options()
         options.pop("fit_linear_loop", None)            # a choice about one loop
+        return options
+
+    def pending(self) -> list:
+        """``(specimen, experiment)`` of the loops not processed with the current options."""
+        if self.s.measurements is None:
+            return []
+        options = tuple(sorted(self.options().items()))
+        loops = self.s.experiments_of(self.TYPE).drop_duplicates("experiment")
+        return [(r.specimen, r.experiment) for r in loops.itertuples() if (r.experiment, options) not in self._cache]
+
+    def process_loops(self) -> None:
+        """Process the loops not processed before (up to a second each in the browser), the summary saying which
+        one; the page is sent that before each loop."""
+        options = self.options()
+        todo = self.pending()
+        for i, (specimen, experiment) in enumerate(todo):
+            if len(todo) > 1:
+                self.summary.object = muted(f"processing loop {i + 1} of {len(todo)} ({html.escape(str(specimen))}) …")
+                runtime.flush_to_page()
+            self.loop_row(specimen, experiment, options)
+
+    def compute(self) -> pd.DataFrame:
+        """The table of every loop with the one-loop view's options, B<sub>cr</sub> from the backfield curves."""
+        options = self.options()
         bcr = self.backfield_bcr()
+        self.process_loops()
         rows = []
         for r in self.s.experiments_of(self.TYPE).drop_duplicates("experiment").itertuples():
             row = self.loop_row(r.specimen, r.experiment, options)
@@ -2137,8 +2162,7 @@ class HysteresisStudyView(FitsRoom):
         day = self.plot_kind.value == "day"
         on_plot = loops.dropna(subset=["Mr_Ms", "Bcr_Bc"] if day else ["Mr_Ms", "Bc_mT"])
         missing = len(loops) - len(on_plot)
-        options = self.loop_view.options()
-        options.pop("fit_linear_loop", None)
+        options = self.options()
         said = ", ".join(f"{k}={v}" for k, v in options.items()) or "the function's defaults"
         name = "Day plot" if day else "Néel plot"
         if not missing:
@@ -2289,6 +2313,16 @@ class HysteresisTab(ChoiceTab):
         study = self.views.get("hys_study")
         if self.choice.value == "hys_study" and isinstance(study, HysteresisStudyView):
             study.refresh()                           # another study: its loops, not the last one's
+
+    def _on_choice(self, event) -> None:
+        """The loops not processed yet are processed before the view is put on the page in one batch, with the view
+        on show meanwhile, so that its summary can say which loop is being processed."""
+        study = self.views.get("hys_study")
+        if event.new == "hys_study" and isinstance(study, HysteresisStudyView) and len(study.pending()) > 1:
+            study.summary.object = muted("processing the loops …")
+            self.area.objects = [self.panels["hys_study"]]
+            study.process_loops()
+        super()._on_choice(event)
 
     def shown(self, old: str, new: str) -> None:
         if new == "hys_study" and isinstance(self.views[new], HysteresisStudyView):
