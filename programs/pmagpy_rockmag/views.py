@@ -1456,7 +1456,11 @@ class CurieView(ThermomagView):
             temp = data.get("curie_temp_K", data.get("curie_weiss_theta_K"))
             kind = row.get("critical_temp_type") if pd.notna(row.get("critical_temp_type")) else "Curie–Weiss θ"
             window = data.get("curie_window_K")
+            low, high = (pd.to_numeric(pd.Series([row.get(c)]), errors="coerce").iloc[0]
+                         for c in ("critical_temp_low", "critical_temp_high"))
+            interval = f"{shown(low)}–{shown(high)}" if pd.notna(low) and pd.notna(high) else "—"
             items.append(f"<tr><td>{kind}</td><td style='text-align:right'>{shown(temp)}</td>"
+                         f"<td style='text-align:right'>{interval}</td>"
                          f"<td>{data['curie_branch']} · {CURIE_METHODS.get(data['curie_method'], data['curie_method'])}</td>"
                          f"<td>{shown(window[0]) + '–' + shown(window[1]) if window else '—'}</td></tr>")
         if not items:
@@ -1465,7 +1469,8 @@ class CurieView(ThermomagView):
         self.saved.object = (
             f'<div style="{SECTION_STYLE}">Saved for this run</div>'
             '<table style="border-collapse:collapse;font-size:13px;margin:2px 0">'
-            f"<tr><th style='text-align:left'>type</th><th>T ({unit})</th><th style='text-align:left'>estimate</th>"
+            f"<tr><th style='text-align:left'>type</th><th>T ({unit})</th><th>95% ({unit})</th>"
+            f"<th style='text-align:left'>estimate</th>"
             f"<th style='text-align:left'>window ({unit})</th></tr>{''.join(items)}</table>"
             + muted("an estimate is saved as the same transition as a saved one of its branch and method when each "
                     "lies inside the other's window, which it then replaces; to save another transition of this run, "
@@ -1502,7 +1507,10 @@ class CurieView(ThermomagView):
         rows, warned, described = [], [], {}
         for r in self.estimates.itertuples():
             if np.isfinite(r.curie_temp):
-                value = f"{r.curie_temp:.1f}" + (f" ± {r.curie_temp_stderr:.1f}" if np.isfinite(r.curie_temp_stderr) else "")
+                z = rockmag.CRITICAL_TEMP_Z95
+                value = f"{r.curie_temp:.1f}" + (
+                    f" ± {r.curie_temp_stderr:.1f} <span style='{MUTED_STYLE}'>(95%: {r.curie_temp - z * r.curie_temp_stderr:.1f}"
+                    f"–{r.curie_temp + z * r.curie_temp_stderr:.1f})</span>" if np.isfinite(r.curie_temp_stderr) else "")
             else:
                 value = "—"
             method = CURIE_METHODS.get(r.method, r.method)
