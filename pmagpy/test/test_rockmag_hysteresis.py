@@ -72,7 +72,7 @@ def _hard_phase_stats(hard_Bc=0.9, hard_w=0.2, Hmax=1.0, HF_cutoff=0.8,
 def synthetic_loop(n_half=200, Hmax=1.0, Ms=1.0, Bc=0.05, w=0.03, chi=0.0,
                    noise=0.0, H_offset=0.0, M_offset=0.0, drift=0.0,
                    hard_Ms=0.0, hard_Bc=0.9, hard_w=0.2,
-                   ats_alpha=0.0, rng=RNG):
+                   ats_alpha=0.0, rng=None):
     """Two-branch synthetic loop measured +Hmax -> -Hmax -> +Hmax.
 
     The soft ferromagnetic component is Ms*tanh((H +/- Bc)/w), so the
@@ -90,6 +90,8 @@ def synthetic_loop(n_half=200, Hmax=1.0, Ms=1.0, Bc=0.05, w=0.03, chi=0.0,
                 the loop is open at high field yet closed at the tips
       ats_alpha approach-to-saturation curvature -alpha/H applied smoothly
                 above 0.3*Hmax (unsaturated ferromagnetic moment)
+      rng       generator of the noise; default a new one seeded 2026, so a
+                loop does not depend on which tests drew noise before it
     """
     H_upper = np.linspace(Hmax, -Hmax, n_half)
     H_lower = np.linspace(-Hmax, Hmax, n_half)
@@ -109,6 +111,7 @@ def synthetic_loop(n_half=200, Hmax=1.0, Ms=1.0, Bc=0.05, w=0.03, chi=0.0,
         M = M + _hard_phase(np.concatenate([H_upper, H_lower]), hard_Ms, hard_Bc, hard_w)
     M = M + drift * np.linspace(0, 1, M.size)
     if noise:
+        rng = np.random.default_rng(2026) if rng is None else rng
         M = M + noise * rng.standard_normal(M.size)
     return H, M
 
