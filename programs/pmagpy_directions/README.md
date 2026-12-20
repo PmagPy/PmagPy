@@ -193,7 +193,9 @@ name. The status line names the fit and specimen after every edit. `←` `→`
 step through specimens.
 Fit types: line, anchored line, line with the origin (the origin taken as one
 more point), plane, Fisher mean; the same fit name gets the same color on every
-specimen and plot. An anchored line is drawn from the origin out to its steps.
+specimen and plot. An anchored line is drawn from the origin out to its steps; a
+Fisher mean is a direction, so it is drawn on the equal-area plot only (its first
+and last steps are still ringed on the Zijderveld diagram).
 The *Color* picker beside the name sets that color for every fit of the
 name, and a name typed to match one the study already uses, ignoring case
 and spaces ("MT" for "mt"), takes that spelling and color, so it is
@@ -224,7 +226,12 @@ on a net in its component's color, the current fit in a darker shade of it (a
 ring would cover the neighbours it is judged against), the mean of each
 component under the chosen statistic (Fisher, by polarity, Bingham) with
 its α95 (or η/ζ), and a compact table of those means (dec, inc, α95, k, n
-lines and planes).
+lines and planes). It sits under the fits, and a bar at the window's bottom
+edge ("Higher-level means ↓") says so: click it to scroll down to the card.
+*Show beside the plots* on that bar puts the card in a column of its own at
+the right of the plots instead (the tiled canvas's `optional` panel); *Back
+under the fits* in the card, or *Reset layout*, puts it back. The choice is
+kept with the rest of the layout.
 
 **Means pane.** Sample, site or location means of the specimen fits (lines
 and planes, McFadden & McElhinny) or of the next level's means (site means

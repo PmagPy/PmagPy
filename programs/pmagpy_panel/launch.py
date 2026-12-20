@@ -2,8 +2,9 @@
 One-command launcher for the PmagPy Panel applications.
 
 What it does, for whichever application (or set of them) is passed to it:
-* stops a server already listening on the port (so you never have to hunt down
-  and kill the old one),
+* stops a PmagPy application server already listening on the port (so you
+  never have to hunt down and kill the old one); a port another program
+  listens on is left to it, and the next free port is used instead,
 * starts ``panel serve`` in *dev* mode, which reloads the app whenever its
   source changes — after an edit just refresh the browser tab (the hub, which
   serves several applications, leaves it off unless ``--reload``: dev mode
@@ -28,7 +29,9 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import os
+import re
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -76,8 +79,33 @@ def _listening_pids_in_netstat(text: str, port: int) -> list[int]:
     return sorted(pids)
 
 
+def command_line(pid: int) -> str:
+    """The command line a process was started with; empty when it cannot be read."""
+    if sys.platform == "win32":
+        cmd = ["powershell", "-NoProfile", "-Command",
+               f"(Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}').CommandLine"]
+    else:
+        cmd = ["ps", "-o", "command=", "-p", str(int(pid))]
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+    except OSError:
+        return ""
+    return out.stdout.strip()
+
+
+def is_app_server(command: str) -> bool:
+    """True for the ``panel serve`` of a PmagPy application (``pmagpy_<name>.py``): a server this launcher
+    started, or one like it, which a new launch may replace."""
+    return bool(re.search(r"\bpanel\b.*\bserve\b", command) and re.search(r"pmagpy_\w+\.py\b", command))
+
+
 def stop_previous(port: int) -> int:
-    pids = pids_on_port(port)
+    """Stop the PmagPy application servers listening on ``port``; returns how many were stopped.
+
+    Only a server :func:`is_app_server` recognises is stopped: anything else listening on the
+    port (another program, or a process whose command line cannot be read) is left running.
+    """
+    pids = [pid for pid in pids_on_port(port) if is_app_server(command_line(pid))]
     for pid in pids:
         try:
             os.kill(pid, signal.SIGTERM)
@@ -86,6 +114,20 @@ def stop_previous(port: int) -> int:
     if pids:
         time.sleep(1.5)
     return len(pids)
+
+
+def free_port(port: int, tries: int = 50) -> int:
+    """The first port from ``port`` on that nothing listens on and that can be bound; ``port`` if none is."""
+    for candidate in range(port, port + tries):
+        if pids_on_port(candidate):
+            continue
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            try:
+                probe.bind(("127.0.0.1", candidate))
+            except OSError:
+                continue
+        return candidate
+    return port
 
 
 def _app_name(app_file: str) -> str:
@@ -161,6 +203,17 @@ def main(app_files: Union[str, Sequence[str]], env_prefix: str, default_port: in
     if args.output:
         env[env_prefix + "OUTPUT"] = os.path.abspath(os.path.expanduser(args.output))
     env.setdefault("MPLBACKEND", "Agg")
+
+    n = stop_previous(args.port)
+    if n:
+        print(f"stopped {n} previous server process(es) on port {args.port}")
+    others = pids_on_port(args.port)
+    if others:
+        port = free_port(args.port + 1)
+        what = command_line(others[0]) or f"process {others[0]}"
+        print(f"port {args.port} is in use by another program ({what[:120]}); it is left running, "
+              f"and this server uses port {port}")
+        args.port = port
     root = f"http://localhost:{args.port}/"
     url = root if index else root + _app_name(app_files[0])
     # the folder given is on the page's address too: a tab left open on another study (its address
@@ -168,10 +221,6 @@ def main(app_files: Union[str, Sequence[str]], env_prefix: str, default_port: in
     page = url + (f"?dir={quote(env[env_prefix + 'DIR'])}" if args.dir else "")
     if index:
         env[HUB_URL_VAR] = root
-
-    n = stop_previous(args.port)
-    if n:
-        print(f"stopped {n} previous server process(es) on port {args.port}")
 
     cmd = serve_command(app_files, args.port, dev=args.reload, index=index)
     print("launching:", " ".join(cmd))

@@ -331,6 +331,7 @@ Active Connections
                 return 0
         monkeypatch.setattr(launch.subprocess, "Popen", lambda cmd, **kw: commands.append(cmd) or Done())
         monkeypatch.setattr(launch, "stop_previous", lambda port: 0)
+        monkeypatch.setattr(launch, "pids_on_port", lambda port: [])
         app = os.path.join(os.path.dirname(HERE), "pmagpy_directions", "pmagpy_directions.py")
 
         def dev(argv, **kw):

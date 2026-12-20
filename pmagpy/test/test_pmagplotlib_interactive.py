@@ -67,7 +67,8 @@ class TestZijderveld:
         plot = interactive.ZijderveldPlot()
         drawn = dict(pmag.fit_demag_steps(spec.steps, 1, 9, fit_type), name="A", color="#123456")
         plot.update(spec.steps, [drawn], demag.COORD_SPECIMEN, angle, 0, "ns")
-        assert len(ax.patches) == len(plot.fits.data["xs"]) == 2               # both projections
+        # both projections; none for a Fisher mean, which is drawn on the net only
+        assert len(ax.patches) == len(plot.fits.data["xs"]) == (0 if fit_type == "DE-FM" else 2)
         for arrow, xs, ys in zip(ax.patches, plot.fits.data["xs"], plot.fits.data["ys"]):
             (x0, y0), (x1, y1) = arrow._posA_posB
             for x, y in zip(xs, -np.asarray(ys)):

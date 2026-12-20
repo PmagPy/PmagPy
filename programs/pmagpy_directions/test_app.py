@@ -19,6 +19,7 @@ matplotlib.use("Agg")
 import pmagpy.demag as dc  # noqa: E402
 from pmagpy_directions import publication as pub  # noqa: E402
 from pmagpy_directions.session import AUTOSAVE_NAME, Session  # noqa: E402
+from pmagpy_panel import tiling  # noqa: E402
 from pmagpy_panel.theme import ComponentColors, lighten  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -715,13 +716,14 @@ class TestSpecimenView:
         from pmagpy_directions.views import SpecimenView
         s = Session(_DMAG, output_dir=str(tmp_path))
         view = SpecimenView(s)
-        assert view.LEVELS not in view.canvas.titles
+        assert view.LEVELS not in tiling.leaves(view.canvas.tree) and not view.levels_on_top
         main = view.main()
         objects = list(main.objects)
         # under the fits table: the note on a blank MAD (hidden unless needed), then the means
         assert objects.index(view.mad_note) == objects.index(view.comp_table) + 1
         assert objects.index(view.repeat_note) == objects.index(view.comp_table) - 1
-        assert objects.index(view.levels.canvas) == objects.index(view.comp_table) + 2
+        assert objects.index(view.levels_bar) == objects.index(view.comp_table) + 2
+        assert objects.index(view.levels_panel) == objects.index(view.comp_table) + 3
         assert view.levels.canvas.titles == [view.LEVELS]
         view.levels.canvas.width_px = 900
         w, h = view.levels.canvas.sizes[view.LEVELS]
