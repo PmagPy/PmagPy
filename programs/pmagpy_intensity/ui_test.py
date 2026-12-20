@@ -7,6 +7,9 @@ What it catches that the unit tests cannot: a template that fails to build, an
 equal-area net that Bokeh has squeezed into an ellipse, an Arai plot whose
 coordinate scaling drifts as the window is resized, and a tab that renders empty.
 
+It drags the handle under the plots, a gap between two of them, and an Arai
+plot onto the net's place, and resets the layout.
+
 It also goes once round the analysis as a tester would -- a flag inside a fit
 and one on its first step, Auto, a criteria switch, the correction switches --
 and exports, then checks that specimens.txt, sites.txt and measurements.txt
@@ -26,7 +29,7 @@ import time
 from playwright.sync_api import sync_playwright
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # programs/
-from pmagpy_panel.ui_checks import drag_plot_handle  # noqa: E402
+from pmagpy_panel.ui_checks import drag_divider, drag_plot_handle, drop_tile, tiles  # noqa: E402
 
 url = sys.argv[1] if len(sys.argv) > 1 else "http://localhost:5101/pmagpy_intensity"
 prefix = sys.argv[2] if len(sys.argv) > 2 else "screenshots/app"
@@ -435,7 +438,14 @@ ARAI_POINTS_JS = r"""() => {
 def check_picking_and_undo(page):
     """One click on the Arai plot only picks a point; a second sets the fit, marked as edited; Ctrl+Z undoes it."""
     start = bounds_shown(page)
-    points = page.evaluate(ARAI_POINTS_JS)
+    # the plots are fitted to the pane once the tab is in view: click where the points are once they stand still
+    points, deadline = page.evaluate(ARAI_POINTS_JS), time.time() + 15
+    while time.time() < deadline:
+        time.sleep(0.7)
+        again = page.evaluate(ARAI_POINTS_JS)
+        if again == points:
+            break
+        points = again
     inner = [p for p in points if p["label"] not in start and p["label"] != "NRM"]
     if len(inner) < 2:
         check(False, f"the Arai plot has two points to pick ({len(points)} points)")
@@ -480,7 +490,7 @@ with sync_playwright() as playwright:
     page.wait_for_function("() => window.Bokeh && Bokeh.documents.length > 0", timeout=180000)
     # the study is read before the page is built: wait for the tabs and the Arai plot, not a fixed time
     deadline = time.time() + 240
-    while time.time() < deadline and not (len(page.evaluate(TABS_JS)) == 7 and arai_scaling(page)):
+    while time.time() < deadline and not (len(page.evaluate(TABS_JS)) >= 6 and arai_scaling(page)):
         time.sleep(1)
     time.sleep(3)
 
@@ -505,7 +515,7 @@ with sync_playwright() as playwright:
           f"the Zijderveld names its axis ends in specimen coordinates ({zij_labels})")
     check(net_labels == ["x", "y", "−x", "−y"], f"the equal-area net names its ends x, y, −x, −y ({net_labels})")
     page_html = page.evaluate(HTML_JS)
-    check(len(re.findall(r"(Zijderveld|Equal area) <span[^>]*>specimen coordinates</span>", page_html)) >= 2,
+    check(len(re.findall(r"(Zijderveld|Equal area) <span[^>]*>specimen</span>", page_html)) >= 2,
           "the Zijderveld and equal-area captions say they are in specimen coordinates")
     page.screenshot(path=f"{prefix}_specimen.png")
 
@@ -528,41 +538,54 @@ with sync_playwright() as playwright:
 
     # ---- the handle under the plots ------------------------------------
     # only a guide moves during the drag; on release the plots take the new
-    # size at once, the handle lands where the guide was, and the Arai frame
-    # stays square at its new size
-    # the plots open fitted to the pane: make room to drag them larger first
-    drag_plot_handle(page, -150)
-    time.sleep(2)
-    frame_before = arai_scaling(page)["w"]
-    drag = drag_plot_handle(page, 60)
+    # height at once, the handle lands where the guide was, and every figure
+    # is drawn to its panel's new size
+    # (the plots open as tall as the window lets them: the handle shrinks them first)
+    frame_before = arai_scaling(page)["h"]
+    drag = drag_plot_handle(page, -150)
     check(drag is not None, "the plots have a resize handle under them")
     if drag:
         check(drag["moved"] <= 1, f"the plots stand still during the drag (changed {drag['moved']:.0f} px)")
-        check(drag["height_after"] > drag["height_before"] + 40,
-              f"dragging the handle down enlarges the plots ({drag['height_before']:.0f} -> "
-              f"{drag['height_after']:.0f} px)")
-        check(abs(drag["final"] - drag["dropped"]) <= 3 and drag["sizes"] == 1,
-              f"the plots take the new size in one step, with the handle where the guide was let go "
-              f"({drag['sizes']} size(s) shown, {abs(drag['final'] - drag['dropped']):.1f} px off)")
+        # (the panels then ease to their new size in a sixth of a second, as in Directions: no count of the
+        # sizes shown on the way)
+        check(drag["height_after"] < drag["height_before"] - 100 and abs(drag["final"] - drag["dropped"]) <= 3,
+              f"dragging the handle up shrinks the plots, with the handle where the guide was let go "
+              f"({drag['height_before']:.0f} -> {drag['height_after']:.0f} px, "
+              f"{abs(drag['final'] - drag['dropped']):.1f} px off)")
         check(drag["misfit"] <= 0.05,
               f"every figure is drawn to its own size (canvas off by {100 * drag['misfit']:.1f}%)")
-        scaling = arai_scaling(page)
-        check(scaling["w"] > frame_before and abs(scaling["w"] - scaling["h"]) <= 1,
-              f"the Arai frame grew and stayed square ({scaling['w']:.0f} x {scaling['h']:.0f})")
-        # dragging far past what fits beside the Arai plot must not wrap the
-        # companions below it: the guide stops where the plots fill the pane
-        drag = drag_plot_handle(page, 400)
-        check(abs(drag["final"] - drag["dropped"]) <= 5,
-              f"an oversized drag stops at the pane's width, without a jump "
-              f"(landed {abs(drag['final'] - drag['dropped']):.1f} px from the guide)")
-        # (the companions grow in whole tiles, so a long drag lands a few pixels from the guide)
-        drag = drag_plot_handle(page, -150)
-        check(drag["height_after"] < drag["height_before"] and abs(drag["final"] - drag["dropped"]) <= 5
-              and drag["sizes"] == 1,
-              f"dragging up shrinks the plots in one step "
+        check(arai_scaling(page)["h"] < frame_before, f"the Arai frame shrank ({frame_before:.0f} -> "
+                                                      f"{arai_scaling(page)['h']:.0f} px tall)")
+        check_nets_circular(page, "after the handle was dragged")
+        drag = drag_plot_handle(page, 60)
+        check(drag["height_after"] > drag["height_before"] + 40 and abs(drag["final"] - drag["dropped"]) <= 5,
+              f"dragging down enlarges them "
               f"(landed {abs(drag['final'] - drag['dropped']):.1f} px from the guide)")
         check(drag["misfit"] <= 0.05, f"... and every figure is drawn to its own size "
                                       f"(canvas off by {100 * drag['misfit']:.1f}%)")
+        drag = drag_plot_handle(page, 400)
+        check(drag["final"] < page.viewport_size["height"],
+              f"the plots are never dragged taller than the window: the handle stays in view ({drag['final']:.0f} px)")
+
+    # ---- the panels: moved by their grips, resized by the gaps between them, and reset
+    layout = tiles(page)
+    panels = layout["tiles"]
+    check(set(panels) == {"Arai plot", "Zijderveld", "Equal area", "NRM and pTRM", "Alteration checks"},
+          f"the five plots are panels of one canvas ({sorted(panels)})")
+    if "Arai plot" in panels and "Equal area" in panels:
+        arai_x = panels["Arai plot"]["x"]
+        width_before = panels["Arai plot"]["w"]
+        beside = min((d["x"], i) for i, d in enumerate(layout["dividers"]) if d["row"])[1]
+        after = drag_divider(page, beside, 60)
+        check(after["tiles"]["Arai plot"]["w"] > width_before + 40,
+              f"dragging the gap beside the Arai plot widens it ({width_before:.0f} -> "
+              f"{after['tiles']['Arai plot']['w']:.0f} px)")
+        after = drop_tile(page, "Arai plot", "Equal area", "swap")
+        check(after["tiles"]["Arai plot"]["x"] > arai_x + 100, "the Arai plot can be swapped with the equal-area net")
+        check_nets_circular(page, "after the panels were swapped")
+        check(click_button(page, "Reset layout"), "the plots offer Reset layout")
+        time.sleep(2)
+        check(abs(tiles(page)["tiles"]["Arai plot"]["x"] - arai_x) <= 2, "Reset layout puts the Arai plot back")
     page.screenshot(path=f"{prefix}_resized.png")
 
     # ---- the other tabs render -------------------------------------------

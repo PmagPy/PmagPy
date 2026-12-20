@@ -12,8 +12,10 @@ import html
 import io
 import math
 import os
+import re
 import sys
 import threading
+import time
 from typing import Optional
 
 import numpy as np
@@ -31,7 +33,8 @@ from pmagpy_panel import code, runtime
 from pmagpy_panel.autosave import COPY_REPLACED, WorkingCopyReplaced
 from pmagpy_panel.chooser import DirectoryChooser, shorten
 from pmagpy_panel.export_plan import ExportQuestions, StoredDifferences
-from pmagpy_panel.widgets import HeightSplitter, LayoutHold, PlotRoom
+from pmagpy_panel.widgets import HeightSplitter, LayoutHold, PlotRoom, TileCanvas
+from pmagpy_panel.window import WindowRoom
 from pmagpy_panel.theme import (ACCENT, BUTTON_GROUP_CSS, CHECKBOX_CSS, INPUT_CSS, KPI_ITEM,
                                 MUTED_STYLE, SECTION_STYLE, STATS_TABLE_CSS, TABLE_ROW_CSS, kpi)
 from pmagpy import pmagplotlib_interactive as pmagplotlib_i
@@ -40,76 +43,87 @@ from pmagpy.pmagplotlib_interactive import (AraiDecayPlot, AraiPlot, ChecksPlot,
 from . import APP_NAME, scripts
 from .session import AUTOSAVE_NAME, LEGACY_REDO_NAMES, RECENT_FILE, REDO_NAME, SESSION_NAME, Session, env
 
-#: The four companion figures are a 2 x 2 block beside the Arai plot, and a
-#: block only reads as one if its tiles line up. Each figure declares what it
-#: needs around its frame (``CHROME_W``/``CHROME_H``), so a tile is defined by
-#: its *outer* width and the frame is worked back from it.
-TILE = 240                 # outer width of one companion tile
-COMPANION_GAP = 10         # between the Arai plot and the block, and between the block's columns
-SHORT = 0.62               # the decay and check tiles are wider than they are tall
+#: The Specimen tab's five figures are panels of one canvas (:class:`~pmagpy_panel.widgets.TileCanvas`),
+#: as PmagPy Directions lays its plots out: the Arai plot on the left, the four companions as a
+#: 2 x 2 block beside it. The panels fill the pane exactly and each figure is fitted to its panel.
+ARAI, ZIJ, EQ, DECAY, CHECKS = "Arai plot", "Zijderveld", "Equal area", "NRM and pTRM", "Alteration checks"
+
+#: a companion's caption: its height, and its left margin, which leaves the panel's grip uncovered
+CAPTION_H = 17
+CAPTION_INDENT = 22
 
 
-def tile_frames(tile: int = TILE) -> dict:
-    """Frame sizes giving the four companions the same outer width ``tile``."""
-    short = max(96, round(tile * SHORT))
-    return {"zij": tile - SpecimenZijderveldPlot.CHROME_W,
-            "net": tile,                       # net_figure's outer size *is* its size
-            "decay": (tile - AraiDecayPlot.CHROME_W, short),
-            "checks": (tile - ChecksPlot.CHROME_W, short)}
+#: below this width the companions go under the Arai plot rather than beside it
+NARROW = 760
+CANVAS_GAP = 8
 
 
-def companion_tile(frame: int) -> int:
-    """Outer width of a companion tile for an Arai frame: the block scales with the Arai plot."""
-    return max(180, round(frame * TILE / AraiPlot.FRAME))
+def default_tree(width: int, height: int) -> list:
+    """The panels' layout for a canvas ``width`` x ``height``: an Arai frame close to square, the
+    Zijderveld and the net close to square over the decay and check plots. In a narrow pane
+    (:data:`NARROW`) the companions are a 2 x 2 block under the Arai plot."""
+    companions = lambda top: ["col", round(top, 3), ["row", 0.5, ZIJ, EQ], ["row", 0.5, DECAY, CHECKS]]
+    if width < NARROW:
+        tile = width / 2
+        rows = 2 * tile + 2 * CAPTION_H
+        arai = min(0.7, max(0.3, (height - rows - CANVAS_GAP) / max(height, 1)))
+        return ["col", round(arai, 3), ARAI, companions(0.5)]
+    arai = (height - AraiPlot.CHROME + AraiPlot.outer_width(0)) / max(width, 1)
+    arai = min(0.56, max(0.45, arai))
+    tile = (width * (1 - arai)) / 2
+    top = min(0.6, max(0.34, (tile + CAPTION_H) / max(height, 1)))
+    return ["row", round(arai, 3), ARAI, companions(top)]
 
 
-#: what captioned() adds to a figure's height: the caption, its margin, the tile's margin
-CAPTION_H = 16 + 1 + 6
+def default_height(width: int, room: int) -> int:
+    """The canvas's height for a pane ``width`` wide with ``room`` of the window under its top: the room,
+    or in a narrow pane the Arai plot within the room and the companions under it (the pane scrolls)."""
+    if width >= NARROW:
+        return int(room)
+    arai = max(300, min(width, room))
+    return int(arai + CANVAS_GAP + width + 2 * CAPTION_H)
 
 
-def figure_block_height(frame: int) -> int:
-    """Height in pixels of the Arai plot with the 2 x 2 companions beside it.
-
-    The block is as tall as the taller of the two: at every size the handle
-    offers that is the companions, whose tiles scale with the Arai frame.
-    """
-    frames = tile_frames(companion_tile(frame))
-    top = max(frames["zij"] + SpecimenZijderveldPlot.CHROME_H, frames["net"])
-    bottom = max(frames["decay"][1] + AraiDecayPlot.CHROME_H, frames["checks"][1] + ChecksPlot.CHROME_H)
-    return max(frame + AraiPlot.CHROME, top + bottom + 2 * CAPTION_H)
+def kpi_line(items) -> str:
+    """A row of key figures that wraps onto close lines in a narrow pane (the toolkit's ``kpi`` spaces
+    wrapped lines as far apart as its items)."""
+    return kpi(items).replace("gap:18px;", "column-gap:18px;row-gap:2px;", 1)
 
 
-def figure_block_width(frame: int) -> int:
-    """Width in pixels of the Arai plot and the 2 x 2 companions side by side."""
-    return AraiPlot.outer_width(frame) + COMPANION_GAP + 2 * companion_tile(frame) + COMPANION_GAP
+def coordinates_caption(caption: str, coordinates: int) -> str:
+    """A diagram's heading with the coordinates it is drawn in, as the coordinate choice of the PmagPy GUIs
+    names them ("specimen", "geographic"); the tooltip says it in full."""
+    name = pmagplotlib_i.coordinates_name(coordinates)
+    symbols = "; red circles the horizontal projection, blue squares the vertical" if caption == ZIJ else ""
+    return caption_html(caption, name.replace(" coordinates", ""), tip=f"{caption} in {name}{symbols}")
 
 
-def block_px_per_frame(frame: int, step: int = 20) -> tuple:
-    """How much taller and wider the figure block gets per pixel of Arai frame, around ``frame``."""
-    tall = (figure_block_height(frame + step) - figure_block_height(frame - step)) / (2 * step)
-    wide = (figure_block_width(frame + step) - figure_block_width(frame - step)) / (2 * step)
-    return tall, wide
-
-
-def caption_html(caption: str, note: str = "") -> str:
+def caption_html(caption: str, note: str = "", tip: str = "") -> str:
     """A tile's heading, with an optional note beside it in plain type, on one line."""
     extra = (f' <span style="text-transform:none;font-weight:400;letter-spacing:0;color:#6b7280">'
              f'{note}</span>' if note else "")
+    tip = html.escape(tip or f"{caption} {note}".strip(), quote=True)
     return (f'<div style="{SECTION_STYLE};margin:0;white-space:nowrap;overflow:hidden;'
-            f'text-overflow:ellipsis">{caption}{extra}</div>')
+            f'text-overflow:ellipsis" title="{tip}">{caption}{extra}</div>')
 
 
-def captioned(caption: str, fig, width: int = TILE, note: str = "") -> pn.Column:
-    """A figure under a small heading, with an optional note beside it in plain type.
+def captioned(caption: str, fig, note: str = "", heading: str = "") -> pn.Column:
+    """A figure under a small heading, with an optional note beside it in plain type: a panel of the canvas.
 
     Outside the figure rather than as a Bokeh title, because ``net_figure``
     keeps a net circular by having no title row at all -- see the toolkit's
     note there. Doing it the same way for all four keeps the block aligned.
     The heading is the column's first item (:func:`caption_html` rewrites it).
     """
-    label = pn.pane.HTML(caption_html(caption, note), width=width, height=16, margin=(0, 0, 1, 2))
-    return pn.Column(label, fig, width=width, margin=(0, 0, 6, 0))
+    label = pn.pane.HTML(heading or caption_html(caption, note), height=CAPTION_H - 1, width=100,
+                         margin=(0, 4, 1, CAPTION_INDENT))
+    return pn.Column(label, fig, name=caption, margin=0)
 
+
+#: a button the height of a line of text, for the row above the plots
+COMPACT_BUTTON_CSS = """
+.bk-btn { height: 24px !important; min-height: 0 !important; padding: 0 10px !important; line-height: 22px !important; }
+"""
 
 PASS_COLOR = "#1a7f5a"
 FAIL_COLOR = "#c0392b"
@@ -263,7 +277,8 @@ class DataView(DirectoryChooser):
         colour = PASS_COLOR if counts["ok"] else FAIL_COLOR
         listed = ", ".join(f"{k} ({v})" for k, v in list(protocols.items())[:6])
         self.tdt_report.object = (
-            f'<div style="color:{colour}"><b>{len(files)} file(s)</b>: {counts["errors"]} errors, '
+            f'<div style="color:{colour}"><b>{len(files)} file{"s" if len(files) != 1 else ""}</b>: '
+            f'{counts["errors"]} error{"s" if counts["errors"] != 1 else ""}, '
             f'{counts["warnings"]} warnings, {counts["notes"]} notes</div>'
             f'<div style="{MUTED_STYLE}">{listed}</div>')
         self.convert_btn.disabled = not counts["ok"]
@@ -410,8 +425,6 @@ class EditHistoryBar:
 class SpecimenView:
     """One specimen: the Arai plot and its companions, the bounds and the result."""
 
-    COMPANION_GAP = COMPANION_GAP
-
     #: run in the browser when the specimen changes: the Tabulator puts its scroll position back
     #: whenever its rows are replaced, so a new specimen's steps would open where the last were left
     STEPS_TO_TOP_JS = """
@@ -421,9 +434,17 @@ class SpecimenView:
     }
     """
 
+    #: run in the browser when the step table is given the side column's height: the table keeps the
+    #: height it was first drawn at unless told (its box grew, its rows did not: the table half empty)
+    STEPS_REDRAW_JS = """
+    for (const view of Bokeh.index.find(steps)) {
+      if (view.tabulator && steps.height) view.tabulator.setHeight(steps.height)
+    }
+    """
+
     #: the step table's columns: (field, title, width)
-    STEP_COLUMNS = (("step", "", 20), ("quality", "flag", 36), ("label", "step", 54), ("kind", "type", 84),
-                    ("moment", "M", 70), ("dec", "dec", 46), ("inc", "inc", 44))
+    STEP_COLUMNS = (("step", "", 18), ("quality", "flag", 36), ("label", "step", 48), ("kind", "type", 82),
+                    ("moment", "M", 66), ("dec", "dec", 40), ("inc", "inc", 40))
     #: shorter names for the step table, whose column is narrow
     KIND_SHORT = {"additivity check": "additivity"}
     MOMENT_UNITS = {"magn_moment": "Am²", "magn_volume": "A/m", "magn_mass": "Am²/kg", "magn_uncal": "uncal."}
@@ -431,20 +452,48 @@ class SpecimenView:
     def __init__(self, session: Session):
         self.s = session
         self.active = True                  # whether the Specimen tab is the one shown (the app sets it)
-        self.arai = AraiPlot()
-        frames = tile_frames()
-        self.zij = SpecimenZijderveldPlot(frames["zij"])
-        self.net = StepNetPlot(frames["net"])
-        self.decay = AraiDecayPlot(*frames["decay"])
-        self.checks = ChecksPlot(*frames["checks"])
-        # one block, built here so that it exists before main() is asked for it
-        # both name the coordinates they are drawn in (redraw() keeps the note up to date)
-        self.tiles = [captioned("Zijderveld", self.zij.fig, note=pmagplotlib_i.coordinates_name(pint.COORD_SPECIMEN)),
-                      captioned("Equal area", self.net.fig, note=pmagplotlib_i.coordinates_name(pint.COORD_SPECIMEN)),
-                      captioned("NRM and pTRM", self.decay.fig),
-                      captioned("Alteration checks", self.checks.fig)]
-        self.companions = pn.GridBox(*self.tiles, ncols=2,
-                                     width=2 * TILE + self.COMPANION_GAP)
+        self.arai = AraiPlot(compact=True)
+        # (drawn small until the browser has laid the panels out: a panel's column keeps the width its
+        # figure first had wherever that is larger than the panel, and the panel centers it, so a
+        # figure first drawn wider than its panel was cut off at the left)
+        self.zij = SpecimenZijderveldPlot(100)
+        self.net = StepNetPlot(100)
+        self.decay = AraiDecayPlot(60, 60)
+        self.checks = ChecksPlot(60, 60)
+        # the Zijderveld and the net name the coordinates they are drawn in (redraw() keeps the note up to date)
+        self.tiles = [captioned(ZIJ, self.zij.fig, heading=coordinates_caption(ZIJ, pint.COORD_SPECIMEN)),
+                      captioned(EQ, self.net.fig, heading=coordinates_caption(EQ, pint.COORD_SPECIMEN)),
+                      captioned(DECAY, self.decay.fig, heading=self.DECAY_CAPTION),
+                      captioned(CHECKS, self.checks.fig)]
+        # the decay and check plots are too small for a legend inside them that misses every curve:
+        # their captions carry the key instead
+        for plot in (self.decay, self.checks):
+            plot.fig.center = [item for item in plot.fig.center if item is not plot.legend]
+        #: what the last click or key did, or what a pick waits for: over the Arai frame's bottom left
+        #: corner, where the analyst is looking and an Arai plot has no points (its legend never goes there)
+        self.notice = pn.pane.HTML("", margin=0, styles={
+            "position": "absolute", "left": "62px", "bottom": "78px", "z-index": "2", "max-width": "calc(100% - 90px)",
+            "pointer-events": "none"})
+        self.arai_card = pn.Column(self.arai.fig, self.notice, name=ARAI, margin=0, styles={"position": "relative"})
+        # the panels fill the pane; a panel's grip (its top left corner) moves it, a gap between
+        # panels shares their room differently, and the handle under them sets their height
+        self.canvas = TileCanvas([self.arai_card, *self.tiles], tree=default_tree(900, 560), height=560, gap=CANVAS_GAP,
+                                 show_titles=False, sizing_mode="stretch_width", margin=0,
+                                 stylesheets=[f":host {{ min-width: {self.PLOTS_MIN_WIDTH}px !important; }}"])
+        self.canvas.param.watch(self._on_card_sizes, "sizes")
+        self.canvas.param.watch(self._on_arranged, ["drop", "split"])
+        self._arranged = False              # True once the analyst has moved a panel or a divider
+        self.reset_btn = pn.widgets.Button(name="Reset layout", width=104, height=24, button_type="primary",
+                                           button_style="outline", align="center", margin=(0, 5, 0, 6),
+                                           stylesheets=[COMPACT_BUTTON_CSS],
+                                           description="the plots back in their places, at the window's height")
+        self.layout_help = pn.pane.HTML(
+            f'<span style="{MUTED_STYLE};cursor:help;white-space:nowrap" title="Drag a plot by its ⠿ grip '
+            f'(top left) onto another plot. Dropping it in the middle swaps the two plots; dropping it at an edge '
+            f'places the plot on that side. Drag the gaps between plots to resize them, and the bar below the '
+            f'plots to change their height (a double click on it fits them to the window).">ⓘ</span>',
+            align="center", margin=(0, 6, 0, 8))
+        self.reset_btn.on_click(self._reset_layout)
         self.arai.on_select(self._on_plot_select)
         self._pick = None                   # the Arai point picked as the first of two (index), or None
 
@@ -461,9 +510,9 @@ class SpecimenView:
                                       description="upper bound of the fit ({ and } keys)")
         self.tmin.param.watch(self._on_bound, "value")
         self.tmax.param.watch(self._on_bound, "value")
-        self.auto_btn = pn.widgets.Button(name="Auto", button_type="primary", width=70)
-        self.clear_btn = pn.widgets.Button(name="Clear", width=70)
-        self.flag_btn = pn.widgets.Button(name=self.FLAG_BAD, button_type="warning", width=200)
+        self.auto_btn = pn.widgets.Button(name="Auto", button_type="primary", width=64)
+        self.clear_btn = pn.widgets.Button(name="Clear", width=64)
+        self.flag_btn = pn.widgets.Button(name=self.FLAG_BAD, button_type="warning", width=180)
         self.auto_btn.on_click(self._auto)
         self.clear_btn.on_click(self._clear)
         self.flag_btn.on_click(lambda e: self.s.toggle_quality())
@@ -484,54 +533,57 @@ class SpecimenView:
             pd.DataFrame(), height=340, show_index=False, sizing_mode="stretch_width",
             disabled=True, selectable=1, theme="simple", stylesheets=[TABLE_ROW_CSS],
             # the steps in the order they were measured: a sort would only scramble the experiment
-            configuration={"columnDefaults": {"headerSort": False}},
+            configuration={"columnDefaults": {"headerSort": False, "minWidth": 16}},
             titles={field: title for field, title, _ in self.STEP_COLUMNS},
             widths={field: width for field, _, width in self.STEP_COLUMNS},
             text_align={"quality": "center", "step": "center", "dec": "right", "inc": "right",
                         "moment": "right"})
         self.steps.style.apply(self._step_style, axis=1)
         self.steps.on_click(self._on_step_click)
+        self._last_click = None             # (row, time) of the last click in the step table
         self.chooser.jscallback(value=self.STEPS_TO_TOP_JS, args={"steps": self.steps})
+        self.steps.jscallback(height=self.STEPS_REDRAW_JS, args={"steps": self.steps})
         self.step_help = pn.pane.HTML(
-            f'<div style="{MUTED_STYLE}">Click a step\'s ● or ○ to move the nearer bound to it. '
-            f'Click anywhere else in a row to select it, then <i>Flag step bad/good</i>; that never '
+            f'<div style="{MUTED_STYLE}">Double-click a step, or click its ● or ○, to move the nearer bound '
+            f'to it. A single click elsewhere in a row selects it, for <i>Flag step bad/good</i>; that never '
             f'moves a bound. Flagging one half of a Z/I pair removes the whole Arai point. '
             f'Ctrl+Z (⌘Z) undoes.</div>', sizing_mode="stretch_width")
         self.flag_step = pn.widgets.Button(name="Flag step bad/good", width=160, align="center")
         self.flag_step.on_click(self._flag_step)
         self.notes = pn.pane.HTML("", sizing_mode="stretch_width")
+        self.repeat_note = pn.pane.HTML("", sizing_mode="stretch_width", visible=False)
         # (it may shrink beside the revert button, so that its items wrap rather than run off the pane)
-        self.header = pn.pane.HTML("", sizing_mode="stretch_width", styles={"min-width": "0", "flex": "1 1 0"})
-        self.revert_btn = pn.widgets.Button(name="Revert to published", width=170, visible=False,
+        self.header = pn.pane.HTML("", sizing_mode="stretch_width", styles={"min-width": "0", "flex": "1 1 auto"})
+        # (a line's height, as Reset layout beside it: shown or hidden, it leaves the plots where they are)
+        self.revert_btn = pn.widgets.Button(name="Revert to published", width=150, height=24, visible=False,
+                                            align="center", margin=(0, 4), stylesheets=[COMPACT_BUTTON_CSS],
                                             description="put the bounds, flag and corrections back as they "
                                                         "were imported from specimens.txt")
         self.revert_btn.on_click(self._revert)
-        self.result = pn.pane.HTML("", sizing_mode="stretch_width", min_height=48)
+        self.result = pn.pane.HTML("", sizing_mode="stretch_width", min_height=44)
         # the recorded lab-field direction against the pTRMs, with the choice of the direction they give
         self.field_msg = pn.pane.HTML("", sizing_mode="stretch_width", styles={"min-width": "0", "flex": "1 1 0"})
-        self.field_btn = pn.widgets.Button(name=self.FIELD_USE, width=190, align="center")
-        self.field_all_btn = pn.widgets.Button(name=self.FIELD_USE, width=190, align="center")
+        compact = dict(height=24, align="center", margin=(0, 4), stylesheets=[COMPACT_BUTTON_CSS])
+        self.field_btn = pn.widgets.Button(name=self.FIELD_USE, width=178, **compact)
+        self.field_all_btn = pn.widgets.Button(name=self.FIELD_USE, width=130, **compact)
         self.field_btn.on_click(self._use_field)
         self.field_all_btn.on_click(self._use_field_all)
         self.field_row = pn.Row(self.field_msg, self.field_btn, self.field_all_btn, sizing_mode="stretch_width",
                                 visible=False)
-        #: one line under the result: what the last click or key did, or what a pick waits for
-        self.notice = pn.pane.HTML("", sizing_mode="stretch_width", height=20, margin=(0, 10))
-        # the handle under the figures: its value is the Arai frame, and the
-        # companions follow it (see _on_plot_size)
-        tall, wide = block_px_per_frame(AraiPlot.FRAME)
-        self.plot_size = HeightSplitter(value=AraiPlot.FRAME, default_value=AraiPlot.FRAME,
-                                        minimum=self.MIN_FRAME, maximum=self.MAX_FRAME,
-                                        px_per_value=tall, width_per_value=wide)
+        # the handle under the plots: its value is the canvas's height
+        self.plot_size = HeightSplitter(value=self.canvas.height, default_value=self.canvas.height,
+                                        minimum=self.MIN_HEIGHT, maximum=self.MAX_HEIGHT)
         self.plot_size.param.watch(self._on_plot_size, "value")
-        # the block is fitted to the pane and the window until the analyst drags the handle
-        self.probe = PlotRoom(room_below=self.BELOW_FIGURES, least_height=200)
-        self.probe.on_size(self._on_room)
+        # the plots take the pane's width and the window's height under their top until the analyst drags
+        # the handle; measured again whenever the lines above them may have changed (redraw)
+        self.room = WindowRoom(height=0, margin=0, sizing_mode="stretch_width")
+        self.room.param.watch(self._measured, "room")
+        self.canvas.param.watch(self._measured, "width_px")
         self.steps_probe = PlotRoom(room_below=16, least_height=200)
         self.steps_probe.on_size(self._on_steps_room)
         self._room = None
-        self._fitted = None
-        self._chosen = False                # True once the analyst has set the size with the handle
+        self._chosen = False                # True once the analyst has set the height with the handle
+        self._fitting = False
         self.code = code.CodePane()
 
         session.param.watch(self._sync, ["specimen", "version", "directory", "normalize",
@@ -542,71 +594,102 @@ class SpecimenView:
     FLAG_BAD, FLAG_GOOD = "Flag interpretation bad", "Flag interpretation good"
     FIELD_USE, FIELD_RECORDED = "Use the pTRMs' direction", "Use the recorded direction"
     COPY = "Copy"
-    MIN_FRAME, MAX_FRAME = 240, 1200
+    #: the canvas's height: the range of the handle, and never less than the window gives it
+    MIN_HEIGHT, MAX_HEIGHT = 320, 1600
+    #: the plots keep at least this width; the pane scrolls sideways below it
+    PLOTS_MIN_WIDTH = 440
+
+    #: the decay plot's caption, its key: blue circles the NRM left, green squares the pTRM gained
+    DECAY_CAPTION = caption_html(
+        f'<span style="color:{pmagplotlib_i.VERTICAL_COLOR}">●</span> NRM and '
+        f'<span style="color:{pmagplotlib_i.PTRM_COLOR}">■</span> pTRM',
+        tip="NRM remaining (circles) and pTRM gained (squares), as fractions of the NRM, against temperature")
+    #: the check plot's key, for the kinds of check the specimen has
+    CHECK_KEYS = {"ptrm": ("▲", pmagplotlib_i.PTRM_COLOR, "pTRM"), "tail": ("■", pmagplotlib_i.TAIL_COLOR, "tail"),
+                  "add": ("◆", pmagplotlib_i.ADD_COLOR, "additivity")}
 
     # ----- sizing -----------------------------------------------------------
+    #: what the handle under the plots takes from the window's height below their top
+    BELOW_FIGURES = 46
+
+    #: a change of the room smaller than this leaves the plots as they are (a line above them wrapping)
+    ROOM_SLACK = 6
+
+    def _measured(self, *events):
+        # (a hidden tab can still be measured in some browsers, at the width of another tab's layout)
+        width, room = self.canvas.width_px, self.room.room
+        if self.active and width > 0 and room > 0:
+            with LayoutHold.batch():
+                self._on_room(width, room - self.BELOW_FIGURES)
+
     def _on_room(self, width: int, height: int) -> None:
-        self._room = (width, height)
-        self._fit()
-
-    def best_frame(self, width: int, height: int) -> int:
-        """The largest Arai frame whose figures fit ``width`` x ``height`` pixels.
-
-        The companions beside the Arai plot when the width allows it at the smallest frame, below it
-        otherwise (the block wraps); the height is what the window leaves below the block's top.
-        """
-        frames = range(self.MAX_FRAME, self.MIN_FRAME - 1, -4)
-        if figure_block_width(self.MIN_FRAME) <= width:
-            for frame in frames:
-                if figure_block_width(frame) <= width and figure_block_height(frame) <= height:
-                    return frame
-            return self.MIN_FRAME
-        for frame in frames:
-            if AraiPlot.outer_width(frame) <= width and frame + AraiPlot.CHROME <= height:
-                return frame
-        return self.MIN_FRAME
-
-    #: what the handle and the gap under the figures take from the height they may have
-    BELOW_FIGURES = 26
-
-    def _fit(self) -> None:
-        if self._room is None or self._chosen:
+        """The browser measured the pane: the plots take its width and the window's height below their top."""
+        if self._room is not None and width == self._room[0] and abs(height - self._room[1]) < self.ROOM_SLACK:
             return
-        width, height = self._room
-        frame = self.best_frame(width - 6, height)
-        self._fitted = frame
-        self.plot_size.default_value = frame          # a double click on the handle comes back to it
-        if frame != self.plot_size.value:
-            self.plot_size.value = frame
+        self._room = (width, height)
+        fitted = max(self.MIN_HEIGHT, min(self.MAX_HEIGHT, default_height(width, height)))
+        self.plot_size.default_value = fitted
+        # never taller than the window, so that the handle can always be reached (a narrow pane, whose
+        # companions are under the Arai plot, is as tall as it needs)
+        self.plot_size.maximum = max(fitted, self.MIN_HEIGHT)
+        if not self._chosen:
+            self._set_height(fitted)
+        elif self.canvas.height > self.plot_size.maximum:
+            self._set_height(self.plot_size.maximum)
+        self._arrange()
+
+    def _arrange(self) -> None:
+        """The default layout for the pane's width and the canvas's height, unless the analyst made another."""
+        if not self._arranged and self._room:
+            self.canvas.arrange(default_tree(max(self._room[0], self.PLOTS_MIN_WIDTH), self.canvas.height))
+
+    def _set_height(self, height: int) -> None:
+        self._fitting = True
+        try:
+            self.plot_size.value = int(height)
+        finally:
+            self._fitting = False
+        self.canvas.height = int(height)
+
+    def _on_plot_size(self, event):
+        """The handle was dragged (or double clicked: back to the window's height)."""
+        if self._fitting:
+            return
+        self._chosen = int(event.new) != self.plot_size.default_value
+        with LayoutHold.batch():
+            self._set_height(event.new)
+            self._arrange()
+
+    def _on_arranged(self, *events):
+        self._arranged = True
 
     def _on_steps_room(self, width: int, height: int) -> None:
         if abs(height - (self.steps.height or 0)) > 4:
             self.steps.height = height
 
-    def _on_plot_size(self, event):
-        """Resize the Arai plot and scale the companions with it.
-
-        The changes land as one batch (:class:`LayoutHold`): one message, and
-        one layout of the page, so the figures change size together rather
-        than one after another. A size the analyst chose with the handle is
-        kept when the window changes; a double click on it fits the figures
-        to the window again.
-        """
-        frame = int(event.new)
-        self._chosen = self._fitted is not None and frame != self._fitted
-        tile = companion_tile(frame)
-        frames = tile_frames(tile)
+    def _reset_layout(self, event=None):
+        self._arranged = self._chosen = False
         with LayoutHold.batch():
-            self.arai.set_frame(frame)
-            self.zij.set_size(frames["zij"])
-            self.net.set_size(frames["net"])
-            self.decay.set_size(*frames["decay"])
-            self.checks.set_size(*frames["checks"])
-            for column in self.tiles:
-                column.width = column[0].width = tile
-            self.companions.width = 2 * tile + self.COMPANION_GAP
-            self.plot_size.px_per_value, self.plot_size.width_per_value = block_px_per_frame(frame)
-            self.redraw()
+            self._set_height(self.plot_size.default_value)
+            self._arrange()
+
+    def _on_card_sizes(self, event):
+        """The browser laid the panels out: fit each figure into its panel, in one layout pass."""
+        sizes = event.new or {}
+        with LayoutHold.batch():
+            # each panel's column is given its size outright: a column keeps the width its figure first had,
+            # and the panel centers it, so a figure made smaller would be drawn partly outside its panel
+            # the figures first, then their columns: a column is never narrower than what it holds
+            if ARAI in sizes:
+                w, h = sizes[ARAI]
+                self.arai.fit(w - 2, h - 4)
+                self.arai_card.width, self.arai_card.height = w, h
+            for tile, plot in zip(self.tiles, (self.zij, self.net, self.decay, self.checks)):
+                if tile.name in sizes:
+                    w, h = sizes[tile.name]
+                    plot.fit(w - 4, h - CAPTION_H - 4)
+                    tile[0].width = max(40, w - CAPTION_INDENT - 4)
+                    tile.width, tile.height = w, h
 
     # ----- events -----------------------------------------------------------
     def _on_bound(self, event):
@@ -634,10 +717,9 @@ class SpecimenView:
         if self._pick is None:
             self._pick = index
             self.arai.show_pick(index)
-            self.notice.object = (f'<div style="{MUTED_STYLE};white-space:nowrap;overflow:hidden;'
-                                  f'text-overflow:ellipsis"><b style="color:{WARN_COLOR}">'
-                                  f'{self.s.step_name(index)} picked</b>: click a second point to fit '
-                                  f'between the two, or Esc to cancel</div>')
+            self.notice.object = self._notice_html(
+                f'<b style="color:{WARN_COLOR}">{self.s.step_name(index)} picked</b>: click a second point to fit '
+                f'between the two, or Esc to cancel')
             return
         first, self._pick = self._pick, None
         self.arai.show_pick(None)
@@ -653,13 +735,17 @@ class SpecimenView:
             self.notice.object = ""
 
     def _on_specimen(self, event=None):
+        self._last_click = None
         self._cancel_pick()
         self._cancel_copy()
         self.notes.object = ""
 
-    #: the step-table column whose click moves a bound; a click anywhere else
-    #: only selects the row, so that selecting a step to flag it leaves the fit alone
+    #: the step-table column whose click moves a bound; a single click anywhere else only selects
+    #: the row, so that selecting a step to flag it leaves the fit alone. A double click on a row
+    #: moves the bound too, as in PmagPy Directions' step list
     BOUND_COLUMN = "step"
+    #: two clicks on one row closer together than this (seconds) are a double click
+    DOUBLE_CLICK = 0.45
 
     def _on_step_click(self, event):
         if not self.s.ready:
@@ -667,7 +753,10 @@ class SpecimenView:
         frame = self.steps.value
         if event.row is None or event.row >= len(frame):
             return
-        if getattr(event, "column", None) != self.BOUND_COLUMN:
+        now, last = time.monotonic(), self._last_click
+        self._last_click = (event.row, now)
+        double = last is not None and last[0] == event.row and now - last[1] < self.DOUBLE_CLICK
+        if getattr(event, "column", None) != self.BOUND_COLUMN and not double:
             return
         row = frame.iloc[event.row]
         index = row.get("_arai")
@@ -802,11 +891,18 @@ class SpecimenView:
         self.net.update(spec, bounds, stats)
         for tile, caption, coordinates in ((self.tiles[0], "Zijderveld", self.zij.coordinates),
                                            (self.tiles[1], "Equal area", self.net.coordinates)):
-            heading = caption_html(caption, pmagplotlib_i.coordinates_name(coordinates))
+            heading = coordinates_caption(caption, coordinates)
             if tile[0].object != heading:
                 tile[0].object = heading
         self.decay.update(spec, bounds)
         self.checks.update(spec, bounds)
+        shown = [kind for kind, item in self.checks.legend_items.items() if item.visible]
+        keys = " ".join(f'<span style="color:{color}">{glyph}</span>&#8239;{name}'
+                        for kind, (glyph, color, name) in self.CHECK_KEYS.items() if kind in shown)
+        heading = caption_html(CHECKS, keys, tip="Alteration checks: each check's difference from the fit, "
+                                                 "in per cent of the fit's length")
+        if self.tiles[3][0].object != heading:
+            self.tiles[3][0].object = heading
         self._fill_steps(spec, bounds)
         self._fill_bound_widgets(spec, bounds)
         self._fill_header(spec)
@@ -814,38 +910,99 @@ class SpecimenView:
         self._fill_result(stats)
         self._fill_notice()
         self._fill_code(spec, bounds)
+        self.room.measure += 1
 
     def _fill_code(self, spec, bounds):
         """The script that gives this specimen's result and draws its figures from the study's tables."""
         self.code.set(scripts.specimen_script(self.s, spec.name))
 
+    #: the steps that make the Arai points (the checks are compared with them, not part of them)
+    ARAI_KINDS = ("NRM", "Z", "I")
+
+    @classmethod
+    def repeated_steps(cls, spec) -> list:
+        """Arai steps measured more than once at one temperature, as the Arai point is built from them:
+        ``[(label, kind, used, others)]``, ``used`` the sequence of the first good measurement (the one the
+        point uses), ``others`` the sequences of the good ones it leaves out."""
+        steps = spec.steps
+        if steps is None or not len(steps):
+            return []
+        good = steps[steps["kind"].isin(cls.ARAI_KINDS) & (steps["quality"] != "b")]
+        out = []
+        for (kind, _), group in good.groupby(["kind", "treat_temp"], sort=False):
+            if len(group) > 1:
+                sequences = [int(q) for q in group["sequence"]]
+                out.append((group["label"].iloc[0], pint.STEP_LABELS.get(kind, kind), sequences[0], sequences[1:]))
+        return out
+
     def _fill_steps(self, spec, bounds):
         arai = spec.arai
         inside = set(range(bounds[0], bounds[1] + 1)) if bounds else set()
         temp_to_index = {float(t): i for i, t in enumerate(arai.temps)} if arai else {}
+        unused = {q for _, _, _, others in self.repeated_steps(spec) for q in others}
         rows = []
         for _, step in spec.steps.iterrows():
             index = temp_to_index.get(float(step["treat_temp"]), -1)
-            # ● a point of the fit, ○ an Arai point outside it: both can be clicked to move a bound
-            marker = "●" if index in inside else ("○" if index >= 0 else "")
+            sequence = int(step["sequence"])
+            # ● a point of the fit, ○ an Arai point outside it: both can be clicked to move a bound. The
+            # checks, and a repeat the Arai point leaves out, are not points of the plot: no marker
+            if step["kind"] not in self.ARAI_KINDS or sequence in unused:
+                marker = ""
+            else:
+                marker = "●" if index in inside else ("○" if index >= 0 else "")
             kind = pint.STEP_LABELS.get(step["kind"], step["kind"])
-            rows.append({"_sequence": int(step["sequence"]), "_arai": index,
+            rows.append({"_sequence": sequence, "_arai": index, "_unused": sequence in unused,
                          "step": marker, "quality": "" if step["quality"] == "g" else "⨯",
                          "label": step["label"], "kind": self.KIND_SHORT.get(kind, kind),
-                         "moment": f'{step["moment"]:.2e}',
+                         "moment": self._moment_text(step["moment"]),
                          "dec": f'{step["dec"]:.1f}', "inc": f'{step["inc"]:.1f}'})
-        frame = pd.DataFrame(rows, columns=["_sequence", "_arai"] + [f for f, _, _ in self.STEP_COLUMNS])
+        frame = pd.DataFrame(rows, columns=["_sequence", "_arai", "_unused"] + [f for f, _, _ in self.STEP_COLUMNS])
         unit = self.MOMENT_UNITS.get(spec.intensity_column, "")
         title = f"M ({unit})" if unit else "M"
         if self.steps.titles.get("moment") != title:
             self.steps.titles = {**self.steps.titles, "moment": title}
         self.steps.value = frame
-        self.steps.hidden_columns = ["_sequence", "_arai"]
+        self.steps.hidden_columns = ["_sequence", "_arai", "_unused"]
+        self._fill_repeats(spec, bounds)
+
+    def _fill_repeats(self, spec, bounds):
+        """Say which Arai steps were measured twice, which one the point uses, and how to use the other."""
+        repeats = self.repeated_steps(spec)
+        if not repeats:
+            self.repeat_note.visible = False
+            return
+        arai = spec.arai
+        fitted = {f"{t - pint.KELVIN_OFFSET:.0f}°C" for t in arai.temps[bounds[0]:bounds[1] + 1]} if bounds else set()
+        items = []
+        for label, kind, used, others in repeats:
+            times = "twice" if len(others) == 1 else f"{len(others) + 1} times"
+            items.append(f"{label} {kind} was measured {times}; the Arai point uses the first"
+                         + (" (inside the fit)" if label in fitted else ""))
+        color = WARN_COLOR if any(label in fitted for label, *_ in repeats) else "#6b7280"
+        one = len(repeats) == 1 and len(repeats[0][3]) == 1
+        self.repeat_note.object = (f'<div style="color:{color};font-size:0.85rem">{html.escape("; ".join(items))}. '
+                                   f'To use {"the other" if one else "another"}, flag the '
+                                   f'{"first" if one else "ones not wanted"} bad (select the row, then '
+                                   f'<i>Flag step bad/good</i>).</div>')
+        self.repeat_note.visible = True
+
+    @staticmethod
+    def _moment_text(moment) -> str:
+        """A moment in three figures, its exponent without the padding zero (3.08e-7, not 3.08e-07; 8.29, not
+        8.29e+00)."""
+        text = f"{moment:.2e}"
+        mantissa, _, exponent = text.partition("e")
+        if not exponent:
+            return text
+        return mantissa if int(exponent) == 0 else f"{mantissa}e{int(exponent)}"
 
     @staticmethod
     def _step_style(row):
-        bad = row.get("quality") == "⨯"
-        return [f"color:{FAIL_COLOR};text-decoration:line-through" if bad else "" for _ in row]
+        if row.get("quality") == "⨯":
+            return [f"color:{FAIL_COLOR};text-decoration:line-through" for _ in row]
+        if row.get("_unused"):
+            return [f"color:{NA_COLOR};font-style:italic" for _ in row]
+        return ["" for _ in row]
 
     #: what the bound selectors show for a specimen with no interpretation (or one set aside)
     NO_BOUND = "—"
@@ -890,7 +1047,10 @@ class SpecimenView:
                          f'{html.escape(origin["stored"])}</span>')
         elif origin:
             items.append(f'<span style="{MUTED_STYLE}">{html.escape(origin["text"])}</span>')
-        self.header.object = kpi(items)
+        # one line, cut short in a narrow pane (the whole in its tooltip), so that the plots do not move
+        tip = html.escape(re.sub(r"<[^>]+>", "", " · ".join(items)), quote=True)
+        self.header.object = (kpi_line(items).replace("flex-wrap:wrap", "flex-wrap:nowrap;overflow:hidden", 1)
+                              .replace("<div ", f'<div title="{tip}" ', 1))
 
     @staticmethod
     def _phi_theta(direction) -> str:
@@ -904,39 +1064,47 @@ class SpecimenView:
         if used is None and (check is None or not check["differs"]):
             self.field_row.visible = False
             return
-        given = (lambda c: f"{c['axis']} ({self._phi_theta(c['direction'])})" if c["axis"]
-                 else f"the mean pTRM ({self._phi_theta(c['direction'])}), off the coordinate axes")
+        given = (lambda c: f"along {c['axis']} ({self._phi_theta(c['direction'])})" if c["axis"]
+                 else f"at {self._phi_theta(c['direction'])}, off the coordinate axes")
         recorded = check["recorded"] if check is not None else None
+        uses = "θ, γ, δt*, CRM% and the anisotropy correction use"
         if used is not None:
-            text = (f"<b>Lab-field direction from the pTRMs</b>: {self._phi_theta(used)}, in place of the "
-                    f"recorded {self._phi_theta(recorded) if recorded else 'direction'}. Theta, gamma, δt*, CRM% "
-                    f"and the anisotropy correction use it, and the export says so.")
+            text = (f"<b>Lab-field direction from the pTRMs</b>: {self._phi_theta(used)}, in place of the recorded "
+                    f"{self._phi_theta(recorded) if recorded else 'direction'}; {uses} it, and the export says so.")
             color, label = MUTED_STYLE, self.FIELD_RECORDED
             others = len(data.lab_field_used)
-            all_label = f"Use the recorded for all {others}"
+            all_label = f"Recorded for all {others}"
+            all_tip = f"use the recorded lab-field direction again for all {others} specimens that use the pTRMs'"
         else:
-            text = (f"<b>Recorded lab-field direction</b> ({self._phi_theta(recorded)}) is "
-                    f"{check['angle']:.1f}° from the mean pTRM ({check['n']} steps, a median {check['median']:.1f}° "
-                    f"from their mean; anisotropy up to P = 1.7 deflects a pTRM by at most "
-                    f"{pim.LAB_FIELD_TOLERANCE:g}°). The pTRMs give {given(check)}. Theta, gamma, δt*, CRM% and "
-                    f"the anisotropy correction use the recorded direction.")
+            detail = (f"{check['n']} pTRM steps, a median {check['median']:.1f}° from their mean; anisotropy up "
+                      f"to P = 1.7 deflects a pTRM by at most {pim.LAB_FIELD_TOLERANCE:g}°")
+            text = (f"<b>Recorded lab-field direction</b> ({self._phi_theta(recorded)}) is {check['angle']:.1f}° "
+                    f"from the mean pTRM, which lies {given(check)} "
+                    f"<span style=\"cursor:help\" title=\"{html.escape(detail, quote=True)}\">ⓘ</span>; "
+                    f"{uses} the recorded direction.")
             color, label = f"color:{WARN_COLOR}", self.FIELD_USE
             others = len([n for n in data.lab_field_differs() if n not in data.lab_field_used])
-            all_label = f"Use the pTRMs' for all {others}"
+            all_label = f"Use for all {others}"
+            all_tip = (f"use the pTRMs' direction for all {others} specimens whose recorded lab-field direction "
+                       f"differs from their pTRMs")
         self.field_msg.object = f'<div style="{color};font-size:0.85rem">{text}</div>'
         self.field_btn.name = label
         self.field_all_btn.name = all_label
+        self.field_all_btn.description = all_tip
         self.field_all_btn.visible = others > 1
         self.field_row.visible = True
+
+    @staticmethod
+    def _notice_html(inner: str) -> str:
+        return (f'<div style="{MUTED_STYLE};font-size:0.8rem;background:rgba(255,255,255,0.92);padding:1px 6px;'
+                f'border-radius:4px;box-shadow:0 0 0 1px #e5e7eb">{inner}</div>')
 
     def _fill_notice(self):
         if self._pick is not None:
             return
         last = self.s.last_edit
         if last and last.split(":", 1)[0] in (self.s.specimen, "undone", "redone"):
-            self.notice.object = (f'<div style="{MUTED_STYLE};white-space:nowrap;overflow:hidden;'
-                                  f'text-overflow:ellipsis" title="{html.escape(last, quote=True)}">'
-                                  f'{html.escape(last)} · Ctrl+Z (⌘Z) undoes</div>')
+            self.notice.object = self._notice_html(f'{html.escape(last)} · Ctrl+Z (⌘Z) undoes')
         else:
             self.notice.object = ""
 
@@ -969,7 +1137,7 @@ class SpecimenView:
                     f'<span style="{MUTED_STYLE}">MAD {_stat_html(stats.get("MAD_Free"))}</span>',
                     f'<span style="{MUTED_STYLE}">DANG {_stat_html(stats.get("DANG"))}</span>',
                     f'<span style="{MUTED_STYLE}">SCAT {_stat_html(stats.get("SCAT"))}</span>']
-        out = kpi([i for i in headline if i])
+        out = kpi_line([i for i in headline if i])
         lines = []
         if res.corrected:
             lines.append(f'<span style="{MUTED_STYLE}">uncorrected {res.b_anc_uncorrected:.1f} µT</span>')
@@ -979,8 +1147,19 @@ class SpecimenView:
                    if c.applied]
         if applied:
             lines.append(f'<span style="{MUTED_STYLE}">corrections: {", ".join(applied)}</span>')
-        if lines:
-            out += f'<div style="font-size:0.85rem">{" · ".join(lines)}</div>'
+        bounds = self.s.bounds()
+        if bounds:
+            fitted = {f"{t - pint.KELVIN_OFFSET:.0f}°C" for t in self.s.spec.arai.temps[bounds[0]:bounds[1] + 1]}
+            twice = [f"{label} {kind}" for label, kind, _, _ in self.repeated_steps(self.s.spec) if label in fitted]
+            if twice:
+                lines.append(f'<span style="color:{WARN_COLOR}">the fit includes a repeated step '
+                             f'({html.escape(", ".join(twice))}): the first measurement is used, see the step table</span>')
+        # the second line always there and one line high, the whole in its tooltip: what it says changes
+        # from specimen to specimen and fit to fit, and the plots under it should not move each time
+        details = " · ".join(lines) if lines else "&nbsp;"
+        tip = html.escape(re.sub(r"<[^>]+>", "", " · ".join(lines)), quote=True)
+        out += (f'<div style="font-size:0.85rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" '
+                f'title="{tip}">{details}</div>')
         self.result.object = out
 
     CORRECTION_NAMES = {"anisotropy": "anisotropy", "nlt": "non-linear TRM", "cooling_rate": "cooling rate"}
@@ -996,22 +1175,17 @@ class SpecimenView:
             pn.Row(self.normalize, self.show_checks, stylesheets=[CHECKBOX_CSS]),
             pn.Row(pn.pane.HTML(f'<div style="{SECTION_STYLE}">Steps</div>', align="center"),
                    pn.layout.HSpacer(), self.flag_step, sizing_mode="stretch_width"),
-            self.notes, self.steps_probe, self.steps, self.step_help,
+            self.notes, self.repeat_note, self.steps_probe, self.steps, self.step_help,
             sizing_mode="stretch_width")
 
     def main(self):
-        """The specimen and its result, then the Arai plot with the four companions as one 2 x 2 block beside it.
+        """The specimen and its result, then the five plots as panels of one canvas filling the pane.
 
-        The result comes first so that it is in view whatever the window: the figures are fitted to
-        what the pane and the window leave below it (:meth:`best_frame`), the companions beside the
-        Arai plot where the width allows it and below it otherwise. The handle under the figures sizes
-        them by hand; a double click on it fits them again.
+        The result comes first so that it is in view whatever the window; the plots take the window's
+        height below it, and the handle under them sets another (a double click fits them again).
         """
-        figures = pn.FlexBox(self.arai.fig, self.companions, flex_wrap="wrap",
-                             align_items="flex-start", gap=f"{self.COMPANION_GAP}px",
-                             styles={"width": "100%", "min-width": "0"})
-        top = pn.Row(self.header, self.revert_btn, sizing_mode="stretch_width")
-        return pn.Column(top, self.field_row, self.result, self.notice, self.probe, figures, self.plot_size,
+        top = pn.Row(self.header, self.revert_btn, self.layout_help, self.reset_btn, sizing_mode="stretch_width")
+        return pn.Column(top, self.field_row, self.result, self.room, self.canvas, self.plot_size,
                          self.code.panel(), sizing_mode="stretch_width",
                          styles={"min-width": "0", "align-self": "stretch"})
 
@@ -1971,7 +2145,7 @@ class CorrectionsView(LazyView):
         if res is not None:
             for kind, correction in res.corrections.items():
                 colour = PASS_COLOR if correction.applied else NA_COLOR
-                blocks.append(f'<div style="color:{colour}">{kind}: '
+                blocks.append(f'<div style="color:{colour}">{SpecimenView.CORRECTION_NAMES.get(kind, kind)}: '
                               f'{"applied ×%.4f" % correction.factor if correction.applied else correction.message}'
                               + (f' <span style="{MUTED_STYLE}">({correction.method_code})</span>'
                                  if correction.method_code else "") + "</div>")

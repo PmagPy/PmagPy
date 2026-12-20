@@ -486,42 +486,65 @@ class TestSpecimenView:
         assert "µT" in view.result.object
         assert "Cromwell et al. (2015) Table 1" in view.result.object or "This study" in view.result.object
 
-    def test_resizing_keeps_the_arai_frame_square(self, workdir):
+    def test_each_figure_is_fitted_to_its_panel(self, workdir):
+        """The canvas reports its panels' sizes; every figure takes its panel, the net stays a circle."""
+        from pmagpy.pmagplotlib_interactive import SpecimenZijderveldPlot
+        from pmagpy_intensity.views import ARAI, CAPTION_H, CHECKS, DECAY, EQ, ZIJ
         src, out = workdir
         view = SpecimenView(Session(src, out))
-        view.plot_size.value = 500
-        assert view.arai.fig.frame_width == view.arai.fig.frame_height == 500
-
-    def test_the_plot_handle_scales_the_companions_with_the_arai_plot(self, workdir):
-        """The companions keep their share of the Arai frame and stay one aligned block."""
-        from pmagpy.pmagplotlib_interactive import AraiPlot
-        from pmagpy_intensity.views import TILE, companion_tile, figure_block_height, figure_block_width
-        src, out = workdir
-        view = SpecimenView(Session(src, out))
-        view.plot_size.value = 500
-        tile = companion_tile(500)
-        assert tile == round(500 * TILE / AraiPlot.FRAME)
-        assert view.net.fig.width == view.net.fig.height == tile
-        assert view.zij.fig.width == view.decay.fig.width == view.checks.fig.width == tile
-        assert all(column.width == tile for column in view.tiles)
-        assert view.companions.width == 2 * tile + view.COMPANION_GAP
-        # the resize lands as one batch: the browser lays the page out once for it
+        view.canvas.sizes = {ARAI: (540, 600), ZIJ: (240, 260), EQ: (240, 260), DECAY: (240, 330),
+                             CHECKS: (240, 330)}
+        # the Arai, decay and check plots are given their outer box and Bokeh fits the frame into it
+        assert (view.arai.fig.width, view.arai.fig.height, view.arai.fig.frame_width) == (538, 596, None)
+        assert view.net.fig.width == view.net.fig.height == 236
+        assert view.zij.fig.width == 236 and view.zij.fig.height == 260 - CAPTION_H - 4
+        assert view.zij.fig.frame_width == 236 - SpecimenZijderveldPlot.CHROME_W
+        assert view.decay.fig.width == view.checks.fig.width == 236 and view.decay.fig.frame_width is None
+        assert view.decay.fig.height == view.checks.fig.height == 330 - CAPTION_H - 4
+        assert all(tile.width == 240 for tile in view.tiles)
+        # the sizes land as one batch: the browser lays the page out once for them
         from pmagpy_panel.widgets import LayoutHold
         hold = LayoutHold.of_session()
         assert hold.begin == hold.end >= 1
-        # the handle is told how the block's height follows the frame, so its guide
-        # can stand where the handle will land: the block grows faster than the frame
-        # because the companions are the taller part and scale with it
-        assert view.plot_size.px_per_value > 1
-        assert figure_block_height(520) > figure_block_height(500)
-        # and how fast it widens, so that it is never dragged wider than the pane
-        # (the flex box would wrap the companions below the Arai plot)
-        assert view.plot_size.width_per_value > view.plot_size.px_per_value
-        assert figure_block_width(500) == (view.arai.fig.width + view.COMPANION_GAP
-                                           + view.companions.width)
 
+    def test_the_plots_take_the_window_until_the_handle_is_dragged(self, workdir):
+        """The canvas takes the window's height below it; the handle sets another, kept as the window
+        changes (within it); a double click (the default value) fits the window again."""
+        from pmagpy_intensity.views import ARAI, default_tree
+        from pmagpy_panel.tiling import leaves
+        src, out = workdir
+        view = SpecimenView(Session(src, out))
+        view._on_room(960, 640)
+        assert view.canvas.height == view.plot_size.value == view.plot_size.default_value == 640
+        assert view.canvas.tree == default_tree(960, 640)
+        assert view.canvas.tree[0] == "row" and view.canvas.tree[2] == ARAI
+        view.plot_size.value = 500
+        view._on_room(960, 600)
+        assert view.canvas.height == 500 and view.plot_size.default_value == 600
+        # a chosen height is kept within the window, so that the handle under the plots stays in view
+        view._on_room(960, 450)
+        assert view.canvas.height == view.plot_size.maximum == 450
+        view._on_room(960, 600)
         view.plot_size.value = view.plot_size.default_value
-        assert view.net.fig.width == TILE and view.arai.fig.frame_width == AraiPlot.FRAME
+        assert view.canvas.height == 600
+        # a narrow pane: the companions under the Arai plot, the pane taller than the window
+        view._on_room(560, 420)
+        assert view.canvas.tree[0] == "col" and view.canvas.tree[2] == ARAI
+        assert view.canvas.height > 560 + 420 // 2
+        assert sorted(leaves(view.canvas.tree)) == sorted(view.canvas.titles)
+
+    def test_a_layout_the_analyst_made_is_kept_until_reset(self, workdir):
+        from pmagpy_intensity.views import ARAI, EQ, default_tree
+        src, out = workdir
+        view = SpecimenView(Session(src, out))
+        view._on_room(960, 640)
+        view.canvas.drop = {"src": ARAI, "dst": EQ, "zone": "swap", "n": 1}
+        moved = view.canvas.tree
+        assert moved != default_tree(960, 640)
+        view._on_room(1200, 700)
+        assert view.canvas.tree == moved
+        view._reset_layout()
+        assert view.canvas.tree == default_tree(1200, 700) and view.canvas.height == 700
 
     def test_flagging_a_step_from_the_table_explains_itself(self, workdir):
         src, out = workdir
@@ -1539,8 +1562,8 @@ class TestLabFieldDirection:
         view = SpecimenView(mcmurdo)
         view.redraw()
         assert view.field_row.visible and view.field_btn.name == view.FIELD_USE
-        assert "The pTRMs give -z (phi 0, theta -90)" in view.field_msg.object
-        assert view.field_all_btn.visible and view.field_all_btn.name == "Use the pTRMs' for all 232"
+        assert "which lies along -z (phi 0, theta -90)" in view.field_msg.object
+        assert view.field_all_btn.visible and view.field_all_btn.name == "Use for all 232"
 
     def test_one_specimen_then_all_and_undo(self, mcmurdo):
         mcmurdo.specimen = "mc01b"

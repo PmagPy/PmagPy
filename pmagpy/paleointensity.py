@@ -265,6 +265,18 @@ def _criteria_signature(criteria: CriteriaSet) -> dict:
                     for c in criteria.at(level)} for level in ("specimen", "sample", "site")}
 
 
+
+def _specimens(names) -> str:
+    """'1 specimen' or 'n specimens', for a message about ``names``."""
+    return f"{len(names)} specimen{'' if len(names) == 1 else 's'}"
+
+
+def _verb(names, verb: str) -> str:
+    """``verb`` agreeing with the number of ``names`` (record/records, have/has, do/does)."""
+    if len(names) != 1:
+        return verb
+    return {"have": "has", "do": "does"}.get(verb, verb + "s")
+
 class PintData:
     """A MagIC 3 contribution prepared for interactive paleointensity analysis.
 
@@ -389,7 +401,8 @@ class PintData:
         self.intensity_column = mp.commonest(s.intensity_column for s in self.specimens.values()) or intensity_col
         if bad_unit:
             self.warnings.append(
-                f"{len(bad_unit)} specimens record a laboratory field (treat_dc_field) that cannot be in "
+                f"{_specimens(bad_unit)} {_verb(bad_unit, 'record')} a laboratory field (treat_dc_field) that "
+                f"cannot be in "
                 f"tesla, e.g. {', '.join(bad_unit[:3])}: MagIC records it in T (40 uT is 4e-05), so "
                 f"their intensities are wrong by the unit's factor")
         differs = found["lab_field_differs"]
@@ -398,14 +411,15 @@ class PintData:
                              f"against it (a reversed record changes theta, gamma, delta_t* and CRM%, not the "
                              f"anisotropy correction)" if reversed_field else "")
             self.warnings.append(
-                f"{len(differs)} specimens record a laboratory field direction (treat_dc_field_phi/theta) "
+                f"{_specimens(differs)} {_verb(differs, 'record')} a laboratory field direction "
+                f"(treat_dc_field_phi/theta) "
                 f"more than {pim.LAB_FIELD_TOLERANCE:g}° from the pTRMs they gained, e.g. "
                 f"{', '.join(differs[:3])}{reversed_note}. Theta, gamma, delta_t*, CRM% and the anisotropy "
                 f"correction are computed against the recorded direction until the direction the pTRMs "
                 f"give is used (Specimen tab, for one specimen or all of them)")
         if no_direction:
             self.warnings.append(
-                f"{len(no_direction)} specimens do not record the laboratory field direction "
+                f"{_specimens(no_direction)} {_verb(no_direction, 'do')} not record the laboratory field direction "
                 f"(treat_dc_field_phi/theta), e.g. {', '.join(no_direction[:3])}: theta, gamma, "
                 f"delta_t*, CRM% and the anisotropy correction are not computed for them")
         if microwave_only:
@@ -437,7 +451,7 @@ class PintData:
             if names:
                 article = "an" if kind[0] in "aeiou" else "a"
                 self.warnings.append(
-                    f"{len(names)} specimens have {article} {kind} experiment in the measurements that "
+                    f"{_specimens(names)} {_verb(names, 'have')} {article} {kind} experiment in the measurements that "
                     f"could not be read, e.g. {', '.join(names[:3])}, {consequence[kind]}; check the "
                     f"experiment's steps, field directions and intensity column")
         for why, names in aux.get("positions_assumed", {}).items():
