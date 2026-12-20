@@ -460,6 +460,8 @@ class EigenvectorsView:
         self.net = pn.pane.Bokeh()
         self.upper = pn.pane.Bokeh()
         self.lower = pn.pane.Bokeh()
+        # a width of its own: WebKit gives a column without one the whole row of the flex box, and it wraps
+        self.beside = pn.Column(self.upper, self.lower, margin=0, width=440)
         self.table = pn.pane.HTML("", sizing_mode="stretch_width")
         self.specimens = pn.widgets.Tabulator(pd.DataFrame(columns=SPECIMEN_COLUMNS), show_index=False,
                                               sizing_mode="stretch_width", layout="fit_data_table",
@@ -610,6 +612,7 @@ class EigenvectorsView:
             for pane in (self.upper, self.lower):
                 if pane.object is not None:
                     size_bokeh(pane.object, max(240, plot_w), max(200, plot_h))
+            self.beside.width = max(240, plot_w) + 12
 
     # ----- the specimens of the selection ------------------------------------------
     def _list_specimens(self, t: pd.DataFrame) -> None:
@@ -912,7 +915,7 @@ class EigenvectorsView:
         # comparison direction go under the plots
         options = pn.FlexBox(*main, align_items="flex-end")
         more = pn.FlexBox(*details, align_items="flex-end")
-        plots = pn.FlexBox(self.net, pn.Column(self.upper, self.lower, margin=0), align_items="flex-start")
+        plots = pn.FlexBox(self.net, self.beside, align_items="flex-start")
         return pn.Column(options, self.summary, self.room, plots, more, self.table, self.stored,
                          pn.pane.HTML(muted("Specimens of the selection — untick “in mean” to leave one out of the "
                                             "mean (it stays on the plots, hollow)"), margin=(8, 0, 0, 10)),
