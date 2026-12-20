@@ -226,7 +226,12 @@ on a net in its component's color, the current fit in a darker shade of it (a
 ring would cover the neighbours it is judged against), the mean of each
 component under the chosen statistic (Fisher, by polarity, Bingham) with
 its α95 (or η/ζ), and a compact table of those means (dec, inc, α95, k, n
-lines and planes).
+lines and planes). It sits under the fits, and a bar at the window's bottom
+edge ("Higher-level means ↓") says so: click it to scroll down to the card.
+*Show beside the plots* on that bar puts the card in a column of its own at
+the right of the plots instead (the tiled canvas's `optional` panel); *Back
+under the fits* in the card, or *Reset layout*, puts it back. The choice is
+kept with the rest of the layout.
 
 **Means pane.** Sample, site or location means of the specimen fits (lines
 and planes, McFadden & McElhinny) or of the next level's means (site means

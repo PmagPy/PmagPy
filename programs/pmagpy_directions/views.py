@@ -66,6 +66,8 @@ HEADING_ROW_HEIGHT = 28
 COMPACT_BUTTON_CSS = """
 .bk-btn { height: 24px !important; min-height: 0 !important; padding: 0 10px !important; line-height: 22px !important; }
 """
+#: the button groups of the higher-level means in a tile among the plots, which can be narrow
+TILE_BUTTONS_CSS = ".bk-btn { padding: 0 5px !important; font-size: 12px !important; height: 28px !important; }"
 #: a widget's label beside its box instead of above it: the fit editor is one line under the plots
 INLINE_LABEL_CSS = """
 :host .bk-input-group { flex-direction: row !important; align-items: center; gap: 6px; }
@@ -429,6 +431,7 @@ class LevelMeansCard:
         self.plot = DirectionsPlot("", size=self.NET, mark_name="fit_mark", mark_style="shade")
         self.plot.fig.name = "level_net"
         self.stats = pn.pane.HTML("", sizing_mode="stretch_width", margin=(0, 6))
+        self.active = True               # drawn; a card not on show is drawn when it is shown again
         for w in (self.level, self.stat):
             w.param.watch(lambda e: self.redraw(), "value")
         session.param.watch(lambda *events: self.redraw(), ["unify_polarity", "flip_polarity"])
@@ -439,14 +442,26 @@ class LevelMeansCard:
         It is a one-panel :class:`TileCanvas`, as the plots above it are. That is
         not only for the look: a Bokeh figure laid out beside the plots' canvas,
         rather than inside a canvas of its own, keeps BokehJS from ever laying
-        out the canvas's figures (they stay blank).
+        out the canvas's figures (they stay blank). (Among the plots, a card of
+        its own is a tile: :meth:`tile`.)
         """
-        controls = pn.Column(self.level, self.stat, self.stats, width=self.CONTROLS_WIDTH, margin=(4, 0, 0, 0))
-        row = pn.Row(controls, pn.pane.Bokeh(self.plot.fig, margin=(4, 4, 0, 12)), name=title, margin=0)
+        self.controls = pn.Column(self.level, self.stat, self.stats, width=self.CONTROLS_WIDTH, margin=(4, 0, 0, 0))
+        row = pn.Row(self.controls, pn.pane.Bokeh(self.plot.fig, margin=(4, 4, 0, 12)), name=title, margin=0)
         self.canvas = TileCanvas([row], tree=title, height=self.HEIGHT, sizing_mode="stretch_width",
-                                 margin=(4, 0, 10, 0))
+                                 show_titles=False, margin=(0, 0, 10, 0))
         self.canvas.param.watch(lambda e: self.fit(*e.new.get(title, (0, 0))), "sizes")
         return self.canvas
+
+    def tile(self, title, back_btn: pn.widgets.Button):
+        """The card as a tile among the plots: the buttons (with ``back_btn``, which puts the means back under
+        the fits) and the means, the net beside them in a wide tile and under them in a narrow one."""
+        # smaller buttons: a tile can be narrow
+        for group in (self.level, self.stat):
+            group.stylesheets = group.stylesheets + [TILE_BUTTONS_CSS]
+        self.controls = pn.Column(self.level, self.stat, back_btn, self.stats, width=self.CONTROLS_WIDTH,
+                                  margin=(4, 0, 0, 4))
+        return pn.FlexBox(self.controls, pn.pane.Bokeh(self.plot.fig, margin=(4, 4, 0, 8)), name=title,
+                          flex_wrap="wrap", align_items="flex-start", margin=0)
 
     def fit(self, width, height):
         """Size the net to its panel: as tall as the panel allows, beside the controls."""
@@ -459,6 +474,25 @@ class LevelMeansCard:
             return                              # the browser reports the new size, and the net follows
         # (the net's title row, "site … · geographic", is drawn above the circle)
         size = int(max(160, min(self.NET, height - 44, width - self.CONTROLS_WIDTH - 24)))
+        if size != self.plot.fig.width:
+            self.plot.set_size(size)
+
+    #: the height of the buttons and the means above the net, when the net is under them in a tile
+    TILE_CONTROLS = 190
+
+    def fit_tile(self, width, height):
+        """Size the panel's content to a tile among the plots: the net beside the buttons when the tile is wide
+        enough for both, otherwise under them, as large as the tile allows."""
+        if not (width and height):
+            return
+        beside = width - self.CONTROLS_WIDTH - 24
+        if beside >= 220:
+            controls, size = self.CONTROLS_WIDTH, min(beside, height - 44)
+        else:
+            controls, size = max(160, width - 8), min(width - 20, height - self.TILE_CONTROLS - 44)
+        if self.controls.width != controls:
+            self.controls.width = controls
+        size = int(max(140, size))
         if size != self.plot.fig.width:
             self.plot.set_size(size)
 
@@ -524,7 +558,7 @@ class LevelMeansCard:
 
     def redraw(self):
         s = self.s
-        if not s.ready:
+        if not s.ready or not self.active:
             return
         level, name = self._group()
         coord = s.coord
@@ -708,6 +742,16 @@ class SpecimenView:
         self.eq = StepEqualAreaPlot(size=250)
         self.decay = DecayPlot(size=250, frame_height=110)
         self.levels = LevelMeansCard(session)
+        # the same card as a tile among the plots, when the analyst puts it there (one choice of level and statistic)
+        self.levels_tile = LevelMeansCard(session)
+        self.levels_tile.active = False
+        for name in ("level", "stat"):
+            here, there = getattr(self.levels, name), getattr(self.levels_tile, name)
+            here.link(there, value="value", bidirectional=True)
+        self.levels_back_btn = pn.widgets.Button(name="Back under the fits ↓", button_type="primary",
+                                                 button_style="outline", height=24, margin=(4, 4, 2, 4),
+                                                 stylesheets=[COMPACT_BUTTON_CSS], sizing_mode="stretch_width")
+        self.levels_back_btn.on_click(lambda e: self.place_levels(False))
         self.zij.on_select(self._on_plot_select)
         self.eq.on_select(self._on_plot_select)
         self.info = pn.pane.HTML("", sizing_mode="stretch_width", margin=(0, 5, 4, 5))
@@ -716,6 +760,7 @@ class SpecimenView:
             pn.pane.Bokeh(self.zij.fig, name=self.ZIJ, margin=0),
             pn.pane.Bokeh(self.eq.fig, name=self.EQ, margin=0),
             pn.pane.Bokeh(self.decay.fig, name=self.DECAY, margin=0),
+            self.levels_tile.tile(self.LEVELS, self.levels_back_btn),
         ]
         saved = self._saved_layout()
         # a height the analyst chose is kept; otherwise the plots take what the window has
@@ -727,7 +772,7 @@ class SpecimenView:
         # squeezing the equal-area plot and the M/M0 curve to slivers. Set in CSS, not as min_width: Panel
         # passes that up to the tabs, and every tab was then laid out that wide
         self.canvas = TileCanvas(self.cards, tree=saved["tree"], height=saved["height"] or self.HEIGHT,
-                                 show_titles=False, sizing_mode="stretch_width", margin=(0, 0, 0, 0),
+                                 show_titles=False, optional=[self.LEVELS], sizing_mode="stretch_width", margin=(0, 0, 0, 0),
                                  stylesheets=[f":host {{ min-width: {PLOTS_MIN_WIDTH}px !important; }}"])
         self.canvas.param.watch(self._on_card_sizes, "sizes")
         # the handle under the canvas shares the window's height between the plots and the fits
@@ -746,6 +791,28 @@ class SpecimenView:
                         "below the plots to change their height. The layout is saved; this button restores the "
                         "default.")
         self.reset_layout_btn.on_click(self._reset_layout)
+        # the higher-level means: a panel under the fits, or a tile among the plots (the analyst's choice,
+        # kept with the layout). Under the fits, a bar at the window's bottom edge says they are there
+        self.levels_panel = pn.Column(self.levels.panel(self.LEVELS), margin=0, sizing_mode="stretch_width")
+        self.levels_up_btn = pn.widgets.Button(
+            name="Show beside the plots ↑", width=180, height=24, button_type="primary", button_style="outline",
+            align="center", margin=(0, 5, 0, 4), stylesheets=[COMPACT_BUTTON_CSS],
+            description="put the higher-level means among the plots above (Reset layout puts them back here)")
+        self.levels_up_btn.on_click(lambda e: self.place_levels(True))
+        scroll = ("const bar = this.getRootNode().host.getRootNode().host; const next = bar && bar.nextElementSibling; "
+                  "if (next) next.scrollIntoView({behavior: 'smooth', block: 'start'});")
+        # (the words after the heading are cut short in a narrow window, never the button)
+        self.levels_bar = pn.Row(
+            pn.pane.HTML(f'<div style="cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;'
+                         f'line-height:28px" onclick="{scroll}" title="scroll down to them">'
+                         f'<span style="{SECTION_STYLE};margin:0">{self.LEVELS} ↓</span>'
+                         f'<span style="{MUTED_STYLE};margin-left:12px">the specimen among its sample, site or '
+                         'location</span></div>', margin=(0, 5), sizing_mode="stretch_width",
+                         styles={"min-width": "0"}),
+            self.levels_up_btn, sizing_mode="stretch_width", height=self.LEVELS_BAR, margin=0,
+            stylesheets=[":host { position: sticky !important; bottom: 0; z-index: 5; background: #eef1f5; "
+                         "border-top: 1px solid #d0d4da; border-radius: 6px 6px 0 0; }"])
+        self._show_levels()
 
         s.param.watch(self._reset_pending, ["specimen"])
         self._drawn = None
@@ -756,10 +823,14 @@ class SpecimenView:
     # default tiling (see pmagpy_panel.tiling): the diagram on the left, the equal-area
     # plot over the M/M₀ curve on the right
     ZIJ, EQ, DECAY = "Zijderveld diagram", "Equal-area plot", "Intensity decay (M/M₀)"
-    LEVELS = "Higher-level means"     # a panel of its own, under the fits
+    LEVELS = "Higher-level means"     # a panel of its own, under the fits, or a tile among the plots
     DEFAULT_TREE = ["row", 0.62, ZIJ, ["col", 0.58, EQ, DECAY]]
+    # the means among the plots: a column of their own at the right, the nets side by side
+    LEVELS_TREE = ["row", 0.42, ZIJ, ["row", 0.5, ["col", 0.62, EQ, DECAY], LEVELS]]
     HEIGHT = 420              # the plots' height until the window is measured
-    ROOM_BELOW = 172          # window kept under the plots: the fits' heading, the fit editor, two rows of fits
+    LEVELS_BAR = 30           # the bar at the window's bottom edge that says the higher-level means are below
+    # window kept under the plots: the fits' heading, the fit editor, two rows of fits, and that bar
+    ROOM_BELOW = 172 + LEVELS_BAR
     WINDOW_HEIGHTS = (300, 1400)  # the range a height fitted to the window is kept in
     HANDLE = 12               # the height handle under the plots, its margins included
     LOGGER_MIN = 220          # the step logger's height when the side column has no more room
@@ -779,8 +850,9 @@ class SpecimenView:
         (fit the window), for what was not saved."""
         saved = self._saved("specimen_tiles")
         titles = [self.ZIJ, self.EQ, self.DECAY]
-        tree = saved.get("tree") if isinstance(saved, dict) and tiling.valid(saved.get("tree"), titles) \
-            else self.DEFAULT_TREE
+        tree = saved.get("tree") if isinstance(saved, dict) else None
+        if not (tiling.valid(tree, titles) or tiling.valid(tree, titles + [self.LEVELS])):
+            tree = self.DEFAULT_TREE
         height = saved.get("height") if isinstance(saved, dict) else None
         height = int(height) if isinstance(height, (int, float)) and 300 <= height <= 1400 else None
         return {"tree": tree, "height": height}
@@ -824,7 +896,8 @@ class SpecimenView:
         within the window, so the handle under the plots can always be reached."""
         lo, hi = self.WINDOW_HEIGHTS
         room = int(event.new)
-        height = int(max(lo, min(hi, room - self.HANDLE - self.ROOM_BELOW)))
+        below = self.ROOM_BELOW - (self.LEVELS_BAR if self.levels_on_top else 0)     # (no bar with the means on top)
+        height = int(max(lo, min(hi, room - self.HANDLE - below)))
         self.plot_size.default_value = height
         self.plot_size.maximum = int(max(height, min(hi, room - self.HANDLE - 40)))
         if not self._height_chosen:
@@ -853,8 +926,32 @@ class SpecimenView:
     def _reset_layout(self, event=None):
         with LayoutHold.batch():
             self.canvas.arrange(self.DEFAULT_TREE)
+            self._show_levels()
             self._set_height(self.plot_size.default_value, chosen=False)
         self._save_layout()
+
+    @property
+    def levels_on_top(self) -> bool:
+        """The higher-level means are a tile among the plots (not a panel under the fits)."""
+        return self.LEVELS in tiling.leaves(self.canvas.tree)
+
+    def place_levels(self, on_top: bool) -> None:
+        """Put the higher-level means among the plots (``on_top``) or back in their panel under the fits;
+        the choice is kept with the layout."""
+        if bool(on_top) == self.levels_on_top:
+            return
+        with LayoutHold.batch():
+            self.canvas.arrange(self.LEVELS_TREE if on_top else self.DEFAULT_TREE)
+            self._show_levels()
+        self._save_layout()
+        self.measure_window()                   # the bar under the fits comes or goes: the plots' height follows
+
+    def _show_levels(self) -> None:
+        """Show the means where the layout puts them, drawn there, and the bar under the fits only with the panel."""
+        on_top = self.levels_on_top
+        self.levels_panel.visible = self.levels_bar.visible = not on_top
+        self.levels.active, self.levels_tile.active = not on_top, on_top
+        (self.levels_tile if on_top else self.levels).redraw()
 
     def _on_card_sizes(self, event):
         """The browser laid the cards out: fit each figure into its card, in one layout pass."""
@@ -874,6 +971,8 @@ class SpecimenView:
                 width, frame = max(160, w - 6), max(40, h - DecayPlot.TOP - DecayPlot.AXIS_ROWS - 6)
                 if w and h and (width, frame) != (self.decay.fig.width, self.decay.fig.frame_height):
                     self.decay.set_size(width, frame)
+            if self.LEVELS in sizes:
+                self.levels_tile.fit_tile(*sizes[self.LEVELS])
         if self._layout_record() != self._saved_layout():
             self._save_layout()
 
@@ -1118,6 +1217,7 @@ class SpecimenView:
         self.eq.update(spec.steps, drawn, coord)
         self.decay.update(spec.steps, drawn)
         self.levels.redraw()
+        self.levels_tile.redraw()
 
         self.logger.unit = mp.INTENSITY_UNITS[spec.intensity_column]
         self.logger.rows = step_rows(spec.steps, coord)
@@ -1251,8 +1351,10 @@ class SpecimenView:
             self.repeat_note,
             self.comp_table,
             self.mad_note,
-            # the current specimen among its sample, site or location, the page's width under the fits
-            self.levels.panel(self.LEVELS),
+            # the current specimen among its sample, site or location, the page's width under the fits (or a
+            # tile among the plots), with the bar that says so at the window's bottom edge
+            self.levels_bar,
+            self.levels_panel,
             self.code.panel(),
             # min-width 0: the plots' minimum width would otherwise be every tab's (the tabs share one
             # box), and the other tabs could not wrap their rows in a narrow window
