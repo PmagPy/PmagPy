@@ -2062,12 +2062,14 @@ class HysteresisStudyView(FitsRoom):
                     warnings.simplefilter("ignore")
                     try:
                         r = rockmag.process_hyst_loop(experiment[HYST_FIELD], experiment[column], specimen,
-                                                      show_results_table=False, show_plot=False, **kwargs)
+                                                      show_results_table=False, show_plot=False, make_plots=False,
+                                                      **kwargs)
                     except Exception as ex:                    # one bad loop is reported in its row, not raised
                         r, row["state"] = None, f"failed: {ex}"
                 if r is not None:
                     # what the specimens writer takes, as the one-loop view saves it
-                    row["_results"] = dict({k: v for k, v in r.items() if np.ndim(v) == 0 and k != "plot"},
+                    row["_results"] = dict({k: v for k, v in r.items()
+                                            if np.ndim(v) == 0 and k not in ("plot", "summary_table")},
                                            specimen=specimen, experiment=experiment_name)
                     value = lambda k: float(r[k]) if r.get(k) is not None and np.isfinite(r.get(k)) else np.nan
                     row.update(Ms=value("Ms"), Mr=value("Mr"), Bc=value("Bc"), Brh=value("Brh"),
@@ -2228,7 +2230,8 @@ class HysteresisStudyView(FitsRoom):
             "    column = next(c for c in units if c in experiment and experiment[c].notna().any())",
             "    specimen = experiment['specimen'].iloc[0]",
             "    r = rmag.process_hyst_loop(experiment['meas_field_dc'], experiment[column], specimen,",
-            f"                               show_results_table=False, show_plot=False{extra}, **units[column])",
+            f"                               show_results_table=False, show_plot=False, make_plots=False{extra},",
+            "                               **units[column])",
             "    rows.append(dict(specimen=specimen, experiment=name, Ms=r['Ms'], Ms_fit=r['hf_fit'],",
             "                     Ms_linear=r['Ms_linear'], Ms_nonlinear=r['Ms_nonlinear'], Mr=r['Mr'], Bc=r['Bc'],",
             "                     Brh=r['Brh'], chi_HF=r['chi_HF']))",
