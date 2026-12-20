@@ -306,6 +306,47 @@ def ms_curve(tc_c=580.0, beta=0.5, offset=0.02):
     return experiment
 
 
+class TestFrequencyDependence:
+    def test_every_ac_experiment_is_tabulated_as_a_percentage_and_the_script_agrees(self, session):
+        from pmagpy_rockmag.views import FrequencyDependenceView
+        view = FrequencyDependenceView(session)
+        view.refresh()
+        table, rows = view.table.value, view.rows
+        assert len(table) == 5 and table["chi_fd_pct"].notna().all()
+        assert table["chi_fd_pct"].to_numpy() == pytest.approx(100 * rows["chi_fd"].to_numpy(), abs=0.006)
+        assert not view.save.button.disabled and "susc_f" in view.save.stored.object and " %)" in view.save.stored.object
+        lines = view.code.text.splitlines()
+        namespace = {"rmag": rockmag, "measurements": session.measurements, "pd": pd}
+        exec("\n".join(lines[lines.index("is_ac = measurements['method_codes'].astype(str).str.contains('LP-X-F')"):]),
+             namespace)
+        assert namespace["fd"]["chi_fd"].to_numpy() == pytest.approx(rows["chi_fd"].to_numpy())
+        view.table.selection = [2]
+        assert session.specimen == rows["specimen"].iloc[2] and view.figure is not None
+
+
+def remanence_session():
+    """The example with its FC curves coded as remanence against temperature (LP-MRT), as the IRM converter writes."""
+    m = rs.Session(EXAMPLE).measurements.copy()
+    m.loc[m["method_codes"] == "LP-FC", "method_codes"] = "LP-MRT"
+    return rs.Session(measurements=m)
+
+
+class TestRemanenceCurves:
+    def test_remanence_curves_are_curves_and_curie_estimates_on_them_are_opt_in(self):
+        from pmagpy_rockmag.views import ThermomagTab
+        s = remanence_session()
+        tab = ThermomagTab(s)
+        curie = tab.views["curie"]
+        remanence = set(s.experiments_of("rem_t")["experiment"])
+        assert len(remanence) == 8 and remanence <= set(tab.views["chi_t"].experiment.options.values())
+        assert tab.remanence.visible and not tab.remanence.value
+        assert not remanence & set(curie.experiment.options.values())
+        tab.remanence.value = True
+        assert remanence <= set(curie.experiment.options.values())
+        curie.experiment.value = sorted(remanence)[0]
+        assert curie.is_remanence() and "often not appropriate" in curie.caution.object
+
+
 class TestChiTView:
     def test_the_view_plots_a_susceptibility_run_with_the_functions_options(self, session):
         session.specimen = "ferroxyhyte_Princeton-1985-M1-2"
@@ -1051,9 +1092,9 @@ class TestApp:
 
     def test_the_body_has_the_index_and_the_views(self, session):
         body = app.build_body(session)
-        assert list(body.views) == ["mpms_dc", "mpms_ac", "thermo", "hysteresis", "backfield", "forc",
-                                    "curves", "verwey", "goethite", "chi_t", "curie", "hys", "hys_study", "bcr",
-                                    "unmix", "irm"]
+        assert list(body.views) == ["mpms_dc", "ac", "thermo", "hysteresis", "backfield", "forc",
+                                    "curves", "verwey", "goethite", "mpms_ac", "ac_study", "chi_t", "curie", "hys",
+                                    "hys_study", "bcr", "unmix", "irm"]
         assert [name for name, _ in zip(body.tabs._names, body.tabs)] == [
             "MPMS DC", "AC susceptibility", "Thermomagnetic", "Hysteresis", "Backfield · IRM", "FORC"]
         assert body.views["verwey"].specimen.value == body.views["curves"].specimen.value

@@ -760,9 +760,193 @@ class AcSusceptibilityView(FitsRoom):
                          self.code.panel(), sizing_mode="stretch_width")
 
 
+FD_COLUMNS = (("specimen", "specimen"), ("chi_fd_pct", "χfd (%)"), ("chi_fd_decade_pct", "χfd per decade (%)"),
+              ("chi_lf", "χ lf"), ("chi_hf", "χ hf"), ("f_lf", "f lf (Hz)"), ("f_hf", "f hf (Hz)"),
+              ("temperature", "T (K)"), ("experiment", "experiment"))
+"""The frequency-dependence table's columns: χfd first, then what it is computed from."""
+FD_TABLE_WIDTH = 0.58
+"""The share of the pane's width the table takes beside the plot of the row picked."""
+
+
+class FrequencyDependenceView(FitsRoom):
+    """Every AC susceptibility experiment's frequency dependence: ``rockmag.susceptibility_frequency_dependence``.
+
+    χfd = (χ<sub>lf</sub> − χ<sub>hf</sub>)/χ<sub>lf</sub> from the lowest and highest frequency at the temperature
+    nearest the one asked for (300 K to start; a bridge measured at one temperature uses it), with χfd per decade of
+    frequency for pairs that are not a decade apart. Picking a row draws that experiment's susceptibility against
+    frequency at that temperature. MagIC keeps χfd as a fraction (``susc_f``); it is shown as a percentage.
+    """
+
+    TYPE = "mpms_ac"
+
+    def __init__(self, session):
+        self.s = as_session(session)
+        self.temperature = pn.widgets.FloatInput(name="Temperature (K)", value=300.0, start=0.0, step=10.0, width=140)
+        self.summary = pn.pane.HTML("", sizing_mode="stretch_width")
+        self.table = pn.widgets.Tabulator(pd.DataFrame(), show_index=False, disabled=True, selectable=1,
+                                          sizing_mode="stretch_width", layout="fit_data_stretch", height=360,
+                                          titles=dict(FD_COLUMNS), frozen_columns=["specimen"], margin=(5, 10, 5, 0))
+        self.plot = pn.pane.Bokeh(margin=(5, 0, 5, 10))
+        self.code = code.CodePane()
+        self.save = SpecimenSave(self.s, self.code, "frequency dependence of every experiment")
+        self.figure = None
+        self.rows: Optional[pd.DataFrame] = None
+        self._quiet = False
+        self._make_room()
+        self.table.param.watch(self._on_row, "selection")
+        self.temperature.param.watch(lambda e: self.refresh(), "value")
+        self.s.param.watch(lambda e: self._follow(), "specimen")
+
+    # ----- the numbers ----------------------------------------------------------
+    def compute(self) -> pd.DataFrame:
+        rows = []
+        for r in self.s.experiments_of(self.TYPE).drop_duplicates("experiment").itertuples():
+            experiment = rockmag.experiment_selection(self.s.measurements, r.experiment)
+            row = dict(specimen=r.specimen, experiment=r.experiment)
+            try:
+                row.update(rockmag.susceptibility_frequency_dependence(experiment,
+                                                                       temperature=float(self.temperature.value)))
+            except (ValueError, KeyError) as ex:                 # one experiment that cannot be used says why
+                row["problem"] = str(ex)
+            rows.append(row)
+        return pd.DataFrame(rows)
+
+    def refresh(self) -> None:
+        self.save.reset()
+        if self.s.measurements is None or not len(self.s.experiments_of(self.TYPE)):
+            self.rows = None
+            self.table.value = pd.DataFrame(columns=[c for c, _ in FD_COLUMNS])
+            self.summary.object = muted("no AC susceptibility experiment in this directory")
+            self.show(None)
+            self.code.set(preamble(self.s))
+            return
+        self.rows = rows = self.compute()
+        good = rows.dropna(subset=["chi_fd"]) if "chi_fd" in rows else rows.iloc[0:0]
+        shown = rows.reindex(columns=[c for c, _ in FD_COLUMNS]).copy()
+        shown["chi_fd_pct"] = (100 * rows.get("chi_fd", np.nan)).astype(float).round(2)
+        shown["chi_fd_decade_pct"] = (100 * rows.get("chi_fd_per_decade", np.nan)).astype(float).round(2)
+        decade = np.isclose(np.log10(rows.get("f_hf", np.nan) / rows.get("f_lf", np.nan)).astype(float), 1.0, atol=0.02)
+        shown.loc[decade, "chi_fd_decade_pct"] = np.nan                       # the same number a decade apart
+        for c in ("chi_lf", "chi_hf"):
+            shown[c] = [f"{v:.4g}" if np.isfinite(v) else "" for v in shown[c].astype(float)]
+        units = sorted(set(rows.get("unit", pd.Series(dtype=object)).dropna()))
+        titles = dict(FD_COLUMNS)
+        if len(units) == 1:
+            titles.update(chi_lf=f"χ lf ({units[0]})", chi_hf=f"χ hf ({units[0]})")
+        self._quiet = True
+        try:
+            self.table.titles = titles
+            self.table.value = shown
+            self._select_current()
+        finally:
+            self._quiet = False
+        problems = rows["problem"].dropna() if "problem" in rows else []
+        self.summary.object = kpi([("experiments", len(rows)), ("with χfd", len(good))]) + muted(
+            "χfd = (χ<sub>lf</sub> − χ<sub>hf</sub>)/χ<sub>lf</sub> (Dearing et al., 1996) from the lowest and highest "
+            "frequency at the temperature nearest the one set (an experiment measured at one temperature uses it); "
+            "per decade of frequency where the two are not a decade apart. Saved to specimens.txt as a fraction "
+            "(susc_f) with the two frequencies. Pick a row to plot its susceptibility against frequency"
+            + (f". Not computed for {plural(len(problems), 'experiment')}: {html.escape(problems.iloc[0])}"
+               if len(problems) else ""))
+        self.draw()
+        self._emit()
+        self.offer_save(good)
+
+    # ----- the plot of the row picked ---------------------------------------------
+    def _current(self) -> Optional[int]:
+        if self.rows is None or not len(self.rows):
+            return None
+        own = [i for i, spec in enumerate(self.rows["specimen"]) if spec == self.s.specimen]
+        return own[0] if own else 0
+
+    def draw(self) -> None:
+        i = self._current()
+        if i is None or "chi_fd" not in self.rows or not np.isfinite(self.rows["chi_fd"].iloc[i]):
+            self.show(None)
+            return
+        r = self.rows.iloc[i]
+        experiment = rockmag.experiment_selection(self.s.measurements, r["experiment"])
+        at_T = (pd.to_numeric(experiment["meas_temp"], errors="coerce") - r["temperature"]).abs() <= 0.5
+        series = [dict(x=pd.to_numeric(experiment.loc[at_T, "meas_freq"], errors="coerce"),
+                       y=pd.to_numeric(experiment.loc[at_T, r["column"]], errors="coerce"))]
+        title = f"{r['specimen']} · χ at {r['temperature']:.0f} K · χfd {100 * r['chi_fd']:.2f} %"
+        self.show(pmagplotlib_i.series_figure(series, "Frequency (Hz)", f"χ ({r['unit']})", title=title, x_log=True,
+                                              joined=False))
+
+    def fit(self, figure, width: int, height: int) -> None:
+        """The table on the left, the plot of the row picked as large a square as the rest of the width allows."""
+        side = fit_square(width * (1 - FD_TABLE_WIDTH) - 20, height, least=300)
+        size_bokeh(figure, int(side), int(side))
+        self.table.height = int(max(260, height))
+
+    def _select_current(self) -> None:
+        i = self._current()
+        self.table.selection = [] if i is None else [i]
+
+    def _follow(self) -> None:
+        if self.rows is not None and not self._quiet:
+            self._quiet = True
+            try:
+                self._select_current()
+                self.draw()
+            finally:
+                self._quiet = False
+
+    def _on_row(self, event) -> None:
+        if self._quiet or not event.new or self.rows is None:
+            return
+        self.s.specimen = self.rows["specimen"].iloc[event.new[0]]
+
+    # ----- the script and the save -------------------------------------------------
+    def _emit(self) -> None:
+        lines = preamble(self.s, imports=("import pandas as pd",)) + [
+            "is_ac = measurements['method_codes'].astype(str).str.contains('LP-X-F')",
+            "rows = []",
+            "for name in measurements.loc[is_ac, 'experiment'].unique():",
+            "    experiment = rmag.experiment_selection(measurements, name)",
+            f"    r = rmag.susceptibility_frequency_dependence(experiment, temperature={float(self.temperature.value)!r})",
+            "    rows.append(dict(specimen=experiment['specimen'].iloc[0], experiment=name, **r))",
+            "fd = pd.DataFrame(rows)",
+            "fd['chi_fd_percent'] = 100 * fd['chi_fd']",
+        ]
+        self.code.set(lines)
+
+    def offer_save(self, good: pd.DataFrame) -> None:
+        """Every experiment's χfd to the row of its experiment: ``add_frequency_dependence_to_specimens_table``."""
+        if not len(good):
+            self.save.decline("not saved: no experiment has two frequencies to compare")
+            return
+        records = [(r.experiment, r.specimen, {"chi_fd": r.chi_fd, "f_lf": r.f_lf, "f_hf": r.f_hf})
+                   for r in good.itertuples()]
+
+        def update(specimens):
+            for experiment, specimen, result in records:
+                specimens = rockmag.add_frequency_dependence_to_specimens_table(specimens, experiment, result,
+                                                                                specimen_name=specimen)
+            return specimens
+        self.save.offer(update, ["for r in rows:",
+                                 "    specimens = rmag.add_frequency_dependence_to_specimens_table(",
+                                 "        specimens, r['experiment'], r, specimen_name=r['specimen'])"],
+                        self.code.text.splitlines())
+        if self.save.stored.object:                   # susc_f is the fraction: say what it is as a percentage
+            listed = "; ".join(f"{html.escape(str(r.specimen))} susc_f {r.chi_fd:.4g} ({100 * r.chi_fd:.2f} %)"
+                               for r in good.head(3).itertuples())
+            more = f" and {len(good) - 3} more" if len(good) > 3 else ""
+            self.save.stored.object += muted(f"MagIC keeps χfd as a fraction: {listed}{more}")
+
+    def panel(self) -> pn.Column:
+        return pn.Column(self.temperature, self.summary, self.room,
+                         pn.Row(self.table, self.plot, sizing_mode="stretch_width"), self.save.panel(),
+                         self.code.panel(), sizing_mode="stretch_width")
+
+
 # ----------------------------------------------------------------------------- thermomagnetic curves
-THERMOMAG_TYPES = ("chi_t", "ms_t")
-"""High-temperature runs that share the heating/cooling-branch preprocessing: χ(T) and in-field M(T)."""
+THERMOMAG_TYPES = ("chi_t", "ms_t", "rem_t")
+"""Runs against temperature that share the heating/cooling-branch preprocessing: χ(T), in-field M(T) and remanence."""
+CURIE_TYPES = ("chi_t", "ms_t")
+"""The runs Curie temperatures are estimated from; remanence curves (``rem_t``) only when the analyst asks."""
+REMANENCE_CURIE_CAUTION = ("A remanence curve falls as grains unblock, below the Curie temperature as well as at it: "
+                           "Curie estimates from it are often not appropriate.")
 THERMOMAG_COLUMNS = ("susc_chi_mass", "susc_chi_volume", "susc_chi_qdr_mass", "magn_mass", "magn_volume", "magn_moment",
                      "magn_uncal")
 TEMP_UNITS = {"°C": "C", "K": "K"}
@@ -856,6 +1040,12 @@ class ThermomagView(FitsRoom):
             return None
         return rockmag.experiment_selection(self.s.measurements, self.experiment.value)
 
+    def is_remanence(self) -> bool:
+        """Whether the run shown is a remanence curve (``rem_t``) rather than χ(T) or in-field M(T)."""
+        exps = self.s.experiments
+        kind = exps.loc[exps["experiment"] == self.experiment.value, "type"]
+        return bool(len(kind)) and kind.iloc[0] == "rem_t"
+
     def preprocessing(self, column: str) -> dict:
         """The keyword arguments both core functions take, in their signature order."""
         return dict(magnetic_column=column, temp_unit=self.temp_unit.value,
@@ -902,8 +1092,10 @@ class ChiTView(ThermomagView):
             self.plot.object = None
             self.code.set(preamble(self.s))
             return
+        remanence = self.is_remanence()
+        self.inverse.visible = not remanence                       # 1/M of a remanence has no meaning
         kwargs = dict(**self.preprocessing(column), plot_derivative=bool(self.derivative.value),
-                      plot_inverse=bool(self.inverse.value), interactive=True)
+                      plot_inverse=bool(self.inverse.value) and not remanence, interactive=True)
         figs = list(rockmag.plot_chi_T(experiment, **kwargs, return_figure=True, figsize=(6, 4), show_plot=False))
         for fig in figs:
             style_figure(fig)
@@ -958,7 +1150,9 @@ class CurieView(ThermomagView):
     """
 
     def __init__(self, session):
+        self.with_remanence = False                   # remanence curves offered (the analyst asked for them)
         super().__init__(session)
+        self.caution = pn.pane.HTML("", sizing_mode="stretch_width")
         self.methods = pn.widgets.CheckBoxGroup(name="Methods", options=dict(CURIE_METHODS), value=[], inline=True,
                                                 margin=(8, 10, 0, 10))
         self.branches = pn.widgets.CheckBoxGroup(name="Branches", options=list(BRANCHES), value=list(BRANCHES),
@@ -985,6 +1179,16 @@ class CurieView(ThermomagView):
         self.chosen.param.watch(lambda e: self._quiet or self.offer_save(), "value")
         self.transition.param.watch(lambda e: self._quiet or self.offer_save(), "value")
         self.reset()
+
+    def _experiments(self):
+        types = THERMOMAG_TYPES if self.with_remanence else CURIE_TYPES
+        return self.s.experiments[self.s.experiments["type"].isin(types)]
+
+    def set_with_remanence(self, flag: bool) -> None:
+        """Offer remanence curves too (the analyst's choice: estimates from them are often not appropriate)."""
+        if bool(flag) != self.with_remanence:
+            self.with_remanence = bool(flag)
+            self.reset()
 
     def adopt(self, experiment) -> None:
         """Switching between χ(T) and M(T) data changes the methods on offer and picks the function's defaults."""
@@ -1054,6 +1258,8 @@ class CurieView(ThermomagView):
         column = thermomag_column(experiment) if experiment is not None else None
         methods, branches = list(self.methods.value), list(self.branches.value)
         self.save.reset()
+        self.caution.object = (f'<div style="color:#b45309;margin:4px 10px">{REMANENCE_CURIE_CAUTION}</div>'
+                               if self.is_remanence() else "")
         if column is not None:
             self._configure_windows(experiment, column)
         for key, (_, users, _, _) in CURIE_WINDOWS.items():
@@ -1196,7 +1402,8 @@ class CurieView(ThermomagView):
         label = lambda text: pn.pane.HTML(f'<div style="{SECTION_STYLE}">{text}</div>', width=80, margin=(12, 0, 0, 0))
         side = pn.Column(self.table, self.chosen, self.transition, self.save.panel(), width=CURIE_TABLE_WIDTH,
                          margin=(0, 0, 0, 10))
-        return pn.Column(self.controls(), pn.FlexBox(label("Methods"), self.methods), pn.FlexBox(label("Branches"), self.branches),
+        return pn.Column(self.controls(), self.caution, pn.FlexBox(label("Methods"), self.methods),
+                         pn.FlexBox(label("Branches"), self.branches),
                          pn.FlexBox(label("Windows"), *self.windows.values(), self.min_chi),
                          self.room, pn.Row(self.plot, side), self.code.panel(),
                          sizing_mode="stretch_width")
@@ -2797,23 +3004,77 @@ class MpmsDcTab(ChoiceTab):
                                    "goethite": build_view("goethite", lambda: GoethiteView(session))})
 
 
+class AcTab(ChoiceTab):
+    """The AC susceptibility tab: one experiment against temperature (or frequency), or the frequency dependence
+    of every experiment in a table."""
+
+    CHOICES = (("mpms_ac", "One experiment"), ("ac_study", "All experiments · χfd"))
+
+    def __init__(self, session):
+        super().__init__(session, {"mpms_ac": build_view("AC susceptibility", lambda: AcSusceptibilityView(session)),
+                                   "ac_study": build_view("frequency dependence",
+                                                          lambda: FrequencyDependenceView(session))})
+
+    def follow_data(self) -> None:
+        super().follow_data()
+        self.choice.visible = True                    # the table is there for one experiment too
+        study = self.views.get("ac_study")
+        if self.choice.value == "ac_study" and isinstance(study, FrequencyDependenceView):
+            study.refresh()
+
+    def shown(self, old: str, new: str) -> None:
+        if new == "ac_study" and isinstance(self.views[new], FrequencyDependenceView):
+            self.views[new].refresh()
+
+
 class ThermomagTab(ChoiceTab):
-    """The Thermomagnetic tab: χ(T) and in-field M(T) curves, and the Curie temperature estimated from them; the
-    estimate opens on the run the curves show, and the other way round."""
+    """The Thermomagnetic tab: χ(T), in-field M(T) and remanence curves, and the Curie temperature estimated from
+    them; the estimate opens on the run the curves show, and the other way round.
+
+    Remanence curves are shown as curves only: the Curie estimates take them when the analyst ticks "Curie
+    estimates on remanence curves" (offered when the study has some), since a remanence falls as grains unblock
+    and an estimate from it is often not appropriate.
+    """
 
     CHOICES = (("chi_t", "Curves"), ("curie", "Curie temperature"))
 
     def __init__(self, session):
+        self.remanence = pn.widgets.Checkbox(name="Curie estimates on remanence curves", value=False, width=270,
+                                             margin=(12, 5, 0, 10))
+        self.remanence_note = pn.pane.HTML(muted(REMANENCE_CURIE_CAUTION), width=520, margin=(6, 5, 0, 5))
         super().__init__(session, {"chi_t": build_view("thermomagnetic curves", lambda: ChiTView(session)),
                                    "curie": build_view("Curie temperature", lambda: CurieView(session))})
+        self.remanence.param.watch(self._on_remanence, "value")
+
+    def _has(self, types) -> bool:
+        exps = self.s.experiments
+        return bool(len(exps[exps["type"].isin(types)]))
+
+    def available(self) -> list:
+        curie = self._has(CURIE_TYPES) or (self.remanence.value and self._has(("rem_t",)))
+        return ["chi_t"] + ["curie"] * curie
+
+    def follow_data(self) -> None:
+        super().follow_data()
+        self.remanence.visible = self.remanence_note.visible = self._has(("rem_t",))
+
+    def _on_remanence(self, event) -> None:
+        curie = self.views.get("curie")
+        if isinstance(curie, CurieView):
+            curie.set_with_remanence(event.new)
+        self.follow_data()
 
     def shown(self, old: str, new: str) -> None:
         self.follow_experiment(old, new)
 
+    def panel(self) -> pn.Column:
+        return pn.Column(pn.FlexBox(self.choice, self.remanence, self.remanence_note), self.area, self.hotkeys,
+                         sizing_mode="stretch_width")
+
 
 # (no χ in a tab's name: the tabs are set in capitals, and a capital χ reads as an X)
 TABS = (("mpms_dc", "MPMS DC", MpmsDcTab, ("mpms_dc",)),
-        ("mpms_ac", "AC susceptibility", AcSusceptibilityView, ("mpms_ac",)),
+        ("ac", "AC susceptibility", AcTab, ("mpms_ac",)),
         ("thermo", "Thermomagnetic", ThermomagTab, THERMOMAG_TYPES),
         ("hysteresis", "Hysteresis", HysteresisTab, ("hys",)),
         ("backfield", "Backfield · IRM", BackfieldTab, ("bcr", "irm", "irm_afd")),

@@ -42,12 +42,14 @@ class TestMagicDirectory:
         rows = [("bf", "LP-IRM-DCD", 295), ("vftb", "LP-IMT:LP-MW", 982), ("vftb", "LP-IMT:LP-MC", 315),
                 ("curie", "LP-MW-I", 970), ("curie", "LP-MW-I", 412), ("cold", "LP-MRT", 10), ("cold", "LP-MRT", 300),
                 ("mpms", "LP-CW-SIRM:LP-MC", 10), ("acq", "LT-IRM:LP-IRM", 273), ("arm", "LP-ARM", 273),
-                ("hot", "LP-MW-Z", 700)]
+                ("hot", "LP-MW-Z", 700), ("plain", "LP-MW", 700), ("nrm", "LP-CW-NRM", 10)]
         m = pd.DataFrame(rows, columns=["specimen", "method_codes", "meas_temp"])
         kinds = {k.key: (k.label, k.specimens, k.details) for k in experiment_kinds(m)}
         assert kinds == {"bcr": ("Backfield", 1, []), "irm": ("IRM acquisition", 1, []), "arm": ("ARM acquisition", 1, []),
-                         "ms_t": ("Ms–T", 2, []), "low_t": ("Low temperature", 1, ["RT-SIRM cycling"]),
-                         "lt_other": ("Low-temperature curve", 1, []), "thermo": ("Thermomagnetic curve", 1, ["warming"])}
+                         "ms_t": ("Ms–T", 2, []), "rem_t": ("Remanence–T", 2, []),
+                         "low_t": ("Low temperature", 1, ["RT-SIRM cycling"]),
+                         "lt_other": ("Low-temperature curve", 1, ["RT-NRM cycling"]),
+                         "thermo": ("Thermomagnetic curve", 1, ["warming"])}
         assert set(UNREAD) >= {"arm", "lt_other", "thermo"} and not set(UNREAD) & {"bcr", "irm", "ms_t", "low_t"}
 
     def test_tensors_in_specimens_count_as_anisotropy_without_measurements(self, tmp_path):

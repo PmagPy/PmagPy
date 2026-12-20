@@ -70,8 +70,8 @@ APPLICATIONS = (
     Application("Intensity", "pmagpy_intensity", ("pi",), "no paleointensity experiments in this directory"),
     # the kinds Rock magnetism reads (inventory.ROCK_RULES) and those it does not yet (inventory.UNREAD_RULES),
     # whose door says so; FORC diagrams are drawn there too
-    Application("Rock magnetism", "pmagpy_rockmag", ("hys", "bcr", "irm", "forc", "chi_t", "ms_t", "low_t", "arm",
-                                                     "lowrie", "chi_h", "lt_other", "thermo"),
+    Application("Rock magnetism", "pmagpy_rockmag", ("hys", "bcr", "irm", "forc", "chi_t", "ms_t", "rem_t", "low_t",
+                                                     "arm", "lowrie", "chi_h", "lt_other", "thermo"),
                 "no rock-magnetic measurements in this directory"),
     Application("Anisotropy", "pmagpy_anisotropy", ("aniso",), "no anisotropy experiments in this directory"),
 )

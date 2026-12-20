@@ -195,6 +195,7 @@ ROCK_RULES = [
      {"LP-FC": "FC", "LP-ZFC": "ZFC", "LP-CW-SIRM": "RT-SIRM cycling"}),
     ("chi_t", "Susceptibility", ("LP-X-F", "LP-X-T"), {"LP-X-T": "vs temperature", "LP-X-F": "vs frequency"}),
     ("ms_t", "Ms–T", ("LP-MST", "LP-IMT", "LP-MW-I", "LP-MC-I"), {}),
+    ("rem_t", "Remanence–T", ("LP-MRT", "LP-MW-Z", "LP-MC-Z"), {}),
     ("hys", "Hysteresis", ("LP-HYS", "LP-HYS-"), {"LP-HYS-T": "vs temperature", "LP-HYS-M": "minor loops"}),
     # a DC demagnetization of a saturation remanence (LP-IRM-DCD) is a backfield curve
     ("bcr", "Backfield", ("LP-BCR", "LP-BCR-", "LP-IRM-DCD"), {}),
@@ -219,12 +220,13 @@ UNREAD = {
     "lowrie": "not read by Rock magnetism yet (LP-IRM-3D)",
     "chi_h": "not read by Rock magnetism yet",
     "lt_other": "Rock magnetism reads FC, ZFC and RT-SIRM cycling only (LP-FC, LP-ZFC, LP-CW-SIRM)",
-    "thermo": "Rock magnetism reads these only as magnetization in a field (LP-MST, LP-IMT, LP-MW-I, LP-MC-I)",
+    "thermo": "Rock magnetism reads these when coded in a field (LP-MST, LP-IMT, LP-MW-I, LP-MC-I) or in zero field "
+              "(LP-MRT, LP-MW-Z, LP-MC-Z)",
 }
 #: a curve whose measurements reach above this (kelvin) is not a low-temperature one
 ROOM_TEMPERATURE = 320.0
 #: the order kinds are listed in
-KIND_ORDER = ("demag", "pi", "hys", "bcr", "irm", "arm", "lowrie", "forc", "chi_t", "chi_h", "ms_t", "low_t",
+KIND_ORDER = ("demag", "pi", "hys", "bcr", "irm", "arm", "lowrie", "forc", "chi_t", "chi_h", "ms_t", "rem_t", "low_t",
               "lt_other", "thermo", "aniso")
 
 # codes that are checks on a paleointensity experiment, not experiments of their own

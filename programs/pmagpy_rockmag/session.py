@@ -71,6 +71,9 @@ EXPERIMENT_TYPES = [
     # an in-field curve measured while warming or cooling (LP-MW-I, LP-MC-I: the MST and VFTB converters) is an
     # induced magnetization against temperature
     ExperimentType("ms_t", "Ms–T", ("LP-MST", "LP-IMT", "LP-MW-I", "LP-MC-I")),
+    # a remanence measured while warming or cooling in zero field (LP-MW-Z, LP-MC-Z), or remanence against
+    # temperature (LP-MRT, the IRM MPMS converter's code); RT-SIRM cycling (LP-CW-SIRM) is MPMS DC's, matched first
+    ExperimentType("rem_t", "Remanence–T", ("LP-MRT", "LP-MW-Z", "LP-MC-Z")),
     ExperimentType("hys", "Hysteresis", ("LP-HYS", "LP-HYS-")),
     # a DC demagnetization (LP-IRM-DCD) of a saturation remanence is a backfield curve
     ExperimentType("bcr", "Backfield", ("LP-BCR", "LP-BCR-", "LP-IRM-DCD")),
