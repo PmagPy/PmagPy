@@ -995,6 +995,30 @@ class TestDriftCorrection:
         with pytest.raises(ValueError, match='first-quadrant curve'):
             rmag.grid_hyst_loop(H, M)
 
+    @pytest.mark.parametrize('loop', [synthetic_loop, synthetic_loop_ascending_first])
+    @pytest.mark.parametrize('correction', ['positive_field', 'upper_branch'])
+    def test_several_loops_at_once_match_one_by_one(self, loop, correction):
+        # the noise propagation grids and corrects all its draws as the
+        # columns of one array: each column is the loop processed alone
+        H, M = loop(drift=0.01)
+        rng = np.random.default_rng(5)
+        Ms = M[:, None] + 1e-3 * rng.standard_normal((M.size, 4))
+        descending = rmag.measured_descending_first(H)
+        gH, gMs = rmag.grid_hyst_loop(H, Ms)
+        corrected = rmag.hyst_drift_correction(gH, gMs, descending_first=descending,
+                                               correction=correction)
+        for k in range(Ms.shape[1]):
+            gH_k, gM_k = rmag.grid_hyst_loop(H, Ms[:, k])
+            np.testing.assert_array_equal(gH, gH_k)
+            np.testing.assert_allclose(gMs[:, k], gM_k, rtol=0, atol=1e-15)
+            np.testing.assert_allclose(
+                corrected[:, k],
+                rmag.hyst_drift_correction(gH_k, gM_k, descending_first=descending,
+                                           correction=correction),
+                rtol=0, atol=1e-14)
+        with pytest.raises(ValueError, match='correction given'):
+            rmag.hyst_drift_correction(gH, gMs)
+
     def test_prorated_removes_closure_error(self):
         H, M = synthetic_loop(drift=0.02)
         gH, gM = rmag.grid_hyst_loop(H, M)
