@@ -900,7 +900,8 @@ class TileCanvas(JSComponent):
     layout (see :mod:`~pmagpy_panel.tiling`), JSON to save and restore. With
     ``show_titles=False`` a panel has no title bar: its body takes the whole
     panel, and a small grip over its top-left corner (the title its tooltip) is
-    what is dragged.
+    what is dragged. A panel named in ``optional`` may be left out of the tree:
+    it is then not shown, and putting it in the tree shows it.
     """
 
     objects = Children(doc="the panels; each one's name is its title")
@@ -914,6 +915,7 @@ class TileCanvas(JSComponent):
     gap = param.Integer(default=8, doc="the space between panels, which is also the divider")
     min_panel = param.Integer(default=140, doc="smallest width or height a divider leaves a panel")
     show_titles = param.Boolean(default=True, doc="a title bar on each panel; without, a grip in its corner")
+    optional = param.List(default=[], doc="titles of panels the tree may leave out (they are then not shown)")
 
     HEAD = 26        # a panel's title bar, border included
 
@@ -950,7 +952,7 @@ class TileCanvas(JSComponent):
         model.rects.forEach((r, i) => {
           if (!tiles[i]) return;
           Object.assign(tiles[i].style, {left: r.x + 'px', top: r.y + 'px', width: r.w + 'px', height: r.h + 'px',
-                                         visibility: 'visible'});
+                                         visibility: r.w > 0 ? 'visible' : 'hidden'});
         });
         for (const d of root.querySelectorAll('.divider')) d.remove();
         for (const d of model.dividers) {
@@ -1089,17 +1091,27 @@ class TileCanvas(JSComponent):
         objects = list(objects)
         params.setdefault("titles", [obj.name for obj in objects])
         super().__init__(objects=objects, **params)
-        self._tree = tree if tree is not None and tiling.valid(tree, self.titles) else self._default_tree()
+        self._tree = tree if tree is not None and self.fits(tree) else self._default_tree()
         self.param.watch(self._on_drop, "drop")
         self.param.watch(self._on_split, "split")
         self.param.watch(lambda *events: self._relayout(), ["width_px", "height", "gap", "show_titles"])
         self._relayout()
 
     def _default_tree(self):
-        tree = self.titles[-1]
-        for title in reversed(self.titles[:-1]):
+        titles = [t for t in self.titles if t not in self.optional]
+        tree = titles[-1]
+        for title in reversed(titles[:-1]):
             tree = ["row", 0.5, title, tree]
         return tree
+
+    def fits(self, tree) -> bool:
+        """True when ``tree`` lays out these panels: every one, each once, but those in ``optional`` may be left out."""
+        try:
+            shown = tiling.leaves(tree)
+        except (TypeError, IndexError):
+            return False
+        return (tiling.valid(tree, shown) and len(set(shown)) == len(shown) and set(shown) <= set(self.titles)
+                and set(self.titles) - set(shown) <= set(self.optional))
 
     @property
     def tree(self):
@@ -1107,8 +1119,8 @@ class TileCanvas(JSComponent):
         return self._tree
 
     def arrange(self, tree) -> None:
-        """Lay the panels out as ``tree`` (ignored unless it holds exactly these panels)."""
-        if tiling.valid(tree, self.titles):
+        """Lay the panels out as ``tree`` (ignored unless it holds these panels, see :meth:`fits`)."""
+        if self.fits(tree):
             self._tree = tree
             self._relayout()
 
@@ -1141,7 +1153,8 @@ class TileCanvas(JSComponent):
         self._tree = tiling.fit_minimum(self._tree, width, height, self.min_panel, self.gap)
         rects, dividers = tiling.layout(self._tree, width, height, self.gap)
         with LayoutHold.batch():
-            self.rects = [dict(zip("xywh", rects[t])) for t in self.titles]
+            # a panel left out of the tree has no area: it is not shown
+            self.rects = [dict(zip("xywh", rects.get(t, (0, 0, 0, 0)))) for t in self.titles]
             self.dividers = dividers
             head = self.HEAD if self.show_titles else 0
-            self.sizes = {t: (rects[t][2] - 2, rects[t][3] - head - 2) for t in self.titles}
+            self.sizes = {t: (rects[t][2] - 2, rects[t][3] - head - 2) for t in self.titles if t in rects}
