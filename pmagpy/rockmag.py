@@ -10171,7 +10171,8 @@ def process_backfield_data(experiment, field='treat_dc_field', magnetization='ma
         mean, unit variance) with smoothing factor smooth_frac times the
         number of points, so its rms departure from the data is about
         sqrt(smooth_frac) standard deviations of the curve, whatever the
-        unit of the magnetization
+        unit of the magnetization. LOWESS needs statsmodels except at 0,
+        where the curve is returned unsmoothed
     drop_first : bool
         Whether to drop the first data point or not
         in some cases you may want to drop the first data point to avoid negative log values.
@@ -10217,7 +10218,13 @@ def process_backfield_data(experiment, field='treat_dc_field', magnetization='ma
         spl = UnivariateSpline(x, y_scaled, s=s)
         experiment['smoothed_magn_mass_shift'] = spl(x) * y_std + y_mean
         experiment['smoothed_log_dc_field'] = x
-    elif smooth_mode == 'lowess':
+    elif smooth_frac == 0:
+        # no smoothing: what LOWESS returns at frac=0, the curve sorted by
+        # field, without needing statsmodels
+        order = np.argsort(experiment['log_dc_field'].to_numpy())
+        experiment['smoothed_magn_mass_shift'] = experiment['magn_mass_shift'].to_numpy()[order]
+        experiment['smoothed_log_dc_field'] = experiment['log_dc_field'].to_numpy()[order]
+    else:
         _check_statsmodels()
         spl = lowess(experiment['magn_mass_shift'], experiment['log_dc_field'], frac=smooth_frac)
         experiment['smoothed_magn_mass_shift'] = spl[:, 1]
