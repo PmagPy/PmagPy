@@ -1419,6 +1419,25 @@ class TestNonlinearFit:
 
 
 class TestProcessHystLoop:
+    @pytest.mark.parametrize('loop', [dict(Ms=1.0, chi=0.2, noise=5e-4),        # processed in full
+                                      dict(Ms=0.0, chi=0.2, noise=1e-4)])       # the linear-loop exit
+    def test_without_plots_the_numbers_are_the_same(self, loop):
+        pytest.importorskip('bokeh')
+        H, M = synthetic_loop(**loop, rng=np.random.default_rng(3))
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            full = rmag.process_hyst_loop(H, M, show_results_table=False, show_plot=False)
+            bare = rmag.process_hyst_loop(H, M, show_results_table=False, show_plot=False,
+                                          make_plots=False)
+        assert full['plot'] is not None and bare['plot'] is None
+        assert full.keys() == bare.keys()
+        for key in set(full) - {'plot', 'summary_table'}:
+            a, b = full[key], bare[key]
+            if isinstance(a, dict):
+                assert a.keys() == b.keys(), key
+                a, b = list(a.values()), list(b.values())
+            np.testing.assert_equal(a, b, err_msg=key)
+
     def test_full_pipeline_saturated(self):
         # the saturation test is at its nominal significance level, so a
         # fixed noise realization is used: with an exact alpha a clean
