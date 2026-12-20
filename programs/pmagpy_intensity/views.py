@@ -988,10 +988,13 @@ class SpecimenView:
 
     @staticmethod
     def _moment_text(moment) -> str:
-        """A moment in three figures, its exponent without the padding zero (3.08e-7, not 3.08e-07)."""
+        """A moment in three figures, its exponent without the padding zero (3.08e-7, not 3.08e-07; 8.29, not
+        8.29e+00)."""
         text = f"{moment:.2e}"
         mantissa, _, exponent = text.partition("e")
-        return f"{mantissa}e{int(exponent)}" if exponent else text
+        if not exponent:
+            return text
+        return mantissa if int(exponent) == 0 else f"{mantissa}e{int(exponent)}"
 
     @staticmethod
     def _step_style(row):
