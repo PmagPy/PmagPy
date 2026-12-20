@@ -2008,6 +2008,7 @@ class HysteresisStudyView(FitsRoom):
         self.plot_kind = pn.widgets.RadioButtonGroup(options=self.PLOTS, value="day", margin=(0, 0, 0, 10),
                                                      sizing_mode="fixed", width=200, **CHOICE)
         self.code = code.CodePane()
+        self.body = pn.Row(self.table, pn.Column(self.plot_kind, self.plot, margin=0), sizing_mode="stretch_width")
         self.save = SpecimenSave(self.s, self.code, "hysteresis parameters of every loop")
         self.figure = None
         self.loops: Optional[pd.DataFrame] = None         # one row per loop, as tabulated
@@ -2100,14 +2101,26 @@ class HysteresisStudyView(FitsRoom):
 
     def process_loops(self) -> None:
         """Process the loops not processed before (up to a second each in the browser), the summary saying which
-        one; the page is sent that before each loop."""
+        one; the page is sent that before each loop.
+
+        A table and plot already on show (of other options, or of the study before) stay in place, dimmed under
+        Panel's loading indicator until the new ones replace them: they keep the layout still and cannot be read as
+        the new values.
+        """
         options = self.options()
         todo = self.pending()
-        for i, (specimen, experiment) in enumerate(todo):
-            if len(todo) > 1:
-                self.summary.object = muted(f"processing loop {i + 1} of {len(todo)} ({html.escape(str(specimen))}) …")
-                runtime.flush_to_page()
-            self.loop_row(specimen, experiment, options)
+        stale = len(todo) > 1 and len(self.table.value) > 0
+        note = "; the table and plot show the previous settings until then" if stale else ""
+        self.body.loading = stale
+        try:
+            for i, (specimen, experiment) in enumerate(todo):
+                if len(todo) > 1:
+                    self.summary.object = muted(f"processing loop {i + 1} of {len(todo)} "
+                                                f"({html.escape(str(specimen))}) …{note}")
+                    runtime.flush_to_page()
+                self.loop_row(specimen, experiment, options)
+        finally:
+            self.body.loading = False
 
     def compute(self) -> pd.DataFrame:
         """The table of every loop with the one-loop view's options, B<sub>cr</sub> from the backfield curves."""
@@ -2283,9 +2296,8 @@ class HysteresisStudyView(FitsRoom):
             self.loop_view.experiment.value = experiment
 
     def panel(self) -> pn.Column:
-        return pn.Column(self.summary, self.room,
-                         pn.Row(self.table, pn.Column(self.plot_kind, self.plot, margin=0), sizing_mode="stretch_width"),
-                         self.save.panel(), self.code.panel(), sizing_mode="stretch_width")
+        return pn.Column(self.summary, self.room, self.body, self.save.panel(), self.code.panel(),
+                         sizing_mode="stretch_width")
 
 
 class HysteresisTab(ChoiceTab):
