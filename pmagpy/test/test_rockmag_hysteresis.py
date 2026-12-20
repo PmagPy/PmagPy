@@ -1432,7 +1432,8 @@ class TestProcessHystLoop:
             full = rmag.process_hyst_loop(H, M, show_results_table=False, show_plot=False)
             bare = rmag.process_hyst_loop(H, M, show_results_table=False, show_plot=False,
                                           make_plots=False)
-        assert full['plot'] is not None and bare['plot'] is None
+        assert full['plot'] is not None and full['summary_table'] is not None
+        assert bare['plot'] is None and bare['summary_table'] is None
         assert full.keys() == bare.keys()
         for key in set(full) - {'plot', 'summary_table'}:
             a, b = full[key], bare[key]

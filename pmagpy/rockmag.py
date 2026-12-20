@@ -6023,11 +6023,11 @@ def process_hyst_loop(field, magnetization, specimen_name='', show_results_table
         which are written to the MagIC specimens table -- are reproducible
         from run to run; pass a Generator to draw differently).
     make_plots : bool, optional
-        If True (default), build the Bokeh figure (returned as 'plot') and
-        the summary table. False skips them, for a caller that wants only
-        the numbers (a batch of loops): 'plot' is then None, nothing is
-        shown whatever `show_plot` and `show_results_table` say, and every
-        other result is the same.
+        If True (default), build the Bokeh figure and the summary table
+        (returned as 'plot' and 'summary_table'). False skips them, for a
+        caller that wants only the numbers (a batch of loops): both are
+        then None, nothing is shown whatever `show_plot` and
+        `show_results_table` say, and every other result is the same.
 
     Notes
     -----
