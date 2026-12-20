@@ -2388,6 +2388,9 @@ def collapse_hyst_field_plateaus(field, magnetization):
     starts = np.concatenate([[0], np.flatnonzero(np.diff(field) != 0) + 1])
     run_lengths = np.diff(np.append(starts, field.size))
     collapsed_field = field[starts]
+    # magnetization may hold several loops measured at these fields, one
+    # per column
+    run_lengths = run_lengths.reshape((-1,) + (1,) * (magnetization.ndim - 1))
     collapsed_magnetization = np.add.reduceat(magnetization, starts) / run_lengths
 
     return collapsed_field, collapsed_magnetization
@@ -2712,14 +2715,17 @@ def grid_hyst_loop(field, magnetization):
     field : numpy array or list
         hysteresis loop field values
     magnetization : numpy array or list
-        hysteresis loop magnetization values
+        hysteresis loop magnetization values; a 2-D array (one column per
+        loop) grids several loops measured at the same fields at once, as
+        the noise propagation of `hyst_saturation_null` and
+        `hyst_closure_se` does
 
     Returns
     -------
     grid_field : numpy array
         gridded field values
     grid_magnetization : numpy array
-        gridded magnetization values
+        gridded magnetization values (one column per loop for a 2-D input)
     '''
     assert len(field) == len(magnetization), 'Field and magnetization arrays must be the same length'
     field = np.asarray(field, dtype=float)
@@ -2740,8 +2746,14 @@ def grid_hyst_loop(field, magnetization):
     upper_field, lower_field = build_symmetric_hyst_grid(upper_branch, lower_branch)
     grid_field = np.concatenate([upper_field, lower_field])
     
-    upper_branch_itp = np.interp(upper_field, upper_branch[0], upper_branch[1])
-    lower_branch_itp = np.interp(lower_field, lower_branch[0], lower_branch[1])
+    if magnetization.ndim == 1:
+        upper_branch_itp = np.interp(upper_field, upper_branch[0], upper_branch[1])
+        lower_branch_itp = np.interp(lower_field, lower_branch[0], lower_branch[1])
+    else:
+        upper_branch_itp = np.column_stack([np.interp(upper_field, upper_branch[0], m)
+                                            for m in upper_branch[1].T])
+        lower_branch_itp = np.column_stack([np.interp(lower_field, lower_branch[0], m)
+                                            for m in lower_branch[1].T])
     grid_magnetization = np.concatenate([upper_branch_itp, lower_branch_itp])
 
     return grid_field, grid_magnetization
@@ -3868,6 +3880,38 @@ def hyst_saturation_test(grid_field, grid_magnetization, max_field_cutoff=HYST_T
     return _to_native_python(results)
 
 
+def _hyst_hf_window_sums(grid_field, grid_magnetizations, HF_cutoff, max_field_cutoff):
+    """For loops gridded at the same fields (one per column), the sums of
+    squares of `hyst_hf_linearity_stats` ('SSPE', 'SSLF') and the linear
+    fit of `hyst_linear_hf_fit` ('Ms', 'Ms_se', 'chi_HF', 'chi_HF_se') over
+    one high-field window, as arrays with one value per loop."""
+    grid_field = np.asarray(grid_field, dtype=float)
+    max_H = np.max(np.abs(grid_field))
+    # the four high-field segments folded into the first quadrant
+    in_window = ((np.abs(grid_field) >= HF_cutoff*max_H)
+                 & (np.abs(grid_field) <= max_field_cutoff*max_H))
+    HF_field = np.abs(grid_field[in_window])
+    sign = np.where(grid_field[in_window] >= 0, 1.0, -1.0)[:, None]
+    HF_magnetizations = grid_magnetizations[in_window] * sign
+    design = np.column_stack([HF_field, np.ones_like(HF_field)])
+    coefficients = np.linalg.lstsq(design, HF_magnetizations, rcond=None)[0]
+    SSD = np.sum((HF_magnetizations - design @ coefficients) ** 2, axis=0)
+    # pure error: the mismatch of the upper branch and the inverted lower
+    # branch at each field pair of the window
+    upper_branch, lower_branch = split_hyst_loop(grid_field, grid_magnetizations)
+    err = upper_branch[1] + lower_branch[1][::-1]
+    pairs = ((np.abs(upper_branch[0]) >= HF_cutoff*max_H)
+             & (np.abs(upper_branch[0]) <= max_field_cutoff*max_H))
+    SSPE = np.sum(err[pairs] ** 2, axis=0) / 2
+    unscaled_cov = np.linalg.inv(design.T @ design)
+    residual_var = SSD / (len(HF_field) - 2)
+    mu_0 = 4*np.pi/1e7
+    slope_se = np.sqrt(unscaled_cov[0, 0] * residual_var)
+    intercept_se = np.sqrt(unscaled_cov[1, 1] * residual_var)
+    return (SSPE, SSD - SSPE, coefficients[1], intercept_se,
+            coefficients[0] * mu_0, slope_se * mu_0)
+
+
 def hyst_saturation_null(field, field_shifts=(), descending_first=True, correction=None,
                          max_field_cutoff=HYST_TIP_CUTOFF, n_draws=200, rng=0):
     """
@@ -3930,29 +3974,31 @@ def hyst_saturation_null(field, field_shifts=(), descending_first=True, correcti
     field = np.asarray(field, dtype=float)
     generator = rng if isinstance(rng, np.random.Generator) else np.random.default_rng(rng)
     windows = (0.6, 0.7, 0.8)
-    sums = {c: [] for c in windows}
-    for _ in range(int(n_draws)):
-        grid_H, grid_noise = grid_hyst_loop(field, generator.standard_normal(field.size))
-        for shift in field_shifts:
-            grid_H, grid_noise = grid_hyst_loop(grid_H - shift, grid_noise)
-        if correction is not None:
-            grid_noise = hyst_drift_correction(grid_H, grid_noise, descending_first=descending_first,
-                                               correction=correction)
-        for c in windows:
-            try:
-                stats = hyst_hf_linearity_stats(grid_H, grid_noise, HF_cutoff=c,
-                                                max_field_cutoff=max_field_cutoff)
-                fit = hyst_linear_hf_fit(grid_H, grid_noise, HF_cutoff=c,
-                                         max_field_cutoff=max_field_cutoff)
-            except ValueError:
-                continue
-            sums[c].append((stats['SSPE'], stats['SSLF'], fit['Ms'], fit['Ms_se'],
-                            fit['chi_HF'], fit['chi_HF_se']))
+    n_draws = int(n_draws)
     calibration = {}
+    # the processing is linear in the magnetization and the fields are the
+    # same in every draw, so all draws (one per column, in the order they
+    # are drawn) go through it at once
+    noise = generator.standard_normal((n_draws, field.size)).T
+    if n_draws < 2:
+        return calibration
+    grid_H, grid_noise = grid_hyst_loop(field, noise)
+    for shift in field_shifts:
+        grid_H, grid_noise = grid_hyst_loop(grid_H - shift, grid_noise)
+    if correction is not None:
+        grid_noise = hyst_drift_correction(grid_H, grid_noise, descending_first=descending_first,
+                                           correction=correction)
     for c in windows:
-        if len(sums[c]) < 2:
+        try:
+            # whether the window can be tested on this grid (the same for
+            # every draw)
+            hyst_hf_linearity_stats(grid_H, grid_noise[:, 0], HF_cutoff=c,
+                                    max_field_cutoff=max_field_cutoff)
+            hyst_linear_hf_fit(grid_H, grid_noise[:, 0], HF_cutoff=c,
+                               max_field_cutoff=max_field_cutoff)
+        except ValueError:
             continue
-        pe, lf, Ms, Ms_se, chi, chi_se = np.asarray(sums[c], dtype=float).T
+        pe, lf, Ms, Ms_se, chi, chi_se = _hyst_hf_window_sums(grid_H, grid_noise, c, max_field_cutoff)
         if np.var(pe) <= 0 or np.var(lf) <= 0 or np.mean(lf) <= 0:
             continue
         calibration[c] = {'E_SSPE': float(np.mean(pe)), 'E_SSLF': float(np.mean(lf)),
@@ -4070,6 +4116,22 @@ def hyst_closure_se(field, magnetization, descending_first=True,
     if not np.isfinite(sigma_M) or sigma_M == 0:
         return {'HF_Mrh_mean_se': np.nan, 'sigma_M': sigma_M, 'n_draws': int(n_draws)}
     generator = rng if isinstance(rng, np.random.Generator) else np.random.default_rng(rng)
+    if correction is not None:
+        # the gridding and the correction are linear in the magnetization
+        # and the fields are the same in every draw: all draws (one per
+        # column, in the order they are drawn) go through them at once
+        noise = sigma_M * generator.standard_normal((n_draws, field.size)).T
+        grid_H, grid_noise = grid_hyst_loop(field, noise)
+        corrected = hyst_drift_correction(grid_H, grid_noise, descending_first=descending_first,
+                                          correction=correction)
+        upper_branch, lower_branch = split_hyst_loop(grid_H, corrected)
+        H_u, Mrh = upper_branch[0], (upper_branch[1] - lower_branch[1]) / 2
+        max_H = np.max(np.abs(grid_H))
+        pos = (H_u >= HF_cutoff*max_H) & (H_u <= max_field_cutoff*max_H)
+        neg = (H_u <= -HF_cutoff*max_H) & (H_u >= -max_field_cutoff*max_H)
+        means = np.mean((Mrh[pos] + Mrh[neg][::-1]) / 2, axis=0)
+        return {'HF_Mrh_mean_se': float(np.std(means, ddof=1)), 'sigma_M': sigma_M,
+                'n_draws': int(n_draws)}
     means = np.empty(n_draws)
     with warnings.catch_warnings():
         # a pure-noise loop has no Bc or Brh; those warnings are not about
@@ -4499,7 +4561,9 @@ def hyst_drift_correction(H, M, descending_first=True, return_details=False,
         Array of magnetic field values, in canonical (descending-upper-
         branch-first) order.
     M : numpy.ndarray
-        Array of measured magnetization values corresponding to `H`.
+        Array of measured magnetization values corresponding to `H`. With
+        `correction` given, a 2-D array (one column per loop, all measured
+        at `H`) corrects several loops at once.
     descending_first : bool, optional
         Whether the loop was originally measured with the descending branch
         first (default True). Use `measured_descending_first` on the raw
@@ -4529,6 +4593,9 @@ def hyst_drift_correction(H, M, descending_first=True, return_details=False,
     >>> plot(H, M_cor, label='Drift Corrected')
     """
     details = {}
+    if correction is None and np.ndim(M) > 1:
+        raise ValueError('several loops are corrected at once only with the '
+                         'correction given: each loop would choose its own')
 
     def _canonical(H, M):
         M_cor, info = _Me_drift_correction_canonical(H, M, correction)
@@ -4565,12 +4632,12 @@ def _Me_drift_correction_canonical(H, M, correction=None):
                          f'drift correction ({len(Me)}; at least 5 are needed)')
     # calculate the smoothed Me using Savitzky-Golay filter
     # which allows inplementation of a polynomial fit to the data within each window
-    smoothed_Me = savgol_filter(Me, window_length=savgol_window, polyorder=2, mode='interp')
-    # determine whether the main drift field region
-    main_drift_region = H[np.argmax(np.abs(smoothed_Me[:half_loop_size]))]
+    smoothed_Me = savgol_filter(Me, window_length=savgol_window, polyorder=2, mode='interp', axis=0)
 
     M_cor = copy.deepcopy(M)
     if correction is None:
+        # determine whether the main drift field region
+        main_drift_region = H[np.argmax(np.abs(smoothed_Me[:half_loop_size]))]
         positive_field_cor = abs(main_drift_region) > np.max(H) * 0.75
     elif correction in ('positive_field', 'upper_branch'):
         positive_field_cor = correction == 'positive_field'
@@ -4592,7 +4659,10 @@ def _Me_drift_correction_canonical(H, M, correction=None):
         # if positive field correctionis not preferred, we do upper branch drift correction
         # calculate running mean of the error curve
         kernel = np.ones(running_mean_window) / running_mean_window
-        Me_running_mean = np.convolve(Me, kernel, mode='same')
+        if Me.ndim == 1:
+            Me_running_mean = np.convolve(Me, kernel, mode='same')
+        else:
+            Me_running_mean = np.column_stack([np.convolve(m, kernel, mode='same') for m in Me.T])
         
         for i in range(len(Me_running_mean)):
             
@@ -9051,7 +9121,8 @@ def process_backfield_data(experiment, field='treat_dc_field', magnetization='ma
     smooth_mode : str
         The smoothing mode to be used, either 'lowess' or 'spline'
     smooth_frac : float
-        Fraction of the data to be used for LOWESS smoothing, value must be between 0 and 1
+        Fraction of the data to be used for LOWESS smoothing, value must be between 0 and 1.
+        LOWESS needs statsmodels except at 0, where the curve is returned unsmoothed
     drop_first : bool
         Whether to drop the first data point or not
         in some cases you may want to drop the first data point to avoid negative log values.
@@ -9096,7 +9167,13 @@ def process_backfield_data(experiment, field='treat_dc_field', magnetization='ma
         spl = UnivariateSpline(x, y_scaled, s=s)
         experiment['smoothed_magn_mass_shift'] = spl(x) * y_std + y_mean
         experiment['smoothed_log_dc_field'] = x
-    elif smooth_mode == 'lowess':
+    elif smooth_frac == 0:
+        # no smoothing: what LOWESS returns at frac=0, the curve sorted by
+        # field, without needing statsmodels
+        order = np.argsort(experiment['log_dc_field'].to_numpy())
+        experiment['smoothed_magn_mass_shift'] = experiment['magn_mass_shift'].to_numpy()[order]
+        experiment['smoothed_log_dc_field'] = experiment['log_dc_field'].to_numpy()[order]
+    else:
         _check_statsmodels()
         spl = lowess(experiment['magn_mass_shift'], experiment['log_dc_field'], frac=smooth_frac)
         experiment['smoothed_magn_mass_shift'] = spl[:, 1]

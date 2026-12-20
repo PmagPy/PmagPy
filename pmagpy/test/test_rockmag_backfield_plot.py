@@ -64,3 +64,15 @@ class TestProcessedBackfieldPanel(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def test_unsmoothed_lowess_needs_no_statsmodels(monkeypatch):
+    # LOWESS at smooth_frac=0 (the default) does not smooth: the curve is
+    # returned as it is, sorted by field, with or without statsmodels
+    monkeypatch.setattr(rockmag, 'lowess', None)
+    experiment, Bcr = rockmag.process_backfield_data(synthetic_backfield())
+    np.testing.assert_array_equal(experiment['smoothed_magn_mass_shift'], experiment['magn_mass_shift'])
+    np.testing.assert_array_equal(experiment['smoothed_log_dc_field'], experiment['log_dc_field'])
+    assert np.isclose(Bcr, 0.030, rtol=0.05)
+    with pytest.raises(ImportError, match='statsmodels'):
+        rockmag.process_backfield_data(synthetic_backfield(), smooth_frac=0.2)
