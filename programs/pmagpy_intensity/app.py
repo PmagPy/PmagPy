@@ -156,6 +156,8 @@ def build_body(session: Session) -> shell.Body:
         for index, view in lazy.items():
             view.set_active(index == event.new)
         specimen.active = event.new == 0
+        if specimen.active:
+            specimen.room.measure += 1         # the plots fitted again to the pane as it is now
         show = event.new not in full_width_tabs
         body.show_side(show)
         if show:

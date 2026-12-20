@@ -115,7 +115,7 @@ def captioned(caption: str, fig, note: str = "", heading: str = "") -> pn.Column
     note there. Doing it the same way for all four keeps the block aligned.
     The heading is the column's first item (:func:`caption_html` rewrites it).
     """
-    label = pn.pane.HTML(heading or caption_html(caption, note), height=CAPTION_H - 1, width=200,
+    label = pn.pane.HTML(heading or caption_html(caption, note), height=CAPTION_H - 1, width=100,
                          margin=(0, 4, 1, CAPTION_INDENT))
     return pn.Column(label, fig, name=caption, margin=0)
 
@@ -453,10 +453,13 @@ class SpecimenView:
         self.s = session
         self.active = True                  # whether the Specimen tab is the one shown (the app sets it)
         self.arai = AraiPlot(compact=True)
-        self.zij = SpecimenZijderveldPlot(200)
-        self.net = StepNetPlot(200)
-        self.decay = AraiDecayPlot(160, 100)
-        self.checks = ChecksPlot(160, 100)
+        # (drawn small until the browser has laid the panels out: a panel's column keeps the width its
+        # figure first had wherever that is larger than the panel, and the panel centers it, so a
+        # figure first drawn wider than its panel was cut off at the left)
+        self.zij = SpecimenZijderveldPlot(100)
+        self.net = StepNetPlot(100)
+        self.decay = AraiDecayPlot(60, 60)
+        self.checks = ChecksPlot(60, 60)
         # the Zijderveld and the net name the coordinates they are drawn in (redraw() keeps the note up to date)
         self.tiles = [captioned(ZIJ, self.zij.fig, heading=coordinates_caption(ZIJ, pint.COORD_SPECIMEN)),
                       captioned(EQ, self.net.fig, heading=coordinates_caption(EQ, pint.COORD_SPECIMEN)),
@@ -613,8 +616,9 @@ class SpecimenView:
     ROOM_SLACK = 6
 
     def _measured(self, *events):
+        # (a hidden tab can still be measured in some browsers, at the width of another tab's layout)
         width, room = self.canvas.width_px, self.room.room
-        if width > 0 and room > 0:
+        if self.active and width > 0 and room > 0:
             with LayoutHold.batch():
                 self._on_room(width, room - self.BELOW_FIGURES)
 
@@ -675,16 +679,17 @@ class SpecimenView:
         with LayoutHold.batch():
             # each panel's column is given its size outright: a column keeps the width its figure first had,
             # and the panel centers it, so a figure made smaller would be drawn partly outside its panel
+            # the figures first, then their columns: a column is never narrower than what it holds
             if ARAI in sizes:
                 w, h = sizes[ARAI]
-                self.arai_card.width, self.arai_card.height = w, h
                 self.arai.fit(w - 2, h - 4)
+                self.arai_card.width, self.arai_card.height = w, h
             for tile, plot in zip(self.tiles, (self.zij, self.net, self.decay, self.checks)):
                 if tile.name in sizes:
                     w, h = sizes[tile.name]
-                    tile.width, tile.height = w, h
-                    tile[0].width = max(40, w - CAPTION_INDENT - 4)
                     plot.fit(w - 4, h - CAPTION_H - 4)
+                    tile[0].width = max(40, w - CAPTION_INDENT - 4)
+                    tile.width, tile.height = w, h
 
     # ----- events -----------------------------------------------------------
     def _on_bound(self, event):
