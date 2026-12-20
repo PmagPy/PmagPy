@@ -270,6 +270,8 @@ class MpmsDcView(FitsRoom):
 # ----------------------------------------------------------------------------- Verwey
 VERWEY_DEFAULTS = dict(background=(60, 250), excluded=(75, 150), poly_deg=3)
 VERWEY_METHODS = {"LP-FC": "FC", "LP-ZFC": "ZFC"}
+DELTA_TEMPERATURES = (80, 150)
+"""T_low and T_high (K) of δ = [J(T_low) − J(T_high)] / J(T_low), as Moskowitz et al. (1993)."""
 WEAK_LOSS = 0.005
 """A remanence loss below this fraction of the curve's range is called out as no clear transition."""
 
@@ -287,6 +289,9 @@ class VerweyView(FitsRoom):
     excluded range where the transition is; the transition temperature is the
     peak of what remains (the zero crossing of its derivative) and the
     remanence loss its integral. The sliders are the function's arguments.
+    Only FC and ZFC remanence curves measured on warming are offered
+    (``rockmag.measured_on_warming`` in the order of measurement; RTSIRM cycling
+    curves never); FC or ZFC curves measured otherwise are named with the reason.
     """
 
     TYPE = "mpms_dc"
@@ -312,29 +317,52 @@ class VerweyView(FitsRoom):
         self.figure = None
         self._make_room()
         self.estimate = None                      # (T_v, remanence loss, r²) of what is plotted
+        self._direction = {}                      # experiment -> (measured on warming, why not)
+        self._all_cooling = False                 # the study's FC and ZFC curves were none of them measured on warming
+        self.left_out = pn.pane.HTML("", sizing_mode="stretch_width")
+        # delta_FC / delta_ZFC (Moskowitz et al., 1993) of the specimen's FC and ZFC curves, beside the Verwey fit
+        self.delta_temps = pn.widgets.RangeSlider(name="δ temperatures (K)", start=10, end=300, step=1,
+                                                  value=DELTA_TEMPERATURES, width=240)
+        self.delta = pn.pane.HTML("", sizing_mode="stretch_width")
+        self.delta_save = SpecimenSave(self.s, self.code, "δFC/δZFC")
+        self.delta_result = None
 
         self.specimen.param.watch(self._on_specimen, "value")
         self.method.param.watch(self._on_curve, "value")
-        self.run.param.watch(lambda e: self._quiet or self.refresh(), "value")
+        self.run.param.watch(lambda e: self._quiet or (self.refresh(), self.refresh_delta()), "value")
         self._quiet = False
         for w in (self.background, self.excluded, self.poly_deg):
             w.param.watch(lambda e: self.refresh(), "value_throttled")     # once the slider is released
         self.reset_btn.on_click(lambda e: self.set_parameters(**VERWEY_DEFAULTS))
+        self.delta_temps.param.watch(lambda e: self.refresh_delta(), "value_throttled")
         self.s.param.watch(lambda e: self.reset(), "directory")
         self.s.param.watch(self._follow_session, "specimen")
         self.reset()
 
     # ----- state --------------------------------------------------------------
-    def _curve_experiments(self, spec: str, curve: str) -> list:
-        """The experiments of a specimen whose method codes hold ``curve`` (LP-FC or LP-ZFC)."""
+    def direction(self, experiment: str) -> tuple:
+        """``(measured on warming, why not)`` for an experiment, from the order its rows were measured in."""
+        if experiment not in self._direction:
+            rows = rockmag.experiment_selection(self.s.measurements, experiment)
+            self._direction[experiment] = rockmag.measured_on_warming(
+                pd.to_numeric(rows["meas_temp"], errors="coerce"), rockmag.mpms_measurement_order(rows))
+        return self._direction[experiment]
+
+    def _curve_experiments(self, spec: str, curve: str, warming: bool = True) -> list:
+        """The experiments of a specimen whose method codes hold ``curve`` (LP-FC or LP-ZFC) but no RTSIRM cycling
+        code: those measured on warming, or (``warming=False``) the others."""
         exps = self.s.experiments
-        own = exps[(exps["specimen"] == spec) & exps["method_codes"].map(lambda c: has_codes(c, curve))]
-        return list(dict.fromkeys(own["experiment"]))
+        own = exps[(exps["specimen"] == spec)
+                   & exps["method_codes"].map(lambda c: has_codes(c, curve) and not has_codes(c, "LP-CW-SIRM"))]
+        return [e for e in dict.fromkeys(own["experiment"]) if self.direction(e)[0] == warming]
 
     def reset(self) -> None:
+        self._direction = {}
         exps = self.s.experiments
         has_curve = exps["method_codes"].map(lambda c: any(has_codes(c, m) for m in VERWEY_METHODS))
-        options = list(dict.fromkeys(exps.loc[has_curve, "specimen"]))
+        options = [spec for spec in dict.fromkeys(exps.loc[has_curve, "specimen"])
+                   if any(self._curve_experiments(spec, m) for m in VERWEY_METHODS)]
+        self._all_cooling = bool(has_curve.any()) and not options
         before = self.specimen.value
         self.specimen.options = options
         self.specimen.value = self.s.specimen if self.s.specimen in options else (options[0] if options else None)
@@ -356,10 +384,14 @@ class VerweyView(FitsRoom):
         spec = self.specimen.value
         if not spec:
             self.refresh()
+            self.refresh_delta()
             return
         self.s.specimen = spec
         before = self.method.value
         self.method.options = {label: m for m, label in VERWEY_METHODS.items() if self._curve_experiments(spec, m)}
+        left = [(e, self.direction(e)[1]) for m in VERWEY_METHODS for e in self._curve_experiments(spec, m, False)]
+        self.left_out.object = muted("not offered — Verwey fits use FC and ZFC curves measured on warming: " + "; ".join(
+            f"{e} ({why})" for e, why in left)) if left else ""
         if self.method.value not in self.method.options.values() and self.method.options:
             self.method.value = next(iter(self.method.options.values()))
         if self.method.value == before:                       # otherwise the change itself refreshed
@@ -376,6 +408,7 @@ class VerweyView(FitsRoom):
         finally:
             self._quiet = False
         self.refresh()
+        self.refresh_delta()
 
     def _follow_session(self, event) -> None:
         if event.new in self.specimen.options and event.new != self.specimen.value:
@@ -388,19 +421,21 @@ class VerweyView(FitsRoom):
             return None
         fc, zfc, _, _ = rockmag.extract_mpms_data_dc(self.s.measurements, self.specimen.value)
         df = fc if self.method.value == "LP-FC" else zfc
-        if df is None or df.empty:
+        if df is None or df.empty or not self.run.value:
             return None
-        if len(self.run.options) > 1 and "experiment" in df:
+        if "experiment" in df:
             df = df[df["experiment"] == self.run.value]
         return df if len(df) else None
 
     def curve(self):
-        """``(temps, mags)`` of the chosen specimen's FC or ZFC curve, or None."""
+        """``(temps, mags, order)`` of the chosen specimen's FC or ZFC curve, or None; ``order`` is the order the
+        rows were measured in (``rockmag.mpms_measurement_order``)."""
         df = self.data()
         if df is None:
             return None
         column = rockmag.mpms_magnetization_column(df)
-        return df["meas_temp"].reset_index(drop=True).astype(float), df[column].reset_index(drop=True).astype(float)
+        return (df["meas_temp"].reset_index(drop=True).astype(float), df[column].reset_index(drop=True).astype(float),
+                rockmag.mpms_measurement_order(df))
 
     def unit(self) -> str:
         """The unit of the curve's magnetization column."""
@@ -418,13 +453,15 @@ class VerweyView(FitsRoom):
         if curve is None:
             self.figure = self.estimate = None
             self.plot.object = None
-            self.result.object = muted("no FC or ZFC warming curve for this specimen")
+            self.result.object = muted(
+                "none of the FC and ZFC curves of this study was measured on warming, and Verwey fits use curves "
+                "measured on warming" if self._all_cooling else "no FC or ZFC curve measured on warming for this specimen")
             self.code.set(preamble(self.s))
             return
-        temps, mags = curve
+        temps, mags, order = curve
         params = self.parameters()
         try:
-            result = rockmag.calc_verwey_estimate(temps.copy(), mags.copy(), **params)
+            result = rockmag.calc_verwey_estimate(temps.copy(), mags.copy(), **params, order=order)
         except Exception as ex:                                            # too few points in the ranges, usually
             self.figure = self.estimate = None
             self.plot.object = None
@@ -449,6 +486,48 @@ class VerweyView(FitsRoom):
             return
         self.code.set(self._code(params))
         self.offer_save(params)
+
+    def set_delta_temperatures(self, t_low: float, t_high: float) -> None:
+        """Set the δ temperatures from code (a notebook, a test) and recompute."""
+        self.delta_temps.value = (t_low, t_high)
+        self.refresh_delta()
+
+    def refresh_delta(self) -> None:
+        """δFC, δZFC and δFC/δZFC (``rockmag.delta_fc_zfc``) when the specimen has FC and ZFC curves measured on
+        warming: the curve on show, and the first of the other kind."""
+        self.delta_save.reset()
+        self.delta_result = None
+        spec = self.specimen.value
+        runs = {m: self._curve_experiments(spec, m) for m in VERWEY_METHODS} if spec else {}
+        if not spec or not all(runs.get(m) for m in VERWEY_METHODS):
+            self.delta.object = ""
+            return
+        chosen = {m: (self.run.value if m == self.method.value and self.run.value in runs[m] else runs[m][0])
+                  for m in VERWEY_METHODS}
+        t_low, t_high = (float(v) for v in self.delta_temps.value)
+        try:
+            result = rockmag.delta_fc_zfc(self.s.measurements, spec, t_low, t_high,
+                                          fc_experiment=chosen["LP-FC"], zfc_experiment=chosen["LP-ZFC"])
+        except ValueError as ex:
+            self.delta.object = muted(f"δFC/δZFC: {ex}")
+            return
+        self.delta_result = result
+        hint = ("δ = [J(T_low) − J(T_high)] / J(T_low), the fraction of remanence lost on warming through the Verwey "
+                "transition (Moskowitz et al., 1993, eq. 1). Moskowitz et al. (1993) found δFC/δZFC > 2 for intact "
+                "magnetosome chains and near 1 for the inorganic magnetite, maghemite and greigite they measured; "
+                "other phases that lose remanence between these temperatures (goethite, say) change the ratio too.")
+        self.delta.object = (f'<span title="{hint}">' + kpi([
+            ("δ<sub>FC</sub>", f"{result['delta_fc']:.3f}"), ("δ<sub>ZFC</sub>", f"{result['delta_zfc']:.3f}"),
+            ("δ<sub>FC</sub>/δ<sub>ZFC</sub>", f"{result['ratio']:.2f}")]) + "</span>"
+            + muted(f"{t_low:g}–{t_high:g} K, {chosen['LP-FC']} and {chosen['LP-ZFC']}; hover for the criterion"))
+        call = code.call("rmag.delta_fc_zfc", code.Name("measurements"), spec, t_low, t_high,
+                         fc_experiment=chosen["LP-FC"], zfc_experiment=chosen["LP-ZFC"])
+        self.delta_save.offer(
+            lambda specimens: rockmag.add_delta_fc_zfc_to_specimens_table(specimens, spec, result),
+            [code.assign("delta", call),
+             code.assign("specimens", code.call("rmag.add_delta_fc_zfc_to_specimens_table", code.Name("specimens"),
+                                                spec, code.Name("delta")))],
+            self.code.text.splitlines())
 
     def experiment_name(self) -> Optional[str]:
         """The experiment of the curve shown, when the measurements name one."""
@@ -480,7 +559,10 @@ class VerweyView(FitsRoom):
         """The estimate as the view makes it (``calc_verwey_estimate`` on the curve), and its two panels."""
         df = "fc_data" if self.method.value == "LP-FC" else "zfc_data"
         title = f"{self.specimen.value} · {VERWEY_METHODS[self.method.value]}"
-        one_run = [f"{df} = {df}[{df}['experiment'] == {self.run.value!r}]"] if len(self.run.options) > 1 else []
+        n_runs = sum(len(self._curve_experiments(self.specimen.value, self.method.value, w)) for w in (True, False))
+        one_run = [f"{df} = {df}[{df}['experiment'] == {self.run.value!r}]"] if n_runs > 1 else []
+        order = (dict(order=code.Name(f"rmag.mpms_measurement_order({df})"))
+                 if rockmag.mpms_measurement_order(self.data()) is not None else {})
         return preamble(self.s, figures=True) + [
             code.assign(["fc_data", "zfc_data", "rtsirm_cool_data", "rtsirm_warm_data"],
                         code.call("rmag.extract_mpms_data_dc", code.Name("measurements"), self.specimen.value)),
@@ -488,7 +570,7 @@ class VerweyView(FitsRoom):
             f"temps = {df}['meas_temp'].reset_index(drop=True).astype(float)",
             f"mags = {df}[rmag.mpms_magnetization_column({df})].reset_index(drop=True).astype(float)",
             code.assign("result", code.call("rmag.calc_verwey_estimate", code.Name("temps.copy()"),
-                                            code.Name("mags.copy()"), **params)),
+                                            code.Name("mags.copy()"), **params, **order)),
             "verwey_temperature, remanence_loss, r_squared = float(result[1]), float(result[2]), float(result[3])",
             code.assign(["m_fig", "d_fig"], code.call("pmagplotlib_i.verwey_figures", code.Name("temps"),
                                                       code.Name("mags"), code.Name("result"),
@@ -498,9 +580,10 @@ class VerweyView(FitsRoom):
 
     # ----- layout -------------------------------------------------------------
     def panel(self) -> pn.Column:
-        return pn.Column(pn.FlexBox(self.specimen, self.method, self.run),
+        return pn.Column(pn.FlexBox(self.specimen, self.method, self.run), self.left_out,
                          pn.FlexBox(self.background, self.excluded, self.poly_deg, self.reset_btn),
-                         self.result, self.room, self.plot, self.save.panel(), self.code.panel(),
+                         self.result, self.room, self.plot, self.save.panel(),
+                         pn.FlexBox(self.delta_temps, self.delta), self.delta_save.panel(), self.code.panel(),
                          sizing_mode="stretch_width")
 
 
@@ -971,7 +1054,6 @@ class CurieView(ThermomagView):
         self.transition = pn.widgets.Select(name="Transition type", options=TRANSITION_TYPES, value="Curie", width=150,
                                             margin=(0, 5, 5, 10))
         self.save = SpecimenSave(self.s, self.code, "Curie temperature")
-        self.smooth_window.value = CURIE_SMOOTHING
         self.windows = {key: pn.widgets.RangeSlider(name=label, start=0, end=1, step=1, value=(0, 1), width=230)
                         for key, (label, _, _, _) in CURIE_WINDOWS.items()}
         self.min_chi = pn.widgets.FloatInput(name="Curie–Weiss: min χ", value=0.0, start=0.0, width=150)
@@ -984,6 +1066,8 @@ class CurieView(ThermomagView):
         self.min_chi.param.watch(self._changed, "value")
         self.chosen.param.watch(lambda e: self._quiet or self.offer_save(), "value")
         self.transition.param.watch(lambda e: self._quiet or self.offer_save(), "value")
+        self.saved = pn.pane.HTML("", sizing_mode="stretch_width")
+        self.save.after_save = lambda path: self._show_saved()
         self.reset()
 
     def adopt(self, experiment) -> None:
@@ -1117,6 +1201,7 @@ class CurieView(ThermomagView):
             self._quiet = False
         self.chosen.visible = bool(options)
         self.offer_save()
+        self._show_saved()
 
     def offer_save(self) -> None:
         """The writer for the picked estimate: ``add_curie_estimates_to_specimens_table`` puts it on a row of this
@@ -1145,6 +1230,41 @@ class CurieView(ThermomagView):
                                                                     branch=branch, **kwargs))],
                         self.code.text.splitlines())
 
+    def _show_saved(self) -> None:
+        """The transitions of this run already in specimens.txt (type, temperature, method and branch, window), and
+        how another one is saved."""
+        table = self.s.project.table("specimens") if self.s.project is not None else None
+        run = self.experiment.value
+        if table is None or not run or "experiments" not in table.columns:
+            self.saved.object = ""
+            return
+        rows = table[table["experiments"].fillna("").astype(str).map(lambda cell: run in cell.split(":"))]
+        celsius = self.temp_unit.value == "C"
+        unit = "°C" if celsius else "K"
+        shown = lambda kelvin: f"{float(kelvin) - 273.15 if celsius else float(kelvin):.1f}"
+        items = []
+        for _, row in rows.iterrows():
+            _, data = rockmag.parse_specimen_description(row.get("description"))
+            if "curie_method" not in data:
+                continue
+            temp = data.get("curie_temp_K", data.get("curie_weiss_theta_K"))
+            kind = row.get("critical_temp_type") if pd.notna(row.get("critical_temp_type")) else "Curie–Weiss θ"
+            window = data.get("curie_window_K")
+            items.append(f"<tr><td>{kind}</td><td style='text-align:right'>{shown(temp)}</td>"
+                         f"<td>{data['curie_branch']} · {CURIE_METHODS.get(data['curie_method'], data['curie_method'])}</td>"
+                         f"<td>{shown(window[0]) + '–' + shown(window[1]) if window else '—'}</td></tr>")
+        if not items:
+            self.saved.object = ""
+            return
+        self.saved.object = (
+            f'<div style="{SECTION_STYLE}">Saved for this run</div>'
+            '<table style="border-collapse:collapse;font-size:13px;margin:2px 0">'
+            f"<tr><th style='text-align:left'>type</th><th>T ({unit})</th><th style='text-align:left'>estimate</th>"
+            f"<th style='text-align:left'>window ({unit})</th></tr>{''.join(items)}</table>"
+            + muted("an estimate is saved as the same transition as a saved one of its branch and method when each "
+                    "lies inside the other's window, which it then replaces; to save another transition of this run, "
+                    "set the derivative range or fit range around its drop, pick its type and save"))
+
     def protocol_code(self) -> Optional[str]:
         """The run's own protocol code (LP-IMT for induced magnetization, LP-MST, LP-X-T), for its estimates' rows."""
         exps = self.s.experiments
@@ -1157,6 +1277,18 @@ class CurieView(ThermomagView):
     @staticmethod
     def _panels(methods) -> int:
         return 1 + int(bool({"inflection", "max_curvature"} & set(methods))) + int("inverse_susceptibility" in methods)
+
+    def controls(self) -> pn.FlexBox:
+        """The run and its temperature unit; the smoothing goes beside the fitting windows, next to the estimates."""
+        return pn.FlexBox(self.experiment, self.temp_unit, self.remove_holder)
+
+    def _smoothing_note(self) -> str:
+        """Where to steady the derivative estimates: the smoothing window, unset by default."""
+        if self.smooth_window.value or not {"inflection", "max_curvature"} & set(self.methods.value):
+            return ""
+        return muted("the derivative estimates (inflection, maximum curvature) are made on the unsmoothed curve; "
+                     "where they scatter or fall far from the others, as on densely measured noisy runs, set the "
+                     "smoothing window beside the fitting windows above (about 10 degrees)")
 
     def _table_html(self) -> str:
         """The estimates (a ⚠ where the function warns), the warnings, then what each method is, once."""
@@ -1185,7 +1317,7 @@ class CurieView(ThermomagView):
         methods_html = "".join(f"<div><b>{html.escape(m)}</b>: {html.escape(d)}</div>" for m, d in described.items() if d)
         return ('<table style="border-collapse:collapse;font-size:13px;margin:6px 0">'
                 '<style>.curie td,.curie th{padding:3px 12px 3px 0;vertical-align:top;border-bottom:1px solid #eee}</style>'
-                f'<tbody class="curie">{head}{"".join(rows)}</tbody></table>' + warnings_html
+                f'<tbody class="curie">{head}{"".join(rows)}</tbody></table>' + warnings_html + self._smoothing_note()
                 + f'<div style="{MUTED_STYLE};font-size:12px;margin-top:8px">{methods_html}</div>')
 
     def fit(self, figure, width: int, height: int) -> None:
@@ -1194,10 +1326,10 @@ class CurieView(ThermomagView):
 
     def panel(self) -> pn.Column:
         label = lambda text: pn.pane.HTML(f'<div style="{SECTION_STYLE}">{text}</div>', width=80, margin=(12, 0, 0, 0))
-        side = pn.Column(self.table, self.chosen, self.transition, self.save.panel(), width=CURIE_TABLE_WIDTH,
-                         margin=(0, 0, 0, 10))
+        side = pn.Column(self.table, self.chosen, self.transition, self.save.panel(), self.saved,
+                         width=CURIE_TABLE_WIDTH, margin=(0, 0, 0, 10))
         return pn.Column(self.controls(), pn.FlexBox(label("Methods"), self.methods), pn.FlexBox(label("Branches"), self.branches),
-                         pn.FlexBox(label("Windows"), *self.windows.values(), self.min_chi),
+                         pn.FlexBox(label("Windows"), self.smooth_window, *self.windows.values(), self.min_chi),
                          self.room, pn.Row(self.plot, side), self.code.panel(),
                          sizing_mode="stretch_width")
 
@@ -2438,18 +2570,16 @@ class UnmixingView(FitsRoom, BackfieldBase):
         lines += [code.assign("result", code.call("rmag.unmix_coercivity", code.Name("x"), code.Name("M"), **unmixing)),
                   code.call("rmag.plot_coercivity_unmixing", code.Name("result"), title=title)]
         self.code.set(lines)
-        if curve_type == "backfield":
-            self.offer_save()
-        else:
-            self.save.decline("not saved: the specimens writer records the components of backfield curves only")
+        self.offer_save()
 
     def offer_save(self) -> None:
         """The writer for this fit: the result laid out by ``coercivity_components_table`` and recorded by
         ``add_unmixing_to_specimens_table`` as one row per component (``rem_cmf``, ``rem_cd``, ``rem_n_comp``,
-        ``rem_bcr``), replacing the rows of an earlier fit of the same experiment.
+        ``rem_bcr`` of a backfield curve), replacing the rows of an earlier fit of the same experiment; the rows of
+        an IRM acquisition curve carry LP-IRM and the curve type in their description.
         """
         result, experiment, specimen, Bcr = self.result, self.experiment.value, self.s.specimen, self.Bcr
-        protocol = self.protocol_kwargs()
+        protocol = self.protocol_kwargs() if self.curve_type() == "backfield" else {}
 
         def update(specimens):
             components = rockmag.coercivity_components_table(result, experiment, specimen, Bcr=Bcr)

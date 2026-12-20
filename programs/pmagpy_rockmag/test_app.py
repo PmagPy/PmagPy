@@ -215,11 +215,43 @@ class TestVerweyView:
         view.specimen.value = TWO_CURVES                                 # FC and ZFC, no RTSIRM: both offered
         assert view.method.options == {"FC": "LP-FC", "ZFC": "LP-ZFC"} and view.method.value == "LP-ZFC"
         fc_only = pd.DataFrame({"specimen": ["a", "b"], "method_codes": ["LP-FC", "LP-ZFC"], "experiment": ["e1", "e2"],
-                                "meas_temp": [[10.0, 20.0]] * 2, "magn_mass": [[1.0, 0.9]] * 2}).explode(["meas_temp", "magn_mass"])
+                                "meas_temp": [[10.0, 20.0, 30.0]] * 2, "magn_mass": [[1.0, 0.9, 0.8]] * 2}).explode(["meas_temp", "magn_mass"])
         view = VerweyView(fc_only)
         assert view.specimen.options == ["a", "b"] and view.method.options == {"FC": "LP-FC"}
         view.specimen.value = "b"
         assert view.method.options == {"ZFC": "LP-ZFC"} and view.method.value == "LP-ZFC"
+
+    def test_delta_fc_and_zfc_are_shown_and_saved_for_a_specimen_with_both_curves(self, tmp_path):
+        d = str(tmp_path / "ECMB")
+        shutil.copytree(ECMB, d)
+        s = rs.Session(d)
+        s.specimen = "NED18-2c"
+        view = VerweyView(s)
+        expected = rockmag.delta_fc_zfc(s.measurements, "NED18-2c")
+        assert f"{expected['ratio']:.2f}" in view.delta.object and "magnetosome chains" in view.delta.object
+        view.set_delta_temperatures(90, 140)
+        assert view.delta_result["t_low"] == 90 and "90–140 K" in view.delta.object
+        view.delta_save.save()
+        table = read_table(os.path.join(d, "specimens.txt"))
+        row = table[table["rem_delta_ratio"].notna()].iloc[0]
+        assert row["rem_delta_ratio"] == pytest.approx(view.delta_result["ratio"])
+        assert (row["rem_delta_temp_low"], row["rem_delta_temp_high"]) == (90, 140)
+        assert "rmag.add_delta_fc_zfc_to_specimens_table" in view.code.text
+
+    def test_only_fc_and_zfc_curves_measured_on_warming_are_offered(self):
+        curve = magnetite_curve()
+        temps, mags = curve["meas_temp"].to_numpy(), curve["magn_mass"].to_numpy()
+        rows = lambda spec, codes, exp, t, m: pd.DataFrame({"specimen": spec, "method_codes": codes, "experiment": exp,
+                                                           "meas_temp": t, "magn_mass": m})
+        study = pd.concat([rows("a", "LP-FC", "a-fc", temps, mags),
+                           rows("a", "LP-ZFC", "a-zfc", temps[::-1], mags[::-1]),            # measured on cooling
+                           rows("b", "LP-FC", "b-fc", temps[::-1], mags[::-1]),
+                           rows("c", "LP-CW-SIRM:LP-MW", "c-rtsirm", temps, mags)], ignore_index=True)
+        view = VerweyView(study)
+        assert view.specimen.options == ["a"] and view.method.options == {"FC": "LP-FC"}
+        assert "a-zfc (the curve was measured on cooling)" in view.left_out.object
+        only_cooling = VerweyView(study[study["specimen"] == "b"])
+        assert only_cooling.specimen.options == [] and "none of the FC and ZFC curves" in only_cooling.result.object
 
 
 class TestGoethiteView:
@@ -809,7 +841,7 @@ class TestSpecimenSave:
         assert "hyst_ms_mass 0.03578 → " in view.save.stored.object
         assert view.save.save() is None and view.save.questions.layout.visible
         assert "Not saved yet" in view.save.note.object and not os.path.exists(os.path.join(ecmb_copy, "specimens.py"))
-        assert view.save.answer(False) is None and "stored values were kept" in view.save.note.object
+        assert view.save.answer(False) is None and "table was kept as it is" in view.save.note.object
         assert view.save.save() is None
         path = view.save.answer(True)
         assert path == os.path.join(ecmb_copy, "specimens.txt")
@@ -916,6 +948,13 @@ class TestSpecimenSave:
         assert row["critical_temp"] == pytest.approx(view.estimate[0]) and row["critical_temp_type"] == "Verwey"
         assert row["method_codes"] == "LP-FC:SM-1DMAX" and row["sample"] == "NED4-1"
         assert '"verwey_remanence_loss"' in row["description"]
+        # NED18-2c holds IRM's FC Verwey temperatures: a new one beside them is asked about, not written at once
+        s.specimen = "NED18-2c"
+        assert "The table also holds, and keeps: critical_temp 105.9" in view.save.stored.object
+        assert view.save.save() is None and view.save.questions.layout.visible
+        assert [g.name for g in view.save.questions.groups] == ["beside"]
+        view.save.answer(True)
+        assert "1 row added" in view.save.note.object
         # a curve with no transition is not offered
         view.set_parameters(background=(200, 250), excluded=(210, 240))
         assert view.save.button.disabled and "no clear Verwey transition" in view.save.note.object
@@ -983,13 +1022,22 @@ class TestSpecimenSave:
         s = rs.Session(d)
         s.specimen = "ferroxyhyte_Princeton-1985-M1-2"
         view = CurieView(s)
-        assert view.smooth_window.value == 0
+        assert view.smooth_window.value == 0 and "set the smoothing window" in view.table.object
         view.transition.value = "Neel"
         view.save.save()
         table = read_table(os.path.join(d, "specimens.txt"))
         row = table[table["critical_temp"].notna()].iloc[-1]
         assert row["critical_temp_type"] == "Neel" and row["method_codes"] == "LP-X-T:LP-MW:SM-1DMAX"
         assert "critical_temp_type='Neel'" in view.code.text
+        assert "Saved for this run" in view.saved.object and "Neel" in view.saved.object
+        # the same estimate as another type: its row is retyped, and the note says so
+        view.transition.value = "Curie"
+        assert "replaces Neel" in view.save.stored.object and "with Curie" in view.save.stored.object
+        # a window around another drop: another transition, in a row of its own
+        view.set_windows(derivative=(600, view.windows["derivative"].end))
+        assert "adds 1 row" in view.save.stored.object
+        view.save.save()
+        assert view.saved.object.count("inflection") == 2
         # the Curie-Weiss intercept is not a transition temperature: no type to choose
         view.set_methods(["inverse_susceptibility"])
         assert view.transition.disabled

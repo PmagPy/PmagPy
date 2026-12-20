@@ -49,6 +49,90 @@ class TestVerweyEstimate:
         assert np.isfinite(verwey_t) and 60 <= verwey_t <= 250
         assert abs(remanence_loss) < 1e-3
 
+    def test_only_a_curve_measured_on_warming_is_fitted(self):
+        temps, mags = magnetite_curve(t_v=120.0, loss=0.3)
+        args = (60, 250, 75, 150, 3)
+        warming = rockmag.calc_verwey_estimate(temps, mags, *args)[1]
+        # the same curve measured on cooling (hot to cold): refused, not reordered
+        with pytest.raises(ValueError, match="measured on cooling"):
+            rockmag.calc_verwey_estimate(temps[::-1].reset_index(drop=True), mags[::-1].reset_index(drop=True), *args)
+        # stored hot to cold but measured cold to hot, as its sequence says: fitted
+        stored = rockmag.calc_verwey_estimate(temps[::-1], mags[::-1], *args, order=np.arange(len(temps))[::-1])[1]
+        assert stored == pytest.approx(warming)
+        # the order of measurement decides, not the order of the temperatures
+        with pytest.raises(ValueError, match="measured on cooling"):
+            rockmag.calc_verwey_estimate(temps, mags, *args, order=np.arange(len(temps))[::-1])
+        # warming and cooling in one curve, or no order to tell: refused
+        mixed = pd.Series(np.concatenate([temps[:70], temps[70:][::-1]]))
+        with pytest.raises(ValueError, match="partly on warming and partly on cooling"):
+            rockmag.calc_verwey_estimate(mixed, pd.Series(np.interp(mixed, temps, mags)), *args)
+        with pytest.raises(ValueError, match="cannot be established"):
+            rockmag.calc_verwey_estimate(temps, mags, *args, order=np.zeros(len(temps)))
+
+    def test_rtsirm_cycling_curves_are_not_fitted(self):
+        temps, mags = magnetite_curve()
+        measurements = pd.DataFrame({"specimen": "sp1", "experiment": "sp1-rtsirm", "meas_temp": temps,
+                                     "magn_mass": mags, "method_codes": "LP-CW-SIRM:LP-MW"})
+        params = dict(t_range_background_min=60, t_range_background_max=250, excluded_t_min=75, excluded_t_max=150,
+                      poly_deg=3, method_codes="LP-CW-SIRM:LP-MW")
+        with pytest.raises(ValueError, match="not RTSIRM cycling curves"):
+            rockmag.verwey_estimate_multiple_specimens([{"specimen_name": "sp1", "params": params}], measurements)
+
+    def test_the_order_of_measurement_comes_from_timestamps_then_sequence(self):
+        rows = pd.DataFrame({"meas_temp": [10.0, 15.0, 20.0],
+                             "timestamp": ["2020:01:06:21:12:37.36", "2020:01:06:21:14:00.346", "2020:01:06:21:15:00.196"],
+                             "sequence": [16721, 1672, 16723]})     # a sequence number truncated on export
+        assert list(rockmag.mpms_measurement_order(rows)) == pytest.approx([0.0, 82.986, 142.836])
+        assert list(rockmag.mpms_measurement_order(rows.drop(columns="timestamp"))) == [16721, 1672, 16723]
+        assert rockmag.mpms_measurement_order(rows[["meas_temp"]]) is None
+
+
+class TestMoskowitzDelta:
+    """delta = [J(80 K) - J(150 K)] / J(80 K) (Moskowitz et al., 1993, eq. 1) on curves with known values."""
+
+    def test_a_linear_curve_gives_its_delta_with_temperatures_between_the_measured_ones(self):
+        temps = np.arange(10.0, 301.0, 3.0)                             # 79 and 82, 148 and 151: interpolated
+        mags = 1.0 - 0.002 * temps
+        result = rockmag.moskowitz_delta(temps, mags)
+        assert result["delta"] == pytest.approx((0.002 * 70) / (1 - 0.002 * 80), rel=1e-12)
+        assert rockmag.moskowitz_delta(temps, mags, t_low=50, t_high=200)["delta"] == pytest.approx(
+            0.3 / 0.9, rel=1e-12)
+
+    def test_an_exponential_curve_and_the_ratio_of_two(self):
+        temps = np.arange(10.0, 300.01, 0.5)
+        fc, zfc = np.exp(-temps / 100.0), 1.0 - 0.001 * temps
+        assert rockmag.moskowitz_delta(temps, fc)["delta"] == pytest.approx(1 - np.exp(-0.7), abs=1e-4)
+        measurements = pd.concat([
+            pd.DataFrame({"specimen": "sp1", "experiment": "sp1-fc", "method_codes": "LP-FC", "meas_temp": temps,
+                          "magn_mass": fc}),
+            pd.DataFrame({"specimen": "sp1", "experiment": "sp1-zfc", "method_codes": "LP-ZFC", "meas_temp": temps,
+                          "magn_mass": zfc}),
+            pd.DataFrame({"specimen": "sp1", "experiment": "sp1-rtsirm", "method_codes": "LP-CW-SIRM:LP-MW",
+                          "meas_temp": temps, "magn_mass": zfc})], ignore_index=True)
+        result = rockmag.delta_fc_zfc(measurements, "sp1")
+        assert result["ratio"] == pytest.approx((1 - np.exp(-0.7)) / (0.07 / 0.92), rel=1e-3)
+        assert (result["fc_experiment"], result["zfc_experiment"]) == ("sp1-fc", "sp1-zfc")
+        table = pd.DataFrame({"specimen": ["sp1"], "sample": ["s1"], "citations": ["This study"]})
+        table = rockmag.add_delta_fc_zfc_to_specimens_table(table, "sp1", result)
+        row = table.iloc[1]
+        assert row["rem_delta_ratio"] == pytest.approx(result["ratio"]) and row["experiments"] == "sp1-fc:sp1-zfc"
+        assert (row["rem_delta_temp_low"], row["rem_delta_temp_high"]) == (80.0, 150.0)
+        assert row["method_codes"] == "LP-FC:LP-ZFC" and "rem_dfc_mass" not in table.columns
+        stored = rockmag.parse_specimen_description(row["description"])[1]["moskowitz_delta"]
+        assert stored["delta_fc"] == pytest.approx(result["delta_fc"], abs=1e-5)
+        # saved again (other temperatures): the same row
+        again = rockmag.add_delta_fc_zfc_to_specimens_table(table, "sp1", rockmag.delta_fc_zfc(measurements, "sp1",
+                                                                                               t_low=90))
+        assert len(again) == 2 and again["rem_delta_temp_low"].iloc[1] == 90.0
+
+    def test_cooling_curves_and_curves_short_of_the_temperatures_are_refused(self):
+        temps = np.arange(10.0, 301.0, 2.0)
+        mags = 1.0 - 0.001 * temps
+        with pytest.raises(ValueError, match="measured on cooling"):
+            rockmag.moskowitz_delta(temps[::-1], mags[::-1])
+        with pytest.raises(ValueError, match="does not span"):
+            rockmag.moskowitz_delta(temps[temps > 100], mags[temps > 100])
+
 
 class TestZeroCrossing:
     def test_the_crossing_is_bracketed_at_the_range_ends(self):

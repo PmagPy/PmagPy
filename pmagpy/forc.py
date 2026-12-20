@@ -6035,9 +6035,14 @@ def plot_forc_diagram(
     return_figure: bool = True,
     upsample_factor: int = 0,
     edge_mask_bc_bins: float = 0.0,
+    field_unit: str = "mT",
 ):
     """
     Plot rho in Bu/Bc space.
+
+    The fields (``Ha_vals``, ``Hb_vals`` and the window limits ``Bu_min``,
+    ``Bu_max``, ``Bc_min``, ``Bc_max``) are given in tesla; the axes are drawn
+    in ``field_unit``: 'mT' (default, the usual unit of FORC diagrams) or 'T'.
 
     Notes
     -----
@@ -6047,6 +6052,9 @@ def plot_forc_diagram(
       zero-coercivity axis correctly.
     - Contours are drawn on the rotated cell CENTERS.
     """
+    if field_unit not in ("mT", "T"):
+        raise ValueError(f"field_unit must be 'mT' or 'T', not {field_unit!r}")
+    scale = 1e3 if field_unit == "mT" else 1.0
     cmap = get_forc_cmap(color_scale_version)
 
     Ha0 = np.asarray(Ha_vals, float)
@@ -6103,7 +6111,7 @@ def plot_forc_diagram(
     Bc = 0.5 * (Hb2D_e - Ha2D_e)
 
     fig, ax = plt.subplots(figsize=figsize, dpi=dpi)
-    pm = ax.pcolormesh(Bc, Bu, rho_plot, shading="auto", cmap=cmap, norm=norm)
+    pm = ax.pcolormesh(scale * Bc, scale * Bu, rho_plot, shading="auto", cmap=cmap, norm=norm)
     ax.set_aspect("equal", adjustable="box")
 
     if add_origin_axes:
@@ -6121,15 +6129,15 @@ def plot_forc_diagram(
             levels_low = _low_level_contours(low_level_frac) * float(vmax)
 
         if levels_main is not None:
-            ax.contour(Bc_cont, Bu_cont, Zc, levels=levels_main,
+            ax.contour(scale * Bc_cont, scale * Bu_cont, Zc, levels=levels_main,
                        colors="k", linewidths=contour_lw, alpha=contour_alpha)
 
         if show_low_level_contours and levels_low.size:
-            ax.contour(Bc_cont, Bu_cont, Zc, levels=levels_low,
+            ax.contour(scale * Bc_cont, scale * Bu_cont, Zc, levels=levels_low,
                        colors=low_level_color, linewidths=low_level_lw, alpha=low_level_alpha)
 
-    ax.set_xlabel("Bc (T)")
-    ax.set_ylabel("Bu (T)")
+    ax.set_xlabel(f"Bc ({field_unit})")
+    ax.set_ylabel(f"Bu ({field_unit})")
     ax.set_title(title)
 
     x_left = 0.0 if Bc_min is None else float(Bc_min)
@@ -6143,18 +6151,18 @@ def plot_forc_diagram(
         if np.isfinite(x_right):
             if x_right < x_left:
                 x_left, x_right = x_right, x_left
-            ax.set_xlim(x_left, x_right)
+            ax.set_xlim(scale * x_left, scale * x_right)
         else:
-            ax.set_xlim(left=x_left)
+            ax.set_xlim(left=scale * x_left)
     else:
-        ax.set_xlim(left=x_left)
+        ax.set_xlim(left=scale * x_left)
 
     if (Bu_min is not None) and (Bu_max is not None):
         c = 0.5 * (Bu_min + Bu_max)
         hw = 0.5 * (Bu_max - Bu_min) * float(bu_expand)
-        ax.set_ylim(c - hw, c + hw)
+        ax.set_ylim(scale * (c - hw), scale * (c + hw))
     elif Bu_max is not None:
-        ax.set_ylim(-float(Bu_max) * float(bu_expand), float(Bu_max))
+        ax.set_ylim(-scale * float(Bu_max) * float(bu_expand), scale * float(Bu_max))
 
     divider = make_axes_locatable(ax)
     cax = divider.append_axes("right", size="4%", pad=0.08)

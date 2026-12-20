@@ -871,12 +871,102 @@ def plot_mpms_dc_interactive(measurements):
     _update()
     
     
+def mpms_measurement_order(data):
+    """
+    The order in which the rows of an MPMS curve were measured.
+
+    The measurement timestamps are used when every row has one that can be
+    read (MagIC's 'YYYY:MM:DD:hh:mm:ss.ss' or ISO 8601), else the
+    'sequence' column when every row has a number in it; otherwise None,
+    and the rows are taken to be in measurement order.
+
+    Parameters
+    ----------
+    data : pandas.DataFrame
+        The rows of one curve (e.g. from extract_mpms_data_dc).
+
+    Returns
+    -------
+    numpy.ndarray or None
+        A number per row that increases in the order of measurement
+        (seconds, or the sequence number), or None.
+    """
+    if data is None or not len(data):
+        return None
+    if "timestamp" in data.columns:
+        text = data["timestamp"].astype(str).str.strip()
+        times = pd.to_datetime(text, format="%Y:%m:%d:%H:%M:%S.%f", errors="coerce")
+        if times.isna().any():
+            times = pd.to_datetime(text, format="ISO8601", errors="coerce", utc=True)
+        if times.notna().all():
+            if getattr(times.dt, "tz", None) is not None:
+                times = times.dt.tz_convert(None)
+            return (times - times.min()).dt.total_seconds().to_numpy(dtype=float)
+    if "sequence" in data.columns:
+        sequence = pd.to_numeric(data["sequence"], errors="coerce")
+        if sequence.notna().all():
+            return sequence.to_numpy(dtype=float)
+    return None
+
+
+def measured_on_warming(temps, order=None, jitter=0.01):
+    """
+    Whether a temperature curve was measured on warming.
+
+    The temperatures are put in measurement order (``order``, e.g. from
+    mpms_measurement_order; None: the order given). A warming curve ends
+    warmer than it began and never falls back below the warmest temperature
+    reached so far by more than ``jitter`` times the temperature span. The
+    direction is never judged from temperatures sorted by value.
+
+    Parameters
+    ----------
+    temps : array-like
+        Temperatures of the curve.
+    order : array-like, optional
+        A number per temperature that increases in the order of measurement.
+    jitter : float, optional
+        Reversals smaller than this fraction of the temperature span are
+        ignored (default 0.01; the settling of the instrument's temperature).
+
+    Returns
+    -------
+    (bool, str)
+        True and '' for a warming curve; False and the reason otherwise
+        (measured on cooling, warming and cooling mixed, or no direction
+        that can be established).
+    """
+    temps = np.asarray(temps, dtype=float)
+    keep = np.isfinite(temps)
+    if order is not None:
+        order = np.asarray(order, dtype=float)
+        keep &= np.isfinite(order)
+        if len(np.unique(order[keep])) != keep.sum():
+            return False, "the measurement order cannot be established: rows share a place in the sequence"
+        temps = temps[keep][np.argsort(order[keep], kind="stable")]
+    else:
+        temps = temps[keep]
+    if temps.size < 3:
+        return False, "too few temperatures to tell the direction of measurement"
+    tolerance = jitter * (temps.max() - temps.min())
+    if abs(temps[-1] - temps[0]) <= tolerance:
+        return False, "the direction of measurement cannot be established: the curve ends where it began"
+    # a warming curve never falls back more than the tolerance below the warmest temperature reached so far
+    fell_back = np.max(np.maximum.accumulate(temps) - temps)
+    if temps[-1] > temps[0] and fell_back <= tolerance:
+        return True, ""
+    if temps[-1] < temps[0] and np.max(temps - np.minimum.accumulate(temps)) <= tolerance:
+        return False, "the curve was measured on cooling"
+    return False, "the curve was measured partly on warming and partly on cooling"
+
+
 def calc_verwey_estimate(temps, mags, 
                     t_range_background_min=50,
                     t_range_background_max=250,
                     excluded_t_min=75,
                     excluded_t_max=150,
-                    poly_deg=3):
+                    poly_deg=3,
+                    order=None):
     """
     Estimate the Verwey transition temperature and remanence loss of magnetite from MPMS data.
     Plots the magnetization data, background fit, and resulting magnetite curve, and 
@@ -898,14 +988,38 @@ def calc_verwey_estimate(temps, mags,
         Maximum temperature to exclude from the background fitting range. Default is 150.
     poly_deg : int, optional
         Degree of the polynomial for background fitting. Default is 3.
+    order : array-like, optional
+        A number per point that increases in the order of measurement
+        (mpms_measurement_order of the curve's rows). Default None: the
+        points are in measurement order.
 
-    The curve is put in order of increasing temperature, non-finite points
+    The Verwey transition is estimated on FC and ZFC remanence curves
+    (LP-FC, LP-ZFC) measured on warming, never on room-temperature SIRM
+    cycling curves (LP-CW-SIRM), on either branch. This function takes the
+    curve as arrays and cannot tell the protocol, so choosing an FC or ZFC
+    curve is the caller's part; the entry points that take a curve by its
+    method code (verwey_estimate_interactive,
+    verwey_estimate_multiple_specimens) refuse any other. A curve measured on
+    cooling also passes the isotropic point near 130 K, whose remanence loss
+    can obscure the transition (Jackson and Moskowitz, 2020, doi:10.1093/gji/ggaa516). The direction is read from
+    the order of measurement (``order``, else the order given), never from
+    the temperatures sorted by value, and a curve measured on cooling, or
+    whose direction cannot be established, raises a ValueError. The warming
+    curve is then put in order of increasing temperature, non-finite points
     are dropped and magnetizations logged at the same temperature are
     averaged before dM/dT is formed (a repeated temperature would otherwise
-    divide by zero, and a curve listed from hot to cold would reverse the
-    sign of the derivative). The returned series are on that ordered,
-    deduplicated curve; the inputs are not modified.
+    divide by zero). The returned series are on that ordered, deduplicated
+    curve; the inputs are not modified.
+
+    Raises
+    ------
+    ValueError
+        If the curve was not measured on warming, or its direction cannot
+        be established.
     """
+    warming, reason = measured_on_warming(temps, order)
+    if not warming:
+        raise ValueError(f"no Verwey estimate: {reason}; Verwey fits use curves measured on warming")
     temps = np.asarray(temps, dtype=float)
     mags = np.asarray(mags, dtype=float)
     finite = np.isfinite(temps) & np.isfinite(mags)
@@ -972,7 +1086,8 @@ def verwey_estimate(temps, mags,
                     magnetite_marker='d', magnetite_color='RoyalBlue',
                     verwey_marker='*', verwey_color='Pink',
                     verwey_size=10,
-                    markersize=3.5):
+                    markersize=3.5,
+                    order=None):
     """
     Estimate the Verwey transition temperature and remanence loss of magnetite from MPMS data.
     Plots the magnetization data, background fit, and resulting magnetite curve, and 
@@ -1032,13 +1147,17 @@ def verwey_estimate(temps, mags,
     >>> mags = pd.Series([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
     >>> verwey_estimate(temps, mags)
     (75.0, 0.5)
+
+    The curve must have been measured on warming (``order``: as in
+    calc_verwey_estimate, which raises a ValueError otherwise).
     """
     dM_dT_df, verwey_estimate, remanence_loss, r_squared, temps_background, temps_dM_dT_background, mgt_dM_dT, dM_dT_polyfit, background_curve_adjusted, mgt_curve = calc_verwey_estimate(temps, mags,
                     t_range_background_min=t_range_background_min,
                     t_range_background_max=t_range_background_max,
                     excluded_t_min=excluded_t_min,
                     excluded_t_max=excluded_t_max,
-                    poly_deg=poly_deg)
+                    poly_deg=poly_deg,
+                    order=order)
         
     fig = plt.figure(figsize=(12,5))
     fig.canvas.header_visible = False
@@ -1143,13 +1262,18 @@ def verwey_estimate_interactive(measurements, specimen, method, figsize=(11, 5))
     selected_specimen_name = _widget_value(specimen)
     selected_method = _widget_value(method)
 
+    if selected_method not in ('LP-FC', 'LP-ZFC'):
+        raise ValueError(f"method must be 'LP-FC' or 'LP-ZFC', not {selected_method!r}: Verwey estimates use FC "
+                         "and ZFC remanence curves measured on warming, not RTSIRM cycling curves")
     fc_data, zfc_data, rtsirm_cool_data, rtsirm_warm_data = extract_mpms_data_dc(measurements, selected_specimen_name)
     if selected_method == 'LP-FC':
         temps = fc_data['meas_temp']
         mags = fc_data[mpms_magnetization_column(fc_data)]
+        order = mpms_measurement_order(fc_data)
     elif selected_method == 'LP-ZFC':
         temps = zfc_data['meas_temp']
         mags = zfc_data[mpms_magnetization_column(zfc_data)]
+        order = mpms_measurement_order(zfc_data)
     temps.reset_index(drop=True, inplace=True)
     mags.reset_index(drop=True, inplace=True)
     dM_dT_df = thermomag_derivative(temps, mags)
@@ -1224,7 +1348,8 @@ def verwey_estimate_interactive(measurements, specimen, method, figsize=(11, 5))
                     t_range_background_max=t_range_background_max,
                     excluded_t_min=excluded_t_min,
                     excluded_t_max=excluded_t_max,
-                    poly_deg=poly_deg)
+                    poly_deg=poly_deg,
+                    order=order)
     
         ax0.plot(temps, mags, marker='o', markersize=3.5, color='FireBrick', 
                 label='measurement')
@@ -1409,6 +1534,9 @@ def verwey_estimate_multiple_specimens(specimens_with_params, measurements):
         # Extract the measurement data for the specimen
         fc_data, zfc_data, rtsirm_cool_data, rtsirm_warm_data = extract_mpms_data_dc(measurements, specimen_name)
         
+        if "LP-CW-SIRM" in codes:
+            raise ValueError(f"Specimen {specimen_name}: Verwey estimates use FC and ZFC remanence curves "
+                             f"measured on warming, not RTSIRM cycling curves ({method_codes}).")
         if "LP-FC" in codes:
             data = fc_data
         elif "LP-ZFC" in codes:
@@ -1423,6 +1551,7 @@ def verwey_estimate_multiple_specimens(specimens_with_params, measurements):
         vt_estimate, rem_loss = verwey_estimate(
             temps,
             mags,
+            order=mpms_measurement_order(data),
             t_range_background_min=params['t_range_background_min'],
             t_range_background_max=params['t_range_background_max'],
             excluded_t_min=params['excluded_t_min'],
@@ -8557,6 +8686,8 @@ def curie_temperature_estimates(
 
             if smooth_window and method in ("inflection", "max_curvature", "two_tangent", "landau"):
                 params = {**params, "smooth_window": float(smooth_window)}
+            # the branch's temperature span: the window of an estimate given no window of its own
+            params = {**params, "branch_range": (float(np.min(T)), float(np.max(T)))}
 
             notes = _CURIE_METHOD_NOTES[method]
             if is_susceptibility and method in _CURIE_CHI_METHOD_CAVEATS:
@@ -9120,6 +9251,24 @@ def _curie_method_codes(row, protocol_code=None):
     return ":".join(code for code in (protocol_code, branch_code, sm_code) if code)
 
 
+def _curie_estimate_window(row):
+    """The temperature interval (in the estimate's unit) an estimate of curie_temperature_estimates was made in:
+    its derivative range or fit range, the span of its two tangents, else its branch's span."""
+    params = row["params"] if isinstance(row["params"], dict) else {}
+    method = row["method"]
+    if method in ("inflection", "max_curvature") and params.get("t_range") is not None:
+        return tuple(params["t_range"])
+    if method == "two_tangent" and params.get("lower_range") is not None and params.get("upper_range") is not None:
+        return (min(params["lower_range"][0], params["upper_range"][0]),
+                max(params["lower_range"][1], params["upper_range"][1]))
+    if params.get("fit_range") is not None and method in ("inverse_susceptibility", "landau",
+                                                          "ms_squared_extrapolation"):
+        return tuple(params["fit_range"])
+    if params.get("branch_range") is not None:
+        return tuple(params["branch_range"])
+    return (-np.inf, np.inf)
+
+
 def add_curie_estimates_to_specimens_table(
     specimens_df,
     experiment_name,
@@ -9133,14 +9282,19 @@ def add_curie_estimates_to_specimens_table(
     Return a copy of the specimens table with a Curie temperature estimate added.
 
     The estimate is written to a row keyed to the experiment: the row of
-    the experiment that holds an earlier save of the same method and
-    branch (which is replaced), else a row of the experiment that holds no
+    the experiment that holds an earlier save of the same transition (same
+    method and branch, and each estimate inside the other's temperature
+    window), which is replaced, type included; else a row of the experiment that holds no
     critical temperature or estimation method yet, else a new row carrying
     the specimen's identity columns (specimen, sample, citations, ...) but
     none of the method codes, description or results of its other rows.
     Estimates by different methods or of different branches therefore go to
-    separate rows and never replace one another, and a row whose
-    ``critical_temp_type`` differs is not overwritten.
+    separate rows and never replace one another, and so do two transitions
+    of one run (magnetite and hematite, say) whose windows (the derivative
+    range or fit range set around each drop) do not hold each other's
+    estimate. The window is recorded in the description
+    (``curie_window_K``): the derivative range or fit range, the span of the
+    two tangents, or the branch's span.
 
     The row gets ``critical_temp`` (in Kelvin, per the MagIC data model),
     ``critical_temp_type`` and the method codes of the protocol (LP-X-T for
@@ -9226,11 +9380,18 @@ def add_curie_estimates_to_specimens_table(
         critical_temp_type = "Curie"
     method_codes = _curie_method_codes(row, protocol_code)
 
+    window_K = [float(v) for v in convert_temperature(
+        np.asarray(_curie_estimate_window(row), dtype=float), row["temp_unit"], "K")]
+
+    def same_estimate(data):
+        return (data.get("curie_method") == method and data.get("curie_branch") == branch
+                and _same_transition(data.get("curie_temp_K", data.get("curie_weiss_theta_K")),
+                                     data.get("curie_window_K"), curie_temp_K, window_K))
+
     specimens_df = specimens_df.copy()
     specimens_df, position = _critical_temp_row(
         specimens_df, experiment_name, row.get("specimen"), method_codes,
-        critical_temp_type,
-        lambda data: data.get("curie_method") == method and data.get("curie_branch") == branch)
+        critical_temp_type, same_estimate)
 
     if "critical_temp" in specimens_df.columns:
         specimens_df["critical_temp"] = pd.to_numeric(specimens_df["critical_temp"], errors="coerce")
@@ -9248,6 +9409,8 @@ def add_curie_estimates_to_specimens_table(
         "curie_method": method,
         "curie_branch": branch,
     }
+    if np.all(np.isfinite(window_K)):
+        curie_description["curie_window_K"] = [round(value, 2) for value in window_K]
     if critical_temp_type is None:
         curie_description["curie_weiss_theta_K"] = round(curie_temp_K, 2)
     else:
@@ -9292,7 +9455,10 @@ def add_verwey_to_specimens_table(specimens_df, experiment_name, specimen_name,
     The estimate (e.g. from ``verwey_estimate`` or ``calc_verwey_estimate``)
     is written to a row keyed to the experiment, chosen as for
     ``add_curie_estimates_to_specimens_table``: the row holding an earlier
-    save of a Verwey estimate from the same curve (replaced), else a row of
+    save of a Verwey estimate of the same transition (the same curve, and
+    each temperature inside the other's window, the excluded range of the
+    fit's ``parameters``, recorded as ``verwey_window_K``; a curve with two
+    transitions gives two rows), replaced, else a row of
     the experiment with no critical temperature or estimation method yet,
     else a new row carrying the specimen's identity columns. The row gets
     ``critical_temp`` (K), ``critical_temp_type`` 'Verwey' and the method
@@ -9341,11 +9507,18 @@ def add_verwey_to_specimens_table(specimens_df, experiment_name, specimen_name,
     if not (np.isfinite(verwey_temp) and verwey_temp > 0):
         raise ValueError(f"the Verwey temperature must be a positive finite value in K, not {verwey_temp}")
     method_codes = f"{curve}:SM-1DMAX"
+    parameters = dict(parameters or {})
+    window = ([float(parameters["excluded_t_min"]), float(parameters["excluded_t_max"])]
+              if "excluded_t_min" in parameters and "excluded_t_max" in parameters else None)
+
+    def same_estimate(data):
+        return (data.get("verwey_curve") == curve
+                and _same_transition(data.get("verwey_temp_K"), data.get("verwey_window_K"), verwey_temp,
+                                     window if window is not None else (-np.inf, np.inf)))
 
     specimens_df = specimens_df.copy()
     specimens_df, position = _critical_temp_row(
-        specimens_df, experiment_name, specimen_name, method_codes, "Verwey",
-        lambda data: data.get("verwey_curve") == curve)
+        specimens_df, experiment_name, specimen_name, method_codes, "Verwey", same_estimate)
     if "critical_temp" in specimens_df.columns:
         specimens_df["critical_temp"] = pd.to_numeric(specimens_df["critical_temp"], errors="coerce")
     else:
@@ -9358,6 +9531,8 @@ def add_verwey_to_specimens_table(specimens_df, experiment_name, specimen_name,
     _set_row_method_codes(specimens_df, position, method_codes)
 
     record = {"verwey_curve": curve, "verwey_temp_K": round(verwey_temp, 2)}
+    if window is not None:
+        record["verwey_window_K"] = window
     if remanence_loss is not None and np.isfinite(remanence_loss):
         record["verwey_remanence_loss"] = float(remanence_loss)
     if r_squared is not None and np.isfinite(r_squared):
@@ -9365,6 +9540,196 @@ def add_verwey_to_specimens_table(specimens_df, experiment_name, specimen_name,
     if parameters:
         record["verwey_parameters"] = dict(parameters)
     _write_description_record(specimens_df, position, record, replaces=('verwey_',))
+    return specimens_df
+
+
+#: where add_delta_fc_zfc_to_specimens_table writes each quantity: a MagIC specimens column, or None for the
+#: description only. MagIC's rem_dfc_* / rem_dzfc_* columns carry magnetization units although they are described
+#: as fractions; earthref/MagIC#652 proposes dimensionless rem_dfc and rem_dzfc, and once they exist the two
+#: entries below name them.
+DELTA_FC_ZFC_COLUMNS = {
+    "delta_fc": None,
+    "delta_zfc": None,
+    "ratio": "rem_delta_ratio",
+    "t_low": "rem_delta_temp_low",
+    "t_high": "rem_delta_temp_high",
+}
+
+
+def moskowitz_delta(temps, mags, t_low=80.0, t_high=150.0, order=None):
+    """
+    The fraction of remanence lost on warming through the Verwey transition,
+    the delta parameter of Moskowitz et al. (1993, eq. 1).
+
+    delta = [J(T_low) - J(T_high)] / J(T_low), with J the remanence of a
+    field-cooled (FC) or zero-field-cooled (ZFC) low-temperature SIRM measured
+    on warming (Moskowitz, Frankel and Bazylinski, 1993, Earth and Planetary
+    Science Letters 120, 283-300, doi:10.1016/0012-821X(93)90245-5). J is
+    interpolated linearly between the measured temperatures on either side of
+    T_low and T_high, not taken from the nearest point.
+
+    The rules of the Verwey estimate apply: an FC or ZFC remanence curve (not
+    a room-temperature SIRM cycling curve, which this function cannot tell
+    from the arrays; choosing the curve is the caller's part) measured on
+    warming, judged from the order of measurement (see measured_on_warming).
+    Magnetizations logged at one temperature are averaged.
+
+    Parameters
+    ----------
+    temps : array-like
+        Temperatures of the curve, in kelvin.
+    mags : array-like
+        Remanence, in any unit (delta is a ratio).
+    t_low, t_high : float, optional
+        Temperatures (K) below and above the Verwey transition (default 80
+        and 150 K, as Moskowitz et al., 1993).
+    order : array-like, optional
+        A number per point that increases in the order of measurement
+        (mpms_measurement_order); default None: the points are in that order.
+
+    Returns
+    -------
+    dict
+        ``delta``, ``J_low``, ``J_high``, ``t_low``, ``t_high``.
+
+    Raises
+    ------
+    ValueError
+        If the curve was not measured on warming, t_low is not below
+        t_high, or the curve does not span both temperatures.
+    """
+    t_low, t_high = float(t_low), float(t_high)
+    if not t_low < t_high:
+        raise ValueError(f"T_low ({t_low} K) must be below T_high ({t_high} K)")
+    warming, reason = measured_on_warming(temps, order)
+    if not warming:
+        raise ValueError(f"no delta: {reason}; delta uses FC and ZFC curves measured on warming")
+    temps = np.asarray(temps, dtype=float)
+    mags = np.asarray(mags, dtype=float)
+    finite = np.isfinite(temps) & np.isfinite(mags)
+    T, J = _dedupe_temperatures(temps[finite], mags[finite])
+    if T.size < 2 or T.min() > t_low or T.max() < t_high:
+        raise ValueError(f"the curve ({T.min() if T.size else np.nan:.1f}-{T.max() if T.size else np.nan:.1f} K) "
+                         f"does not span {t_low:g} and {t_high:g} K")
+    J_low, J_high = (float(v) for v in np.interp([t_low, t_high], T, J))
+    if J_low == 0:
+        raise ValueError(f"the remanence at {t_low:g} K is zero; delta is not defined")
+    return {"delta": (J_low - J_high) / J_low, "J_low": J_low, "J_high": J_high, "t_low": t_low, "t_high": t_high}
+
+
+def delta_fc_zfc(measurements, specimen_name, t_low=80.0, t_high=150.0, fc_experiment=None, zfc_experiment=None):
+    """
+    delta_FC, delta_ZFC and their ratio for a specimen with field-cooled and
+    zero-field-cooled remanence curves (Moskowitz et al., 1993).
+
+    Moskowitz et al. (1993, doi:10.1016/0012-821X(93)90245-5) found
+    delta_FC/delta_ZFC greater than 2 for intact chains of magnetosomes and
+    values near 1 for the inorganic magnetites, maghemite and greigite they
+    measured; mixtures and partial oxidation lower the ratio.
+
+    Parameters
+    ----------
+    measurements : pandas.DataFrame
+        MagIC measurements.
+    specimen_name : str
+        The specimen.
+    t_low, t_high : float, optional
+        Temperatures (K) of moskowitz_delta (default 80 and 150 K).
+    fc_experiment, zfc_experiment : str, optional
+        The FC (LP-FC) and ZFC (LP-ZFC) experiments, needed when the specimen
+        has more than one of either. RTSIRM cycling curves are never used.
+
+    Returns
+    -------
+    dict
+        ``delta_fc``, ``delta_zfc``, ``ratio``, ``t_low``, ``t_high``,
+        ``fc_experiment``, ``zfc_experiment``.
+
+    Raises
+    ------
+    ValueError
+        If a curve is missing, ambiguous, not measured on warming, or does
+        not span the two temperatures.
+    """
+    fc, zfc, _, _ = extract_mpms_data_dc(measurements, specimen_name)
+    result = {}
+    for key, curve, chosen in (("fc", fc, fc_experiment), ("zfc", zfc, zfc_experiment)):
+        if curve is None or curve.empty:
+            raise ValueError(f"specimen {specimen_name} has no {key.upper()} remanence curve")
+        if "experiment" in curve.columns:
+            names = list(dict.fromkeys(curve["experiment"].dropna()))
+            if chosen is None:
+                if len(names) != 1:
+                    raise ValueError(f"specimen {specimen_name} has {len(names)} {key.upper()} experiments; "
+                                     f"name the one to use ({key}_experiment)")
+                chosen = names[0]
+            curve = curve[curve["experiment"] == chosen]
+        column = mpms_magnetization_column(curve)
+        delta = moskowitz_delta(pd.to_numeric(curve["meas_temp"], errors="coerce"),
+                                pd.to_numeric(curve[column], errors="coerce"), t_low, t_high,
+                                order=mpms_measurement_order(curve))
+        result[f"delta_{key}"] = delta["delta"]
+        result[f"{key}_experiment"] = chosen
+    result["ratio"] = result["delta_fc"] / result["delta_zfc"] if result["delta_zfc"] != 0 else np.nan
+    result.update(t_low=float(t_low), t_high=float(t_high))
+    return result
+
+
+def add_delta_fc_zfc_to_specimens_table(specimens_df, specimen_name, result):
+    """
+    Return a copy of the specimens table with delta_FC/delta_ZFC (Moskowitz
+    et al., 1993) recorded.
+
+    The result of delta_fc_zfc goes to a row keyed to its two experiments
+    ('experiments' = 'FC:ZFC'): the row holding an earlier save for the same
+    pair (replaced), else a new row with the specimen's identity columns and
+    the method codes LP-FC:LP-ZFC (MagIC has no code for the delta
+    calculation). The columns are those of DELTA_FC_ZFC_COLUMNS:
+    rem_delta_ratio and rem_delta_temp_low/high (K) now; delta_FC and
+    delta_ZFC, as fractions, go to the description ('moskowitz_delta').
+
+    Parameters
+    ----------
+    specimens_df : pandas.DataFrame
+        MagIC specimens table.
+    specimen_name : str
+        The specimen.
+    result : dict
+        Output of delta_fc_zfc.
+
+    Returns
+    -------
+    pandas.DataFrame
+        A new specimens table; the input is not modified.
+    """
+    experiments = f"{result['fc_experiment']}:{result['zfc_experiment']}"
+    specimens_df = specimens_df.copy()
+    position = None
+    if "experiments" in specimens_df.columns:
+        for i, cell in enumerate(specimens_df["experiments"]):
+            if pd.notna(cell) and set(str(cell).split(":")) == set(experiments.split(":")):
+                _, data = parse_specimen_description(specimens_df["description"].iloc[i]
+                                                     if "description" in specimens_df.columns else None)
+                if "moskowitz_delta" in data:
+                    position = i
+                    break
+    if position is None:
+        specimens_df = _append_specimen_row(
+            specimens_df, _specimen_identity_row(specimens_df, specimen_name, experiments, "LP-FC:LP-ZFC"))
+        position = len(specimens_df) - 1
+    else:
+        _set_row_method_codes(specimens_df, position, "LP-FC:LP-ZFC")
+    for key, column in DELTA_FC_ZFC_COLUMNS.items():
+        if column is None:
+            continue
+        if column not in specimens_df.columns:
+            specimens_df[column] = np.nan
+        specimens_df[column] = pd.to_numeric(specimens_df[column], errors="coerce")
+        specimens_df.iloc[position, specimens_df.columns.get_loc(column)] = float(result[key])
+    record = {"moskowitz_delta": {"delta_fc": round(float(result["delta_fc"]), 5),
+                                  "delta_zfc": round(float(result["delta_zfc"]), 5),
+                                  "t_low_K": float(result["t_low"]), "t_high_K": float(result["t_high"])}}
+    _write_description_record(specimens_df, position, record, replaces=("moskowitz_delta",))
     return specimens_df
 
 
@@ -9716,7 +10081,8 @@ def plot_backfield_data(
     magnetization : str
         Name of the magnetization column.
     Bcr : float, optional
-        Calculated Bcr (T). If provided, will be plotted as a pink star.
+        Calculated Bcr (T). If provided, will be plotted as a pink star and
+        labelled in mT, the unit of every panel's field axis.
     figsize : tuple(float, float)
         Figure size (in inches).
     plot_raw : bool
@@ -9748,6 +10114,9 @@ def plot_backfield_data(
     missing = [c for c in req if c not in experiment.columns]
     if missing:
         raise KeyError(f"Missing columns: {missing}")
+
+    # the raw panel in mT, as the processed and spectrum panels and Bcr are given in rock magnetism
+    field_mT = 1e3 * pd.to_numeric(experiment[field], errors="coerce")
 
     # The processed panel: the remanence remagnetized by each step, rising with field like an
     # IRM acquisition curve. Raw and smoothed are flipped about the same value so they stay together
@@ -9783,29 +10152,29 @@ def plot_backfield_data(
         if plot_raw:
             p0 = figure(
                 title="Raw backfield",
-                x_axis_label="Field (T)",
+                x_axis_label="Field (mT)",
                 y_axis_label=f"Magnetization ({y_axis_units})",
                 tools=tools,
                 sizing_mode="stretch_width",
                 height=bokeh_height,
             )
             p0.scatter(
-                experiment[field],
+                field_mT,
                 experiment[magnetization],
                 legend_label="raw",
                 color=palette[0],
                 size=6,
             )
-            p0.line(experiment[field], experiment[magnetization], color=palette[0])
+            p0.line(field_mT, experiment[magnetization], color=palette[0])
             if Bcr is not None and not np.isnan(Bcr):
                 p0.scatter(
-                    [-Bcr],
+                    [-1e3 * Bcr],
                     0,
                     size=15,
                     color="pink",
                     marker="star",
                     line_color="black",
-                    legend_label=f"Bcr = {Bcr:.5f} T",
+                    legend_label=f"Bcr = {1e3 * Bcr:.1f} mT",
                 )
             p0.xaxis.axis_label_text_font_style = "normal"
             p0.yaxis.axis_label_text_font_style = "normal"
@@ -9887,27 +10256,25 @@ def plot_backfield_data(
 
     for ax, panel in zip(axes, panels):
         if panel == "raw":
-            ax.scatter(
-                experiment[field], experiment[magnetization], c="k", s=10, label="raw"
-            )
-            ax.plot(experiment[field], experiment[magnetization], c="k")
+            ax.scatter(field_mT, experiment[magnetization], c="k", s=10, label="raw")
+            ax.plot(field_mT, experiment[magnetization], c="k")
             if Bcr is not None and not np.isnan(Bcr):
                 y_min = experiment[magnetization].min()
                 y_max = experiment[magnetization].max()
                 y_mid = y_min + 0.5 * (y_max - y_min)
                 ax.scatter(
-                    -Bcr,
+                    -1e3 * Bcr,
                     y_mid,
                     marker="*",
                     s=150,
                     c="pink",
                     edgecolors="black",
-                    label=f"Bcr = {Bcr:.5f} T",
+                    label=f"Bcr = {1e3 * Bcr:.1f} mT",
                     zorder=10,
                 )
             ax.set(
                 title="raw backfield",
-                xlabel="field (T)",
+                xlabel="field (mT)",
                 ylabel=f"magnetization ({y_axis_units})",
             )
             ax.legend(loc=legend_location)
@@ -14006,6 +14373,7 @@ def coercivity_components_table(result, experiment, specimen, Bcr=np.nan):
             'experiment': experiment,
             'specimen': specimen,
             'method': result['method'],
+            'curve_type': result.get('curve_type', 'backfield'),
             'n_components': result['n_components'],
             'component': comp_index,
             'success': result['success'],
@@ -14490,6 +14858,24 @@ def _write_description_record(specimens_df, position, record, replaces=()):
     specimens_df.iloc[position, col] = f'{text} | {payload}' if text else payload
 
 
+def _same_transition(old_temp, old_window, new_temp, new_window):
+    """Whether two estimates of one experiment, branch and method are of the same transition.
+
+    Each estimate was made in a temperature window (the interval searched or
+    fitted); they are of the same transition when each lies inside the
+    other's window. A run with two transitions (magnetite near 580 °C and
+    hematite near 680 °C) gives two estimates when the window of the second
+    is set around its own drop, and they are saved to two rows; refining the
+    window of one transition keeps it on its row. An earlier save that did
+    not record its window is taken to be the same transition.
+    """
+    if old_window is None or old_temp is None:
+        return True
+    old_window = [float(v) for v in old_window]
+    return (old_window[0] <= float(new_temp) <= old_window[1]
+            and float(new_window[0]) <= float(old_temp) <= float(new_window[1]))
+
+
 def _critical_temp_row(specimens_df, experiment_name, specimen_name, method_codes,
                        critical_temp_type, same_estimate):
     """Find or add the specimens row for one critical-temperature estimate.
@@ -14498,8 +14884,9 @@ def _critical_temp_row(specimens_df, experiment_name, specimen_name, method_code
     an earlier save of the same estimate (`same_estimate(description dict)`),
     or when it holds no critical temperature and no SM- estimation code yet.
     Otherwise a row is added from the specimen's identity columns, so that
-    a second estimate never replaces the first. An earlier save whose
-    critical_temp_type differs from `critical_temp_type` is not overwritten.
+    a second estimate never replaces the first. The row of an earlier save
+    of the same estimate is replaced whatever its critical_temp_type: the
+    type is the analyst's interpretation of the estimate, which may change.
 
     Returns
     -------
@@ -14518,10 +14905,6 @@ def _critical_temp_row(specimens_df, experiment_name, specimen_name, method_code
         old_type = row.get('critical_temp_type')
         old_type = None if old_type is None or pd.isna(old_type) or str(old_type).strip() == '' else str(old_type)
         if same_estimate(data):
-            if old_type is not None and critical_temp_type is not None and old_type != critical_temp_type:
-                raise ValueError(
-                    f"the row of experiment '{experiment_name}' that holds this estimate has "
-                    f"critical_temp_type '{old_type}', not '{critical_temp_type}'; it was not overwritten")
             return specimens_df, int(position)
         has_temp = pd.notna(pd.to_numeric(pd.Series([row.get('critical_temp')]), errors='coerce').iloc[0])
         has_estimate = any(code.strip().startswith('SM-')
@@ -14541,7 +14924,7 @@ def _critical_temp_row(specimens_df, experiment_name, specimen_name, method_code
 
 
 def add_unmixing_to_specimens_table(specimens_df, components_df, mode='rows',
-                                    protocol_code='LP-BCR-BF'):
+                                    protocol_code=None):
     """
     Record coercivity unmixing results in a MagIC specimens table.
 
@@ -14572,8 +14955,10 @@ def add_unmixing_to_specimens_table(specimens_df, components_df, mode='rows',
         'rows' or 'description'.
     protocol_code : str, optional
         Laboratory-protocol method code of the unmixed curves, written to the
-        component rows (default 'LP-BCR-BF'; e.g. 'LP-IRM-DCD' for a DC
-        demagnetization curve).
+        component rows (e.g. 'LP-IRM-DCD' for a DC demagnetization curve).
+        Default None: LP-IRM for an IRM acquisition curve (``curve_type``
+        'acquisition' in components_df) and LP-BCR-BF for a backfield curve.
+        The curve type is also recorded in the description.
 
     Returns
     -------
@@ -14633,7 +15018,11 @@ def add_unmixing_to_specimens_table(specimens_df, components_df, mode='rows',
                        if col in template.index and pd.notna(template[col])}
             new_row.setdefault('specimen', first['specimen'])
             new_row.setdefault('experiments', str(experiment_name))
-            new_row['method_codes'] = protocol_code
+            curve_type = row.get('curve_type', 'backfield')
+            if pd.isna(curve_type):
+                curve_type = 'backfield'
+            new_row['method_codes'] = protocol_code or (
+                'LP-IRM' if curve_type == 'acquisition' else 'LP-BCR-BF')
             new_row['software_packages'] = pmagpy_version
             new_row['rem_cmf'] = float(row['B_median_mT']) * 1e-3  # tesla
             new_row['rem_cd'] = float(row['sd_log'])
@@ -14644,6 +15033,7 @@ def add_unmixing_to_specimens_table(specimens_df, components_df, mode='rows',
                 'method': f"rockmagpy_{row['method']}",
                 'software_version': pmagpy_version,
                 'experiment': str(experiment_name),
+                'curve_type': curve_type,
                 'record_type': _UNMIXING_ROW_MARKER,
                 'n_components': int(row['n_components']),
                 'r_squared': round(float(row['r_squared']), 5),
