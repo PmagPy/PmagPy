@@ -869,7 +869,7 @@ class FrequencyDependenceView(FitsRoom):
         at_T = (pd.to_numeric(experiment["meas_temp"], errors="coerce") - r["temperature"]).abs() <= 0.5
         series = [dict(x=pd.to_numeric(experiment.loc[at_T, "meas_freq"], errors="coerce"),
                        y=pd.to_numeric(experiment.loc[at_T, r["column"]], errors="coerce"))]
-        title = f"{r['specimen']} · χ at {r['temperature']:.0f} K · χfd {100 * r['chi_fd']:.2f} %"
+        title = f"χfd {100 * r['chi_fd']:.2f} % · {r['temperature']:.0f} K · {r['specimen']}"
         self.show(pmagplotlib_i.series_figure(series, "Frequency (Hz)", f"χ ({r['unit']})", title=title, x_log=True,
                                               joined=False))
 
