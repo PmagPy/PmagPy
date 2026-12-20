@@ -2196,6 +2196,98 @@ def plot_mpms_ac(
         return fig, (ax1, ax2)
 
 
+def frequency_dependence(chi_lf, chi_hf, f_lf, f_hf):
+    """Frequency dependence of susceptibility from the susceptibility at a low and a high frequency.
+
+    The frequency-dependent susceptibility is the fractional loss of
+    susceptibility between the low and the high frequency,
+    chi_fd = (chi_lf - chi_hf) / chi_lf (Dearing et al., 1996; quoted there as
+    a percentage). Because the loss grows with the logarithm of the frequency
+    ratio, results from instruments with different frequency pairs (Bartington
+    MS2B: 465 and 4650 Hz, a decade; Kappabridge MFK1: 976, 3904 and 15616 Hz;
+    an MPMS sweep) are compared per decade of frequency:
+    chi_fd / log10(f_hf / f_lf).
+
+    Reference:
+        Dearing, J. A., Dann, R. J. L., Hay, K., Lees, J. A., Loveland, P. J.,
+        Maher, B. A., and O'Grady, K. (1996). Frequency-dependent susceptibility
+        measurements of environmental materials. Geophysical Journal
+        International, 124, 228-240. https://doi.org/10.1111/j.1365-246X.1996.tb06366.x
+
+    Args:
+        chi_lf: Susceptibility at the low frequency (any normalization, the same as chi_hf).
+        chi_hf: Susceptibility at the high frequency.
+        f_lf: The low frequency (Hz).
+        f_hf: The high frequency (Hz), above f_lf.
+
+    Returns:
+        dict: ``chi_fd`` (a fraction, not a percentage) and ``chi_fd_per_decade``
+        (chi_fd divided by the number of decades between the frequencies); NaN
+        where chi_lf is zero or not finite.
+
+    Raises:
+        ValueError: If the frequencies are not positive with f_hf above f_lf.
+    """
+    chi_lf, chi_hf, f_lf, f_hf = (float(v) for v in (chi_lf, chi_hf, f_lf, f_hf))
+    if not (f_lf > 0 and f_hf > f_lf):
+        raise ValueError(f"need 0 < f_lf < f_hf, got f_lf={f_lf} Hz and f_hf={f_hf} Hz")
+    if not np.isfinite(chi_lf) or chi_lf == 0 or not np.isfinite(chi_hf):
+        return {"chi_fd": np.nan, "chi_fd_per_decade": np.nan}
+    chi_fd = (chi_lf - chi_hf) / chi_lf
+    return {"chi_fd": chi_fd, "chi_fd_per_decade": chi_fd / np.log10(f_hf / f_lf)}
+
+
+def susceptibility_frequency_dependence(experiment, temperature=None, f_lf=None, f_hf=None):
+    """Frequency dependence of the in-phase susceptibility of one AC susceptibility experiment.
+
+    Works for a dual-frequency bridge measured at one temperature (MS2B, MFK1)
+    and for an MPMS sweep over temperature and frequency: the susceptibility at
+    each frequency is the mean of the measurements at that frequency and at the
+    temperature used (repeated readings are averaged), and the
+    frequency dependence follows from :func:`frequency_dependence`.
+
+    Args:
+        experiment: MagIC measurements of one experiment with ``meas_freq``,
+            ``meas_temp`` and ``susc_chi_mass`` or ``susc_chi_volume`` (the
+            first holding numbers is used, as :func:`mpms_susceptibility_column`).
+        temperature: Temperature (K) to evaluate at; the measured temperature
+            nearest to it is used. Default: the one nearest 300 K.
+        f_lf, f_hf: Low and high frequencies (Hz); the measured frequencies
+            nearest to them are used. Default: the lowest and the highest.
+
+    Returns:
+        dict: ``column``, ``unit``, ``temperature`` (K), ``f_lf``, ``f_hf`` (Hz),
+        ``chi_lf``, ``chi_hf``, ``n_lf``, ``n_hf`` (the readings averaged),
+        ``chi_fd`` (a fraction) and ``chi_fd_per_decade``.
+
+    Raises:
+        ValueError: If the experiment has no susceptibility, or fewer than two
+            frequencies at the temperature used.
+    """
+    column, _, unit = mpms_susceptibility_column(experiment)
+    data = pd.DataFrame({"T": pd.to_numeric(experiment["meas_temp"], errors="coerce"),
+                         "f": pd.to_numeric(experiment["meas_freq"], errors="coerce"),
+                         "chi": pd.to_numeric(experiment[column], errors="coerce")}).dropna()
+    if data.empty:
+        raise ValueError("the experiment has no measurements with temperature, frequency and susceptibility")
+    temps = np.unique(data["T"].round(1))
+    target = 300.0 if temperature is None else float(temperature)
+    used_T = float(temps[np.argmin(np.abs(temps - target))])
+    at_T = data[(data["T"] - used_T).abs() <= 0.5]
+    freqs = np.unique(at_T["f"])
+    if len(freqs) < 2:
+        raise ValueError(f"fewer than two frequencies measured at {used_T:g} K")
+    pick = lambda wanted, default: float(freqs[np.argmin(np.abs(freqs - wanted))]) if wanted is not None else default
+    low, high = pick(f_lf, float(freqs.min())), pick(f_hf, float(freqs.max()))
+    if not low < high:
+        raise ValueError(f"the low frequency ({low:g} Hz) is not below the high one ({high:g} Hz)")
+    lf, hf = at_T.loc[at_T["f"] == low, "chi"], at_T.loc[at_T["f"] == high, "chi"]
+    result = {"column": column, "unit": unit, "temperature": used_T, "f_lf": low, "f_hf": high,
+              "chi_lf": float(lf.mean()), "chi_hf": float(hf.mean()), "n_lf": len(lf), "n_hf": len(hf)}
+    result.update(frequency_dependence(result["chi_lf"], result["chi_hf"], low, high))
+    return result
+
+
 def mpms_signal_blender(measurement_1, measurement_2, 
                         spec_1, spec_2,
                         experiments=['LP-ZFC', 'LP-FC', 'LP-CW-SIRM:LP-MC', 'LP-CW-SIRM:LP-MW'],
