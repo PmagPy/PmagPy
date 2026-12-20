@@ -21,7 +21,7 @@ from pmagpy.pmagplotlib_interactive import DecayPlot, StepEqualAreaPlot, Zijderv
 from pmagpy_panel.logger import StepLogger, step_rows, valid_widths
 from pmagpy_panel import code, tiling
 from . import showcode
-from pmagpy_panel.widgets import HeightSplitter, Hotkeys, LayoutHold, TileCanvas
+from pmagpy_panel.widgets import HeightSplitter, Hotkeys, LayoutHold, PlotRoom, TileCanvas, fit_square
 from pmagpy_panel.window import WindowRoom
 from .plots import DirectionsPlot, PoleMapPlot
 from .session import REDO_NAME, AUTOSAVE_NAME, LAYOUT_FILE, RECENT_FILE, Session, env
@@ -65,6 +65,11 @@ def section(text: str):
 HEADING_ROW_HEIGHT = 28
 COMPACT_BUTTON_CSS = """
 .bk-btn { height: 24px !important; min-height: 0 !important; padding: 0 10px !important; line-height: 22px !important; }
+"""
+#: a widget's label beside its box instead of above it: the fit editor is one line under the plots
+INLINE_LABEL_CSS = """
+:host .bk-input-group { flex-direction: row !important; align-items: center; gap: 6px; }
+:host label { margin: 0 !important; white-space: nowrap; }
 """
 
 
@@ -140,7 +145,13 @@ def bound_options(labels) -> dict:
     return options
 
 
-REPEAT_TIP = ("Flag one of them bad (right-click it in the step list) if only one is meant to be in the fit.")
+REPEAT_TIP = "To leave one of them out, flag it bad: right-click it in the step list."
+
+
+def _steps_text(where) -> str:
+    """[0, 2] -> "steps 0 and 2"; [0, 2, 5] -> "steps 0, 2 and 5"."""
+    where = [str(i) for i in where]
+    return "steps " + (" and ".join(where) if len(where) < 3 else ", ".join(where[:-1]) + " and " + where[-1])
 
 
 def repeats_html(found) -> str:
@@ -153,9 +164,9 @@ def repeats_html(found) -> str:
     for comp, repeated in found:
         if not repeated:
             continue
-        what = "; ".join(f"{html.escape(label)} at steps {', '.join(str(i) for i in where)}" for label, where in repeated)
-        lines.append(f"Fit <b>{html.escape(comp.name)}</b> includes measurements of one treatment more than once "
-                     f"({what}); all of them are in the fit.")
+        what = "; ".join(f"{html.escape(label)} ({_steps_text(where)})" for label, where in repeated)
+        lines.append(f"⚠ Fit <b>{html.escape(comp.name)}</b> includes a treatment measured more than once: {what}. "
+                     "Every one of these measurements is in the fit.")
     if not lines:
         return ""
     return (f'<div style="color:#b45309;font-size:0.85rem">{"<br>".join(lines)} '
@@ -227,6 +238,36 @@ def plot_and_numbers(plot, *numbers) -> pn.FlexBox:
     """A plot with its numbers beside it, or under it when the pane has no room for both."""
     beside = pn.Column(*numbers, margin=(0, 0, 0, 8), stylesheets=[FILLS_ROW])
     return pn.FlexBox(plot, beside, flex_wrap="wrap", align_items="flex-start")
+
+
+#: the window height kept under a plot sized to the window when its numbers have gone under it
+NUMBERS_BELOW = 130
+
+
+def window_plot(box: pn.Column, set_size, chrome: int = 40, least: int = 360) -> PlotRoom:
+    """A marker that sizes a square plot (in its ``plot_box``) to the window: as tall as the window has room for,
+    and leaving the numbers beside it their least width -- or, once they have gone under it, the first of them
+    in view.
+
+    Args:
+        box: the plot's ``plot_box``, resized with it.
+        set_size: the plot's own resize, given the square's side.
+        chrome: the height the plot takes beyond its square (a title, a legend).
+        least: the smallest side drawn.
+    """
+    room = PlotRoom(room_below=8, least_height=least + chrome)
+
+    def fit(width, height):
+        beside = width - BESIDE_MIN_WIDTH - 20
+        if beside >= least:
+            size = fit_square(beside, height - chrome, least=least, most=1600)
+        else:
+            size = fit_square(width - 12, height - chrome - NUMBERS_BELOW, least=least, most=1600)
+        if (box.width, box.height) != (size + 12, size + chrome):
+            set_size(size)
+            box.param.update(width=size + 12, height=size + chrome)
+    room.on_size(fit)
+    return room
 
 
 class LazyView:
@@ -572,6 +613,7 @@ class SpecimenView:
     def __init__(self, session: Session):
         self.s = session
         self._pending_bound = None
+        self._editor_for = None          # (specimen, fit key or None) the fit editor was last filled for
         self.step = None                 # the selected step (index), ringed on every plot
         self.arrow_target = self         # who takes ↑ ↓: this view, or the Means view on its tab
         self._syncing = False
@@ -596,8 +638,7 @@ class SpecimenView:
         self.proj_sel.param.watch(lambda e: setattr(s, "projection", e.new), "value")
         self.label_sel = pn.widgets.RadioButtonGroup(options={"auto": -1, "all": 1}, value=s.label_every,
                                                      button_type="primary", button_style="outline",
-                                                     stylesheets=[BUTTON_GROUP_CSS, COMPACT_BUTTON_CSS], width=96,
-                                                     height=24, margin=(0, 12, 0, 6), align="center")
+                                                     stylesheets=[BUTTON_GROUP_CSS], width=96)
         self.label_sel.param.watch(lambda e: setattr(s, "label_every", e.new), "value")
         # the column widths the analyst dragged to are kept with the plots' layout
         self.logger = StepLogger(height=self.LOGGER_MIN, sizing_mode="stretch_width",
@@ -611,20 +652,22 @@ class SpecimenView:
         # ← → specimens, ↑ ↓ the selected row, [ ] { } bounds; Ctrl+Z / ⌘Z undo, with Shift (or Ctrl+Y)
         # redo: anywhere on the page but in a text field
         self.hotkeys = Hotkeys(self._on_key)
-        same = dict(stylesheets=[INPUT_CSS])
-        # (widths that keep the row on one line in a laptop's window)
-        self.fit_type_sel = pn.widgets.Select(name="Fit type", options=FIT_OPTIONS, value="DE-BFL", width=165, **same)
-        self.comp_name = pn.widgets.TextInput(name="Component", value="A", width=75, **same)
+        # the selected fit's editor: one line, each label beside its box (widths for the longest option)
+        same = dict(stylesheets=[INPUT_CSS, INLINE_LABEL_CSS])
+        self.comp_name = pn.widgets.TextInput(name="Component", value="A", width=148, **same)
         # the colour of the selected fit's name: every fit of that name, on every specimen, follows
-        self.color_pick = pn.widgets.ColorPicker(name="Color", value="#2b2b2b", width=56)
+        self.color_pick = pn.widgets.ColorPicker(name="", value="#2b2b2b", width=40, height=34, margin=(5, 4, 5, 0))
         self.color_pick.param.watch(self._on_color_widget, "value")
-        self.tmin_sel = pn.widgets.Select(name="Lower bound", options=[], width=100, **same)
-        self.tmax_sel = pn.widgets.Select(name="Upper bound", options=[], width=100, **same)
-        self.add_btn = pn.widgets.Button(name="New fit", button_type="success", width=90, margin=(22, 5, 5, 5))
-        self.del_btn = pn.widgets.Button(name="Delete", button_type="danger", width=80, margin=(22, 5, 5, 5))
+        self.fit_type_sel = pn.widgets.Select(name="Fit type", options=FIT_OPTIONS, value="DE-BFL", width=256, **same)
+        self.tmin_sel = pn.widgets.Select(name="Lower bound", options=[], width=170, **same)
+        self.tmax_sel = pn.widgets.Select(name="Upper bound", options=[], width=172, **same)
+        # the fits' actions, on the heading line above the editor
+        actions = dict(stylesheets=[COMPACT_BUTTON_CSS], height=24, align="center", margin=(0, 4))
+        self.add_btn = pn.widgets.Button(name="New fit", button_type="success", width=80, **actions)
+        self.del_btn = pn.widgets.Button(name="Delete", button_type="danger", width=70, **actions)
         self.add_btn.on_click(self._new_fit)
         self.del_btn.on_click(lambda e: s.delete_current())
-        self.undo_btn = undo_button(session, margin=(22, 5, 5, 5))
+        self.undo_btn = undo_button(session, **actions)
         # live edits of the selected fit
         self.tmin_sel.param.watch(self._on_bound_widget, "value")
         self.tmax_sel.param.watch(self._on_bound_widget, "value")
@@ -634,9 +677,10 @@ class SpecimenView:
         # no width to spare); one element, so that the two can never be laid out over each other
         self.hint = heading_item(
             f'<span style="{SECTION_STYLE};margin:0">Fits · click row to select</span>'
-            f'<span style="{MUTED_STYLE};cursor:help;margin-left:14px" title="Click a point on a plot to move '
-            'the selected fit\'s nearest bound. Keys: [ ] and { } nudge the bounds, ↑ ↓ move '
-            'through the steps, ← → through the specimens.">fit tips ⓘ</span>')
+            f'<span style="{MUTED_STYLE};cursor:help;margin-left:10px" title="Click a point on a plot, or double-click '
+            'a step in the step list, to move the selected fit\'s nearest bound; with no fit selected, two such clicks '
+            'make a new fit between them. Keys: [ ] and { } nudge the lower and upper bounds, ↑ ↓ move through the '
+            'steps, ← → through the specimens, Ctrl+Z or ⌘Z undoes.">tips ⓘ</span>')
         # the one list of fits: statistics + selection (click a row to make it the current fit)
         self.comp_table = pn.widgets.Tabulator(
             pd.DataFrame(), height=150, show_index=False, disabled=True, selectable=1, sortable=False, margin=(0, 5, 5, 5),
@@ -694,9 +738,13 @@ class SpecimenView:
         self.room = WindowRoom(height=0, margin=0, sizing_mode="stretch_width")
         self.room.param.watch(self._on_window_room, "room")
         # outlined in blue as the button groups are: it reads as a button, not a label
-        self.reset_layout_btn = pn.widgets.Button(name="Reset layout", width=110, height=24, button_type="primary",
-                                                  button_style="outline", stylesheets=[COMPACT_BUTTON_CSS],
-                                                  margin=(0, 5, 0, 6), align="center")
+        self.reset_layout_btn = pn.widgets.Button(
+            name="Reset layout", width=104, height=24, button_type="primary", button_style="outline",
+            align="center", margin=(0, 5, 0, 4), stylesheets=[COMPACT_BUTTON_CSS],
+            description="Drag a plot by its ⠿ grip (top left) onto another plot: its middle swaps the two plots, an "
+                        "edge places the plot on that side. Drag the gaps between plots to resize them, and the bar "
+                        "below the plots to change their height. The layout is saved; this button restores the "
+                        "default.")
         self.reset_layout_btn.on_click(self._reset_layout)
 
         s.param.watch(self._reset_pending, ["specimen"])
@@ -711,7 +759,7 @@ class SpecimenView:
     LEVELS = "Higher-level means"     # a panel of its own, under the fits
     DEFAULT_TREE = ["row", 0.62, ZIJ, ["col", 0.58, EQ, DECAY]]
     HEIGHT = 420              # the plots' height until the window is measured
-    ROOM_BELOW = 215          # window kept under the plots: the fits' heading, the fit editor, two rows of fits
+    ROOM_BELOW = 172          # window kept under the plots: the fits' heading, the fit editor, two rows of fits
     WINDOW_HEIGHTS = (300, 1400)  # the range a height fitted to the window is kept in
     HANDLE = 12               # the height handle under the plots, its margins included
     LOGGER_MIN = 220          # the step logger's height when the side column has no more room
@@ -797,7 +845,7 @@ class SpecimenView:
 
     def _on_logger_room(self, event):
         """The side column's room under the logger's top: the logger takes it (down to the window's edge)."""
-        height = int(max(self.LOGGER_MIN, event.new - 26))
+        height = int(max(self.LOGGER_MIN, event.new - 12))
         if height != self.logger.height and (abs(height - (self.logger.height or 0)) >= self.ROOM_SLACK
                                              or height == self.LOGGER_MIN):
             self.logger.height = height
@@ -851,6 +899,11 @@ class SpecimenView:
         if click["button"] == "right":
             self.s.toggle_step(row)
             return
+        if click["button"] == "double":
+            # as a click on a plot: the selected fit's nearest bound, or one end of a new fit
+            self.select_step(row)
+            self._pick(row)
+            return
         self.select_step(None if row == self.step else row)
 
     def select_step(self, i):
@@ -881,16 +934,19 @@ class SpecimenView:
         if self._pending_bound is None:
             self._pending_bound = row
             self.logger.marks = {"imin": row}
+            self.select_step(row)
             self.s.status = f"lower bound {self._labels()[row]}; now click the upper bound"
         else:
             lo, hi = sorted((self._pending_bound, row))
             self._pending_bound = None
             self.logger.marks = {}
+            self.select_step(None)
             if hi > lo:
                 comp = self.s.add_component(self.comp_name.value or self.s.next_fit_name(), lo, hi,
                                             self.fit_type_sel.value)
-                labels = self._labels()
-                self.s.status = f"fit {comp.name}: {labels[comp.imin]} – {labels[comp.imax]} · auto-saved"
+                self.s.status = self.s.fit_status(comp)
+            else:
+                self.s.status = "no fit made: the same step was clicked twice. Click a lower bound to start again"
 
     def _reset_pending(self, *events):
         """A new specimen: forget a half-built fit and the selected step."""
@@ -904,20 +960,26 @@ class SpecimenView:
     def _new_fit(self, event=None):
         """Create a fit at once and select it; clicks then move its bounds.
 
-        The fit takes the steps after the last existing fit (an analyst's next
-        component usually starts where the previous one ends), or all steps when
-        there is no fit yet or nothing is left above it.
+        With no fit selected, the fit is the one the editor shows: its name, type
+        and bounds. Otherwise it takes the steps after the last existing fit (an
+        analyst's next component usually starts where the previous one ends), or
+        all steps when nothing is left above it.
         """
         self._pending_bound = None
         self.logger.marks = {}
         labels = self._labels()
         lo, hi = 0, len(labels) - 1
+        name = self.s.next_fit_name()
         comps = self.s.components()
-        if comps and max(c.imax for c in comps) < hi:
+        if self.s.current is None:
+            name = self.comp_name.value.strip() or name
+            if isinstance(self.tmin_sel.value, int) and isinstance(self.tmax_sel.value, int):
+                lo, hi = sorted((self.tmin_sel.value, self.tmax_sel.value))
+        elif max(c.imax for c in comps) < hi:
             lo = max(c.imax for c in comps)
-        comp = self.s.add_component(self.s.next_fit_name(), lo, hi, self.fit_type_sel.value)
-        self.s.status = (f"fit {comp.name}: {labels[comp.imin]} – {labels[comp.imax]}. "
-                         "Click a point on a plot to move the nearest bound.")
+        comp = self.s.add_component(name, lo, hi, self.fit_type_sel.value)
+        self.s.status = (f"{self.s.fit_status(comp)}. Click a point on a plot, or double-click a step, to move "
+                         "the nearest bound.")
 
     def _on_bound_widget(self, event):
         if self._syncing or self.s.current is None:
@@ -931,12 +993,22 @@ class SpecimenView:
             self.s.update_component(self.s.current, fit_type=event.new)
 
     def _on_name_widget(self, event):
-        if not self._syncing and self.s.current is not None and event.new.strip():
-            # Enter in a TextInput reaches Panel (1.9) as a value change plus an
-            # enter-pressed event, and it runs the pair outside the document lock;
-            # a next-tick callback holds the lock again when the redraw touches the plots.
-            cur, name = self.s.current, event.new.strip()
-            next_tick(lambda: self.s.rename_component(cur, name))
+        if self._syncing or self.s.current is None:
+            return
+        # Enter in a TextInput reaches Panel (1.9) as a value change plus an
+        # enter-pressed event, and it runs the pair outside the document lock;
+        # a next-tick callback holds the lock again when the redraw touches the plots.
+        cur, name = self.s.current, event.new.strip()
+
+        def rename():
+            # a name refused (taken, or left empty) goes back to the fit's own
+            if not (name and self.s.rename_component(cur, name)) and self.comp_name.value != cur.name:
+                self._syncing = True
+                try:
+                    self.comp_name.value = cur.name
+                finally:
+                    self._syncing = False
+        next_tick(rename)
 
     def _on_color_widget(self, event):
         if not self._syncing and self.s.current is not None and event.new:
@@ -984,7 +1056,7 @@ class SpecimenView:
             comp = comps[event.new[0]]
             # Tabulator selection events arrive outside the Bokeh document lock;
             # the redraw touches Bokeh models, so run it on the next tick.
-            next_tick(lambda: setattr(self.s, "current", comp))
+            next_tick(lambda: self.s.param.update(current=comp, status=self.s.fit_status(comp)))
 
     # --- drawing --------------------------------------------------------------
     def _state(self) -> tuple:
@@ -1025,13 +1097,17 @@ class SpecimenView:
                 self.tmin_sel.value, self.tmax_sel.value = cur.imin, cur.imax
                 self.color_pick.value = s.color_of(cur.name)
             else:
-                # no fit selected (none yet, or the last one deleted): the editor offers the next new one
+                # no fit selected (none yet, or the last one deleted): the editor offers the next new one, over
+                # every step to begin with (New fit takes what it shows)
                 self.comp_name.value = s.next_fit_name()
-                if self.tmin_sel.value not in options.values():
+                fresh = self._editor_for != (s.specimen, None)
+                if fresh or self.tmin_sel.value not in options.values():
                     self.tmin_sel.value = 0
-                if self.tmax_sel.value not in options.values():
+                if fresh or self.tmax_sel.value not in options.values():
                     self.tmax_sel.value = last
+            self._editor_for = (s.specimen, None if cur is None else cur.key())
             self.color_pick.disabled = cur is None
+            self.del_btn.disabled = cur is None
         finally:
             self._syncing = False
 
@@ -1141,41 +1217,36 @@ class SpecimenView:
     # --- layout -----------------------------------------------------------------
     def sidebar(self):
         # compact above the step logger, which takes the rest of the window's height
-        projection = pn.Row(pn.pane.HTML(f'<span style="{SECTION_STYLE}">Zijderveld x axis</span>',
-                                         margin=(12, 8, 0, 0), stylesheets=[shell.FIT_CONTENT]),
-                            self.proj_sel, margin=0)
+        def beside(text, *widgets):
+            return pn.Row(pn.pane.HTML(f'<span style="{SECTION_STYLE}">{text}</span>', margin=(12, 8, 0, 0),
+                                       stylesheets=[shell.FIT_CONTENT]), *widgets, margin=0)
+        projection = beside("Zijderveld x axis", self.proj_sel)
+        labels = beside("Step labels", self.label_sel)
         return pn.Column(
             pn.Row(self.specimen_sel, self.prev_btn, self.next_btn, sizing_mode="stretch_width", margin=0),
             self.info,
             section("Sample orientation"), self.orientation,
-            section("Coordinates"), self.coord_sel, projection,
-            section("Steps · click = select, right-click = good/bad"),
+            section("Coordinates"), self.coord_sel, projection, labels,
+            section("Steps"),
+            pn.pane.HTML(f'<div style="{MUTED_STYLE};font-size:0.78rem;white-space:nowrap">click: select · '
+                         'double-click: bound · right-click: good/bad</div>', margin=(0, 5, 2, 5)),
             self.logger_room, self.logger,
         )
 
     def main(self):
-        # no line of instructions above the plots (a laptop's window has no height to spare):
-        # how to rearrange them is the tooltip beside Reset layout, in the fits' heading,
-        # with the step-label density (a setting of the plots, not of the data)
-        labels_note = heading_item(f'<span style="{MUTED_STYLE}">step labels</span>')
-        layout_help = heading_item(
-            f'<span style="{MUTED_STYLE};cursor:help" title="Drag a plot by its ⠿ grip (top left) onto another plot. Dropping it in '
-            'the middle swaps the two plots; dropping it at an edge places the plot on that side. Drag the gaps '
-            'between panels to resize them, and drag the bar below the plots to change their height. The layout '
-            'is saved.">arrange the plots ⓘ</span>')
         return pn.Column(
             self.room,
             self.canvas,
             self.plot_size,
-            # left margin as the table below: the heading lines up with what it labels
-            # rows that wrap in a narrow pane instead of running past its edge
-            pn.FlexBox(self.hint, pn.FlexBox(labels_note, self.label_sel, layout_help, self.reset_layout_btn,
-                                             flex_wrap="nowrap", align_items="center", margin=0,
-                                             stylesheets=[shell.FIT_CONTENT]),
-                       justify_content="space-between", align_items="center", margin=(2, 0, 2, 5),
-                       sizing_mode="stretch_width", styles={"min-height": f"{HEADING_ROW_HEIGHT}px"}),
+            # the fits' heading and actions (left margin as the table below: the heading lines up with what it
+            # labels), then the selected fit's editor; rows that wrap in a narrow pane
+            pn.FlexBox(pn.FlexBox(self.hint, self.add_btn, self.del_btn, self.undo_btn, align_items="center",
+                                  flex_wrap="nowrap", margin=0, stylesheets=[shell.FIT_CONTENT]),
+                       self.reset_layout_btn, justify_content="space-between", align_items="center",
+                       margin=(2, 0, 0, 5), sizing_mode="stretch_width",
+                       styles={"min-height": f"{HEADING_ROW_HEIGHT}px"}),
             pn.FlexBox(self.comp_name, self.color_pick, self.fit_type_sel, self.tmin_sel, self.tmax_sel,
-                       self.add_btn, self.del_btn, self.undo_btn),
+                       align_items="center", margin=(0, 0, 2, 0), sizing_mode="stretch_width"),
             # above the table, which keeps its height: in view with the fit it is about
             self.repeat_note,
             self.comp_table,
@@ -1210,8 +1281,9 @@ class MeansView(LazyView):
                                                 value="fisher", button_type="primary", button_style="outline",
                                                 stylesheets=[BUTTON_GROUP_CSS])
         self.plot = DirectionsPlot("Directions")
+        # wider than the room beside the net, it scrolls sideways rather than losing its last columns
         self.stats = pn.pane.DataFrame(pd.DataFrame(), index=False, sizing_mode="stretch_width", na_rep="–",
-                                       stylesheets=[STATS_TABLE_CSS])
+                                       stylesheets=[STATS_TABLE_CSS, ":host { overflow-x: auto; }"])
         self.stats_note = pn.pane.HTML("", sizing_mode="stretch_width", margin=(2, 5))
         self.download = pn.widgets.FileDownload(callback=self._figure_bytes, filename="directions.pdf",
                                                 label="Download figure (PDF)", button_type="primary", width=220)
@@ -1617,6 +1689,7 @@ class MeansView(LazyView):
     def _goto(self, event=None):
         rec = self._selected_record()
         if rec is None:
+            self.s.status = "Select a row of the list in the side column first"
             return
         specimen = rec.get("specimen") or (rec.get("_specimens", "").split(":") or [None])[0]
         if specimen in self.s.data.specimens:
@@ -1630,6 +1703,8 @@ class MeansView(LazyView):
         rec = self._selected_record()
         if rec is not None and rec.get("_comp") is not None:
             self.s.toggle_component_quality(rec["_comp"])
+        else:
+            self.s.status = "Select a fit in the list in the side column first"
 
     def _figure_bytes(self):
         dirs, planes, means, _, _, vectors = self._collect()
@@ -1654,8 +1729,10 @@ class MeansView(LazyView):
     def panel(self):
         # min-width 0: the tab is otherwise held as wide as the plot and its numbers side by side, and they
         # never wrap
-        return pn.Column(plot_and_numbers(plot_box(self.plot.fig, 460), section("Mean"), self.stats, self.stats_note,
-                                          self.download), self.code.panel(), styles={"min-width": "0"})
+        box = plot_box(self.plot.fig, 460)
+        return pn.Column(window_plot(box, self.plot.set_size),
+                         plot_and_numbers(box, section("Mean"), self.stats, self.stats_note, self.download),
+                         self.code.panel(), styles={"min-width": "0"})
 
 
 # ===========================================================================
@@ -1862,8 +1939,10 @@ class PolesView(LazyView):
         else:
             level = self.level.value
             placed = means.dropna(subset=["vgp_lat", "vgp_lon"]) if len(means) and "vgp_lat" in means.columns else means
-            if not len(means):
-                why = f"No {level} means of component {self.comp.value or '–'}: a pole needs fits of it at two or more {level}s."
+            if not self.comp.value:
+                why = f"No fits yet: a pole needs fits of one component at two or more {level}s."
+            elif not len(means):
+                why = f"No {level} means of component {self.comp.value}: a pole needs fits of it at two or more {level}s."
             elif len(placed) < len(means) and len(placed) < 2:
                 why = (f"{len(placed)} of {len(means)} {level} means have a VGP: a pole needs two or more, and a VGP "
                        "needs the site's latitude and longitude (sites.txt lat, lon).")
@@ -1953,7 +2032,10 @@ class PolesView(LazyView):
                          self.table)
 
     def panel(self):
-        return pn.Column(plot_and_numbers(plot_box(self.plot.fig, 460), self.pole, self.notes, self.download),
+        box = plot_box(self.plot.fig, 460)
+        # (the globe's legend wants 460 px)
+        return pn.Column(window_plot(box, self.plot.set_size, least=460),
+                         plot_and_numbers(box, self.pole, self.notes, self.download),
                          self.code.panel(), styles={"min-width": "0"})
 
 
@@ -1982,11 +2064,14 @@ class InterpretationsView(LazyView):
                                               ".tabulator-footer .tabulator-footer-contents "
                                               "{ justify-content: flex-start !important; } "
                                               ".tabulator-footer .tabulator-paginator { text-align: left !important; }"])
-        self.goto_btn = pn.widgets.Button(name="Go to specimen", button_type="primary", width=140)
-        self.delete_btn = pn.widgets.Button(name="Delete selected", button_type="danger", width=140)
-        self.flag_btn = pn.widgets.Button(name="Toggle good/bad", button_type="warning", width=140)
-        self.copy_site_btn = pn.widgets.Button(name="Copy current fit to site", width=180)
-        self.copy_all_btn = pn.widgets.Button(name="Copy current fit to all specimens", width=240)
+        # (widths that keep the row, Undo included, on one line in a laptop's window)
+        self.goto_btn = pn.widgets.Button(name="Go to specimen", button_type="primary", width=130,
+                                          description="the first checked fit, or the row last clicked")
+        self.delete_btn = pn.widgets.Button(name="Delete checked", button_type="danger", width=130)
+        self.flag_btn = pn.widgets.Button(name="Toggle good/bad", button_type="warning", width=130,
+                                          description="flag each checked fit bad if it is good, good if it is bad")
+        self.copy_site_btn = pn.widgets.Button(name="Copy current fit to site", width=175)
+        self.copy_all_btn = pn.widgets.Button(name="Copy current fit to all specimens", width=235)
         self.undo_btn = undo_button(session)
         self.goto_btn.on_click(self._goto)
         self.delete_btn.on_click(lambda e: self._confirmed(self.delete_btn, self._delete, len(self._selected()), "delete"))
@@ -2530,7 +2615,7 @@ class ExportView:
             return
         items = "".join(
             f"<li>{html.escape(c.specimen)} <b>{html.escape(c.name)}</b>: "
-            + "; ".join(f"{html.escape(label)} at steps {', '.join(str(i) for i in where)}" for label, where in r)
+            + "; ".join(f"{html.escape(label)} ({_steps_text(where)})" for label, where in r)
             + "</li>" for c, r in found[:limit])
         more = f"<li>… and {len(found) - limit} more</li>" if len(found) > limit else ""
         self.repeats.object = (f'<div style="color:#b45309;font-size:0.88rem;margin:4px 0"><b>{len(found):,} fit'

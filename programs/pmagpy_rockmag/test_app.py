@@ -477,9 +477,9 @@ class TestHysteresisView:
         assert "· M<sub>s</sub> from the linear high-field fit" in view.quality.object
         # which fit gave Ms, and both estimates
         assert r["hf_fit"] == "linear" and r["Ms_linear"] == r["Ms"] and np.isfinite(r["Ms_nonlinear"])
-        assert "<b>M<sub>s</sub>, linear high-field fit (reported)</b>" in view.result.object
-        assert "M<sub>s</sub>, approach-to-saturation fit</td>" in view.result.object and "(95%: " in view.result.object
-        assert "M<sub>s</sub> reported from the linear high-field fit (the loop is saturated)" in view.result.object
+        assert "<b>M<sub>s</sub>, linear high-field fit (reported)</b>" in view.quality.object
+        assert "M<sub>s</sub>, approach-to-saturation fit<br>" in view.quality.object and "(95%: " in view.quality.object
+        assert "M<sub>s</sub> reported from the linear high-field fit (the loop is saturated)" in view.quality.object
         assert view.figure is r["plot"] and view.plot.object is view.figure
         lines = after_preamble(view.code.text)
         assert lines == [f"experiment = rmag.experiment_selection(measurements, '{ECMB_LOOP}')",
@@ -507,6 +507,11 @@ class TestHysteresisView:
         assert row["Ms_nonlinear"] == pytest.approx(loop.results["Ms_nonlinear"])
         assert set(loops["Ms_fit"]) <= {"linear", "approach to sat.", ""}
         assert "Ms_fit=r['hf_fit']" in study.code.text and "Ms_nonlinear=r['Ms_nonlinear']" in study.code.text
+        # the Néel plot needs no Bcr: every loop is on it, and the script draws it with core's plot_neel
+        day_points = len(study.figure.select_one({"name": "day_points"}).data_source.data["x"])
+        study.plot_kind.value = "neel"
+        assert len(study.figure.select_one({"name": "day_points"}).data_source.data["x"]) == len(loops) > day_points
+        assert "rmag.plot_neel(neel['Mr'], neel['Ms'], neel['Bc'])" in study.code.text
 
     def test_the_controls_are_the_functions_arguments(self, ecmb):
         view = HysteresisView(ecmb)
@@ -522,8 +527,8 @@ class TestHysteresisView:
         assert view.results["Bc"] == pytest.approx(legacy_bc, rel=0.05)     # the centering protocols agree here
         # forced, the approach-to-saturation fit gives Ms and the linear one is kept beside it
         assert view.results["hf_fit"] == "inverse_field" and view.results["Ms_nonlinear"] == view.results["Ms"]
-        assert "<b>M<sub>s</sub>, approach-to-saturation fit (reported)</b>" in view.result.object
-        assert "from 70% of the peak field" in view.result.object
+        assert "<b>M<sub>s</sub>, approach-to-saturation fit (reported)</b>" in view.quality.object
+        assert "from 70% of the peak field" in view.quality.object
         view.set_parameters(centering_protocol="legacy", NL_fit=False, fit_linear_loop=False)
         assert view.code.text.splitlines()[-3].endswith("'NED1-5c')")
 
@@ -719,7 +724,7 @@ class TestUnmixingView:
         monkeypatch.setattr(rockmag, "unmix_coercivity", fail)
         view = UnmixingView(backfield_curve())
         assert view.result is None and "The fit failed: no convergence" in view.table.object
-        assert view.code.text.split("experiment, Bcr = rmag.process_backfield_data(")[-1].splitlines()[-1] == ")"
+        assert view.code.text.splitlines()[-1] == "x, M = experiment['log_dc_field'], experiment['magn_mass_shift']"
 
 
 FORC = os.path.join(REPO, "data_files", "3_0", "FORC_example")
@@ -1094,10 +1099,11 @@ class TestApp:
 
     def test_the_body_has_the_index_and_the_views(self, session):
         body = app.build_body(session)
-        assert list(body.views) == ["mpms_dc", "mpms_ac", "chi_t", "curie", "hys", "bcr", "unmix", "forc",
-                                    "curves", "verwey", "goethite", "hys_study", "irm"]
+        assert list(body.views) == ["mpms_dc", "mpms_ac", "thermo", "hysteresis", "backfield", "forc",
+                                    "curves", "verwey", "goethite", "chi_t", "curie", "hys", "hys_study", "bcr",
+                                    "unmix", "irm"]
         assert [name for name, _ in zip(body.tabs._names, body.tabs)] == [
-            "MPMS DC", "AC susceptibility", "Thermomagnetic", "Curie", "Hysteresis", "Backfield · IRM", "Unmixing", "FORC"]
+            "MPMS DC", "AC susceptibility", "Thermomagnetic", "Hysteresis", "Backfield · IRM", "FORC"]
         assert body.views["verwey"].specimen.value == body.views["curves"].specimen.value
         # the tabs of experiments the data does not have are greyed out
         present = app.present_types(session)

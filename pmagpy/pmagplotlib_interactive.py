@@ -40,9 +40,9 @@ import pandas as pd
 try:
     from bokeh import layouts
     from bokeh.events import Reset, Tap
-    from bokeh.models import (BasicTickFormatter, BoxAnnotation, BoxZoomTool, ColumnDataSource, CustomJS, FactorRange, HoverTool, Label,
-                              LabelSet, Legend, LegendItem, LogTicker, LogTickFormatter, NoOverlap, PanTool, ResetTool, SaveTool, Span,
-                              TapTool, Whisker, WheelZoomTool)
+    from bokeh.models import (BasicTickFormatter, BoxAnnotation, BoxZoomTool, ColumnDataSource, CustomJS, FactorRange, FixedTicker,
+                              HoverTool, Label, LabelSet, Legend, LegendItem, LogTicker, LogTickFormatter, NoOverlap,
+                              NumeralTickFormatter, PanTool, ResetTool, SaveTool, Span, TapTool, Whisker, WheelZoomTool)
     from bokeh.plotting import figure
 except ImportError as err:
     raise ImportError("bokeh is required for interactive plotting. Install it with: pip install bokeh") from err
@@ -196,7 +196,9 @@ def fit_line_segment(fit, steps: pd.DataFrame, coord: int,
     """End points of a best-fit line (a fit dict, see the module's docstring) on a Zijderveld diagram.
 
     The line lies where ``pmag.fit_line_position`` puts it and spans the
-    fitted steps projected onto it (with the origin, for a line with the origin).
+    fitted steps projected onto it, and the origin too for a line with the
+    origin and for an anchored line (which is drawn from the origin out to
+    its steps).
 
     Returns:
         DataFrame with two rows (x, y_h, y_v) or None for plane fits. The
@@ -215,7 +217,7 @@ def fit_line_segment(fit, steps: pd.DataFrame, coord: int,
     centre, direction, along = pmag.fit_line_position(cartesian(fitted, coord, rotation_dec=rotation_dec),
                                                       fit_value(fit, "dir_dec") - rotation_dec,
                                                       fit_value(fit, "dir_inc"), fit_type)
-    if fit_type == "DE-BFL-O":
+    if fit_type in ("DE-BFL-O", "DE-BFL-A"):
         along = np.append(along, -centre @ direction)
     ends = centre + np.outer([along.min(), along.max()], direction)
     return pd.DataFrame({"x": ends[:, 0], "y_h": -ends[:, 1], "y_v": -ends[:, 2]})
@@ -276,16 +278,17 @@ def _net(fig, labels=("N", "E", "S", "W"), label_size="9pt"):
 
 
 def declutter_labels(x, y, labels, min_sep: float = 0.035):
-    """Keep step labels that are at least ``min_sep`` of the plot extent apart (first and last always)."""
+    """Keep step labels that are at least ``min_sep`` of the plot extent apart (first and last always, and
+    the others kept clear of them too)."""
     x, y = np.asarray(x, float), np.asarray(y, float)
     if len(x) == 0:
         return labels
     extent = max(np.ptp(x), np.ptp(y), 1e-9)
-    out, placed = [], []
+    ends = {0, len(x) - 1}
+    out, placed = [], [(x[i], y[i]) for i in sorted(ends)]
     for i, (xi, yi, lab) in enumerate(zip(x, y, labels)):
-        keep = i in (0, len(x) - 1) or not placed or \
-            min(np.hypot(xi - px, yi - py) for px, py in placed) >= min_sep * extent
-        if keep:
+        keep = i in ends or min(np.hypot(xi - px, yi - py) for px, py in placed) >= min_sep * extent
+        if keep and i not in ends:
             placed.append((xi, yi))
         out.append(lab if keep else "")
     return np.array(out, dtype=object)
@@ -380,26 +383,27 @@ def add_mark(fig, size=17, name="step_mark"):
 class ZijderveldPlot:
     """Orthogonal projection with box/tap selection of steps."""
 
-    # outer height = frame + legend strip + toolbar row + borders (measured in the browser).
+    # outer height = frame + legend strip + borders (measured in the browser); the toolbar
+    # is inside the frame, shown while the pointer is over the plot.
     # 430 keeps the whole Specimen pane — plots, fit controls and the first rows of the
     # fit table — above the fold of a standard laptop window (~800 px viewport).
     FRAME = 430
     TOP = 2              # min_border_top: the frame starts at the top of the canvas
-    CHROME = 70
+    CHROME = 34
     SIDE = 320           # width of the net / M/M₀ column plots
 
     def __init__(self, frame=FRAME):
         # a fixed square frame at the very top of the canvas; the outer width/height
         # are given explicitly so the layout reserves the right space. No title (the
-        # information line under the plots has it) and the toolbar *below* the
-        # frame next to the legend, so nothing sits above the diagram and no strip
-        # separates it from the side plots. drag = zoom box (as in the legacy GUI);
-        # tap picks a step; box-select stays in the toolbar.
+        # information line under the plots has it) and the toolbar inside the frame
+        # (on show while the pointer is over the plot), so nothing sits above the
+        # diagram and no strip separates it from the side plots. drag = zoom box (as
+        # in the legacy GUI); tap picks a step; box-select stays in the toolbar.
         self.fig = figure(frame_width=frame, frame_height=frame, width=frame + 16, height=frame + self.CHROME,
                           match_aspect=True, tools="box_zoom,box_select,tap,pan,wheel_zoom,reset,save",
                           active_drag="box_zoom", active_tap="tap", sizing_mode="fixed",
-                          min_border_left=8, min_border_right=8, min_border_top=self.TOP, toolbar_location="below",
-                          frame_align=False, name="zijderveld")
+                          min_border_left=8, min_border_right=8, min_border_top=self.TOP, toolbar_location="right",
+                          toolbar_inner=True, frame_align=False, name="zijderveld")
         self.frame = frame
         self._view_key = None
         # a change of the figure's tags makes the client run the plot's own reset
@@ -2648,6 +2652,11 @@ def day_figure(points: pd.DataFrame, selected: Optional[str] = None, width: int 
                  x_axis_label="Bcr/Bc", y_axis_label="Mr/Ms", tools="tap,pan,wheel_zoom,box_zoom,reset,save",
                  width=width, height=height)
     style_figure(fig)
+    # the ticks of rockmag.plot_day, as plain numbers
+    fig.xaxis.ticker = FixedTicker(ticks=[1, 2, 5, 10, 20, 50, 100])
+    fig.yaxis.ticker = FixedTicker(ticks=[0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1])
+    for axis in (fig.xaxis, fig.yaxis):
+        axis.formatter = NumeralTickFormatter(format="0.[00]")
     line = dict(line_color="#6b7280", line_width=0.8)
     for y in (0.05, 0.5):
         fig.add_layout(Span(location=y, dimension="width", **line))
@@ -2684,6 +2693,40 @@ def day_figure(points: pd.DataFrame, selected: Optional[str] = None, width: int 
     fig.legend.spacing = 0
     fig.legend.padding = 4
     bold_legend_swatches(fig, width=2)
+    return fig
+
+
+def neel_figure(points: pd.DataFrame, selected: Optional[str] = None, width: int = 520, height: int = 460):
+    """The squareness–coercivity (Néel) plot: Mr/Ms against Bc, as ``rockmag.plot_neel`` draws it.
+
+    Every loop with Mr/Ms and Bc is on it (no Bcr needed); a dashed line marks Mr/Ms = 0.5, the
+    value for non-interacting uniaxial single-domain grains. Tapping and ringing a point work as on
+    :func:`day_figure` (``fig.select_one('day_points')``, :func:`ring_day_point`).
+
+    Args:
+        points: one row per loop with ``label``, ``Bc_mT`` and ``Mr_Ms``.
+        selected: the label of the point to ring (the loop on show).
+    Returns:
+        A Bokeh figure.
+    """
+    data = points[["label", "Bc_mT", "Mr_Ms"]].dropna()
+    top = max(0.6, 1.1 * float(data["Mr_Ms"].max())) if len(data) else 0.6
+    right = 1.1 * float(data["Bc_mT"].max()) if len(data) else 50.0
+    fig = figure(title="Néel plot (squareness–coercivity)", x_range=(0, right), y_range=(0, top),
+                 x_axis_label="Bc (mT)", y_axis_label="Mr/Ms", tools="tap,pan,wheel_zoom,box_zoom,reset,save",
+                 width=width, height=height)
+    style_figure(fig)
+    fig.add_layout(Span(location=0.5, dimension="width", line_color="#6b7280", line_width=0.8, line_dash="dashed"))
+    fig.add_layout(Label(x=0, y=0.5, x_offset=6, y_offset=4, text="Mr/Ms = 0.5 (uniaxial SD)", text_font_size="9pt",
+                         text_color="#4b5563"))
+    src = ColumnDataSource(dict(x=data["Bc_mT"].to_numpy(float), y=data["Mr_Ms"].to_numpy(float),
+                                label=data["label"].astype(str).to_numpy()))
+    r = fig.scatter("x", "y", source=src, size=9, color=DAY_POINT_COLOR, line_color="#2b2b2b", name="day_points",
+                    nonselection_alpha=1.0, selection_line_color="#111111")
+    fig.add_tools(HoverTool(renderers=[r], tooltips=[("", "@label"), ("Bc", "@x{0.0} mT"), ("Mr/Ms", "@y{0.000}")]))
+    ring = ColumnDataSource(dict(x=[], y=[]), name="day_ring")
+    fig.scatter("x", "y", source=ring, marker="circle", size=18, fill_color=None, line_color="#111111", line_width=2)
+    ring_day_point(fig, selected)
     return fig
 
 

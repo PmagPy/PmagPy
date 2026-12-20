@@ -232,7 +232,7 @@ class Workspace:
         if body.side is not None:
             side = pn.Column(body.side, width=width, sizing_mode="stretch_height",
                              styles={"overflow-y": "auto", "overflow-x": "hidden",
-                                     "max-height": f"calc(100vh - {HEADER_HEIGHT}px)",
+                                     "max-height": f"calc(100vh - {HEADER_HEIGHT + 8}px)",
                                      "padding-right": "6px"})
             splitter = Splitter(width=handle_width, sizing_mode="stretch_height", panel_default=width,
                                 panel_min=min(Splitter.param.panel_min.default, width),

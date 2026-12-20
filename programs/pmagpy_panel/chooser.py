@@ -98,7 +98,12 @@ class DirectoryChooser:
 
         directory = getattr(session, "directory", "") or ""
         self.summary = pn.pane.HTML("", sizing_mode="stretch_width")
-        self.change_btn = pn.widgets.Button(name="Change data…", button_type="primary", width=140)
+        # on the side column's "Data" heading line, as small as the heading: the column's height belongs to what
+        # follows it (the step list, in Directions)
+        self.change_btn = pn.widgets.Button(name="Change data…", button_type="primary", width=120, height=26,
+                                            margin=(0, 5), align="center",
+                                            stylesheets=[".bk-btn { height: 26px !important; min-height: 0 !important; "
+                                                         "padding: 0 10px !important; }"])
         # a working copy whose study has changed since: say so, and offer to start afresh (the copy is kept)
         self.stale = pn.pane.HTML("", sizing_mode="stretch_width", visible=False)
         self.fresh_btn = pn.widgets.Button(name="Start a fresh copy", button_type="warning", width=180, visible=False)
@@ -164,8 +169,9 @@ class DirectoryChooser:
         self.stale.visible = bool(note)
         self.fresh_btn.visible = bool(stale) and datasets.can_start_fresh(directory)
         self.bring_btn.visible = bool(earlier)
-        self.summary.object = kpi([f"<b>{name}</b>", f'<span style="{MUTED_STYLE}">{self._count(self.s)}</span>',
-                                   where])
+        # the folder on a line of its own, cut short rather than wrapped (the whole path is its tooltip)
+        self.summary.object = kpi([f"<b>{name}</b>", f'<span style="{MUTED_STYLE}">{self._count(self.s)}</span>']) + (
+            f'<div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{where}</div>' if where else "")
         self.recent.options = {shorten(d, 70): d for d in self.recent_directories()}
         self.path.value = source
 
@@ -307,9 +313,9 @@ class DirectoryChooser:
 
     # ----- layout -----------------------------------------------------------
     def sidebar(self) -> pn.Column:
-        return pn.Column(pn.pane.HTML(f'<div style="{SECTION_STYLE}">Data</div>'),
-                         # the button goes under the study's name when the column is too narrow for both
-                         pn.FlexBox(self.summary, self.change_btn, align_items="center"), self.stale, self.fresh_btn, self.bring_btn,
+        return pn.Column(pn.Row(pn.pane.HTML(f'<div style="{SECTION_STYLE}">Data</div>', align="center"),
+                                pn.layout.HSpacer(), self.change_btn, sizing_mode="stretch_width", margin=(4, 0, 0, 0)),
+                         self.summary, self.stale, self.fresh_btn, self.bring_btn,
                          sizing_mode="stretch_width")
 
     @staticmethod

@@ -31,6 +31,13 @@ _TABLE_STYLE = ("border-collapse:collapse;font-size:0.8rem;width:100%;"
                 "font-variant-numeric:tabular-nums")
 _CELL_STYLE = "padding:1px 6px;border-bottom:1px solid #e5e7eb;text-align:left;vertical-align:top"
 _NOTICE_STYLES = {"border-left": "4px solid #e9a800", "background": "rgba(233, 168, 0, 0.08)", "padding": "4px 8px"}
+# a notice folded to its title line (StoredDifferences.folded), in the notices' colours
+NOTICE_FOLD_CSS = """
+:host(.card) { border:0; border-left:4px solid #e9a800; border-radius:0; background:rgba(233, 168, 0, 0.08);
+    padding-bottom:2px }
+.card-header { padding:4px 8px }
+.card-header h3, .card-title { font-size:0.9rem; font-weight:600 }
+"""
 
 
 def rows_table(rows: pd.DataFrame, columns: dict, limit: int = SHOWN_ROWS) -> str:
@@ -150,6 +157,7 @@ class StoredDifferences:
         self.layout = pn.Column(self.text, pn.Row(self.stored_btn, self.recomputed_btn, self.details_btn),
                                 self.table, visible=False, sizing_mode="stretch_width", margin=(5, 5),
                                 styles=_NOTICE_STYLES)
+        self._card = None
 
     def _apply(self, use_recomputed: bool) -> None:
         # a button's callback runs without the document lock, and the choice redraws the figures
@@ -166,13 +174,12 @@ class StoredDifferences:
             rows = self._rows()
         except Exception:                  # no study open
             rows = pd.DataFrame()
+        if rows is not None and len(rows) and "edited" in rows.columns:
+            rows = rows[~rows["edited"].astype(bool)]
         if rows is None or len(rows) == 0:
             self.layout.visible = False
-            return
-        if "edited" in rows.columns:
-            rows = rows[~rows["edited"].astype(bool)]
-        if len(rows) == 0:
-            self.layout.visible = False
+            if self._card is not None:
+                self._card.visible = False
             return
         n = len(rows)
         stored = int(rows["use_stored"].astype(bool).sum())
@@ -190,6 +197,18 @@ class StoredDifferences:
             self.table.object = rows_table(shown, self.columns, limit=500)
         self.table.visible = bool(self.details_btn.value)
         self.layout.visible = True
+        if self._card is not None:
+            self._card.param.update(visible=True, title=f"{n} imported {self.what} differ from specimens.txt; {state}")
 
     def panel(self):
         return self.layout
+
+    def folded(self) -> pn.Card:
+        """The notice folded to one line that says how many differ and which values are used; opened, the
+        whole notice with its choice. It takes a line above an application's tabs, not a fifth of the window."""
+        if self._card is None:
+            from pmagpy_panel.widgets import FOLD_CSS
+            self._card = pn.Card(self.layout, title="", collapsed=True, visible=False, sizing_mode="stretch_width",
+                                 margin=(2, 5, 4, 5), stylesheets=[FOLD_CSS, NOTICE_FOLD_CSS])
+            self._update()
+        return self._card

@@ -11,9 +11,11 @@ notebook — straight from a measurements DataFrame::
 """
 from __future__ import annotations
 
+import html
 import importlib.util
 import os
 import sys
+import traceback
 import warnings
 from typing import Optional
 
@@ -46,6 +48,8 @@ MPMS_DC_SERIES = (("fc_data", "FC"), ("zfc_data", "ZFC"), ("rtsirm_cool_data", "
 
 #: what a view keeps of the window under its plots: the save button and "Show code"
 ROOM_BELOW = 100
+#: a choice of plot above a plot (Day or Néel)
+PLOT_CHOICE_HEIGHT = 40
 #: margins of a Bokeh or Matplotlib pane, left and right together
 PANE_MARGINS = 24
 
@@ -296,7 +300,7 @@ class VerweyView(FitsRoom):
         self.s = as_session(session)
         self.specimen = pn.widgets.Select(name="Specimen", options=[], width=320)
         self.method = pn.widgets.RadioButtonGroup(name="Curve", options={v: k for k, v in VERWEY_METHODS.items()},
-                                                  **CHOICE, margin=(24, 5, 0, 10))
+                                                  **CHOICE, width=140, sizing_mode="fixed", margin=(24, 5, 0, 10))
         # a specimen with two FC (or ZFC) curves: which one is fitted (hidden when there is one)
         self.run = pn.widgets.Select(name="Experiment", options=[], width=300, visible=False)
         self.background = pn.widgets.RangeSlider(name="Background fit range (K)", start=0, end=300, step=1,
@@ -576,8 +580,8 @@ class VerweyView(FitsRoom):
 
     # ----- layout -------------------------------------------------------------
     def panel(self) -> pn.Column:
-        return pn.Column(pn.FlexBox(self.specimen, self.method, self.run, self.reset_btn), self.left_out,
-                         pn.FlexBox(self.background, self.excluded, self.poly_deg),
+        return pn.Column(pn.FlexBox(self.specimen, self.method, self.run), self.left_out,
+                         pn.FlexBox(self.background, self.excluded, self.poly_deg, self.reset_btn),
                          self.result, self.room, self.plot, self.save.panel(),
                          pn.FlexBox(self.delta_temps, self.delta), self.delta_save.panel(), self.code.panel(),
                          sizing_mode="stretch_width")
@@ -715,6 +719,8 @@ class GoethiteView(FitsRoom):
 
 
 # ----------------------------------------------------------------------------- AC susceptibility
+ALL_FREQUENCIES = -1.0
+"""The frequency picker's "all" (a Select shows no label for a None value)."""
 class AcSusceptibilityView(FitsRoom):
     """In-phase and quadrature AC susceptibility against temperature: ``rockmag.plot_mpms_ac``.
 
@@ -725,12 +731,14 @@ class AcSusceptibilityView(FitsRoom):
     TYPE = "mpms_ac"
     PHASES = {"in phase": "in", "out of phase": "out", "both": "both"}
 
+
     def __init__(self, session):
         self.s = as_session(session)
         self.experiment = pn.widgets.Select(name="Experiment", options={}, width=420)
         self.phase = pn.widgets.RadioButtonGroup(name="Phase", options=self.PHASES, value="in", **CHOICE,
                                                  margin=(24, 5, 0, 10))
-        self.frequency = pn.widgets.Select(name="Frequency", options={"all": None}, value=None, width=140)
+        self.frequency = pn.widgets.Select(name="Frequency", options={"all": ALL_FREQUENCIES}, value=ALL_FREQUENCIES,
+                                           width=140)
         self.plot = pn.pane.Bokeh(sizing_mode="stretch_width", min_width=PLOT_MIN_WIDTH)
         self.code = code.CodePane()
         self.figure = None
@@ -761,9 +769,9 @@ class AcSusceptibilityView(FitsRoom):
             self.s.specimen = exps.loc[exps["experiment"] == exp, "specimen"].iloc[0]
             freqs = sorted(self.data()["meas_freq"].dropna().unique().tolist())
             before = self.frequency.value
-            self.frequency.options = {"all": None, **{f"{f:g} Hz": f for f in freqs}}
+            self.frequency.options = {"all": ALL_FREQUENCIES, **{f"{f:g} Hz": f for f in freqs}}
             if self.frequency.value not in freqs:
-                self.frequency.value = None
+                self.frequency.value = ALL_FREQUENCIES
             if self.frequency.value != before:
                 return                                                    # the change refreshed
         self.refresh()
@@ -787,8 +795,13 @@ class AcSusceptibilityView(FitsRoom):
             self.plot.object = None
             self.code.set(preamble(self.s))
             return
+        one_temperature = self.one_temperature(experiment)
+        self.frequency.visible = self.phase.visible = not one_temperature
+        if one_temperature:
+            self.frequency_plot(experiment)
+            return
         kwargs = dict(phase=self.phase.value, interactive=True, return_figure=True, show_plot=False)
-        if self.frequency.value is not None:
+        if self.frequency.value != ALL_FREQUENCIES:
             kwargs["frequency"] = self.frequency.value
         figure = rockmag.plot_mpms_ac(experiment, **kwargs)
         for fig in figure.children:
@@ -800,6 +813,31 @@ class AcSusceptibilityView(FitsRoom):
             code.call("rmag.plot_mpms_ac", code.Name("experiment"), **shown),
         ])
 
+    @staticmethod
+    def one_temperature(experiment) -> bool:
+        """Whether the frequencies were measured at one temperature (a dual-frequency bridge at room temperature):
+        such an experiment is drawn against frequency, not against temperature."""
+        temps = pd.to_numeric(experiment["meas_temp"], errors="coerce").dropna() if "meas_temp" in experiment else []
+        return len(temps) > 0 and float(temps.max() - temps.min()) < 1.0
+
+    def frequency_plot(self, experiment) -> None:
+        """The in-phase susceptibility against frequency, each measurement a point."""
+        column, _, unit = rockmag.mpms_susceptibility_column(experiment)
+        temp = float(pd.to_numeric(experiment["meas_temp"], errors="coerce").dropna().iloc[0])
+        title = f"{self.s.specimen} · in-phase χ at {temp:.0f} K"
+        y_label = f"χ ({unit})"
+        series = [dict(x=pd.to_numeric(experiment["meas_freq"], errors="coerce"),
+                       y=pd.to_numeric(experiment[column], errors="coerce"))]
+        self.show(pmagplotlib_i.series_figure(series, "Frequency (Hz)", y_label, title=title, x_log=True,
+                                              joined=False))
+        self.code.set(preamble(self.s, figures=True) + [
+            code.assign("experiment", code.call("rmag.experiment_selection", code.Name("measurements"),
+                                                self.experiment.value)),
+            f"series = [dict(x=experiment['meas_freq'], y=experiment['{column}'])]",
+            code.assign("fig", code.call("pmagplotlib_i.series_figure", code.Name("series"), "Frequency (Hz)", y_label,
+                                         title=title, x_log=True, joined=False)),
+            "show(fig)"])
+
     def panel(self) -> pn.Column:
         return pn.Column(pn.FlexBox(self.experiment, self.phase, self.frequency), self.room, self.plot,
                          self.code.panel(), sizing_mode="stretch_width")
@@ -808,7 +846,8 @@ class AcSusceptibilityView(FitsRoom):
 # ----------------------------------------------------------------------------- thermomagnetic curves
 THERMOMAG_TYPES = ("chi_t", "ms_t")
 """High-temperature runs that share the heating/cooling-branch preprocessing: χ(T) and in-field M(T)."""
-THERMOMAG_COLUMNS = ("susc_chi_mass", "susc_chi_volume", "susc_chi_qdr_mass", "magn_mass", "magn_volume", "magn_moment")
+THERMOMAG_COLUMNS = ("susc_chi_mass", "susc_chi_volume", "susc_chi_qdr_mass", "magn_mass", "magn_volume", "magn_moment",
+                     "magn_uncal")
 TEMP_UNITS = {"°C": "C", "K": "K"}
 
 
@@ -931,8 +970,8 @@ class ChiTView(ThermomagView):
 
     def __init__(self, session):
         super().__init__(session)
-        self.derivative = pn.widgets.Checkbox(name="derivative", value=True, margin=(28, 5, 0, 10))
-        self.inverse = pn.widgets.Checkbox(name="reciprocal", value=False, margin=(28, 5, 0, 10))
+        self.derivative = pn.widgets.Checkbox(name="derivative", value=True, width=100, margin=(28, 5, 0, 10))
+        self.inverse = pn.widgets.Checkbox(name="reciprocal", value=False, width=100, margin=(28, 5, 0, 10))
         self.plot = pn.pane.Bokeh(sizing_mode="stretch_width", min_width=PLOT_MIN_WIDTH)
         self.derivative.param.watch(self._changed, "value")
         self.inverse.param.watch(self._changed, "value")
@@ -976,6 +1015,11 @@ CURIE_DEFAULTS = {"susceptibility": ("inflection", "max_curvature", "inverse_sus
                   "magnetization": ("inflection", "max_curvature", "two_tangent", "landau")}
 """The function's own default method sets per data type; Ms² extrapolation is magnetization-only."""
 BRANCHES = ("heating", "cooling")
+CURIE_TABLE_WIDTH = 400
+"""The estimates table beside the Curie plot."""
+CURIE_SMOOTHING = 0
+"""The smoothing window (degrees) the Curie view starts with: none, the curve as measured; the analyst chooses to
+smooth (densely logged KLY runs need about 10 degrees before their derivative estimates mean anything)."""
 TRANSITION_TYPES = {"Curie": "Curie", "Néel": "Neel", "Morin": "Morin", "Verwey": "Verwey", "Besnus": "Besnus",
                     "Hopkinson": "Hopkinson", "Unblocking": "Unblocking", "Phase transition": "Phase Transition",
                     "Unknown": "Unknown"}
@@ -1230,10 +1274,6 @@ class CurieView(ThermomagView):
                 return protocol
         return None
 
-    def fit(self, figure, width: int, height: int) -> None:
-        """The panels one over the other, each at least 230 px tall (the pane scrolls below that)."""
-        fit_matplotlib(self.plot, figure, width, max(height, 230 * len(figure.axes)))
-
     @staticmethod
     def _panels(methods) -> int:
         return 1 + int(bool({"inflection", "max_curvature"} & set(methods))) + int("inverse_susceptibility" in methods)
@@ -1251,29 +1291,46 @@ class CurieView(ThermomagView):
                      "smoothing window beside the fitting windows above (about 10 degrees)")
 
     def _table_html(self) -> str:
+        """The estimates (a ⚠ where the function warns), the warnings, then what each method is, once."""
         unit = "°C" if self.temp_unit.value == "C" else "K"
-        rows = []
+        rows, warned, described = [], [], {}
         for r in self.estimates.itertuples():
             if np.isfinite(r.curie_temp):
                 value = f"{r.curie_temp:.1f}" + (f" ± {r.curie_temp_stderr:.1f}" if np.isfinite(r.curie_temp_stderr) else "")
             else:
                 value = "—"
-            rows.append(f"<tr><td>{r.branch}</td><td>{CURIE_METHODS.get(r.method, r.method)}</td>"
-                        f'<td style="text-align:right;font-variant-numeric:tabular-nums">{value}</td>'
-                        f'<td style="{MUTED_STYLE}">{r.notes}</td></tr>')
-        head = (f"<tr><th>branch</th><th>method</th><th style='text-align:right'>T<sub>C</sub> ({unit})</th>"
-                f"<th>note</th></tr>")
+            method = CURIE_METHODS.get(r.method, r.method)
+            warning = str(getattr(r, "warning", "") or "")
+            notes = str(r.notes or "")
+            described.setdefault(method, notes[len(warning):].lstrip(". ") if warning and notes.startswith(warning)
+                                 else notes)
+            flag = ""
+            if warning:
+                warned.append(f"<li>{r.branch}, {html.escape(method)}: {html.escape(warning)}</li>")
+                flag = f'<span title="{html.escape(warning)}" style="color:#b45309">⚠</span>'
+            rows.append(f"<tr><td>{r.branch}</td><td>{html.escape(method)}</td>"
+                        f'<td style="text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap">{value}</td>'
+                        f"<td>{flag}</td></tr>")
+        head = f"<tr><th>branch</th><th>method</th><th style='text-align:right'>T<sub>C</sub> ({unit})</th><th></th></tr>"
+        small = f"{MUTED_STYLE};font-size:12px;margin:4px 0 0 0;padding-left:16px"
+        warnings_html = f'<ul style="{small}">{"".join(warned)}</ul>' if warned else ""
+        methods_html = "".join(f"<div><b>{html.escape(m)}</b>: {html.escape(d)}</div>" for m, d in described.items() if d)
         return ('<table style="border-collapse:collapse;font-size:13px;margin:6px 0">'
                 '<style>.curie td,.curie th{padding:3px 12px 3px 0;vertical-align:top;border-bottom:1px solid #eee}</style>'
-                f'<tbody class="curie">{head}{"".join(rows)}</tbody></table>' + self._smoothing_note())
+                f'<tbody class="curie">{head}{"".join(rows)}</tbody></table>' + warnings_html + self._smoothing_note()
+                + f'<div style="{MUTED_STYLE};font-size:12px;margin-top:8px">{methods_html}</div>')
+
+    def fit(self, figure, width: int, height: int) -> None:
+        """The panels one over the other beside the table, each at least 230 px tall (the pane scrolls below that)."""
+        fit_matplotlib(self.plot, figure, max(360, width - CURIE_TABLE_WIDTH - 20), max(height, 230 * len(figure.axes)))
 
     def panel(self) -> pn.Column:
         label = lambda text: pn.pane.HTML(f'<div style="{SECTION_STYLE}">{text}</div>', width=80, margin=(12, 0, 0, 0))
+        side = pn.Column(self.table, self.chosen, self.transition, self.save.panel(), self.saved,
+                         width=CURIE_TABLE_WIDTH, margin=(0, 0, 0, 10))
         return pn.Column(self.controls(), pn.FlexBox(label("Methods"), self.methods), pn.FlexBox(label("Branches"), self.branches),
                          pn.FlexBox(label("Windows"), self.smooth_window, *self.windows.values(), self.min_chi),
-                         self.table, self.room, self.plot, pn.Row(self.chosen, self.transition, self.save.panel(),
-                                                                  align="end"), self.saved,
-                         self.code.panel(),
+                         self.room, pn.Row(self.plot, side), self.code.panel(),
                          sizing_mode="stretch_width")
 
 
@@ -1337,6 +1394,100 @@ class Stepper:
 
     def buttons(self) -> list:
         return [self.prev_btn, self.next_btn]
+
+
+class FailedView:
+    """What stands in for a view that could not be built: the error, in its place, and the rest of the page working."""
+
+    def __init__(self, label: str, exc: BaseException):
+        self.label, self.exc = label, exc
+        traceback.print_exception(type(exc), exc, exc.__traceback__)     # the whole story on the server's console
+        self.views = {}
+
+    def panel(self) -> pn.pane.HTML:
+        return pn.pane.HTML(f'<div style="color:#b91c1c;margin:12px 10px">The {html.escape(self.label)} view could '
+                            f'not be built for this study: {html.escape(type(self.exc).__name__)}: '
+                            f'{html.escape(str(self.exc))}</div>', sizing_mode="stretch_width")
+
+
+def build_view(label: str, make):
+    """``make()``, or a :class:`FailedView` saying why it failed: one view's error does not take the page down."""
+    try:
+        return make()
+    except Exception as exc:                          # any failure is shown in the view's place and logged in full
+        return FailedView(label, exc)
+
+
+class ChoiceTab:
+    """A tab for one kind of experiment: its curves and the analyses of them, chosen in a bar above the plots.
+
+    Subclasses list ``CHOICES`` (key, label) and make the views; :meth:`available` says which of them the data
+    has, and the bar offers those only (none when there is one). The ← → keys step the experiments of the view on
+    show when it has a :class:`Stepper`.
+    """
+
+    CHOICES: tuple = ()
+
+    def __init__(self, session, views: dict):
+        self.s = as_session(session)
+        self.views = views
+        self.panels = {}
+        for key, label in self.CHOICES:
+            try:
+                self.panels[key] = views[key].panel()
+            except Exception as exc:                  # shown in the view's place, logged in full
+                views[key] = FailedView(label, exc)
+                self.panels[key] = views[key].panel()
+        first = self.CHOICES[0][0]
+        self.choice = pn.widgets.RadioButtonGroup(options={label: key for key, label in self.CHOICES}, value=first,
+                                                  margin=(6, 10, 4, 10), sizing_mode="fixed", **CHOICE)
+        self.area = pn.Column(self.panels[first], sizing_mode="stretch_width", margin=0)
+        self.hotkeys = Hotkeys(self._on_key, keys=["ArrowLeft", "ArrowRight"])
+        self.choice.param.watch(self._on_choice, "value")
+        self.s.param.watch(lambda e: self.follow_data(), "directory")
+        self.follow_data()
+
+    @property
+    def stepper(self) -> Optional[Stepper]:
+        return getattr(self.views[self.choice.value], "stepper", None)
+
+    def _on_key(self, key: str) -> None:
+        if self.stepper is not None:
+            self.stepper.on_key(key)
+
+    def available(self) -> list:
+        """The keys of the views the data has something for, in the bar's order."""
+        return [key for key, _ in self.CHOICES]
+
+    def follow_data(self) -> None:
+        keys = self.available() or [self.CHOICES[0][0]]
+        self.choice.options = {label: key for key, label in self.CHOICES if key in keys}
+        self.choice.visible = len(keys) > 1
+        if self.choice.value not in keys:
+            self.choice.value = keys[0]
+
+    def _on_choice(self, event) -> None:
+        with LayoutHold.batch():
+            self.shown(event.old, event.new)
+            self.area.objects = [self.panels[event.new]]
+
+    def shown(self, old: str, new: str) -> None:
+        """What changes when the view on show changes from ``old`` to ``new`` (before it is put on the page)."""
+
+    def follow_experiment(self, old: str, new: str) -> None:
+        """Show the experiment the other view showed, when the new one offers it."""
+        source, target = self.views.get(old), self.views.get(new)
+        picker = getattr(target, "experiment", None)
+        value = getattr(getattr(source, "experiment", None), "value", None)
+        if picker is not None and value is not None and value in self._values(picker) and picker.value != value:
+            picker.value = value
+
+    @staticmethod
+    def _values(picker) -> list:
+        return list(picker.options.values()) if isinstance(picker.options, dict) else list(picker.options)
+
+    def panel(self) -> pn.Column:
+        return pn.Column(self.choice, self.area, self.hotkeys, sizing_mode="stretch_width")
 
 
 class HysteresisView(FitsRoom):
@@ -1455,8 +1606,9 @@ class HysteresisView(FitsRoom):
             self.style_loop(figure)
         self.show(figure)
         self.fit_linear.visible = bool(self.results.get("loop_is_linear")) or bool(self.fit_linear.value)
-        self.result.object = self._result_html(MAGNETIZATION_COLUMNS[column], caught)
-        self.quality.object = self._quality_html()
+        unit = MAGNETIZATION_COLUMNS[column]
+        self.result.object = self._result_html(unit)
+        self.quality.object = self._ms_html(unit) + self._quality_html() + self._warnings_html(caught)
         self.code.set(preamble(self.s) + [
             code.assign("experiment", code.call("rmag.experiment_selection", code.Name("measurements"), self.experiment.value)),
             code.assign("results", code.call("rmag.process_hyst_loop", code.Name(f"experiment['{HYST_FIELD}']"),
@@ -1524,12 +1676,13 @@ class HysteresisView(FitsRoom):
             return f"{value:.3g} {chi_unit}".rstrip()
         return f"{value:.3f}"
 
-    def _result_html(self, unit, caught) -> str:
+    def _result_html(self, unit) -> str:
+        """The parameters, and what the decision tree did with a linear or open loop."""
         r = self.results
         items = [(label, self._value(kind, r.get(name), unit)) for name, label, kind in HYST_PARAMETERS]
         if all(np.isfinite(r.get(k, np.nan)) for k in ("Mr", "Ms")) and r["Ms"]:
             items.insert(2, ("M<sub>r</sub>/M<sub>s</sub>", f"{r['Mr'] / r['Ms']:.3f}"))
-        html = kpi(items) + self._ms_html(unit)
+        html = kpi(items)
         if r["loop_is_linear"] and not self.fit_linear.value:
             html += muted("the loop is statistically linear (paramagnetic or diamagnetic material dominates): only "
                           f"χ<sub>HF</sub> from the whole-loop regression is reported. Check <i>{FIT_LINEAR_LABEL}</i> "
@@ -1540,10 +1693,15 @@ class HysteresisView(FitsRoom):
         elif r.get("closure_state") == "open":
             html += muted("the loop remains open at the highest fields: M<sub>s</sub>, B<sub>c</sub> and "
                           "χ<sub>HF</sub> come from a high-field fit biased by the unsaturated fraction")
-        for w in caught:
-            if issubclass(w.category, RuntimeWarning) and "remains open" not in str(w.message):
-                html += muted(str(w.message))
         return html
+
+    @staticmethod
+    def _warnings_html(caught) -> str:
+        """What the processing warned about, under the data quality it bears on."""
+        notes = [str(w.message) for w in caught
+                 if issubclass(w.category, RuntimeWarning) and "remains open" not in str(w.message)]
+        return "".join(f'<div style="{MUTED_STYLE};font-size:12px;margin-top:6px">{html.escape(n)}</div>'
+                       for n in dict.fromkeys(notes))
 
     def _ms_html(self, unit) -> str:
         """Which fit gave M<sub>s</sub>, and both estimates: the approach-to-saturation fit (with its
@@ -1563,15 +1721,16 @@ class HysteresisView(FitsRoom):
                     "not linear)" if fit == "inverse_field" else "linear high-field fit (the loop is saturated)")
         rows = [("approach-to-saturation fit", nonlinear, fit == "inverse_field"),
                 ("linear high-field fit", linear, fit == "linear")]
-        cells = "".join(f'<tr><td>{"<b>" if bold else ""}M<sub>s</sub>, {name}{" (reported)" if bold else ""}'
-                        f'{"</b>" if bold else ""}</td><td style="padding-left:12px">{text}</td></tr>'
+        cells = "".join(f'<div style="margin-top:4px">{"<b>" if bold else ""}M<sub>s</sub>, {name}'
+                        f'{" (reported)" if bold else ""}{"</b>" if bold else ""}<br>{text}</div>'
                         for name, text, bold in rows)
         ms_nl, ms_lin = r.get("Ms_nonlinear", np.nan), r.get("Ms_linear", np.nan)
         diff = (f"; the approach-to-saturation M<sub>s</sub> is {100 * (ms_nl / ms_lin - 1):+.1f}% of the linear one"
                 if np.isfinite(ms_nl) and np.isfinite(ms_lin) and ms_lin else "")
-        return (f'<table style="border-collapse:collapse;font-size:13px;margin:4px 0">{cells}</table>'
-                + muted(f"M<sub>s</sub> reported from the {reported}{diff}. Both are written to the specimen's "
-                        "description (Ms_method, Ms_linear, Ms_nonlinear)."))
+        return (f'<div style="font-size:13px;margin:0 0 4px 0">{cells}</div>'
+                + f'<div style="{MUTED_STYLE};font-size:12px;margin-bottom:10px">M<sub>s</sub> reported from the '
+                f"{reported}{diff}. Both are written to the specimen's description (Ms_method, Ms_linear, "
+                "Ms_nonlinear).</div>")
 
     def _quality_html(self) -> str:
         r = self.results
@@ -1596,7 +1755,8 @@ class HysteresisView(FitsRoom):
 
     # ----- layout -------------------------------------------------------------
     def panel(self) -> pn.Column:
-        centering = pn.Column(pn.pane.HTML(muted("Centering"), margin=(0, 0, 0, 10)), self.centering, margin=0)
+        centering = pn.Column(pn.pane.HTML(muted("Centering"), margin=(0, 0, 0, 10)), self.centering, margin=0,
+                              width=170)
         self.centering.margin = (0, 5, 0, 10)
         return pn.Column(pn.FlexBox(self.experiment, *self.stepper.buttons(), centering, self.nl_fit, self.fit_linear),
                          self.result, self.room, pn.FlexBox(self.plot, self.quality), self.save.panel(),
@@ -1614,10 +1774,12 @@ class HysteresisStudyView(FitsRoom):
     """
 
     TYPE = "hys"
-    COLUMNS = (("specimen", "specimen"), ("Ms", "Ms"), ("Ms_fit", "Ms from"), ("Ms_linear", "Ms linear"),
-               ("Ms_nonlinear", "Ms approach to sat."), ("Mr", "Mr"), ("Mr_Ms", "Mr/Ms"), ("Bc_mT", "Bc (mT)"),
-               ("Bcr_mT", "Bcr (mT)"), ("Bcr_Bc", "Bcr/Bc"), ("Brh_mT", "Brh (mT)"), ("chi_HF", "χHF"),
-               ("Q", "Q"), ("state", "loop"))
+    COLUMNS = (("specimen", "specimen"), ("Mr_Ms", "Mr/Ms"), ("Bcr_Bc", "Bcr/Bc"), ("Bc_mT", "Bc (mT)"),
+               ("Bcr_mT", "Bcr (mT)"), ("Brh_mT", "Brh (mT)"), ("Ms", "Ms"), ("Mr", "Mr"), ("chi_HF", "χHF"),
+               ("Q", "Q"), ("state", "loop"), ("Ms_fit", "Ms from"), ("Ms_linear", "Ms linear"),
+               ("Ms_nonlinear", "Ms approach to sat."))
+    """The table's columns: the ratios of the plots first, then the parameters, then how M<sub>s</sub> was found."""
+    PLOTS = {"Day plot": "day", "Néel plot": "neel"}
 
     def __init__(self, session, loop_view: "HysteresisView"):
         self.s = as_session(session)
@@ -1628,6 +1790,8 @@ class HysteresisStudyView(FitsRoom):
                                           titles=dict(self.COLUMNS), frozen_columns=["specimen"],
                                           margin=(5, 10, 5, 0))
         self.plot = pn.pane.Bokeh(margin=(5, 0, 5, 10))
+        self.plot_kind = pn.widgets.RadioButtonGroup(options=self.PLOTS, value="day", margin=(0, 0, 0, 10),
+                                                     sizing_mode="fixed", width=200, **CHOICE)
         self.code = code.CodePane()
         self.save = SpecimenSave(self.s, self.code, "hysteresis parameters of every loop")
         self.figure = None
@@ -1637,6 +1801,7 @@ class HysteresisStudyView(FitsRoom):
         self._quiet = False
         self._make_room()
         self.table.param.watch(self._on_row, "selection")
+        self.plot_kind.param.watch(lambda e: self.loops is not None and self._draw(), "value")
         self.s.param.watch(lambda e: self._forget(), "directory")
         self.s.param.watch(lambda e: self._follow(), "specimen")
 
@@ -1749,19 +1914,31 @@ class HysteresisStudyView(FitsRoom):
             self._select_current()
         finally:
             self._quiet = False
-        on_day = loops.dropna(subset=["Mr_Ms", "Bcr_Bc"])
-        missing = len(loops) - len(on_day)
+        self._draw()
+
+    def _draw(self) -> None:
+        """The summary, the plot chosen and its script, for the loops tabulated."""
+        loops = self.loops
+        day = self.plot_kind.value == "day"
+        on_plot = loops.dropna(subset=["Mr_Ms", "Bcr_Bc"] if day else ["Mr_Ms", "Bc_mT"])
+        missing = len(loops) - len(on_plot)
         options = self.loop_view.options()
         options.pop("fit_linear_loop", None)
         said = ", ".join(f"{k}={v}" for k, v in options.items()) or "the function's defaults"
-        self.summary.object = kpi([("loops", len(loops)), ("on the Day plot", len(on_day))]) + muted(
+        name = "Day plot" if day else "Néel plot"
+        if not missing:
+            left_out = ""
+        elif day:
+            left_out = (f" — {plural(missing, 'loop')} without one (or without M<sub>r</sub>/M<sub>s</sub>) not on the "
+                        "Day plot; the Néel plot needs no B<sub>cr</sub>")
+        else:
+            left_out = f" — {plural(missing, 'loop')} without M<sub>r</sub>/M<sub>s</sub> or B<sub>c</sub> not on the plot"
+        self.summary.object = kpi([("loops", len(loops)), (f"on the {name}", len(on_plot))]) + muted(
             f"each loop processed with process_hyst_loop ({said}). Ms is the approach-to-saturation fit where the "
             "high field is not linear (Jackson & Solheid, 2010), else the linear high-field fit ('Ms from'); both "
-            "estimates are listed. B<sub>cr</sub> from the specimen's backfield "
-            "curve" + (f" — {plural(missing, 'loop')} without one (or without M<sub>r</sub>/M<sub>s</sub>) "
-                       "not on the Day plot" if missing else "") + ". Pick a row or a point to show the loop; "
-            "← → step through the loops")
-        self.show(self.day_figure())
+            "estimates are listed. B<sub>cr</sub> from the specimen's backfield curve" + left_out
+            + ". Pick a row or a point to show the loop; ← → step through the loops")
+        self.show(self.day_figure() if day else self.neel_figure())
         self._emit(options)
         self.offer_save()
 
@@ -1777,21 +1954,30 @@ class HysteresisStudyView(FitsRoom):
                          "    specimens = rmag.add_hyst_stats_to_specimens_table(specimens, r)"],
                         self.code.text.splitlines())
 
-    def day_figure(self):
-        points = self.loops.assign(label=[f"{s} · {e}" for s, e in zip(self.loops["specimen"], self.loops["experiment"])])
-        fig = pmagplotlib_i.day_figure(points, selected=self._current_label())
+    def _points(self) -> pd.DataFrame:
+        return self.loops.assign(label=[f"{s} · {e}" for s, e in zip(self.loops["specimen"], self.loops["experiment"])])
+
+    def _pickable(self, fig):
         source = fig.select_one({"name": "day_points"}).data_source
         source.selected.on_change("indices", lambda attr, old, new: self._on_point(source, new))
         return fig
 
+    def day_figure(self):
+        return self._pickable(pmagplotlib_i.day_figure(self._points(), selected=self._current_label()))
+
+    def neel_figure(self):
+        return self._pickable(pmagplotlib_i.neel_figure(self._points(), selected=self._current_label()))
+
     def fit(self, figure, width: int, height: int) -> None:
-        """The Day plot square beside the table, which takes the rest of the width and the room's height."""
-        side = fit_square(min(width * 0.45, width - 560), height, least=320)
+        """The plot square beside the table (under the Day / Néel choice), the table the rest of the width and the
+        room's height."""
+        side = fit_square(min(width * 0.45, width - 560), height - PLOT_CHOICE_HEIGHT, least=320)
         size_bokeh(figure, int(side), int(side))
         self.table.height = int(max(260, height))
 
     def _emit(self, options: dict) -> None:
-        """The script: every loop through ``process_hyst_loop``, and the Day plot of core PmagPy (``rmag.plot_day``)."""
+        """The script: every loop through ``process_hyst_loop``, and the Day or Néel plot of core PmagPy
+        (``rmag.plot_day``, ``rmag.plot_neel``)."""
         extra = "".join(f", {k}={v!r}" for k, v in options.items())
         bcr = {spec: Bcr for spec, (Bcr, _) in self.backfield_bcr().items()}
         lines = preamble(self.s, imports=("import pandas as pd",)) + [
@@ -1812,9 +1998,11 @@ class HysteresisStudyView(FitsRoom):
             "# Bcr (T) of each specimen's backfield curve, from process_backfield_data as the app found it",
             code.assign("bcr", repr(bcr)),
             "loops['Bcr'] = loops['specimen'].map(bcr)",
-            "day = loops.dropna(subset=['Bcr', 'Mr', 'Ms', 'Bc'])",
-            "rmag.plot_day(day['Mr'], day['Ms'], day['Bcr'], day['Bc'])",
-        ]
+        ] + (["day = loops.dropna(subset=['Bcr', 'Mr', 'Ms', 'Bc'])",
+              "rmag.plot_day(day['Mr'], day['Ms'], day['Bcr'], day['Bc'])"]
+             if self.plot_kind.value == "day" else
+             ["neel = loops.dropna(subset=['Mr', 'Ms', 'Bc'])",
+              "rmag.plot_neel(neel['Mr'], neel['Ms'], neel['Bc'])"])
         self.code.set(lines)
 
     # ----- picking a loop ----------------------------------------------------------
@@ -1853,41 +2041,43 @@ class HysteresisStudyView(FitsRoom):
             self.loop_view.experiment.value = experiment
 
     def panel(self) -> pn.Column:
-        return pn.Column(self.summary, self.room, pn.Row(self.table, self.plot, sizing_mode="stretch_width"),
+        return pn.Column(self.summary, self.room,
+                         pn.Row(self.table, pn.Column(self.plot_kind, self.plot, margin=0), sizing_mode="stretch_width"),
                          self.save.panel(), self.code.panel(), sizing_mode="stretch_width")
 
 
-class HysteresisTab:
-    """The Hysteresis tab: one loop at a time, or every loop of the study with the Day plot, chosen above."""
+class HysteresisTab(ChoiceTab):
+    """The Hysteresis tab: one loop at a time, or every loop of the study with the Day plot."""
 
-    CHOICES = (("hys", "One loop"), ("hys_study", "All loops · Day plot"))
+    CHOICES = (("hys", "One loop"), ("hys_study", "All loops · Day and Néel plots"))
 
     def __init__(self, session):
-        loop = HysteresisView(session)
-        self.views = {"hys": loop, "hys_study": HysteresisStudyView(session, loop)}
-        self.panels = {key: view.panel() for key, view in self.views.items()}
-        self.choice = pn.widgets.RadioButtonGroup(options={label: key for key, label in self.CHOICES}, value="hys",
-                                                  margin=(6, 10, 4, 10), **CHOICE)
-        self.area = pn.Column(self.panels["hys"], sizing_mode="stretch_width", margin=0)
-        self.hotkeys = Hotkeys(lambda key: loop.stepper.on_key(key), keys=["ArrowLeft", "ArrowRight"])
-        self.choice.param.watch(self._on_choice, "value")
+        loop = build_view("hysteresis loop", lambda: HysteresisView(session))
+        views = {"hys": loop}
+        views["hys_study"] = build_view("hysteresis study", lambda: HysteresisStudyView(session, loop))
+        super().__init__(session, views)
         study = self.views["hys_study"]
-        # the study's table and Day plot follow the options of the one-loop view
-        for w in (loop.centering, loop.nl_fit):
-            w.param.watch(lambda e: study.refresh() if self.choice.value == "hys_study" else study._forget(), "value")
+        if isinstance(loop, HysteresisView) and isinstance(study, HysteresisStudyView):
+            # the study's table and Day plot follow the options of the one-loop view
+            for w in (loop.centering, loop.nl_fit):
+                w.param.watch(lambda e: study.refresh() if self.choice.value == "hys_study" else study._forget(),
+                              "value")
 
     @property
-    def stepper(self) -> Stepper:
-        return self.views["hys"].stepper
+    def stepper(self) -> Optional[Stepper]:
+        """The loops' stepper, in either view (the study view rings the loop it steps to)."""
+        return getattr(self.views["hys"], "stepper", None)
 
-    def _on_choice(self, event) -> None:
-        with LayoutHold.batch():
-            self.area.objects = [self.panels[event.new]]
-            if event.new == "hys_study":
-                self.views["hys_study"].refresh()
+    def follow_data(self) -> None:
+        super().follow_data()
+        self.choice.visible = True                    # the study view is there for one loop too
+        study = self.views.get("hys_study")
+        if self.choice.value == "hys_study" and isinstance(study, HysteresisStudyView):
+            study.refresh()                           # another study: its loops, not the last one's
 
-    def panel(self) -> pn.Column:
-        return pn.Column(self.choice, self.area, self.hotkeys, sizing_mode="stretch_width")
+    def shown(self, old: str, new: str) -> None:
+        if new == "hys_study" and isinstance(self.views[new], HysteresisStudyView):
+            self.views[new].refresh()
 
 
 # ----------------------------------------------------------------------------- backfield
@@ -1952,9 +2142,12 @@ class BackfieldBase:
     def _experiments(self):
         return self.s.experiments_of(self.TYPE)
 
+    def _label(self, row) -> str:
+        return f"{row.specimen} · {row.experiment}"
+
     def reset(self) -> None:
         exps = self._experiments()
-        options = {f"{r.specimen} · {r.experiment}": r.experiment for r in exps.itertuples()}
+        options = {self._label(r): r.experiment for r in exps.itertuples()}
         before = self.experiment.value
         self.experiment.options = options
         own = exps.loc[exps["specimen"] == self.s.specimen, "experiment"].tolist()
@@ -2090,8 +2283,10 @@ class BackfieldView(FitsRoom, BackfieldBase):
                                y_axis_units=MAGNETIZATION_COLUMNS[column])
         figure = rockmag.plot_backfield_data(self.processed, **{**plot_kwargs, "Bcr": self.Bcr},
                                              figsize=(5, 7.5), return_figure=True, show_plot=False)
-        # the function stacks its three panels; side by side they share the room as squares
-        figure.children = [(fig, 0, i) for i, (fig, *_) in enumerate(figure.children)]
+        # the function stacks its three panels: the raw and processed curves go one over the other, and the
+        # coercivity spectrum beside them, as tall as both
+        (raw, *_), (processed, *_), (spectrum, *_) = figure.children
+        figure.children = [(raw, 0, 0), (processed, 1, 0), (spectrum, 0, 1, 2, 2)]
         for fig, *_ in figure.children:
             style_figure(fig)
         self.show(figure)
@@ -2120,6 +2315,7 @@ class BackfieldView(FitsRoom, BackfieldBase):
                          sizing_mode="stretch_width")
 
     def fit(self, figure, width: int, height: int) -> None:
+        """The curves in the first column, the spectrum in the other two: no cell taller than wide."""
         fit_bokeh_grid(figure, width, height, max_aspect=1.0)
 
 
@@ -2202,7 +2398,7 @@ class IrmView(FitsRoom):
                                            y_label=y_label, log_field=bool(self.log_field.value)))
         finite = field_mT[np.isfinite(field_mT)]
         self.result.object = kpi([label, ("steps", len(experiment)),
-                                  ("field", f"{finite.min():.0f}–{finite.max():.0f} mT" if len(finite) else "—")])
+                                  ("field", f"{finite.min() + 0.0:.0f}–{finite.max():.0f} mT" if len(finite) else "—")])
         kwargs = dict(kind=figure_kind, title=title, y_label=y_label)
         if self.log_field.value:
             kwargs["log_field"] = True
@@ -2221,40 +2417,6 @@ class IrmView(FitsRoom):
                          self.plot, self.code.panel(), sizing_mode="stretch_width")
 
 
-class BackfieldTab:
-    """The Backfield tab: backfield curves (LP-BCR-*, LP-IRM-DCD), or IRM curves (LP-IRM acquisition, LP-IRM-AFD AF
-    demagnetization of an IRM), chosen above the plots. A study with IRM curves only opens on them."""
-
-    CHOICES = (("bcr", "Backfield curves"), ("irm", "IRM curves"))
-
-    def __init__(self, session):
-        self.s = as_session(session)
-        self.views = {"bcr": BackfieldView(session), "irm": IrmView(session)}
-        self.panels = {key: view.panel() for key, view in self.views.items()}
-        self.choice = pn.widgets.RadioButtonGroup(options={label: key for key, label in self.CHOICES}, value="bcr",
-                                                  margin=(6, 10, 4, 10), **CHOICE)
-        self.area = pn.Column(self.panels["bcr"], sizing_mode="stretch_width", margin=0)
-        self.hotkeys = Hotkeys(lambda key: self.views[self.choice.value].stepper.on_key(key),
-                               keys=["ArrowLeft", "ArrowRight"])
-        self.choice.param.watch(lambda e: setattr(self.area, "objects", [self.panels[e.new]]), "value")
-        self.s.param.watch(lambda e: self.follow_data(), "directory")
-        self.follow_data()
-
-    @property
-    def stepper(self) -> Stepper:
-        return self.views[self.choice.value].stepper
-
-    def follow_data(self) -> None:
-        """Offer only the curves the data has; open on backfield curves when there are any."""
-        has = {key: bool(len(self.s.experiments[self.s.experiments["type"].isin(types)]))
-               for key, types in (("bcr", ("bcr",)), ("irm", IrmView.TYPES))}
-        self.choice.visible = has["bcr"] and has["irm"]
-        self.choice.value = "bcr" if has["bcr"] or not has["irm"] else "irm"
-
-    def panel(self) -> pn.Column:
-        return pn.Column(self.choice, self.area, self.hotkeys, sizing_mode="stretch_width")
-
-
 UNMIX_METHODS = {"spectrum": "spectrum (dM/dlog B)", "curve": "curve (cumulative)", "maxunmix": "MAX UnMix (bootstrap)",
                  "bayes": "Bayesian (nested sampling)"}
 """The built-in ``unmix_coercivity`` methods with the labels the view shows; Bayes needs dynesty."""
@@ -2266,10 +2428,16 @@ MAX_COMPONENTS = 4
 
 
 class UnmixingView(FitsRoom, BackfieldBase):
-    """Coercivity unmixing of a backfield curve: ``rockmag.unmix_coercivity`` on the processed
-    curve, tabulated and drawn by ``rockmag.plot_coercivity_unmixing``; ``select_n_components``
-    picks the number of components by its parsimony rule on request.
+    """Coercivity unmixing of a backfield or IRM acquisition curve: ``rockmag.unmix_coercivity`` on the curve,
+    tabulated and drawn by ``rockmag.plot_coercivity_unmixing``; ``select_n_components`` picks the number of
+    components by its parsimony rule on request.
+
+    A backfield curve is the one ``process_backfield_data`` makes (shifted to positive values, against log10 of
+    the field in mT); an IRM acquisition curve (LP-IRM) is fitted as measured over its positive fields, with
+    ``curve_type='acquisition'``.
     """
+
+    TYPES = ("bcr", "irm")
 
     def __init__(self, session):
         super().__init__(session)
@@ -2290,6 +2458,19 @@ class UnmixingView(FitsRoom, BackfieldBase):
         self.select_btn.on_click(lambda e: self.choose_n())
         self.reset()
 
+    def _experiments(self):
+        exps = self.s.experiments
+        return exps[exps["type"].isin(self.TYPES)].drop_duplicates("experiment")
+
+    def _label(self, row) -> str:
+        return super()._label(row) + (" (IRM acquisition)" if row.type == "irm" else "")
+
+    def curve_type(self) -> str:
+        """'acquisition' for an IRM acquisition experiment, else 'backfield'."""
+        exps = self._experiments()
+        kind = exps.loc[exps["experiment"] == self.experiment.value, "type"]
+        return "acquisition" if len(kind) and kind.iloc[0] == "irm" else "backfield"
+
     def _on_n(self, event) -> None:
         self.selection = None                                          # a hand-picked count, not the rule's
         self.refresh()
@@ -2305,18 +2486,47 @@ class UnmixingView(FitsRoom, BackfieldBase):
         self.selection = None
         self.refresh()
 
-    def unmixing(self) -> dict:
-        """The keyword arguments of ``unmix_coercivity``, in signature order."""
-        return dict(method=self.method.value, n_components=int(self.n_components.value), vary_skew=bool(self.vary_skew.value))
+    def unmixing(self, curve_type: str = "backfield") -> dict:
+        """The keyword arguments of ``unmix_coercivity``, in signature order (the curve type when not the default)."""
+        kwargs = dict(method=self.method.value, n_components=int(self.n_components.value))
+        if curve_type != "backfield":
+            kwargs["curve_type"] = curve_type
+        kwargs["vary_skew"] = bool(self.vary_skew.value)
+        return kwargs
+
+    def curve(self) -> Optional[tuple]:
+        """``(x, M, curve_type, Bcr, lines)``: log10 of the field in mT, the remanence, the curve type, B<sub>cr</sub>
+        (T; NaN for an acquisition curve) and the code that gets them; None without a curve to fit."""
+        if self.curve_type() == "backfield":
+            done = self.process()
+            if done is None:
+                return None
+            self.processed, Bcr, _, kwargs = done
+            lines = self.process_lines(kwargs) + ["x, M = experiment['log_dc_field'], experiment['magn_mass_shift']"]
+            return (self.processed["log_dc_field"].to_numpy(), self.processed["magn_mass_shift"].to_numpy(),
+                    "backfield", Bcr, lines)
+        experiment = self.data()
+        column = magnetization_column(experiment) if experiment is not None else None
+        self.drop_first.disabled = True                                # the zero-field point has no log10
+        if column is None or BACKFIELD_FIELD not in experiment:
+            return None
+        acquired = experiment[experiment[BACKFIELD_FIELD].astype(float) > 0]
+        self.processed = acquired
+        lines = preamble(self.s, imports=("import numpy as np",)) + [
+            code.assign("experiment", code.call("rmag.experiment_selection", code.Name("measurements"),
+                                                self.experiment.value)),
+            f"acquired = experiment[experiment['{BACKFIELD_FIELD}'] > 0]",
+            f"x, M = np.log10(1e3 * acquired['{BACKFIELD_FIELD}']), acquired['{column}']"]
+        return (np.log10(1e3 * acquired[BACKFIELD_FIELD].astype(float)).to_numpy(),
+                acquired[column].astype(float).to_numpy(), "acquisition", np.nan, lines)
 
     def choose_n(self) -> None:
         """Let ``select_n_components`` pick the count with the current method and skew setting."""
-        done = self.process()
-        if done is None:
+        got = self.curve()
+        if got is None:
             return
-        processed = done[0]
-        x, M = processed["log_dc_field"].to_numpy(), processed["magn_mass_shift"].to_numpy()
-        kwargs = self.unmixing()
+        x, M, curve_type = got[:3]
+        kwargs = self.unmixing(curve_type)
         del kwargs["n_components"]
         n, table, _ = rockmag.select_n_components(x, M, max_components=MAX_COMPONENTS, **kwargs)
         self.selection = table
@@ -2324,18 +2534,19 @@ class UnmixingView(FitsRoom, BackfieldBase):
         self.refresh()
 
     def refresh(self) -> None:
-        done = self.process()
+        got = self.curve()
         self.save.reset()
-        if done is None:
+        if got is None:
             self.processed = self.Bcr = self.figure = self.result = None
             self.plot.object = None
-            self.table.object = muted("no backfield curve in this directory")
+            self.table.object = muted("no backfield or IRM acquisition curve in this directory")
             self.code.set(preamble(self.s))
             return
-        self.processed, self.Bcr, column, kwargs = done
-        x, M = self.processed["log_dc_field"].to_numpy(), self.processed["magn_mass_shift"].to_numpy()
-        unmixing = self.unmixing()
+        x, M, curve_type, self.Bcr, lines = got
+        unmixing = self.unmixing(curve_type)
         title = f"{self.s.specimen} · {plural(unmixing['n_components'], 'component')}"
+        if curve_type == "acquisition":
+            title += " · IRM acquisition"
         if self.figure is not None:
             plt.close(self.figure)                                     # pyplot keeps figures until told otherwise
         try:
@@ -2345,21 +2556,24 @@ class UnmixingView(FitsRoom, BackfieldBase):
             self.result = self.figure = None
             self.plot.object = None
             self.table.object = f'<div style="color:#b00">The fit failed: {ex}</div>'
-            self.code.set(self.process_lines(kwargs))
+            self.code.set(lines)
             return
         self.show(figure)
         self.table.object = self._table_html()
-        lines = self.process_lines(kwargs) + ["x, M = experiment['log_dc_field'], experiment['magn_mass_shift']"]
         if self.selection is not None:
+            chosen = {k: v for k, v in unmixing.items() if k != "n_components"}
             lines.append(code.assign(["n_components", "selection", "fits"],
                                      code.call("rmag.select_n_components", code.Name("x"), code.Name("M"),
-                                               method=unmixing["method"], max_components=MAX_COMPONENTS,
-                                               vary_skew=unmixing["vary_skew"])))
+                                               method=chosen.pop("method"), max_components=MAX_COMPONENTS,
+                                               **chosen)))
             unmixing["n_components"] = code.Name("n_components")
         lines += [code.assign("result", code.call("rmag.unmix_coercivity", code.Name("x"), code.Name("M"), **unmixing)),
                   code.call("rmag.plot_coercivity_unmixing", code.Name("result"), title=title)]
         self.code.set(lines)
-        self.offer_save()
+        if curve_type == "backfield":
+            self.offer_save()
+        else:
+            self.save.decline("not saved: the specimens writer records the components of backfield curves only")
 
     def offer_save(self) -> None:
         """The writer for this fit: the result laid out by ``coercivity_components_table`` and recorded by
@@ -2401,14 +2615,42 @@ class UnmixingView(FitsRoom, BackfieldBase):
                          f"(residual reduced by each added component — {gains})")
         return html + muted(" · ".join(notes[:3])) + ("".join(muted(n) for n in notes[3:]))
 
+    def controls(self) -> pn.Row:
+        """The experiment and the unmixing's own arguments: the fit is of the measured curve, so the backfield
+        view's smoothing has no part in it."""
+        return pn.FlexBox(self.experiment, *self.stepper.buttons(), self.drop_first, self.method, self.n_components,
+                          self.vary_skew, self.select_btn)
+
     def panel(self) -> pn.Column:
-        return pn.Column(self.controls(), pn.FlexBox(self.method, self.n_components, self.vary_skew, self.select_btn),
-                         self.table, self.room, self.plot, self.save.panel(), self.code.panel(),
+        return pn.Column(self.controls(), self.table, self.room, self.plot, self.save.panel(), self.code.panel(),
                          sizing_mode="stretch_width")
 
     def fit(self, figure, width: int, height: int) -> None:
         """The data and components over the residuals, as wide as the pane; no taller than 0.8 of the width."""
         fit_matplotlib(self.plot, figure, width, max(320, min(height, int(0.8 * width))))
+
+
+class BackfieldTab(ChoiceTab):
+    """The Backfield tab: backfield curves (LP-BCR-*, LP-IRM-DCD) with B<sub>cr</sub>, the coercivity unmixing of them
+    and of IRM acquisition curves, and the IRM curves (LP-IRM acquisition, LP-IRM-AFD AF demagnetization of an IRM).
+    A study with IRM curves only opens on them; a view opens on the curve the one before it showed."""
+
+    CHOICES = (("bcr", "Backfield curves"), ("unmix", "Coercivity unmixing"), ("irm", "IRM curves"))
+
+    def __init__(self, session):
+        super().__init__(session, {"bcr": build_view("backfield", lambda: BackfieldView(session)),
+                                   "unmix": build_view("unmixing", lambda: UnmixingView(session)),
+                                   "irm": build_view("IRM", lambda: IrmView(session))})
+
+    def available(self) -> list:
+        exps = self.s.experiments
+        has = lambda types: bool(len(exps[exps["type"].isin(types)]))
+        if not has(("bcr",)):                         # the IRM curves first: what the tab opens on
+            return ["irm"] * has(IrmView.TYPES) + ["unmix"] * has(UnmixingView.TYPES)
+        return ["bcr", "unmix"] + ["irm"] * has(IrmView.TYPES)
+
+    def shown(self, old: str, new: str) -> None:
+        self.follow_experiment(old, new)
 
 
 # ----------------------------------------------------------------------------- FORC
@@ -2660,8 +2902,9 @@ class ForcView(FitsRoom):
 
     def panel(self) -> pn.Column:
         return pn.Column(pn.FlexBox(self.experiment, self.smoothing, self.smooth_strength, self.preset, self.smoothing_factor),
-                         pn.FlexBox(self.Bc_max, self.Bu_max, pn.pane.HTML(muted("color scale"), margin=(28, 0, 0, 10)),
-                                self.color_scale, self.show_contours, self.do_regrid),
+                         pn.FlexBox(self.Bc_max, self.Bu_max,
+                                    pn.pane.HTML(muted("color scale"), width=75, margin=(30, 0, 0, 10)),
+                                    self.color_scale, self.show_contours, self.do_regrid),
                          self.result, self.room, pn.Row(self.curves, self.plot), self.code.panel(),
                          sizing_mode="stretch_width")
 
@@ -2675,31 +2918,38 @@ class ForcView(FitsRoom):
 
 
 # ----------------------------------------------------------------------------- the set of views
-class MpmsDcTab:
-    """The MPMS DC tab: the FC / ZFC / RTSIRM curves, and the Verwey transition and goethite analyses of
-    them, chosen above the plots (one tab for one kind of experiment)."""
+class MpmsDcTab(ChoiceTab):
+    """The MPMS DC tab: the FC / ZFC / RTSIRM curves, and the Verwey transition and goethite analyses of them."""
 
-    CHOICES = (("curves", "FC / ZFC / RTSIRM curves", MpmsDcView), ("verwey", "Verwey transition", VerweyView),
-               ("goethite", "Goethite", GoethiteView))
+    CHOICES = (("curves", "FC / ZFC / RTSIRM curves"), ("verwey", "Verwey transition"), ("goethite", "Goethite"))
 
     def __init__(self, session):
-        self.views = {key: cls(session) for key, _, cls in self.CHOICES}
-        self.panels = {key: view.panel() for key, view in self.views.items()}
-        self.choice = pn.widgets.RadioButtonGroup(options={label: key for key, label, _ in self.CHOICES}, value="curves",
-                                                  margin=(6, 10, 4, 10), **CHOICE)
-        self.area = pn.Column(self.panels["curves"], sizing_mode="stretch_width", margin=0)
-        self.choice.param.watch(lambda e: setattr(self.area, "objects", [self.panels[e.new]]), "value")
+        super().__init__(session, {"curves": build_view("MPMS DC curves", lambda: MpmsDcView(session)),
+                                   "verwey": build_view("Verwey", lambda: VerweyView(session)),
+                                   "goethite": build_view("goethite", lambda: GoethiteView(session))})
 
-    def panel(self) -> pn.Column:
-        return pn.Column(self.choice, self.area, sizing_mode="stretch_width")
+
+class ThermomagTab(ChoiceTab):
+    """The Thermomagnetic tab: χ(T) and in-field M(T) curves, and the Curie temperature estimated from them; the
+    estimate opens on the run the curves show, and the other way round."""
+
+    CHOICES = (("chi_t", "Curves"), ("curie", "Curie temperature"))
+
+    def __init__(self, session):
+        super().__init__(session, {"chi_t": build_view("thermomagnetic curves", lambda: ChiTView(session)),
+                                   "curie": build_view("Curie temperature", lambda: CurieView(session))})
+
+    def shown(self, old: str, new: str) -> None:
+        self.follow_experiment(old, new)
 
 
 # (no χ in a tab's name: the tabs are set in capitals, and a capital χ reads as an X)
 TABS = (("mpms_dc", "MPMS DC", MpmsDcTab, ("mpms_dc",)),
         ("mpms_ac", "AC susceptibility", AcSusceptibilityView, ("mpms_ac",)),
-        ("chi_t", "Thermomagnetic", ChiTView, THERMOMAG_TYPES), ("curie", "Curie", CurieView, THERMOMAG_TYPES),
-        ("hys", "Hysteresis", HysteresisTab, ("hys",)),
-        ("bcr", "Backfield · IRM", BackfieldTab, ("bcr", "irm", "irm_afd")),
-        ("unmix", "Unmixing", UnmixingView, ("bcr",)), ("forc", "FORC", ForcView, ("forc",)))
-"""``(key, tab label, view class, the experiment types it shows)`` in tab order. A tab whose types are not in the
-data is greyed out. Experiment types without a view are listed in the index only."""
+        ("thermo", "Thermomagnetic", ThermomagTab, THERMOMAG_TYPES),
+        ("hysteresis", "Hysteresis", HysteresisTab, ("hys",)),
+        ("backfield", "Backfield · IRM", BackfieldTab, ("bcr", "irm", "irm_afd")),
+        ("forc", "FORC", ForcView, ("forc",)))
+"""``(key, tab label, view class, the experiment types it shows)`` in tab order: one tab per kind of experiment, the
+analyses of it chosen inside the tab. A tab whose types are not in the data is greyed out. Experiment types without
+a view are listed in the index only."""

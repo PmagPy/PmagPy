@@ -96,7 +96,7 @@ VGP_COORDS = (COORD_GEOGRAPHIC, COORD_TILT)
 
 FIT_TYPES = {"DE-BFL": "best-fit line",
              "DE-BFL-A": "anchored line",
-             "DE-BFL-O": "line through origin",
+             "DE-BFL-O": "line with origin",
              "DE-VM": "vector mean",
              "DE-BFP": "best-fit plane",
              "DE-FM": "Fisher mean"}

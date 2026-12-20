@@ -138,8 +138,9 @@ in `~/.pmagpy_directions_layout.json` (`PMAGPY_DIRECTIONS_LAYOUT`);
 62 % of the width, the equal-area plot over the M/M₀ curve (58 : 42) on the
 right. On the
 Zijderveld plot, drag = zoom box, tap = pick a step, and box-select is one
-click away in the toolbar; the nets and the M/M₀ curve have zoom (box,
-wheel), pan and reset in a toolbar that shows inside the plot on hover.
+click away in the toolbar; it and the nets and the M/M₀ curve have their zoom
+(box, wheel), pan and reset in a toolbar that shows inside the plot on hover,
+so no strip under a plot is kept for it.
 
 Performance notes: the loaded dataset (interpretations included) is shared by
 all browser sessions of the server process, so reloading the page or opening
@@ -168,11 +169,13 @@ azimuth and dip of the lab arrow (the fiducial line on the sample, the
 x-axis of specimen coordinates), which turn specimen into geographic
 coordinates, and the bedding, which turns geographic into tilt-corrected
 ones; each row's tooltip says which. The step-label density (auto / all)
-sits with *arrange the plots* and *Reset layout* in the fits' heading. Clicking a row selects that step: it is set bold in the
+sits under the Zijderveld projection, and *Reset layout* (its tooltip says how
+to rearrange the plots) at the right of the fits' heading. Clicking a row selects that step: it is set bold in the
 logger and ringed on the Zijderveld (both projections), the net and the
 M/M₀ strip, so one measurement can be followed across the three views; `↑`
 `↓` move the selection, a second click (or a change of specimen) clears it.
-Right click toggles a measurement good/bad (struck through
+Double-clicking a row moves the selected fit's nearest bound to that step, as a
+click on a plot does. Right click toggles a measurement good/bad (struck through
 and tagged; on every plot a bad step is grayed out — it takes part in no
 fit — and the connecting line joins the good steps either side of it,
 never the bad one). Fits are edited without modes or buttons: with a fit selected,
@@ -182,10 +185,15 @@ box-selecting a range sets both bounds; the bound, fit-type and name fields
 apply live; `[` `]` nudge the lower bound and `{` `}` the upper. *New fit*
 creates a fit at once — from the end of the last fit to the final step, or
 over all steps — named with the next free letter and selected, so the next
-taps place its bounds. With no fit selected, two tapped points also make a
-fit. `←` `→` step through specimens.
-Fit types: line, anchored line, line through the origin, plane, Fisher
-mean; the same fit name gets the same color on every specimen and plot.
+taps place its bounds. With no fit selected, the editor shows the fit *New
+fit* would make (its name, type and bounds, all steps to begin with), and two
+tapped points (or double-clicked steps) also make a fit. A name the specimen
+already uses, or an empty one, is refused and the box goes back to the fit's
+name. The status line names the fit and specimen after every edit. `←` `→`
+step through specimens.
+Fit types: line, anchored line, line with the origin (the origin taken as one
+more point), plane, Fisher mean; the same fit name gets the same color on every
+specimen and plot. An anchored line is drawn from the origin out to its steps.
 The *Color* picker beside the name sets that color for every fit of the
 name, and a name typed to match one the study already uses, ignoring case
 and spaces ("MT" for "mt"), takes that spelling and color, so it is
@@ -204,8 +212,9 @@ shown for every step / none. The current fit's steps are tinted in the
 logger, its line is drawn on the Zijderveld diagram, its direction (or great
 circle) on the equal-area plot, and rings in its color mark its first and
 last step on the Zijderveld diagram (both projections) and on the M/M₀
-curve. The fit controls and the single table of fits (dec, inc, MAD,
-DANG, α95, n, quality; click a row to select a fit) sit under the plots;
+curve. Under the plots: the fits' heading with *New fit*, *Delete* and *Undo*,
+the selected fit's editor on one line, and the single table of fits (dec, inc,
+MAD, DANG, α95, n, quality; click a row to select a fit);
 only the selected fit's row is tinted in its color and bold, the others
 keep a stripe of their color on white.
 
