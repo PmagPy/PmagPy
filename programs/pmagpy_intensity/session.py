@@ -42,6 +42,9 @@ CODE_SPECIMENS_NAME = f"{pint.APP_ID}_code_specimens.txt"
 CODE_SESSION_HOME = os.path.join(os.path.expanduser("~"), ".pmagpy", pint.APP_ID, "code_sessions")
 REDO_NAME = f"{pint.APP_ID}.redo"
 LEGACY_REDO_NAMES = ("thellier_gui.redo", "thellier_GUI.redo")
+# where the Specimen tab's plot panels were left (a per-user preference, not part of a dataset), as
+# PmagPy Directions keeps its own
+LAYOUT_FILE = env("LAYOUT", os.path.join(os.path.expanduser("~"), f".{pint.APP_ID}_layout.json"))
 # the recent list is shared by every PmagPy application; the per-application file
 # earlier builds of this one kept seeds it once
 RECENT_FILE = env("RECENT", datasets.shared_recent_file(

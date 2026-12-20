@@ -495,7 +495,10 @@ class TestSpecimenView:
         view.canvas.sizes = {ARAI: (540, 600), ZIJ: (240, 260), EQ: (240, 260), DECAY: (240, 330),
                              CHECKS: (240, 330)}
         # the Arai, decay and check plots are given their outer box and Bokeh fits the frame into it
-        assert (view.arai.fig.width, view.arai.fig.height, view.arai.fig.frame_width) == (538, 596, None)
+        # the Arai frame square, as large as the panel holds with the axes around it
+        from pmagpy.pmagplotlib_interactive import AraiPlot
+        side = min(538 - AraiPlot.COMPACT_CHROME_W, 596 - AraiPlot.COMPACT_CHROME_H)
+        assert view.arai.fig.frame_width == view.arai.fig.frame_height == side
         assert view.net.fig.width == view.net.fig.height == 236
         assert view.zij.fig.width == 236 and view.zij.fig.height == 260 - CAPTION_H - 4
         assert view.zij.fig.frame_width == 236 - SpecimenZijderveldPlot.CHROME_W
@@ -543,8 +546,12 @@ class TestSpecimenView:
         assert moved != default_tree(960, 640)
         view._on_room(1200, 700)
         assert view.canvas.tree == moved
+        # kept for the next session, as Directions keeps its layout
+        again = SpecimenView(Session(src, out))
+        assert again.canvas.tree == moved and again._arranged
         view._reset_layout()
         assert view.canvas.tree == default_tree(1200, 700) and view.canvas.height == 700
+        assert SpecimenView(Session(src, out))._saved_layout() == {"tree": None, "height": None}
 
     def test_flagging_a_step_from_the_table_explains_itself(self, workdir):
         src, out = workdir
