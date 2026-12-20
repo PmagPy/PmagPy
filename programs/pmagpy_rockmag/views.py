@@ -2008,6 +2008,7 @@ class HysteresisStudyView(FitsRoom):
         self.plot_kind = pn.widgets.RadioButtonGroup(options=self.PLOTS, value="day", margin=(0, 0, 0, 10),
                                                      sizing_mode="fixed", width=200, **CHOICE)
         self.code = code.CodePane()
+        self.body = pn.Row(self.table, pn.Column(self.plot_kind, self.plot, margin=0), sizing_mode="stretch_width")
         self.save = SpecimenSave(self.s, self.code, "hysteresis parameters of every loop")
         self.figure = None
         self.loops: Optional[pd.DataFrame] = None         # one row per loop, as tabulated
@@ -2062,12 +2063,14 @@ class HysteresisStudyView(FitsRoom):
                     warnings.simplefilter("ignore")
                     try:
                         r = rockmag.process_hyst_loop(experiment[HYST_FIELD], experiment[column], specimen,
-                                                      show_results_table=False, show_plot=False, **kwargs)
+                                                      show_results_table=False, show_plot=False, make_plots=False,
+                                                      **kwargs)
                     except Exception as ex:                    # one bad loop is reported in its row, not raised
                         r, row["state"] = None, f"failed: {ex}"
                 if r is not None:
                     # what the specimens writer takes, as the one-loop view saves it
-                    row["_results"] = dict({k: v for k, v in r.items() if np.ndim(v) == 0 and k != "plot"},
+                    row["_results"] = dict({k: v for k, v in r.items()
+                                            if np.ndim(v) == 0 and k not in ("plot", "summary_table")},
                                            specimen=specimen, experiment=experiment_name)
                     value = lambda k: float(r[k]) if r.get(k) is not None and np.isfinite(r.get(k)) else np.nan
                     row.update(Ms=value("Ms"), Mr=value("Mr"), Bc=value("Bc"), Brh=value("Brh"),
@@ -2098,14 +2101,26 @@ class HysteresisStudyView(FitsRoom):
 
     def process_loops(self) -> None:
         """Process the loops not processed before (up to a second each in the browser), the summary saying which
-        one; the page is sent that before each loop."""
+        one; the page is sent that before each loop.
+
+        A table and plot already on show (of other options, or of the study before) stay in place, dimmed under
+        Panel's loading indicator until the new ones replace them: they keep the layout still and cannot be read as
+        the new values.
+        """
         options = self.options()
         todo = self.pending()
-        for i, (specimen, experiment) in enumerate(todo):
-            if len(todo) > 1:
-                self.summary.object = muted(f"processing loop {i + 1} of {len(todo)} ({html.escape(str(specimen))}) …")
-                runtime.flush_to_page()
-            self.loop_row(specimen, experiment, options)
+        stale = len(todo) > 1 and len(self.table.value) > 0
+        note = "; the table and plot show the previous settings until then" if stale else ""
+        self.body.loading = stale
+        try:
+            for i, (specimen, experiment) in enumerate(todo):
+                if len(todo) > 1:
+                    self.summary.object = muted(f"processing loop {i + 1} of {len(todo)} "
+                                                f"({html.escape(str(specimen))}) …{note}")
+                    runtime.flush_to_page()
+                self.loop_row(specimen, experiment, options)
+        finally:
+            self.body.loading = False
 
     def compute(self) -> pd.DataFrame:
         """The table of every loop with the one-loop view's options, B<sub>cr</sub> from the backfield curves."""
@@ -2228,7 +2243,8 @@ class HysteresisStudyView(FitsRoom):
             "    column = next(c for c in units if c in experiment and experiment[c].notna().any())",
             "    specimen = experiment['specimen'].iloc[0]",
             "    r = rmag.process_hyst_loop(experiment['meas_field_dc'], experiment[column], specimen,",
-            f"                               show_results_table=False, show_plot=False{extra}, **units[column])",
+            f"                               show_results_table=False, show_plot=False, make_plots=False{extra},",
+            "                               **units[column])",
             "    rows.append(dict(specimen=specimen, experiment=name, Ms=r['Ms'], Ms_fit=r['hf_fit'],",
             "                     Ms_linear=r['Ms_linear'], Ms_nonlinear=r['Ms_nonlinear'], Mr=r['Mr'], Bc=r['Bc'],",
             "                     Brh=r['Brh'], chi_HF=r['chi_HF']))",
@@ -2280,9 +2296,8 @@ class HysteresisStudyView(FitsRoom):
             self.loop_view.experiment.value = experiment
 
     def panel(self) -> pn.Column:
-        return pn.Column(self.summary, self.room,
-                         pn.Row(self.table, pn.Column(self.plot_kind, self.plot, margin=0), sizing_mode="stretch_width"),
-                         self.save.panel(), self.code.panel(), sizing_mode="stretch_width")
+        return pn.Column(self.summary, self.room, self.body, self.save.panel(), self.code.panel(),
+                         sizing_mode="stretch_width")
 
 
 class HysteresisTab(ChoiceTab):
