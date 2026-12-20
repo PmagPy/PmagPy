@@ -96,14 +96,17 @@ directions in specimen coordinates. The step table is in the side
 column, as tall as the window lets it be.
 
 The plots take the pane's width and the window's height, whatever the window:
-the Arai plot is kept close to square, the Zijderveld diagram and the net over
-the decay and check plots. In a pane narrower than about 760 px the companions
+the Arai frame is square (as large as its panel holds; the companions take the
+rest of the width), the Zijderveld diagram and the net over the decay and check
+plots. In a pane narrower than about 760 px the companions
 go under the Arai plot and the pane scrolls down to them. The layout is yours to
 change: drag a plot by its ⠿ grip (top left) onto another to swap the two, or
 onto another's edge to put it on that side; drag the gap between two plots to
 share their room differently; drag the handle under the plots up to make them
-shorter (a double click on it fits them to the window again). *Reset layout*,
-above the plots, puts everything back.
+shorter (a double click on it fits them to the window again). The arrangement
+and a height you chose are kept for your next session, as PmagPy Directions
+keeps its own (`~/.pmagpy_intensity_layout.json`, or `PMAGPY_INTENSITY_LAYOUT`).
+*Reset layout*, above the plots, puts everything back.
 
 * **Choosing the interval.** Drag across Arai points to fit them; or click one
   point (it is ringed and the line above the plots says so) and then a second

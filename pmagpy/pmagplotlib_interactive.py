@@ -1252,9 +1252,22 @@ class AraiPlot:
         self.fig.width = self.outer_width(frame)
         self.fig.height = height + self.CHROME
 
-    def fit(self, width: int, height: int, least: int = 160) -> None:
-        """Take the whole of a ``width`` x ``height`` box, the frame whatever the axes leave of it (not
-        necessarily square)."""
+    #: what a compact figure (legend and toolbar inside the frame) needs around a square frame: the axes,
+    #: their titles and borders; measured, with a few pixels in hand
+    COMPACT_CHROME_W, COMPACT_CHROME_H = 80, 70
+
+    def fit(self, width: int, height: int, least: int = 160, square: bool = False) -> None:
+        """Take a ``width`` x ``height`` box. ``square``: the largest square frame the box holds, the figure
+        as large as that frame and its axes need (the rest of the box is left empty); otherwise the whole
+        box, the frame whatever the axes leave of it."""
+        if square:
+            chrome_w, chrome_h = ((self.COMPACT_CHROME_W, self.COMPACT_CHROME_H) if self.compact
+                                  else (self.outer_width(0), self.CHROME))
+            side = max(least, min(int(width) - chrome_w, int(height) - chrome_h))
+            if (self.fig.frame_width, self.fig.frame_height, self.fig.width) != (side, side, None):
+                self.frame = side
+                self.fig.update(frame_width=side, frame_height=side, width=None, height=None)
+            return
         width, height = max(least, int(width)), max(least, int(height))
         if (self.fig.width, self.fig.height, self.fig.frame_width) != (width, height, None):
             self.fig.update(frame_width=None, frame_height=None, width=width, height=height)

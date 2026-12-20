@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import html
 import io
+import json
 import math
 import os
 import re
@@ -41,7 +42,9 @@ from pmagpy import pmagplotlib_interactive as pmagplotlib_i
 from pmagpy.pmagplotlib_interactive import (AraiDecayPlot, AraiPlot, ChecksPlot, CoolingRatePlot,
                                             IntensityGroupPlot, NltPlot, SpecimenZijderveldPlot, StepNetPlot)
 from . import APP_NAME, scripts
-from .session import AUTOSAVE_NAME, LEGACY_REDO_NAMES, RECENT_FILE, REDO_NAME, SESSION_NAME, Session, env
+from .session import (AUTOSAVE_NAME, LAYOUT_FILE, LEGACY_REDO_NAMES, RECENT_FILE, REDO_NAME, SESSION_NAME, Session,
+                      env)
+from pmagpy_panel import tiling
 
 #: The Specimen tab's five figures are panels of one canvas (:class:`~pmagpy_panel.widgets.TileCanvas`),
 #: as PmagPy Directions lays its plots out: the Arai plot on the left, the four companions as a
@@ -59,17 +62,18 @@ CANVAS_GAP = 8
 
 
 def default_tree(width: int, height: int) -> list:
-    """The panels' layout for a canvas ``width`` x ``height``: an Arai frame close to square, the
-    Zijderveld and the net close to square over the decay and check plots. In a narrow pane
-    (:data:`NARROW`) the companions are a 2 x 2 block under the Arai plot."""
+    """The panels' layout for a canvas ``width`` x ``height``: the Arai panel as wide as its square frame
+    needs, the companions the rest of the width, the Zijderveld and the net close to square over the
+    decay and check plots. In a narrow pane (:data:`NARROW`) the companions are a 2 x 2 block under the
+    Arai plot."""
     companions = lambda top: ["col", round(top, 3), ["row", 0.5, ZIJ, EQ], ["row", 0.5, DECAY, CHECKS]]
     if width < NARROW:
         tile = width / 2
         rows = 2 * tile + 2 * CAPTION_H
         arai = min(0.7, max(0.3, (height - rows - CANVAS_GAP) / max(height, 1)))
         return ["col", round(arai, 3), ARAI, companions(0.5)]
-    arai = (height - AraiPlot.CHROME + AraiPlot.outer_width(0)) / max(width, 1)
-    arai = min(0.56, max(0.45, arai))
+    arai = (height - AraiPlot.COMPACT_CHROME_H + AraiPlot.COMPACT_CHROME_W + 6) / max(width, 1)
+    arai = min(0.62, max(0.35, arai))
     tile = (width * (1 - arai)) / 2
     top = min(0.6, max(0.34, (tile + CAPTION_H) / max(height, 1)))
     return ["row", round(arai, 3), ARAI, companions(top)]
@@ -474,7 +478,9 @@ class SpecimenView:
         self.notice = pn.pane.HTML("", margin=0, styles={
             "position": "absolute", "left": "62px", "bottom": "78px", "z-index": "2", "max-width": "calc(100% - 90px)",
             "pointer-events": "none"})
-        self.arai_card = pn.Column(self.arai.fig, self.notice, name=ARAI, margin=0, styles={"position": "relative"})
+        # (the Arai frame is square: the figure is centered in its panel, the rest left empty)
+        self.arai_card = pn.Column(self.arai.fig, self.notice, name=ARAI, margin=0,
+                                   styles={"position": "relative", "align-items": "center"})
         # the panels fill the pane; a panel's grip (its top left corner) moves it, a gap between
         # panels shares their room differently, and the handle under them sets their height
         self.canvas = TileCanvas([self.arai_card, *self.tiles], tree=default_tree(900, 560), height=560, gap=CANVAS_GAP,
@@ -482,7 +488,11 @@ class SpecimenView:
                                  stylesheets=[f":host {{ min-width: {self.PLOTS_MIN_WIDTH}px !important; }}"])
         self.canvas.param.watch(self._on_card_sizes, "sizes")
         self.canvas.param.watch(self._on_arranged, ["drop", "split"])
-        self._arranged = False              # True once the analyst has moved a panel or a divider
+        # the arrangement and the height the analyst left last time, as PmagPy Directions keeps its own
+        saved = self._saved_layout()
+        self._arranged = saved["tree"] is not None   # True once the analyst has moved a panel or a divider
+        if self._arranged:
+            self.canvas.arrange(saved["tree"])
         self.reset_btn = pn.widgets.Button(name="Reset layout", width=104, height=24, button_type="primary",
                                            button_style="outline", align="center", margin=(0, 5, 0, 6),
                                            stylesheets=[COMPACT_BUTTON_CSS],
@@ -582,8 +592,10 @@ class SpecimenView:
         self.steps_probe = PlotRoom(room_below=16, least_height=200)
         self.steps_probe.on_size(self._on_steps_room)
         self._room = None
-        self._chosen = False                # True once the analyst has set the height with the handle
+        self._chosen = saved["height"] is not None   # True once the analyst has set the height with the handle
         self._fitting = False
+        if self._chosen:
+            self._set_height(saved["height"])
         self.code = code.CodePane()
 
         session.param.watch(self._sync, ["specimen", "version", "directory", "normalize",
@@ -659,9 +671,43 @@ class SpecimenView:
         with LayoutHold.batch():
             self._set_height(event.new)
             self._arrange()
+        self._save_layout()
 
     def _on_arranged(self, *events):
         self._arranged = True
+        self._save_layout()
+
+    TITLES = (ARAI, ZIJ, EQ, DECAY, CHECKS)
+    #: the key of the layout file this tab keeps its plots' arrangement under
+    LAYOUT_KEY = "specimen_tiles"
+
+    @classmethod
+    def _saved_layout(cls) -> dict:
+        """{"tree", "height"} as the analyst left them; None for what was not saved (the default arrangement,
+        the window's height)."""
+        try:
+            with open(LAYOUT_FILE) as fh:
+                saved = json.load(fh).get(cls.LAYOUT_KEY, {})
+        except (OSError, ValueError, AttributeError):
+            saved = {}
+        saved = saved if isinstance(saved, dict) else {}
+        tree = saved.get("tree") if tiling.valid(saved.get("tree"), list(cls.TITLES)) else None
+        height = saved.get("height")
+        height = int(height) if isinstance(height, (int, float)) and cls.MIN_HEIGHT <= height <= cls.MAX_HEIGHT else None
+        return {"tree": tree, "height": height}
+
+    def _save_layout(self) -> None:
+        """Keep the arrangement (if the analyst made one) and the height (if chosen) for the next session."""
+        record = {}
+        if self._arranged:
+            record["tree"] = self.canvas.tree
+        if self._chosen:
+            record["height"] = int(self.canvas.height)
+        try:
+            with open(LAYOUT_FILE, "w") as fh:
+                json.dump({self.LAYOUT_KEY: record}, fh)
+        except OSError:
+            pass                                    # a layout not remembered is no loss
 
     def _on_steps_room(self, width: int, height: int) -> None:
         if abs(height - (self.steps.height or 0)) > 4:
@@ -672,6 +718,7 @@ class SpecimenView:
         with LayoutHold.batch():
             self._set_height(self.plot_size.default_value)
             self._arrange()
+        self._save_layout()
 
     def _on_card_sizes(self, event):
         """The browser laid the panels out: fit each figure into its panel, in one layout pass."""
@@ -682,7 +729,7 @@ class SpecimenView:
             # the figures first, then their columns: a column is never narrower than what it holds
             if ARAI in sizes:
                 w, h = sizes[ARAI]
-                self.arai.fit(w - 2, h - 4)
+                self.arai.fit(w - 2, h - 4, square=True)
                 self.arai_card.width, self.arai_card.height = w, h
             for tile, plot in zip(self.tiles, (self.zij, self.net, self.decay, self.checks)):
                 if tile.name in sizes:

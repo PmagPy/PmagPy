@@ -19,3 +19,5 @@ _datasets.DEFAULT_HOME = _PMAGPY_HOME
 # never reach the user's ~/.pmagpy/recent_magic_dirs.json (bound before any application is imported)
 _datasets.SHARED_RECENT_FILE = os.path.join(_PMAGPY_HOME, "recent_magic_dirs.json")
 os.environ.setdefault("PMAGPY_APPS_OUTPUT", _PMAGPY_HOME)
+# ... and the arrangement of the Specimen tab's plots out of the user's own
+os.environ.setdefault("PMAGPY_INTENSITY_LAYOUT", os.path.join(_PMAGPY_HOME, "intensity_layout.json"))
