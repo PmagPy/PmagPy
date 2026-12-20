@@ -179,3 +179,42 @@ def test_ac_susceptibility_reads_the_column_the_data_give(column, quadrature, un
     plt.close(fig)
     assert rmag.plot_mpms_ac(experiment, phase="out", interactive=True, return_figure=True,
                              show_plot=False) is not None
+
+
+class TestFrequencyDependence:
+    """chi_fd = (chi_lf - chi_hf) / chi_lf, and per decade of frequency."""
+
+    def test_a_decade_apart_the_two_measures_agree(self):
+        out = rmag.frequency_dependence(1.0e-6, 0.92e-6, 465.0, 4650.0)
+        assert out["chi_fd"] == pytest.approx(0.08)
+        assert out["chi_fd_per_decade"] == pytest.approx(0.08)
+
+    def test_four_octaves_apart_the_loss_is_scaled_to_a_decade(self):
+        out = rmag.frequency_dependence(2.0, 1.9, 976.0, 15616.0)
+        assert out["chi_fd"] == pytest.approx(0.05)
+        assert out["chi_fd_per_decade"] == pytest.approx(0.05 / np.log10(16.0))
+
+    def test_bad_frequencies_and_zero_susceptibility(self):
+        with pytest.raises(ValueError):
+            rmag.frequency_dependence(1.0, 0.9, 4650.0, 465.0)
+        assert np.isnan(rmag.frequency_dependence(0.0, 0.0, 1.0, 10.0)["chi_fd"])
+
+    def test_an_mpms_sweep_at_the_temperature_nearest_room(self):
+        # chi = a(T) * (1 - 0.03 log10(f)): a loss of 3 % of a(T) per decade at every temperature
+        temps, freqs = np.arange(10.0, 301.0, 10.0), np.array([1.0, 10.0, 100.0, 1000.0])
+        T, f = np.meshgrid(temps, freqs, indexing="ij")
+        chi = (1e-7 * (1 + T / 100)) * (1 - 0.03 * np.log10(f))
+        experiment = pd.DataFrame({"meas_temp": T.ravel(), "meas_freq": f.ravel(), "susc_chi_mass": chi.ravel()})
+        out = rmag.susceptibility_frequency_dependence(experiment)
+        assert out["temperature"] == 300.0 and (out["f_lf"], out["f_hf"]) == (1.0, 1000.0)
+        assert out["chi_fd"] == pytest.approx(0.09) and out["chi_fd_per_decade"] == pytest.approx(0.03)
+        chosen = rmag.susceptibility_frequency_dependence(experiment, temperature=52, f_lf=9, f_hf=120)
+        assert chosen["temperature"] == 50.0 and (chosen["f_lf"], chosen["f_hf"]) == (10.0, 100.0)
+        assert chosen["chi_fd"] == pytest.approx(0.03 / 0.97) and chosen["unit"] == "m³/kg"
+
+    def test_a_dual_frequency_bridge_averages_its_repeated_readings(self):
+        experiment = pd.DataFrame({"meas_temp": 293.0, "meas_freq": [470.0] * 3 + [4700.0] * 3,
+                                   "susc_chi_volume": [1.00e-4, 1.02e-4, 0.98e-4, 0.95e-4, 0.94e-4, 0.96e-4]})
+        out = rmag.susceptibility_frequency_dependence(experiment)
+        assert (out["n_lf"], out["n_hf"]) == (3, 3) and out["column"] == "susc_chi_volume"
+        assert out["chi_fd"] == pytest.approx(0.05) and out["chi_fd_per_decade"] == pytest.approx(0.05)
