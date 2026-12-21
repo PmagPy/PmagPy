@@ -2757,6 +2757,8 @@ def _cit_lsq_steps(letters, n_points):
         else:
             indices.append(start)
             k += 1
+    if not indices:
+        raise ValueError('no measurements given')
     if len(indices) != n_points and not (n_points < 100 and len(indices) % 100 == n_points):
         raise ValueError('{} gives {} measurements, not the {} of the file'.format(letters, len(indices), n_points))
     return indices
@@ -2881,6 +2883,8 @@ def _cit_lsq_calculation(fit, measurements, specimen_direction, mad_tolerance=0.
         block = [[k, dec, inc, moment, 1, 'g'] for k, (dec, inc, moment) in enumerate(measurements)]
         for code in ('DE-BFL', 'DE-BFL-A', 'DE-BFL-O'):
             mpars = pmag.domean(block, 0, len(block) - 1, code)
+            if 'specimen_dec' not in mpars:
+                continue
             misfit = angle([mpars['specimen_dec'], mpars['specimen_inc']])
             results.append((code, min(misfit, 180. - misfit), float(mpars['specimen_mad'])))
     elif fit['type'] == 'C':
