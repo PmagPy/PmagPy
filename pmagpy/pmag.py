@@ -3870,7 +3870,8 @@ def demag_step_table(rows, intensity_column='magn_moment', azimuth=np.nan, dip=n
     bed_dip_direction, bed_dip : the bedding; without it there are no
         tilt-corrected directions
     positions : the rows' positions in the measurements table, default the
-        DataFrame's index or 0, 1, 2 ...
+        DataFrame's index where it is of integers (as pandas.read_csv gives
+        it), otherwise 0, 1, 2 ...
     warnings : a list the reasons for leaving rows out are appended to
 
     Returns
@@ -3883,7 +3884,7 @@ def demag_step_table(rows, intensity_column='magn_moment', azimuth=np.nan, dip=n
     does not give them); empty when there is no step
     """
     if isinstance(rows, pd.DataFrame):
-        if positions is None:
+        if positions is None and pd.api.types.is_integer_dtype(rows.index):
             positions = rows.index.tolist()
         rows = {name: rows[name].tolist() for name in rows.columns}
     n = len(next(iter(rows.values()))) if rows else 0
