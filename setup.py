@@ -91,7 +91,7 @@ setup(
 
     install_requires=[
         'numpy',
-        'scipy>=1.6',  # scipy.integrate.trapezoid
+        'scipy>=1.12',  # scipy.optimize.isotonic_regression (rockmag unmixing seeds)
         'matplotlib',
         'pandas',
         'pytz',

@@ -462,8 +462,11 @@ def extract_mpms_data_dc(measurements, specimen_name):
     MagIC measurement method codes. It specifically extracts data corresponding to
     'LP-FC' (Field Cooled), 'LP-ZFC' (Zero Field Cooled), 'LP-CW-SIRM:LP-MC' (Room
     Temperature SIRM measured upon cooling), and 'LP-CW-SIRM:LP-MW' (Room Temperature
-    SIRM measured upon Warming). For each method code, if the data is not available,
-    an empty DataFrame with the same columns as the specimen data is returned.
+    SIRM measured upon Warming). A row belongs to a curve when its method codes
+    include the curve's codes, in any order. For each method code, if the data is
+    not available, an empty DataFrame with the same columns as the specimen data is
+    returned. Several experiments of one kind (two FC curves) are returned
+    together; their 'experiment' column tells them apart.
 
     Parameters:
         measurements (pd.DataFrame): DataFrame containing MPMS measurement data.
@@ -487,31 +490,19 @@ def extract_mpms_data_dc(measurements, specimen_name):
     if "method_codes" not in specimen_df.columns:
         return empty_df, empty_df, empty_df, empty_df
 
-    # Filter for each method code if available, otherwise use empty DataFrame.
-    fc_data = (
-        specimen_df[specimen_df["method_codes"].str.contains("LP-FC", na=False)]
-        if specimen_df["method_codes"].str.contains("LP-FC", na=False).any()
-        else empty_df
-    )
-    zfc_data = (
-        specimen_df[specimen_df["method_codes"].str.contains("LP-ZFC", na=False)]
-        if specimen_df["method_codes"].str.contains("LP-ZFC", na=False).any()
-        else empty_df
-    )
-    rtsirm_cool_data = (
-        specimen_df[
-            specimen_df["method_codes"].str.contains("LP-CW-SIRM:LP-MC", na=False)
-        ]
-        if specimen_df["method_codes"].str.contains("LP-CW-SIRM:LP-MC", na=False).any()
-        else empty_df
-    )
-    rtsirm_warm_data = (
-        specimen_df[
-            specimen_df["method_codes"].str.contains("LP-CW-SIRM:LP-MW", na=False)
-        ]
-        if specimen_df["method_codes"].str.contains("LP-CW-SIRM:LP-MW", na=False).any()
-        else empty_df
-    )
+    # a row belongs to a curve when its method codes include all of the
+    # curve's codes, in any order ('LP-MW:LP-CW-SIRM' is an RTSIRM warming)
+    code_sets = specimen_df["method_codes"].map(
+        lambda codes: {c.strip() for c in str(codes).split(":")} if pd.notna(codes) else set())
+
+    def rows_with(*codes):
+        mask = code_sets.map(lambda present: set(codes) <= present).astype(bool)
+        return specimen_df[mask] if mask.any() else empty_df
+
+    fc_data = rows_with("LP-FC")
+    zfc_data = rows_with("LP-ZFC")
+    rtsirm_cool_data = rows_with("LP-CW-SIRM", "LP-MC")
+    rtsirm_warm_data = rows_with("LP-CW-SIRM", "LP-MW")
 
     return fc_data, zfc_data, rtsirm_cool_data, rtsirm_warm_data
 
@@ -715,6 +706,7 @@ def plot_mpms_dc(
                 p2.scatter(zfcd["T"], zfcd["dM_dT"], marker=mpl_to_bokeh_markers.get(zfc_marker), 
                            size=symbol_size, color=zfc_color, legend_label="ZFC dM/dT")
             p2.legend.click_policy="hide" 
+            p2.legend.location = "bottom_right"        # dM/dT of a warming curve sits near zero at the top
             p2.xaxis.axis_label_text_font_style = "normal"
             p2.yaxis.axis_label_text_font_style = "normal"        
             figs.append(p2)  
@@ -732,11 +724,16 @@ def plot_mpms_dc(
                 p3.scatter(rwd["T"], rwd["dM_dT"], marker=mpl_to_bokeh_markers.get(rtsirm_warm_marker), 
                            size=symbol_size, color=rtsirm_warm_color, legend_label="warm dM/dT")
             p3.legend.click_policy="hide"  
+            p3.legend.location = "bottom_left"
             p3.xaxis.axis_label_text_font_style = "normal"
             p3.yaxis.axis_label_text_font_style = "normal"
             figs.append(p3)  
 
-        layout = gridplot([figs[:2], figs[2:]], sizing_mode="stretch_width")  
+        # data panels on the first row, their derivatives beneath them; with one
+        # data panel the derivative goes under it rather than beside it
+        n_data = int(fc_zfc_present) + int(rtsirm_present)
+        rows = [figs[:n_data]] + ([figs[n_data:]] if len(figs) > n_data else [])
+        layout = gridplot(rows, sizing_mode="stretch_width")
         if show_plot:
             show(layout)
         return layout if return_figure else None  
@@ -874,12 +871,102 @@ def plot_mpms_dc_interactive(measurements):
     _update()
     
     
+def mpms_measurement_order(data):
+    """
+    The order in which the rows of an MPMS curve were measured.
+
+    The measurement timestamps are used when every row has one that can be
+    read (MagIC's 'YYYY:MM:DD:hh:mm:ss.ss' or ISO 8601), else the
+    'sequence' column when every row has a number in it; otherwise None,
+    and the rows are taken to be in measurement order.
+
+    Parameters
+    ----------
+    data : pandas.DataFrame
+        The rows of one curve (e.g. from extract_mpms_data_dc).
+
+    Returns
+    -------
+    numpy.ndarray or None
+        A number per row that increases in the order of measurement
+        (seconds, or the sequence number), or None.
+    """
+    if data is None or not len(data):
+        return None
+    if "timestamp" in data.columns:
+        text = data["timestamp"].astype(str).str.strip()
+        times = pd.to_datetime(text, format="%Y:%m:%d:%H:%M:%S.%f", errors="coerce")
+        if times.isna().any():
+            times = pd.to_datetime(text, format="ISO8601", errors="coerce", utc=True)
+        if times.notna().all():
+            if getattr(times.dt, "tz", None) is not None:
+                times = times.dt.tz_convert(None)
+            return (times - times.min()).dt.total_seconds().to_numpy(dtype=float)
+    if "sequence" in data.columns:
+        sequence = pd.to_numeric(data["sequence"], errors="coerce")
+        if sequence.notna().all():
+            return sequence.to_numpy(dtype=float)
+    return None
+
+
+def measured_on_warming(temps, order=None, jitter=0.01):
+    """
+    Whether a temperature curve was measured on warming.
+
+    The temperatures are put in measurement order (``order``, e.g. from
+    mpms_measurement_order; None: the order given). A warming curve ends
+    warmer than it began and never falls back below the warmest temperature
+    reached so far by more than ``jitter`` times the temperature span. The
+    direction is never judged from temperatures sorted by value.
+
+    Parameters
+    ----------
+    temps : array-like
+        Temperatures of the curve.
+    order : array-like, optional
+        A number per temperature that increases in the order of measurement.
+    jitter : float, optional
+        Reversals smaller than this fraction of the temperature span are
+        ignored (default 0.01; the settling of the instrument's temperature).
+
+    Returns
+    -------
+    (bool, str)
+        True and '' for a warming curve; False and the reason otherwise
+        (measured on cooling, warming and cooling mixed, or no direction
+        that can be established).
+    """
+    temps = np.asarray(temps, dtype=float)
+    keep = np.isfinite(temps)
+    if order is not None:
+        order = np.asarray(order, dtype=float)
+        keep &= np.isfinite(order)
+        if len(np.unique(order[keep])) != keep.sum():
+            return False, "the measurement order cannot be established: rows share a place in the sequence"
+        temps = temps[keep][np.argsort(order[keep], kind="stable")]
+    else:
+        temps = temps[keep]
+    if temps.size < 3:
+        return False, "too few temperatures to tell the direction of measurement"
+    tolerance = jitter * (temps.max() - temps.min())
+    if abs(temps[-1] - temps[0]) <= tolerance:
+        return False, "the direction of measurement cannot be established: the curve ends where it began"
+    # a warming curve never falls back more than the tolerance below the warmest temperature reached so far
+    fell_back = np.max(np.maximum.accumulate(temps) - temps)
+    if temps[-1] > temps[0] and fell_back <= tolerance:
+        return True, ""
+    if temps[-1] < temps[0] and np.max(temps - np.minimum.accumulate(temps)) <= tolerance:
+        return False, "the curve was measured on cooling"
+    return False, "the curve was measured partly on warming and partly on cooling"
+
+
 def calc_verwey_estimate(temps, mags, 
                     t_range_background_min=50,
                     t_range_background_max=250,
                     excluded_t_min=75,
                     excluded_t_max=150,
-                    poly_deg=3):
+                    poly_deg=3,
+                    order=None):
     """
     Estimate the Verwey transition temperature and remanence loss of magnetite from MPMS data.
     Plots the magnetization data, background fit, and resulting magnetite curve, and 
@@ -901,10 +988,44 @@ def calc_verwey_estimate(temps, mags,
         Maximum temperature to exclude from the background fitting range. Default is 150.
     poly_deg : int, optional
         Degree of the polynomial for background fitting. Default is 3.
+    order : array-like, optional
+        A number per point that increases in the order of measurement
+        (mpms_measurement_order of the curve's rows). Default None: the
+        points are in measurement order.
+
+    The Verwey transition is estimated on FC and ZFC remanence curves
+    (LP-FC, LP-ZFC) measured on warming, never on room-temperature SIRM
+    cycling curves (LP-CW-SIRM), on either branch. This function takes the
+    curve as arrays and cannot tell the protocol, so choosing an FC or ZFC
+    curve is the caller's part; the entry points that take a curve by its
+    method code (verwey_estimate_interactive,
+    verwey_estimate_multiple_specimens) refuse any other. A curve measured on
+    cooling also passes the isotropic point near 130 K, whose remanence loss
+    can obscure the transition (Jackson and Moskowitz, 2020, doi:10.1093/gji/ggaa516). The direction is read from
+    the order of measurement (``order``, else the order given), never from
+    the temperatures sorted by value, and a curve measured on cooling, or
+    whose direction cannot be established, raises a ValueError. The warming
+    curve is then put in order of increasing temperature, non-finite points
+    are dropped and magnetizations logged at the same temperature are
+    averaged before dM/dT is formed (a repeated temperature would otherwise
+    divide by zero). The returned series are on that ordered, deduplicated
+    curve; the inputs are not modified.
+
+    Raises
+    ------
+    ValueError
+        If the curve was not measured on warming, or its direction cannot
+        be established.
     """
-    
-    temps.reset_index(drop=True, inplace=True)
-    mags.reset_index(drop=True, inplace=True)
+    warming, reason = measured_on_warming(temps, order)
+    if not warming:
+        raise ValueError(f"no Verwey estimate: {reason}; Verwey fits use curves measured on warming")
+    temps = np.asarray(temps, dtype=float)
+    mags = np.asarray(mags, dtype=float)
+    finite = np.isfinite(temps) & np.isfinite(mags)
+    unique_temps, mean_mags = _dedupe_temperatures(temps[finite], mags[finite])
+    temps = pd.Series(unique_temps)
+    mags = pd.Series(mean_mags)
 
     dM_dT_df = thermomag_derivative(temps, mags)
     temps_dM_dT = dM_dT_df['T']
@@ -965,7 +1086,8 @@ def verwey_estimate(temps, mags,
                     magnetite_marker='d', magnetite_color='RoyalBlue',
                     verwey_marker='*', verwey_color='Pink',
                     verwey_size=10,
-                    markersize=3.5):
+                    markersize=3.5,
+                    order=None):
     """
     Estimate the Verwey transition temperature and remanence loss of magnetite from MPMS data.
     Plots the magnetization data, background fit, and resulting magnetite curve, and 
@@ -1025,13 +1147,17 @@ def verwey_estimate(temps, mags,
     >>> mags = pd.Series([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
     >>> verwey_estimate(temps, mags)
     (75.0, 0.5)
+
+    The curve must have been measured on warming (``order``: as in
+    calc_verwey_estimate, which raises a ValueError otherwise).
     """
     dM_dT_df, verwey_estimate, remanence_loss, r_squared, temps_background, temps_dM_dT_background, mgt_dM_dT, dM_dT_polyfit, background_curve_adjusted, mgt_curve = calc_verwey_estimate(temps, mags,
                     t_range_background_min=t_range_background_min,
                     t_range_background_max=t_range_background_max,
                     excluded_t_min=excluded_t_min,
                     excluded_t_max=excluded_t_max,
-                    poly_deg=poly_deg)
+                    poly_deg=poly_deg,
+                    order=order)
         
     fig = plt.figure(figsize=(12,5))
     fig.canvas.header_visible = False
@@ -1136,13 +1262,18 @@ def verwey_estimate_interactive(measurements, specimen, method, figsize=(11, 5))
     selected_specimen_name = _widget_value(specimen)
     selected_method = _widget_value(method)
 
+    if selected_method not in ('LP-FC', 'LP-ZFC'):
+        raise ValueError(f"method must be 'LP-FC' or 'LP-ZFC', not {selected_method!r}: Verwey estimates use FC "
+                         "and ZFC remanence curves measured on warming, not RTSIRM cycling curves")
     fc_data, zfc_data, rtsirm_cool_data, rtsirm_warm_data = extract_mpms_data_dc(measurements, selected_specimen_name)
     if selected_method == 'LP-FC':
         temps = fc_data['meas_temp']
         mags = fc_data[mpms_magnetization_column(fc_data)]
+        order = mpms_measurement_order(fc_data)
     elif selected_method == 'LP-ZFC':
         temps = zfc_data['meas_temp']
         mags = zfc_data[mpms_magnetization_column(zfc_data)]
+        order = mpms_measurement_order(zfc_data)
     temps.reset_index(drop=True, inplace=True)
     mags.reset_index(drop=True, inplace=True)
     dM_dT_df = thermomag_derivative(temps, mags)
@@ -1217,7 +1348,8 @@ def verwey_estimate_interactive(measurements, specimen, method, figsize=(11, 5))
                     t_range_background_max=t_range_background_max,
                     excluded_t_min=excluded_t_min,
                     excluded_t_max=excluded_t_max,
-                    poly_deg=poly_deg)
+                    poly_deg=poly_deg,
+                    order=order)
     
         ax0.plot(temps, mags, marker='o', markersize=3.5, color='FireBrick', 
                 label='measurement')
@@ -1402,6 +1534,9 @@ def verwey_estimate_multiple_specimens(specimens_with_params, measurements):
         # Extract the measurement data for the specimen
         fc_data, zfc_data, rtsirm_cool_data, rtsirm_warm_data = extract_mpms_data_dc(measurements, specimen_name)
         
+        if "LP-CW-SIRM" in codes:
+            raise ValueError(f"Specimen {specimen_name}: Verwey estimates use FC and ZFC remanence curves "
+                             f"measured on warming, not RTSIRM cycling curves ({method_codes}).")
         if "LP-FC" in codes:
             data = fc_data
         elif "LP-ZFC" in codes:
@@ -1416,6 +1551,7 @@ def verwey_estimate_multiple_specimens(specimens_with_params, measurements):
         vt_estimate, rem_loss = verwey_estimate(
             temps,
             mags,
+            order=mpms_measurement_order(data),
             t_range_background_min=params['t_range_background_min'],
             t_range_background_max=params['t_range_background_max'],
             excluded_t_min=params['excluded_t_min'],
@@ -1513,6 +1649,9 @@ def calc_zero_crossing(dM_dT_temps, dM_dT):
     d2M_dT2 = thermomag_derivative(dM_dT_temps, dM_dT)
     d2M_dT2_T_array = d2M_dT2['T'].to_numpy()
     max_index = np.searchsorted(d2M_dT2_T_array, max_dM_dT_temp)
+    # a maximum at either end of the range (no interior peak, i.e. no transition)
+    # is bracketed by the end pair rather than wrapping around to index -1
+    max_index = int(np.clip(max_index, 1, len(d2M_dT2_T_array) - 1))
 
     d2M_dT2_T_before = d2M_dT2['T'][max_index-1]
     d2M_dT2_before = d2M_dT2['dM_dT'][max_index-1]
@@ -1583,18 +1722,101 @@ def zero_crossing(dM_dT_temps, dM_dT, make_plot=False, xlim=None,
     return zero_cross_temp
 
 
+def calc_goethite_removal(rtsirm_warm_data, rtsirm_cool_data, t_min=150, t_max=290, poly_deg=2,
+                          magnetization_column=None):
+    """
+    Model the goethite contribution to RTSIRM warming and cooling curves and remove it.
+
+    A polynomial is fitted to the RTSIRM warming curve between ``t_min`` and ``t_max``,
+    where the remanence change is taken to be goethite's alone, and the fit is
+    subtracted from both the warming and the cooling curve. Derivatives of the
+    original and corrected curves are returned for judging the removal.
+
+    The fit holds the remanence of every phase in the fit range (a constant) as
+    well as the reversible change, so the corrected curves are relative to that
+    level: they isolate the shape of the transitions (e.g. Verwey, Morin), not
+    the remanence left without goethite. The goethite quantity the fit gives is
+    the reversible remanence gained on cooling from the warmest to the coldest
+    point of the warming curve, fit(T_cold) - fit(T_warm) ('reversible_change'),
+    which the fraction 'reversible_fraction' compares with the remanence measured
+    at T_cold. The remanence goethite (or another phase without a low-temperature
+    transition) carries at room temperature is part of the constant and is not
+    separable this way.
+
+    Parameters:
+        rtsirm_warm_data (pd.DataFrame): 'meas_temp' and a magnetization of the RTSIRM warming curve.
+        rtsirm_cool_data (pd.DataFrame): 'meas_temp' and a magnetization of the RTSIRM cooling curve.
+        t_min (float, optional): Lower bound of the goethite fit range (K). Default is 150.
+        t_max (float, optional): Upper bound of the goethite fit range (K). Default is 290.
+        poly_deg (int, optional): Degree of the polynomial fitted to the warming curve. Default is 2.
+        magnetization_column (str, optional): The magnetization column; None (default) takes the
+            first of magn_mass, magn_moment and magn_volume the data give (mpms_magnetization_column).
+
+    Returns:
+        dict: with the keys
+            'warm_temps', 'warm_mags', 'cool_temps', 'cool_mags' (pd.Series): the input curves, reindexed;
+            'fit' (np.poly1d): the goethite polynomial;
+            'warm_fit', 'cool_fit' (np.ndarray): the polynomial evaluated at each curve's temperatures;
+            'warm_corrected', 'cool_corrected' (pd.Series): the curves with the fit subtracted;
+            'warm_derivative', 'cool_derivative', 'warm_corrected_derivative', 'cool_corrected_derivative'
+                (pd.DataFrame): dM/dT of each (``thermomag_derivative``, dropping the end point of each
+                sequence that the temperature step does not define);
+            'magnetization_column' (str): the column read;
+            'T_cold', 'T_warm' (float): the coldest and warmest temperatures of the warming curve;
+            'reversible_change' (float): fit(T_cold) - fit(T_warm), the reversible remanence the fit
+                attributes to goethite between them;
+            'reversible_fraction' (float): reversible_change over the remanence measured at T_cold.
+
+    Raises:
+        ValueError: when fewer than ``poly_deg + 1`` warming points fall inside the fit range.
+    """
+    col = magnetization_column or mpms_magnetization_column(rtsirm_warm_data, rtsirm_cool_data)
+    warm_temps = rtsirm_warm_data['meas_temp'].reset_index(drop=True).astype(float)
+    warm_mags = rtsirm_warm_data[col].reset_index(drop=True).astype(float)
+    cool_temps = rtsirm_cool_data['meas_temp'].reset_index(drop=True).astype(float)
+    cool_mags = rtsirm_cool_data[col].reset_index(drop=True).astype(float)
+
+    in_range = (warm_temps > float(t_min)) & (warm_temps < float(t_max))
+    if in_range.sum() < poly_deg + 1:
+        raise ValueError(f"{int(in_range.sum())} warming points between {t_min} and {t_max} K cannot fit a "
+                         f"degree-{poly_deg} polynomial")
+    fit = np.poly1d(np.polyfit(warm_temps[in_range], warm_mags[in_range], poly_deg))
+    warm_fit = fit(warm_temps)
+    cool_fit = fit(cool_temps)
+    warm_corrected = warm_mags - warm_fit
+    cool_corrected = cool_mags - cool_fit
+    cold, warm = int(warm_temps.idxmin()), int(warm_temps.idxmax())
+    reversible_change = float(warm_fit[cold] - warm_fit[warm])
+    measured_cold = float(warm_mags[cold])
+
+    return {
+        'magnetization_column': col,
+        'T_cold': float(warm_temps[cold]), 'T_warm': float(warm_temps[warm]),
+        'reversible_change': reversible_change,
+        'reversible_fraction': reversible_change / measured_cold if measured_cold else np.nan,
+        'warm_temps': warm_temps, 'warm_mags': warm_mags, 'cool_temps': cool_temps, 'cool_mags': cool_mags,
+        'fit': fit, 'warm_fit': warm_fit, 'cool_fit': cool_fit,
+        'warm_corrected': warm_corrected, 'cool_corrected': cool_corrected,
+        'cool_derivative': thermomag_derivative(cool_temps, cool_mags, drop_first=True),
+        'warm_derivative': thermomag_derivative(warm_temps, warm_mags, drop_last=True),
+        'cool_corrected_derivative': thermomag_derivative(cool_temps, cool_corrected, drop_first=True),
+        'warm_corrected_derivative': thermomag_derivative(warm_temps, warm_corrected, drop_last=True),
+    }
+
+
 def goethite_removal(rtsirm_warm_data, 
                      rtsirm_cool_data,
                      t_min=150, t_max=290, poly_deg=2,
                      rtsirm_cool_color='#17becf', rtsirm_warm_color='#d62728',
-                     symbol_size=4, return_data=False, magnetization_column=None):
+                     symbol_size=4, return_data=False, show_plot=True, return_figure=False,
+                     magnetization_column=None):
     """
     Analyzes and visualizes the removal of goethite signal from Room Temperature Saturation
     Isothermal Remanent Magnetization (RTSIRM) warming and cooling data. The function fits
     a polynomial to the RTSRIM warming curve between specified temperature bounds to model
     the goethite contribution, then subtracts this fit from the original data. The corrected
     and uncorrected magnetizations are plotted, along with their derivatives, to assess the
-    effect of goethite removal.
+    effect of goethite removal. The numbers come from ``calc_goethite_removal``.
 
     Parameters:
         rtsirm_warm_data (pd.DataFrame): DataFrame containing 'meas_temp' and a magnetization column
@@ -1609,45 +1831,31 @@ def goethite_removal(rtsirm_warm_data,
         symbol_size (int, optional): Size of the markers in the plots. Default is 4.
         return_data (bool, optional): If True, returns the corrected magnetization data for both
                                       warming and cooling. Default is False.
+        show_plot (bool, optional): If True, calls ``plt.show()``. Default is True.
+        return_figure (bool, optional): If True, the matplotlib figure is returned (first, when
+                                        ``return_data`` is also set). Default is False.
         magnetization_column (str, optional): The magnetization column; None (default) takes the
-                                      first of magn_mass, magn_moment and magn_volume the data give.
+                                        first of magn_mass, magn_moment and magn_volume the data give.
 
     Returns:
-        Tuple[pd.Series, pd.Series]: Only if return_data is True. Returns two pandas Series
-                                     containing the corrected magnetization data for the warming
-                                     and cooling sequences, respectively.
+        Tuple[pd.DataFrame, pd.DataFrame]: Only if return_data is True. Two DataFrames with
+                                           'meas_temp' and 'corrected_' + col for the warming
+                                           and cooling sequences, respectively.
     """
-    
-    col = magnetization_column or mpms_magnetization_column(rtsirm_warm_data, rtsirm_cool_data)
-    unit = MPMS_MAGNETIZATION_UNITS.get(col, '')
-    rtsirm_warm_temps = rtsirm_warm_data['meas_temp']
-    rtsirm_warm_mags = rtsirm_warm_data[col]
-    rtsirm_cool_temps = rtsirm_cool_data['meas_temp']
-    rtsirm_cool_mags = rtsirm_cool_data[col]
-    
-    rtsirm_warm_temps.reset_index(drop=True, inplace=True)
-    rtsirm_warm_mags.reset_index(drop=True, inplace=True)
-    rtsirm_cool_temps.reset_index(drop=True, inplace=True)
-    rtsirm_cool_mags.reset_index(drop=True, inplace=True)
-    
-    rtsirm_warm_temps_filtered_indices = [i for i in np.arange(len(rtsirm_warm_temps)) if ((float(rtsirm_warm_temps[i]) > float(t_min)) and (float(rtsirm_warm_temps[i])  < float(t_max)) )]
-    rtsirm_warm_temps_filtered = rtsirm_warm_temps[rtsirm_warm_temps_filtered_indices]
-    rtsirm_warm_mags_filtered = rtsirm_warm_mags[rtsirm_warm_temps_filtered_indices]
-    
-    geothite_fit = np.polyfit(rtsirm_warm_temps_filtered, rtsirm_warm_mags_filtered, poly_deg)
-    rtsirm_warm_mags_polyfit = np.poly1d(geothite_fit)(rtsirm_warm_temps)
-    rtsirm_cool_mags_polyfit = np.poly1d(geothite_fit)(rtsirm_cool_temps)
-    
-    rtsirm_warm_mags_corrected = rtsirm_warm_mags - rtsirm_warm_mags_polyfit
-    rtsirm_cool_mags_corrected = rtsirm_cool_mags - rtsirm_cool_mags_polyfit
-    
+    r = calc_goethite_removal(rtsirm_warm_data, rtsirm_cool_data, t_min=t_min, t_max=t_max, poly_deg=poly_deg,
+                              magnetization_column=magnetization_column)
+    col, unit = r['magnetization_column'], MPMS_MAGNETIZATION_UNITS.get(r['magnetization_column'], '')
+    rtsirm_warm_temps, rtsirm_warm_mags = r['warm_temps'], r['warm_mags']
+    rtsirm_cool_temps, rtsirm_cool_mags = r['cool_temps'], r['cool_mags']
+    rtsirm_warm_mags_corrected, rtsirm_cool_mags_corrected = r['warm_corrected'], r['cool_corrected']
+
     fig, axs = plt.subplots(nrows=2, ncols=2, figsize=(12, 8))
     
     axs[0, 0].plot(rtsirm_warm_temps, rtsirm_warm_mags, color=rtsirm_warm_color, 
                    marker='o', linestyle='-', markersize=symbol_size, label='RTSIRM Warming')
     axs[0, 0].plot(rtsirm_cool_temps, rtsirm_cool_mags, color=rtsirm_cool_color, 
                    marker='o', linestyle='-', markersize=symbol_size, label='RTSIRM Cooling')
-    axs[0, 0].plot(rtsirm_warm_temps, rtsirm_warm_mags_polyfit, color=rtsirm_warm_color, 
+    axs[0, 0].plot(rtsirm_warm_temps, r['warm_fit'], color=rtsirm_warm_color, 
                    linestyle='--', label='goethite fit')
     axs[0, 1].plot(rtsirm_warm_temps, rtsirm_warm_mags_corrected, color=rtsirm_warm_color, 
                    marker='s', linestyle='-', markersize=symbol_size, label='RTSIRM Warming (goethite removed)')
@@ -1658,11 +1866,8 @@ def goethite_removal(rtsirm_warm_data,
     rectangle = patches.Rectangle((t_min, ax0.get_ylim()[0]), t_max - t_min, 
                             ax0.get_ylim()[1] - ax0.get_ylim()[0], 
                             linewidth=0, edgecolor=None, facecolor='gray', 
-                            alpha=0.3)
+                            alpha=0.3, label='goethite fit range')
     ax0.add_patch(rectangle)
-    rect_legend_patch = patches.Patch(color='gray', alpha=0.3, label='excluded from background fit')
-    handles, labels = ax0.get_legend_handles_labels()
-    handles.append(rect_legend_patch)  # Add the rectangle legend patch
     
     for ax in axs[0, :]:
         ax.set_xlabel("Temperature (K)")
@@ -1670,24 +1875,14 @@ def goethite_removal(rtsirm_warm_data,
         ax.legend()
         ax.grid(True)
         ax.set_xlim(0, 300)
-             
-    rtsirm_cool_derivative = thermomag_derivative(rtsirm_cool_data['meas_temp'], 
-                                                       rtsirm_cool_data[col], drop_first=True)
-    rtsirm_warm_derivative = thermomag_derivative(rtsirm_warm_data['meas_temp'], 
-                                                       rtsirm_warm_data[col], drop_last=True)
-    
-    rtsirm_cool_derivative_corrected = thermomag_derivative(rtsirm_cool_data['meas_temp'], 
-                                                       rtsirm_cool_mags_corrected, drop_first=True)
-    rtsirm_warm_derivative_corrected = thermomag_derivative(rtsirm_warm_data['meas_temp'], 
-                                                       rtsirm_warm_mags_corrected, drop_last=True)
 
-    axs[1, 0].plot(rtsirm_cool_derivative['T'], rtsirm_cool_derivative['dM_dT'], 
+    axs[1, 0].plot(r['cool_derivative']['T'], r['cool_derivative']['dM_dT'], 
                    marker='o', linestyle='-', color=rtsirm_cool_color, markersize=symbol_size, label='RTSIRM Cooling Derivative')
-    axs[1, 0].plot(rtsirm_warm_derivative['T'], rtsirm_warm_derivative['dM_dT'], 
+    axs[1, 0].plot(r['warm_derivative']['T'], r['warm_derivative']['dM_dT'], 
                    marker='o', linestyle='-', color=rtsirm_warm_color, markersize=symbol_size, label='RTSIRM Warming Derivative')        
-    axs[1, 1].plot(rtsirm_cool_derivative_corrected['T'], rtsirm_cool_derivative_corrected['dM_dT'], 
+    axs[1, 1].plot(r['cool_corrected_derivative']['T'], r['cool_corrected_derivative']['dM_dT'], 
                    marker='s', linestyle='-', color=rtsirm_cool_color, markersize=symbol_size, label='RTSIRM Cooling Derivative\n(goethite removed)')
-    axs[1, 1].plot(rtsirm_warm_derivative_corrected['T'], rtsirm_warm_derivative_corrected['dM_dT'], 
+    axs[1, 1].plot(r['warm_corrected_derivative']['T'], r['warm_corrected_derivative']['dM_dT'], 
                    marker='s', linestyle='-', color=rtsirm_warm_color, markersize=symbol_size, label='RTSIRM Warming Derivative\n(goethite removed)')  
     for ax in axs[1, :]:
         ax.set_xlabel("Temperature (K)")
@@ -1697,12 +1892,17 @@ def goethite_removal(rtsirm_warm_data,
         ax.set_xlim(0, 300)
 
     fig.tight_layout()
-    plt.show()
+    if show_plot:
+        plt.show()
 
+    out = []
+    if return_figure:
+        out.append(fig)
     if return_data:
-        rtsirm_warm_adjusted = pd.DataFrame({'meas_temp': rtsirm_warm_temps, 'corrected_' + col: rtsirm_warm_mags_corrected})
-        rtsirm_cool_adjusted = pd.DataFrame({'meas_temp': rtsirm_cool_temps, 'corrected_' + col: rtsirm_cool_mags_corrected})
-        return rtsirm_warm_adjusted, rtsirm_cool_adjusted
+        out.append(pd.DataFrame({'meas_temp': rtsirm_warm_temps, 'corrected_' + col: rtsirm_warm_mags_corrected}))
+        out.append(pd.DataFrame({'meas_temp': rtsirm_cool_temps, 'corrected_' + col: rtsirm_cool_mags_corrected}))
+    if out:
+        return out[0] if len(out) == 1 else tuple(out)
     
     
 def goethite_removal_interactive(measurements, specimen):
@@ -1994,6 +2194,165 @@ def plot_mpms_ac(
         plt.show()
     if return_figure:
         return fig, (ax1, ax2)
+
+
+def frequency_dependence(chi_lf, chi_hf, f_lf, f_hf):
+    """Frequency dependence of susceptibility from the susceptibility at a low and a high frequency.
+
+    The frequency-dependent susceptibility is the fractional loss of
+    susceptibility between the low and the high frequency,
+    chi_fd = (chi_lf - chi_hf) / chi_lf (Dearing et al., 1996; quoted there as
+    a percentage). Because the loss grows with the logarithm of the frequency
+    ratio, results from instruments with different frequency pairs (Bartington
+    MS2B: 465 and 4650 Hz, a decade; Kappabridge MFK1: 976, 3904 and 15616 Hz;
+    an MPMS sweep) are compared per decade of frequency:
+    chi_fd / log10(f_hf / f_lf).
+
+    Reference:
+        Dearing, J. A., Dann, R. J. L., Hay, K., Lees, J. A., Loveland, P. J.,
+        Maher, B. A., and O'Grady, K. (1996). Frequency-dependent susceptibility
+        measurements of environmental materials. Geophysical Journal
+        International, 124, 228-240. https://doi.org/10.1111/j.1365-246X.1996.tb06366.x
+
+    Args:
+        chi_lf: Susceptibility at the low frequency (any normalization, the same as chi_hf).
+        chi_hf: Susceptibility at the high frequency.
+        f_lf: The low frequency (Hz).
+        f_hf: The high frequency (Hz), above f_lf.
+
+    Returns:
+        dict: ``chi_fd`` (a fraction, not a percentage) and ``chi_fd_per_decade``
+        (chi_fd divided by the number of decades between the frequencies); NaN
+        where chi_lf is zero or not finite.
+
+    Raises:
+        ValueError: If the frequencies are not positive with f_hf above f_lf.
+    """
+    chi_lf, chi_hf, f_lf, f_hf = (float(v) for v in (chi_lf, chi_hf, f_lf, f_hf))
+    if not (f_lf > 0 and f_hf > f_lf):
+        raise ValueError(f"need 0 < f_lf < f_hf, got f_lf={f_lf} Hz and f_hf={f_hf} Hz")
+    if not np.isfinite(chi_lf) or chi_lf == 0 or not np.isfinite(chi_hf):
+        return {"chi_fd": np.nan, "chi_fd_per_decade": np.nan}
+    chi_fd = (chi_lf - chi_hf) / chi_lf
+    return {"chi_fd": chi_fd, "chi_fd_per_decade": chi_fd / np.log10(f_hf / f_lf)}
+
+
+def susceptibility_frequency_dependence(experiment, temperature=None, f_lf=None, f_hf=None):
+    """Frequency dependence of the in-phase susceptibility of one AC susceptibility experiment.
+
+    Works for a dual-frequency bridge measured at one temperature (MS2B, MFK1)
+    and for an MPMS sweep over temperature and frequency: the susceptibility at
+    each frequency is the mean of the measurements at that frequency and at the
+    temperature used (repeated readings are averaged), and the
+    frequency dependence follows from :func:`frequency_dependence`.
+
+    Args:
+        experiment: MagIC measurements of one experiment with ``meas_freq``,
+            ``meas_temp`` and ``susc_chi_mass`` or ``susc_chi_volume`` (the
+            first holding numbers is used, as :func:`mpms_susceptibility_column`).
+        temperature: Temperature (K) to evaluate at; the measured temperature
+            nearest to it is used. Default: the one nearest 300 K. A bridge
+            measurement without meas_temp is taken to be at one temperature
+            (returned as NaN).
+        f_lf, f_hf: Low and high frequencies (Hz); the measured frequencies
+            nearest to them are used. Default: the lowest and the highest.
+
+    Returns:
+        dict: ``column``, ``unit``, ``temperature`` (K), ``f_lf``, ``f_hf`` (Hz),
+        ``chi_lf``, ``chi_hf``, ``n_lf``, ``n_hf`` (the readings averaged),
+        ``chi_fd`` (a fraction) and ``chi_fd_per_decade``.
+
+    Raises:
+        ValueError: If the experiment has no susceptibility, or fewer than two
+            frequencies at the temperature used.
+    """
+    column, _, unit = mpms_susceptibility_column(experiment)
+    meas_temp = (experiment["meas_temp"] if "meas_temp" in experiment.columns
+                 else pd.Series(np.nan, index=experiment.index))
+    data = pd.DataFrame({"T": pd.to_numeric(meas_temp, errors="coerce"),
+                         "f": pd.to_numeric(experiment["meas_freq"], errors="coerce"),
+                         "chi": pd.to_numeric(experiment[column], errors="coerce")}).dropna(subset=["f", "chi"])
+    if data.empty:
+        raise ValueError("the experiment has no measurements with frequency and susceptibility")
+    if data["T"].notna().any():
+        data = data.dropna(subset=["T"])
+        temps = np.unique(data["T"].round(1))
+        target = 300.0 if temperature is None else float(temperature)
+        used_T = float(temps[np.argmin(np.abs(temps - target))])
+        at_T = data[(data["T"] - used_T).abs() <= 0.5]
+    else:
+        used_T, at_T = np.nan, data
+    freqs = np.unique(at_T["f"])
+    if len(freqs) < 2:
+        raise ValueError(f"fewer than two frequencies measured at {used_T:g} K")
+    pick = lambda wanted, default: float(freqs[np.argmin(np.abs(freqs - wanted))]) if wanted is not None else default
+    low, high = pick(f_lf, float(freqs.min())), pick(f_hf, float(freqs.max()))
+    if not low < high:
+        raise ValueError(f"the low frequency ({low:g} Hz) is not below the high one ({high:g} Hz)")
+    lf, hf = at_T.loc[at_T["f"] == low, "chi"], at_T.loc[at_T["f"] == high, "chi"]
+    result = {"column": column, "unit": unit, "temperature": used_T, "f_lf": low, "f_hf": high,
+              "chi_lf": float(lf.mean()), "chi_hf": float(hf.mean()), "n_lf": len(lf), "n_hf": len(hf)}
+    result.update(frequency_dependence(result["chi_lf"], result["chi_hf"], low, high))
+    return result
+
+
+# how the MagIC specimens column susc_f ("Frequency dependence, Xfd calculation", dimensionless) holds chi_fd: as a
+# fraction (0.083) or as a percentage (8.3)
+SUSC_F_AS = "fraction"
+_SUSC_F_SCALE = {"fraction": 1.0, "percent": 100.0}
+
+
+def add_frequency_dependence_to_specimens_table(specimens_df, experiment_name, result, specimen_name=None,
+                                                protocol_code="LP-X-F"):
+    """Return a copy of the specimens table with a frequency dependence of susceptibility recorded.
+
+    ``susc_f`` gets chi_fd (as :data:`SUSC_F_AS` says: a fraction), and
+    ``susc_f_low`` / ``susc_f_high`` the two frequencies (Hz), on the rows
+    whose 'experiments' cell names the AC susceptibility experiment and that
+    hold no direction, intensity or anisotropy tensor; those rows get the
+    experiment's protocol code. When there is no such row, a row is added for
+    the experiment carrying its specimen's identity columns, as
+    :func:`add_Bcr_to_specimens_table` does. The input DataFrame is not modified.
+
+    Args:
+        specimens_df: The MagIC specimens table.
+        experiment_name: The AC susceptibility experiment the result is of.
+        result: What :func:`susceptibility_frequency_dependence` returned
+            (``chi_fd``, ``f_lf``, ``f_hf``).
+        specimen_name: The specimen of the experiment, needed only when no row
+            names the experiment yet.
+        protocol_code: Laboratory-protocol method code of the rows (LP-X-F).
+
+    Returns:
+        pandas.DataFrame: A new specimens table with the result recorded.
+
+    Raises:
+        ValueError: If chi_fd is not finite, or no row names the experiment and
+            no specimen_name is given.
+    """
+    chi_fd = float(result["chi_fd"])
+    if not np.isfinite(chi_fd):
+        raise ValueError(f"chi_fd must be a finite number, not {result['chi_fd']}")
+    specimens_df = specimens_df.copy()
+    mask = _rock_magnetic_rows(specimens_df, experiment_name)
+    if not mask.any():
+        specimen_name = specimen_name or _specimen_of_experiment(specimens_df, experiment_name)
+        if specimen_name is None:
+            raise ValueError(
+                f"no specimens row matches experiment '{experiment_name}'; the frequency dependence was not "
+                "recorded. Pass specimen_name to add a row for the experiment.")
+        specimens_df = _append_specimen_row(
+            specimens_df, _specimen_identity_row(specimens_df, specimen_name, experiment_name, protocol_code))
+        mask = _rock_magnetic_rows(specimens_df, experiment_name)
+    values = {"susc_f": chi_fd * _SUSC_F_SCALE[SUSC_F_AS], "susc_f_low": float(result["f_lf"]),
+              "susc_f_high": float(result["f_hf"])}
+    for column, value in values.items():
+        specimens_df[column] = (pd.to_numeric(specimens_df[column], errors="coerce")
+                                if column in specimens_df.columns else np.nan)
+        specimens_df.loc[mask.to_numpy(), column] = value
+    for position in np.flatnonzero(mask.to_numpy()):
+        _set_row_method_codes(specimens_df, position, protocol_code)
+    return specimens_df
 
 
 def mpms_signal_blender(measurement_1, measurement_2, 
@@ -2432,7 +2791,30 @@ def find_hyst_turning_point(field):
     return int(candidates[np.argmin(np.abs(candidates - extremum_index))])
 
 def build_symmetric_hyst_grid(upper_branch, lower_branch):
-    """Build a symmetric field grid over the overlap shared by the two loop branches."""
+    """Build a symmetric field grid over the overlap shared by the two loop branches.
+
+    The grid is symmetric about zero field, its outermost nodes are the
+    field extremes of the overlap, and its step is the median measured
+    field step, reduced so that the nodes fit that range exactly. Its
+    nodes are either whole multiples of the step, so that zero field is a
+    node, or odd multiples of half the step, whichever lies closer to the
+    measured fields: a loop measured through zero field keeps a node
+    there, and a loop measured at evenly spaced fields that straddle zero
+    is gridded at its measured fields, without interpolation. Mr, Bc and
+    Brh are read from the measured branches
+    (`hyst_measured_branch_parameters`), not from this grid.
+
+    Parameters
+    ----------
+    upper_branch, lower_branch : sequence
+        [field, magnetization] of each branch (`split_hyst_loop`).
+
+    Returns
+    -------
+    upper_grid, lower_grid : numpy.ndarray
+        The grid in the order of the descending upper branch (peak field to
+        minus the peak field) and of the ascending lower branch.
+    """
     upper_field = np.asarray(upper_branch[0], dtype=float)
     lower_field = np.asarray(lower_branch[0], dtype=float)
 
@@ -2461,14 +2843,31 @@ def build_symmetric_hyst_grid(upper_branch, lower_branch):
             'a symmetric field axis; this looks like a first-quadrant curve or '
             'a partial loop rather than a full hysteresis loop')
 
-    positive_field = np.arange(max_field, 0, -field_step, dtype=float)
+    measured = np.abs(np.concatenate([upper_field, lower_field]))
+    measured = measured[measured <= max_field]
+    best = None
+    for phase in (0.0, 0.5):
+        n_steps = int(np.ceil(max_field / field_step - phase - 1e-9))
+        grid_step = max_field / (n_steps + phase)
+        fraction = np.mod(measured / grid_step - phase, 1.0)
+        misfit = np.median(np.minimum(fraction, 1.0 - fraction))
+        if best is None or misfit < best[0] - 1e-6:
+            best = (misfit, phase, n_steps, grid_step)
+    _, phase, n_steps, grid_step = best
+
+    if phase == 0.0:
+        positive_field = grid_step * np.arange(n_steps, 0, -1, dtype=float)
+        center = [0.0]
+    else:
+        positive_field = grid_step * (np.arange(n_steps, -1, -1, dtype=float) + 0.5)
+        center = []
     if positive_field.size < 5:
         raise ValueError(
             f'only {positive_field.size} grid points per branch at the median '
             f'field step of {field_step:g}; at least 5 are needed to process a loop')
 
-    upper_grid = np.concatenate([positive_field, -positive_field[::-1]])
-    lower_grid = upper_grid[::-1]
+    upper_grid = np.concatenate([positive_field, center, -positive_field[::-1]])
+    lower_grid = upper_grid[::-1].copy()
     return upper_grid, lower_grid
 
 def sanitize_hyst_inputs(field, magnetization, drop_nonfinite=True):
@@ -2582,11 +2981,11 @@ def warn_sparse_hyst_grid(grid_field, specimen_name=''):
     `process_hyst_loop` resamples a loop on an even grid whose step is the
     median field step of the measurements (`build_symmetric_hyst_grid`). A
     loop measured at few, widely or unevenly spaced fields, such as one from
-    a variable field translation balance (about 20 points a branch), gives a
-    grid with no points where Mr and Bc are measured, and too few points for
-    the drift correction and the high-field tests; its Mr and Bc can be far
-    off. Dense loops have 70 or more grid points from zero to the peak
-    field.
+    a variable field translation balance (about 20 points a branch), gives
+    too few grid points for the drift correction and the high-field tests,
+    and Mr and Bc, which are interpolated between the measured fields
+    nearest zero field and nearest the zero crossings, can be far off.
+    Dense loops have 70 or more grid points from zero to the peak field.
 
     Parameters
     ----------
@@ -2609,8 +3008,8 @@ def warn_sparse_hyst_grid(grid_field, specimen_name=''):
             f'{specimen_name + ": " if specimen_name else ""}the loop is gridded at a field step of '
             f'{step:.3g} T, {n_points} points between zero and the peak field of {peak:.3g} T (fewer than '
             f'{SPARSE_HYST_GRID_POINTS}); for a loop measured at so few fields (e.g. on a variable field '
-            'translation balance) Mr, Bc and the drift and high-field corrections are unreliable; read '
-            'them from the measured branches instead', stacklevel=3)
+            'translation balance) the drift and high-field corrections are unreliable, and Mr and Bc '
+            'are interpolated across wide field steps', stacklevel=3)
     return n_points
 
 
@@ -3567,7 +3966,12 @@ def hyst_coercivity(H, M):
         coercivity of the ferromagnetic component of the hysteresis loop
     '''
     upper_branch, lower_branch = split_hyst_loop(H, M)
+    return _coercivity_from_branches(upper_branch, lower_branch)
 
+
+def _coercivity_from_branches(upper_branch, lower_branch):
+    """Bc from the zero crossings of the two branches, each given as
+    [field, magnetization] in ascending field order."""
     upper_Bc = _find_y_crossing(upper_branch[0], upper_branch[1])
     lower_Bc = _find_y_crossing(lower_branch[0], lower_branch[1])
     # a branch that never crosses zero within the measured field range (a
@@ -3577,18 +3981,100 @@ def hyst_coercivity(H, M):
         warnings.warn(
             'neither loop branch crosses zero magnetization within the '
             'measured field range, so Bc cannot be determined (NaN)',
-            RuntimeWarning, stacklevel=2)
+            RuntimeWarning, stacklevel=3)
         return np.nan
     if upper_Bc is None or lower_Bc is None:
         found = upper_Bc if upper_Bc is not None else lower_Bc
         warnings.warn(
             'only one loop branch crosses zero magnetization; Bc is taken '
             'from that crossing alone',
-            RuntimeWarning, stacklevel=2)
+            RuntimeWarning, stacklevel=3)
         return float(np.abs(found))
-    Bc = np.abs((upper_Bc - lower_Bc) / 2)
+    return float(np.abs((upper_Bc - lower_Bc) / 2))
 
-    return Bc
+
+def _ascending_branch(field, magnetization):
+    """A branch sorted into ascending field order with repeated fields
+    averaged, so that it can be interpolated."""
+    order = np.argsort(field, kind='stable')
+    return collapse_hyst_field_plateaus(np.asarray(field, dtype=float)[order],
+                                        np.asarray(magnetization, dtype=float)[order])
+
+
+def hyst_measured_branch_parameters(field, magnetization, H_offset=0.0, M_offset=0.0,
+                                    grid_field=None, drift_correction=None, chi_HF=0.0):
+    """Mr, Bc, Brh and the hysteretic energy from the measured branches.
+
+    The gridded loop of `process_hyst_loop` serves the centering, drift
+    and high-field steps, but Mrh has a cusp at zero field and the branches
+    cross zero within a few field steps of it, so reading Mr, Bc and Brh off
+    a grid whose step is the median measured step biases them on soft or
+    coarsely stepped loops. Here the offsets and the drift correction found
+    on the grid are applied to the measurements themselves, and each branch
+    is interpolated linearly between its own measured fields.
+
+    Parameters
+    ----------
+    field, magnetization : array_like
+        The measured loop, in measurement order, in tesla and any
+        consistent magnetization unit.
+    H_offset, M_offset : float, optional
+        Field and magnetization offsets removed by the centering (default 0).
+    grid_field : array_like, optional
+        The centered grid on which the drift correction was found, in
+        canonical order (descending upper branch first).
+    drift_correction : array_like, optional
+        The drift correction on that grid: the centered magnetization minus
+        the drift-corrected magnetization. It is interpolated, branch by
+        branch, to the measured fields and subtracted (default None, no
+        drift correction).
+    chi_HF : float, optional
+        High-field susceptibility (SI, as `hyst_linear_hf_fit` returns it)
+        removed before the zero crossings for Bc are found (default 0).
+
+    Returns
+    -------
+    dict
+        - 'Mr': half the difference of the two branches at zero field
+        - 'Bc': mean of the zero crossings of the slope-corrected branches
+          (NaN, with a warning, when neither branch crosses zero)
+        - 'Brh': field at which Mrh falls to Mr/2 (NaN, with a warning,
+          when it does not within the measured range)
+        - 'E_hyst': integral of Mrh over the field range shared by the
+          two branches
+        - 'H', 'Mrh': the fields (the measured fields of both branches
+          within that range) and Mrh at them
+    """
+    field = np.asarray(field, dtype=float) - H_offset
+    magnetization = np.asarray(magnetization, dtype=float) - M_offset
+    upper, lower = split_hyst_loop(field, magnetization)
+    upper = list(_ascending_branch(*upper))
+    lower = list(_ascending_branch(*lower))
+
+    if drift_correction is not None:
+        if grid_field is None:
+            raise ValueError('grid_field is needed to apply drift_correction')
+        grid_upper, grid_lower = split_hyst_loop(grid_field, drift_correction)
+        grid_upper = _ascending_branch(*grid_upper)
+        grid_lower = _ascending_branch(*grid_lower)
+        upper[1] = upper[1] - np.interp(upper[0], grid_upper[0], grid_upper[1])
+        lower[1] = lower[1] - np.interp(lower[0], grid_lower[0], grid_lower[1])
+
+    Mr = float((np.interp(0.0, upper[0], upper[1])
+                - np.interp(0.0, lower[0], lower[1])) / 2)
+
+    low = max(upper[0][0], lower[0][0])
+    high = min(upper[0][-1], lower[0][-1])
+    H = np.unique(np.concatenate([upper[0], lower[0]]))
+    H = H[(H >= low) & (H <= high)]
+    Mrh = (np.interp(H, upper[0], upper[1]) - np.interp(H, lower[0], lower[1])) / 2
+    Brh = _median_remanent_field(H, Mrh, Mr)
+    E_hyst = float(trapezoid(Mrh, H))
+
+    slope = chi_HF / (4 * np.pi / 1e7)
+    Bc = _coercivity_from_branches([upper[0], upper[1] - slope * upper[0]],
+                                   [lower[0], lower[1] - slope * lower[0]])
+    return {'Mr': Mr, 'Bc': Bc, 'Brh': Brh, 'E_hyst': E_hyst, 'H': H, 'Mrh': Mrh}
 
 def hyst_hf_linearity_stats(field, magnetization, HF_cutoff=0.8, max_field_cutoff=HYST_TIP_CUTOFF,
                           alpha=0.05, pure_error_df_fraction=1.0, null_calibration=None):
@@ -5266,8 +5752,8 @@ def _format_hyst_value(value, sig_figs=_HYST_TABLE_SIG_FIGS):
     return f'{value:.{sig_figs}g}'
 
 
-def _show_hyst_summary_table(summary, width, magn_unit=_DEFAULT_MAGN_UNIT):
-    """Display a one-row Bokeh table of hysteresis summary parameters.
+def _hyst_summary_table(summary, width, magn_unit=_DEFAULT_MAGN_UNIT):
+    """Build a one-row Bokeh table of hysteresis summary parameters.
 
     Column headers spell out the unit of each parameter (see
     `_hyst_param_unit`); dimensionless parameters are headed by their name
@@ -5278,8 +5764,12 @@ def _show_hyst_summary_table(summary, width, magn_unit=_DEFAULT_MAGN_UNIT):
 
     Shared by the full processing path and the decision-tree exits of
     process_hyst_loop, each of which passes only the parameters defined for
-    its outcome.
+    its outcome. Returns the DataTable, so that a caller can place it in its
+    own layout (`_show_hyst_summary_table` also displays it); None without
+    Bokeh.
     """
+    if not _HAS_BOKEH:
+        return None
     cells = {name: _format_hyst_value(value) for name, value in summary.items()}
     source = ColumnDataSource({name: [text] for name, text in cells.items()})
     # give each column room for the longer of its header and its value
@@ -5296,7 +5786,15 @@ def _show_hyst_summary_table(summary, width, magn_unit=_DEFAULT_MAGN_UNIT):
     data_table = DataTable(source=source, columns=columns,
                            width=max(width, total_width), height=100)
     data_table.index_position = None
-    show(column(data_table))
+    return data_table
+
+
+def _show_hyst_summary_table(summary, width, magn_unit=_DEFAULT_MAGN_UNIT):
+    """Display the one-row table of `_hyst_summary_table`, and return it."""
+    data_table = _hyst_summary_table(summary, width, magn_unit)
+    if data_table is not None:
+        show(column(data_table))
+    return data_table
 
 
 # Values reported by process_hyst_loop for quantities that are undefined at
@@ -5323,6 +5821,7 @@ _HYST_UNDEFINED_RESULTS = {
     'Fnl_lin': None, 'plot': None,
     'Ms_se': np.nan, 'Ms_ci95': (np.nan, np.nan), 'chi_HF_se': np.nan,
     'chi_HF_ci95': (np.nan, np.nan), 'hf_fit': None, 'hf_fit_results': None,
+    'summary': {}, 'summary_table': None,
     'Ms_linear': np.nan, 'Ms_linear_se': np.nan, 'chi_HF_linear': np.nan, 'linear_HF_cutoff': np.nan,
     'Ms_nonlinear': np.nan, 'Ms_nonlinear_se': np.nan, 'Ms_nonlinear_ci95': (np.nan, np.nan),
 }
@@ -5481,7 +5980,9 @@ def process_hyst_loop(field, magnetization, specimen_name='', show_results_table
     specimen_name : str, optional
         Identifier for the specimen, used for labeling plots.
     show_results_table : bool, optional
-        If True (default), display a summary table of key parameters using Bokeh.
+        If True (default), display a summary table of key parameters using
+        Bokeh. The table is built either way and returned as
+        ``'summary_table'`` (its values as the ``'summary'`` dict).
     show_plot : bool, optional
         If True (default), display the Bokeh plot of the hysteresis loop and processing steps.
     NL_fit : bool, optional
@@ -5531,11 +6032,11 @@ def process_hyst_loop(field, magnetization, specimen_name='', show_results_table
         which are written to the MagIC specimens table -- are reproducible
         from run to run; pass a Generator to draw differently).
     make_plots : bool, optional
-        If True (default), build the Bokeh figure (returned as 'plot') and
-        the summary table. False skips them, for a caller that wants only
-        the numbers (a batch of loops): 'plot' is then None, nothing is
-        shown whatever `show_plot` and `show_results_table` say, and every
-        other result is the same.
+        If True (default), build the Bokeh figure and the summary table
+        (returned as 'plot' and 'summary_table'). False skips them, for a
+        caller that wants only the numbers (a batch of loops): both are
+        then None, nothing is shown whatever `show_plot` and
+        `show_results_table` say, and every other result is the same.
 
     Notes
     -----
@@ -5578,9 +6079,14 @@ def process_hyst_loop(field, magnetization, specimen_name='', show_results_table
             - 'loop_is_saturated': whether some high-field window is
               statistically linear (None when no window could be tested)
             - 'M_sn', 'Q': quality metrics from centering
-            - 'H', 'Mr', 'Mrh', 'Mih', 'Me': characteristic field (tesla) and
-              moment parameters (in `magn_unit`)
-            - 'Brh': median field of Mrh (where Mrh falls to Mr/2), in tesla
+            - 'H', 'Mrh', 'Mih', 'Me': the gridded field (tesla) and the
+              remanent and induced hysteretic magnetizations and the error
+              curve on it (in `magn_unit`)
+            - 'Mr': remanent magnetization, in `magn_unit`, read from the
+              measured branches after the offset and drift corrections
+              (`hyst_measured_branch_parameters`)
+            - 'Brh': median field of Mrh (where Mrh falls to Mr/2), in
+              tesla, from the measured branches
             - 'sigma': shape parameter (Fabian, 2003), dimensionless
             - 'chi_HF': high-field susceptibility, in the unit implied by
               `magn_unit` (m³/kg for mass-normalized Am²/kg)
@@ -5609,11 +6115,17 @@ def process_hyst_loop(field, magnetization, specimen_name='', show_results_table
             - 'hf_fit_results': the result of that fit, without the
               bootstrap samples (call hyst_approach_to_saturation_fit
               directly for those)
-            - 'Bc': coercive field, in tesla
+            - 'Bc': coercive field, in tesla, from the zero crossings of
+              the measured branches after the offset, drift and high-field
+              corrections
             - 'M_sn_f', 'Qf': quality metrics for ferromagnetic component
             - 'Fnl_lin': F statistic for improvement of the nonlinear over the linear
               high-field fit (None if the loop is saturated and no nonlinear fit is made)
             - 'plot': Bokeh figure with overlaid processing steps
+            - 'summary': dict of the parameters defined for this loop's
+              outcome (what the results table shows)
+            - 'summary_table': the one-row Bokeh DataTable of 'summary'
+              (None without Bokeh)
     """
     _reject_removed_hyst_kwargs('process_hyst_loop', deprecated_kwargs)
     # clean the inputs (accepts lists/Series/text columns, drops non-finite
@@ -5661,11 +6173,12 @@ def process_hyst_loop(field, magnetization, specimen_name='', show_results_table
                                      label='raw loop (statistically linear)',
                                      return_figure=True, show_plot=show_plot,
                                      magn_unit=magn_unit)
-            if show_results_table and p is not None:
-                _show_hyst_summary_table(
-                    {'chi_HF': chi_HF,
-                     'FNL': loop_linearity_test_results['FNL']}, p.width,
-                    magn_unit=magn_unit)
+        summary = {'chi_HF': chi_HF,
+                   'FNL': loop_linearity_test_results['FNL']}
+        summary_table = None
+        if p is not None:
+            table = _show_hyst_summary_table if show_results_table else _hyst_summary_table
+            summary_table = table(summary, p.width, magn_unit=magn_unit)
         return {**_HYST_UNDEFINED_RESULTS,
                 'magn_unit': magn_unit,
                 'gridded_H': grid_fields,
@@ -5676,7 +6189,8 @@ def process_hyst_loop(field, magnetization, specimen_name='', show_results_table
                 'FNL': loop_linearity_test_results['FNL'],
                 'centering_protocol': centering_protocol,
                 'chi_HF': chi_HF,
-                'plot': p}
+                'plot': p,
+                'summary': summary, 'summary_table': summary_table}
 
     # loop centering
     if centering_protocol not in ('legacy', 'iterative'):
@@ -5715,8 +6229,11 @@ def process_hyst_loop(field, magnetization, specimen_name='', show_results_table
         centered_H, centered_M, descending_first=descending_first,
         return_details=True)
 
-    # calculate Mr, Mrh, Mih, Me, Brh
-    H, Mr, Mrh, Mih, Me, Brh = hyst_loop_components(centered_H, drift_corr_M)
+    # Mrh, Mih and Me on the grid (Mr, Bc and Brh are read from the
+    # measured branches below)
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', RuntimeWarning)
+        H, _, Mrh, Mih, Me, _ = hyst_loop_components(centered_H, drift_corr_M)
 
     # check if the loop is saturated (high-field linearity tests on the
     # centered, drift-corrected loop; the raw field values let the test
@@ -5795,6 +6312,16 @@ def process_hyst_loop(field, magnetization, specimen_name='', show_results_table
         Ms_linear_se = linear['Ms_se'] * se_factors.get('Ms_se_factor', 1.0)
         chi_HF_linear = linear['chi_HF']
 
+    # Mr, Bc and Brh from the measurements, with the offsets and the drift
+    # correction found on the grid applied to them
+    branch_parameters = hyst_measured_branch_parameters(
+        field, magnetization,
+        H_offset=loop_centering_results['opt_H_offset'],
+        M_offset=loop_centering_results['opt_M_offset'],
+        grid_field=centered_H, drift_correction=centered_M - drift_corr_M,
+        chi_HF=chi_HF)
+    Mr, Brh = branch_parameters['Mr'], branch_parameters['Brh']
+
     # test loop closure at high field and flag the result; processing
     # continues regardless
     # the standard error of the closure statistic comes from propagating
@@ -5850,13 +6377,12 @@ def process_hyst_loop(field, magnetization, specimen_name='', show_results_table
     if low_quality:
         _print_quality_flag(specimen_name, Q, Qf, quality_threshold)
 
-    # calculate the coercivity Bc
-    Bc = hyst_coercivity(centered_H, slope_corr_M)
+    Bc = branch_parameters['Bc']
 
     # calculate the shape parameter of Fabian 2003 (undefined when Ms or Bc
     # could not be determined, e.g. Ms on its bound for a loop far from
     # saturation)
-    E_hyst = trapezoid(Mrh, H)
+    E_hyst = branch_parameters['E_hyst']
     sigma = (float(np.log(E_hyst / 2 / Bc / Ms))
              if np.isfinite(Bc) and Bc > 0 and Ms > 0 and E_hyst > 0 else np.nan)
 
@@ -5927,17 +6453,19 @@ def process_hyst_loop(field, magnetization, specimen_name='', show_results_table
                'Bc': Bc, 'M_sn_f': M_sn_f,
                'Qf': Qf, 'Fnl_lin': Fnl_lin,
                'plot': p}
-    
-    if show_results_table and _HAS_BOKEH and p_slope_corr is not None:
-        _show_hyst_summary_table({
-            'Mr': Mr, 'Ms': Ms, 'Ms_se': Ms_se, 'Ms_linear': Ms_linear, 'Ms_nonlinear': Ms_nonlinear,
-            'Bc': Bc, 'Brh': Brh, 'sigma': sigma,
-            'Q': loop_centering_results['Q'], 'Qf': Qf, 'chi_HF': chi_HF,
-            'FNL60': loop_saturation_stats['FNL60'],
-            'FNL70': loop_saturation_stats['FNL70'],
-            'FNL80': loop_saturation_stats['FNL80'],
-            'HF_Mrh_fraction': HF_Mrh_fraction,
-        }, p_slope_corr.width, magn_unit=magn_unit)
+    results['summary'] = {
+        'Mr': Mr, 'Ms': Ms, 'Ms_se': Ms_se, 'Ms_linear': Ms_linear, 'Ms_nonlinear': Ms_nonlinear,
+        'Bc': Bc, 'Brh': Brh, 'sigma': sigma,
+        'Q': loop_centering_results['Q'], 'Qf': Qf, 'chi_HF': chi_HF,
+        'FNL60': loop_saturation_stats['FNL60'],
+        'FNL70': loop_saturation_stats['FNL70'],
+        'FNL80': loop_saturation_stats['FNL80'],
+        'HF_Mrh_fraction': HF_Mrh_fraction,
+    }
+    results['summary_table'] = None
+    if _HAS_BOKEH and p_slope_corr is not None:
+        table = _show_hyst_summary_table if show_results_table else _hyst_summary_table
+        results['summary_table'] = table(results['summary'], p_slope_corr.width, magn_unit=magn_unit)
     return results
 
 def process_hyst_loops(
@@ -6089,6 +6617,10 @@ def process_hyst_loops(
     return results_df
 
 
+# method code of the specimens rows that carry hysteresis parameters
+HYST_METHOD_CODES = 'LP-HYS'
+
+
 #: the hysteresis-loop columns of a specimens row: what a loop's result replaces
 _HYST_LOOP_COLUMNS = ('hyst_ms_mass', 'hyst_ms_volume', 'hyst_ms_moment', 'hyst_mr_mass',
                       'hyst_mr_volume', 'hyst_mr_moment', 'hyst_xhf', 'hyst_xhf_mass',
@@ -6144,11 +6676,15 @@ def add_hyst_stats_to_specimens_table(specimens_df, hyst_results, overwrite=True
     update your table, e.g.:
         specimens = add_hyst_stats_to_specimens_table(specimens, hyst_results)
 
+    A loop's result goes to the first row that names its experiment and
+    holds no direction, intensity or anisotropy tensor, else to a new row
+    for the experiment carrying the specimen's identity columns.
+
     Parameters
     ----------
     specimens_df : pandas.DataFrame
         dataframe with the specimens data
-    hyst_results : pandas.DataFrame
+    hyst_results : pandas.DataFrame or dict
         DataFrame with hysteresis results including 'specimen' and
         'experiment' columns, as output from rmag.process_hyst_loops.
         Has a numeric index (one row per experiment). The 'magn_unit'
@@ -6158,6 +6694,8 @@ def add_hyst_stats_to_specimens_table(specimens_df, hyst_results, overwrite=True
         Am² -> hyst_ms_moment/hyst_mr_moment/hyst_xhf (m³). Results
         without this column (written by earlier versions) are taken to be
         mass-normalized.
+        A single loop's results dict from rmag.process_hyst_loop is accepted
+        too, once its 'specimen' and 'experiment' entries have been set.
     overwrite : bool, optional
         If True (default), existing MagIC column values and description stats
         are replaced with new values from hyst_results. If False, existing
@@ -6177,23 +6715,27 @@ def add_hyst_stats_to_specimens_table(specimens_df, hyst_results, overwrite=True
     susceptibility in any normalization, hyst_bc_offset, hyst_mr_ms,
     hyst_bcr_bc, hyst_sq, hyst_ss, hyst_th) are cleared, and so are its SM-*
     method codes (e.g. SM-REG-LIN:SM-SLOPE of IRM's processing), before the
-    result is written.
+    result is written. hyst_bc_offset is the field offset the loop centering
+    removed (tesla) and hyst_mr_ms is Mr/Ms; hyst_bcr_bc is recomputed when
+    the row has hyst_bcr. hyst_bcr itself (from a backfield curve) is kept.
 
     Ms is the reported fit's ('hf_fit': the approach-to-saturation fit when
     the high field is not linear, as Jackson and Solheid (2010) prescribe).
     MagIC has no method code for that fit, so the description records it
     in words ('Ms_method', hyst_ms_method), beside 'hf_fit', and holds both
     estimates: 'Ms_linear' (with 'Ms_linear_se' and 'linear_HF_cutoff') and
-    'Ms_nonlinear' (with 'Ms_nonlinear_se' and 'Ms_nonlinear_ci95'). hyst_bc_offset is the field offset the loop centering
-    removed (tesla) and hyst_mr_ms is Mr/Ms; hyst_bcr_bc is recomputed when
-    the row has hyst_bcr. hyst_bcr itself (from a backfield curve) is kept.
+    'Ms_nonlinear' (with 'Ms_nonlinear_se' and 'Ms_nonlinear_ci95').
 
     Returns
     -------
     specimens_df : pandas.DataFrame
-        A new DataFrame with hysteresis results added.
-        If a specimen has multiple experiments, its row is duplicated
-        so that each experiment gets its own row.
+        A new DataFrame with hysteresis results added. The results go to
+        the row whose 'experiments' cell names the loop's experiment, which
+        gets the method code LP-HYS. When there is no such row (or
+        overwrite is False) a row is added for the experiment, carrying the
+        specimen's identity columns (specimen, sample, citations, ...) but
+        none of the method codes, description or results of its other
+        rows.
 
     Raises
     ------
@@ -6204,6 +6746,14 @@ def add_hyst_stats_to_specimens_table(specimens_df, hyst_results, overwrite=True
     '''
 
     specimens_df = specimens_df.copy()
+    if isinstance(hyst_results, dict):
+        if 'specimen' not in hyst_results or 'experiment' not in hyst_results:
+            raise ValueError("a results dict needs 'specimen' and 'experiment' "
+                             "entries to find its specimens row")
+        one = {key: value for key, value in hyst_results.items()
+               if np.ndim(value) == 0 and key != 'plot'}
+        one.setdefault('processed_by', pmagpy_version)
+        hyst_results = pd.DataFrame([one])
 
     # the MagIC columns for Ms, Mr and chi_HF depend on the magnetization
     # unit of each result row (see _MAGN_UNIT_MAGIC_SUFFIX); Bc is always in
@@ -6265,40 +6815,23 @@ def add_hyst_stats_to_specimens_table(specimens_df, hyst_results, overwrite=True
         experiment_name = row['experiment']
         # colon-delimited 'experiments' cells (several experiments per row)
         # must match the single experiment name, so use the shared token
-        # matching rather than exact equality
-        mask = _match_specimen_rows(specimens_df, experiment_name, None)
+        # matching rather than exact equality; a row that holds a direction,
+        # intensity or anisotropy tensor is not the loop's
+        mask = _rock_magnetic_rows(specimens_df, experiment_name)
 
-        if overwrite:
-            if not mask.any():
-                # no row for this experiment — create one from specimen template
-                spec_mask = specimens_df['specimen'] == specimen_name
-                if spec_mask.any():
-                    new_row = specimens_df.loc[spec_mask].iloc[0].copy()
-                else:
-                    new_row = pd.Series(dtype='object')
-                    new_row['specimen'] = specimen_name
-                new_row['experiments'] = experiment_name
-                specimens_df = pd.concat(
-                    [specimens_df, new_row.to_frame().T],
-                    ignore_index=True,
-                )
-                mask = _match_specimen_rows(specimens_df, experiment_name,
-                                            None)
+        if overwrite and mask.any():
             ipos = mask.values.nonzero()[0][0]
         else:
-            # overwrite=False: leave existing row alone, always add a new row
-            spec_mask = specimens_df['specimen'] == specimen_name
-            if spec_mask.any():
-                new_row = specimens_df.loc[spec_mask].iloc[0].copy()
-            else:
-                new_row = pd.Series(dtype='object')
-                new_row['specimen'] = specimen_name
-            new_row['experiments'] = experiment_name
-            specimens_df = pd.concat(
-                [specimens_df, new_row.to_frame().T],
-                ignore_index=True,
-            )
+            # no row for this experiment (or overwrite=False): add one that
+            # carries the specimen's identity columns only, so the
+            # hysteresis results are not mixed with another row's results,
+            # method codes or description
+            specimens_df = _append_specimen_row(
+                specimens_df, _specimen_identity_row(specimens_df, specimen_name,
+                                                     experiment_name, HYST_METHOD_CODES,
+                                                     require_specimen=False))
             ipos = len(specimens_df) - 1
+        _set_row_method_codes(specimens_df, ipos, HYST_METHOD_CODES)
 
         _clear_hyst_loop_result(specimens_df, ipos)
 
@@ -6347,6 +6880,8 @@ def add_hyst_stats_to_specimens_table(specimens_df, hyst_results, overwrite=True
         desc_col = specimens_df.columns.get_loc('description')
         text, description_dict = parse_specimen_description(
             specimens_df.iloc[ipos, desc_col])
+        description_dict = {key: value for key, value in description_dict.items()
+                            if key not in additional_keys and key != 'Ms_method'}
         description_dict.update(_to_native_python(additional_stats_dict))
         payload = json.dumps(description_dict)
         specimens_df.iloc[ipos, desc_col] = (f'{text} | {payload}' if text
@@ -6647,10 +7182,13 @@ def plot_chi_T(
     return_figure=False,
     figsize=(6, 6),
     window_type="hanning",
+    show_plot=True,
 ):
     """
     Plot the high-temperature susceptibility curve, and optionally its derivative
-    and reciprocal using Bokeh or Matplotlib.
+    and reciprocal using Bokeh or Matplotlib. Works for an in-field M(T) curve too
+    when ``magnetic_column`` names a magnetization column (e.g. 'magn_mass'); the
+    y axis is labelled accordingly.
 
     Parameters:
         experiment (pandas.DataFrame): MagIC-formatted experiment DataFrame.
@@ -6671,6 +7209,8 @@ def plot_chi_T(
             window, one of 'flat', 'hanning', 'hamming', 'bartlett', or
             'blackman' (default 'hanning'). Only used when smooth_window > 0.
             See prepare_thermomag_branches for a description of each option.
+        show_plot (bool): Display the figures (default True). Set False to only
+            build them, e.g. for an application that lays them out itself.
 
     Returns:
         tuple or None: If return_figure is True, a tuple of the figure
@@ -6699,10 +7239,9 @@ def plot_chi_T(
     scT = cooling["T"] if cooling else empty
     scX = cooling["y"] if cooling else empty
     title = experiment["specimen"].unique()[0]
-    y_label = _thermomag_y_label(
-        magnetic_column,
-        _resolve_thermomag_data_type(None, magnetic_column) == "susceptibility",
-    )
+    is_susceptibility = _resolve_thermomag_data_type(None, magnetic_column) == "susceptibility"
+    y_label = _thermomag_y_label(magnetic_column, is_susceptibility)
+    y_symbol = "χ" if is_susceptibility else "M"
     figs = []
 
     if interactive:
@@ -6737,11 +7276,11 @@ def plot_chi_T(
         )
         p.add_tools(
             HoverTool(renderers=[r_warm_c, r_warm_l],
-                      tooltips=[("T", "@x"), ("Heating χ", "@y")])
+                      tooltips=[("T", "@x"), (f"Heating {y_symbol}", "@y")])
         )
         p.add_tools(
             HoverTool(renderers=[r_cool_c, r_cool_l],
-                      tooltips=[("T", "@x"), ("Cooling χ", "@y")])
+                      tooltips=[("T", "@x"), (f"Cooling {y_symbol}", "@y")])
         )
         p.grid.grid_line_color = "lightgray"
         p.outline_line_color = "black"
@@ -6753,11 +7292,11 @@ def plot_chi_T(
         # Derivative
         if plot_derivative:
             p_dx = figure(
-                title=f"{title} – dχ/dT",
+                title=f"{title} – d{y_symbol}/dT",
                 sizing_mode="stretch_width",
                 height=bokeh_height,
                 x_axis_label=f"Temperature ({_temp_unit_label(temp_unit)})",
-                y_axis_label="dχ/dT",
+                y_axis_label=f"d{y_symbol}/dT",
                 tools="pan,wheel_zoom,box_zoom,reset,save",
             )
             p_dx.xaxis.axis_label_text_font_style = "normal"
@@ -6771,28 +7310,28 @@ def plot_chi_T(
             swT_d = swT_d if swT_d.size > 1 else empty
             scT_d = scT_d if scT_d.size > 1 else empty
             r_dx_w = p_dx.line(
-                swT_d, dx_w, legend_label="Heating – dχ/dT",
+                swT_d, dx_w, legend_label=f"Heating – d{y_symbol}/dT",
                 line_width=2, color="red"
             )
             r_dx_w_c = p_dx.scatter(
-                swT_d, dx_w, legend_label="Heating – dχ/dT",
+                swT_d, dx_w, legend_label=f"Heating – d{y_symbol}/dT",
                 color="red", alpha=0.5, size=6
             )
             r_dx_c = p_dx.line(
-                scT_d, dx_c, legend_label="Cooling – dχ/dT",
+                scT_d, dx_c, legend_label=f"Cooling – d{y_symbol}/dT",
                 line_width=2, color="blue"
             )
             r_dx_c_c = p_dx.scatter(
-                scT_d, dx_c, legend_label="Cooling – dχ/dT",
+                scT_d, dx_c, legend_label=f"Cooling – d{y_symbol}/dT",
                 color="blue", alpha=0.5, size=6
             )
             p_dx.add_tools(
                 HoverTool(renderers=[r_dx_w, r_dx_w_c],
-                          tooltips=[("T", "@x"), ("dχ/dT (heat)", "@y")])
+                          tooltips=[("T", "@x"), (f"d{y_symbol}/dT (heat)", "@y")])
             )
             p_dx.add_tools(
                 HoverTool(renderers=[r_dx_c, r_dx_c_c],
-                          tooltips=[("T", "@x"), ("dχ/dT (cool)", "@y")])
+                          tooltips=[("T", "@x"), (f"d{y_symbol}/dT (cool)", "@y")])
             )
             p_dx.grid.grid_line_color = "lightgray"
             p_dx.outline_line_color = "black"
@@ -6804,11 +7343,11 @@ def plot_chi_T(
         # Inverse
         if plot_inverse:
             p_inv = figure(
-                title=f"{title} – 1/χ",
+                title=f"{title} – 1/{y_symbol}",
                 sizing_mode="stretch_width",
                 height=bokeh_height,
                 x_axis_label=f"Temperature ({_temp_unit_label(temp_unit)})",
-                y_axis_label="1/χ",
+                y_axis_label=f"1/{y_symbol}",
                 tools="pan,wheel_zoom,box_zoom,reset,save",
             )
             p_inv.xaxis.axis_label_text_font_style = "normal"
@@ -6850,8 +7389,9 @@ def plot_chi_T(
             p_inv.legend.click_policy = "hide"
             figs.append(p_inv)
 
-        for fig in figs:
-            show(fig)
+        if show_plot:
+            for fig in figs:
+                show(fig)
 
     else:
         fig_kwargs = {"figsize": figsize}
@@ -6879,9 +7419,9 @@ def plot_chi_T(
             fig2, ax2 = plt.subplots(**fig_kwargs)
             ax2.plot(swT_d, dx_w, label="Heating – dχ/dT", linewidth=2, marker="o")
             ax2.plot(scT_d, dx_c, label="Cooling – dχ/dT", linewidth=2, marker="o")
-            ax2.set_title(f"{title} – dχ/dT")
+            ax2.set_title(f"{title} – d{y_symbol}/dT")
             ax2.set_xlabel(f"Temperature ({_temp_unit_label(temp_unit)})")
-            ax2.set_ylabel("dχ/dT")
+            ax2.set_ylabel(f"d{y_symbol}/dT")
             ax2.grid(True)
             ax2.legend(loc="upper left")
             figs.append(fig2)
@@ -6894,14 +7434,15 @@ def plot_chi_T(
             fig3, ax3 = plt.subplots(**fig_kwargs)
             ax3.plot(np.array(swT)[mask_w], inv_w[mask_w], label="Heating – 1/χ", linewidth=2, marker="o")
             ax3.plot(np.array(scT)[mask_c], inv_c[mask_c], label="Cooling – 1/χ", linewidth=2, marker="o")
-            ax3.set_title(f"{title} – 1/χ")
+            ax3.set_title(f"{title} – 1/{y_symbol}")
             ax3.set_xlabel(f"Temperature ({_temp_unit_label(temp_unit)})")
-            ax3.set_ylabel("1/χ")
+            ax3.set_ylabel(f"1/{y_symbol}")
             ax3.grid(True)
             ax3.legend(loc="upper left")
             figs.append(fig3)
 
-        plt.show()
+        if show_plot:
+            plt.show()
 
     if return_figure:
         return tuple(figs)
@@ -7049,11 +7590,10 @@ def curie_derivative_estimates(T, y, t_range=None, smooth_window=0):
     Differentiation amplifies noise, so even a smoothed signal can yield a
     ragged first derivative whose global minimum is a noise spike within a
     broad, flat-bottomed transition rather than the true steepest descent.
-    Set ``smooth_window`` to smooth the first and second derivatives on the
-    same temperature scale used to smooth the signal (as the legacy
-    ``ipmag.curie`` does), which locates the estimate at the center of the
-    transition instead of an arbitrary spike; ``curie_temperature_estimates``
-    passes its smoothing window through automatically. For multi-phase curves,
+    Smooth the signal (``smooth_moving_average``, or the ``smooth_window``
+    of ``curie_temperature_estimates``, which does not smooth the
+    derivatives again), or, for an unsmoothed signal, set ``smooth_window``
+    here to smooth the first and second derivatives. For multi-phase curves,
     additionally use ``t_range`` to isolate the transition of interest, and
     check the estimate against ``first_derivative_min_temp`` and the
     ``diagnostics`` arrays.
@@ -7207,12 +7747,14 @@ def curie_two_tangent(T, y, lower_range=None, upper_range=None, min_points=3):
     -------
     dict
         ``curie_temp`` (intersection temperature, NaN if the tangents are
-        parallel or a segment has too few points), ``params`` with the two
-        (slope, intercept) pairs, the temperature ranges actually used, point
-        counts, and ``reliable`` (False when no near-flat baseline was found
-        above the transition and the upper tangent fell back to the uppermost
-        points, i.e. the curve may end below Tc), and ``diagnostics`` with the
-        segment masks for plotting.
+        parallel, a segment has too few points, or the estimate is
+        unreliable), ``params`` with the two (slope, intercept) pairs, the
+        temperature ranges actually used, point counts, and ``reliable``
+        (False when no near-flat baseline was found above the transition
+        and the upper tangent fell back to the uppermost points, i.e. the
+        curve may end below Tc; the intersection is then in
+        ``intersection_temp``), and ``diagnostics`` with the segment masks
+        for plotting.
     """
     T = np.asarray(T, dtype=float)
     y = np.asarray(y, dtype=float)
@@ -7295,6 +7837,9 @@ def curie_two_tangent(T, y, lower_range=None, upper_range=None, min_points=3):
             "temperature — verify or set upper_range explicitly"
         )
     result["params"]["reliable"] = not baseline_fallback
+    if baseline_fallback:
+        result["params"]["intersection_temp"] = float(curie_temp)
+        result["curie_temp"] = np.nan
     result["diagnostics"] = {
         "T": T,
         "y": y,
@@ -7679,7 +8224,7 @@ def landau_magnetization(tau, h):
 
 
 def curie_landau_fit(T, M, fit_range=None, temp_unit="C", tc_bounds=None,
-                     n_grid=40, window_fraction=0.8):
+                     n_grid=40, window_fraction=0.8, background="auto"):
     """
     Fit the in-field Landau equation of state to a magnetization curve M(T).
 
@@ -7717,6 +8262,21 @@ def curie_landau_fit(T, M, fit_range=None, temp_unit="C", tc_bounds=None,
     uncertainty then underestimates the true (model-dependence dominated)
     uncertainty.
 
+    A measured curve that levels off above Tc at a value other than zero
+    (the holder, paramagnetic minerals) is fitted with a constant added to
+    the model, ``M(T) = M0 * m(tau; h) + c``: without it the fit has to bend
+    the ferromagnetic curve down to that level, and an offset twice the
+    ferromagnetic signal gave Tc = 1343 °C for a synthetic curve with
+    Tc = 580 °C (579.9 °C with the constant). By default
+    (``background='auto'``) the constant is fitted when the curve passes its
+    steepest descent below the top tenth of its temperature span and lies
+    there more than a tenth of its range away from zero; the
+    constant is then kept from rising above the lowest fitted points (the
+    model adds the field-induced tail on top of it) and Tc within the fitted
+    interval, which keeps a constant far below the data from trading off
+    against an extrapolated Tc. A curve that falls to about zero, or a run that
+    ends below Tc (where the level is not constrained), is fitted without it.
+
     Caveats: the model describes a single ferromagnetic phase near its
     transition; admixed paramagnetic signal, multiple phases, or alteration
     during heating violate it — restrict ``fit_range`` to isolate one
@@ -7747,12 +8307,17 @@ def curie_landau_fit(T, M, fit_range=None, temp_unit="C", tc_bounds=None,
     window_fraction : float, optional
         Lower end of the default window as a fraction of Tc in kelvin
         (default 0.8, Moskowitz, 1981). Not used with ``fit_range``.
+    background : {'auto', True, False}, optional
+        Fit a constant background ``c`` with the model (see above). Default
+        'auto': when the curve levels off above its transition away from
+        zero.
 
     Returns
     -------
     dict
         ``curie_temp`` and ``curie_temp_stderr`` in ``temp_unit``, ``params``
-        with ``M0``, ``h``, ``rss``, ``n_points``, ``fit_range`` (the
+        with ``M0``, ``h``, ``background`` (c, 0 when not fitted), ``rss``,
+        ``n_points``, ``fit_range`` (the
         interval fitted), ``tc_bounds``, ``extrapolation`` (True when the
         highest fitted temperature is below the fitted Tc) and, for the
         default window, ``window`` (its definition) and ``tc_whole_curve``,
@@ -7768,13 +8333,16 @@ def curie_landau_fit(T, M, fit_range=None, temp_unit="C", tc_bounds=None,
     M = M[finite]
 
     T_K = convert_temperature(T, temp_unit, "K")
+    if background == "auto":
+        background = _levels_off_above_transition(T, M)
+    background = bool(background)
     if fit_range is not None:
         result = _landau_fit_points(T, T_K, M, (T >= fit_range[0]) & (T <= fit_range[1]),
-                                    temp_unit, tc_bounds, n_grid)
+                                    temp_unit, tc_bounds, n_grid, background)
         result["params"]["fit_range"] = (float(fit_range[0]), float(fit_range[1]))
         return result
 
-    whole = _landau_fit_points(T, T_K, M, np.ones(T.size, dtype=bool), temp_unit, tc_bounds, n_grid)
+    whole = _landau_fit_points(T, T_K, M, np.ones(T.size, dtype=bool), temp_unit, tc_bounds, n_grid, background)
     if not np.isfinite(whole["curie_temp"]):
         return whole
     tc_whole = whole["curie_temp"]
@@ -7791,7 +8359,7 @@ def curie_landau_fit(T, M, fit_range=None, temp_unit="C", tc_bounds=None,
         if np.array_equal(new_mask, mask):
             break
         mask = new_mask
-        trial = _landau_fit_points(T, T_K, M, mask, temp_unit, tc_bounds, n_grid)
+        trial = _landau_fit_points(T, T_K, M, mask, temp_unit, tc_bounds, n_grid, background)
         if not np.isfinite(trial["curie_temp"]):
             result = whole
             result["params"]["warning"] = f"no fit at {window}: the whole curve was fitted"
@@ -7802,8 +8370,36 @@ def curie_landau_fit(T, M, fit_range=None, temp_unit="C", tc_bounds=None,
     return result
 
 
-def _landau_fit_points(T, T_K, M, fit_mask, temp_unit, tc_bounds, n_grid):
-    """curie_landau_fit of the points in ``fit_mask``; ``fit_range`` is their span."""
+def _levels_off_above_transition(T, M):
+    """Whether a curve levels off above its transition at a level away from zero.
+
+    The curve's steepest descent (the steepest slope fitted by least squares
+    over any twentieth of its temperature span, so that a noisy point does
+    not decide) must lie below the top tenth of the span, and the curve must
+    lie there more than a tenth of its range from zero. A run that ends
+    below Tc descends most steeply at its end.
+    """
+    T, M = _dedupe_temperatures(T, M)
+    if T.size < 10:
+        return False
+    span = T.max() - T.min()
+    starts = np.linspace(T.min(), T.max() - 0.05 * span, 40)
+    slopes = []
+    for t in starts:
+        window = (T >= t) & (T <= t + 0.05 * span)
+        slopes.append(np.polyfit(T[window], M[window], 1)[0] if window.sum() >= 3 else np.nan)
+    slopes = np.asarray(slopes)
+    if not np.isfinite(slopes).any() or np.nanmin(slopes) >= 0:
+        return False
+    steepest_end = starts[int(np.nanargmin(slopes))] + 0.05 * span
+    top = T >= T.max() - 0.1 * span
+    level = float(np.median(M[top]))
+    return bool(steepest_end < T.max() - 0.1 * span and abs(level) > 0.1 * (M.max() - M.min()))
+
+
+def _landau_fit_points(T, T_K, M, fit_mask, temp_unit, tc_bounds, n_grid, background=False):
+    """curie_landau_fit of the points in ``fit_mask``; ``fit_range`` is their span. With ``background`` a
+    constant is fitted with the model."""
     T_fit = T_K[fit_mask]
     M_fit = M[fit_mask]
     span = convert_temperature(T_fit, "K", temp_unit) if T_fit.size else T_fit
@@ -7832,32 +8428,44 @@ def _landau_fit_points(T, T_K, M, fit_mask, temp_unit, tc_bounds, n_grid):
     h_init = 1e-3
 
     def coarse_rss(tc):
+        """Best M0 (and constant) for Tc = tc at h_init, by linear least squares, and the misfit."""
         m = landau_magnetization((T_fit - tc) / tc, h_init)
-        denom = float(np.sum(m**2))
-        if denom == 0:
-            return np.inf, 0.0
-        m0 = float(np.sum(m * M_norm)) / denom
-        return float(np.sum((M_norm - m0 * m) ** 2)), m0
+        design = np.column_stack([m, np.ones_like(m)]) if background else m[:, None]
+        if not np.any(m):
+            return np.inf, 0.0, 0.0
+        coefficients = np.linalg.lstsq(design, M_norm, rcond=None)[0]
+        misfit = float(np.sum((M_norm - design @ coefficients) ** 2))
+        return misfit, float(coefficients[0]), float(coefficients[1]) if background else 0.0
 
-    tc_grid = np.linspace(tc_bounds[0], tc_bounds[1], n_grid)
+    tc_high = min(tc_bounds[1], float(T_fit.max())) if background else tc_bounds[1]
+    tc_grid = np.linspace(tc_bounds[0], max(tc_high, tc_bounds[0] + 1.0), n_grid)
     grid_results = [coarse_rss(tc) for tc in tc_grid]
     best_i = int(np.argmin([r[0] for r in grid_results]))
     tc0 = float(tc_grid[best_i])
     m00 = max(grid_results[best_i][1], 1e-6)
+    c0 = grid_results[best_i][2]
 
     def residuals(params):
-        m0, tc, h = params
+        m0, tc, h = params[:3]
+        c = params[3] if background else 0.0
         m = landau_magnetization((T_fit - tc) / tc, h)
-        return m0 * m - M_norm
+        return m0 * m + c - M_norm
 
-    fit = least_squares(
-        residuals,
-        x0=[m00, tc0, h_init],
-        bounds=([0.0, tc_bounds[0], 0.0], [np.inf, tc_bounds[1], 10.0]),
-    )
+    lower, upper, x0 = [0.0, tc_bounds[0], 0.0], [np.inf, tc_bounds[1], 10.0], [m00, tc0, h_init]
+    if background:
+        # the constant is the level the curve reaches above Tc, which the fitted points then include: it lies
+        # below their lowest value (the model adds the field-induced tail on top of it), and Tc lies within
+        # them; left free, a constant far below the data trades off against an extrapolated Tc
+        lowest, spread = float(M_norm.min()), float(M_norm.max() - M_norm.min())
+        c_bounds = (lowest - 1.0 * spread, lowest + 0.02 * spread)
+        upper[1] = min(upper[1], max(float(T_fit.max()), lower[1] + 1.0))
+        x0 = [m00, min(max(tc0, lower[1]), upper[1]), h_init, min(max(c0, c_bounds[0]), c_bounds[1])]
+        lower, upper = lower + [c_bounds[0]], upper + [c_bounds[1]]
+    fit = least_squares(residuals, x0=x0, bounds=(lower, upper))
 
-    m0, tc_K, h = fit.x
-    n, n_params = T_fit.size, 3
+    m0, tc_K, h = fit.x[:3]
+    c = float(fit.x[3]) if background else 0.0
+    n, n_params = T_fit.size, len(fit.x)
     rss = 2.0 * fit.cost  # least_squares cost is 0.5 * sum(residuals**2)
 
     tc_stderr_K = np.nan
@@ -7873,13 +8481,14 @@ def _landau_fit_points(T, T_K, M, fit_mask, temp_unit, tc_bounds, n_grid):
     # dense model curve across the data range, extended past Tc for
     # extrapolation fits
     T_dense_K = np.linspace(T_K.min(), max(T_K.max(), tc_K * 1.05), 500)
-    M_dense = m0 * m_scale * landau_magnetization((T_dense_K - tc_K) / tc_K, h)
+    M_dense = m_scale * (m0 * landau_magnetization((T_dense_K - tc_K) / tc_K, h) + c)
 
     result["curie_temp"] = curie_temp
     result["curie_temp_stderr"] = tc_stderr_K  # kelvin- and celsius-degree intervals are equal
     result["params"].update({
         "M0": float(m0 * m_scale),
         "h": float(h),
+        "background": float(c * m_scale),
         "rss": float(rss * m_scale**2),
         "tc_bounds": (float(tc_bounds[0]), float(tc_bounds[1])),
         "extrapolation": bool(T_fit.max() < tc_K),
@@ -8024,6 +8633,54 @@ def _resolve_thermomag_data_type(data_type, magnetic_column):
     return data_type
 
 
+# estimators whose Curie temperature lies within the measured curve; the
+# extrapolating ones (Curie-Weiss, Ms^2, Landau) may legitimately fall outside
+_CURIE_INTERPOLATING_METHODS = ("inflection", "max_curvature", "two_tangent")
+
+
+def _assess_curie_estimate(method, curie_temp, params, T, temp_unit, smooth_window=0):
+    """Whether a Curie-temperature estimate can be reported, and why not.
+
+    An estimate is rejected (NaN) when the estimator flags it unreliable,
+    when it is below 0 K, and, for the estimators that read the temperature
+    off the measured curve, when it lies outside the measured temperatures
+    or within three (median) sample spacings or half a smoothing window (the
+    reach of the window) of either end of them, where the derivatives and tangents are
+    formed from one-sided or reflected data. A warning the estimator attached (e.g. repeated, resolution-limited
+    values in a fit window) is passed on without rejecting the estimate.
+
+    Returns
+    -------
+    curie_temp : float
+        The estimate, or NaN when rejected.
+    reliable : bool
+    warning : str
+        Why the estimate was rejected, or the estimator's warning ('' if none).
+    """
+    params = params if isinstance(params, dict) else {}
+    warning = params.get("warning") or ""
+    if not np.isfinite(curie_temp):
+        return np.nan, False, params.get("note") or "no estimate"
+    if params.get("reliable") is False:
+        return np.nan, False, params.get("note") or "flagged unreliable by the estimator"
+    if convert_temperature(np.array([curie_temp]), temp_unit, "K")[0] <= 0:
+        return np.nan, False, (f"the estimate ({curie_temp:.0f} {_temp_unit_label(temp_unit)}) "
+                               "is below 0 K")
+    T = np.asarray(T, dtype=float)
+    T = T[np.isfinite(T)]
+    if method in _CURIE_INTERPOLATING_METHODS and T.size >= 4:
+        T = np.sort(T)
+        if curie_temp < T[0] or curie_temp > T[-1]:
+            return np.nan, False, (f"the estimate ({curie_temp:.0f}) lies outside the measured "
+                                   f"temperatures ({T[0]:.0f}-{T[-1]:.0f})")
+        margin = max(3 * np.median(np.diff(T)), (smooth_window or 0) / 2)
+        if curie_temp <= T[0] + margin or curie_temp >= T[-1] - margin:
+            return np.nan, False, (f"the estimate ({curie_temp:.0f}) lies at the end of the branch "
+                                   f"({T[0]:.0f}-{T[-1]:.0f}), within three sample spacings or half "
+                                   "a smoothing window of it")
+    return float(curie_temp), True, warning
+
+
 def curie_temperature_estimates(
     experiment,
     methods=None,
@@ -8088,7 +8745,11 @@ def curie_temperature_estimates(
         Unit of the temperatures in ``experiment`` (default 'K', the MagIC
         convention).
     smooth_window : float, optional
-        Smoothing window width in ``temp_unit`` (default 0, no smoothing).
+        Smoothing window width in ``temp_unit`` (default 0, no smoothing),
+        applied to the signal by ``prepare_thermomag_branches``; the
+        derivatives of the smoothed signal are not smoothed again, and the
+        Curie-Weiss and Ms^2 fits use the unsmoothed (de-duplicated)
+        branch.
         Derivative-based methods generally require smoothing of noisy data;
         see ``optimize_moving_average_window``.
     remove_holder : bool, optional
@@ -8130,7 +8791,18 @@ def curie_temperature_estimates(
         ``experiment``, ``branch``, ``method``, ``curie_temp``,
         ``curie_temp_stderr``, ``temp_unit``, ``params`` (dict of
         method-specific parameters, with ``smooth_window`` where the estimate
-        was read from the smoothed curve), and ``notes``. With
+        was read from the smoothed curve), ``notes``, ``data_type``
+        ('susceptibility' or 'magnetization'), ``reliable`` and
+        ``warning``. An estimate the estimator flags unreliable, one below
+        0 K, and (for the inflection, maximum-curvature and two-tangent
+        estimates) one outside the measured temperatures or within three
+        sample spacings or half a smoothing window of the end of the
+        branch is
+        reported as NaN with ``reliable`` False, the reason in ``warning``
+        and ``notes``, and the rejected value in
+        ``params['rejected_curie_temp']``; a warning from the estimator that
+        does not reject the estimate (e.g. repeated values in a fit window)
+        is in ``warning`` and ``notes`` too. With
         ``return_method_results=True``, additionally the per-(branch,
         method) result dicts.
     """
@@ -8173,7 +8845,6 @@ def curie_temperature_estimates(
         )
 
     derivative_kwargs = {
-        "smooth_window": smooth_window,
         **method_kwargs.get("derivative", {}),
         **method_kwargs.get("inflection", {}),
         **method_kwargs.get("max_curvature", {}),
@@ -8202,7 +8873,11 @@ def curie_temperature_estimates(
         if data is None:
             continue
         T, y = data["T"], data["y"]
+        # the least-squares fits (Curie-Weiss, Ms^2) take the unsmoothed,
+        # de-duplicated branch: smoothing correlates the residuals and hides
+        # the repeated, resolution-limited values their warnings look for
         holder = data.get("holder", 0.0)
+        raw_T, raw_y = _dedupe_temperatures(data["raw_T"], data["raw_y"] + holder)
 
         derivative_result = None
         if "inflection" in methods or "max_curvature" in methods:
@@ -8232,7 +8907,7 @@ def curie_temperature_estimates(
                 method_results[(branch, method)] = r
             elif method == "inverse_susceptibility":
                 r = curie_inverse_susceptibility(
-                    T, y + holder, **method_kwargs.get("inverse_susceptibility", {})
+                    raw_T, raw_y, **method_kwargs.get("inverse_susceptibility", {})
                 )
                 curie_temp, stderr, params = (r["curie_temp"],
                                               r["curie_temp_stderr"],
@@ -8248,20 +8923,38 @@ def curie_temperature_estimates(
                 method_results[(branch, method)] = r
             elif method == "ms_squared_extrapolation":
                 r = curie_Ms_squared_extrapolation(
-                    T, y + holder, **method_kwargs.get("ms_squared_extrapolation", {})
+                    raw_T, raw_y, **method_kwargs.get("ms_squared_extrapolation", {})
                 )
                 curie_temp, stderr, params = (r["curie_temp"],
                                               r["curie_temp_stderr"],
                                               r["params"])
                 method_results[(branch, method)] = r
 
-            if smooth_window and method in ("inflection", "max_curvature", "two_tangent", "landau",
-                                             "inverse_susceptibility", "ms_squared_extrapolation"):
+            if smooth_window and method in ("inflection", "max_curvature", "two_tangent", "landau"):
                 params = {**params, "smooth_window": float(smooth_window)}
+            # the branch's temperature span: the window of an estimate given no window of its own
+            params = {**params, "branch_range": (float(np.min(T)), float(np.max(T)))}
 
             notes = _CURIE_METHOD_NOTES[method]
             if is_susceptibility and method in _CURIE_CHI_METHOD_CAVEATS:
                 notes = _CURIE_CHI_METHOD_CAVEATS[method]
+
+            if method in ("inflection", "max_curvature"):
+                T_used = derivative_result["diagnostics"]["T"]
+            elif method in ("inverse_susceptibility", "ms_squared_extrapolation"):
+                T_used = raw_T
+            else:
+                T_used = T
+            raw_temp = curie_temp
+            curie_temp, reliable, warning = _assess_curie_estimate(
+                method, curie_temp, params, T_used, temp_unit, smooth_window)
+            if not reliable:
+                stderr = np.nan
+                params = dict(params)
+                if np.isfinite(raw_temp):
+                    params["rejected_curie_temp"] = float(raw_temp)
+            if warning:
+                notes = f"{warning.rstrip('.')}. {notes}"
 
             rows.append({
                 "specimen": specimen,
@@ -8273,6 +8966,9 @@ def curie_temperature_estimates(
                 "temp_unit": temp_unit,
                 "params": params,
                 "notes": notes,
+                "data_type": data_type,
+                "reliable": reliable,
+                "warning": warning,
             })
             if print_estimates and np.isfinite(curie_temp):
                 stderr_text = (f" ± {stderr:.1f}" if np.isfinite(stderr) else "")
@@ -8282,7 +8978,8 @@ def curie_temperature_estimates(
 
     estimates = pd.DataFrame(rows, columns=[
         "specimen", "experiment", "branch", "method", "curie_temp",
-        "curie_temp_stderr", "temp_unit", "params", "notes",
+        "curie_temp_stderr", "temp_unit", "params", "notes", "data_type",
+        "reliable", "warning",
     ])
     if return_method_results:
         return estimates, method_results
@@ -8297,6 +8994,7 @@ _CURIE_METHOD_COLORS = {
     "two_tangent": "#009E73",            # green
     "inverse_susceptibility": "#D55E00", # vermillion
     "landau": "#CC79A7",                 # purple
+    "ms_squared_extrapolation": "#56B4E9",  # sky blue
 }
 
 
@@ -8356,7 +9054,7 @@ def plot_curie_estimates(
     branches=("heating", "cooling"),
     method_kwargs=None,
     figsize=(10, 10),
-    legend_loc="lower left",
+    legend_loc=None,
     xlim=None,
     ylim=None,
     return_figure=False,
@@ -8393,7 +9091,8 @@ def plot_curie_estimates(
         Figure size in inches (default (10, 10)).
     legend_loc : str, optional
         Legend location for the main panel, passed to
-        ``matplotlib.axes.Axes.legend`` (default 'lower left').
+        ``matplotlib.axes.Axes.legend``. Default None: every panel's legend
+        beside the panel, right of the axes, where it covers no data.
     xlim : tuple of float, optional
         Temperature-axis limits ``(tmin, tmax)`` in ``temp_unit``, applied
         to all panels (they share the x axis). Each panel's y axis is then
@@ -8491,14 +9190,14 @@ def plot_curie_estimates(
                 row["curie_temp"],
                 color=_CURIE_METHOD_COLORS[row["method"]],
                 linestyle=style["linestyle"], linewidth=1.2, alpha=0.9,
-                label=f"{row['method']} ({branch}): "
+                label=f"{CURIE_METHOD_LABELS.get(row['method'], row['method'])} ({branch}): "
                       f"{row['curie_temp']:.0f} {unit_label}",
                 zorder=3,
             )
 
+        accepted = set(branch_estimates.loc[np.isfinite(branch_estimates["curie_temp"]), "method"])
         two_tangent_result = method_results.get((branch, "two_tangent"))
-        if two_tangent_result is not None and np.isfinite(
-                two_tangent_result["curie_temp"]):
+        if two_tangent_result is not None and "two_tangent" in accepted:
             p = two_tangent_result["params"]
             curie_temp = two_tangent_result["curie_temp"]
             T_lower = np.array([p["lower_range"][0], curie_temp])
@@ -8515,11 +9214,13 @@ def plot_curie_estimates(
             )
 
         landau_result = method_results.get((branch, "landau"))
-        if landau_result is not None and np.isfinite(
-                landau_result["curie_temp"]):
+        if landau_result is not None and "landau" in accepted:
             d = landau_result["diagnostics"]
+            # the model over the interval it was fitted to (and on past Tc): the mean-field form does not
+            # describe M(T) far below Tc, where the default fit leaves it out
+            fitted = d["model_T"] >= np.min(d["T_fit"])
             ax_main.plot(
-                d["model_T"], d["model_M"] - data.get("holder", 0.0),
+                d["model_T"][fitted], d["model_M"][fitted] - data.get("holder", 0.0),
                 color=_CURIE_METHOD_COLORS["landau"],
                 linestyle="-", linewidth=1.2, alpha=0.9, zorder=3,
             )
@@ -8534,13 +9235,12 @@ def plot_curie_estimates(
                               color=style["line_color"],
                               linestyle=style["linestyle"], linewidth=1.2,
                               label=f"dy/dT ({branch})")
-                if "inflection" in methods and np.isfinite(r["inflection_temp"]):
+                if "inflection" in accepted:
                     ax_deriv.axvline(r["inflection_temp"],
                                      color=_CURIE_METHOD_COLORS["inflection"],
                                      linestyle=style["linestyle"],
                                      linewidth=1.0, alpha=0.9)
-                if ("max_curvature" in methods
-                        and np.isfinite(r["max_curvature_temp"])):
+                if "max_curvature" in accepted:
                     ax_deriv.axvline(r["max_curvature_temp"],
                                      color=_CURIE_METHOD_COLORS["max_curvature"],
                                      linestyle=style["linestyle"],
@@ -8554,7 +9254,7 @@ def plot_curie_estimates(
                 ax_inv.plot(d["T"], d["inv_chi"], color=style["line_color"],
                             linestyle="none", marker="o", markersize=3,
                             label=f"1/χ ({branch})")
-                if np.isfinite(r["curie_temp"]):
+                if "inverse_susceptibility" in accepted:
                     fit_color = _branch_shade(
                         _CURIE_METHOD_COLORS["inverse_susceptibility"], branch)
                     ax_inv.plot(
@@ -8573,7 +9273,7 @@ def plot_curie_estimates(
              if "specimen" in experiment else "")
     ax_main.set_title(title)
     ax_main.set_ylabel(y_label)
-    ax_main.legend(fontsize=8, loc=legend_loc)
+    ax_main.legend(fontsize=8, loc=legend_loc or "best")
     if ax_deriv is not None:
         ax_deriv.set_ylabel("dy/dT")
         ax_deriv.legend(fontsize=8, loc="lower left")
@@ -8593,6 +9293,9 @@ def plot_curie_estimates(
         ax_main.set_ylim(ylim)
     for ax in axes:
         ax.grid(True, alpha=0.4)
+        # beside the panel rather than over the curves (an explicit legend_loc keeps the main one inside)
+        if ax.get_legend() is not None and not (ax is ax_main and legend_loc is not None):
+            ax.legend(fontsize=8, loc="upper left", bbox_to_anchor=(1.01, 1.0), borderaxespad=0.0)
 
     fig.tight_layout()
     if save_path is not None:
@@ -8614,6 +9317,8 @@ def curie_inverse_susceptibility_interactive(
     branch="heating",
     initial_fit_range=None,
     figsize=(6, 6),
+    show_plot=True,
+    return_figure=False,
 ):
     """
     Interactive (Bokeh) Curie-Weiss fit to inverse susceptibility.
@@ -8644,12 +9349,18 @@ def curie_inverse_susceptibility_interactive(
         temperature range — a starting position only, meant to be dragged.
     figsize : tuple, optional
         (width, height) in inches; height sets the Bokeh plot height.
+    show_plot : bool, optional
+        If True (default), display the layout with ``bokeh.io.show``.
+    return_figure : bool, optional
+        If True, return the Bokeh layout (the figure above the live
+        estimate) so it can be embedded elsewhere; the drag-to-fit callback
+        runs in the browser, so it works there too. Default False.
 
     Returns
     -------
-    None
-        The interactive Bokeh application is displayed as a side effect; no
-        value is returned. For a reproducible, reportable estimate use
+    bokeh.models.Column or None
+        The layout when ``return_figure`` is True, else None. For a
+        reproducible, reportable estimate use
         ``curie_inverse_susceptibility`` with the ``fit_range`` identified
         here.
 
@@ -8734,7 +9445,77 @@ def curie_inverse_susceptibility_interactive(
         }
     """)
     fit_source.js_on_change("data", callback)
-    show(column(p_inv, curie_estimate))
+    layout = column(p_inv, curie_estimate)
+    if show_plot:
+        show(layout)
+    if return_figure:
+        return layout
+    return None
+
+
+# MagIC statistical-method codes of the Curie-temperature estimators; the
+# Landau fit has one only when it extrapolates from below Tc
+#: how figures and tables name the Curie temperature methods
+CURIE_METHOD_LABELS = {
+    "inflection": "inflection",
+    "max_curvature": "maximum curvature",
+    "two_tangent": "two-tangent",
+    "landau": "Landau fit",
+    "inverse_susceptibility": "Curie-Weiss θ",
+    "ms_squared_extrapolation": "Ms² extrapolation",
+}
+_CURIE_SM_CODES = {
+    "inflection": "SM-1DMAX",
+    "max_curvature": "SM-2DMAX",
+    "two_tangent": "SM-2TAN",
+    "inverse_susceptibility": "SM-EXT-LIN",
+    "ms_squared_extrapolation": "SM-EXT-NL2",
+    "landau": None,
+}
+# MagIC laboratory-protocol codes by thermomagnetic data type
+_THERMOMAG_LP_CODES = {"susceptibility": "LP-X-T", "magnetization": "LP-MST"}
+# MagIC codes of the branch an estimate was made on
+_THERMOMAG_BRANCH_CODES = {"heating": "LP-MW", "cooling": "LP-MC"}
+
+
+def _curie_method_codes(row, protocol_code=None):
+    """Colon-delimited method codes for one row of curie_temperature_estimates."""
+    if protocol_code is None:
+        data_type = row.get("data_type") if hasattr(row, "get") else None
+        if data_type not in _THERMOMAG_LP_CODES:
+            # estimates tables from before the data_type column: only the
+            # methods that apply to one data type tell it
+            data_type = {"inverse_susceptibility": "susceptibility",
+                         "ms_squared_extrapolation": "magnetization"}.get(row["method"])
+        protocol_code = _THERMOMAG_LP_CODES.get(data_type)
+    sm_code = _CURIE_SM_CODES.get(row["method"])
+    params = row["params"] if isinstance(row["params"], dict) else {}
+    if row["method"] == "landau" and params.get("extrapolation"):
+        sm_code = "SM-EXT-NL2"
+    branch_code = _THERMOMAG_BRANCH_CODES.get(row.get("branch") if hasattr(row, "get") else None)
+    return ":".join(code for code in (protocol_code, branch_code, sm_code) if code)
+
+
+def _curie_estimate_window(row):
+    """The temperature interval (in the estimate's unit) an estimate of curie_temperature_estimates was made in:
+    its derivative range or fit range, the span of its two tangents, else its branch's span."""
+    params = row["params"] if isinstance(row["params"], dict) else {}
+    method = row["method"]
+    if method in ("inflection", "max_curvature") and params.get("t_range") is not None:
+        return tuple(params["t_range"])
+    if method == "two_tangent" and params.get("lower_range") is not None and params.get("upper_range") is not None:
+        return (min(params["lower_range"][0], params["upper_range"][0]),
+                max(params["lower_range"][1], params["upper_range"][1]))
+    if params.get("fit_range") is not None and method in ("inverse_susceptibility", "landau",
+                                                          "ms_squared_extrapolation"):
+        return tuple(params["fit_range"])
+    if params.get("branch_range") is not None:
+        return tuple(params["branch_range"])
+    return (-np.inf, np.inf)
+
+
+#: the multiple of an estimate's standard error that gives the bounds of its 95% interval (normal approximation)
+CRITICAL_TEMP_Z95 = 1.96
 
 
 def add_curie_estimates_to_specimens_table(
@@ -8743,27 +9524,65 @@ def add_curie_estimates_to_specimens_table(
     estimates,
     method="inflection",
     branch="heating",
-    critical_temp_type="Curie",
+    critical_temp_type=None,
+    protocol_code=None,
 ):
     """
-    Write a Curie temperature estimate to a MagIC specimens table.
+    Return a copy of the specimens table with a Curie temperature estimate added.
 
-    Sets ``critical_temp`` (in Kelvin, per the MagIC data model) and
-    ``critical_temp_type`` (controlled vocabulary; 'Curie' by default) for
-    the rows whose ``experiments`` column matches ``experiment_name``, and
-    records the estimation method, branch, uncertainty, and the temperature
-    interval(s) the estimate was computed over in the ``description`` column
-    so the processing choice is archived with the result. The intervals are
-    written in Kelvin, like ``critical_temp``: ``curie_fit_range_K`` for the
-    fitted methods (inverse susceptibility, Landau, Ms^2 extrapolation),
+    The estimate is written to a row keyed to the experiment: the row of
+    the experiment that holds an earlier save of the same transition (same
+    method and branch, and each estimate inside the other's temperature
+    window), which is replaced, type included; else a row of the experiment that holds no
+    critical temperature or estimation method yet, else a new row carrying
+    the specimen's identity columns (specimen, sample, citations, ...) but
+    none of the method codes, description or results of its other rows.
+    Estimates by different methods or of different branches therefore go to
+    separate rows and never replace one another, and so do two transitions
+    of one run (magnetite and hematite, say) whose windows (the derivative
+    range or fit range set around each drop) do not hold each other's
+    estimate. The window is recorded in the description
+    (``curie_window_K``): the derivative range or fit range, the span of the
+    two tangents, or the branch's span.
+
+    The row gets ``critical_temp`` (in Kelvin, per the MagIC data model),
+    ``critical_temp_type`` and the method codes of the protocol (LP-X-T for
+    susceptibility, LP-MST for magnetization, or ``protocol_code``), of the
+    branch (LP-MW for heating, LP-MC for cooling) and of the estimator:
+    SM-1DMAX (inflection, the maximum of the first
+    derivative), SM-2DMAX (maximum curvature), SM-2TAN (two tangents),
+    SM-EXT-NL2 (Ms^2 extrapolation, and the Landau fit when it extrapolates
+    from below Tc) and SM-EXT-LIN (Curie-Weiss). The method, branch,
+    uncertainty and the temperature interval(s) the estimate was computed
+    over go to the JSON part of ``description`` ('text | JSON'), in Kelvin
+    like ``critical_temp``: ``curie_fit_range_K`` for the fitted methods,
     ``curie_lower_tangent_range_K`` and ``curie_upper_tangent_range_K`` for
     the two-tangent method, and ``curie_t_range_K`` for the derivative
-    methods when a ``t_range`` was given. Updates ``specimens_df`` in place.
+    methods when a ``t_range`` was given.
+
+    Where the method gives a standard error sigma of a critical_temp (the
+    Landau fit and the Ms^2 extrapolation, from their fit covariance; not
+    the inflection, maximum-curvature or two-tangent estimates, and not the
+    Curie-Weiss theta, which is not written to critical_temp), the row's
+    ``critical_temp_low`` and ``critical_temp_high`` are critical_temp -/+
+    1.96 sigma (K), a 95% interval of the estimate that leaves out the
+    choice of window and model; the description says so
+    (``curie_temp_interval``). Without a standard error they are left empty;
+    no bounds are made from the window. They do not identify the transition,
+    which the window does.
+
+    The Curie-Weiss intercept is the paramagnetic Curie temperature theta,
+    not a transition temperature, so it is written to the description
+    (``curie_weiss_theta_K``) with SM-EXT-LIN and ``critical_temp`` is left
+    empty, unless ``critical_temp_type`` is given.
+
+    Estimates the estimator itself flags as unreliable (the
+    ``reliable`` column of ``curie_temperature_estimates``) are refused.
 
     Parameters
     ----------
     specimens_df : pandas.DataFrame
-        MagIC specimens table (with an 'experiments' column).
+        MagIC specimens table.
     experiment_name : str
         Experiment the estimate belongs to.
     estimates : pandas.DataFrame
@@ -8773,7 +9592,25 @@ def add_curie_estimates_to_specimens_table(
     branch : str, optional
         Which branch's estimate to write (default 'heating').
     critical_temp_type : str, optional
-        MagIC controlled-vocabulary temperature type (default 'Curie').
+        MagIC controlled-vocabulary temperature type. Default None: 'Curie',
+        or no critical temperature for the Curie-Weiss theta.
+    protocol_code : str, optional
+        Laboratory-protocol method code of the experiment (e.g. 'LP-IMT'
+        for an induced-magnetization run). Default None: LP-X-T for
+        susceptibility and LP-MST for magnetization data.
+
+    Returns
+    -------
+    pandas.DataFrame
+        A new specimens table with the estimate recorded; the input is not
+        modified.
+
+    Raises
+    ------
+    ValueError
+        If the estimates table has no such estimate, the estimate is NaN or
+        flagged unreliable, or the row holding an earlier save of it has a
+        different critical_temp_type.
     """
     selection = estimates[(estimates["method"] == method)
                           & (estimates["branch"] == branch)]
@@ -8784,68 +9621,77 @@ def add_curie_estimates_to_specimens_table(
         )
     row = selection.iloc[0]
     if not np.isfinite(row["curie_temp"]):
+        reason = row.get("warning") if "warning" in row.index else None
         raise ValueError(
             f"the {method}/{branch} estimate is NaN; nothing to write"
+            + (f" ({reason})" if isinstance(reason, str) and reason else "")
+        )
+    if "reliable" in row.index and not bool(row["reliable"]):
+        raise ValueError(
+            f"the {method}/{branch} estimate is flagged unreliable "
+            f"({row.get('warning', '')}); it was not written"
         )
 
     curie_temp_K = float(
         convert_temperature(np.array([row["curie_temp"]]),
                             row["temp_unit"], "K")[0]
     )
+    if critical_temp_type is None and method != "inverse_susceptibility":
+        critical_temp_type = "Curie"
+    method_codes = _curie_method_codes(row, protocol_code)
 
-    if "critical_temp" not in specimens_df.columns:
+    window_K = [float(v) for v in convert_temperature(
+        np.asarray(_curie_estimate_window(row), dtype=float), row["temp_unit"], "K")]
+
+    def same_estimate(data):
+        return (data.get("curie_method") == method and data.get("curie_branch") == branch
+                and _same_transition(data.get("curie_temp_K", data.get("curie_weiss_theta_K")),
+                                     data.get("curie_window_K"), curie_temp_K, window_K))
+
+    specimens_df = specimens_df.copy()
+    specimens_df, position = _critical_temp_row(
+        specimens_df, experiment_name, row.get("specimen"), method_codes,
+        critical_temp_type, same_estimate)
+
+    if "critical_temp" in specimens_df.columns:
+        specimens_df["critical_temp"] = pd.to_numeric(specimens_df["critical_temp"], errors="coerce")
+    else:
         specimens_df["critical_temp"] = np.nan
-    for column_name in ("critical_temp_type", "description"):
-        if column_name not in specimens_df.columns:
-            specimens_df[column_name] = pd.Series(
-                [None] * len(specimens_df), dtype=object
-            )
-        elif specimens_df[column_name].dtype != object:
-            specimens_df[column_name] = specimens_df[column_name].astype(object)
-
-    # match on the experiments column (which may hold colon-delimited lists
-    # of experiment names in real contributions), falling back to the
-    # specimen name recorded in the estimates table; exact/token matching is
-    # used rather than substring matching so that an experiment name cannot
-    # match a longer sibling name (e.g., '...-MST-1' matching '...-MST-10')
-    experiments_column = specimens_df["experiments"]
-    target = (experiments_column == experiment_name).fillna(False).to_numpy(
-        dtype=bool)
-    if not target.any():
-        target = np.array([
-            isinstance(cell, str) and experiment_name in cell.split(":")
-            for cell in experiments_column
-        ])
-    if not target.any() and row["specimen"]:
-        target = (specimens_df["specimen"] == row["specimen"]).fillna(
-            False).to_numpy(dtype=bool)
-        if target.any():
-            warnings.warn(
-                f"experiment '{experiment_name}' not found in the specimens "
-                f"table's experiments column; falling back to matching "
-                f"specimen '{row['specimen']}', which writes the estimate to "
-                f"all {int(target.sum())} row(s) for that specimen. Check "
-                f"that the experiment name matches the specimens table.",
-                UserWarning,
-                stacklevel=2,
-            )
-    if not target.any():
-        raise ValueError(
-            f"experiment '{experiment_name}' (and specimen "
-            f"'{row['specimen']}') not found in the specimens table"
-        )
-    specimens_df.loc[target, "critical_temp"] = curie_temp_K
-    specimens_df.loc[target, "critical_temp_type"] = critical_temp_type
+    if "critical_temp_type" not in specimens_df.columns:
+        specimens_df["critical_temp_type"] = pd.Series([None] * len(specimens_df), dtype=object)
+    specimens_df["critical_temp_type"] = specimens_df["critical_temp_type"].astype(object)
+    if critical_temp_type is not None:
+        specimens_df.iloc[position, specimens_df.columns.get_loc("critical_temp")] = curie_temp_K
+        specimens_df.iloc[position, specimens_df.columns.get_loc("critical_temp_type")] = critical_temp_type
+    _set_row_method_codes(specimens_df, position, method_codes)
+    # the 95% interval of the estimate from its standard error, where the method gives one; otherwise none
+    stderr = float(row["curie_temp_stderr"])
+    bounds = ((curie_temp_K - CRITICAL_TEMP_Z95 * stderr, curie_temp_K + CRITICAL_TEMP_Z95 * stderr)
+              if critical_temp_type is not None and np.isfinite(stderr) else (np.nan, np.nan))
+    for column, bound in zip(("critical_temp_low", "critical_temp_high"), bounds):
+        if column not in specimens_df.columns:
+            specimens_df[column] = np.nan
+        specimens_df[column] = pd.to_numeric(specimens_df[column], errors="coerce")
+        specimens_df.iloc[position, specimens_df.columns.get_loc(column)] = bound
 
     curie_description = {
         "curie_method": method,
         "curie_branch": branch,
-        "curie_temp_K": round(curie_temp_K, 2),
     }
+    if np.all(np.isfinite(window_K)):
+        curie_description["curie_window_K"] = [round(value, 2) for value in window_K]
+    if critical_temp_type is None:
+        curie_description["curie_weiss_theta_K"] = round(curie_temp_K, 2)
+    else:
+        curie_description["curie_temp_K"] = round(curie_temp_K, 2)
     if np.isfinite(row["curie_temp_stderr"]):
         curie_description["curie_temp_stderr"] = round(
             float(row["curie_temp_stderr"]), 2
         )
+    if np.isfinite(bounds[0]):
+        curie_description["curie_temp_interval"] = (
+            f"critical_temp_low/high: 95% interval, critical_temp -/+ {CRITICAL_TEMP_Z95} x the standard error of "
+            f"the {method} estimate")
 
     # archive the temperature interval(s) the estimate was computed over,
     # converted to Kelvin to match critical_temp, since the choice of window
@@ -8869,28 +9715,306 @@ def add_curie_estimates_to_specimens_table(
         ]
     if params.get("smooth_window"):
         curie_description["curie_smooth_window_K"] = round(float(params["smooth_window"]), 2)
+    _write_description_record(specimens_df, position, curie_description, replaces=('curie_',))
+    return specimens_df
 
-    # merge with any existing description without destroying it: a dict
-    # literal is updated in place, while free text is preserved and the
-    # Curie results appended after it
-    existing = specimens_df.loc[target, "description"].iloc[0]
-    prefix = ""
-    description_dict = {}
-    if isinstance(existing, str) and existing.strip():
-        try:
-            parsed = ast.literal_eval(existing)
-            if isinstance(parsed, dict):
-                description_dict = parsed
-            else:
-                prefix = existing.strip()
-        except (ValueError, SyntaxError):
-            prefix = existing.strip()
-    description_dict.update(curie_description)
-    new_description = str(description_dict)
-    if prefix:
-        new_description = f"{prefix}; {new_description}"
-    specimens_df.loc[target, "description"] = new_description
-    return
+
+def add_verwey_to_specimens_table(specimens_df, experiment_name, specimen_name,
+                                  verwey_temp, remanence_loss=None, curve="LP-FC",
+                                  r_squared=None, parameters=None):
+    """
+    Return a copy of the specimens table with a Verwey transition temperature added.
+
+    The estimate (e.g. from ``verwey_estimate`` or ``calc_verwey_estimate``)
+    is written to a row keyed to the experiment, chosen as for
+    ``add_curie_estimates_to_specimens_table``: the row holding an earlier
+    save of a Verwey estimate of the same transition (the same curve, and
+    each temperature inside the other's window, the excluded range of the
+    fit's ``parameters``, recorded as ``verwey_window_K``; a curve with two
+    transitions gives two rows), replaced, else a row of
+    the experiment with no critical temperature or estimation method yet,
+    else a new row carrying the specimen's identity columns. The row gets
+    ``critical_temp`` (K), ``critical_temp_type`` 'Verwey' and the method
+    codes of the curve (LP-FC or LP-ZFC) and SM-1DMAX: the transition
+    temperature is the extremum of the background-subtracted first
+    derivative dM/dT. The remanence loss, the fit r^2 and the fit
+    parameters go to the JSON part of ``description``, since the MagIC
+    specimens table has no column for them. ``critical_temp_low`` and
+    ``critical_temp_high`` are left empty: the estimate has no standard error.
+
+    Parameters
+    ----------
+    specimens_df : pandas.DataFrame
+        MagIC specimens table.
+    experiment_name : str
+        Experiment (the FC or ZFC warming curve) the estimate belongs to.
+    specimen_name : str
+        Specimen of the experiment.
+    verwey_temp : float
+        Verwey transition temperature, in kelvin.
+    remanence_loss : float, optional
+        Remanence lost across the transition, in the unit of the curve.
+    curve : {'LP-FC', 'LP-ZFC'}, optional
+        Method code of the curve (default 'LP-FC').
+    r_squared : float, optional
+        r^2 of the background fit.
+    parameters : dict, optional
+        The fit's parameters (background and excluded temperature ranges,
+        polynomial degree), recorded as given.
+
+    Returns
+    -------
+    pandas.DataFrame
+        A new specimens table with the estimate recorded; the input is not
+        modified.
+
+    Raises
+    ------
+    ValueError
+        If verwey_temp is not a positive finite temperature, or curve is
+        not LP-FC or LP-ZFC.
+    """
+    if curve not in ("LP-FC", "LP-ZFC"):
+        raise ValueError("curve must be 'LP-FC' or 'LP-ZFC'")
+    verwey_temp = float(verwey_temp)
+    if not (np.isfinite(verwey_temp) and verwey_temp > 0):
+        raise ValueError(f"the Verwey temperature must be a positive finite value in K, not {verwey_temp}")
+    method_codes = f"{curve}:SM-1DMAX"
+    parameters = dict(parameters or {})
+    window = ([float(parameters["excluded_t_min"]), float(parameters["excluded_t_max"])]
+              if "excluded_t_min" in parameters and "excluded_t_max" in parameters else None)
+
+    def same_estimate(data):
+        return (data.get("verwey_curve") == curve
+                and _same_transition(data.get("verwey_temp_K"), data.get("verwey_window_K"), verwey_temp,
+                                     window if window is not None else (-np.inf, np.inf)))
+
+    specimens_df = specimens_df.copy()
+    specimens_df, position = _critical_temp_row(
+        specimens_df, experiment_name, specimen_name, method_codes, "Verwey", same_estimate)
+    if "critical_temp" in specimens_df.columns:
+        specimens_df["critical_temp"] = pd.to_numeric(specimens_df["critical_temp"], errors="coerce")
+    else:
+        specimens_df["critical_temp"] = np.nan
+    if "critical_temp_type" not in specimens_df.columns:
+        specimens_df["critical_temp_type"] = pd.Series([None] * len(specimens_df), dtype=object)
+    specimens_df["critical_temp_type"] = specimens_df["critical_temp_type"].astype(object)
+    specimens_df.iloc[position, specimens_df.columns.get_loc("critical_temp")] = verwey_temp
+    specimens_df.iloc[position, specimens_df.columns.get_loc("critical_temp_type")] = "Verwey"
+    _set_row_method_codes(specimens_df, position, method_codes)
+
+    record = {"verwey_curve": curve, "verwey_temp_K": round(verwey_temp, 2)}
+    if window is not None:
+        record["verwey_window_K"] = window
+    if remanence_loss is not None and np.isfinite(remanence_loss):
+        record["verwey_remanence_loss"] = float(remanence_loss)
+    if r_squared is not None and np.isfinite(r_squared):
+        record["verwey_background_r_squared"] = round(float(r_squared), 4)
+    if parameters:
+        record["verwey_parameters"] = dict(parameters)
+    _write_description_record(specimens_df, position, record, replaces=('verwey_',))
+    return specimens_df
+
+
+#: where add_delta_fc_zfc_to_specimens_table writes each quantity: a MagIC specimens column, or None for the
+#: description only. MagIC's rem_dfc_* / rem_dzfc_* columns carry magnetization units although they are described
+#: as fractions; earthref/MagIC#652 proposes dimensionless rem_dfc and rem_dzfc, and once they exist the two
+#: entries below name them.
+DELTA_FC_ZFC_COLUMNS = {
+    "delta_fc": None,
+    "delta_zfc": None,
+    "ratio": "rem_delta_ratio",
+    "t_low": "rem_delta_temp_low",
+    "t_high": "rem_delta_temp_high",
+}
+
+
+def moskowitz_delta(temps, mags, t_low=80.0, t_high=150.0, order=None):
+    """
+    The fraction of remanence lost on warming through the Verwey transition,
+    the delta parameter of Moskowitz et al. (1993, eq. 1).
+
+    delta = [J(T_low) - J(T_high)] / J(T_low), with J the remanence of a
+    field-cooled (FC) or zero-field-cooled (ZFC) low-temperature SIRM measured
+    on warming (Moskowitz, Frankel and Bazylinski, 1993, Earth and Planetary
+    Science Letters 120, 283-300, doi:10.1016/0012-821X(93)90245-5). J is
+    interpolated linearly between the measured temperatures on either side of
+    T_low and T_high, not taken from the nearest point.
+
+    The rules of the Verwey estimate apply: an FC or ZFC remanence curve (not
+    a room-temperature SIRM cycling curve, which this function cannot tell
+    from the arrays; choosing the curve is the caller's part) measured on
+    warming, judged from the order of measurement (see measured_on_warming).
+    Magnetizations logged at one temperature are averaged.
+
+    Parameters
+    ----------
+    temps : array-like
+        Temperatures of the curve, in kelvin.
+    mags : array-like
+        Remanence, in any unit (delta is a ratio).
+    t_low, t_high : float, optional
+        Temperatures (K) below and above the Verwey transition (default 80
+        and 150 K, as Moskowitz et al., 1993).
+    order : array-like, optional
+        A number per point that increases in the order of measurement
+        (mpms_measurement_order); default None: the points are in that order.
+
+    Returns
+    -------
+    dict
+        ``delta``, ``J_low``, ``J_high``, ``t_low``, ``t_high``.
+
+    Raises
+    ------
+    ValueError
+        If the curve was not measured on warming, t_low is not below
+        t_high, or the curve does not span both temperatures.
+    """
+    t_low, t_high = float(t_low), float(t_high)
+    if not t_low < t_high:
+        raise ValueError(f"T_low ({t_low} K) must be below T_high ({t_high} K)")
+    warming, reason = measured_on_warming(temps, order)
+    if not warming:
+        raise ValueError(f"no delta: {reason}; delta uses FC and ZFC curves measured on warming")
+    temps = np.asarray(temps, dtype=float)
+    mags = np.asarray(mags, dtype=float)
+    finite = np.isfinite(temps) & np.isfinite(mags)
+    T, J = _dedupe_temperatures(temps[finite], mags[finite])
+    if T.size < 2 or T.min() > t_low or T.max() < t_high:
+        raise ValueError(f"the curve ({T.min() if T.size else np.nan:.1f}-{T.max() if T.size else np.nan:.1f} K) "
+                         f"does not span {t_low:g} and {t_high:g} K")
+    J_low, J_high = (float(v) for v in np.interp([t_low, t_high], T, J))
+    if J_low == 0:
+        raise ValueError(f"the remanence at {t_low:g} K is zero; delta is not defined")
+    return {"delta": (J_low - J_high) / J_low, "J_low": J_low, "J_high": J_high, "t_low": t_low, "t_high": t_high}
+
+
+def delta_fc_zfc(measurements, specimen_name, t_low=80.0, t_high=150.0, fc_experiment=None, zfc_experiment=None):
+    """
+    delta_FC, delta_ZFC and their ratio for a specimen with field-cooled and
+    zero-field-cooled remanence curves (Moskowitz et al., 1993).
+
+    Moskowitz et al. (1993, doi:10.1016/0012-821X(93)90245-5) found
+    delta_FC/delta_ZFC greater than 2 for intact chains of magnetosomes and
+    values near 1 for the inorganic magnetites, maghemite and greigite they
+    measured; mixtures and partial oxidation lower the ratio.
+
+    Parameters
+    ----------
+    measurements : pandas.DataFrame
+        MagIC measurements.
+    specimen_name : str
+        The specimen.
+    t_low, t_high : float, optional
+        Temperatures (K) of moskowitz_delta (default 80 and 150 K).
+    fc_experiment, zfc_experiment : str, optional
+        The FC (LP-FC) and ZFC (LP-ZFC) experiments, needed when the specimen
+        has more than one of either. RTSIRM cycling curves are never used.
+
+    Returns
+    -------
+    dict
+        ``delta_fc``, ``delta_zfc``, ``ratio``, ``t_low``, ``t_high``,
+        ``fc_experiment``, ``zfc_experiment``.
+
+    Raises
+    ------
+    ValueError
+        If a curve is missing, ambiguous, not measured on warming, or does
+        not span the two temperatures.
+    """
+    fc, zfc, _, _ = extract_mpms_data_dc(measurements, specimen_name)
+    result = {}
+    for key, curve, chosen in (("fc", fc, fc_experiment), ("zfc", zfc, zfc_experiment)):
+        if curve is None or curve.empty:
+            raise ValueError(f"specimen {specimen_name} has no {key.upper()} remanence curve")
+        if "experiment" in curve.columns:
+            names = list(dict.fromkeys(curve["experiment"].dropna()))
+            if chosen is None:
+                if len(names) != 1:
+                    raise ValueError(f"specimen {specimen_name} has {len(names)} {key.upper()} experiments; "
+                                     f"name the one to use ({key}_experiment)")
+                chosen = names[0]
+            curve = curve[curve["experiment"] == chosen]
+        column = mpms_magnetization_column(curve)
+        delta = moskowitz_delta(pd.to_numeric(curve["meas_temp"], errors="coerce"),
+                                pd.to_numeric(curve[column], errors="coerce"), t_low, t_high,
+                                order=mpms_measurement_order(curve))
+        result[f"delta_{key}"] = delta["delta"]
+        result[f"{key}_experiment"] = chosen
+    result["ratio"] = result["delta_fc"] / result["delta_zfc"] if result["delta_zfc"] != 0 else np.nan
+    result.update(t_low=float(t_low), t_high=float(t_high))
+    return result
+
+
+def add_delta_fc_zfc_to_specimens_table(specimens_df, specimen_name, result):
+    """
+    Return a copy of the specimens table with delta_FC/delta_ZFC (Moskowitz
+    et al., 1993) recorded.
+
+    The result of delta_fc_zfc goes to a row keyed to its two experiments
+    ('experiments' = 'FC:ZFC'): the row holding an earlier save for the same
+    pair (replaced), else a new row with the specimen's identity columns and
+    the method codes LP-FC:LP-ZFC (MagIC has no code for the delta
+    calculation). The columns are those of DELTA_FC_ZFC_COLUMNS:
+    rem_delta_ratio and rem_delta_temp_low/high (K) now; delta_FC and
+    delta_ZFC, as fractions, go to the description ('moskowitz_delta').
+
+    Parameters
+    ----------
+    specimens_df : pandas.DataFrame
+        MagIC specimens table.
+    specimen_name : str
+        The specimen.
+    result : dict
+        Output of delta_fc_zfc.
+
+    Returns
+    -------
+    pandas.DataFrame
+        A new specimens table; the input is not modified.
+    """
+    experiments = f"{result['fc_experiment']}:{result['zfc_experiment']}"
+    specimens_df = specimens_df.copy()
+    position = None
+    if "experiments" in specimens_df.columns:
+        for i, cell in enumerate(specimens_df["experiments"]):
+            if pd.notna(cell) and set(str(cell).split(":")) == set(experiments.split(":")):
+                _, data = parse_specimen_description(specimens_df["description"].iloc[i]
+                                                     if "description" in specimens_df.columns else None)
+                if "moskowitz_delta" in data:
+                    position = i
+                    break
+    if position is None:
+        specimens_df = _append_specimen_row(
+            specimens_df, _specimen_identity_row(specimens_df, specimen_name, experiments, "LP-FC:LP-ZFC"))
+        position = len(specimens_df) - 1
+    else:
+        _set_row_method_codes(specimens_df, position, "LP-FC:LP-ZFC")
+    for key, column in DELTA_FC_ZFC_COLUMNS.items():
+        if column is None:
+            continue
+        if column not in specimens_df.columns:
+            specimens_df[column] = np.nan
+        specimens_df[column] = pd.to_numeric(specimens_df[column], errors="coerce")
+        specimens_df.iloc[position, specimens_df.columns.get_loc(column)] = float(result[key])
+    record = {"moskowitz_delta": {"delta_fc": round(float(result["delta_fc"]), 5),
+                                  "delta_zfc": round(float(result["delta_zfc"]), 5),
+                                  "t_low_K": float(result["t_low"]), "t_high_K": float(result["t_high"])}}
+    _write_description_record(specimens_df, position, record, replaces=("moskowitz_delta",))
+    return specimens_df
+
+
+# window functions of smooth_moving_average as functions of u = distance /
+# half-width, for |u| <= 1 (the continuous forms of numpy's window functions)
+_SMOOTHING_WINDOWS = {
+    "flat": lambda u: np.ones_like(u),
+    "hanning": lambda u: 0.5 * (1.0 + np.cos(np.pi * u)),
+    "hamming": lambda u: 0.54 + 0.46 * np.cos(np.pi * u),
+    "bartlett": lambda u: 1.0 - np.abs(u),
+    "blackman": lambda u: 0.42 + 0.5 * np.cos(np.pi * u) + 0.08 * np.cos(2.0 * np.pi * u),
+}
 
 
 def smooth_moving_average(
@@ -8898,109 +10022,113 @@ def smooth_moving_average(
     y,
     x_window,
     window_type="hanning",
-    pad_mode="edge",
+    pad_mode=None,
     return_variance=False,
 ):
     """
-    Smooth y vs x using an x-space moving window and numpy window functions.
+    Smooth y vs x with a moving window defined in x.
+
+    Each point is replaced by a weighted mean of the points within half the
+    window width of it, the weights being the window function evaluated at
+    each point's distance in x from the centre (not at its rank in the
+    window), so the smoothing scale is set by `x_window` whatever the
+    spacing of the samples. With a tapered window (Hann, Hamming, Bartlett,
+    Blackman) the weights fall to zero (or near zero) at the edges, so the
+    effective width is about half of `x_window`; a window not much wider
+    than twice the sample spacing then barely smooths, and 'flat' gives a
+    plain running mean over the full width.
+
+    Beyond either end the data are extended by odd reflection about the
+    end point (the point at x_end + d takes the value 2 y_end - y(x_end - d)),
+    so the window keeps its width up to the ends, a linear trend passes them
+    without bias, and the end points keep their measured values (edge
+    padding, which repeats the end value, flattens the curve there and
+    piles the smoothed points up at the ends). The original x values are
+    returned.
 
     Parameters:
         x (array-like):
-            1-D sequence of independent variable values.
+            1-D sequence of independent variable values (in any order).
         y (array-like):
             1-D sequence of dependent variable values.
         x_window (float):
-            Width of the x-window centered on each point; must be >= 0.
+            Full width of the x-window centered on each point; must be >= 0.
             If zero, no smoothing is applied.
         window_type (str, optional):
             One of ['flat', 'hanning', 'hamming', 'bartlett', 'blackman'].
             'flat' is a simple running mean. Defaults to 'hanning'.
-        pad_mode (str, optional):
-            Mode for numpy.pad to reduce edge artifacts (e.g., 'edge',
-            'constant', 'nearest'). Defaults to 'edge'.
+        pad_mode (None, optional):
+            No longer used (the data are extended by odd reflection at the
+            ends); passing a value issues a DeprecationWarning.
         return_variance (bool, optional):
             If True, return weighted variances of x and y as well.
-            Otherwise, only return smoothed x and y. Defaults to False.
+            Otherwise, only return x and the smoothed y. Defaults to False.
 
     Returns:
-        tuple: ``(smoothed_x, smoothed_y)`` by default, or
-        ``(smoothed_x, smoothed_y, x_var, y_var)`` when return_variance is
-        True. ``smoothed_x`` and ``smoothed_y`` are the window-averaged arrays
-        (same length as the inputs); ``x_var`` and ``y_var`` are the
-        corresponding per-point weighted variances within each window (in the
-        squared units of x and y), a measure of local spread. When
-        x_window is 0 the inputs are returned unchanged and the variances are
-        zero.
+        tuple: ``(x, smoothed_y)`` by default, or
+        ``(x, smoothed_y, x_var, y_var)`` when return_variance is True.
+        ``x`` is the input x; ``smoothed_y`` has the same length;
+        ``x_var`` and ``y_var`` are the per-point weighted variances within
+        each window (in the squared units of x and y), a measure of local
+        spread. When x_window is 0 the inputs are returned unchanged and the
+        variances are zero.
     """
-    # convert to numpy arrays
-    x = np.asarray(x)
-    y = np.asarray(y)
+    if pad_mode is not None:
+        warnings.warn("smooth_moving_average extends the data by odd reflection at the ends; "
+                      "pad_mode is ignored and will be removed",
+                      DeprecationWarning, stacklevel=2)
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y, dtype=float)
 
-    # validate dimensions
     if x.ndim != 1 or y.ndim != 1 or x.size != y.size:
         raise ValueError("`x` and `y` must be 1-D arrays of equal length.")
-
-    # handle non-positive window
     if x_window < 0:
         raise ValueError("`x_window` must be non-negative.")
-    if x_window == 0:
+    if window_type not in _SMOOTHING_WINDOWS:
+        raise ValueError(f"window_type must be one of {sorted(_SMOOTHING_WINDOWS)}")
+    if x_window == 0 or x.size < 3:
         if return_variance:
-            x_var = np.zeros_like(x, dtype=float)
-            y_var = np.zeros_like(y, dtype=float)
-            return x, y, x_var, y_var
+            return x, y, np.zeros_like(x), np.zeros_like(y)
         return x, y
+    if np.any(np.diff(x) < 0):
+        order = np.argsort(x, kind="stable")
+        results = smooth_moving_average(x[order], y[order], x_window, window_type=window_type,
+                                        return_variance=return_variance)
+        unsorted = [np.empty_like(values) for values in results]
+        for out, values in zip(unsorted, results):
+            out[order] = values
+        return tuple(unsorted)
 
-    # always pad to handle edge effects
-    pad_n = x.size
-    x_arr = np.pad(x, pad_n, mode=pad_mode)
-    y_arr = np.pad(y, pad_n, mode=pad_mode)
-
-    n = x.size
-    sm_x = np.empty(n)
-    sm_y = np.empty(n)
-    if return_variance:
-        x_var = np.empty(n)
-        y_var = np.empty(n)
+    window = _SMOOTHING_WINDOWS[window_type]
     half = x_window / 2.0
-
+    left = x[0] - (x[1:] - x[0])
+    keep_left = left >= x[0] - half
+    right = x[-1] + (x[-1] - x[:-1])
+    keep_right = right <= x[-1] + half
+    x_ext = np.concatenate([left[keep_left][::-1], x, right[keep_right][::-1]])
+    y_ext = np.concatenate([(2 * y[0] - y[1:])[keep_left][::-1], y,
+                            (2 * y[-1] - y[:-1])[keep_right][::-1]])
+    n = x.size
+    sm_y = np.empty(n)
+    x_var = np.zeros(n)
+    y_var = np.zeros(n)
     for i, center in enumerate(x):
-        mask = (x_arr >= center - half) & (x_arr <= center + half)
-        idx = np.nonzero(mask)[0]
-        if idx.size:
-            xx = x_arr[idx]
-            yy = y_arr[idx]
-            m = idx.size
-            if window_type == "flat":
-                w = np.ones(m)
-            else:
-                w = getattr(np, window_type)(m)
-            wsum = w.sum()
-            if wsum <= 0:
-                # window functions like hanning are identically zero for
-                # m <= 2; fall back to a flat window
-                w = np.ones(m)
-                wsum = float(m)
-            mean_x = (w * xx).sum() / wsum
-            mean_y = (w * yy).sum() / wsum
-            if return_variance:
-                vx = (w * (xx - mean_x) ** 2).sum() / wsum
-                vy = (w * (yy - mean_y) ** 2).sum() / wsum
-        else:
-            mean_x = center
-            mean_y = y[i]
-            if return_variance:
-                vx = vy = 0.0
-
-        sm_x[i] = mean_x
-        sm_y[i] = mean_y
+        lo = np.searchsorted(x_ext, center - half, side="left")
+        hi = np.searchsorted(x_ext, center + half, side="right")
+        xx, yy = x_ext[lo:hi], y_ext[lo:hi]
+        w = window((xx - center) / half)
+        wsum = w.sum()
+        if wsum <= 0:
+            sm_y[i] = y[i]
+            continue
+        sm_y[i] = (w * yy).sum() / wsum
         if return_variance:
-            x_var[i] = vx
-            y_var[i] = vy
+            x_var[i] = (w * (xx - (w * xx).sum() / wsum) ** 2).sum() / wsum
+            y_var[i] = (w * (yy - sm_y[i]) ** 2).sum() / wsum
 
     if return_variance:
-        return sm_x, sm_y, x_var, y_var
-    return sm_x, sm_y
-
+        return x, sm_y, x_var, y_var
+    return x, sm_y
 
 
 def optimize_moving_average_window(experiment, min_temp_window=0, max_temp_window=50, steps=50, colormapwarm='tab20b', colormapcool='tab20c'):
@@ -9133,8 +10261,14 @@ def process_backfield_data(experiment, field='treat_dc_field', magnetization='ma
     smooth_mode : str
         The smoothing mode to be used, either 'lowess' or 'spline'
     smooth_frac : float
-        Fraction of the data to be used for LOWESS smoothing, value must be between 0 and 1.
-        LOWESS needs statsmodels except at 0, where the curve is returned unsmoothed
+        Strength of the smoothing, between 0 (none) and 1. For 'lowess' it
+        is the fraction of the data in each local fit; for 'spline' the
+        smoothing spline is fitted to the standardized magnetization (zero
+        mean, unit variance) with smoothing factor smooth_frac times the
+        number of points, so its rms departure from the data is about
+        sqrt(smooth_frac) standard deviations of the curve, whatever the
+        unit of the magnetization. LOWESS needs statsmodels except at 0,
+        where the curve is returned unsmoothed
     drop_first : bool
         Whether to drop the first data point or not
         in some cases you may want to drop the first data point to avoid negative log values.
@@ -9173,8 +10307,9 @@ def process_backfield_data(experiment, field='treat_dc_field', magnetization='ma
         y_std = np.std(y)
         y_scaled = (y - y_mean) / y_std
 
-        # Map it to actual s value
-        s = smooth_frac * len(x) * y_mean
+        # the smoothing factor bounds the sum of squared residuals of the
+        # standardized data, so it must not carry the unit of the data
+        s = smooth_frac * len(x)
 
         spl = UnivariateSpline(x, y_scaled, s=s)
         experiment['smoothed_magn_mass_shift'] = spl(x) * y_std + y_mean
@@ -9226,7 +10361,8 @@ def plot_backfield_data(
     magnetization : str
         Name of the magnetization column.
     Bcr : float, optional
-        Calculated Bcr (T). If provided, will be plotted as a pink star.
+        Calculated Bcr (T). If provided, will be plotted as a pink star and
+        labelled in mT, the unit of every panel's field axis.
     figsize : tuple(float, float)
         Figure size (in inches).
     plot_raw : bool
@@ -9258,6 +10394,9 @@ def plot_backfield_data(
     missing = [c for c in req if c not in experiment.columns]
     if missing:
         raise KeyError(f"Missing columns: {missing}")
+
+    # the raw panel in mT, as the processed and spectrum panels and Bcr are given in rock magnetism
+    field_mT = 1e3 * pd.to_numeric(experiment[field], errors="coerce")
 
     # The processed panel: the remanence remagnetized by each step, rising with field like an
     # IRM acquisition curve. Raw and smoothed are flipped about the same value so they stay together
@@ -9293,29 +10432,29 @@ def plot_backfield_data(
         if plot_raw:
             p0 = figure(
                 title="Raw backfield",
-                x_axis_label="Field (T)",
+                x_axis_label="Field (mT)",
                 y_axis_label=f"Magnetization ({y_axis_units})",
                 tools=tools,
                 sizing_mode="stretch_width",
                 height=bokeh_height,
             )
             p0.scatter(
-                experiment[field],
+                field_mT,
                 experiment[magnetization],
                 legend_label="raw",
                 color=palette[0],
                 size=6,
             )
-            p0.line(experiment[field], experiment[magnetization], color=palette[0])
+            p0.line(field_mT, experiment[magnetization], color=palette[0])
             if Bcr is not None and not np.isnan(Bcr):
                 p0.scatter(
-                    [-Bcr],
+                    [-1e3 * Bcr],
                     0,
                     size=15,
                     color="pink",
                     marker="star",
                     line_color="black",
-                    legend_label=f"Bcr = {Bcr:.5f} T",
+                    legend_label=f"Bcr = {1e3 * Bcr:.1f} mT",
                 )
             p0.xaxis.axis_label_text_font_style = "normal"
             p0.yaxis.axis_label_text_font_style = "normal"
@@ -9397,27 +10536,25 @@ def plot_backfield_data(
 
     for ax, panel in zip(axes, panels):
         if panel == "raw":
-            ax.scatter(
-                experiment[field], experiment[magnetization], c="k", s=10, label="raw"
-            )
-            ax.plot(experiment[field], experiment[magnetization], c="k")
+            ax.scatter(field_mT, experiment[magnetization], c="k", s=10, label="raw")
+            ax.plot(field_mT, experiment[magnetization], c="k")
             if Bcr is not None and not np.isnan(Bcr):
                 y_min = experiment[magnetization].min()
                 y_max = experiment[magnetization].max()
                 y_mid = y_min + 0.5 * (y_max - y_min)
                 ax.scatter(
-                    -Bcr,
+                    -1e3 * Bcr,
                     y_mid,
                     marker="*",
                     s=150,
                     c="pink",
                     edgecolors="black",
-                    label=f"Bcr = {Bcr:.5f} T",
+                    label=f"Bcr = {1e3 * Bcr:.1f} mT",
                     zorder=10,
                 )
             ax.set(
                 title="raw backfield",
-                xlabel="field (T)",
+                xlabel="field (mT)",
                 ylabel=f"magnetization ({y_axis_units})",
             )
             ax.legend(loc=legend_location)
@@ -9459,10 +10596,24 @@ def plot_backfield_data(
     return None
 
 
-def add_Bcr_to_specimens_table(specimens_df, experiment_name, Bcr):
+def add_Bcr_to_specimens_table(specimens_df, experiment_name, Bcr, specimen_name=None,
+                               protocol_code=None):
     """
-    Add the Bcr value to the MagIC specimens table
-    the controled vocabulary for backfield derived Bcr is rem_bcr
+    Return a copy of the specimens table with a backfield Bcr added.
+
+    The value goes to ``rem_bcr`` (tesla) of the rows whose 'experiments'
+    cell names the backfield experiment, which get the method code of the
+    experiment's protocol (LP-BCR-BF, or ``protocol_code``). A row that holds
+    a direction, an intensity or an anisotropy tensor is never written into.
+    When no other row names the experiment, a row is added for the
+    experiment carrying the identity columns of its specimen
+    (``specimen_name``, else the specimen of a row that names the
+    experiment): specimen, sample, citations, ..., but none of the
+    method codes, description or results of its other rows. A table with
+    one row per specimen, as the PmagPy apps' Metadata page writes, then
+    gains a row for the experiment. The input DataFrame is not modified;
+    assign the return value, e.g.
+    ``specimens = add_Bcr_to_specimens_table(specimens, experiment, Bcr, specimen)``.
 
     Parameters
     ----------
@@ -9471,24 +10622,54 @@ def add_Bcr_to_specimens_table(specimens_df, experiment_name, Bcr):
     experiment_name : str
         The name of the experiment to which the Bcr value belongs
     Bcr : float
-        The Bcr value to be added to the specimens table
-    """
-    # first check if the rem_bcr column exists
-    if 'rem_bcr' not in specimens_df.columns:
-        # add the rem_bcr column to the specimens table
-        specimens_df['rem_bcr'] = np.nan
-    # match with the shared contains-logic so a colon-delimited 'experiments'
-    # cell is found, and fail loudly rather than silently writing nothing
-    mask = _match_specimen_rows(specimens_df, experiment_name, None)
-    if not mask.any():
-        raise ValueError(
-            f"no specimens row matches experiment '{experiment_name}'; the "
-            "Bcr value was not recorded. Check the name against the "
-            "specimens table's 'experiments' column.")
-    # add the Bcr value to the specimens table
-    specimens_df.loc[mask, 'rem_bcr'] = Bcr
+        The Bcr value, in tesla
+    specimen_name : str, optional
+        The specimen of the experiment, needed only when the table has no
+        row for the experiment yet
+    protocol_code : str, optional
+        Laboratory-protocol method code of the experiment, e.g. 'LP-IRM-DCD'
+        for a DC demagnetization curve of an IRM. Default None: LP-BCR-BF.
 
-    return
+    Returns
+    -------
+    pandas.DataFrame
+        A new specimens table with the Bcr value recorded.
+
+    Raises
+    ------
+    ValueError
+        If Bcr is not a positive finite number, or if no row names the
+        experiment and no specimen_name is given to add one.
+    """
+    if not (np.isfinite(Bcr) and Bcr > 0):
+        raise ValueError(f'Bcr must be a positive finite value in tesla, not {Bcr}')
+    protocol_code = protocol_code or BCR_METHOD_CODES
+    specimens_df = specimens_df.copy()
+    mask = _rock_magnetic_rows(specimens_df, experiment_name)
+    if not mask.any():
+        specimen_name = specimen_name or _specimen_of_experiment(specimens_df, experiment_name)
+        if specimen_name is None:
+            raise ValueError(
+                f"no specimens row matches experiment '{experiment_name}'; the "
+                "Bcr value was not recorded. Check the name against the "
+                "specimens table's 'experiments' column, or pass specimen_name "
+                "to add a row for the experiment.")
+        specimens_df = _append_specimen_row(
+            specimens_df, _specimen_identity_row(specimens_df, specimen_name,
+                                                 experiment_name, protocol_code))
+        mask = _rock_magnetic_rows(specimens_df, experiment_name)
+    if 'rem_bcr' in specimens_df.columns:
+        specimens_df['rem_bcr'] = pd.to_numeric(specimens_df['rem_bcr'], errors='coerce')
+    else:
+        specimens_df['rem_bcr'] = np.nan
+    specimens_df.loc[mask.to_numpy(), 'rem_bcr'] = float(Bcr)
+    for position in np.flatnonzero(mask.to_numpy()):
+        _set_row_method_codes(specimens_df, position, protocol_code)
+    return specimens_df
+
+
+# method code of the specimens rows that carry a backfield Bcr
+BCR_METHOD_CODES = 'LP-BCR-BF'
 
 
 # coercivity spectrum unmixing functions
@@ -10004,6 +11185,108 @@ def estimate_coercivity_components(x, spectrum, n_components, smooth_window=None
     return initial.sort_values('location').reset_index(drop=True)
 
 
+def _monotone_remanence_curve(x, magnetization, curve_type='backfield', n_grid=100):
+    """The remanence curve made monotone and resampled on a uniform log-field grid.
+
+    An isotonic (pool-adjacent-violators) fit makes a backfield curve
+    non-increasing and an acquisition curve non-decreasing in log10 field;
+    it removes the measurement noise that differentiation would amplify
+    where a linearly stepped curve is densely sampled in log field. The fit
+    is then interpolated onto `n_grid` evenly spaced values of log10 field.
+
+    Returns
+    -------
+    x_grid, curve_grid : numpy.ndarray
+    """
+    from scipy.optimize import isotonic_regression
+    x = np.asarray(x, dtype=float)
+    M = np.asarray(magnetization, dtype=float)
+    finite = np.isfinite(x) & np.isfinite(M)
+    x, M = x[finite], M[finite]
+    order = np.argsort(x, kind='stable')
+    x, M = x[order], M[order]
+    increasing = curve_type == 'acquisition'
+    M_monotone = isotonic_regression(M, increasing=increasing).x
+    x_unique, inverse = np.unique(x, return_inverse=True)
+    M_unique = np.bincount(inverse, weights=M_monotone) / np.bincount(inverse)
+    x_grid = np.linspace(x_unique[0], x_unique[-1], n_grid)
+    return x_grid, np.interp(x_grid, x_unique, M_unique)
+
+
+def _initial_parameter_candidates(x, magnetization, n_components, curve_type='backfield'):
+    """Starting points for an automatically seeded unmixing fit.
+
+    Three seeds, in this order: `estimate_coercivity_components` on the
+    spectrum of the monotone, uniformly resampled curve
+    (`_monotone_remanence_curve`); the same on the finite-difference
+    spectrum of the measurements themselves; and components of equal
+    contribution and dp 0.25 at evenly spaced quantiles of the monotone
+    curve. Duplicates are dropped.
+
+    Parameters
+    ----------
+    x : array-like
+        log10 of field values (mT).
+    magnetization : array-like
+        The remanence curve at x (shifted positive for backfield data).
+    n_components : int
+    curve_type : str
+        'backfield' or 'acquisition'.
+
+    Returns
+    -------
+    list of pandas.DataFrame
+    """
+    factor = _remanence_curve_factor(curve_type)
+    x_grid, curve = _monotone_remanence_curve(x, magnetization, curve_type)
+    x_mid, smooth_spectrum = coercivity_spectrum_from_curve(x_grid, curve, curve_type)
+    candidates = [estimate_coercivity_components(x_mid, smooth_spectrum, n_components,
+                                                 curve_type=curve_type)]
+    x_raw_mid, raw_spectrum = coercivity_spectrum_from_curve(
+        np.sort(np.asarray(x, dtype=float)),
+        np.asarray(magnetization, dtype=float)[np.argsort(np.asarray(x, dtype=float), kind='stable')],
+        curve_type)
+    finite = np.isfinite(x_raw_mid) & np.isfinite(raw_spectrum)
+    if finite.sum() > 5:
+        candidates.append(estimate_coercivity_components(
+            x_raw_mid[finite], raw_spectrum[finite], n_components, curve_type=curve_type))
+    span = abs(curve[-1] - curve[0])
+    if span > 0:
+        cumulative = np.abs(curve - curve[0]) / span
+        quantiles = (np.arange(n_components) + 0.5) / n_components
+        locations = np.interp(quantiles, cumulative, x_grid)
+        candidates.append(pd.DataFrame({
+            'contribution': np.full(n_components, span / factor / n_components),
+            'location': locations, 'dp': 0.25, 'skew': 0.0}))
+    unique = []
+    for candidate in candidates:
+        if not any(len(candidate) == len(seen) and np.allclose(
+                candidate[UNMIX_PARAM_COLUMNS].to_numpy(), seen[UNMIX_PARAM_COLUMNS].to_numpy())
+                for seen in unique):
+            unique.append(candidate)
+    return unique
+
+
+def _fit_from_candidates(fit, candidates):
+    """Run `fit(initial_parameters)` from each candidate and keep the fit
+    with the lowest residual sum of squares among those that succeeded (or
+    among all, when none did). The result's stats record 'n_starts' and the
+    seed used ('start')."""
+    results = []
+    for i, candidate in enumerate(candidates):
+        try:
+            results.append((i, fit(candidate)))
+        except (ValueError, np.linalg.LinAlgError) as error:
+            last_error = error
+    if not results:
+        raise last_error
+    succeeded = [item for item in results if item[1].get('success', True)]
+    i, best = min(succeeded or results, key=lambda item: item[1]['stats']['rss'])
+    best['stats']['n_starts'] = len(candidates)
+    best['stats']['start'] = i
+    return best
+
+
 def _unmix_fit_engine(x, y, initial, method, curve_type='backfield',
                       vary_skew=True, fit_offset=True, weights=None,
                       dp_bounds=(0.01, 2.0), skew_bounds=(-10.0, 10.0),
@@ -10252,7 +11535,7 @@ def unmix_coercivity_spectrum(x, spectrum, n_components=None,
                               vary_skew=DEFAULT_UNMIX_VARY_SKEW,
                               weights=None, dp_bounds=(0.01, 2.0),
                               skew_bounds=(-10.0, 10.0),
-                              curve_type='backfield'):
+                              curve_type='backfield', curve=None):
     """
     Unmix a coercivity spectrum into skew-normal (log-Gaussian) components.
 
@@ -10276,8 +11559,12 @@ def unmix_coercivity_spectrum(x, spectrum, n_components=None,
         Number of components. Required if initial_parameters is None.
     initial_parameters : pandas.DataFrame, optional
         Initial guesses with columns 'contribution', 'location', 'dp',
-        'skew' (one row per component). If None, automatic estimates from
-        estimate_coercivity_components are used.
+        'skew' (one row per component). If None, the fit is started from
+        several automatic estimates (`estimate_coercivity_components` on the
+        spectrum of the monotone, uniformly resampled curve, on the raw
+        finite-difference spectrum, and at quantiles of the curve) and the
+        lowest-misfit fit is returned; stats['n_starts'] and
+        stats['start'] record the starts and the one kept.
     vary_skew : bool
         If False, skew values are fixed at their initial values (default 0,
         i.e. symmetric log-Gaussian components).
@@ -10297,6 +11584,14 @@ def unmix_coercivity_spectrum(x, spectrum, n_components=None,
         curve_type='acquisition', or its contributions come out halved.
         Initial contributions saved from earlier backfield fits are twice
         the remanence and should be halved.
+    curve : tuple of array-like, optional
+        (x, magnetization) of the remanence curve the spectrum was derived
+        from, used for the automatic starting points (when None the curve
+        is rebuilt by integrating the spectrum, for the starting points
+        only) and kept in the result as 'curve', so that unmixing_bootstrap
+        can resample the measurements before differencing. A rebuilt curve
+        is not kept: it is smoothed by the integration, and resampling it
+        would understate the uncertainty.
 
     Returns
     -------
@@ -10307,21 +11602,42 @@ def unmix_coercivity_spectrum(x, spectrum, n_components=None,
         'residuals', 'stats' (rss, r_squared, aic, bic, total_contribution,
         measured_remanence, ...), 'success', and 'initial_parameters'.
     """
+    def fit(initial):
+        engine = _unmix_fit_engine(x, spectrum, initial,
+                                   method='spectrum', curve_type=curve_type,
+                                   vary_skew=vary_skew, weights=weights,
+                                   dp_bounds=dp_bounds, skew_bounds=skew_bounds)
+        return _build_unmix_result(engine, 'spectrum', curve_type, vary_skew,
+                                   False, initial)
+
     if initial_parameters is None:
         if n_components is None:
             raise ValueError('specify n_components or initial_parameters')
-        initial_parameters = estimate_coercivity_components(
-            x, spectrum, n_components, curve_type=curve_type)
-    elif (n_components is not None
-          and len(initial_parameters) != n_components):
-        raise ValueError('n_components does not match the number of rows in '
-                         'initial_parameters')
-    engine = _unmix_fit_engine(x, spectrum, initial_parameters,
-                               method='spectrum', curve_type=curve_type,
-                               vary_skew=vary_skew, weights=weights,
-                               dp_bounds=dp_bounds, skew_bounds=skew_bounds)
-    return _build_unmix_result(engine, 'spectrum', curve_type, vary_skew,
-                               False, initial_parameters)
+        seed_curve = curve
+        if seed_curve is None:
+            # the curve the spectrum came from, up to a constant
+            x_values = np.asarray(x, dtype=float)
+            values = np.asarray(spectrum, dtype=float)
+            finite = np.isfinite(x_values) & np.isfinite(values)
+            order = np.argsort(x_values[finite], kind='stable')
+            x_values, values = x_values[finite][order], values[finite][order]
+            steps = np.concatenate([[0.0], np.diff(x_values) * 0.5 * (values[1:] + values[:-1])])
+            sign = -1.0 if curve_type == 'backfield' else 1.0
+            seed_curve = (x_values, sign * np.cumsum(steps))
+        candidates = _initial_parameter_candidates(seed_curve[0], seed_curve[1], n_components,
+                                                   curve_type=curve_type)
+        candidates.append(estimate_coercivity_components(
+            x, spectrum, n_components, curve_type=curve_type))
+        result = _fit_from_candidates(fit, candidates)
+    else:
+        if n_components is not None and len(initial_parameters) != n_components:
+            raise ValueError('n_components does not match the number of rows in '
+                             'initial_parameters')
+        result = fit(initial_parameters)
+    if curve is not None:
+        result['curve'] = {'x': np.asarray(curve[0], dtype=float),
+                           'y': np.asarray(curve[1], dtype=float)}
+    return result
 
 
 def unmix_backfield_curve(x, magnetization, n_components=None,
@@ -10361,8 +11677,9 @@ def unmix_backfield_curve(x, magnetization, n_components=None,
     n_components : int, optional
         Number of components. Required if initial_parameters is None.
     initial_parameters : pandas.DataFrame, optional
-        Initial guesses (see unmix_coercivity_spectrum). If None, automatic
-        estimates are derived from the finite-difference spectrum.
+        Initial guesses (see unmix_coercivity_spectrum). If None, the fit is
+        started from several automatic estimates (see
+        unmix_coercivity_spectrum) and the lowest-misfit fit is returned.
     curve_type : str
         'backfield' (decaying curve) or 'acquisition' (growing curve).
     vary_skew : bool
@@ -10380,24 +11697,24 @@ def unmix_backfield_curve(x, magnetization, n_components=None,
         Standardized result dictionary (see unmix_coercivity_spectrum),
         additionally including the fitted 'offset' and 'se_offset'.
     """
+    def fit(initial):
+        engine = _unmix_fit_engine(x, magnetization, initial,
+                                   method='curve', curve_type=curve_type,
+                                   vary_skew=vary_skew, fit_offset=fit_offset,
+                                   weights=weights, dp_bounds=dp_bounds,
+                                   skew_bounds=skew_bounds)
+        return _build_unmix_result(engine, 'curve', curve_type, vary_skew,
+                                   fit_offset, initial)
+
     if initial_parameters is None:
         if n_components is None:
             raise ValueError('specify n_components or initial_parameters')
-        x_mid, spec = coercivity_spectrum_from_curve(x, magnetization,
-                                                     curve_type)
-        initial_parameters = estimate_coercivity_components(
-            x_mid, spec, n_components, curve_type=curve_type)
-    elif (n_components is not None
-          and len(initial_parameters) != n_components):
+        return _fit_from_candidates(fit, _initial_parameter_candidates(
+            x, magnetization, n_components, curve_type=curve_type))
+    if n_components is not None and len(initial_parameters) != n_components:
         raise ValueError('n_components does not match the number of rows in '
                          'initial_parameters')
-    engine = _unmix_fit_engine(x, magnetization, initial_parameters,
-                               method='curve', curve_type=curve_type,
-                               vary_skew=vary_skew, fit_offset=fit_offset,
-                               weights=weights, dp_bounds=dp_bounds,
-                               skew_bounds=skew_bounds)
-    return _build_unmix_result(engine, 'curve', curve_type, vary_skew,
-                               fit_offset, initial_parameters)
+    return fit(initial_parameters)
 
 
 def _unmix_method_spectrum(x, magnetization, n_components=None,
@@ -10410,7 +11727,8 @@ def _unmix_method_spectrum(x, magnetization, n_components=None,
                                        n_components=n_components,
                                        initial_parameters=initial_parameters,
                                        vary_skew=vary_skew,
-                                       curve_type=curve_type, **kwargs)
+                                       curve_type=curve_type,
+                                       curve=(x, magnetization), **kwargs)
     result['stats']['measured_remanence'] = _measured_remanence(
         x, magnetization, 'curve', curve_type)
     return result
@@ -10803,8 +12121,9 @@ def select_n_components(x, magnetization, method=DEFAULT_UNMIX_METHOD,
                         min_components=1,
                         max_components=4, criterion='parsimony',
                         min_improvement=0.02, noise_level=None,
-                        reduced_chi2_target=1.0, curve_type='backfield',
+                        reduced_chi2_target=None, curve_type='backfield',
                         vary_skew=DEFAULT_UNMIX_VARY_SKEW, verbose=False,
+                        alpha=0.05, chi2_quantile=0.95,
                         **kwargs):
     """
     Choose the number of coercivity components by a parsimony rule.
@@ -10823,16 +12142,28 @@ def select_n_components(x, magnetization, method=DEFAULT_UNMIX_METHOD,
     Two selection criteria are provided:
 
     - 'parsimony' (default): an added component is retained only if it
-      reduces the residual sum of squares by at least `min_improvement`
-      times the baseline (single-component) residual. Because the second
-      component typically removes most of the baseline misfit while a
-      spurious third component removes only a tiny fraction of it, this
-      robustly stops at the mineralogically meaningful count regardless of
-      the noise level.
-    - 'chi2': the simplest model whose reduced chi-square (using
-      `noise_level`, estimated with estimate_measurement_noise if not
-      given) falls at or below `reduced_chi2_target`, i.e. the simplest
-      model that fits to within the measurement noise. The noise estimator
+      both reduces the residual sum of squares by at least
+      `min_improvement` times the baseline (single-component) residual and
+      reduces it by more than fitting noise would: the extra-sum-of-squares
+      F-test of the added parameters against the larger model's residual
+      variance must reject at level `alpha`. The first condition stops the
+      count where further components remove only a small part of a
+      systematic misfit (high-resolution, low-noise curves); the second
+      stops it where the improvement is what any added component gains on
+      noise alone (on a curve of n points, the three parameters of a
+      symmetric component remove about 3/(n - 3) of the residual on pure
+      noise, which exceeds a 2 % threshold below about 150 points). On
+      spectrum-space fits the finite-difference residuals are correlated,
+      so the F-test is approximate there.
+    - 'chi2': the simplest model whose residual is consistent with the
+      measurement noise: its chi-square (rss / `noise_level`**2, the noise
+      estimated with estimate_measurement_noise if not given) is at or
+      below the `chi2_quantile` quantile of the chi-square distribution
+      with the model's degrees of freedom (or, when `reduced_chi2_target`
+      is given, its reduced chi-square is at or below that value). When no
+      model reaches it, the misfit is systematic rather than noise, no
+      count is supported by this criterion, and the smallest count is
+      returned with a warning. The noise estimator
       is spacing-aware and unbiased on the coarse, log-spaced field grids of
       backfield/IRM data, but 'chi2' remains the less robust criterion: like
       the information criteria and the Bayesian evidence it tends to
@@ -10872,15 +12203,22 @@ def select_n_components(x, magnetization, method=DEFAULT_UNMIX_METHOD,
     noise_level : float, optional
         Measurement noise standard deviation for 'chi2'; estimated from the
         data if not given.
-    reduced_chi2_target : float
-        For 'chi2': the reduced chi-square at or below which a model is
-        considered adequate (default 1.0).
+    reduced_chi2_target : float, optional
+        For 'chi2': a fixed reduced chi-square at or below which a model is
+        considered adequate. Default None: the `chi2_quantile` quantile of
+        the chi-square distribution of each model's degrees of freedom.
     curve_type : str
         'backfield' or 'acquisition'.
     vary_skew : bool
         Whether skew varies during fitting.
     verbose : bool
         Print the selection outcome.
+    alpha : float
+        For 'parsimony': significance level of the F-test an added
+        component must pass (default 0.05).
+    chi2_quantile : float
+        For 'chi2': quantile of the chi-square distribution that a model's
+        chi-square must not exceed (default 0.95).
     **kwargs
         Passed to the unmixing method.
 
@@ -10888,10 +12226,13 @@ def select_n_components(x, magnetization, method=DEFAULT_UNMIX_METHOD,
     -------
     tuple
         (selected_n, table, results) where selected_n is the chosen number
-        of components, table is a DataFrame of per-model statistics (with a
-        boolean 'selected' column), and results maps component count ->
-        result dictionary.
+        of components, table is a DataFrame of per-model statistics
+        (including the fractional improvement, the F statistic and p-value
+        of each added component, the reduced chi-square and the limit it is
+        compared with, and a boolean 'selected' column), and results maps
+        component count -> result dictionary.
     """
+    from scipy.stats import chi2 as chi2_distribution
     assert criterion in ('parsimony', 'chi2'), \
         "criterion must be 'parsimony' or 'chi2'"
     if method not in UNMIXING_METHODS:
@@ -10947,29 +12288,55 @@ def select_n_components(x, magnetization, method=DEFAULT_UNMIX_METHOD,
             'r_squared': stats['r_squared'],
             'aic': stats['aic'],
             'bic': stats['bic'],
+            'dof': stats['dof'],
             'reduced_chi2': (stats['rss'] / (noise_level ** 2 * stats['dof'])
                              if stats['dof'] > 0 else np.nan),
+            'reduced_chi2_limit': (
+                reduced_chi2_target if reduced_chi2_target is not None
+                else (chi2_distribution.ppf(chi2_quantile, stats['dof']) / stats['dof']
+                      if stats['dof'] > 0 else np.nan)),
         })
     table = pd.DataFrame(rows)
 
     baseline_rss = table['rss'].iloc[0]
     improvement = [np.nan]
+    F_values = [np.nan]
+    p_values = [np.nan]
     for i in range(1, len(table)):
-        improvement.append((table['rss'].iloc[i - 1] - table['rss'].iloc[i])
+        previous, current = table.iloc[i - 1], table.iloc[i]
+        improvement.append((previous['rss'] - current['rss'])
                            / baseline_rss if baseline_rss > 0 else np.nan)
+        added = current['n_params'] - previous['n_params']
+        if added > 0 and current['dof'] > 0 and current['rss'] > 0:
+            F = ((previous['rss'] - current['rss']) / added) / (current['rss'] / current['dof'])
+            F_values.append(float(F))
+            p_values.append(float(f_distribution.sf(F, added, current['dof'])))
+        else:
+            F_values.append(np.nan)
+            p_values.append(np.nan)
     table['rss_improvement_fraction'] = improvement
+    table['F'] = F_values
+    table['p_value'] = p_values
 
     if criterion == 'parsimony':
         selected = counts[0]
         for i in range(1, len(table)):
-            if table['rss_improvement_fraction'].iloc[i] >= min_improvement:
+            if (table['rss_improvement_fraction'].iloc[i] >= min_improvement
+                    and table['p_value'].iloc[i] < alpha):
                 selected = counts[i]
             else:
                 break
     else:  # chi2 adequacy
-        adequate = table[table['reduced_chi2'] <= reduced_chi2_target]
-        selected = (int(adequate['n_components'].iloc[0]) if len(adequate)
-                    else counts[-1])
+        adequate = table[table['reduced_chi2'] <= table['reduced_chi2_limit']]
+        if len(adequate):
+            selected = int(adequate['n_components'].iloc[0])
+        else:
+            selected = counts[0]
+            warnings.warn(
+                f'no model with {counts[0]} to {counts[-1]} components fits to within the '
+                f'noise level ({noise_level:.3g}): the misfit is systematic, so the chi2 '
+                f'criterion supports no count and the smallest, {selected}, is returned; '
+                "use criterion='parsimony'", RuntimeWarning, stacklevel=2)
 
     table['selected'] = table['n_components'] == selected
     if method == 'maxunmix' and kwargs.get('n_boot', 100) != 0:
@@ -11006,6 +12373,25 @@ def unmixing_bootstrap(result, n_boot=500, resample='cases', proportion=1.0,
     Bootstrap distributions capture the full nonlinearity of the model and
     are generally more trustworthy than the linearized standard errors in
     the 'params' table, especially for strongly overlapping components.
+
+    Resampling applies to the measurements. For a fit in spectrum space
+    the finite-difference spectrum is not the measurement: differencing
+    makes the errors of neighbouring spectrum values anti-correlated, and
+    resampling spectrum values (or spectrum residuals) as if independent
+    gives intervals that are several times too wide (coverage of a nominal
+    95 % interval near 100 %, widths 1-15 times the true spread). When the
+    result carries the curve it was derived from ('curve', which
+    unmix_coercivity(method='spectrum') stores), the curve is resampled
+    instead -- its points ('cases', with repeated fields averaged) or its
+    residuals about the integrated model ('residuals') -- and each replicate
+    is differenced into a spectrum before it is refit. 'residuals' then
+    reproduces the sampling spread of the spectrum fit; 'cases' remains
+    too wide in spectrum space (about four times the sampling spread in a
+    synthetic test), because resampling with replacement thins the curve
+    that is differenced. A spectrum result without its curve is resampled
+    in spectrum space with a warning. Curve-space fits (method='curve')
+    resample the measurements directly and are the better-founded choice
+    for uncertainties.
 
     Parameters
     ----------
@@ -11061,6 +12447,23 @@ def unmixing_bootstrap(result, n_boot=500, resample='cases', proportion=1.0,
     best = result['params'][UNMIX_PARAM_COLUMNS].copy().reset_index(drop=True)
     n = len(x)
     n_sample = max(int(n * proportion), 3 * K + 2)
+    curve = result.get('curve') if fits_spectrum else None
+    if fits_spectrum and curve is None:
+        warnings.warn(
+            'this spectrum-space result does not carry the curve it was derived from, so the '
+            'finite-difference spectrum is resampled as if its values were independent, which '
+            'overstates the uncertainty; refit with unmix_coercivity(method=\'spectrum\') or '
+            'bootstrap a curve-space fit', RuntimeWarning, stacklevel=2)
+    if curve is not None:
+        order = np.argsort(curve['x'], kind='stable')
+        x_curve = np.asarray(curve['x'], dtype=float)[order]
+        y_curve = np.asarray(curve['y'], dtype=float)[order]
+        model_curve = coercivity_curve_model(
+            x_curve, best[UNMIX_PARAM_COLUMNS].to_numpy(), curve_type=curve_type)
+        curve_offset = float(np.mean(y_curve - model_curve))
+        curve_residuals = y_curve - model_curve - curve_offset
+        n_curve = len(x_curve)
+        n_curve_sample = max(int(n_curve * proportion), 3 * K + 3)
 
     x_grid = np.linspace(x.min(), x.max(), n_grid)
     tracked = ['contribution', 'proportion', 'location', 'dp', 'skew',
@@ -11071,14 +12474,25 @@ def unmixing_bootstrap(result, n_boot=500, resample='cases', proportion=1.0,
     n_success = 0
 
     for _ in range(n_boot):
-        if resample == 'cases':
+        if curve is not None:
+            if resample == 'cases':
+                idx = rng.choice(n_curve, size=n_curve_sample, replace=True)
+                xc, yc = _dedupe_temperatures(x_curve[idx], y_curve[idx])
+            else:
+                xc = x_curve
+                yc = model_curve + curve_offset + rng.choice(curve_residuals, size=n_curve,
+                                                             replace=True)
+            if noise_level is not None:
+                yc = yc * (1.0 + rng.normal(0.0, noise_level, size=len(yc)))
+            xb, yb = coercivity_spectrum_from_curve(xc, yc, curve_type)
+        elif resample == 'cases':
             idx = rng.choice(n, size=n_sample, replace=True)
             xb, yb = x[idx], y[idx]
         else:
             perturbation = rng.choice(result['residuals'], size=n,
                                       replace=True)
             xb, yb = x, result['y_fit'] + perturbation
-        if noise_level is not None:
+        if noise_level is not None and curve is None:
             yb = yb * (1.0 + rng.normal(0.0, noise_level, size=len(yb)))
         try:
             if fits_spectrum:
@@ -11128,6 +12542,7 @@ def unmixing_bootstrap(result, n_boot=500, resample='cases', proportion=1.0,
         'n_boot': n_boot,
         'n_success': n_success,
         'resample': resample,
+        'resampled_space': 'curve' if (curve is not None or not fits_spectrum) else 'spectrum',
         'proportion': proportion,
         'noise_level': noise_level,
         'param_summary': param_summary,
@@ -11143,7 +12558,8 @@ def unmixing_multistart(x, magnetization, method=DEFAULT_UNMIX_METHOD,
                         vary_skew=DEFAULT_UNMIX_VARY_SKEW,
                         curve_type='backfield',
                         random_seed=None, location_tolerance=0.1,
-                        proportion_tolerance=0.05, verbose=False, **kwargs):
+                        proportion_tolerance=0.05, verbose=False,
+                        min_proportion=0.01, noise_level=None, **kwargs):
     """
     Map the distinct unmixing solutions reachable from many initializations.
 
@@ -11153,10 +12569,24 @@ def unmixing_multistart(x, magnetization, method=DEFAULT_UNMIX_METHOD,
     bootstrap of it, which restarts every replicate from the best-fit
     values) is conditioned on one solution basin and therefore hides this
     non-uniqueness. This function launches the fit from n_starts dispersed
-    random initializations (plus the automatic peak-detection estimate),
-    clusters the converged solutions, and reports each distinct solution
-    with its fit statistics and Akaike weight, making the degeneracy of
-    the decomposition explicit.
+    random initializations (plus the automatic estimate), clusters the
+    converged solutions, and reports each distinct solution with its fit
+    statistics, making the degeneracy of the decomposition explicit.
+
+    Fits that are not K-component solutions -- with a component whose mean
+    coercivity lies outside the measured field range or whose proportion is
+    below `min_proportion` -- are dropped before clustering and counted in
+    'n_dropped'. Each solution is reported with its share of the retained
+    fits ('hit_share') and with its excess residual over the best solution
+    in units of the measurement noise variance ('delta_chi2', the residual
+    sum of squares difference divided by the squared noise estimated with
+    estimate_measurement_noise in the fitting space). A delta_chi2 of a few
+    marks solutions the data cannot tell apart. Akaike weights are also
+    reported, but they measure each misfit against the best fit's own
+    residual, so when that residual is systematic -- the best fit's rms
+    residual well above the noise, 'best_rms_to_noise' >> 1, as on
+    real high-resolution curves -- they collapse to 1 for the best solution
+    and are not a share of support.
 
     Parameters
     ----------
@@ -11186,6 +12616,12 @@ def unmixing_multistart(x, magnetization, method=DEFAULT_UNMIX_METHOD,
         Proportion agreement tolerance (default 0.05).
     verbose : bool
         Print a summary of the distinct solutions.
+    min_proportion : float
+        Fits with a component below this proportion are dropped (default
+        0.01).
+    noise_level : float, optional
+        Measurement noise in the fitting space for 'delta_chi2'; estimated
+        from the data if not given.
     **kwargs
         Passed through to the unmixing method.
 
@@ -11194,11 +12630,12 @@ def unmixing_multistart(x, magnetization, method=DEFAULT_UNMIX_METHOD,
     dict
         The best (lowest RSS) result dictionary, augmented with a
         'multistart' entry containing 'solutions' (a DataFrame with one
-        row per distinct solution: n_hits, rss, r_squared, aic,
-        delta_aic, akaike_weight, and per-component B_mean_mT / sd_log /
-        proportion columns), 'results' (the representative result
-        dictionary for each solution, in the same order), 'n_starts', and
-        'n_converged'.
+        row per distinct solution: n_hits, hit_share, rss, delta_chi2,
+        r_squared, aic, delta_aic, akaike_weight, and per-component
+        B_mean_mT / sd_log / proportion columns), 'results' (the
+        representative result dictionary for each solution, in the same
+        order), 'n_starts', 'n_converged', 'n_dropped', 'noise_level' and
+        'best_rms_to_noise'.
     """
     if method not in UNMIXING_METHODS:
         raise ValueError(f"unknown unmixing method '{method}'; available: "
@@ -11250,6 +12687,26 @@ def unmixing_multistart(x, magnetization, method=DEFAULT_UNMIX_METHOD,
             fits.append(fit)
     if not fits:
         raise RuntimeError('no multistart fits converged')
+    n_converged = len(fits)
+
+    # a fit with a component outside the measured field range or with a
+    # negligible proportion is not a K-component solution
+    def is_solution(fit):
+        log_means = np.log10(fit['params']['B_mean_mT'].to_numpy())
+        return (np.all((log_means >= x.min()) & (log_means <= x.max()))
+                and np.all(fit['params']['proportion'].to_numpy() >= min_proportion))
+    solutions_only = [fit for fit in fits if is_solution(fit)]
+    if not solutions_only:
+        raise RuntimeError(f'none of the {n_converged} converged fits has {K} components '
+                           'within the measured field range')
+    n_dropped = n_converged - len(solutions_only)
+    fits = solutions_only
+
+    fits_spectrum = _result_is_spectrum(fits[0])
+    if noise_level is None:
+        noise_x, noise_y = (coercivity_spectrum_from_curve(x, M, curve_type)
+                            if fits_spectrum else (x, M))
+        noise_level = estimate_measurement_noise(noise_x, noise_y, curve_type)
 
     # cluster converged fits into distinct solutions (best fit first)
     fits.sort(key=lambda f: f['stats']['rss'])
@@ -11282,7 +12739,10 @@ def unmixing_multistart(x, magnetization, method=DEFAULT_UNMIX_METHOD,
         row = {
             'solution': i + 1,
             'n_hits': cluster['n_hits'],
+            'hit_share': cluster['n_hits'] / len(fits),
             'rss': fit['stats']['rss'],
+            'delta_chi2': ((fit['stats']['rss'] - clusters[0]['representative']['stats']['rss'])
+                           / noise_level ** 2 if noise_level > 0 else np.nan),
             'r_squared': fit['stats']['r_squared'],
             'aic': fit['stats']['aic'],
             'delta_aic': delta_aic[i],
@@ -11295,9 +12755,13 @@ def unmixing_multistart(x, magnetization, method=DEFAULT_UNMIX_METHOD,
         rows.append(row)
     solutions = pd.DataFrame(rows).set_index('solution')
 
+    best_rms = float(np.sqrt(np.mean(np.asarray(clusters[0]['representative']['residuals']) ** 2)))
+    best_rms_to_noise = best_rms / noise_level if noise_level > 0 else np.nan
     if verbose:
-        print(f'{len(fits)}/{len(starting_tables)} fits converged; '
-              f'{len(clusters)} distinct solution(s)')
+        print(f'{n_converged}/{len(starting_tables)} fits converged; {n_dropped} '
+              f'dropped (component outside the field range or below '
+              f'{min_proportion:g}); {len(clusters)} distinct solution(s); best rms '
+              f'residual {best_rms_to_noise:.2g} times the noise')
 
     best = copy.deepcopy(clusters[0]['representative'])
     if method == 'maxunmix' and kwargs.get('n_boot', 100) != 0:
@@ -11311,7 +12775,10 @@ def unmixing_multistart(x, magnetization, method=DEFAULT_UNMIX_METHOD,
         'solutions': solutions,
         'results': [c['representative'] for c in clusters],
         'n_starts': len(starting_tables),
-        'n_converged': len(fits),
+        'n_converged': n_converged,
+        'n_dropped': n_dropped,
+        'noise_level': noise_level,
+        'best_rms_to_noise': best_rms_to_noise,
         'method': method,
     }
     return best
@@ -12006,7 +13473,7 @@ COERCIVITY_COMPONENT_LIBRARY = {
         'skew': (-3.0, 1.0),
         'source': 'Roberts (2025) pp. 401, 405-406 (SD Bcr ~75 mT [60-95], '
                   'SD+MD ~45 mT, MD ~24.5 mT; saturates <0.3 T)',
-        'note': 'authigenic ferrimagnetic iron sulphide; SD SFD near-'
+        'note': 'authigenic ferrimagnetic iron sulfide; SD SFD near-'
                 'symmetric and narrow, left-skewed when SP/MD present; '
                 'overlaps magnetite (both saturate <0.3 T)'},
     'pyrrhotite': {
@@ -12176,19 +13643,22 @@ def mineral_priors(mineral_names, tighten=1.0, widen=1.0, field_max_mT=None,
 
 
 def _format_mT_axis(ax):
-    """Label a log10(B) axis with field values in mT."""
-    from matplotlib.ticker import FuncFormatter
+    """Label a log10(B) axis with field values in mT: a tick at each decade, minor ticks at 2-9 times it."""
+    from matplotlib.ticker import FixedLocator, FuncFormatter, MultipleLocator
 
     def _fmt(value, _pos):
         field = 10 ** value
         return f'{field:g}' if field < 1000 else f'{field:.0f}'
+    decades = np.arange(-3, 7)                          # 1 µT to 10 T and beyond, whatever the limits become
+    ax.xaxis.set_major_locator(MultipleLocator(1))
+    ax.xaxis.set_minor_locator(FixedLocator((decades[:, None] + np.log10(np.arange(2, 10))[None, :]).ravel()))
     ax.xaxis.set_major_formatter(FuncFormatter(_fmt))
 
 
 # mineral family (for grouping/colouring the prior library) inferred from the
 # component name, and a colour per family
 _COERCIVITY_FAMILY_COLORS = {
-    'magnetite': '#1f77b4', 'maghemite': '#17becf', 'Fe-sulphide': '#2ca02c',
+    'magnetite': '#1f77b4', 'maghemite': '#17becf', 'Fe-sulfide': '#2ca02c',
     'hematite': '#d62728', 'other': '#7f7f7f'}
 
 
@@ -12199,7 +13669,7 @@ def _coercivity_family(name):
     if name.startswith('maghemite'):
         return 'maghemite'
     if name in ('greigite', 'pyrrhotite'):
-        return 'Fe-sulphide'
+        return 'Fe-sulfide'
     if name.startswith('hematite'):
         return 'hematite'
     return 'other'
@@ -13150,6 +14620,71 @@ def coercivity_unmixing_interactive(x, magnetization, n_components=2,
     return handle
 
 
+def coercivity_components_table(result, experiment, specimen, Bcr=np.nan):
+    """
+    Lay out one unmixing result as the tidy components table the specimens
+    writer takes: one row per component, with the experiment's identity and
+    the fit statistics repeated on each row.
+
+    This is the table unmix_backfield_experiments builds for every
+    experiment it processes; use it to record a single unmix_coercivity
+    result with add_unmixing_to_specimens_table.
+
+    Parameters
+    ----------
+    result : dict
+        Output of unmix_coercivity (any method), optionally carrying the
+        'bootstrap' or 'bayes' uncertainty summary.
+    experiment : str
+        MagIC experiment name the curve came from.
+    specimen : str
+        Specimen the experiment belongs to.
+    Bcr : float, optional
+        Coercivity of remanence of the curve in tesla (from
+        process_backfield_data); recorded in mT as 'Bcr_mT'. NaN when unknown.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per component: experiment, specimen, method, n_components,
+        component, success, Bcr_mT, rss, r_squared, aic, bic,
+        total_contribution, measured_remanence, the component's parameters
+        (proportion, B_mean_mT, sd_log, skew, ...) and, when the
+        result carries an uncertainty summary, their std and 2.5/97.5
+        percentiles.
+    """
+    stats = result['stats']
+    rows = []
+    for comp_index, prow in result['params'].iterrows():
+        row = {
+            'experiment': experiment,
+            'specimen': specimen,
+            'method': result['method'],
+            'curve_type': result.get('curve_type', 'backfield'),
+            'n_components': result['n_components'],
+            'component': comp_index,
+            'success': result['success'],
+            'Bcr_mT': Bcr * 1e3 if np.isfinite(Bcr) else np.nan,
+            'rss': stats['rss'],
+            'r_squared': stats['r_squared'],
+            'aic': stats['aic'],
+            'bic': stats['bic'],
+            # absent from methods registered without the diagnostic
+            'total_contribution': stats.get('total_contribution', np.nan),
+            'measured_remanence': stats.get('measured_remanence', np.nan),
+        }
+        row.update(prow.to_dict())
+        uncertainty = result.get('bootstrap') or result.get('bayes')
+        if uncertainty is not None:
+            summary_row = uncertainty['param_summary'].loc[comp_index]
+            for name in ['proportion', 'B_mean_mT', 'sd_log']:
+                row[f'{name}_std'] = summary_row[f'{name}_std']
+                row[f'{name}_p2_5'] = summary_row[f'{name}_p2_5']
+                row[f'{name}_p97_5'] = summary_row[f'{name}_p97_5']
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
 def unmix_backfield_experiments(measurements, experiments=None,
                                 n_components=2, method=DEFAULT_UNMIX_METHOD,
                                 initial_parameters=None,
@@ -13299,32 +14834,8 @@ def unmix_backfield_experiments(measurements, experiments=None,
 
         results[experiment_name] = result
         stats = result['stats']
-        for comp_index, prow in result['params'].iterrows():
-            row = {
-                'experiment': experiment_name,
-                'specimen': specimen,
-                'method': method,
-                'n_components': n_components,
-                'component': comp_index,
-                'success': result['success'],
-                'Bcr_mT': Bcr * 1e3 if np.isfinite(Bcr) else np.nan,
-                'rss': stats['rss'],
-                'r_squared': stats['r_squared'],
-                'aic': stats['aic'],
-                'bic': stats['bic'],
-                # absent from methods registered without the diagnostic
-                'total_contribution': stats.get('total_contribution', np.nan),
-                'measured_remanence': stats.get('measured_remanence', np.nan),
-            }
-            row.update(prow.to_dict())
-            uncertainty = result.get('bootstrap') or result.get('bayes')
-            if uncertainty is not None:
-                summary_row = uncertainty['param_summary'].loc[comp_index]
-                for name in ['proportion', 'B_mean_mT', 'sd_log']:
-                    row[f'{name}_std'] = summary_row[f'{name}_std']
-                    row[f'{name}_p2_5'] = summary_row[f'{name}_p2_5']
-                    row[f'{name}_p97_5'] = summary_row[f'{name}_p97_5']
-            rows.append(row)
+        rows.extend(coercivity_components_table(
+            result, experiment_name, specimen, Bcr=Bcr).to_dict('records'))
         if verbose:
             summary = ', '.join(
                 f"{prow['B_mean_mT']:.0f} mT ({prow['proportion'] * 100:.0f}%)"
@@ -13344,19 +14855,25 @@ def aggregate_by_class(components, boundaries_mT, class_names=None,
                        proportion_column='proportion',
                        contribution_column='contribution',
                        group_column='experiment',
-                       passthrough=('specimen', 'Bcr_mT', 'r_squared')):
+                       passthrough=('specimen', 'Bcr_mT', 'r_squared'),
+                       mode='integrate'):
     """
     Aggregate fitted unmixing components into coercivity classes.
 
-    Sums each component's remanence proportion (and, if available, its
-    contribution) into classes defined by one or more coercivity cut points,
-    per experiment. This is the robust way to quantify a mineral assemblage
-    from an unmixing fit: because it integrates the fitted distribution
-    within coercivity bands, the result is insensitive to how many
-    components the optimizer used or how it split a single mineral, so long
-    as the mineral populations are separated by the cut points. Typical use
-    is a magnetite/hematite split at a single boundary, but any number of
-    classes is supported.
+    Divides the fitted remanence among classes defined by one or more
+    coercivity cut points, per experiment. With mode='integrate' (default)
+    each component's distribution is integrated across the classes: class
+    k receives sum_i p_i [F_i(b_k+1) - F_i(b_k)], where p_i is the
+    component's proportion (or contribution) and F_i its skew-normal CDF in
+    log10(B/mT), so a component that straddles a cut point is divided
+    between the classes. The class fractions are then those of the fitted
+    distribution as a whole, which does not depend on how many components
+    the optimizer used or how it split one mineral's distribution. With
+    mode='assign' (the behavior of earlier versions) each component is
+    placed whole in the class that holds its `coercivity_column` value,
+    which agrees with integration only when the components lie well inside
+    the classes. Typical use is a magnetite/hematite split at a single
+    boundary, but any number of classes is supported.
 
     Parameters
     ----------
@@ -13365,16 +14882,18 @@ def aggregate_by_class(components, boundaries_mT, class_names=None,
         per experiment and component).
     boundaries_mT : float or sequence of float
         Coercivity cut point(s) in mT. A single value gives two classes; a
-        sequence of k values gives k+1 classes. A component is placed in the
-        class between the cut points that bracket its coercivity; a component
-        exactly on a boundary goes to the lower class.
+        sequence of k values gives k+1 classes. With mode='assign' a
+        component is placed in the class between the cut points that bracket
+        its coercivity, and one exactly on a boundary goes to the lower
+        class.
     class_names : sequence of str, optional
         Names for the classes, in order of increasing coercivity (length =
         number of boundaries + 1). Defaults to 'class_1', 'class_2', ...;
         for a two-class split you would typically pass e.g.
         ['magnetite', 'hematite'].
     coercivity_column : str
-        Column used to classify each component (default 'B_mean_mT').
+        With mode='assign', the column used to classify each component
+        (default 'B_mean_mT').
     proportion_column : str
         Column summed to give each class's remanence fraction (default
         'proportion').
@@ -13388,6 +14907,11 @@ def aggregate_by_class(components, boundaries_mT, class_names=None,
     passthrough : sequence of str
         Columns copied through unchanged (first value per group), e.g.
         specimen name and fit statistics. Missing columns are ignored.
+    mode : {'integrate', 'assign'}
+        'integrate' (default) needs the components' 'location', 'dp' and
+        'skew' columns (as unmix_backfield_experiments and
+        coercivity_components_table give them); 'assign' needs only
+        `coercivity_column`.
 
     Returns
     -------
@@ -13396,7 +14920,15 @@ def aggregate_by_class(components, boundaries_mT, class_names=None,
         a '{name}_fraction' column and (when contributions are present) a
         '{name}_remanence' column.
     """
-    if coercivity_column not in components.columns:
+    if mode not in ('integrate', 'assign'):
+        raise ValueError("mode must be 'integrate' or 'assign'")
+    if mode == 'integrate':
+        missing = [col for col in ('location', 'dp', 'skew') if col not in components.columns]
+        if missing:
+            raise KeyError(f"mode='integrate' needs the component parameters {missing}; "
+                           "pass mode='assign' to classify whole components by "
+                           f"'{coercivity_column}'")
+    elif coercivity_column not in components.columns:
         raise KeyError(f"components has no '{coercivity_column}' column")
     boundaries = np.sort(np.atleast_1d(boundaries_mT).astype(float))
     edges = np.concatenate([[-np.inf], boundaries, [np.inf]])
@@ -13414,14 +14946,24 @@ def aggregate_by_class(components, boundaries_mT, class_names=None,
         for col in passthrough:
             if col in group.columns:
                 row[col] = group[col].iloc[0]
-        b = group[coercivity_column].to_numpy()
+        if mode == 'integrate':
+            # share of each component's distribution in each class
+            with np.errstate(divide='ignore'):
+                log_edges = np.log10(np.clip(edges, 0, None))
+            cdf = np.array([[skewnormal_cdf(edge, loc, dp, skew) if np.isfinite(edge)
+                             else (0.0 if edge < 0 else 1.0) for edge in log_edges]
+                            for loc, dp, skew in group[['location', 'dp', 'skew']].to_numpy(dtype=float)])
+            shares = np.diff(cdf, axis=1)
+        else:
+            b = group[coercivity_column].to_numpy()
+            shares = np.column_stack([(b > edges[k]) & (b <= edges[k + 1])
+                                      for k in range(n_classes)]).astype(float)
         for k, name in enumerate(class_names):
-            in_class = (b > edges[k]) & (b <= edges[k + 1])
-            row[f'{name}_fraction'] = \
-                group.loc[in_class, proportion_column].sum()
+            row[f'{name}_fraction'] = float(
+                np.sum(group[proportion_column].to_numpy(dtype=float) * shares[:, k]))
             if has_contribution:
-                row[f'{name}_remanence'] = \
-                    group.loc[in_class, contribution_column].sum()
+                row[f'{name}_remanence'] = float(
+                    np.sum(group[contribution_column].to_numpy(dtype=float) * shares[:, k]))
         rows.append(row)
     return pd.DataFrame(rows)
 
@@ -13514,7 +15056,207 @@ def _match_specimen_rows(specimens_df, experiment_name, specimen_name):
     return mask
 
 
-def add_unmixing_to_specimens_table(specimens_df, components_df, mode='rows'):
+#: the specimens columns of paleomagnetic results (a direction, an intensity,
+#: an anisotropy tensor), which a rock-magnetic result never shares a row with
+_PALEOMAG_RESULT_PREFIXES = ('dir_dec', 'dir_inc', 'int_abs', 'aniso_s')
+
+
+def _rock_magnetic_rows(specimens_df, experiment_name):
+    """Boolean mask of the rows a rock-magnetic result of an experiment may
+    be written to: those that name the experiment (`_match_specimen_rows`)
+    and hold no direction, intensity or anisotropy tensor. A specimen row of
+    a converted study can list every experiment of the specimen beside its
+    directional result; its method codes describe that result."""
+    mask = _match_specimen_rows(specimens_df, experiment_name, None)
+    columns = [col for col in specimens_df.columns if str(col).startswith(_PALEOMAG_RESULT_PREFIXES)]
+    if columns:
+        holds = specimens_df[columns].apply(pd.to_numeric, errors='coerce').notna().any(axis=1)
+        mask = pd.Series(mask.to_numpy() & ~holds.to_numpy(), index=specimens_df.index)
+    return mask
+
+
+def _specimen_of_experiment(specimens_df, experiment_name):
+    """The specimen of the first row that names the experiment, or None."""
+    named = _match_specimen_rows(specimens_df, experiment_name, None)
+    if named.any() and 'specimen' in specimens_df.columns:
+        return specimens_df.loc[named.to_numpy(), 'specimen'].iloc[0]
+    return None
+
+
+# columns that describe a specimen rather than a result: a row added for a
+# new result carries these over from the specimen's existing row and nothing
+# else (method codes, descriptions and result columns belong to the result)
+_SPECIMEN_IDENTITY_COLUMNS = ('specimen', 'sample', 'citations',
+                              'weight', 'volume', 'geologic_classes',
+                              'geologic_types', 'lithologies')
+
+
+def _merge_method_codes(existing, codes):
+    """Colon-delimited method codes: those in `existing`, then any of `codes`
+    (a colon-delimited string) not already among them."""
+    merged = []
+    for cell in (existing, codes):
+        if cell is None or (isinstance(cell, float) and np.isnan(cell)) or cell is pd.NA:
+            continue
+        for code in str(cell).split(':'):
+            code = code.strip()
+            if code and code not in merged:
+                merged.append(code)
+    return ':'.join(merged)
+
+
+def _specimen_identity_row(specimens_df, specimen_name, experiment_name, method_codes,
+                           require_specimen=True):
+    """A new specimens row for one experiment's result.
+
+    The row takes the identity columns (`_SPECIMEN_IDENTITY_COLUMNS`) of the
+    specimen's first row, never its method codes, description or results,
+    and is keyed to `experiment_name` with `method_codes`. With
+    `require_specimen`, a specimen that has no row in the table raises a
+    ValueError rather than getting a row without its sample and citations.
+    """
+    row = {}
+    own = (specimens_df.loc[specimens_df['specimen'] == specimen_name]
+           if 'specimen' in specimens_df.columns else specimens_df.iloc[:0])
+    if len(own):
+        template = own.iloc[0]
+        row = {col: template[col] for col in _SPECIMEN_IDENTITY_COLUMNS
+               if col in template.index and pd.notna(template[col])}
+    elif require_specimen:
+        raise ValueError(
+            f"specimen '{specimen_name}' not found in the specimens table, so no row can be "
+            f"added for experiment '{experiment_name}'; describe the specimen first")
+    row['specimen'] = specimen_name
+    row['experiments'] = str(experiment_name)
+    row['method_codes'] = method_codes
+    return row
+
+
+def _append_specimen_row(specimens_df, row):
+    """The table with `row` (a dict) appended; text columns stay text."""
+    for col in ('experiments', 'method_codes', 'description'):
+        if col in specimens_df.columns:
+            specimens_df[col] = specimens_df[col].astype(object)
+    return pd.concat([specimens_df, pd.DataFrame([row])], ignore_index=True)
+
+
+def _set_row_method_codes(specimens_df, position, codes):
+    """Add `codes` to the method codes of the row at `position` (in place)."""
+    if 'method_codes' not in specimens_df.columns:
+        specimens_df['method_codes'] = pd.Series([None] * len(specimens_df), dtype=object,
+                                                 index=specimens_df.index)
+    specimens_df['method_codes'] = specimens_df['method_codes'].astype(object)
+    col = specimens_df.columns.get_loc('method_codes')
+    specimens_df.iloc[position, col] = _merge_method_codes(specimens_df.iloc[position, col], codes)
+
+
+def _write_description_record(specimens_df, position, record, replaces=()):
+    """Merge `record` into the JSON part of the description cell at `position`
+    (in place), keeping its free text ('text | JSON' convention).
+
+    Keys that start with one of `replaces` are the writer's own: they are
+    removed before `record` is merged, so that a result saved again does not
+    keep entries of the earlier save that the new one does not have (a
+    fitting window that is no longer used, an uncertainty that is not
+    defined). Keys of other writers are kept."""
+    if 'description' not in specimens_df.columns:
+        specimens_df['description'] = pd.Series([None] * len(specimens_df), dtype=object,
+                                                index=specimens_df.index)
+    specimens_df['description'] = specimens_df['description'].astype(object)
+    col = specimens_df.columns.get_loc('description')
+    text, data = parse_specimen_description(specimens_df.iloc[position, col])
+    if replaces:
+        data = {key: value for key, value in data.items() if not str(key).startswith(tuple(replaces))}
+    data.update(_to_native_python(record))
+    payload = json.dumps(data)
+    specimens_df.iloc[position, col] = f'{text} | {payload}' if text else payload
+
+
+def _same_transition(old_temp, old_window, new_temp, new_window):
+    """Whether two estimates of one experiment, branch and method are of the same transition.
+
+    Each estimate was made in a temperature window (the interval searched or
+    fitted); they are of the same transition when each lies inside the
+    other's window. A run with two transitions (magnetite near 580 °C and
+    hematite near 680 °C) gives two estimates when the window of the second
+    is set around its own drop, and they are saved to two rows; refining the
+    window of one transition keeps it on its row. An earlier save that did
+    not record its window is taken to be the same transition.
+    """
+    if old_window is None or old_temp is None:
+        return True
+    old_window = [float(v) for v in old_window]
+    return (old_window[0] <= float(new_temp) <= old_window[1]
+            and float(new_window[0]) <= float(old_temp) <= float(new_window[1]))
+
+
+#: the prefixes of the specimens columns that hold a result (not a qualifier of one)
+_RESULT_COLUMN_PREFIXES = ('dir_dec', 'dir_inc', 'int_abs', 'hyst_', 'rem_', 'susc_', 'aniso_s', 'critical_temp')
+
+
+def _holds_results(row):
+    """Whether a specimens row holds a number in a result column (a direction, an intensity, a hysteresis,
+    remanence or susceptibility parameter, a tensor, a critical temperature)."""
+    for column, value in row.items():
+        if str(column).startswith(_RESULT_COLUMN_PREFIXES) and str(column) != 'critical_temp_type':
+            if pd.notna(pd.to_numeric(pd.Series([value]), errors='coerce').iloc[0]):
+                return True
+    return False
+
+
+def _critical_temp_row(specimens_df, experiment_name, specimen_name, method_codes,
+                       critical_temp_type, same_estimate):
+    """Find or add the specimens row for one critical-temperature estimate.
+
+    A row of the experiment is reused when its description shows it holds
+    an earlier save of the same estimate (`same_estimate(description dict)`),
+    or when it holds no result and no SM- estimation code yet; a row that
+    holds a direction, an intensity or another result (a specimen row of a
+    converted study that lists every experiment, say) is never written
+    into.
+    Otherwise a row is added from the specimen's identity columns, so that
+    a second estimate never replaces the first. The row of an earlier save
+    of the same estimate is replaced whatever its critical_temp_type: the
+    type is the analyst's interpretation of the estimate, which may change.
+
+    Returns
+    -------
+    specimens_df, position
+        The table (with any added row) and the position of the row.
+    """
+    if 'experiments' in specimens_df.columns:
+        matches = np.flatnonzero(specimens_df['experiments'].apply(
+            lambda cell: pd.notna(cell) and str(experiment_name) in str(cell).split(':')).to_numpy(dtype=bool))
+    else:
+        matches = np.array([], dtype=int)
+    empty_row = None
+    for position in matches:
+        row = specimens_df.iloc[position]
+        _, data = parse_specimen_description(row.get('description'))
+        old_type = row.get('critical_temp_type')
+        old_type = None if old_type is None or pd.isna(old_type) or str(old_type).strip() == '' else str(old_type)
+        if same_estimate(data):
+            return specimens_df, int(position)
+        has_temp = pd.notna(pd.to_numeric(pd.Series([row.get('critical_temp')]), errors='coerce').iloc[0])
+        has_estimate = any(code.strip().startswith('SM-')
+                           for code in str(row.get('method_codes', '')).split(':'))
+        if empty_row is None and not has_temp and old_type is None and not has_estimate \
+                and not _holds_results(row):
+            empty_row = int(position)
+    if empty_row is not None:
+        return specimens_df, empty_row
+    if specimen_name is None or (isinstance(specimen_name, float) and np.isnan(specimen_name)) \
+            or str(specimen_name) == '':
+        raise ValueError(
+            f"no row of experiment '{experiment_name}' can take the estimate and no specimen "
+            "name is known to add one")
+    specimens_df = _append_specimen_row(
+        specimens_df, _specimen_identity_row(specimens_df, specimen_name, experiment_name, method_codes))
+    return specimens_df, len(specimens_df) - 1
+
+
+def add_unmixing_to_specimens_table(specimens_df, components_df, mode='rows',
+                                    protocol_code=None):
     """
     Record coercivity unmixing results in a MagIC specimens table.
 
@@ -13543,6 +15285,12 @@ def add_unmixing_to_specimens_table(specimens_df, components_df, mode='rows'):
         Tidy components table from unmix_backfield_experiments.
     mode : str
         'rows' or 'description'.
+    protocol_code : str, optional
+        Laboratory-protocol method code of the unmixed curves, written to the
+        component rows (e.g. 'LP-IRM-DCD' for a DC demagnetization curve).
+        Default None: LP-IRM for an IRM acquisition curve (``curve_type``
+        'acquisition' in components_df) and LP-BCR-BF for a backfield curve.
+        The curve type is also recorded in the description.
 
     Returns
     -------
@@ -13602,7 +15350,11 @@ def add_unmixing_to_specimens_table(specimens_df, components_df, mode='rows'):
                        if col in template.index and pd.notna(template[col])}
             new_row.setdefault('specimen', first['specimen'])
             new_row.setdefault('experiments', str(experiment_name))
-            new_row['method_codes'] = 'LP-BCR-BF'
+            curve_type = row.get('curve_type', 'backfield')
+            if pd.isna(curve_type):
+                curve_type = 'backfield'
+            new_row['method_codes'] = protocol_code or (
+                'LP-IRM' if curve_type == 'acquisition' else 'LP-BCR-BF')
             new_row['software_packages'] = pmagpy_version
             new_row['rem_cmf'] = float(row['B_median_mT']) * 1e-3  # tesla
             new_row['rem_cd'] = float(row['sd_log'])
@@ -13613,6 +15365,7 @@ def add_unmixing_to_specimens_table(specimens_df, components_df, mode='rows'):
                 'method': f"rockmagpy_{row['method']}",
                 'software_version': pmagpy_version,
                 'experiment': str(experiment_name),
+                'curve_type': curve_type,
                 'record_type': _UNMIXING_ROW_MARKER,
                 'n_components': int(row['n_components']),
                 'r_squared': round(float(row['r_squared']), 5),
@@ -13638,7 +15391,11 @@ def add_unmixing_to_specimens_table(specimens_df, components_df, mode='rows'):
             lambda cell: bool(set(str(cell).split(':')) & processed_set))
         is_previous = is_previous & in_processed
     kept = specimens_df.loc[~is_previous]
-    return pd.concat([kept, pd.DataFrame(new_rows)], ignore_index=True)
+    combined = pd.concat([kept, pd.DataFrame(new_rows)], ignore_index=True)
+    if 'rem_n_comp' in combined.columns:
+        combined['rem_n_comp'] = pd.to_numeric(
+            combined['rem_n_comp'], errors='coerce').round().astype('Int64')
+    return combined
 
 
 # Day plot functions
@@ -13760,9 +15517,9 @@ def plot_day(Mr, Ms, Bcr, Bc,
         MD_Bcr_Bc = np.linspace(4, 20, 100)
         MD_Mr_Ms = 1/MD_Bcr_Bc * 45/480
         ax.plot(MD_Bcr_Bc, MD_Mr_Ms, color = lc, lw = lw, label = 'MD slope')
+    # the SP saturation curve bounds both mixing curves
+    Bcr_Bc_SP, Mr_Ms_SP = SP_saturation_curve()
     if len(plot_SP_SD_mixing) > 0:
-        # get the SP saturation curve
-        Bcr_Bc_SP, Mr_Ms_SP = SP_saturation_curve()
         ax.plot(Bcr_Bc_SP, Mr_Ms_SP, color = lc, lw = lw, ls='--', label = 'SP saturation curve')
         for i, SP_size in enumerate(plot_SP_SD_mixing):
             mixing_Bcr_Bc, mixing_Mr_Ms = SP_SD_mixture(SP_size)
