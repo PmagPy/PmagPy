@@ -108,6 +108,62 @@ class TestCorrections:
         assert whole_plot(specimens, aux, "an1a").b_anc == pytest.approx(35.0, rel=1e-9)
 
 
+class TestLabFieldDirection:
+    """A specimen computed against the direction its pTRMs give (use_lab_field_direction)."""
+
+    def specimen(self, tmp_path, applied, recorded):
+        spec = synth.Specimen("w1a", 35.0, tensor=TENSOR, anc_dir=(20., 60.), lab_dir=applied)
+        rows = synth.measurement_rows(spec)
+        for row in rows:
+            if row["treat_dc_field"] > 0:
+                row["treat_dc_field_phi"], row["treat_dc_field_theta"] = recorded
+        stored = {"specimen": "w1a", "sample": "w1", "aniso_s": " : ".join(map(str, TENSOR)),
+                  "aniso_type": "ATRM", "aniso_tilt_correction": -1, "method_codes": "LP-AN-TRM"}
+        path = synth.write_study(str(tmp_path / "w"), [], extra_rows=rows, specimen_rows=[stored])
+        specimens, found = pim.read_specimens(*(read(path, n) for n in ("measurements", "specimens",
+                                                                        "samples", "sites")))
+        _, aux = study(path)
+        return specimens, found, aux
+
+    def test_a_reversed_record_changes_gamma_not_the_anisotropy_correction(self, tmp_path):
+        specimens, found, aux = self.specimen(tmp_path, (0.0, -90.0), (0.0, 90.0))
+        assert found["lab_field_differs"] == ["w1a"] and found["reversed_field"] == ["w1a"]
+        spec = specimens["w1a"]
+        before = whole_plot(specimens, aux, "w1a")
+        check = pim.lab_field_check(spec.arai, spec.recorded_blab_dir)
+        pim.use_lab_field_direction(spec, check["direction"])
+        after = whole_plot(specimens, aux, "w1a")
+        # the pTRM is deflected from the field by the tensor alone once the field is the one applied
+        assert float(after.stats["gamma"]) == pytest.approx(180.0 - float(before.stats["gamma"]), abs=1e-9)
+        assert float(after.stats["gamma"]) < 15.0
+        # the correction is a quadratic form of the field direction: its sign does not matter
+        assert after.b_anc == pytest.approx(before.b_anc, rel=1e-12)
+        assert after.b_anc == pytest.approx(35.0, rel=1e-9)
+
+    def test_a_record_off_by_90_degrees_corrects_the_anisotropy_once_replaced(self, tmp_path):
+        specimens, found, aux = self.specimen(tmp_path, (0.0, 90.0), (0.0, 0.0))
+        assert found["lab_field_differs"] == ["w1a"] and found["reversed_field"] == []
+        spec = specimens["w1a"]
+        wrong = whole_plot(specimens, aux, "w1a")
+        assert wrong.b_anc != pytest.approx(35.0, rel=1e-2)
+        check = pim.lab_field_check(spec.arai, spec.recorded_blab_dir)
+        assert check["axis"] == "+z"
+        pim.use_lab_field_direction(spec, check["direction"])
+        assert whole_plot(specimens, aux, "w1a").b_anc == pytest.approx(35.0, rel=1e-9)
+
+    def test_the_specimen_row_says_so_and_none_goes_back(self, tmp_path):
+        specimens, _, aux = self.specimen(tmp_path, (0.0, -90.0), (0.0, 90.0))
+        spec = specimens["w1a"]
+        pim.use_lab_field_direction(spec, (0.0, -90.0))
+        row = pim.specimen_rows([whole_plot(specimens, aux, "w1a")], specimens).iloc[0]
+        assert ("laboratory field direction taken from the pTRMs, phi 0, theta -90 (recorded phi 0, theta 90)"
+                in row["description"])
+        pim.use_lab_field_direction(spec, None)
+        assert np.allclose(spec.blab_dir, [0, 0, 1], atol=1e-12) and spec.lab_field_note == ""
+        row = pim.specimen_rows([whole_plot(specimens, aux, "w1a")], specimens).iloc[0]
+        assert "pTRMs" not in row["description"]
+
+
 class TestCriteria:
     def test_curvature_is_tested_on_its_magnitude(self):
         crit = ps.Criterion("k_prime", "<=", 0.164)

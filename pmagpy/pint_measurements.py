@@ -13,6 +13,9 @@ measurement rows (a pandas DataFrame, as ``contribution_builder`` reads them):
   Thellier & Thellier (1959) protocol, and comparing every check with the
   state the specimen was in when it was measured;
 * :func:`lab_field` is the laboratory field strength and direction;
+  :func:`lab_field_check` compares the recorded direction with the pTRMs
+  gained, and :func:`use_lab_field_direction` computes a specimen against the
+  direction they give;
 * :func:`nlt_from_measurements` and :func:`cooling_rate_from_measurements`
   read the non-linear TRM and cooling-rate experiments of a specimen.
 
@@ -751,12 +754,144 @@ def ptrm_opposes_field(arai: AraiData, direction: np.ndarray) -> bool:
     return float(np.dot(total, direction)) < 0
 
 
+#: the largest angle (degrees) between a laboratory field and the pTRMs it gave that is taken as
+#: agreement: anisotropy deflects a pTRM from the field by at most atan((P - 1) / (2 sqrt(P))) for a
+#: degree of anisotropy P, which is 5 degrees for P = 1.2, 11.5 for P = 1.5 and 15 for P = 1.7
+LAB_FIELD_TOLERANCE = 15.0
+
+#: the directions of the six coordinate axes, along which laboratories apply their fields
+_AXIS_NAMES = {(0, 1): "+x", (0, -1): "-x", (1, 1): "+y", (1, -1): "-y", (2, 1): "+z", (2, -1): "-z"}
+
+
+def lab_field_from_ptrms(ptrms, tolerance: float = LAB_FIELD_TOLERANCE) -> Optional[dict]:
+    """The direction of a laboratory field from the pTRMs it gave.
+
+    Args:
+        ptrms: cartesian pTRM vectors in specimen coordinates (an in-field step minus the
+            zero-field step at the same temperature, or half the difference of an antiparallel
+            Thellier-Thellier pair); zero and non-finite vectors are left out.
+        tolerance: the largest angle (degrees) between the mean pTRM and a coordinate axis for the
+            field to be taken along that axis.
+
+    Returns:
+        None when there is no pTRM or their sum is zero; otherwise a dict with ``direction``
+        (dec, inc) of the field: the nearest axis (+x, -x, +y, -y, +z, -z) when the mean pTRM is
+        within ``tolerance`` of it, else the mean itself; ``axis`` (its name, or '' for the mean);
+        ``mean`` (dec, inc) of the vector sum of the pTRMs; ``offset`` (the angle of the mean to
+        ``direction``); ``n`` (the number of pTRMs); ``median`` and ``max`` (the angles of the
+        pTRMs to the mean); ``vector`` (the unit mean) and ``angles`` (each pTRM's angle to it).
+
+    The vector sum weights each pTRM by its size, so the small pTRMs of the first steps, whose
+    directions are the least certain, count least. The default tolerance
+    (:data:`LAB_FIELD_TOLERANCE`) takes a field along an axis for all but the most anisotropic
+    specimens, and is a third of the 45 degrees that separate an axis from the bisector of two axes.
+    """
+    vectors = np.array([v for v in ptrms if np.all(np.isfinite(v)) and np.any(v)], dtype=float)
+    if not len(vectors):
+        return None
+    total = vectors.sum(axis=0)
+    if not np.any(total):
+        return None
+    unit = total / np.linalg.norm(total)
+    angles = np.degrees(np.arccos(np.clip(np.dot(vectors, unit) / np.linalg.norm(vectors, axis=1), -1, 1)))
+    k = int(np.argmax(np.abs(unit)))
+    sign = 1 if unit[k] > 0 else -1
+    offset = float(np.degrees(np.arccos(min(1., abs(unit[k])))))
+    mean = pmag.cart2dir(unit)[:2]
+    if offset <= tolerance:
+        axis = np.zeros(3)
+        axis[k] = sign
+        direction, name = pmag.cart2dir(axis)[:2], _AXIS_NAMES[(k, sign)]
+    else:
+        direction, name, offset = mean, "", 0.
+    return {"direction": (float(direction[0]) % 360., float(direction[1])), "axis": name,
+            "mean": (float(mean[0]), float(mean[1])), "offset": offset, "n": len(vectors),
+            "median": float(np.median(angles)), "max": float(np.max(angles)), "vector": unit,
+            "angles": angles}
+
+
+def _angle_between(a: np.ndarray, b: np.ndarray) -> float:
+    a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
+    return float(np.degrees(np.arccos(np.clip(np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b)), -1, 1))))
+
+
+def lab_field_check(arai: Optional[AraiData], recorded: Optional[np.ndarray],
+                    tolerance: float = LAB_FIELD_TOLERANCE) -> Optional[dict]:
+    """Compare the laboratory field direction a specimen's measurements record with its pTRMs.
+
+    A pTRM is acquired along the applied field, deflected from it only by anisotropy (at most
+    :data:`LAB_FIELD_TOLERANCE` degrees for a degree of anisotropy up to 1.7), so a recorded
+    direction further than ``tolerance`` from the mean of the pTRMs gained (the Arai plot's pTRM
+    vectors: each in-field step minus the zero-field step at its temperature, or half the
+    difference of an antiparallel Thellier-Thellier pair) is probably not the field applied. Theta,
+    gamma, delta_t*, CRM% and the anisotropy correction are computed against the recorded direction.
+
+    Args:
+        arai: the specimen's Arai plot (:func:`build_arai`).
+        recorded: the recorded direction, a unit vector in specimen coordinates
+            (``SpecimenExperiment.recorded_blab_dir``), or None when it is not recorded.
+        tolerance: the largest angle (degrees) taken as agreement, and the largest offset of the
+            mean pTRM from a coordinate axis for the field to be taken along it
+            (:func:`lab_field_from_ptrms`).
+
+    Returns:
+        None without a pTRM; otherwise the dict of :func:`lab_field_from_ptrms` (``direction``,
+        the direction the pTRMs give, is what :func:`use_lab_field_direction` takes) with
+        ``recorded`` (dec, inc, or None), ``angle`` (degrees between the recorded direction and
+        the mean pTRM; NaN when it is not recorded) and ``differs`` (``angle`` above ``tolerance``).
+    """
+    if arai is None or arai.trm_vectors is None or not len(arai.trm_vectors):
+        return None
+    found = lab_field_from_ptrms(list(np.asarray(arai.trm_vectors, dtype=float)), tolerance)
+    if found is None:
+        return None
+    if recorded is None:
+        found.update(recorded=None, angle=np.nan, differs=False)
+        return found
+    dec, inc = pmag.cart2dir(np.asarray(recorded, dtype=float))[:2]
+    angle = _angle_between(recorded, found["vector"])
+    found.update(recorded=(float(dec) % 360., float(inc)), angle=angle, differs=bool(angle > tolerance))
+    return found
+
+
+def _phi_theta(direction) -> str:
+    return f"phi {round(float(direction[0]), 1):g}, theta {round(float(direction[1]), 1):g}"
+
+
+def use_lab_field_direction(spec: "SpecimenExperiment", direction=None) -> None:
+    """Compute a specimen's statistics and corrections against another laboratory field direction.
+
+    Args:
+        spec: the specimen (:func:`read_specimen`); changed in place.
+        direction: (dec, inc) in specimen coordinates (``treat_dc_field_phi``,
+            ``treat_dc_field_theta``), usually the ``direction`` of :func:`lab_field_check`;
+            None goes back to the direction the measurements record.
+
+    The direction used is ``spec.blab_dir``, and ``spec.lab_field_note`` says what was done, for
+    the description of the specimen's result (:func:`specimen_rows`). The measurements are not
+    changed.
+    """
+    if direction is None:
+        spec.blab_dir = None if spec.recorded_blab_dir is None else np.array(spec.recorded_blab_dir, dtype=float)
+        spec.lab_field_note = ""
+        return
+    dec, inc = float(direction[0]) % 360., float(direction[1])
+    spec.blab_dir = _cart(dec, inc, 1.0)
+    if spec.recorded_blab_dir is None:
+        recorded = "the measurements do not record it"
+    else:
+        recorded = "recorded " + _phi_theta(pmag.cart2dir(spec.recorded_blab_dir)[:2])
+    spec.lab_field_note = f"laboratory field direction taken from the pTRMs, {_phi_theta((dec, inc))} ({recorded})"
+
+
 @dataclass
 class SpecimenExperiment:
     """One specimen's Thellier-type experiment: its step table, Arai plot and laboratory field.
 
     ``blab`` is in tesla and ``blab_dir`` a unit vector in specimen coordinates
-    (None when the measurements do not record the field direction).
+    (None when the measurements do not record the field direction): the direction the
+    statistics and the anisotropy correction are computed against, which
+    :func:`use_lab_field_direction` can replace by the one the pTRMs give.
     ``orientation`` is only for drawing: an object with ``azimuth``, ``dip`` and
     ``has_geographic`` (the sample's orientation), which rotates what a diagram
     draws and never what is computed.
@@ -775,6 +910,10 @@ class SpecimenExperiment:
     location: str = ""
     warnings: List[str] = field(default_factory=list)
     orientation: Optional[object] = None
+    #: the direction the measurements record (``blab_dir`` unless :func:`use_lab_field_direction`
+    #: replaced it), and what replaced it, in words ('' when nothing did)
+    recorded_blab_dir: Optional[np.ndarray] = None
+    lab_field_note: str = ""
 
     @property
     def nrm(self) -> float:
@@ -833,7 +972,8 @@ def read_specimen(rows: pd.DataFrame, name: Optional[str] = None, intensity_colu
     codes = tuple(sorted({c for v in rows["method_codes"].fillna("") for c in _split_codes(v)}))
     experiments = rows["experiment"].dropna() if "experiment" in rows.columns else pd.Series(dtype=str)
     return SpecimenExperiment(
-        name=name, steps=steps, arai=arai, blab=blab, blab_dir=direction, intensity_column=column,
+        name=name, steps=steps, arai=arai, blab=blab, blab_dir=direction, recorded_blab_dir=direction,
+        intensity_column=column,
         method_codes=codes, experiments=tuple(sorted(set(experiments))),
         microwave=any(c.startswith("LT-M-") or c.startswith("LT-PMRM") for c in codes),
         warnings=warnings)
@@ -874,14 +1014,16 @@ def read_specimens(measurements: pd.DataFrame, specimens: Optional[pd.DataFrame]
     Microwave specimens are not read (they are identified by step number and power, not
     temperature). Returns ``(specimens, found)``: ``found`` lists by name the specimens that are
     ``microwave``, have ``no_direction`` (no laboratory field direction), a ``bad_unit`` laboratory
-    field (above :data:`LAB_FIELD_MAX_TESLA`, so not in tesla) or a ``reversed_field`` (their pTRM
-    points away from the field recorded).
+    field (above :data:`LAB_FIELD_MAX_TESLA`, so not in tesla), a ``reversed_field`` (their pTRM
+    points away from the field recorded) or a ``lab_field_differs`` (the mean of their pTRMs is more
+    than :data:`LAB_FIELD_TOLERANCE` from the field recorded, :func:`lab_field_check`).
     """
     hier = specimen_hierarchy(measurements, specimens, samples, sites)
     table_column = next((c for c in INTENSITY_COLUMNS if c in measurements.columns and
                          pd.to_numeric(measurements[c], errors="coerce").notna().any()), None)
     out: Dict[str, SpecimenExperiment] = {}
-    found: Dict[str, list] = {"microwave": [], "no_direction": [], "bad_unit": [], "reversed_field": []}
+    found: Dict[str, list] = {"microwave": [], "no_direction": [], "bad_unit": [], "reversed_field": [],
+                              "lab_field_differs": []}
     rows = paleointensity_rows(measurements.assign(specimen=measurements["specimen"].astype(str)))
     for name, spec_rows in rows.groupby("specimen", sort=False):
         if is_microwave(spec_rows):
@@ -896,6 +1038,9 @@ def read_specimens(measurements: pd.DataFrame, specimens: Optional[pd.DataFrame]
             found["bad_unit"].append(f"{name} ({spec.blab:g})")
         if spec.blab_dir is not None and ptrm_opposes_field(spec.arai, spec.blab_dir):
             found["reversed_field"].append(name)
+        check = lab_field_check(spec.arai, spec.blab_dir) if spec.blab_dir is not None else None
+        if check is not None and check["differs"]:
+            found["lab_field_differs"].append(name)
         spec.sample, spec.site, spec.location = (str(v) for v in hier.loc[name, ["sample", "site", "location"]])
         out[name] = spec
     return out, found
@@ -2058,8 +2203,7 @@ def specimen_rows(results: Sequence[PintResult], specimens: Dict[str, SpecimenEx
         row["method_codes"] = _join_codes(codes)
         row["description"] = res.stats.get("n") and \
             f"paleointensity from {int(float(res.stats['n']))} Arai points" or ""
-        if note:
-            row["description"] = "; ".join(p for p in (row["description"], note) if p)
+        row["description"] = "; ".join(p for p in (row["description"], spec.lab_field_note, note) if p)
         rows.append(row)
     return pd.DataFrame(rows)
 
