@@ -157,7 +157,8 @@ class TestStudy:
         for name, quality in (("s1a", "g"), ("s2a", "b"), ("s3a", "g")):
             spec = specimens[name]
             rows.append({"specimen": name, "meas_step_min": spec.arai.temps[2], "meas_step_max": spec.arai.temps[-1],
-                         "meas_step_unit": "K", "method_codes": "LP-PI-TRM:IE-TT", "result_quality": quality})
+                         "meas_step_unit": "K", "method_codes": "LP-PI-TRM:IE-TT", "result_quality": quality,
+                         "int_abs": 3e-5})
         interps, problems = pim.interpretations_from_specimens_table(pd.DataFrame(rows), specimens)
         assert not problems
         assert interps["s1a"]["imin"] == 2 and interps["s1a"]["imax"] == specimens["s1a"].arai.n - 1
@@ -165,6 +166,66 @@ class TestStudy:
         results = pim.study_results(specimens, interps, auxiliary=aux)
         assert [r.specimen for r in results] == ["s1a", "s2a", "s3a"]
         assert [r.b_anc for r in results] == pytest.approx([20.0, 30.0, 40.0], rel=1e-9)
+
+    def _row(self, spec, name, imin, imax, **extra):
+        row = {"specimen": name, "meas_step_min": spec.arai.temps[imin], "meas_step_max": spec.arai.temps[imax],
+               "meas_step_unit": "K", "method_codes": "LP-PI-TRM:IE-TT", "result_quality": "g", "int_abs": 2e-5}
+        row.update(extra)
+        return row
+
+    def test_a_stored_bound_between_steps_resolves_inside_the_stored_range(self, three):
+        specimens, _ = study(three)
+        spec = specimens["s1a"]
+        temps = spec.arai.temps
+        row = self._row(spec, "s1a", 0, 5)
+        row["meas_step_min"] = temps[0] + 0.4 * (temps[1] - temps[0])     # past the NRM, short of the first heating
+        row["meas_step_max"] = temps[5] + 0.4 * (temps[6] - temps[5])     # past step 5, short of step 6
+        interps, problems = pim.interpretations_from_specimens_table(pd.DataFrame([row]), specimens)
+        assert (interps["s1a"]["imin"], interps["s1a"]["imax"]) == (1, 5)
+        assert len(problems) == 1 and "steps within them" in problems[0]
+
+    def test_corrected_and_uncorrected_rows_are_one_interpretation(self, three):
+        specimens, _ = study(three)
+        spec = specimens["s1a"]
+        rows = pd.DataFrame([self._row(spec, "s1a", 2, 6, int_corr="c", method_codes="LP-PI-TRM:DA-AC-ATRM",
+                                       int_abs=2.2e-5),
+                             self._row(spec, "s1a", 2, 6, int_corr="u", int_abs=2.0e-5)])
+        interps, problems = pim.interpretations_from_specimens_table(rows, specimens)
+        interp = interps["s1a"]
+        assert not problems and interp["rows"] == [0, 1] and interp["other_rows"] == []
+        assert interp["use_anisotropy"] is True and interp["stored"]["int_abs"] == 2.2e-5
+
+    def test_a_result_with_other_bounds_is_listed_not_merged(self, three):
+        specimens, _ = study(three)
+        spec = specimens["s1a"]
+        rows = pd.DataFrame([self._row(spec, "s1a", 2, 6, result_quality="g"),
+                             self._row(spec, "s1a", 1, 4, result_quality="b")])
+        interps, problems = pim.interpretations_from_specimens_table(rows, specimens)
+        interp = interps["s1a"]
+        assert (interp["imin"], interp["imax"], interp["quality"]) == (2, 6, "g")
+        assert interp["rows"] == [0] and interp["other_rows"] == [1]
+        assert len(problems) == 1 and "kept as stored" in problems[0]
+
+    def test_a_criteria_failure_is_not_read_as_the_analysts_rejection(self, three):
+        specimens, _ = study(three)
+        spec = specimens["s1a"]
+        note = "paleointensity from 5 Arai points; fails strict: n 5 < 50"
+        mine = self._row(spec, "s1a", 2, 6, result_quality="b", description=note,
+                         software_packages="pmagpy-4.6.0:pmagpy_intensity")
+        theirs = dict(mine, specimen="s2a", software_packages="ThellierTool 4.22")
+        rejected = self._row(spec, "s3a", 2, 6, result_quality="b", software_packages="pmagpy-4.6.0:pmagpy_intensity")
+        interps, _ = pim.interpretations_from_specimens_table(pd.DataFrame([mine, theirs, rejected]), specimens)
+        assert (interps["s1a"]["quality"], interps["s1a"]["criteria_failed"]) == ("g", True)
+        assert (interps["s2a"]["quality"], interps["s2a"]["criteria_failed"]) == ("b", False)
+        assert (interps["s3a"]["quality"], interps["s3a"]["criteria_failed"]) == ("b", False)
+
+    def test_a_direction_row_of_a_thellier_experiment_is_not_an_interpretation(self, three):
+        specimens, _ = study(three)
+        spec = specimens["s1a"]
+        row = self._row(spec, "s1a", 2, 6, method_codes="LP-PI-TRM:DE-BFL-A", dir_dec=10.0, dir_inc=40.0)
+        row.pop("int_abs")
+        interps, _ = pim.interpretations_from_specimens_table(pd.DataFrame([row]), specimens)
+        assert interps == {}
 
     def test_a_corrections_record_sets_the_switches(self):
         assert pim.stored_corrections({"method_codes": "LP-PI-TRM:DA-AC-AARM:DA-CR", "int_corr": "c"}) == \
@@ -218,6 +279,9 @@ class TestRows:
         row = pim.specimen_rows([res], specimens, strict).iloc[0]
         assert row["result_quality"] == "b" and "fails strict" in row["description"]
         assert pim.specimen_rows([res], specimens, strict, criteria_set_quality=False).iloc[0]["result_quality"] == "g"
+        written = pim.specimen_rows([res], specimens, strict).assign(software_packages="pmagpy-4.6.0:pmagpy_intensity")
+        back, _ = pim.interpretations_from_specimens_table(written, specimens)
+        assert back["Ia"]["quality"] == "g" and back["Ia"]["criteria_failed"]
 
     def test_group_rows_write_a_site_mean_in_tesla(self, tmp_path):
         specs = [synth.Specimen("s1a", 20.0), synth.Specimen("s2a", 30.0)]
@@ -251,7 +315,7 @@ class TestReviewFixes:
         specimens, _ = study(synth.write_study(str(tmp_path / "c"), [synth.Specimen("s1a", 20.0)]))
         temps = specimens["s1a"].arai.temps
         rows = [{"specimen": "s1a", "meas_step_min": temps[2] - 273.15, "meas_step_max": temps[-1] - 273.15,
-                 "meas_step_unit": "C", "method_codes": "LP-PI-TRM"}]
+                 "meas_step_unit": "C", "method_codes": "LP-PI-TRM", "int_abs": 2e-5}]
         interps, problems = pim.interpretations_from_specimens_table(pd.DataFrame(rows), specimens)
         assert not problems and interps["s1a"]["imin"] == 2 and interps["s1a"]["imax"] == len(temps) - 1
         rows[0]["meas_step_unit"] = "mT"
