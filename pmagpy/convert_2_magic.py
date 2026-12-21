@@ -10968,12 +10968,21 @@ def k15(k15file, dir_path='.', input_dir_path='',
                 # a diamagnetic tensor keeps its sign (trace -1); one whose principal values
                 # have both signs is written in SI
                 sign, tensor, s_unit, sign_note = _ams_tensor_sign(sbar, bulk)
-                s_format = '{:12.10f}'
+                # the statistics come from the normalized tensor and its sigma; an SI tensor is
+                # written as these times s_scale, with its sigma and eigenvalues
+                s_format, s_scale = '{:12.10f}', 1.
                 if s_unit == 'SI':
-                    sbar, sigma, s_format = tensor, sigma * abs(3 * bulk), '{:.6e}'
+                    s_format, s_scale = '{:.6e}', 3 * bulk / (sbar[0] + sbar[1] + sbar[2])
+
+                def scaled_hext(s):
+                    pars = pmag.dohext(9, sigma, s)
+                    for key in ('t1', 't2', 't3'):
+                        pars[key] = pars[key] * s_scale
+                    return pars
+
                 if sign_note:
                     print('-W- {}: {}'.format(MeasRec[spec_name_col], sign_note))
-                hpars = pmag.dohext(9, sigma, sbar)
+                hpars = scaled_hext(sbar)
                 MeasRec[treat_temp_col] = '%8.3e' % (
                     273)  # room temp in kelvin
                 MeasRec[meas_temp_col] = '%8.3e' % (
@@ -11009,7 +11018,7 @@ def k15(k15file, dir_path='.', input_dir_path='',
                 SpecRecs.append(SpecRec)
                 AnisRec[aniso_type_col] = "AMS"
                 ResRec[aniso_type_col] = "AMS"
-                s1_val, s2_val, s3_val, s4_val, s5_val, s6_val = (s_format.format(v) for v in sbar)
+                s1_val, s2_val, s3_val, s4_val, s5_val, s6_val = (s_format.format(v * s_scale) for v in sbar)
                 # MAgIC 2
                 if data_model_num == 2:
                     AnisRec["anisotropy_s1"] = s1_val
@@ -11025,7 +11034,7 @@ def k15(k15file, dir_path='.', input_dir_path='',
                 AnisRec[aniso_mean_col] = '%12.10f' % (bulk)
                 AnisRec[aniso_sigma_col] = '%12.10f' % (sigma)
                 AnisRec[aniso_mean_col] = '{:12.10f}'.format(bulk)
-                AnisRec[aniso_sigma_col] = s_format.format(sigma)
+                AnisRec[aniso_sigma_col] = s_format.format(sigma * abs(s_scale))
                 # dok15_s returns the tensor normalized by the absolute value of its trace
                 AnisRec[aniso_unit_col] = s_unit
                 if sign_note:
@@ -11088,11 +11097,11 @@ def k15(k15file, dir_path='.', input_dir_path='',
                 ResRecs.append(ResRec)
                 if igeo == 1:
                     sbarg = pmag.dosgeo(sbar, az, pl)
-                    hparsg = pmag.dohext(9, sigma, sbarg)
+                    hparsg = scaled_hext(sbarg)
                     AnisRecG = copy.copy(AnisRec)
                     ResRecG = copy.copy(ResRec)
                     if data_model_num == 3:
-                        AnisRecG["aniso_s"] = ":".join(s_format.format(i) for i in sbarg)
+                        AnisRecG["aniso_s"] = ":".join(s_format.format(i * s_scale) for i in sbarg)
                     if data_model_num == 2:
                         AnisRecG["anisotropy_s1"] = '%12.10f' % (sbarg[0])
                         AnisRecG["anisotropy_s2"] = '%12.10f' % (sbarg[1])
@@ -11137,11 +11146,11 @@ def k15(k15file, dir_path='.', input_dir_path='',
                     AnisRecs.append(AnisRecG)
                 if itilt == 1:
                     sbart = pmag.dostilt(sbarg, bed_az, bed_dip)
-                    hparst = pmag.dohext(9, sigma, sbart)
+                    hparst = scaled_hext(sbart)
                     AnisRecT = copy.copy(AnisRec)
                     ResRecT = copy.copy(ResRec)
                     if data_model_num == 3:
-                        AnisRecT["aniso_s"] = ":".join(s_format.format(i) for i in sbart)
+                        AnisRecT["aniso_s"] = ":".join(s_format.format(i * s_scale) for i in sbart)
                         AnisRecT[aniso_tilt_corr_col] = '100'
                         aniso_v1 = ':'.join([str(float(np.real(i))) for i in (hparst['t1'], hparst['v1_dec'], hparst['v1_inc'],  hparst['v2_dec'], hparst['v2_inc'], hparst['e12'], hparst['v3_dec'], hparst['v3_inc'], hparst['e13'])])
                         aniso_v2 = ':'.join([str(float(np.real(i))) for i in (hparst['t2'], hparst['v2_dec'], hparst['v2_inc'], hparst['v1_dec'], hparst['v1_inc'], hparst['e12'], hparst['v3_dec'], hparst['v3_inc'], hparst['e23'])])
@@ -11178,9 +11187,7 @@ def k15(k15file, dir_path='.', input_dir_path='',
                         ResRecT['anisotropy_v3_zeta_inc'] = ResRecT['anisotropy_v2_inc']
                     #
                     ResRecT[aniso_tilt_corr_col] = '100'
-                    ResRecT[result_description_col] = 'Critical F: ' + \
-                        hparst["F_crit"] + ';Critical F12/F13: ' + \
-                        hparst["F12_crit"]
+                    ResRecT[result_description_col] = ResRec[result_description_col]
                     ResRecs.append(ResRecT)
                     AnisRecs.append(AnisRecT)
                 k15, linecnt = [], 0
