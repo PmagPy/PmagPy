@@ -346,3 +346,149 @@ class TestDolnpNumericalRobustness:
         assert_allclose([float(result["dec"]), float(result["inc"])], [47.0, 63.6], atol=0.1)
         assert_allclose(float(result["alpha95"]), 9.4, atol=0.1)
         assert int(result["n_lines"]) == 5 and int(result["n_planes"]) == 1
+
+
+class TestDolnpGreatCircles:
+    """McFadden & McElhinny (1988) for great circles with known answers. Each
+    synthetic great circle passes through the true direction; its demagnetization
+    path runs from an overprint toward the true direction and stops 70% of the
+    way, and the last step is passed as end_dec/end_inc. The signs of the poles
+    to the planes are arbitrary, as they are for a fitted plane."""
+
+    OVERPRINTS = [(250., 20.), (300., -10.), (100., 30.), (60., -20.), (160., 10.)]
+
+    @staticmethod
+    def circles(true_dec, true_inc, overprints, fraction=0.7):
+        true = np.array(pmag.dir2cart([true_dec, true_inc, 1.]))
+        records = []
+        for j, (dec, inc) in enumerate(overprints):
+            overprint = np.array(pmag.dir2cart([dec, inc, 1.]))
+            pole = np.cross(overprint, true) * (-1) ** j
+            arc = np.arccos(np.dot(overprint, true))
+            end = (np.sin((1 - fraction) * arc) * overprint + np.sin(fraction * arc) * true) / np.sin(arc)
+            pole_dec, pole_inc = pmag.cart2dir(pole)[:2]
+            end_dec, end_inc = pmag.cart2dir(end)[:2]
+            records.append({'dir_dec': pole_dec, 'dir_inc': pole_inc, 'dir_tilt_correction': 100,
+                            'dir_type': 'p', 'end_dec': end_dec, 'end_inc': end_inc})
+        return records
+
+    @pytest.mark.parametrize("true_dec, true_inc", [(0., 60.), (180., -60.), (20., 30.), (200., -30.)])
+    def test_planes_only_mean_is_the_intersection_the_paths_move_toward(self, true_dec, true_inc):
+        result = pmag.dolnp(self.circles(true_dec, true_inc, self.OVERPRINTS), 'dir_type')
+        mean = [float(result['dec']), float(result['inc'])]
+        assert pmag.angle(mean, [true_dec, true_inc])[0] < 0.1
+        assert int(result['n_planes']) == 5 and int(result['n_lines']) == 0
+
+    def test_nearly_parallel_circles_converge(self):
+        """Circles 5 degrees apart converge slowly; the iteration must not stop short."""
+        records = self.circles(0., 60., [(10., -20.), (15., -25.), (5., -15.)])
+        start = pmag.lnp_start_vector(records)
+        poles = [pmag.dir2cart([r['dir_dec'], r['dir_inc'], 1.]) for r in records]
+        vectors = pmag.calculate_best_fit_vectors(poles, [0., 0., 0.], start, 3)
+        for vector in vectors:
+            assert pmag.angle(pmag.cart2dir(vector)[:2], [0., 60.])[0] < 0.01
+
+    def test_alpha95_above_90_degrees(self):
+        """One line and one plane 11 degrees apart: R = 2 cos(5.5), k = 1 / (2(2 - R)) and
+        cos(alpha95) = 1 - (2 - R) (20**2 - 1) / R (MM88 eqs 21-25 with M = N = 1)."""
+        records = [{'dir_dec': 0., 'dir_inc': 45., 'dir_type': 'l'},
+                   {'dir_dec': 0., 'dir_inc': -45. + 11., 'dir_type': 'p'}]
+        R = 2 * np.cos(np.radians(5.5))
+        expected = np.degrees(np.arccos(1 - (2 - R) * 399 / R))
+        result = pmag.dolnp(records, 'dir_type')
+        assert expected > 90
+        assert_allclose(float(result['alpha95']), expected, atol=0.1)
+        assert_allclose(float(result['R']), R, atol=1e-4)
+
+    def test_circles_within_a_degree_of_one_another(self):
+        """Eight circles through D = 0, I = 60 whose other common point is scattered by
+        about a degree: they are nearly parallel, R is nearly flat along them, and the
+        passes of MM88 alone creep toward the intersection by thousandths of a degree
+        (stopped at 0.1 degrees per pass, earlier versions ended 13 degrees short).
+        Without end directions the iteration starts from D = 180, I = -45, so the mean
+        is the intersection on that side, D = 180, I = -60."""
+        rng = np.random.default_rng(1)
+        overprints = [(200. + rng.normal(0, 1), 10. + rng.normal(0, 1)) for _ in range(8)]
+        records = [{key: value for key, value in record.items() if not key.startswith('end_')}
+                   for record in self.circles(0., 60., overprints)]
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            result = pmag.dolnp(records, 'dir_type')
+        assert pmag.angle([float(result['dec']), float(result['inc'])], [180., -60.])[0] < 0.1
+        assert_allclose(float(result['R']), 8., atol=1e-4)
+
+    @pytest.mark.parametrize("seed", range(6))
+    @pytest.mark.parametrize("overprint_scatter", [1., 30.])
+    def test_the_mean_is_the_solution_of_mm88(self, seed, overprint_scatter):
+        """For circles that do not share an intersection (poles scattered by 3 degrees) and
+        a line or none, the solution of MM88 (eqs 18-20) is self-consistent: each point is
+        the point of its circle closest to the mean, the direction of the resultant of the
+        lines and points."""
+        rng = np.random.default_rng(seed)
+        true = np.array(pmag.dir2cart([20., 50., 1.]))
+        lines = [true + rng.normal(0, 0.05, 3) for _ in range(seed % 2)]
+        poles = []
+        for _ in range(6):
+            overprint = np.array(pmag.dir2cart([200. + rng.normal(0, overprint_scatter),
+                                                10. + rng.normal(0, overprint_scatter), 1.]))
+            pole = np.cross(overprint, true)
+            pole = pole / np.linalg.norm(pole) + rng.normal(0, np.radians(3.), 3)
+            poles.append(pole / np.linalg.norm(pole))
+        E = np.sum([line / np.linalg.norm(line) for line in lines], axis=0) if lines else np.zeros(3)
+        start = pmag.lnp_start_vector([], E if lines else None)
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            points = np.array(pmag.calculate_best_fit_vectors(poles, list(E), start, len(poles)))
+        mean = E + points.sum(axis=0)
+        mean = mean / np.linalg.norm(mean)
+        for pole, point in zip(poles, points):
+            assert_allclose(pmag.vclose(pole, mean), point, atol=1e-7)
+
+    def test_a_line_along_the_pole_of_a_plane(self):
+        """A line along the pole of plane A (D = 0, I = 0) is 90 degrees from every point of
+        A; plane B (pole D = 90, I = 0) contains the line. R = cos(t) + sin(t) + 1 for a
+        mean t below north in the plane of the line and the vertical, largest at t = 45:
+        R = 1 + sqrt(2). Earlier, the point on A was 0/0 and the mean NaN."""
+        records = [{'dir_dec': 0., 'dir_inc': 0., 'dir_type': 'l'},
+                   {'dir_dec': 0., 'dir_inc': 0., 'dir_type': 'p'},
+                   {'dir_dec': 90., 'dir_inc': 0., 'dir_type': 'p'}]
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            result = pmag.dolnp(records, 'dir_type')
+        assert pmag.angle([float(result['dec']), float(result['inc'])], [0., 45.])[0] < 0.1
+        assert_allclose(float(result['R']), 1 + np.sqrt(2), atol=1e-4)
+        assert float(result['alpha95']) == 180.
+
+    def test_numbers_and_best_fit_vectors(self):
+        """numeric=True gives the same mean as numbers, with each plane's best-fit vector on its circle."""
+        records = self.circles(20., 30., self.OVERPRINTS) + [
+            {'dir_dec': 22., 'dir_inc': 31., 'dir_tilt_correction': 100, 'dir_type': 'l'}]
+        text = pmag.dolnp(records, 'dir_type')
+        numbers = pmag.dolnp(records, 'dir_type', numeric=True)
+        assert (numbers['n_lines'], numbers['n_planes'], numbers['n_total']) == (1, 5, 6)
+        assert pmag.angle([numbers['dec'], numbers['inc']], [float(text['dec']), float(text['inc'])])[0] < 0.1
+        assert float(text['K']) == round(numbers['K']) and float(text['R']) == pytest.approx(numbers['R'], abs=5e-5)
+        assert len(numbers['bfv']) == 5
+        for rec, (dec, inc) in zip(records, numbers['bfv']):
+            pole = pmag.dir2cart([rec['dir_dec'], rec['dir_inc'], 1.])
+            assert abs(np.dot(pole, pmag.dir2cart([dec, inc, 1.]))) < 1e-9
+
+
+def test_dia_vgp_has_no_dp_or_dm_for_alpha95_of_90_degrees_or_more():
+    """dp and dm approximate the oval of the pole only for small alpha95."""
+    _, _, dp, dm = pmag.dia_vgp(10., 45., 95., 30., 0.)
+    assert np.isnan(dp) and np.isnan(dm)
+    _, _, dps, dms = pmag.dia_vgp([[10., 45., 5., 30., 0.], [10., 45., 90., 30., 0.], [10., 45., np.nan, 30., 0.]])
+    assert np.isfinite(dps[0]) and np.isfinite(dms[0])
+    assert np.isnan(dps[1:]).all() and np.isnan(dms[1:]).all()
+
+
+class TestVclose:
+    def test_the_closest_point_of_a_circle(self):
+        assert_allclose(pmag.vclose([0., 0., 2.], [3., 0., 3.]), [1., 0., 0.], atol=1e-12)
+
+    def test_a_direction_along_the_pole(self):
+        """Every point of the circle is 90 degrees from its pole: a point of it is returned."""
+        point = np.array(pmag.vclose([0., 0., 1.], [0., 0., -1.]))
+        assert np.all(np.isfinite(point))
+        assert_allclose([np.linalg.norm(point), point[2]], [1., 0.], atol=1e-12)

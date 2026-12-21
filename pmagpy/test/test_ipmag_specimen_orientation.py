@@ -69,10 +69,11 @@ def test_aniso_tensors_are_rotated_with_a_specimens_own_orientation(block):
                               "aniso_s": ["0.5:0.25:0.25:0:0:0"] * 2, "aniso_tilt_correction": [-1, -1]})
     own = pd.DataFrame({"specimen": ["a1", "a2"], "azimuth": [np.nan, OWN_ORIENTATION[0]],
                         "dip": [np.nan, OWN_ORIENTATION[1]]})
-    samples = pd.DataFrame({"azimuth": [SAMPLE_ORIENTATION[0]], "dip": [SAMPLE_ORIENTATION[1]]}, index=["a"])
+    samples = pd.DataFrame({"sample": ["a"], "azimuth": [SAMPLE_ORIENTATION[0]], "dip": [SAMPLE_ORIENTATION[1]]},
+                           index=["a"])
     for specimens_df, expected in ((None, [SAMPLE_ORIENTATION, SAMPLE_ORIENTATION]),
                                    (own, [SAMPLE_ORIENTATION, OWN_ORIENTATION])):
-        rotated = ipmag._aniso_rotate_specimen_tensors(specimens, samples, 0, specimens_df)
+        rotated, _ = ipmag._aniso_rotate_specimen_tensors(specimens, samples, 0, specimens_df)
         assert (rotated["aniso_tilt_correction"] == 0).all()
         for tensor, (azimuth, dip) in zip(rotated["aniso_s"], expected):
             _, axes = pmag.doseigs([float(value) for value in tensor.split(":")])

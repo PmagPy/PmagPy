@@ -244,64 +244,134 @@ def find(f, seq):
     return ""
 
 
+#: sample orientation methods in order of preference (set_priorities, sample_orientation)
+SO_PRIORITY = ('SO-SUN', 'SO-GPS-DIFF', 'SO-SUN-SIGHT', 'SO-SIGHT', 'SO-SIGHT-BS',
+               'SO-CMD-NORTH', 'SO-MAG', 'SO-SM', 'SO-REC', 'SO-V', 'SO-CORE', 'SO-NO')
+
+
+def _number(value):
+    """value as a float, NaN when it is blank or not a number"""
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return np.nan
+
+
+def sample_orientation(rows, sample='', data_model=3):
+    """
+    Choose a sample's orientation from its rows of a samples table.
+
+    A samples table may hold several rows for one sample: its field
+    orientation, one row per orientation method, and rows of results (a
+    sample mean direction) that carry the sample's method codes but no
+    azimuth or dip. The numbers decide: only rows that give both azimuth and
+    dip are used, and rows flagged orientation_quality 'b' are skipped. The
+    first such row is used. Method codes only break a tie between such rows:
+    a row whose orientation method ranks higher in SO_PRIORITY (SO-SUN before
+    SO-MAG, ...) is used before the first, and rows that give a different
+    orientation are reported. The bedding is that of the chosen row or,
+    failing that, of the first other row of the sample that gives both
+    bed_dip_direction and bed_dip.
+
+    Parameters
+    ----------
+    rows : list of dicts, the sample's rows
+    sample : sample name, for the warnings
+    data_model : 3 (azimuth, dip, method_codes, orientation_quality) or 2
+        (sample_azimuth, sample_dip, magic_method_codes,
+        sample_orientation_flag, sample_bed_dip_direction, sample_bed_dip)
+
+    Returns
+    -------
+    dict with azimuth, dip, bed_dip_direction and bed_dip (NaN where not
+    given), method_codes (the SO- codes of the chosen row), row (the chosen
+    row, or None when no row gives an azimuth and dip) and warnings (a list
+    of messages about rows that disagree)
+    """
+    if data_model == 3:
+        az_key, dip_key, meth_key, or_key = 'azimuth', 'dip', 'method_codes', 'orientation_quality'
+        bed_dir_key, bed_dip_key = 'bed_dip_direction', 'bed_dip'
+    else:
+        az_key, dip_key, meth_key, or_key = 'sample_azimuth', 'sample_dip', 'magic_method_codes', 'sample_orientation_flag'
+        bed_dir_key, bed_dip_key = 'sample_bed_dip_direction', 'sample_bed_dip'
+    rows = [row for row in rows if str(row.get(or_key, '')).strip() != 'b']
+    result = {'azimuth': np.nan, 'dip': np.nan, 'bed_dip_direction': np.nan, 'bed_dip': np.nan,
+              'method_codes': [], 'row': None, 'warnings': []}
+    candidates = []
+    for position, row in enumerate(rows):
+        azimuth, dip = _number(row.get(az_key)), _number(row.get(dip_key))
+        if np.isnan(azimuth) or np.isnan(dip):
+            continue
+        codes = [code.strip() for code in str(row.get(meth_key, '') or '').split(':')]
+        so_codes = [code for code in codes if code.startswith('SO-')]
+        ranks = [SO_PRIORITY.index(code) for code in so_codes if code in SO_PRIORITY]
+        candidates.append((min(ranks) if ranks else len(SO_PRIORITY), position, row, so_codes, azimuth, dip))
+    chosen = None
+    if candidates:
+        candidates.sort(key=lambda candidate: (candidate[0], candidate[1]))
+        _, _, chosen, codes, azimuth, dip = candidates[0]
+        result.update(azimuth=azimuth, dip=dip, method_codes=codes, row=chosen)
+        others = {(round(c[4], 1), round(c[5], 1)) for c in candidates} - {(round(azimuth, 1), round(dip, 1))}
+        if others:
+            result['warnings'].append('sample {}: {} orientation rows disagree; azimuth/dip {:g}/{:g} ({}) was used'.format(
+                sample, len(candidates), azimuth, dip, ':'.join(codes) or 'no SO- method'))
+    bed_rows = ([chosen] if chosen is not None else []) + [row for row in rows if row is not chosen]
+    beddings = [(_number(row.get(bed_dir_key)), _number(row.get(bed_dip_key))) for row in bed_rows]
+    beddings = [b for b in beddings if not (np.isnan(b[0]) or np.isnan(b[1]))]
+    if beddings:
+        result['bed_dip_direction'], result['bed_dip'] = beddings[0]
+        if len({(round(d, 1), round(b, 1)) for d, b in beddings}) > 1:
+            result['warnings'].append('sample {}: its rows give different bedding; dip direction/dip {:g}/{:g} was used'.format(
+                sample, beddings[0][0], beddings[0][1]))
+    return result
+
+
 def get_orient(samp_data, er_sample_name, **kwargs):
     """
-    Returns orientation and orientation method of input sample (er_sample_name). 
-    
-    Parameters 
+    Returns orientation and orientation method of input sample (er_sample_name).
+
+    The orientation is chosen by sample_orientation: from the sample's rows
+    that give an azimuth and dip, by orientation method (SO_PRIORITY), with
+    the bedding of another row of the sample where the chosen row has none.
+
+    Parameters
     ----------
     samp_data : PmagPy list of dicts or pandas DataFrame
     er_sample_name : string for the sample name
-        
+    data_model : 3 for MagIC 3 column names (keyword; default data model 2)
+
     Returns
     -------
-    Orientation data and corresponding orientation method of specified sample (er_sample_name).
+    orient : the chosen row of the sample (a copy), with its bedding filled in
+        from another row where it has none; without an oriented row, the
+        sample's first row (not flagged bad), or a blank record
+    az_type : the highest-ranked orientation method (SO_PRIORITY) of the chosen
+        row, or 'SO-NO' when it has none
     """
     if isinstance(samp_data, pd.DataFrame):
         samp_data = (samp_data.T.apply(dict))
-    # set orientation priorities
-    EX = ["SO-ASC", "SO-POM"]
-    samp_key, az_key, dip_key = 'er_sample_name', 'sample_azimuth', 'sample_dip'
-    disc_key, or_key, meth_key = 'sample_description', 'sample_orientation_flag',\
-        'magic_method_codes'
-    if 'data_model' in list(kwargs.keys()) and kwargs['data_model'] == 3:
-        samp_key, az_key, dip_key = 'sample', 'azimuth', 'dip'
-        disc_key, or_key, meth_key = 'description', 'orientation_quality',\
-            'method_codes'
-    orient = {samp_key: er_sample_name, az_key: "",
-              dip_key: "", disc_key: ""}
-    # get all the orientation data for this sample
-    orients = get_dictitem(samp_data, samp_key, er_sample_name, 'T')
-    if len(orients) > 0 and or_key in list(orients[0].keys()):
-        # exclude all samples with bad orientation flag
-        orients = get_dictitem(orients, or_key, 'b', 'F')
-    if len(orients) > 0:
-        orient = orients[0]  # re-initialize to first one
-    methods = get_dictitem(orients, meth_key, 'SO-', 'has')
-    # get a list of all orientation methods for this sample
-    methods = get_dictkey(methods, meth_key, '')
-    SO_methods = []
-    for methcode in methods:
-        meths = methcode.split(":")
-        for meth in meths:
-            if (meth.strip() not in EX) and meth.startswith('SO-'):
-                SO_methods.append(meth.strip())
-    # find top priority orientation method
-    if len(SO_methods) == 0:
-        print("no orientation data for sample ", er_sample_name)
-        # preserve meta-data anyway even though orientation is bad
-# get all the orientation data for this sample
-        orig_data = get_dictitem(samp_data, samp_key, er_sample_name, 'T')
-        if len(orig_data) > 0:
-            orig_data = orig_data[0]
-        else:
-            orig_data = []
-        az_type = "SO-NO"
+    data_model = 3 if kwargs.get('data_model') == 3 else 2
+    if data_model == 3:
+        samp_key, az_key, dip_key, disc_key = 'sample', 'azimuth', 'dip', 'description'
+        bed_dir_key, bed_dip_key, or_key = 'bed_dip_direction', 'bed_dip', 'orientation_quality'
     else:
-        SO_priorities = set_priorities(SO_methods, 0)
-        az_type = SO_methods[SO_methods.index(SO_priorities[0])]
-        orient = get_dictitem(orients, meth_key, az_type, 'has')[
-            0]  # re-initialize to best one
+        samp_key, az_key, dip_key, disc_key = 'er_sample_name', 'sample_azimuth', 'sample_dip', 'sample_description'
+        bed_dir_key, bed_dip_key, or_key = 'sample_bed_dip_direction', 'sample_bed_dip', 'sample_orientation_flag'
+    rows = get_dictitem(samp_data, samp_key, er_sample_name, 'T')
+    choice = sample_orientation(rows, er_sample_name, data_model)
+    for warning in choice['warnings']:
+        print('-W- ' + warning)
+    if choice['row'] is None:
+        print("no orientation data for sample ", er_sample_name)
+        usable = [row for row in rows if str(row.get(or_key, '')).strip() != 'b']
+        orient = dict(usable[0]) if usable else {samp_key: er_sample_name, az_key: "", dip_key: "", disc_key: ""}
+        return orient, "SO-NO"
+    orient = dict(choice['row'])
+    if not np.isnan(choice['bed_dip']):
+        orient[bed_dir_key], orient[bed_dip_key] = choice['bed_dip_direction'], choice['bed_dip']
+    codes = choice['method_codes']
+    ranked = [code for code in SO_PRIORITY if code in codes]
+    az_type = ranked[0] if ranked else 'SO-NO'
     return orient, az_type
 
 
@@ -1176,6 +1246,167 @@ def grade(PmagRec, ACCEPT, type, data_model=2.5):
     return kill
 
 
+#: the columns of a MagIC 3 criteria table, the four required ones first
+CRITERIA_COLUMNS = ('criterion', 'table_column', 'criterion_operation', 'criterion_value', 'description', 'citations')
+#: the tables a MagIC 3 criterion may judge (its table_column is "<table>.<column>")
+CRITERIA_TABLES = ('specimens', 'samples', 'sites', 'locations', 'measurements')
+
+
+def default_criteria_table():
+    """
+    PmagPy's default acceptance criteria as a MagIC 3 criteria table.
+
+    The values are those of default_criteria (the -dcr defaults of the
+    command-line programs and Pmag GUI), written in the data model 3
+    vocabulary of the data model's criteria_map. Directional criteria are
+    named DE-SPEC, DE-SAMP and DE-SITE and intensity criteria IE-SPEC and
+    IE-SITE, as PmagPy's programs name them. Superseded for data model 3:
+    default_criteria and grade, which work on data model 2 records.
+
+    Returns
+    -------
+    pandas.DataFrame with the columns of CRITERIA_COLUMNS
+    """
+    rows = [
+        ("DE-SPEC", "specimens.dir_mad_free", "<=", "5", "Criteria for selection of specimen direction"),
+        ("DE-SAMP", "samples.dir_alpha95", "<=", "5", "Criteria for selection of sample direction"),
+        ("DE-SITE", "sites.dir_n_samples", ">=", "5", "Criteria for selection of site direction"),
+        ("DE-SITE", "sites.dir_n_specimens_lines", ">=", "4", "Criteria for selection of site direction"),
+        ("DE-SITE", "sites.dir_k", ">=", "50", "Criteria for selection of site direction"),
+        ("IE-SPEC", "specimens.int_n_measurements", ">=", "4", "Criteria for selection of specimen intensity"),
+        ("IE-SPEC", "specimens.int_n_ptrm", ">=", "2", "Criteria for selection of specimen intensity"),
+        ("IE-SPEC", "specimens.int_drats", "<=", "20", "Criteria for selection of specimen intensity"),
+        ("IE-SPEC", "specimens.int_b_beta", "<=", "0.1", "Criteria for selection of specimen intensity"),
+        ("IE-SPEC", "specimens.int_maxdev", "<=", "15", "Criteria for selection of specimen intensity"),
+        ("IE-SPEC", "specimens.int_fvds", ">=", "0.7", "Criteria for selection of specimen intensity"),
+        ("IE-SPEC", "specimens.int_q", ">=", "1.0", "Criteria for selection of specimen intensity"),
+        ("IE-SPEC", "specimens.int_dang", "<=", "10", "Criteria for selection of specimen intensity"),
+        ("IE-SPEC", "specimens.int_mad_free", "<=", "10", "Criteria for selection of specimen intensity"),
+        ("IE-SITE", "sites.int_n_samples", ">=", "2", "Criteria for selection of site intensity"),
+        ("IE-SITE", "sites.int_abs_sigma", "<=", "5e-6", "Criteria for selection of site intensity"),
+        ("IE-SITE", "sites.int_abs_sigma_perc", "<=", "15", "Criteria for selection of site intensity"),
+    ]
+    table = pd.DataFrame(rows, columns=list(CRITERIA_COLUMNS[:5]))
+    table["citations"] = "This study"
+    return table
+
+
+def split_table_column(table_column):
+    """
+    Split a criterion's table_column into its table and column.
+
+    A table written in the singular ("site.dir_polarity", as older files have
+    it) is taken as the plural it means, and the slip is reported.
+
+    Parameters
+    ----------
+    table_column : "<table>.<column>", e.g. "specimens.dir_mad_free"
+
+    Returns
+    -------
+    (table, column, problem): problem is "" when table_column is well formed,
+    otherwise a description of what is wrong
+    """
+    text = str(table_column).strip()
+    if "." not in text:
+        return "", "", "'{}' is not written as table.column".format(text)
+    table, column = text.split(".", 1)
+    if table in CRITERIA_TABLES:
+        return table, column, ""
+    if table + "s" in CRITERIA_TABLES:
+        return table + "s", column, "the table is '{}', not '{}'".format(table + "s", table)
+    return table, column, "no MagIC table '{}'".format(table)
+
+
+def criterion_mask(values, operation, value):
+    """
+    Which cells of a column satisfy one MagIC 3 criterion, "<operation> <value>".
+
+    Blank cells never pass: a record without the statistic fails the
+    criterion, as grade has always ruled, but blanks are reported apart so a
+    caller can tell "not computed" from "rejected". The operations <, <=, >
+    and >= compare numbers; = (or equals) compares numbers when both sides
+    are numbers and the text otherwise; begins with, ends with, contains and
+    does not contain work on the cell as written.
+
+    Parameters
+    ----------
+    values : pandas.Series, the column judged (numbers or text)
+    operation : the criterion_operation
+    value : the criterion_value
+
+    Returns
+    -------
+    (passing, blank, problem): two boolean Series on the index of values, and
+    a description of why the criterion cannot be evaluated ("" when it can;
+    then nothing passes)
+    """
+    text = values.fillna("").astype(str).str.strip()
+    blank = text == ""
+    value = str(value).strip()
+    op = str(operation).strip()
+    none = pd.Series(False, index=values.index)
+    if op in ("<", "<=", ">", ">="):
+        threshold = pd.to_numeric(pd.Series([value]), errors="coerce").iloc[0]
+        if pd.isna(threshold):
+            return none, blank, "'{}' is not a number to compare with {}".format(value, op)
+        numbers = pd.to_numeric(text, errors="coerce")
+        passing = {"<": numbers < threshold, "<=": numbers <= threshold,
+                   ">": numbers > threshold, ">=": numbers >= threshold}[op]
+        return passing.fillna(False).astype(bool), blank, ""
+    if op in ("=", "equals"):
+        threshold = pd.to_numeric(pd.Series([value]), errors="coerce").iloc[0]
+        numbers = pd.to_numeric(text, errors="coerce")
+        passing = (numbers == threshold) | (text == value) if not pd.isna(threshold) else text == value
+        return passing.fillna(False).astype(bool) & ~blank, blank, ""
+    if op == "begins with":
+        return text.str.startswith(value) & ~blank, blank, ""
+    if op == "ends with":
+        return text.str.endswith(value) & ~blank, blank, ""
+    if op == "contains":
+        return text.str.contains(value, regex=False) & ~blank, blank, ""
+    if op == "does not contain":
+        return ~text.str.contains(value, regex=False) & ~blank, blank, ""
+    return none, blank, "'{}' is not a criterion operation the data model knows".format(op)
+
+
+def rows_passing_criteria(table_df, criteria, table, criterion=None, blank_fails=True):
+    """
+    The rows of a MagIC 3 table that satisfy every criterion aimed at it.
+
+    Parameters
+    ----------
+    table_df : pandas.DataFrame, a MagIC 3 table (specimens, samples, sites,
+        locations or measurements)
+    criteria : pandas.DataFrame, a MagIC 3 criteria table (CRITERIA_COLUMNS)
+    table : which table table_df is, e.g. "specimens"
+    criterion : judge by the rows of this criterion name only (e.g. "DE-SPEC");
+        None (default) applies every criterion that names the table
+    blank_fails : if True (default), a row without a value in a judged column
+        fails that criterion, as grade rules; if False such a row passes it,
+        so a criterion applies only where the statistic exists
+
+    Returns
+    -------
+    boolean pandas.Series on the index of table_df. With no applicable
+    criterion every row passes. A criterion naming a column the table lacks
+    counts as a blank cell in every row; a criterion that cannot be evaluated
+    (an unknown operation, a threshold that is not a number) passes no row.
+    """
+    ok = pd.Series(True, index=table_df.index)
+    criteria = criteria.fillna("").astype(str)
+    for _, row in criteria.iterrows():
+        if criterion is not None and row.get("criterion", "").strip() != criterion:
+            continue
+        judged_table, column, _ = split_table_column(row.get("table_column", ""))
+        if judged_table != table or not column:
+            continue
+        values = table_df[column] if column in table_df.columns else pd.Series("", index=table_df.index)
+        passing, blank, _ = criterion_mask(values, row.get("criterion_operation", ""), row.get("criterion_value", ""))
+        ok &= passing if blank_fails else passing | blank
+    return ok
+
+
 def flip(di_block, combine=False):
     """
     Determines 'normal' direction along the principle eigenvector, then flips 
@@ -1213,6 +1444,231 @@ def flip(di_block, combine=False):
         return D1, D2
 
 
+def lat_from_pole(ref_loc_lon, ref_loc_lat, pole_plon, pole_plat):
+    """
+    Paleolatitude of a location from a paleomagnetic pole: 90 degrees minus
+    the angle between the location and the pole.
+
+    Parameters
+    ----------
+    ref_loc_lon, ref_loc_lat : longitude and latitude of the location in degrees
+    pole_plon, pole_plat : longitude and latitude of the pole in degrees
+
+    Returns
+    -------
+    paleolatitude of the location in degrees
+
+    Examples
+    --------
+    >>> pmag.lat_from_pole(45, 30, 0, 90)
+    30.0
+    """
+    return float(90 - angle((pole_plon, pole_plat), (ref_loc_lon, ref_loc_lat))[0])
+
+
+def antipode(dec, inc):
+    """
+    The antipode of a direction (or of a pole, as longitude and latitude).
+
+    Parameters
+    ----------
+    dec, inc : declination and inclination in degrees, numbers or arrays
+
+    Returns
+    -------
+    dec, inc of the antipode: (dec + 180) modulo 360 and -inc
+
+    Examples
+    --------
+    >>> pmag.antipode(10., 20.)
+    (190.0, -20.0)
+    """
+    dec, inc = np.asarray(dec, dtype=float), np.asarray(inc, dtype=float)
+    anti_dec, anti_inc = (dec + 180.) % 360., -inc
+    if anti_dec.ndim == 0:
+        return float(anti_dec), float(anti_inc)
+    return anti_dec, anti_inc
+
+
+def ellipse_points(pars, lower=True, npts=201):
+    """
+    Points on a confidence ellipse about a direction (as pmagplotlib.plot_ell
+    draws it).
+
+    Parameters
+    ----------
+    pars : [Pdec, Pinc, beta, Bdec, Binc, gamma, Gdec, Ginc]: the direction at
+        the centre, the semi-angle beta and the direction of one axis, and the
+        semi-angle gamma and the direction of the other, in degrees. An
+        ellipse with a semi-angle above 90 degrees is drawn about the antipode
+        with the supplements of its semi-angles.
+    lower : if True (default), the centre and axes are taken in the lower
+        hemisphere
+    npts : number of points around the ellipse
+
+    Returns
+    -------
+    list of [dec, inc] of the points; inc is negative where the ellipse
+    crosses into the upper hemisphere
+
+    Examples
+    --------
+    An ellipse with equal semi-angles is a small circle:
+    >>> points = pmag.ellipse_points([30, 40, 10, 120, 0, 10, 30, -50])
+    >>> round(pmag.angle([30, 40], points[0])[0], 6)
+    10.0
+    """
+    Pdec, Pinc, beta, Bdec, Binc, gamma, Gdec, Ginc = (float(p) for p in pars[:8])
+    if beta > 90. or gamma > 90:
+        beta, gamma = 180. - beta, 180. - gamma
+        Pdec, Pinc = Pdec - 180., -Pinc
+    columns = []
+    for dec, inc in ((Bdec, Binc), (Gdec, Ginc), (Pdec, Pinc)):
+        x = np.asarray(dir2cart((dec, inc, 1.0)), dtype=float).ravel()
+        if lower and x[2] < 0:
+            x = -x
+        columns.append(x)
+    t = np.column_stack(columns)
+    psi = np.linspace(0., 2. * np.pi, npts)
+    v = np.column_stack([np.sin(np.radians(beta)) * np.cos(psi), np.sin(np.radians(gamma)) * np.sin(psi)])
+    v = np.column_stack([v, np.sqrt(np.clip(1. - v[:, 0]**2 - v[:, 1]**2, 0., None))])
+    points = np.asarray(cart2dir(v @ t.T), dtype=float).reshape(-1, 3)
+    return [[dec, inc] for dec, inc in points[:, :2].tolist()]
+
+
+def _lon_convention(lons):
+    """Map longitudes in 0-360 back to the convention of ``lons``: 0-360 when
+    any exceeds 180, -180-180 when any is negative, else as they are."""
+    lons = np.asarray(lons, dtype=float)
+    if (lons > 180.).any():
+        return lambda x: float(x % 360.)
+    if (lons < 0.).any():
+        return lambda x: float((x + 180.) % 360. - 180.)
+    return lambda x: float(x)
+
+
+def lon_bounds(lons):
+    """
+    The western and eastern bounds of the smallest arc of longitude that
+    contains all the given longitudes, as a location's lon_w and lon_e.
+
+    The arc is the circle less the largest gap between neighbouring
+    longitudes, so that sites on either side of 180 (or of 0) degrees give a
+    narrow arc rather than one spanning the globe. The bounds are given in the
+    convention of the input (0 to 360 when any longitude exceeds 180, -180 to
+    180 when any is negative). Where the arc crosses the edge of that
+    convention, lon_w is greater than lon_e: the arc runs east from lon_w
+    across the edge to lon_e.
+
+    Parameters
+    ----------
+    lons : longitudes in degrees (NaN are ignored)
+
+    Returns
+    -------
+    lon_w, lon_e : floats, or (nan, nan) without any longitude
+
+    Examples
+    --------
+    >>> pmag.lon_bounds([0, 100, 200])
+    (0.0, 200.0)
+    >>> pmag.lon_bounds([-179, 179])
+    (179.0, -179.0)
+    """
+    lons = np.asarray(lons, dtype=float).ravel()
+    lons = lons[np.isfinite(lons)]
+    if not len(lons):
+        return np.nan, np.nan
+    convention = _lon_convention(lons)
+    circle = np.sort(lons % 360.)
+    gaps = np.diff(np.concatenate([circle, [circle[0] + 360.]]))
+    largest = int(np.argmax(gaps))
+    west, east = circle[(largest + 1) % len(circle)], circle[largest]
+    return convention(west), convention(east)
+
+
+def mean_position(lats, lons):
+    """
+    The mean of geographic positions: the position of their mean unit vector
+    (the direction of a Fisher mean), not the average of their latitudes and
+    longitudes, which fails across 180 degrees or a change of convention
+    (-91.7 and 268.3 are the same meridian).
+
+    Parameters
+    ----------
+    lats, lons : latitudes and longitudes in degrees
+
+    Returns
+    -------
+    lat, lon : floats; the longitude in the convention of the input (0 to 360
+        when any exceeds 180, -180 to 180 when any is negative)
+
+    Examples
+    --------
+    >>> pmag.mean_position([10, 20], [179, -179])
+    (15.03..., 180.0)
+    """
+    lats = np.asarray(lats, dtype=float).ravel()
+    lons = np.asarray(lons, dtype=float).ravel()
+    keep = np.isfinite(lats) & np.isfinite(lons)
+    if not keep.any():
+        return np.nan, np.nan
+    lats, lons = lats[keep], lons[keep]
+    if len(lats) == 1:
+        return float(lats[0]), float(lons[0])
+    mean = fisher_mean(np.column_stack([lons, lats]).tolist())
+    return float(mean['inc']), _lon_convention(lons)(mean['dec'])
+
+
+def age_span(age=(), age_sigma=(), age_low=(), age_high=(), age_unit=()):
+    """
+    The age range spanned by a set of dated units (the sites of a location,
+    say): from the smallest of their age_low, age and age - age_sigma to the
+    largest of their age_high, age and age + age_sigma.
+
+    Ages are not converted between units: units that differ give no span,
+    and nor do units given for some dated units and not for others.
+
+    Parameters
+    ----------
+    age, age_sigma, age_low, age_high : sequences of numbers (or text that
+        reads as numbers; blanks and NaN are ignored), one per unit, of equal
+        length where given
+    age_unit : sequence of the units' age_unit (blank where not given)
+
+    Returns
+    -------
+    span : dict with age_low, age_high and, where the units give one,
+        age_unit; empty without any age
+    problem : '' or why there is no span (the units differ)
+
+    Examples
+    --------
+    >>> pmag.age_span(age=[100, 300], age_sigma=[10, 20], age_unit=['Ma', 'Ma'])
+    ({'age_low': 90.0, 'age_high': 320.0, 'age_unit': 'Ma'}, '')
+    """
+    columns = [pd.to_numeric(pd.Series(list(values), dtype=object), errors='coerce')
+               for values in (age, age_sigma, age_low, age_high)]
+    n = max(len(c) for c in columns)
+    age, sigma, low, high = (c.reindex(range(n)) for c in columns)
+    unit = pd.Series(list(age_unit), dtype=object).reindex(range(n))
+    unit = unit.where(unit.notna(), '').astype(str).str.strip().replace('nan', '')
+    dated = (age.notna() | low.notna() | high.notna()).to_numpy()
+    units = set(unit[dated & (unit != '').to_numpy()])
+    if len(units) > 1:
+        return {}, 'the ages are in more than one unit: {}'.format(', '.join(sorted(units)))
+    if units and (dated & (unit == '').to_numpy()).any():
+        return {}, 'some ages are in {} and others have no age_unit'.format(units.pop())
+    lows = pd.concat([low, age, age - sigma.fillna(0)]).dropna()
+    highs = pd.concat([high, age, age + sigma.fillna(0)]).dropna()
+    if not len(lows) or not len(highs):
+        return {}, ''
+    span = {'age_low': float(lows.min()), 'age_high': float(highs.max())}
+    if units:
+        span['age_unit'] = units.pop()
+    return span, ''
+
+
 def dia_vgp(*args):  # new function interface by J.Holmes, SIO, 6/1/2011
     """
     Converts directional data (declination, inclination, alpha95) at a given
@@ -1238,6 +1694,9 @@ def dia_vgp(*args):  # new function interface by J.Holmes, SIO, 6/1/2011
     --------
     >>> pmag.dia_vgp(4, 41, 0, 33, -117)
     (41.68629415047637, 79.86259998889103, 0.0, 0.0)
+
+    dp and dm approximate the confidence oval of the pole only for small
+    alpha95: they are NaN where alpha95 is 90 degrees or more, or not a number.
     """
     # test whether arguments are one 2-D list or 5 floats
     if len(args) == 1:  # args comes in as a tuple of multi-dim lists.
@@ -1311,6 +1770,9 @@ def dia_vgp(*args):  # new function interface by J.Holmes, SIO, 6/1/2011
 
     dm = np.rad2deg(a95 * (np.sin(p) / np.cos(dip)))
     dp = np.rad2deg(a95 * ((1 + 3 * (np.cos(p)**2)) / 2))
+    undefined = ~(np.asarray(a95s, dtype=float) < 90.)
+    dm = np.where(undefined, np.nan, dm)
+    dp = np.where(undefined, np.nan, dp)
     plat = np.rad2deg(plat)
     plong = np.rad2deg(plong)
     return plong.tolist(), plat.tolist(), dp.tolist(), dm.tolist()
@@ -4346,7 +4808,7 @@ def dolnp3_0(Data):
         return ReturnData
 
 
-def dolnp(data, direction_type_key):
+def dolnp(data, direction_type_key, numeric=False):
     """
     Returns fisher mean, a95 for data using the method of McFadden and McElhinny 1988 for lines and planes.
     Handles both data-model 3.0 (dir_dec, dir_inc, method_codes) and 2.5 (dec, inc, magic_method_codes) records.
@@ -4356,12 +4818,39 @@ def dolnp(data, direction_type_key):
     data : list of dicts with keys:
         Data model 3.0: dir_dec, dir_inc, dir_tilt_correction, method_codes
         Data model 2.5: dec, inc, tilt_correction, magic_method_codes
+        A plane may also carry end_dec and end_inc: the direction of the
+        last demagnetization step of its fit, in the same coordinate system,
+        or its stored best-fit vector, dir_bfv_dec and dir_bfv_inc (see
+        lnp_start_vector).
     direction_type_key : key for line/plane classification ('direction_type', 'dir_type', etc.).
         If absent from records, classification falls back to checking method_codes for DE-BFP.
+    numeric : if True, return numbers rather than formatted strings, with the
+        best-fit vectors of the planes (default False: strings, as before)
 
     Returns
     -------
-    dict with keys: dec, inc, n_total, n_lines, n_planes, alpha95, R, K
+    dict with keys: dec, inc, n_total, n_lines, n_planes, alpha95, R, K,
+    tilt_correction. By default these are strings formatted for display
+    (dec, inc and alpha95 to 0.1, K to a whole number, R to 4 decimals).
+    With numeric=True they are floats (n_total, n_lines and n_planes ints;
+    alpha95, R and K NaN where undefined, K inf for a perfect fit), and bfv
+    is the list of [dec, inc] of the best-fit vector on each plane (the point
+    of its great circle used in the mean, MagIC's dir_bfv_dec and
+    dir_bfv_inc), in the order of the planes in data.
+
+    Notes
+    -----
+    The iteration of McFadden and McElhinny (1988) starts from the mean of
+    the lines. Without lines, it starts from the resultant of the planes'
+    last demagnetization steps (end_dec, end_inc), so that the mean is the
+    intersection of the great circles toward which the demagnetization paths
+    move. The two intersections of a set of great circles are antipodal, and
+    the poles to the planes alone do not tell them apart: without end
+    directions or best-fit vectors the iteration starts from D = 180,
+    I = -45 and the polarity of the mean is arbitrary.
+
+    alpha95 can exceed 90 degrees for poorly grouped data; it is reported as
+    calculated (up to 180).
 
     Effects
     -------
@@ -4385,6 +4874,10 @@ def dolnp(data, direction_type_key):
         else:
             is_plane = "DE-BFP" in rec.get(meth_key, '')
         n_lines, n_planes = (0, 1) if is_plane else (1, 0)
+        if numeric:
+            return {"dec": float(rec[dec_key]), "inc": float(rec[inc_key]), "n_total": 1,
+                    "n_lines": n_lines, "n_planes": n_planes, "alpha95": np.nan, "R": np.nan,
+                    "K": np.nan, "tilt_correction": tc, "bfv": []}
         return {
             "dec": '%7.1f ' % float(rec[dec_key]),
             "inc": '%7.1f ' % float(rec[inc_key]),
@@ -4408,17 +4901,9 @@ def dolnp(data, direction_type_key):
     # sort data  into lines and planes and collect cartesian coordinates
     fdata, n_lines, L, n_planes, E = process_data_for_mean(
         data, direction_type_key)
-# set up initial points on the great circles
-    V, XV = [], []
+    XV = []
     if n_planes != 0:
-        if n_lines == 0:
-            # set the initial direction arbitrarily
-            V = dir2cart([180., -45., 1.])
-        else:
-            R = np.sqrt(E[0]**2 + E[1]**2 + E[2]**2)
-            for c in E:
-                # set initial direction as mean of lines
-                V.append(c / R)
+        V = lnp_start_vector(data, E)
         XV = calculate_best_fit_vectors(L, E, V, n_planes)
 # calculating overall mean direction and R
         U = E[:]
@@ -4435,17 +4920,14 @@ def dolnp(data, direction_type_key):
         NP = n_lines + 0.5 * n_planes
         if NP < 1.1:
             NP = 1.1
-        if n_total - R != 0:
+        if not R > 0:  # the points on the circles cancel (or are undefined): no mean
+            a95, K = np.nan, np.nan
+        elif n_total - R > 0:
             K = (NP - 1.) / (n_total - R)
             fac = (20.**(1. / (NP - 1.)) - 1.)
             fac = fac * (NP - 1.) / K
             a = 1. - (fac / R)
-            a95 = a
-            if abs(a) > 1.0:
-                a95 = 1.
-            if a < 0:
-                a95 = -a95
-            a95 = np.arccos(a95) * 180. / np.pi
+            a95 = np.degrees(np.arccos(np.clip(a, -1., 1.)))
         else:
             a95 = 0.
             K = 'inf'
@@ -4453,6 +4935,11 @@ def dolnp(data, direction_type_key):
         fdir = fisher_mean(fdata)
         n_total, R, K, a95 = fdir["n"], fdir["r"], fdir["k"], fdir["alpha95"]
         dirV[0], dirV[1] = fdir["dec"], fdir["inc"]
+    if numeric:
+        return {"dec": float(dirV[0]), "inc": float(dirV[1]), "n_total": int(n_total),
+                "n_lines": int(n_lines), "n_planes": int(n_planes), "alpha95": float(a95),
+                "R": float(R), "K": np.inf if K == 'inf' else float(K), "tilt_correction": tc,
+                "bfv": [[float(v) for v in cart2dir(x)[:2]] for x in XV]}
     fpars["tilt_correction"] = tc
     fpars["n_total"] = '%i ' % (n_total)
     fpars["n_lines"] = '%i ' % (n_lines)
@@ -4470,61 +4957,234 @@ def dolnp(data, direction_type_key):
 
 def vclose(L, V):
     """
-    Calculates the closest vector.
+    Returns the point of the great circle with pole L that is closest to the
+    direction V (McFadden and McElhinny, 1988).
+
+    If V is the pole of the circle (or its antipode), every point of the
+    circle is 90 degrees from it; a fixed point of the circle is returned
+    rather than a division by zero.
+
+    Parameters
+    ----------
+    L : cartesian components of the pole to the great circle
+    V : cartesian components of the direction
+
+    Returns
+    -------
+    list of the three cartesian components of a unit vector on the circle
+
+    Examples
+    --------
+    >>> np.round(pmag.vclose([0., 0., 1.], [1., 0., 1.]), 6)
+    array([1., 0., 0.])
     """
-    lam, X = 0, []
-    for k in range(3):
-        lam = lam + V[k] * L[k]
-    beta = np.sqrt(1. - lam**2)
-    for k in range(3):
-        X.append(((V[k] - lam * L[k]) / beta))
-    return X
+    L = np.asarray(L, dtype=float).ravel()
+    L = L / np.linalg.norm(L)
+    V = np.asarray(V, dtype=float).ravel()
+    X = V - np.dot(V, L) * L
+    beta = np.linalg.norm(X)
+    if beta <= 1e-12 * np.linalg.norm(V):
+        X = np.cross(L, np.eye(3)[np.argmin(np.abs(L))])
+        beta = np.linalg.norm(X)
+    return list(X / beta)
 
 
-def calculate_best_fit_vectors(L, E, V, n_planes):
+def lnp_start_vector(data, E=None):
+    """
+    Returns the direction that the iteration of McFadden and McElhinny (1988)
+    for lines and planes starts from.
+
+    With lines, the iteration starts from their mean, as McFadden and
+    McElhinny (1988) describe. Without lines, it starts from the resultant of
+    the last demagnetization steps of the planes' fits (the end_dec and
+    end_inc of the records), that is, from the direction toward which the
+    demagnetization paths move along their great circles. A plane without
+    end_dec and end_inc contributes its stored best-fit vector (dir_bfv_dec,
+    dir_bfv_inc of the MagIC specimens table) instead, if it has one. The
+    iteration converges to the intersection of the great circles nearest the
+    start, so this start sets the polarity of a mean of planes alone. Without
+    lines or either direction, the start is D = 180, I = -45, as in earlier
+    versions of PmagPy, and the polarity of the mean is arbitrary.
+
+    Parameters
+    ----------
+    data : list of dicts as for dolnp; planes may carry end_dec and end_inc,
+        the direction of the last demagnetization step of the fit in the
+        coordinate system of dec and inc, or dir_bfv_dec and dir_bfv_inc
+    E : sum of the unit vectors of the lines (as process_data_for_mean
+        returns it), default None: no lines
+
+    Returns
+    -------
+    list of the three cartesian components of a unit vector
+
+    Examples
+    --------
+    >>> planes = [{'dir_dec': 90., 'dir_inc': 0., 'dir_type': 'p', 'end_dec': 10., 'end_inc': 50.},
+    ...           {'dir_dec': 0., 'dir_inc': -30., 'dir_type': 'p', 'end_dec': 340., 'end_inc': 55.}]
+    >>> np.round(pmag.cart2dir(pmag.lnp_start_vector(planes)), 1)
+    array([355.9,  53.5,   1. ])
+    """
+    if E is not None:
+        E = np.asarray(E, dtype=float)
+        norm = np.linalg.norm(E)
+        if norm > 0:
+            return list(E / norm)
+    ends = np.zeros(3)
+    for rec in data:
+        for dec_key, inc_key in (('end_dec', 'end_inc'), ('dir_bfv_dec', 'dir_bfv_inc')):
+            try:
+                end_dec, end_inc = float(rec[dec_key]), float(rec[inc_key])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if np.isfinite(end_dec) and np.isfinite(end_inc):
+                ends += np.asarray(dir2cart([end_dec, end_inc, 1.]), dtype=float).ravel()
+                break
+    norm = np.linalg.norm(ends)
+    if norm > 0:
+        return list(ends / norm)
+    return list(np.asarray(dir2cart([180., -45., 1.]), dtype=float).ravel())
+
+
+def _lnp_resultant(poles, E, m):
+    """
+    The resultant of the lines and of the points of the great circles
+    closest to the unit vector m, its length R and the points themselves
+    (the function that McFadden and McElhinny's (1988) iteration maximizes).
+    Returns None if m is the pole of one of the circles.
+    """
+    projections = m - (poles @ m)[:, None] * poles
+    lengths = np.linalg.norm(projections, axis=1)
+    if np.any(lengths < 1e-12):
+        return None
+    points = projections / lengths[:, None]
+    return E + points.sum(axis=0), lengths, points
+
+
+def _lnp_newton(poles, E, m, tolerance, max_steps=100):
+    """
+    Newton's method on the sphere for the direction m that maximizes the
+    length of the resultant of the lines and of the points of the great
+    circles closest to m, R(m) = E.m + sum_k sqrt(1 - (m.p_k)**2), from a
+    start that the iteration of McFadden and McElhinny (1988) has brought
+    near a maximum. Where R curves upward (as it can along nearly parallel
+    circles), the sign of that curvature is reversed, so that each step
+    still climbs (saddle-free Newton), and every step is shortened until R
+    increases. Returns the direction, or None if it does not converge.
+    """
+    for _ in range(max_steps):
+        found = _lnp_resultant(poles, E, m)
+        if found is None:
+            return None
+        resultant, lengths, points = found
+        R = np.dot(m, resultant)
+        # an orthonormal basis of the plane tangent to the sphere at m
+        tangent = np.linalg.svd(np.eye(3) - np.outer(m, m))[0][:, :2]
+        gradient = tangent.T @ resultant
+        hessian = -R * np.eye(2)
+        for pole, length, point in zip(poles, lengths, points):
+            hessian += tangent.T @ (np.eye(3) - np.outer(pole, pole) - np.outer(point, point)) @ tangent / length
+        curvatures, axes = np.linalg.eigh(hessian)
+        concave = np.all(curvatures < 0)
+        curvatures = -np.maximum(np.abs(curvatures), 1e-9 * R)
+        step = -axes @ ((axes.T @ gradient) / curvatures)
+        if np.linalg.norm(step) > 0.5:  # at most about 30 degrees at a time
+            step = step * 0.5 / np.linalg.norm(step)
+        for _ in range(40):
+            trial = m + tangent @ step
+            trial = trial / np.linalg.norm(trial)
+            found = _lnp_resultant(poles, E, trial)
+            if found is not None and np.dot(trial, found[0]) >= R:
+                break
+            step = step / 2.
+        else:
+            trial = m  # no step increases R: m is at the maximum, to rounding
+        moved = np.linalg.norm(trial - m)
+        m = trial
+        if moved <= tolerance:
+            return m if concave else None
+    return None
+
+
+def calculate_best_fit_vectors(L, E, V, n_planes, tolerance=1e-6, max_iterations=10000):
     """
     Calculates the best fit vectors for a set of plane interpretations used in fisher mean calculations.
-    
+
+    The points on the great circles are those of the iteration of McFadden
+    and McElhinny (1988): each is moved in turn to the point of its circle
+    closest to the resultant of the lines and the other points. These passes
+    bring the points near the maximum of the resultant that is nearest the
+    start V; Newton's method on the sphere then finds that maximum. The
+    passes alone converge slowly for great circles that are nearly parallel,
+    whose intersection is poorly defined: there the maximum is flat, and a
+    pass can move the points by thousandths of a degree while they are still
+    degrees from it.
+
     Parameters
     ----------
     L : a list of the "EL, EM, EN" array of MM88 or the cartisian form of dec and inc of the plane interpretation
     E : the sum of the cartisian coordinates of all the line fits to be used in the mean
-    V : initial direction to start iterating from to get plane best fits
+    V : initial direction to start iterating from to get plane best fits (see lnp_start_vector)
     n_planes : number of planes
-    
+    tolerance : the iteration stops when the mean direction moves by less
+        than this angle (degrees) in one step, default 1e-6
+    max_iterations : the most passes over the planes if Newton's method
+        cannot be used, default 10000; a warning is issued if the points have
+        not converged by then
+
     Returns
     -------
     XV : nested list of n_plane by 3 dimension where the 3 are the cartisian dimension of the best fit vector
     """
-    U, XV = E[:], []  # make a copy of E to prevent mutation
-    for pole in L:
-        XV.append(vclose(pole, V))  # get some points on the great circle
-        for c in range(3):
-            U[c] = U[c] + XV[-1][c]
-# iterate to find best agreement
-    angle_tol = 1.
-    while angle_tol > 0.1:
-        angles = []
-        for k in range(n_planes):
-            for c in range(3):
-                U[c] = U[c] - XV[k][c]
-            R = np.sqrt(U[0]**2 + U[1]**2 + U[2]**2)
-            for c in range(3):
-                V[c] = U[c] / R
-            XX = vclose(L[k], V)
-            ang = XX[0] * XV[k][0] + XX[1] * XV[k][1] + XX[2] * XV[k][2]
-            # unit-vector dot products can exceed 1 by rounding; clip before arccos
-            angles.append(np.arccos(np.clip(ang, -1.0, 1.0)) * 180. / np.pi)
-            for c in range(3):
-                XV[k][c] = XX[c]
-                U[c] = U[c] + XX[c]
-            amax = -1
-            for ang in angles:
-                if ang > amax:
-                    amax = ang
-            angle_tol = amax
+    poles = np.asarray(L, dtype=float).reshape(-1, 3)[:n_planes]
+    poles = poles / np.linalg.norm(poles, axis=1)[:, None]
+    V = np.asarray(V, dtype=float).ravel()
+    E = np.asarray(E, dtype=float).ravel()
+    U = E.copy()
+    XV = [np.asarray(vclose(pole, V), dtype=float) for pole in poles]
+    U = U + np.sum(XV, axis=0)
+    step_tolerance = np.radians(tolerance)
 
-    return XV
+    def one_pass():
+        """One pass of McFadden and McElhinny (1988); returns the largest move of a point."""
+        nonlocal U
+        largest_step = 0.
+        for k in range(n_planes):
+            U = U - XV[k]
+            norm = np.linalg.norm(U)
+            if norm == 0:  # a single plane without lines: nothing to move toward
+                U = U + XV[k]
+                continue
+            # the point of great circle k closest to the resultant of the others (MM88 eq. 20)
+            closest = U / norm - np.dot(U / norm, poles[k]) * poles[k]
+            if np.linalg.norm(closest) <= 1e-12:  # the resultant is the circle's pole: no closest point
+                U = U + XV[k]
+                continue
+            new = closest / np.linalg.norm(closest)
+            largest_step = max(largest_step, np.linalg.norm(new - XV[k]))
+            XV[k] = new
+            U = U + new
+        return largest_step
+
+    # passes until the points settle near a maximum (the stopping rule of earlier versions of PmagPy)
+    passes = 0
+    while passes < max_iterations:
+        passes += 1
+        if one_pass() <= np.radians(0.1):
+            break
+    if n_planes + (np.linalg.norm(E) > 0) < 2 or not np.linalg.norm(U) > 0:
+        return [list(x) for x in XV]
+    mean = _lnp_newton(poles, E, U / np.linalg.norm(U), step_tolerance)
+    if mean is not None:
+        return [list(x) for x in _lnp_resultant(poles, E, mean)[2]]
+    # Newton's method failed (R is not concave here): continue the passes
+    while passes < max_iterations:
+        passes += 1
+        if one_pass() <= step_tolerance:
+            break
+    else:
+        warnings.warn("the lines-and-planes iteration did not converge within %d passes" % max_iterations)
+    return [list(x) for x in XV]
 
 
 def process_data_for_mean(data, direction_type_key):
@@ -6455,6 +7115,185 @@ def check_F(AniSpec):
 
 
 
+#: field directions (declination, inclination in specimen coordinates) of the standard
+#: remanence anisotropy schemes, in the order they are measured
+ANISO_POSITIONS = {
+    6: [(0., 0.), (90., 0.), (0., 90.), (180., 0.), (270., 0.), (0., -90.)],
+    9: [(315., 0.), (225., 0.), (180., 0.), (90., -45.), (270., -45.), (270., 0.),
+        (180., 45.), (180., -45.), (0., -90.)],
+    15: [(315., 0.), (225., 0.), (180., 0.), (135., 0.), (45., 0.), (90., -45.), (270., -45.),
+         (270., 0.), (270., 45.), (90., 45.), (180., 45.), (180., -45.), (0., -90.), (0., -45.),
+         (0., 45.)],
+}
+
+
+def aniso_design(directions):
+    """
+    Design matrix of a remanence anisotropy experiment (ATRM, AARM, AIRM).
+
+    A unit field along the direction of position i gives the moment
+    M_i = chi H_i, with chi the symmetric tensor of elements s1..s6
+    (s11, s22, s33, s12, s23, s13). Each position contributes three rows to the
+    design matrix A, and the least-squares tensor of the measured components K
+    (in the order of the positions) is B K, with B = (A^T A)^-1 A^T.
+
+    Parameters
+    ----------
+    directions : the declination and inclination of the field in each position,
+        in specimen coordinates, as an (n, 2) array; or 6, 9 or 15 for the
+        standard schemes of ANISO_POSITIONS
+
+    Returns
+    -------
+    A : (3n, 6) design matrix
+    B : (6, 3n) least-squares inverse
+    H : (n, 3) unit field vectors
+
+    Raises
+    ------
+    ValueError : with fewer than six positions, or positions that do not
+        determine all six elements (e.g. all in one plane)
+    """
+    if np.ndim(directions) == 0:
+        directions = ANISO_POSITIONS[int(directions)]
+    directions = np.asarray(directions, dtype=float)
+    n = len(directions)
+    if n < 6:
+        raise ValueError('a tensor has six elements: {} field positions cannot determine it'.format(n))
+    H = np.array([dir2cart([dec, inc, 1.]) for dec, inc in directions], dtype=float)
+    A = np.zeros((3 * n, 6))
+    for i, (a, b, c) in enumerate(H):
+        A[3 * i] = [a, 0, 0, b, 0, c]
+        A[3 * i + 1] = [0, b, 0, a, c, 0]
+        A[3 * i + 2] = [0, 0, c, 0, b, a]
+    if np.linalg.matrix_rank(A) < 6:
+        raise ValueError('the field positions do not determine all six tensor elements')
+    B = np.linalg.inv(A.T @ A) @ A.T
+    return A, B, H
+
+
+def fit_aniso_tensor(moments, directions):
+    """
+    Best-fit remanence anisotropy tensor of moments acquired in unit fields.
+
+    The tensor is normalized to a trace of 1, and sigma is the standard
+    deviation of the normalized fit, sqrt(sum of squared residuals / nf) with
+    nf = 3n - 6 (Hext, 1963), the sigma that dohext takes.
+
+    Parameters
+    ----------
+    moments : the Cartesian moment acquired in each position, baseline removed,
+        as an (n, 3) array or the 3n components in order
+    directions : field directions as aniso_design takes them: an (n, 2) array
+        of declination, inclination, or 6, 9 or 15 for a standard scheme
+
+    Returns
+    -------
+    dict with
+        s : the six elements s1..s6, normalized to a trace of 1
+        trace : the trace of the unnormalized tensor, in the units of moments
+        sigma : the standard deviation of the fit (NaN when nf is 0)
+        nf : degrees of freedom, 3n - 6
+        n_positions : n
+
+    Raises
+    ------
+    ValueError : when the number of moments does not match the positions, the
+        positions do not determine the tensor, or the trace is zero
+    """
+    A, B, H = aniso_design(directions)
+    K = np.asarray(moments, dtype=float).reshape(-1)
+    if len(K) != A.shape[0]:
+        raise ValueError('{} moment components for {} field positions'.format(len(K), len(H)))
+    raw = B @ K
+    trace = float(raw[0] + raw[1] + raw[2])
+    if trace == 0:
+        raise ValueError('the fitted tensor has a trace of zero')
+    s = raw / trace
+    nf = 3 * len(H) - 6
+    residual = K / trace - A @ s
+    sigma = float(np.sqrt(np.sum(residual ** 2) / nf)) if nf > 0 else np.nan
+    return {'s': s, 'trace': trace, 'sigma': sigma, 'nf': nf, 'n_positions': len(H)}
+
+
+def aniso_shape_parameters(tau):
+    """
+    Shape parameters of an anisotropy ellipsoid, under their MagIC column names.
+
+    Parameters
+    ----------
+    tau : eigenvalues tau1 >= tau2 >= tau3, on any positive scale (every
+        parameter is a ratio)
+
+    Returns
+    -------
+    dict with
+        aniso_p : P = tau1/tau3
+        aniso_pp : Jelinek's (1981) corrected degree P'
+        aniso_t : Jelinek's shape T, -1 (prolate) to +1 (oblate)
+        aniso_l, aniso_f : lineation L = tau1/tau2 and foliation F = tau2/tau3
+        aniso_ll, aniso_ff : ln L and ln F
+        aniso_fl : F/L
+        aniso_vg : Graham's V in degrees, sin V = sqrt((tau2-tau3)/(tau1-tau3))
+        aniso_perc : 100 (tau1-tau3)/(tau1+tau2+tau3)
+        aniso_total : 100 (tau1-tau3)/mean
+        T and V are NaN for an isotropic tensor.
+
+    Raises
+    ------
+    ValueError : if an eigenvalue is not positive
+    """
+    t1, t2, t3 = (float(t) for t in tau)
+    if min(t1, t2, t3) <= 0:
+        raise ValueError('eigenvalues must be positive to take their ratios, got {}'.format(tau))
+    eta = np.log([t1, t2, t3])
+    L, F = t1 / t2, t2 / t3
+    params = {'aniso_p': t1 / t3,
+              'aniso_pp': float(np.exp(np.sqrt(2 * np.sum((eta - eta.mean()) ** 2)))),
+              'aniso_l': L, 'aniso_f': F, 'aniso_ll': float(np.log(L)), 'aniso_ff': float(np.log(F)),
+              'aniso_fl': F / L,
+              'aniso_perc': 100 * (t1 - t3) / (t1 + t2 + t3),
+              'aniso_total': 100 * (t1 - t3) / ((t1 + t2 + t3) / 3)}
+    if t1 > t3:
+        params['aniso_t'] = float((2 * eta[1] - eta[0] - eta[2]) / (eta[0] - eta[2]))
+        params['aniso_vg'] = float(np.degrees(np.arcsin(np.sqrt((t2 - t3) / (t1 - t3)))))
+    else:
+        params['aniso_t'] = np.nan
+        params['aniso_vg'] = np.nan
+    return params
+
+
+def aniso_correction_factor(s, dec, inc, lab_field_dec=0., lab_field_inc=-90.):
+    """
+    Remanence anisotropy correction of a paleointensity (Selkin et al., 2000).
+
+    The inverse tensor applied to the remanence gives the direction of the
+    ancient field; the intensity is scaled by the ratio of the tensor's response
+    along the laboratory field to its response along that ancient field. The
+    factor does not depend on the scale of the tensor.
+
+    Parameters
+    ----------
+    s : the six tensor elements s1..s6 (s11, s22, s33, s12, s23, s13)
+    dec, inc : direction of the remanence, in the coordinates of the tensor
+    lab_field_dec, lab_field_inc : direction of the laboratory field, in the
+        same coordinates; default along -z (0, -90)
+
+    Returns
+    -------
+    factor : the factor that multiplies the intensity
+    ancient_dec, ancient_inc : direction of the ancient field
+    """
+    s = [float(v) for v in s]
+    chi = np.array([[s[0], s[3], s[5]], [s[3], s[1], s[4]], [s[5], s[4], s[2]]])
+    ancient = np.linalg.solve(chi, dir2cart([dec, inc, 1.]))
+    ancient_dir = cart2dir(ancient)
+    ancient_unit = ancient / ancient_dir[2]
+    lab_unit = dir2cart([lab_field_dec, lab_field_inc, 1.])
+    factor = np.linalg.norm(chi @ lab_unit) / np.linalg.norm(chi @ ancient_unit)
+    return float(factor), float(ancient_dir[0] % 360.), float(ancient_dir[1])
+
+
 def doaniscorr(spec_rec, aniso_rec=None, lab_field_dec=0., lab_field_inc=-90.):
     """
     Correct a specimen's paleointensity direction and intensity for remanence
@@ -6528,16 +7367,7 @@ def doaniscorr(spec_rec, aniso_rec=None, lab_field_dec=0., lab_field_inc=-90.):
         new_dec, new_inc, factor = dec, inc, 1.
         aniso_code = 'DA-AC-NN'
     else:
-        remanence = dir2cart([dec, inc, 1.])
-        ancient = np.dot(chi_inv, remanence)  # unit tensor applied to the NRM gives the field
-        ancient_dir = cart2dir(ancient)
-        ancient_unit = ancient / ancient_dir[2]
-        lab_unit = dir2cart([lab_field_dec, lab_field_inc, 1.])
-        # magnitude of the TRM acquired along each field direction
-        ancient_response = cart2dir(np.dot(chi, ancient_unit))[2]
-        lab_response = cart2dir(np.dot(chi, lab_unit))[2]
-        factor = lab_response / ancient_response
-        new_dec, new_inc = ancient_dir[0] % 360., ancient_dir[1]
+        factor, new_dec, new_inc = aniso_correction_factor(s, dec, inc, lab_field_dec, lab_field_inc)
         aniso_code = 'DA-AC-' + aniso_type
     out['dir_dec'] = new_dec
     out['dir_inc'] = new_inc
@@ -11200,8 +12030,7 @@ def set_priorities(SO_methods, ask):
     """
     # if ask set to 1, then can change priorities
     SO_methods = [meth.strip() for meth in SO_methods]
-    SO_defaults = ['SO-SUN', 'SO-GPS-DIFF', 'SO-SUN-SIGHT', 'SO-SIGHT', 'SO-SIGHT-BS',
-                   'SO-CMD-NORTH', 'SO-MAG', 'SO-SM', 'SO-REC', 'SO-V', 'SO-CORE', 'SO-NO']
+    SO_defaults = list(SO_PRIORITY)
     SO_priorities, prior_list = [], []
     if len(SO_methods) >= 1:
         for l in range(len(SO_defaults)):
