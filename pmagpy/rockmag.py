@@ -6454,13 +6454,18 @@ def plot_chi_T(
 #   Tc (typically by 10-15 degrees C, increasing with applied field).
 # * low-field susceptibility X(T): several mechanisms (para-effect, rotation
 #   against anisotropy, domain-wall motion, superparamagnetism) contribute
-#   near the ordering temperature; the Hopkinson peak marks blocking, not Tc,
-#   and the maximum-curvature and two-tangent constructions lack a rigorous
-#   physical basis (Petrovsky & Kapicka, 2006, doi:10.1029/2006JB004507) --
-#   both are robust, transition-based estimators but lie above the inflection
-#   point. The inverse-susceptibility
-#   (Curie-Weiss) extrapolation yields the paramagnetic Curie temperature
-#   theta, an upper bound on Tc.
+#   near the ordering temperature, and in fine particles the Hopkinson peak
+#   tracks blocking rather than Tc (Fabian et al., 2013). The two-tangent
+#   construction lacks a physical basis on X(T) and lies above the
+#   inflection point (Petrovsky & Kapicka, 2006, doi:10.1029/2006JB004507);
+#   the maximum-curvature estimate coincides with it (Fabian et al., 2013).
+#   Both remain robust, transition-based estimators. A linear interval in
+#   1/chi (Curie-Weiss law) shows that the signal is dominated by a phase
+#   that has passed through its transition, and Petrovsky & Kapicka (2006)
+#   take the onset of that interval as the best approximation of Tc. The
+#   extrapolated intercept theta is model dependent: for ferrimagnets 1/chi
+#   is hyperbolic just above Tc (Neel theory), so a linear fit can
+#   extrapolate below Tc.
 #
 # Systematic inter-method offsets of several to tens of degrees are expected
 # and documented on synthetic titanomagnetites by Lattard et al. (2006,
@@ -6844,11 +6849,18 @@ def curie_inverse_susceptibility(T, chi, fit_range=None, min_points=5,
     straight line is fit to 1/chi within ``fit_range`` and
     ``curie_temp = -intercept/slope`` is returned.
 
-    This is the recommended quantitative approach for low-field
-    susceptibility X(T) curves (Petrovsky & Kapicka, 2006,
-    doi:10.1029/2006JB004507). Two caveats apply: (1) theta is an upper bound
-    on the Curie temperature (theta >= Tc, with the difference depending on
-    the strength of magnetic interactions); (2) the estimate is sensitive to
+    For low-field susceptibility X(T) curves, Petrovsky & Kapicka (2006,
+    doi:10.1029/2006JB004507) recommend testing for a linear Curie-Weiss
+    interval in 1/chi, which shows that the susceptibility is dominated by a
+    phase that has passed through its ordering transition, and take the onset
+    of that interval as the best approximation of Tc. Two caveats apply to
+    theta: (1) it is a model-dependent Weiss temperature and should not
+    generally be equated with Tc. For ferrimagnets, Neel theory gives a
+    hyperbolic 1/chi just above Tc, so a linear fit to the paramagnetic
+    interval can extrapolate below Tc (Petrovsky & Kapicka report 567 C from
+    the linear fit for a synthetic magnetite whose 1/chi data reach zero at
+    570-575 C, and 581 C for a Cr-substituted hematite whose linear interval
+    begins at 590 C); (2) the estimate is sensitive to
     the choice of fitting window — the fit must be restricted to temperatures
     where the signal is fully paramagnetic, above the steep decrease, and
     where the (holder-corrected) susceptibility is still resolved above the
@@ -6856,8 +6868,9 @@ def curie_inverse_susceptibility(T, chi, fit_range=None, min_points=5,
     paramagnetic signal commonly becomes so weak that successive readings
     repeat identical values and 1/chi shows flat plateaus; including
     such quantized points flattens the fitted slope and biases theta low —
-    a theta below an independently estimated Tc (e.g., the inflection point)
-    is a red flag for this. The function detects repeated quantized values in
+    a theta that falls well below independent estimates (e.g., the
+    inflection point), by more than the few degrees expected from
+    hyperbolic curvature, is a red flag for this. The function detects repeated quantized values in
     the fitting window and attaches a warning; use ``min_chi`` or tighten
     ``fit_range`` to exclude resolution-limited points. Report the fitting
     window with the estimate.
@@ -7397,8 +7410,10 @@ _CURIE_METHOD_NOTES = {
         "al., 2013)"
     ),
     "inverse_susceptibility": (
-        "Curie-Weiss extrapolation of 1/chi; yields the paramagnetic Curie "
-        "temperature theta >= Tc (Petrovsky & Kapicka, 2006)"
+        "Curie-Weiss extrapolation of 1/chi; theta is model dependent and "
+        "can fall below Tc for ferrimagnets, whose 1/chi is hyperbolic just "
+        "above Tc; the onset of the linear interval approximates Tc "
+        "(Petrovsky & Kapicka, 2006)"
     ),
     "landau": (
         "fit of the in-field Landau equation of state (Fabian et al., 2013); "
@@ -7675,9 +7690,13 @@ def curie_temperature_estimates(
                 curie_temp = derivative_result["inflection_temp"]
                 params = {"first_derivative_min_temp":
                           derivative_result["first_derivative_min_temp"]}
+                if derivative_kwargs.get("t_range") is not None:
+                    params["t_range"] = tuple(derivative_kwargs["t_range"])
                 method_results[(branch, method)] = derivative_result
             elif method == "max_curvature":
                 curie_temp = derivative_result["max_curvature_temp"]
+                if derivative_kwargs.get("t_range") is not None:
+                    params["t_range"] = tuple(derivative_kwargs["t_range"])
                 method_results[(branch, method)] = derivative_result
             elif method == "two_tangent":
                 r = curie_two_tangent(T, y, **method_kwargs.get("two_tangent", {}))
@@ -8200,9 +8219,14 @@ def add_curie_estimates_to_specimens_table(
     Sets ``critical_temp`` (in Kelvin, per the MagIC data model) and
     ``critical_temp_type`` (controlled vocabulary; 'Curie' by default) for
     the rows whose ``experiments`` column matches ``experiment_name``, and
-    records the estimation method, branch, and uncertainty in the
-    ``description`` column so the processing choice is archived with the
-    result. Updates ``specimens_df`` in place.
+    records the estimation method, branch, uncertainty, and the temperature
+    interval(s) the estimate was computed over in the ``description`` column
+    so the processing choice is archived with the result. The intervals are
+    written in Kelvin, like ``critical_temp``: ``curie_fit_range_K`` for the
+    fitted methods (inverse susceptibility, Landau, Ms^2 extrapolation),
+    ``curie_lower_tangent_range_K`` and ``curie_upper_tangent_range_K`` for
+    the two-tangent method, and ``curie_t_range_K`` for the derivative
+    methods when a ``t_range`` was given. Updates ``specimens_df`` in place.
 
     Parameters
     ----------
@@ -8290,6 +8314,27 @@ def add_curie_estimates_to_specimens_table(
         curie_description["curie_temp_stderr"] = round(
             float(row["curie_temp_stderr"]), 2
         )
+
+    # archive the temperature interval(s) the estimate was computed over,
+    # converted to Kelvin to match critical_temp, since the choice of window
+    # can shift an estimate by far more than its formal uncertainty
+    params = row["params"] if isinstance(row["params"], dict) else {}
+    interval_keys = {
+        "fit_range": "curie_fit_range_K",
+        "lower_range": "curie_lower_tangent_range_K",
+        "upper_range": "curie_upper_tangent_range_K",
+        "t_range": "curie_t_range_K",
+    }
+    for param_key, description_key in interval_keys.items():
+        interval = params.get(param_key)
+        if interval is None:
+            continue
+        interval_K = convert_temperature(
+            np.asarray(interval, dtype=float), row["temp_unit"], "K"
+        )
+        curie_description[description_key] = [
+            round(float(value), 2) for value in interval_K
+        ]
 
     # merge with any existing description without destroying it: a dict
     # literal is updated in place, while free text is preserved and the
@@ -8625,6 +8670,12 @@ def plot_backfield_data(
     """
     Plot backfield data: raw, processed, and coercivity spectrum.
 
+    The processed panel shows the remanence remagnetized by each backfield
+    step, max(M) - M of the shifted curve ('magn_mass_shift'), on a log field
+    axis, so that it rises with field as an IRM acquisition curve does. The
+    'magn_mass_shift' column itself (a decaying curve, which the unmixing
+    functions use with curve_type='backfield') is not changed.
+
     Parameters
     ----------
     experiment : DataFrame
@@ -8666,6 +8717,13 @@ def plot_backfield_data(
     missing = [c for c in req if c not in experiment.columns]
     if missing:
         raise KeyError(f"Missing columns: {missing}")
+
+    # The processed panel: the remanence remagnetized by each step, rising with field like an
+    # IRM acquisition curve. Raw and smoothed are flipped about the same value so they stay together
+    if plot_processed:
+        top = experiment["magn_mass_shift"].max()
+        acquired = top - experiment["magn_mass_shift"]
+        acquired_smooth = top - experiment["smoothed_magn_mass_shift"]
 
     # Prepare spectrum
     if plot_spectrum:
@@ -8738,14 +8796,14 @@ def plot_backfield_data(
             )
             p1.scatter(
                 x_shifted,
-                experiment["magn_mass_shift"],
+                acquired,
                 legend_label="shifted",
                 color=palette[1],
                 size=6,
             )
             p1.line(
                 x_smooth,
-                experiment["smoothed_magn_mass_shift"],
+                acquired_smooth,
                 color=palette[1],
                 legend_label="smoothed",
             )
@@ -8825,14 +8883,14 @@ def plot_backfield_data(
         elif panel == "processed":
             ax.scatter(
                 experiment["log_dc_field"],
-                experiment["magn_mass_shift"],
+                acquired,
                 c="gray",
                 s=10,
                 label="shifted",
             )
             ax.plot(
                 experiment["smoothed_log_dc_field"],
-                experiment["smoothed_magn_mass_shift"],
+                acquired_smooth,
                 c="k",
                 label="smoothed",
             )
@@ -8896,12 +8954,15 @@ def add_Bcr_to_specimens_table(specimens_df, experiment_name, Bcr):
 # ------------------------------------------------------------------------------------------------------------------
 # Toolkit for decomposing remanence curves (backfield demagnetization or IRM
 # acquisition) into coercivity components. Every component is a skew-normal
-# distribution in x = log10(B/mT) parameterized by its integrated area
+# distribution in x = log10(B/mT) parameterized by the remanence it carries
 # ('contribution', in the units of the magnetization data), location, scale
-# ('dp'), and shape ('skew'). With skew = 0 the component reduces exactly to
-# the log-Gaussian of Robertson & France (1994). Because the skew-normal has
-# an analytic CDF (via Owen's T function), the same component model can be
-# fit in two data spaces:
+# ('dp'), and shape ('skew'). A component adds its contribution to an IRM
+# acquisition curve, but reversing its remanence from +m to -m changes a
+# backfield curve by 2m, so backfield components are modeled with twice their
+# contribution (see _remanence_curve_factor). With skew = 0 the component
+# reduces exactly to the log-Gaussian of Robertson & France (1994). Because
+# the skew-normal has an analytic CDF (via Owen's T function), the same
+# component model can be fit in two data spaces:
 #
 #   1. spectrum space -- fitting the coercivity spectrum |dM/dlog10(B)|,
 #      following Kruiver et al. (2001), Egli (2003), and the MAX UnMix
@@ -9141,30 +9202,56 @@ def _unmix_parameters_to_array(parameters):
     return arr
 
 
-def coercivity_spectrum_components(x, parameters):
+def _remanence_curve_factor(curve_type):
+    """
+    Change of a remanence curve per unit of component remanence.
+
+    Acquiring a component's remanence m raises an IRM acquisition curve by
+    m, while reversing it from +m to -m lowers a backfield curve by 2m. The
+    forward models multiply each 'contribution' by this factor, so fitted
+    contributions are component remanences for both curve types.
+    """
+    assert curve_type in ('backfield', 'acquisition'), \
+        "curve_type must be 'backfield' or 'acquisition'"
+    return 2.0 if curve_type == 'backfield' else 1.0
+
+
+def coercivity_spectrum_components(x, parameters, curve_type='backfield'):
     """
     Evaluate each unmixing component in spectrum space (dM/dlog10 B).
+
+    Each component is factor * contribution * pdf, with factor 2 for
+    'backfield' and 1 for 'acquisition' spectra (see
+    coercivity_curve_components), so its area is the curve change the
+    component causes. Earlier PmagPy versions had no curve_type argument
+    and no factor: pass curve_type='acquisition' for parameters fitted to
+    an IRM acquisition spectrum, and halve backfield contributions saved by
+    those versions, which were twice the component remanence.
 
     Parameters
     ----------
     x : array-like
         log10 of field values (mT).
     parameters : pandas.DataFrame or array-like
-        One row per component with columns 'contribution' (area under the
-        component in magnetization units), 'location', 'dp', 'skew'.
+        One row per component with columns 'contribution' (remanence carried
+        by the component, in magnetization units), 'location', 'dp', 'skew'.
+    curve_type : str
+        'backfield' or 'acquisition': the curve the spectrum was derived
+        from.
 
     Returns
     -------
     numpy.ndarray
         Array of shape (n_components, len(x)).
     """
+    factor = _remanence_curve_factor(curve_type)
     arr = _unmix_parameters_to_array(parameters)
     x = np.asarray(x, dtype=float)
-    return np.array([c * skewnormal_pdf(x, loc, dp, skew)
+    return np.array([factor * c * skewnormal_pdf(x, loc, dp, skew)
                      for c, loc, dp, skew in arr])
 
 
-def coercivity_spectrum_model(x, parameters):
+def coercivity_spectrum_model(x, parameters, curve_type='backfield'):
     """
     Evaluate the summed unmixing model in spectrum space.
 
@@ -9174,13 +9261,16 @@ def coercivity_spectrum_model(x, parameters):
         log10 of field values (mT).
     parameters : pandas.DataFrame or array-like
         Component parameters (see coercivity_spectrum_components).
+    curve_type : str
+        'backfield' or 'acquisition'.
 
     Returns
     -------
     numpy.ndarray
         Total model spectrum at x.
     """
-    return coercivity_spectrum_components(x, parameters).sum(axis=0)
+    return coercivity_spectrum_components(x, parameters,
+                                          curve_type).sum(axis=0)
 
 
 def coercivity_curve_components(x, parameters, curve_type='backfield'):
@@ -9189,7 +9279,9 @@ def coercivity_curve_components(x, parameters, curve_type='backfield'):
 
     For 'backfield' curves (processed so that magnetization decays from a
     maximum toward zero with increasing field magnitude) each component is
-    contribution * (1 - CDF); for 'acquisition' curves each component is
+    2 * contribution * (1 - CDF), because reversing the component's
+    remanence from +contribution to -contribution changes the curve by
+    twice that remanence; for 'acquisition' curves each component is
     contribution * CDF.
 
     Parameters
@@ -9206,14 +9298,14 @@ def coercivity_curve_components(x, parameters, curve_type='backfield'):
     numpy.ndarray
         Array of shape (n_components, len(x)).
     """
-    assert curve_type in ('backfield', 'acquisition'), \
-        "curve_type must be 'backfield' or 'acquisition'"
+    factor = _remanence_curve_factor(curve_type)
     arr = _unmix_parameters_to_array(parameters)
     x = np.asarray(x, dtype=float)
     comps = []
     for c, loc, dp, skew in arr:
         cdf = skewnormal_cdf(x, loc, dp, skew)
-        comps.append(c * (1.0 - cdf) if curve_type == 'backfield' else c * cdf)
+        shape = 1.0 - cdf if curve_type == 'backfield' else cdf
+        comps.append(factor * c * shape)
     return np.array(comps)
 
 
@@ -9271,16 +9363,18 @@ def coercivity_spectrum_from_curve(x, magnetization, curve_type='backfield'):
     return x_mid, (-dM if curve_type == 'backfield' else dM)
 
 
-def estimate_coercivity_components(x, spectrum, n_components, smooth_window=None):
+def estimate_coercivity_components(x, spectrum, n_components, smooth_window=None,
+                                   curve_type='backfield'):
     """
     Automatic initial-guess estimation for unmixing components.
 
     The spectrum is interpolated onto a uniform grid, lightly smoothed
     (Savitzky-Golay), and searched for peaks. The n_components most
     prominent peaks seed the component locations; widths at half maximum
-    seed dp; peak heights seed the contributions. If fewer peaks than
-    components are found, the remaining components are placed at evenly
-    spaced quantiles of the cumulative spectrum.
+    seed dp; peak heights seed the contributions (peak areas, halved for a
+    backfield spectrum so that they are component remanences). If fewer
+    peaks than components are found, the remaining components are placed at
+    evenly spaced quantiles of the cumulative spectrum.
 
     Initial choices matter for nonlinear fitting: these automatic estimates
     are a starting point that can (and often should) be refined by the user,
@@ -9297,6 +9391,10 @@ def estimate_coercivity_components(x, spectrum, n_components, smooth_window=None
     smooth_window : int, optional
         Savitzky-Golay window length (grid points). Defaults to ~1/10 of
         the grid (minimum 5).
+    curve_type : str
+        'backfield' or 'acquisition': the curve the spectrum was derived
+        from. Pass 'acquisition' for an IRM acquisition spectrum, or the
+        estimated contributions are halved.
 
     Returns
     -------
@@ -9306,6 +9404,7 @@ def estimate_coercivity_components(x, spectrum, n_components, smooth_window=None
     """
     assert isinstance(n_components, (int, np.integer)) and n_components > 0, \
         'n_components must be a positive integer'
+    factor = _remanence_curve_factor(curve_type)
     x = np.asarray(x, dtype=float)
     y = np.asarray(spectrum, dtype=float)
     order = np.argsort(x)
@@ -9356,7 +9455,8 @@ def estimate_coercivity_components(x, spectrum, n_components, smooth_window=None
             n_missing -= 1
 
     initial = pd.DataFrame({
-        'contribution': [h * dp * _SQRT2PI for h, dp in zip(heights, dps)],
+        'contribution': [h * dp * _SQRT2PI / factor
+                         for h, dp in zip(heights, dps)],
         'location': locations,
         'dp': dps,
         'skew': 0.0,
@@ -9394,7 +9494,10 @@ def _unmix_fit_engine(x, y, initial, method, curve_type='backfield',
         raise ValueError('y data are all zero')
     ys = y / y_scale
 
-    c0 = np.clip(init_arr[:, 0] / y_scale, 1e-6, 20.0)
+    # the contribution bound keeps the modeled curve change within 20 times
+    # the data scale for both curve types
+    c_max = 20.0 / _remanence_curve_factor(curve_type)
+    c0 = np.clip(init_arr[:, 0] / y_scale, 1e-6, c_max)
     loc0 = np.clip(init_arr[:, 1], x.min() - 0.5, x.max() + 0.5)
     dp0 = np.clip(init_arr[:, 2], dp_bounds[0], dp_bounds[1])
     skew0 = np.clip(init_arr[:, 3], skew_bounds[0], skew_bounds[1])
@@ -9403,7 +9506,7 @@ def _unmix_fit_engine(x, y, initial, method, curve_type='backfield',
     p0 = np.concatenate([c0, loc0, dp0])
     lb = np.concatenate([np.zeros(K), np.full(K, x.min() - 0.5),
                          np.full(K, dp_bounds[0])])
-    ub = np.concatenate([np.full(K, 20.0), np.full(K, x.max() + 0.5),
+    ub = np.concatenate([np.full(K, c_max), np.full(K, x.max() + 0.5),
                          np.full(K, dp_bounds[1])])
     if vary_skew:
         p0 = np.concatenate([p0, skew0])
@@ -9426,7 +9529,7 @@ def _unmix_fit_engine(x, y, initial, method, curve_type='backfield',
         c, loc, dp, skew, offset = unpack(p)
         params = np.column_stack([c, loc, dp, skew])
         if method == 'spectrum':
-            return coercivity_spectrum_model(x, params)
+            return coercivity_spectrum_model(x, params, curve_type)
         return coercivity_curve_model(x, params, offset=offset,
                                       curve_type=curve_type)
 
@@ -9483,6 +9586,40 @@ def _unmix_fit_engine(x, y, initial, method, curve_type='backfield',
     }
 
 
+def _measured_remanence(x, y, space, curve_type):
+    """
+    Remanence change spanned by the data: half the drop of a backfield curve
+    (about Mrs when the curve saturates) or the rise of an acquisition curve.
+    For a spectrum (space='spectrum') it is the spectrum area divided by the
+    same factor; the trapezoid over the finite-difference midpoints leaves
+    out half of the first and last field steps, so the fits that start from
+    a measured curve report the value from the curve instead.
+    """
+    x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
+    finite = np.isfinite(x) & np.isfinite(y)
+    order = np.argsort(x[finite])
+    x, y = x[finite][order], y[finite][order]
+    if space == 'curve':
+        change = y[0] - y[-1] if curve_type == 'backfield' else y[-1] - y[0]
+    else:
+        change = trapezoid(y, x)
+    return float(change / _remanence_curve_factor(curve_type))
+
+
+def _remanence_diagnostics(contributions, x, y, method, curve_type):
+    """
+    Compare the summed component remanence with the measured remanence.
+
+    'total_contribution' should be close to 'measured_remanence' (see
+    _measured_remanence) when the components are fully captured within the
+    measured field range.
+    """
+    return {
+        'total_contribution': float(np.sum(contributions)),
+        'measured_remanence': _measured_remanence(x, y, method, curve_type),
+    }
+
+
 def _build_unmix_result(engine, method, curve_type, vary_skew, fit_offset,
                         initial):
     """Assemble the standardized result dictionary from the fit engine output."""
@@ -9515,7 +9652,7 @@ def _build_unmix_result(engine, method, curve_type, vary_skew, fit_offset,
     x, y = engine['x'], engine['y']
     param_arr = params[UNMIX_PARAM_COLUMNS].to_numpy()
     if method == 'spectrum':
-        y_fit = coercivity_spectrum_model(x, param_arr)
+        y_fit = coercivity_spectrum_model(x, param_arr, curve_type)
     else:
         y_fit = coercivity_curve_model(x, param_arr, offset=engine['offset'],
                                        curve_type=curve_type)
@@ -9542,6 +9679,8 @@ def _build_unmix_result(engine, method, curve_type, vary_skew, fit_offset,
         # Jacobian): the se_* fields are NaN for that reason rather than
         # because the fit was degenerate. Normally False.
         'covariance_singular': not engine.get('covariance_ok', True),
+        **_remanence_diagnostics(params['contribution'], x, y, method,
+                                 curve_type),
     }
 
     scipy_result = engine['scipy_result']
@@ -9572,7 +9711,8 @@ def unmix_coercivity_spectrum(x, spectrum, n_components=None,
                               initial_parameters=None,
                               vary_skew=DEFAULT_UNMIX_VARY_SKEW,
                               weights=None, dp_bounds=(0.01, 2.0),
-                              skew_bounds=(-10.0, 10.0)):
+                              skew_bounds=(-10.0, 10.0),
+                              curve_type='backfield'):
     """
     Unmix a coercivity spectrum into skew-normal (log-Gaussian) components.
 
@@ -9607,6 +9747,16 @@ def unmix_coercivity_spectrum(x, spectrum, n_components=None,
         (min, max) bounds on the dp scale parameter in log10 units.
     skew_bounds : tuple
         (min, max) bounds on the skew shape parameter.
+    curve_type : str
+        'backfield' (default) or 'acquisition': the curve the spectrum was
+        derived from. Each fitted 'contribution' is the remanence carried by
+        a component, so a backfield spectrum, whose area is twice the
+        remanence, is modeled with twice each contribution. Earlier
+        versions had no curve_type and fitted every spectrum without the
+        factor; an IRM acquisition spectrum must now be passed with
+        curve_type='acquisition', or its contributions come out halved.
+        Initial contributions saved from earlier backfield fits are twice
+        the remanence and should be halved.
 
     Returns
     -------
@@ -9614,23 +9764,23 @@ def unmix_coercivity_spectrum(x, spectrum, n_components=None,
         Standardized result dictionary with keys including 'params' (a
         DataFrame of fitted parameters, linearized standard errors, and
         derived quantities such as B_mean_mT and proportion), 'y_fit',
-        'residuals', 'stats' (rss, r_squared, aic, bic, ...), 'success',
-        and 'initial_parameters'.
+        'residuals', 'stats' (rss, r_squared, aic, bic, total_contribution,
+        measured_remanence, ...), 'success', and 'initial_parameters'.
     """
     if initial_parameters is None:
         if n_components is None:
             raise ValueError('specify n_components or initial_parameters')
-        initial_parameters = estimate_coercivity_components(x, spectrum,
-                                                            n_components)
+        initial_parameters = estimate_coercivity_components(
+            x, spectrum, n_components, curve_type=curve_type)
     elif (n_components is not None
           and len(initial_parameters) != n_components):
         raise ValueError('n_components does not match the number of rows in '
                          'initial_parameters')
     engine = _unmix_fit_engine(x, spectrum, initial_parameters,
-                               method='spectrum', vary_skew=vary_skew,
-                               weights=weights, dp_bounds=dp_bounds,
-                               skew_bounds=skew_bounds)
-    return _build_unmix_result(engine, 'spectrum', 'backfield', vary_skew,
+                               method='spectrum', curve_type=curve_type,
+                               vary_skew=vary_skew, weights=weights,
+                               dp_bounds=dp_bounds, skew_bounds=skew_bounds)
+    return _build_unmix_result(engine, 'spectrum', curve_type, vary_skew,
                                False, initial_parameters)
 
 
@@ -9652,10 +9802,15 @@ def unmix_backfield_curve(x, magnetization, n_components=None,
     two approaches is a good indication of a robust unmixing model.
 
     For backfield data processed with process_backfield_data, pass
-    x = 'log_dc_field' and magnetization = 'magn_mass_shift'. Note that the
-    shifted backfield curve spans twice the saturation remanence, so each
-    fitted 'contribution' is twice the remanence carried by that component;
-    'proportion' values are unaffected.
+    x = 'log_dc_field' and magnetization = 'magn_mass_shift'. The shifted
+    backfield curve spans twice the saturation remanence, because each
+    component's remanence is reversed from +m to -m, so the backfield model
+    uses twice each contribution. Each fitted 'contribution' is therefore
+    the remanence carried by that component for both backfield and
+    acquisition curves, and stats['total_contribution'] can be compared
+    with stats['measured_remanence'] (about Mrs for a saturated backfield
+    curve). Earlier versions reported backfield contributions of twice the
+    component remanence; 'proportion' values are unaffected.
 
     Parameters
     ----------
@@ -9690,8 +9845,8 @@ def unmix_backfield_curve(x, magnetization, n_components=None,
             raise ValueError('specify n_components or initial_parameters')
         x_mid, spec = coercivity_spectrum_from_curve(x, magnetization,
                                                      curve_type)
-        initial_parameters = estimate_coercivity_components(x_mid, spec,
-                                                            n_components)
+        initial_parameters = estimate_coercivity_components(
+            x_mid, spec, n_components, curve_type=curve_type)
     elif (n_components is not None
           and len(initial_parameters) != n_components):
         raise ValueError('n_components does not match the number of rows in '
@@ -9711,10 +9866,14 @@ def _unmix_method_spectrum(x, magnetization, n_components=None,
     """Registered 'spectrum' method: finite-difference spectrum fit."""
     x_mid, spectrum = coercivity_spectrum_from_curve(x, magnetization,
                                                      curve_type)
-    return unmix_coercivity_spectrum(x_mid, spectrum,
-                                     n_components=n_components,
-                                     initial_parameters=initial_parameters,
-                                     vary_skew=vary_skew, **kwargs)
+    result = unmix_coercivity_spectrum(x_mid, spectrum,
+                                       n_components=n_components,
+                                       initial_parameters=initial_parameters,
+                                       vary_skew=vary_skew,
+                                       curve_type=curve_type, **kwargs)
+    result['stats']['measured_remanence'] = _measured_remanence(
+        x, magnetization, 'curve', curve_type)
+    return result
 
 
 def _unmix_method_curve(x, magnetization, n_components=None,
@@ -9753,9 +9912,10 @@ def _unmix_method_maxunmix(x, magnetization, n_components=None,
     intrinsic to the rockmagpy component model rather than to the resampling:
     skewness follows the Azzalini rather than the Fernandez-Steel (fGarch)
     parameterization, so skew values are not numerically comparable, and
-    components are parameterized by integrated area rather than by peak
-    height. Recovered coercivities, dispersions, and relative contributions
-    are directly comparable to the MAX UnMix web application.
+    components are parameterized by the remanence they carry (the spectrum
+    area, halved for a backfield curve) rather than by peak height.
+    Recovered coercivities, dispersions, and relative contributions are
+    directly comparable to the MAX UnMix web application.
 
     For the more flexible rockmagpy resampling -- case or residual resampling
     of the fitted data, optionally with added measurement noise, and usable
@@ -9776,7 +9936,10 @@ def _unmix_method_maxunmix(x, magnetization, n_components=None,
     result = unmix_coercivity_spectrum(x_mid, spectrum,
                                        n_components=n_components,
                                        initial_parameters=initial_parameters,
-                                       vary_skew=vary_skew, **kwargs)
+                                       vary_skew=vary_skew,
+                                       curve_type=curve_type, **kwargs)
+    result['stats']['measured_remanence'] = _measured_remanence(
+        x, M, 'curve', curve_type)
     if n_boot == 0:
         return result
     best = result['params'][UNMIX_PARAM_COLUMNS].to_numpy()
@@ -9822,7 +9985,7 @@ def _unmix_method_maxunmix(x, magnetization, n_components=None,
                 x_mid_b, spectrum_b, vary_skew=vary_skew,
                 initial_parameters=pd.DataFrame(init,
                                                 columns=UNMIX_PARAM_COLUMNS),
-                **replicate_kwargs)
+                curve_type=curve_type, **replicate_kwargs)
         except (ValueError, RuntimeError):
             continue
         if not fit['success']:
@@ -9831,8 +9994,9 @@ def _unmix_method_maxunmix(x, magnetization, n_components=None,
         for name in tracked:
             samples[name].append(p[name].to_numpy())
         arr = p[UNMIX_PARAM_COLUMNS].to_numpy()
-        total_curves.append(coercivity_spectrum_model(x_grid, arr))
-        comp_curves.append(coercivity_spectrum_components(x_grid, arr))
+        total_curves.append(coercivity_spectrum_model(x_grid, arr, curve_type))
+        comp_curves.append(coercivity_spectrum_components(x_grid, arr,
+                                                          curve_type))
         n_success += 1
 
     if n_success < max(10, n_boot // 10):
@@ -10382,7 +10546,8 @@ def unmixing_bootstrap(result, n_boot=500, resample='cases', proportion=1.0,
             if fits_spectrum:
                 fit = unmix_coercivity_spectrum(xb, yb,
                                                 initial_parameters=best,
-                                                vary_skew=vary_skew)
+                                                vary_skew=vary_skew,
+                                                curve_type=curve_type)
             else:
                 fit = unmix_backfield_curve(xb, yb, initial_parameters=best,
                                             curve_type=curve_type,
@@ -10398,8 +10563,10 @@ def unmixing_bootstrap(result, n_boot=500, resample='cases', proportion=1.0,
             samples[name].append(p[name].to_numpy())
         arr = p[UNMIX_PARAM_COLUMNS].to_numpy()
         if fits_spectrum:
-            total_curves.append(coercivity_spectrum_model(x_grid, arr))
-            comp_curves.append(coercivity_spectrum_components(x_grid, arr))
+            total_curves.append(coercivity_spectrum_model(x_grid, arr,
+                                                          curve_type))
+            comp_curves.append(coercivity_spectrum_components(x_grid, arr,
+                                                              curve_type))
         else:
             total_curves.append(coercivity_curve_model(
                 x_grid, arr, offset=fit['offset'], curve_type=curve_type))
@@ -10502,7 +10669,10 @@ def unmixing_multistart(x, magnetization, method=DEFAULT_UNMIX_METHOD,
     x = np.asarray(x, dtype=float)
     M = np.asarray(magnetization, dtype=float)
     x_mid, spectrum = coercivity_spectrum_from_curve(x, M, curve_type)
-    total_area = np.abs(trapezoid(spectrum, x_mid))
+    # random starts share out the measured remanence (the spectrum area,
+    # halved for a backfield curve) between the components
+    total_remanence = (np.abs(trapezoid(spectrum, x_mid))
+                       / _remanence_curve_factor(curve_type))
     K = n_components
 
     starting_tables = [None]  # None -> automatic estimation inside the method
@@ -10513,7 +10683,7 @@ def unmixing_multistart(x, magnetization, method=DEFAULT_UNMIX_METHOD,
         proportions = rng.dirichlet(np.ones(K))
         skews = rng.uniform(-5, 5, size=K) if vary_skew else np.zeros(K)
         starting_tables.append(pd.DataFrame({
-            'contribution': proportions * total_area,
+            'contribution': proportions * total_remanence,
             'location': locations,
             'dp': dps,
             'skew': skews,
@@ -10813,11 +10983,11 @@ def unmix_coercivity_bayes(x, magnetization, n_components=2,
       a single anomalous measurement into a pair of large spectrum
       residuals.
 
-    The component parameterization (contribution=area, location, dp, skew)
-    is identical in both spaces, so their results are directly comparable.
-    When the two spaces give different components, the component shapes
-    are likely not describing the data well, and the component parameters
-    then depend on the fitting choices.
+    The component parameterization (contribution=component remanence,
+    location, dp, skew) is identical in both spaces, so their results are
+    directly comparable. When the two spaces give different components, the
+    component shapes are likely not describing the data well, and the
+    component parameters then depend on the fitting choices.
 
     Choosing a noise model. The noise is described by `likelihood` and
     `ar1`, and its scale (and rho and nu, when used) are sampled along with
@@ -10877,8 +11047,10 @@ def unmix_coercivity_bayes(x, magnetization, n_components=2,
     and skew. Default priors are weakly informative (mean coercivities
     uniform across the measured field range, equal to the locations for
     symmetric components; dispersions log-uniform on [0.02, 1.0] decades;
-    contributions uniform up to ~3x the data range); mineralogical
-    knowledge can be injected through the priors argument.
+    contributions uniform up to ~3x the data range for an acquisition curve
+    and ~1.5x for a backfield curve, which is the same bound on the modeled
+    curve change); mineralogical knowledge can be injected through the
+    priors argument.
 
     Parameters
     ----------
@@ -10907,7 +11079,9 @@ def unmix_coercivity_bayes(x, magnetization, n_components=2,
         Overrides for the default prior bounds. Recognized keys:
         'mean', 'location', 'dp', 'contribution', 'skew' map to a list
         of (low, high) tuples, one per component (in log10 units for
-        'mean'/'location'/'dp', magnetization units for 'contribution');
+        'mean'/'location'/'dp', component remanence in magnetization units
+        for 'contribution', so backfield contribution bounds written for
+        earlier versions, which were twice the remanence, should be halved);
         'offset' and 'noise' map to a single (low, high) tuple in
         magnetization units ('noise' bounds the innovation scale, sampled
         log-uniformly); 'rho' (default (-0.99, 0.999), uniform) bounds the
@@ -10994,6 +11168,7 @@ def unmix_coercivity_bayes(x, magnetization, n_components=2,
         # the AR(1) residual model needs the data in field order
         order = np.argsort(x, kind='stable')
         x, y = x[order], y[order]
+    measured_remanence = _measured_remanence(x, y, 'curve', curve_type)
     if space == 'spectrum':
         # fit the finite-difference spectrum dM/dlog10(B); there is no
         # baseline offset in derivative space
@@ -11009,16 +11184,17 @@ def unmix_coercivity_bayes(x, magnetization, n_components=2,
     # for the AR(1) residual model on unevenly spaced fields
     gaps = np.diff(x)
     gap_ratio = gaps / np.median(gaps) if ar1 else None
+    factor = _remanence_curve_factor(curve_type)
 
     def _forward(params, offset):
         if space == 'spectrum':
-            return coercivity_spectrum_model(x, params)
+            return coercivity_spectrum_model(x, params, curve_type)
         return coercivity_curve_model(x, params, offset=offset,
                                       curve_type=curve_type)
 
     def _forward_components(grid, params):
         if space == 'spectrum':
-            return coercivity_spectrum_components(grid, params)
+            return coercivity_spectrum_components(grid, params, curve_type)
         return coercivity_curve_components(grid, params, curve_type=curve_type)
 
     # prior bounds (normalized units for contribution/offset/noise)
@@ -11041,7 +11217,7 @@ def unmix_coercivity_bayes(x, magnetization, n_components=2,
     dp_bounds = priors.get('dp', [(0.02, 1.0)] * K)
     contribution_bounds = [(low / y_scale, high / y_scale) for low, high in
                            priors.get('contribution',
-                                      [(0.0, 3.0 * y_scale)] * K)]
+                                      [(0.0, 3.0 * y_scale / factor)] * K)]
     skew_bounds = priors.get('skew', [(-10.0, 10.0)] * K)
     offset_low, offset_high = np.array(
         priors.get('offset', (-0.2 * y_scale, 0.2 * y_scale))) / y_scale
@@ -11251,6 +11427,8 @@ def unmix_coercivity_bayes(x, magnetization, n_components=2,
         'bic': np.nan,
         'logz': float(ns_results.logz[-1]),
         'logzerr': float(ns_results.logzerr[-1]),
+        'total_contribution': float(params['contribution'].sum()),
+        'measured_remanence': measured_remanence,
     }
 
     # posterior model bands from a subset of equally weighted draws
@@ -11318,8 +11496,10 @@ def _unmix_method_bayes(x, magnetization, n_components=None,
                         initial_parameters=None, curve_type='backfield',
                         vary_skew=False, priors=None, **kwargs):
     """
-    Registered 'bayes' method: nested-sampling posterior in measurement
-    space. If initial_parameters are supplied (e.g. from the interactive
+    Registered 'bayes' method: nested-sampling posterior from
+    unmix_coercivity_bayes. The data space is set by the `space` keyword,
+    passed through **kwargs: 'curve' (measurement space, the default) or
+    'spectrum'. If initial_parameters are supplied (e.g. from the interactive
     widget) and no explicit priors are given, per-component location and
     dispersion priors are centered on them.
     """
@@ -12029,17 +12209,20 @@ def plot_coercivity_unmixing(result, show_components=True,
         x_mid, spec = coercivity_spectrum_from_curve(x, y, curve_type)
         ax_spec.scatter(x_mid, spec, c='grey', s=12,
                         label='finite-difference spectrum')
-        ax_spec.plot(x_grid, coercivity_spectrum_model(x_grid, param_arr),
+        ax_spec.plot(x_grid, coercivity_spectrum_model(x_grid, param_arr,
+                                                       curve_type),
                      c='k', label='model')
         if show_components:
-            comps = coercivity_spectrum_components(x_grid, param_arr)
+            comps = coercivity_spectrum_components(x_grid, param_arr,
+                                                   curve_type)
             for i, comp_index in enumerate(params.index):
                 ax_spec.plot(x_grid, comps[i], c=component_colors[i],
                              label=_component_label(comp_index))
         if show_initial:
             init_arr = _unmix_parameters_to_array(
                 result['initial_parameters'])
-            ax_spec.plot(x_grid, coercivity_spectrum_model(x_grid, init_arr),
+            ax_spec.plot(x_grid, coercivity_spectrum_model(x_grid, init_arr,
+                                                           curve_type),
                          c='k', ls=':', alpha=0.6, label='initial model')
         ax_spec.set_ylabel('dM/dlog$_{10}$(B)')
         ax_spec.set_xlabel('field (mT)')
@@ -12058,17 +12241,20 @@ def plot_coercivity_unmixing(result, show_components=True,
                                          curves['components_p2_5'][i],
                                          curves['components_p97_5'][i],
                                          color=component_colors[i], alpha=0.2)
-        ax_spec.plot(x_grid, coercivity_spectrum_model(x_grid, param_arr),
+        ax_spec.plot(x_grid, coercivity_spectrum_model(x_grid, param_arr,
+                                                       curve_type),
                      c='k', label='model')
         if show_components:
-            comps = coercivity_spectrum_components(x_grid, param_arr)
+            comps = coercivity_spectrum_components(x_grid, param_arr,
+                                                   curve_type)
             for i, comp_index in enumerate(params.index):
                 ax_spec.plot(x_grid, comps[i], c=component_colors[i],
                              label=_component_label(comp_index))
         if show_initial:
             init_arr = _unmix_parameters_to_array(
                 result['initial_parameters'])
-            ax_spec.plot(x_grid, coercivity_spectrum_model(x_grid, init_arr),
+            ax_spec.plot(x_grid, coercivity_spectrum_model(x_grid, init_arr,
+                                                           curve_type),
                          c='k', ls=':', alpha=0.6, label='initial model')
         ax_spec.set_ylabel('dM/dlog$_{10}$(B)')
         ax_spec.set_xlabel('field (mT)')
@@ -12322,8 +12508,9 @@ def plot_unmixing_ensemble(result, space='spectrum', n_draws=200, n_grid=300,
         params = np.column_stack([contribution[j], location[j], dp[j],
                                   skew[j]])
         if space == 'spectrum':
-            total = coercivity_spectrum_model(x_grid, params)
-            comps = (coercivity_spectrum_components(x_grid, params)
+            total = coercivity_spectrum_model(x_grid, params, curve_type)
+            comps = (coercivity_spectrum_components(x_grid, params,
+                                                    curve_type)
                      if show_components else None)
         else:
             offset = offset_draws[j] if offset_draws is not None \
@@ -12442,8 +12629,8 @@ def plot_unmixing_multistart(result, max_solutions=6, space='spectrum',
         n_hits = int(solutions['n_hits'].iloc[sol_idx])
         ax.scatter(x_data, y_data, s=8, c='lightgrey', zorder=1)
         if space == 'spectrum':
-            total = coercivity_spectrum_model(x_grid, params)
-            comps = coercivity_spectrum_components(x_grid, params)
+            total = coercivity_spectrum_model(x_grid, params, curve_type)
+            comps = coercivity_spectrum_components(x_grid, params, curve_type)
         else:
             total = coercivity_curve_model(x_grid, params,
                                            offset=fit.get('offset', 0.0),
@@ -12562,10 +12749,14 @@ def coercivity_unmixing_interactive(x, magnetization, n_components=2,
     x = np.asarray(x, dtype=float)
     M = np.asarray(magnetization, dtype=float)
     x_mid, spectrum = coercivity_spectrum_from_curve(x, M, curve_type)
-    total_area = trapezoid(spectrum, x_mid)
+    # remanence measured by the curve: the spectrum area, halved for a
+    # backfield curve, so slider proportions map to component remanences
+    total_remanence = (trapezoid(spectrum, x_mid)
+                       / _remanence_curve_factor(curve_type))
     x_grid = np.linspace(x.min(), x.max(), 300)
 
-    auto = estimate_coercivity_components(x_mid, spectrum, n_components)
+    auto = estimate_coercivity_components(x_mid, spectrum, n_components,
+                                          curve_type=curve_type)
     handle = {'initial_parameters': None, 'result': None}
 
     fig, ax = plt.subplots(figsize=figsize)
@@ -12574,7 +12765,7 @@ def coercivity_unmixing_interactive(x, magnetization, n_components=2,
     sliders = []
     for i in range(n_components):
         peak_mT = 10 ** auto['location'][i]
-        proportion_0 = min(auto['contribution'][i] / total_area, 1.0)
+        proportion_0 = min(auto['contribution'][i] / total_remanence, 1.0)
         column = [
             widgets.FloatLogSlider(value=peak_mT, base=10,
                                    min=x.min(), max=x.max(), step=0.01,
@@ -12604,7 +12795,7 @@ def coercivity_unmixing_interactive(x, magnetization, n_components=2,
         rows = []
         for column in sliders:
             rows.append({
-                'contribution': column[1].value * total_area,
+                'contribution': column[1].value * total_remanence,
                 'location': np.log10(column[0].value),
                 'dp': column[2].value,
                 'skew': column[3].value if vary_skew else 0.0,
@@ -12618,7 +12809,7 @@ def coercivity_unmixing_interactive(x, magnetization, n_components=2,
         ax.scatter(x_mid, spectrum, c='grey', s=10, alpha=0.6,
                    label='coercivity spectrum')
         arr = parameters[UNMIX_PARAM_COLUMNS].to_numpy()
-        comps = coercivity_spectrum_components(x_grid, arr)
+        comps = coercivity_spectrum_components(x_grid, arr, curve_type)
         for i in range(n_components):
             ax.plot(x_grid, comps[i], c=f'C{i}', ls='--', alpha=0.8,
                     label=f'component {i + 1}')
@@ -12626,7 +12817,8 @@ def coercivity_unmixing_interactive(x, magnetization, n_components=2,
                 label='total (manual)')
         if handle['result'] is not None:
             fitted = handle['result']['params'][UNMIX_PARAM_COLUMNS].to_numpy()
-            fitted_comps = coercivity_spectrum_components(x_grid, fitted)
+            fitted_comps = coercivity_spectrum_components(x_grid, fitted,
+                                                          curve_type)
             for i in range(n_components):
                 ax.plot(x_grid, fitted_comps[i], c=f'C{i}')
             ax.plot(x_grid, fitted_comps.sum(axis=0), c='k',
@@ -12645,7 +12837,7 @@ def coercivity_unmixing_interactive(x, magnetization, n_components=2,
                 if method == 'spectrum':
                     handle['result'] = unmix_coercivity_spectrum(
                         x_mid, spectrum, initial_parameters=parameters,
-                        vary_skew=vary_skew)
+                        vary_skew=vary_skew, curve_type=curve_type)
                 else:
                     handle['result'] = unmix_backfield_curve(
                         x, M, initial_parameters=parameters,
@@ -12737,7 +12929,9 @@ def unmix_backfield_experiments(measurements, experiments=None,
     tuple
         (components_df, results) where components_df is a tidy DataFrame
         with one row per experiment and component (parameters, derived
-        coercivities, uncertainties, fit statistics, and Bcr) and results
+        coercivities, uncertainties, fit statistics including the
+        experiment's total_contribution and measured_remanence, and Bcr) and
+        results
         is a dict mapping experiment name -> full result dictionary.
     """
     if method not in UNMIXING_METHODS:
@@ -12832,6 +13026,9 @@ def unmix_backfield_experiments(measurements, experiments=None,
                 'r_squared': stats['r_squared'],
                 'aic': stats['aic'],
                 'bic': stats['bic'],
+                # absent from methods registered without the diagnostic
+                'total_contribution': stats.get('total_contribution', np.nan),
+                'measured_remanence': stats.get('measured_remanence', np.nan),
             }
             row.update(prow.to_dict())
             uncertainty = result.get('bootstrap') or result.get('bayes')
@@ -12860,7 +13057,7 @@ def aggregate_by_class(components, boundaries_mT, class_names=None,
                        coercivity_column='B_mean_mT',
                        proportion_column='proportion',
                        contribution_column='contribution',
-                       curve_factor=2.0, group_column='experiment',
+                       group_column='experiment',
                        passthrough=('specimen', 'Bcr_mT', 'r_squared')):
     """
     Aggregate fitted unmixing components into coercivity classes.
@@ -12896,12 +13093,9 @@ def aggregate_by_class(components, boundaries_mT, class_names=None,
         Column summed to give each class's remanence fraction (default
         'proportion').
     contribution_column : str
-        Column summed (and divided by curve_factor) to give each class's
-        absolute remanence; skipped if the column is absent.
-    curve_factor : float
-        Divisor applied to summed contributions. Use 2 for a shift-corrected
-        backfield curve (which spans twice the saturation remanence) and 1
-        for an IRM acquisition curve.
+        Column summed to give each class's absolute remanence (fitted
+        contributions are component remanences for backfield and IRM
+        acquisition curves alike); skipped if the column is absent.
     group_column : str
         Column identifying each specimen/experiment to aggregate within
         (default 'experiment').
@@ -12941,7 +13135,7 @@ def aggregate_by_class(components, boundaries_mT, class_names=None,
                 group.loc[in_class, proportion_column].sum()
             if has_contribution:
                 row[f'{name}_remanence'] = \
-                    group.loc[in_class, contribution_column].sum() / curve_factor
+                    group.loc[in_class, contribution_column].sum()
         rows.append(row)
     return pd.DataFrame(rows)
 

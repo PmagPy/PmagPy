@@ -85,7 +85,7 @@ import dialogs.demag_dialogs as demag_dialogs
 from dialogs import gui_theme
 import pmagpy.contribution_builder as cb
 from pmagpy.mapping import map_magic
-import help_files.demag_gui_help as dgh
+import dialogs.demag_gui_help as dgh
 
 matplotlib.rc('xtick', labelsize=10)
 matplotlib.rc('ytick', labelsize=10)
@@ -3042,6 +3042,67 @@ class Demag_GUI(wx.Frame):
                     criteria_file_name, self.WD))
             return acceptance_criteria
 
+    def plane_end_direction(self, specimen, fit, coordinate_system):
+        """
+        Direction of the last good step of a plane fit: the end of the
+        demagnetization path along the great circle. pmag.dolnp starts the
+        McFadden and McElhinny (1988) iteration for a mean of planes from the
+        resultant of these directions (end_dec, end_inc), so that the mean is
+        the intersection of the great circles toward which the paths move.
+
+        Parameters
+        ----------
+        specimen : specimen with measurement data in self.Data
+        fit : the plane fit
+        coordinate_system : 'specimen', 'geographic' or 'tilt-corrected' (or
+            DA-DIR, DA-DIR-GEO, DA-DIR-TILT)
+
+        Returns
+        -------
+        (dec, inc) of the step, or None if it cannot be found
+        """
+        if specimen not in self.Data or fit.tmin == '' or fit.tmax == '':
+            return None
+        if coordinate_system in ('geographic', 'DA-DIR-GEO'):
+            block = self.Data[specimen]['zijdblock_geo']
+        elif coordinate_system in ('tilt-corrected', 'DA-DIR-TILT'):
+            block = self.Data[specimen]['zijdblock_tilt']
+        else:
+            block = self.Data[specimen]['zijdblock']
+        if not block:
+            return None
+        beg_pca, end_pca = self.get_indices(fit, fit.tmin, fit.tmax, specimen)
+        if beg_pca is None or end_pca is None:
+            return None
+        for step in reversed(block[beg_pca:end_pca + 1]):
+            if len(step) < 6 or step[5] == 'g':
+                return float(step[1]), float(step[2])
+        return None
+
+    def with_plane_end_directions(self, records):
+        """
+        Copies of MagIC 3 specimen records in which planes (DE-BFP) carry
+        end_dec and end_inc, the direction of the last good step of their fit
+        (see plane_end_direction), for pmag.dolnp.
+        """
+        coordinate_systems = {-1: 'specimen', 0: 'geographic', 100: 'tilt-corrected'}
+        out = []
+        for rec in records:
+            rec = dict(rec)
+            if 'DE-BFP' in str(rec.get('method_codes', '')):
+                fits = [fit for fit in self.pmag_results_data['specimens'].get(rec.get('specimen'), [])
+                        if fit.name == rec.get('dir_comp')]
+                try:
+                    coordinate_system = coordinate_systems.get(int(float(rec.get('dir_tilt_correction'))))
+                except (TypeError, ValueError):
+                    coordinate_system = None
+                if fits and coordinate_system:
+                    end = self.plane_end_direction(rec['specimen'], fits[0], coordinate_system)
+                    if end is not None:
+                        rec['end_dec'], rec['end_inc'] = end
+            out.append(rec)
+        return out
+
     def get_PCA_parameters(self, specimen, fit, tmin, tmax, coordinate_system, calculation_type):
         """
         Uses pmag.domean to preform a line, line-with-origin, line-anchored,
@@ -3249,10 +3310,14 @@ class Demag_GUI(wx.Frame):
                             print(pars)
                             continue
                         # add for calculation
-                        pars_for_mean[fit.name].append({'dec': float(dec), 'inc': float(
-                            inc), 'direction_type': direction_type, 'element_name': element})
-                        pars_for_mean["All"].append({'dec': float(dec), 'inc': float(
-                            inc), 'direction_type': direction_type, 'element_name': element})
+                        rec = {'dec': float(dec), 'inc': float(inc),
+                               'direction_type': direction_type, 'element_name': element}
+                        if direction_type == 'p':
+                            end = self.plane_end_direction(element, fit, dirtype)
+                            if end is not None:
+                                rec['end_dec'], rec['end_inc'] = end
+                        pars_for_mean[fit.name].append(dict(rec))
+                        pars_for_mean["All"].append(dict(rec))
                     except KeyError:
                         print(
                             ("KeyError in calculate_high_level_mean for element: " + str(element)))
@@ -3370,12 +3435,8 @@ class Demag_GUI(wx.Frame):
                 pars_for_mean[fname], 'direction_type')
             if n_planes == 0:
                 continue
-            if n_lines == 0:
-                # set the initial direction arbitrarily
-                V = dir2cart([180., -45., 1.])
-            else:
-                R = np.sqrt(E[0]**2+E[1]**2+E[2]**2)
-                V = [c/R for c in E]  # set initial direction as mean of lines
+            # the mean of the lines or, without lines, the end of the planes' demagnetization paths
+            V = pmag.lnp_start_vector(pars_for_mean[fname], E)
             bfvs_cart = pmag.calculate_best_fit_vectors(L, E, V, n_planes)
             bfvs = [pmag.cart2dir(bfv) for bfv in bfvs_cart]
             plane_fits = []
@@ -4151,7 +4212,8 @@ class Demag_GUI(wx.Frame):
 # now convert back to 2.5  changing only those keys that are necessary for thellier_gui
             meas_con_dict = map_magic.get_thellier_gui_meas_mapping(
                 meas_data3_0, output=2)
-            intensity_col = cb.get_intensity_col(meas_data3_0)
+            # a column without blanks if there is one: a blank is read as intensity 1
+            intensity_col = cb.get_intensity_col(meas_data3_0, require_complete=True)
             if not intensity_col:
                 self.user_warning("Your measurements table must have one of the following columns to run Demag GUI: 'magn_moment', 'magn_volume', 'magn_mass',or 'magn_uncal'")
                 return {}, {}
@@ -5728,7 +5790,7 @@ class Demag_GUI(wx.Frame):
                             x for x in CompDir if 'result_quality' in x and x['result_quality'] == 'g']
                         if len(CompDir) <= 0:
                             continue  # no data for comp
-                        PmagSampRec = pmag.dolnp(CompDir, 'direction_type')
+                        PmagSampRec = pmag.dolnp(self.with_plane_end_directions(CompDir), 'direction_type')
                         for k, v in list(renamelnp_specimens.items()):
                             if k in PmagSampRec:
                                 PmagSampRec[v] = PmagSampRec[k]
@@ -5860,9 +5922,13 @@ class Demag_GUI(wx.Frame):
                                     n_planes = int(float(d.get('dir_n_specimens_planes', 0) or 0))
                                 except (ValueError, TypeError):
                                     n_lines, n_planes = 0, 0
-                                # single-BFP-only sample: dir_dec/dir_inc is the raw pole — keep DE-BFP
+                                # single-BFP-only sample: dir_dec/dir_inc is the raw pole — keep DE-BFP,
+                                # and add the end of its specimen's demagnetization path, which sets
+                                # the polarity of a site mean of planes (pmag.lnp_start_vector)
                                 if n_lines == 0 and n_planes == 1:
-                                    siteD_for_mean.append(d)
+                                    plane = {**d, 'specimen': str(d.get('specimens', '')).split(':')[0],
+                                             'dir_comp': d.get('dir_comp_name')}
+                                    siteD_for_mean.append(self.with_plane_end_directions([plane])[0])
                                 else:
                                     siteD_for_mean.append({**d, 'method_codes': ':'.join(
                                         c for c in d.get('method_codes', '').split(':')
@@ -5870,7 +5936,7 @@ class Demag_GUI(wx.Frame):
                                     )})
                             PmagSiteRec = pmag.dolnp(siteD_for_mean, 'direction_type')  # get an average for this site
                         else:
-                            PmagSiteRec = pmag.dolnp(siteD, 'direction_type')  # get an average for this site
+                            PmagSiteRec = pmag.dolnp(self.with_plane_end_directions(siteD), 'direction_type')  # get an average for this site
                         for k, v in list(renamelnp.items()):
                             if k in PmagSiteRec:
                                 PmagSiteRec[v] = PmagSiteRec[k]
@@ -5988,8 +6054,8 @@ class Demag_GUI(wx.Frame):
                                     dec, inc, a95, lat, lon)  # get the VGP for this site
                                 PmagSiteRec["vgp_lat"] = '%7.1f ' % (plat)
                                 PmagSiteRec["vgp_lon"] = '%7.1f ' % (plong)
-                                PmagSiteRec["vgp_dp"] = '%7.1f ' % (dp)
-                                PmagSiteRec["vgp_dm"] = '%7.1f ' % (dm)
+                                PmagSiteRec["vgp_dp"] = '%7.1f ' % (dp) if np.isfinite(dp) else ''
+                                PmagSiteRec["vgp_dm"] = '%7.1f ' % (dm) if np.isfinite(dm) else ''
 
                                 angle = pmag.angle([0, 0], [0, (90-plat)])
                                 if angle <= 55.:
@@ -6162,8 +6228,8 @@ class Demag_GUI(wx.Frame):
                                         dec, inc, a95, lat, lon)
                                     PolRes["pole_lat"] = '%7.1f ' % (plat)
                                     PolRes["pole_lon"] = '%7.1f ' % (plong)
-                                    PolRes["pole_dp"] = '%7.1f ' % (dp)
-                                    PolRes["pole_dm"] = '%7.1f ' % (dm)
+                                    PolRes["pole_dp"] = '%7.1f ' % (dp) if np.isfinite(dp) else ''
+                                    PolRes["pole_dm"] = '%7.1f ' % (dm) if np.isfinite(dm) else ''
                                     PolRes["pole_alpha95"] = PolRes['dir_alpha95']
                                     PolRes["pole_r"] = PolRes['dir_r']
                                     PolRes["pole_k"] = PolRes['dir_k']

@@ -94,11 +94,11 @@ def main():
     checked_args = extractor.extract_and_check_args(args, dataframe)
     output_dir_path, input_dir_path, user, sample_naming_con, static_15_position_mode, instrument, ascfile, meas_output, aniso_output, spec_outfile, locname, specnum, spec_infile, data_model_num,or_con = extractor.get_vars(['WD', 'ID', 'usr', 'ncn', 'k15', 'ins', 'f', 'F', 'Fa', 'Fsi', 'loc', 'spc', 'fsi', 'DM','or_con'], checked_args)
 
-    convert.sufar4(ascfile, meas_output, aniso_output, spec_infile,
-                   spec_outfile, specnum=specnum, sample_naming_con=sample_naming_con,
+    convert.sufar4(ascfile, meas_output=meas_output, spec_infile=spec_infile,
+                   spec_outfile=spec_outfile, specnum=specnum, sample_naming_con=sample_naming_con,
                    user=user, locname=locname, instrument=instrument,
                    static_15_position_mode=static_15_position_mode, dir_path=output_dir_path,
-                   input_dir_path=input_dir_path, data_model_num=data_model_num,or_con=or_con)
+                   input_dir_path=input_dir_path, or_con=or_con)
 
     # do we need -new flag??
 if __name__ == "__main__":

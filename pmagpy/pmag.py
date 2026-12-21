@@ -1,3 +1,4 @@
+import bisect
 import math
 import os
 import sys
@@ -243,64 +244,134 @@ def find(f, seq):
     return ""
 
 
+#: sample orientation methods in order of preference (set_priorities, sample_orientation)
+SO_PRIORITY = ('SO-SUN', 'SO-GPS-DIFF', 'SO-SUN-SIGHT', 'SO-SIGHT', 'SO-SIGHT-BS',
+               'SO-CMD-NORTH', 'SO-MAG', 'SO-SM', 'SO-REC', 'SO-V', 'SO-CORE', 'SO-NO')
+
+
+def _number(value):
+    """value as a float, NaN when it is blank or not a number"""
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return np.nan
+
+
+def sample_orientation(rows, sample='', data_model=3):
+    """
+    Choose a sample's orientation from its rows of a samples table.
+
+    A samples table may hold several rows for one sample: its field
+    orientation, one row per orientation method, and rows of results (a
+    sample mean direction) that carry the sample's method codes but no
+    azimuth or dip. The numbers decide: only rows that give both azimuth and
+    dip are used, and rows flagged orientation_quality 'b' are skipped. The
+    first such row is used. Method codes only break a tie between such rows:
+    a row whose orientation method ranks higher in SO_PRIORITY (SO-SUN before
+    SO-MAG, ...) is used before the first, and rows that give a different
+    orientation are reported. The bedding is that of the chosen row or,
+    failing that, of the first other row of the sample that gives both
+    bed_dip_direction and bed_dip.
+
+    Parameters
+    ----------
+    rows : list of dicts, the sample's rows
+    sample : sample name, for the warnings
+    data_model : 3 (azimuth, dip, method_codes, orientation_quality) or 2
+        (sample_azimuth, sample_dip, magic_method_codes,
+        sample_orientation_flag, sample_bed_dip_direction, sample_bed_dip)
+
+    Returns
+    -------
+    dict with azimuth, dip, bed_dip_direction and bed_dip (NaN where not
+    given), method_codes (the SO- codes of the chosen row), row (the chosen
+    row, or None when no row gives an azimuth and dip) and warnings (a list
+    of messages about rows that disagree)
+    """
+    if data_model == 3:
+        az_key, dip_key, meth_key, or_key = 'azimuth', 'dip', 'method_codes', 'orientation_quality'
+        bed_dir_key, bed_dip_key = 'bed_dip_direction', 'bed_dip'
+    else:
+        az_key, dip_key, meth_key, or_key = 'sample_azimuth', 'sample_dip', 'magic_method_codes', 'sample_orientation_flag'
+        bed_dir_key, bed_dip_key = 'sample_bed_dip_direction', 'sample_bed_dip'
+    rows = [row for row in rows if str(row.get(or_key, '')).strip() != 'b']
+    result = {'azimuth': np.nan, 'dip': np.nan, 'bed_dip_direction': np.nan, 'bed_dip': np.nan,
+              'method_codes': [], 'row': None, 'warnings': []}
+    candidates = []
+    for position, row in enumerate(rows):
+        azimuth, dip = _number(row.get(az_key)), _number(row.get(dip_key))
+        if np.isnan(azimuth) or np.isnan(dip):
+            continue
+        codes = [code.strip() for code in str(row.get(meth_key, '') or '').split(':')]
+        so_codes = [code for code in codes if code.startswith('SO-')]
+        ranks = [SO_PRIORITY.index(code) for code in so_codes if code in SO_PRIORITY]
+        candidates.append((min(ranks) if ranks else len(SO_PRIORITY), position, row, so_codes, azimuth, dip))
+    chosen = None
+    if candidates:
+        candidates.sort(key=lambda candidate: (candidate[0], candidate[1]))
+        _, _, chosen, codes, azimuth, dip = candidates[0]
+        result.update(azimuth=azimuth, dip=dip, method_codes=codes, row=chosen)
+        others = {(round(c[4], 1), round(c[5], 1)) for c in candidates} - {(round(azimuth, 1), round(dip, 1))}
+        if others:
+            result['warnings'].append('sample {}: {} orientation rows disagree; azimuth/dip {:g}/{:g} ({}) was used'.format(
+                sample, len(candidates), azimuth, dip, ':'.join(codes) or 'no SO- method'))
+    bed_rows = ([chosen] if chosen is not None else []) + [row for row in rows if row is not chosen]
+    beddings = [(_number(row.get(bed_dir_key)), _number(row.get(bed_dip_key))) for row in bed_rows]
+    beddings = [b for b in beddings if not (np.isnan(b[0]) or np.isnan(b[1]))]
+    if beddings:
+        result['bed_dip_direction'], result['bed_dip'] = beddings[0]
+        if len({(round(d, 1), round(b, 1)) for d, b in beddings}) > 1:
+            result['warnings'].append('sample {}: its rows give different bedding; dip direction/dip {:g}/{:g} was used'.format(
+                sample, beddings[0][0], beddings[0][1]))
+    return result
+
+
 def get_orient(samp_data, er_sample_name, **kwargs):
     """
-    Returns orientation and orientation method of input sample (er_sample_name). 
-    
-    Parameters 
+    Returns orientation and orientation method of input sample (er_sample_name).
+
+    The orientation is chosen by sample_orientation: from the sample's rows
+    that give an azimuth and dip, by orientation method (SO_PRIORITY), with
+    the bedding of another row of the sample where the chosen row has none.
+
+    Parameters
     ----------
     samp_data : PmagPy list of dicts or pandas DataFrame
     er_sample_name : string for the sample name
-        
+    data_model : 3 for MagIC 3 column names (keyword; default data model 2)
+
     Returns
     -------
-    Orientation data and corresponding orientation method of specified sample (er_sample_name).
+    orient : the chosen row of the sample (a copy), with its bedding filled in
+        from another row where it has none; without an oriented row, the
+        sample's first row (not flagged bad), or a blank record
+    az_type : the highest-ranked orientation method (SO_PRIORITY) of the chosen
+        row, or 'SO-NO' when it has none
     """
     if isinstance(samp_data, pd.DataFrame):
         samp_data = (samp_data.T.apply(dict))
-    # set orientation priorities
-    EX = ["SO-ASC", "SO-POM"]
-    samp_key, az_key, dip_key = 'er_sample_name', 'sample_azimuth', 'sample_dip'
-    disc_key, or_key, meth_key = 'sample_description', 'sample_orientation_flag',\
-        'magic_method_codes'
-    if 'data_model' in list(kwargs.keys()) and kwargs['data_model'] == 3:
-        samp_key, az_key, dip_key = 'sample', 'azimuth', 'dip'
-        disc_key, or_key, meth_key = 'description', 'orientation_quality',\
-            'method_codes'
-    orient = {samp_key: er_sample_name, az_key: "",
-              dip_key: "", disc_key: ""}
-    # get all the orientation data for this sample
-    orients = get_dictitem(samp_data, samp_key, er_sample_name, 'T')
-    if len(orients) > 0 and or_key in list(orients[0].keys()):
-        # exclude all samples with bad orientation flag
-        orients = get_dictitem(orients, or_key, 'b', 'F')
-    if len(orients) > 0:
-        orient = orients[0]  # re-initialize to first one
-    methods = get_dictitem(orients, meth_key, 'SO-', 'has')
-    # get a list of all orientation methods for this sample
-    methods = get_dictkey(methods, meth_key, '')
-    SO_methods = []
-    for methcode in methods:
-        meths = methcode.split(":")
-        for meth in meths:
-            if (meth.strip() not in EX) and meth.startswith('SO-'):
-                SO_methods.append(meth.strip())
-    # find top priority orientation method
-    if len(SO_methods) == 0:
-        print("no orientation data for sample ", er_sample_name)
-        # preserve meta-data anyway even though orientation is bad
-# get all the orientation data for this sample
-        orig_data = get_dictitem(samp_data, samp_key, er_sample_name, 'T')
-        if len(orig_data) > 0:
-            orig_data = orig_data[0]
-        else:
-            orig_data = []
-        az_type = "SO-NO"
+    data_model = 3 if kwargs.get('data_model') == 3 else 2
+    if data_model == 3:
+        samp_key, az_key, dip_key, disc_key = 'sample', 'azimuth', 'dip', 'description'
+        bed_dir_key, bed_dip_key, or_key = 'bed_dip_direction', 'bed_dip', 'orientation_quality'
     else:
-        SO_priorities = set_priorities(SO_methods, 0)
-        az_type = SO_methods[SO_methods.index(SO_priorities[0])]
-        orient = get_dictitem(orients, meth_key, az_type, 'has')[
-            0]  # re-initialize to best one
+        samp_key, az_key, dip_key, disc_key = 'er_sample_name', 'sample_azimuth', 'sample_dip', 'sample_description'
+        bed_dir_key, bed_dip_key, or_key = 'sample_bed_dip_direction', 'sample_bed_dip', 'sample_orientation_flag'
+    rows = get_dictitem(samp_data, samp_key, er_sample_name, 'T')
+    choice = sample_orientation(rows, er_sample_name, data_model)
+    for warning in choice['warnings']:
+        print('-W- ' + warning)
+    if choice['row'] is None:
+        print("no orientation data for sample ", er_sample_name)
+        usable = [row for row in rows if str(row.get(or_key, '')).strip() != 'b']
+        orient = dict(usable[0]) if usable else {samp_key: er_sample_name, az_key: "", dip_key: "", disc_key: ""}
+        return orient, "SO-NO"
+    orient = dict(choice['row'])
+    if not np.isnan(choice['bed_dip']):
+        orient[bed_dir_key], orient[bed_dip_key] = choice['bed_dip_direction'], choice['bed_dip']
+    codes = choice['method_codes']
+    ranked = [code for code in SO_PRIORITY if code in codes]
+    az_type = ranked[0] if ranked else 'SO-NO'
     return orient, az_type
 
 
@@ -1175,6 +1246,167 @@ def grade(PmagRec, ACCEPT, type, data_model=2.5):
     return kill
 
 
+#: the columns of a MagIC 3 criteria table, the four required ones first
+CRITERIA_COLUMNS = ('criterion', 'table_column', 'criterion_operation', 'criterion_value', 'description', 'citations')
+#: the tables a MagIC 3 criterion may judge (its table_column is "<table>.<column>")
+CRITERIA_TABLES = ('specimens', 'samples', 'sites', 'locations', 'measurements')
+
+
+def default_criteria_table():
+    """
+    PmagPy's default acceptance criteria as a MagIC 3 criteria table.
+
+    The values are those of default_criteria (the -dcr defaults of the
+    command-line programs and Pmag GUI), written in the data model 3
+    vocabulary of the data model's criteria_map. Directional criteria are
+    named DE-SPEC, DE-SAMP and DE-SITE and intensity criteria IE-SPEC and
+    IE-SITE, as PmagPy's programs name them. Superseded for data model 3:
+    default_criteria and grade, which work on data model 2 records.
+
+    Returns
+    -------
+    pandas.DataFrame with the columns of CRITERIA_COLUMNS
+    """
+    rows = [
+        ("DE-SPEC", "specimens.dir_mad_free", "<=", "5", "Criteria for selection of specimen direction"),
+        ("DE-SAMP", "samples.dir_alpha95", "<=", "5", "Criteria for selection of sample direction"),
+        ("DE-SITE", "sites.dir_n_samples", ">=", "5", "Criteria for selection of site direction"),
+        ("DE-SITE", "sites.dir_n_specimens_lines", ">=", "4", "Criteria for selection of site direction"),
+        ("DE-SITE", "sites.dir_k", ">=", "50", "Criteria for selection of site direction"),
+        ("IE-SPEC", "specimens.int_n_measurements", ">=", "4", "Criteria for selection of specimen intensity"),
+        ("IE-SPEC", "specimens.int_n_ptrm", ">=", "2", "Criteria for selection of specimen intensity"),
+        ("IE-SPEC", "specimens.int_drats", "<=", "20", "Criteria for selection of specimen intensity"),
+        ("IE-SPEC", "specimens.int_b_beta", "<=", "0.1", "Criteria for selection of specimen intensity"),
+        ("IE-SPEC", "specimens.int_maxdev", "<=", "15", "Criteria for selection of specimen intensity"),
+        ("IE-SPEC", "specimens.int_fvds", ">=", "0.7", "Criteria for selection of specimen intensity"),
+        ("IE-SPEC", "specimens.int_q", ">=", "1.0", "Criteria for selection of specimen intensity"),
+        ("IE-SPEC", "specimens.int_dang", "<=", "10", "Criteria for selection of specimen intensity"),
+        ("IE-SPEC", "specimens.int_mad_free", "<=", "10", "Criteria for selection of specimen intensity"),
+        ("IE-SITE", "sites.int_n_samples", ">=", "2", "Criteria for selection of site intensity"),
+        ("IE-SITE", "sites.int_abs_sigma", "<=", "5e-6", "Criteria for selection of site intensity"),
+        ("IE-SITE", "sites.int_abs_sigma_perc", "<=", "15", "Criteria for selection of site intensity"),
+    ]
+    table = pd.DataFrame(rows, columns=list(CRITERIA_COLUMNS[:5]))
+    table["citations"] = "This study"
+    return table
+
+
+def split_table_column(table_column):
+    """
+    Split a criterion's table_column into its table and column.
+
+    A table written in the singular ("site.dir_polarity", as older files have
+    it) is taken as the plural it means, and the slip is reported.
+
+    Parameters
+    ----------
+    table_column : "<table>.<column>", e.g. "specimens.dir_mad_free"
+
+    Returns
+    -------
+    (table, column, problem): problem is "" when table_column is well formed,
+    otherwise a description of what is wrong
+    """
+    text = str(table_column).strip()
+    if "." not in text:
+        return "", "", "'{}' is not written as table.column".format(text)
+    table, column = text.split(".", 1)
+    if table in CRITERIA_TABLES:
+        return table, column, ""
+    if table + "s" in CRITERIA_TABLES:
+        return table + "s", column, "the table is '{}', not '{}'".format(table + "s", table)
+    return table, column, "no MagIC table '{}'".format(table)
+
+
+def criterion_mask(values, operation, value):
+    """
+    Which cells of a column satisfy one MagIC 3 criterion, "<operation> <value>".
+
+    Blank cells never pass: a record without the statistic fails the
+    criterion, as grade has always ruled, but blanks are reported apart so a
+    caller can tell "not computed" from "rejected". The operations <, <=, >
+    and >= compare numbers; = (or equals) compares numbers when both sides
+    are numbers and the text otherwise; begins with, ends with, contains and
+    does not contain work on the cell as written.
+
+    Parameters
+    ----------
+    values : pandas.Series, the column judged (numbers or text)
+    operation : the criterion_operation
+    value : the criterion_value
+
+    Returns
+    -------
+    (passing, blank, problem): two boolean Series on the index of values, and
+    a description of why the criterion cannot be evaluated ("" when it can;
+    then nothing passes)
+    """
+    text = values.fillna("").astype(str).str.strip()
+    blank = text == ""
+    value = str(value).strip()
+    op = str(operation).strip()
+    none = pd.Series(False, index=values.index)
+    if op in ("<", "<=", ">", ">="):
+        threshold = pd.to_numeric(pd.Series([value]), errors="coerce").iloc[0]
+        if pd.isna(threshold):
+            return none, blank, "'{}' is not a number to compare with {}".format(value, op)
+        numbers = pd.to_numeric(text, errors="coerce")
+        passing = {"<": numbers < threshold, "<=": numbers <= threshold,
+                   ">": numbers > threshold, ">=": numbers >= threshold}[op]
+        return passing.fillna(False).astype(bool), blank, ""
+    if op in ("=", "equals"):
+        threshold = pd.to_numeric(pd.Series([value]), errors="coerce").iloc[0]
+        numbers = pd.to_numeric(text, errors="coerce")
+        passing = (numbers == threshold) | (text == value) if not pd.isna(threshold) else text == value
+        return passing.fillna(False).astype(bool) & ~blank, blank, ""
+    if op == "begins with":
+        return text.str.startswith(value) & ~blank, blank, ""
+    if op == "ends with":
+        return text.str.endswith(value) & ~blank, blank, ""
+    if op == "contains":
+        return text.str.contains(value, regex=False) & ~blank, blank, ""
+    if op == "does not contain":
+        return ~text.str.contains(value, regex=False) & ~blank, blank, ""
+    return none, blank, "'{}' is not a criterion operation the data model knows".format(op)
+
+
+def rows_passing_criteria(table_df, criteria, table, criterion=None, blank_fails=True):
+    """
+    The rows of a MagIC 3 table that satisfy every criterion aimed at it.
+
+    Parameters
+    ----------
+    table_df : pandas.DataFrame, a MagIC 3 table (specimens, samples, sites,
+        locations or measurements)
+    criteria : pandas.DataFrame, a MagIC 3 criteria table (CRITERIA_COLUMNS)
+    table : which table table_df is, e.g. "specimens"
+    criterion : judge by the rows of this criterion name only (e.g. "DE-SPEC");
+        None (default) applies every criterion that names the table
+    blank_fails : if True (default), a row without a value in a judged column
+        fails that criterion, as grade rules; if False such a row passes it,
+        so a criterion applies only where the statistic exists
+
+    Returns
+    -------
+    boolean pandas.Series on the index of table_df. With no applicable
+    criterion every row passes. A criterion naming a column the table lacks
+    counts as a blank cell in every row; a criterion that cannot be evaluated
+    (an unknown operation, a threshold that is not a number) passes no row.
+    """
+    ok = pd.Series(True, index=table_df.index)
+    criteria = criteria.fillna("").astype(str)
+    for _, row in criteria.iterrows():
+        if criterion is not None and row.get("criterion", "").strip() != criterion:
+            continue
+        judged_table, column, _ = split_table_column(row.get("table_column", ""))
+        if judged_table != table or not column:
+            continue
+        values = table_df[column] if column in table_df.columns else pd.Series("", index=table_df.index)
+        passing, blank, _ = criterion_mask(values, row.get("criterion_operation", ""), row.get("criterion_value", ""))
+        ok &= passing if blank_fails else passing | blank
+    return ok
+
+
 def flip(di_block, combine=False):
     """
     Determines 'normal' direction along the principle eigenvector, then flips 
@@ -1212,6 +1444,231 @@ def flip(di_block, combine=False):
         return D1, D2
 
 
+def lat_from_pole(ref_loc_lon, ref_loc_lat, pole_plon, pole_plat):
+    """
+    Paleolatitude of a location from a paleomagnetic pole: 90 degrees minus
+    the angle between the location and the pole.
+
+    Parameters
+    ----------
+    ref_loc_lon, ref_loc_lat : longitude and latitude of the location in degrees
+    pole_plon, pole_plat : longitude and latitude of the pole in degrees
+
+    Returns
+    -------
+    paleolatitude of the location in degrees
+
+    Examples
+    --------
+    >>> pmag.lat_from_pole(45, 30, 0, 90)
+    30.0
+    """
+    return float(90 - angle((pole_plon, pole_plat), (ref_loc_lon, ref_loc_lat))[0])
+
+
+def antipode(dec, inc):
+    """
+    The antipode of a direction (or of a pole, as longitude and latitude).
+
+    Parameters
+    ----------
+    dec, inc : declination and inclination in degrees, numbers or arrays
+
+    Returns
+    -------
+    dec, inc of the antipode: (dec + 180) modulo 360 and -inc
+
+    Examples
+    --------
+    >>> pmag.antipode(10., 20.)
+    (190.0, -20.0)
+    """
+    dec, inc = np.asarray(dec, dtype=float), np.asarray(inc, dtype=float)
+    anti_dec, anti_inc = (dec + 180.) % 360., -inc
+    if anti_dec.ndim == 0:
+        return float(anti_dec), float(anti_inc)
+    return anti_dec, anti_inc
+
+
+def ellipse_points(pars, lower=True, npts=201):
+    """
+    Points on a confidence ellipse about a direction (as pmagplotlib.plot_ell
+    draws it).
+
+    Parameters
+    ----------
+    pars : [Pdec, Pinc, beta, Bdec, Binc, gamma, Gdec, Ginc]: the direction at
+        the centre, the semi-angle beta and the direction of one axis, and the
+        semi-angle gamma and the direction of the other, in degrees. An
+        ellipse with a semi-angle above 90 degrees is drawn about the antipode
+        with the supplements of its semi-angles.
+    lower : if True (default), the centre and axes are taken in the lower
+        hemisphere
+    npts : number of points around the ellipse
+
+    Returns
+    -------
+    list of [dec, inc] of the points; inc is negative where the ellipse
+    crosses into the upper hemisphere
+
+    Examples
+    --------
+    An ellipse with equal semi-angles is a small circle:
+    >>> points = pmag.ellipse_points([30, 40, 10, 120, 0, 10, 30, -50])
+    >>> round(pmag.angle([30, 40], points[0])[0], 6)
+    10.0
+    """
+    Pdec, Pinc, beta, Bdec, Binc, gamma, Gdec, Ginc = (float(p) for p in pars[:8])
+    if beta > 90. or gamma > 90:
+        beta, gamma = 180. - beta, 180. - gamma
+        Pdec, Pinc = Pdec - 180., -Pinc
+    columns = []
+    for dec, inc in ((Bdec, Binc), (Gdec, Ginc), (Pdec, Pinc)):
+        x = np.asarray(dir2cart((dec, inc, 1.0)), dtype=float).ravel()
+        if lower and x[2] < 0:
+            x = -x
+        columns.append(x)
+    t = np.column_stack(columns)
+    psi = np.linspace(0., 2. * np.pi, npts)
+    v = np.column_stack([np.sin(np.radians(beta)) * np.cos(psi), np.sin(np.radians(gamma)) * np.sin(psi)])
+    v = np.column_stack([v, np.sqrt(np.clip(1. - v[:, 0]**2 - v[:, 1]**2, 0., None))])
+    points = np.asarray(cart2dir(v @ t.T), dtype=float).reshape(-1, 3)
+    return [[dec, inc] for dec, inc in points[:, :2].tolist()]
+
+
+def _lon_convention(lons):
+    """Map longitudes in 0-360 back to the convention of ``lons``: 0-360 when
+    any exceeds 180, -180-180 when any is negative, else as they are."""
+    lons = np.asarray(lons, dtype=float)
+    if (lons > 180.).any():
+        return lambda x: float(x % 360.)
+    if (lons < 0.).any():
+        return lambda x: float((x + 180.) % 360. - 180.)
+    return lambda x: float(x)
+
+
+def lon_bounds(lons):
+    """
+    The western and eastern bounds of the smallest arc of longitude that
+    contains all the given longitudes, as a location's lon_w and lon_e.
+
+    The arc is the circle less the largest gap between neighbouring
+    longitudes, so that sites on either side of 180 (or of 0) degrees give a
+    narrow arc rather than one spanning the globe. The bounds are given in the
+    convention of the input (0 to 360 when any longitude exceeds 180, -180 to
+    180 when any is negative). Where the arc crosses the edge of that
+    convention, lon_w is greater than lon_e: the arc runs east from lon_w
+    across the edge to lon_e.
+
+    Parameters
+    ----------
+    lons : longitudes in degrees (NaN are ignored)
+
+    Returns
+    -------
+    lon_w, lon_e : floats, or (nan, nan) without any longitude
+
+    Examples
+    --------
+    >>> pmag.lon_bounds([0, 100, 200])
+    (0.0, 200.0)
+    >>> pmag.lon_bounds([-179, 179])
+    (179.0, -179.0)
+    """
+    lons = np.asarray(lons, dtype=float).ravel()
+    lons = lons[np.isfinite(lons)]
+    if not len(lons):
+        return np.nan, np.nan
+    convention = _lon_convention(lons)
+    circle = np.sort(lons % 360.)
+    gaps = np.diff(np.concatenate([circle, [circle[0] + 360.]]))
+    largest = int(np.argmax(gaps))
+    west, east = circle[(largest + 1) % len(circle)], circle[largest]
+    return convention(west), convention(east)
+
+
+def mean_position(lats, lons):
+    """
+    The mean of geographic positions: the position of their mean unit vector
+    (the direction of a Fisher mean), not the average of their latitudes and
+    longitudes, which fails across 180 degrees or a change of convention
+    (-91.7 and 268.3 are the same meridian).
+
+    Parameters
+    ----------
+    lats, lons : latitudes and longitudes in degrees
+
+    Returns
+    -------
+    lat, lon : floats; the longitude in the convention of the input (0 to 360
+        when any exceeds 180, -180 to 180 when any is negative)
+
+    Examples
+    --------
+    >>> pmag.mean_position([10, 20], [179, -179])
+    (15.03..., 180.0)
+    """
+    lats = np.asarray(lats, dtype=float).ravel()
+    lons = np.asarray(lons, dtype=float).ravel()
+    keep = np.isfinite(lats) & np.isfinite(lons)
+    if not keep.any():
+        return np.nan, np.nan
+    lats, lons = lats[keep], lons[keep]
+    if len(lats) == 1:
+        return float(lats[0]), float(lons[0])
+    mean = fisher_mean(np.column_stack([lons, lats]).tolist())
+    return float(mean['inc']), _lon_convention(lons)(mean['dec'])
+
+
+def age_span(age=(), age_sigma=(), age_low=(), age_high=(), age_unit=()):
+    """
+    The age range spanned by a set of dated units (the sites of a location,
+    say): from the smallest of their age_low, age and age - age_sigma to the
+    largest of their age_high, age and age + age_sigma.
+
+    Ages are not converted between units: units that differ give no span,
+    and nor do units given for some dated units and not for others.
+
+    Parameters
+    ----------
+    age, age_sigma, age_low, age_high : sequences of numbers (or text that
+        reads as numbers; blanks and NaN are ignored), one per unit, of equal
+        length where given
+    age_unit : sequence of the units' age_unit (blank where not given)
+
+    Returns
+    -------
+    span : dict with age_low, age_high and, where the units give one,
+        age_unit; empty without any age
+    problem : '' or why there is no span (the units differ)
+
+    Examples
+    --------
+    >>> pmag.age_span(age=[100, 300], age_sigma=[10, 20], age_unit=['Ma', 'Ma'])
+    ({'age_low': 90.0, 'age_high': 320.0, 'age_unit': 'Ma'}, '')
+    """
+    columns = [pd.to_numeric(pd.Series(list(values), dtype=object), errors='coerce')
+               for values in (age, age_sigma, age_low, age_high)]
+    n = max(len(c) for c in columns)
+    age, sigma, low, high = (c.reindex(range(n)) for c in columns)
+    unit = pd.Series(list(age_unit), dtype=object).reindex(range(n))
+    unit = unit.where(unit.notna(), '').astype(str).str.strip().replace('nan', '')
+    dated = (age.notna() | low.notna() | high.notna()).to_numpy()
+    units = set(unit[dated & (unit != '').to_numpy()])
+    if len(units) > 1:
+        return {}, 'the ages are in more than one unit: {}'.format(', '.join(sorted(units)))
+    if units and (dated & (unit == '').to_numpy()).any():
+        return {}, 'some ages are in {} and others have no age_unit'.format(units.pop())
+    lows = pd.concat([low, age, age - sigma.fillna(0)]).dropna()
+    highs = pd.concat([high, age, age + sigma.fillna(0)]).dropna()
+    if not len(lows) or not len(highs):
+        return {}, ''
+    span = {'age_low': float(lows.min()), 'age_high': float(highs.max())}
+    if units:
+        span['age_unit'] = units.pop()
+    return span, ''
+
+
 def dia_vgp(*args):  # new function interface by J.Holmes, SIO, 6/1/2011
     """
     Converts directional data (declination, inclination, alpha95) at a given
@@ -1237,6 +1694,9 @@ def dia_vgp(*args):  # new function interface by J.Holmes, SIO, 6/1/2011
     --------
     >>> pmag.dia_vgp(4, 41, 0, 33, -117)
     (41.68629415047637, 79.86259998889103, 0.0, 0.0)
+
+    dp and dm approximate the confidence oval of the pole only for small
+    alpha95: they are NaN where alpha95 is 90 degrees or more, or not a number.
     """
     # test whether arguments are one 2-D list or 5 floats
     if len(args) == 1:  # args comes in as a tuple of multi-dim lists.
@@ -1310,6 +1770,9 @@ def dia_vgp(*args):  # new function interface by J.Holmes, SIO, 6/1/2011
 
     dm = np.rad2deg(a95 * (np.sin(p) / np.cos(dip)))
     dp = np.rad2deg(a95 * ((1 + 3 * (np.cos(p)**2)) / 2))
+    undefined = ~(np.asarray(a95s, dtype=float) < 90.)
+    dm = np.where(undefined, np.nan, dm)
+    dp = np.where(undefined, np.nan, dp)
     plat = np.rad2deg(plat)
     plong = np.rad2deg(plong)
     return plong.tolist(), plat.tolist(), dp.tolist(), dm.tolist()
@@ -1449,10 +1912,18 @@ def vspec_magic(data):
 def vspec_magic3(data):
     """
     Takes average vector of replicate measurements.
+
+    Consecutive records with the same treatment are averaged into the last of
+    them. The direction is that of the vector mean weighted by magn_moment or,
+    without moments, by magn_volume or magn_mass; each of the three columns gets
+    the length of its own vector mean, so that moment, volume and mass
+    normalized values of a record stay in proportion. A column that is blank in
+    some of the averaged records is left blank.
     """
-    vdata, Dirdata, step_meth = [], [], ""
+    vdata, step_meth = [], ""
     if len(data) == 0:
         return vdata
+    intensity_cols = ["magn_moment", "magn_volume", "magn_mass"]
     treat_init = ["treat_temp", "treat_temp_decay_rate", "treat_temp_dc_on", "treat_temp_dc_off", "treat_ac_field", "treat_ac_field_decay_rate", "treat_ac_field_dc_on",
                   "treat_ac_field_dc_off", "treat_dc_field", "treat_dc_field_decay_rate", "treat_dc_field_ac_on", "treat_dc_field_ac_off", "treat_dc_field_phi", "treat_dc_field_theta",'description']
     treats = []
@@ -1475,7 +1946,7 @@ def vspec_magic3(data):
         DataState0[key] = data[0][key]  # set beginning treatment
     k, R = 1, 0
     for i in range(k, len(data)):
-        FDirdata, Dirdata, DataStateCurr, newstate = [], [], {}, 0
+        FDirdata, DataStateCurr, newstate = [], {}, 0
         for key in treats:  # check if anything changed
             DataStateCurr[key] = data[i][key]
             DataStateCurr[key] = str(DataStateCurr[key])
@@ -1490,16 +1961,28 @@ def vspec_magic3(data):
                 for l in range(k - 1, i):
                     if 'orientation' in data[l]['description']:
                         data[l]['description'] = ""
-                    Dirdata.append([float(data[l]['dir_dec']), float(
-                        data[l]['dir_inc']), float(data[l]['magn_moment'])])
                     FDirdata.append(
                         [float(data[l]['dir_dec']), float(data[l]['dir_inc'])])
-                dir, R = vector_mean(Dirdata)
                 Fpars = fisher_mean(FDirdata)
                 vrec = data[i - 1]
+                # vector mean with each intensity column that all records have
+                dir, means = None, {}
+                for col in intensity_cols:
+                    values = [str(rec.get(col, "")).strip() for rec in data[k - 1:i]]
+                    if "" in values:
+                        if col in vrec:
+                            means[col] = ""
+                        continue
+                    col_dir, R = vector_mean([direction + [float(value)] for direction, value
+                                              in zip(FDirdata, values)])
+                    means[col] = '%8.3e' % (R / (i - k + 1))
+                    if dir is None:
+                        dir = col_dir
+                if dir is None:
+                    dir, R = vector_mean([direction + [1.] for direction in FDirdata])
                 vrec['dir_dec'] = '%7.1f' % (dir[0])
                 vrec['dir_inc'] = '%7.1f' % (dir[1])
-                vrec['magn_moment'] = '%8.3e' % (R / (i - k + 1))
+                vrec.update(means)
                 vrec['dir_csd'] = '%7.1f' % (Fpars['csd'])
                 vrec['meas_n_orient'] = '%7.1f' % (Fpars['n'])
                 descr=vrec['description']+': average of multiple measurements'
@@ -1531,16 +2014,14 @@ def get_specs(data):
     Takes a magic format file and returns a list of unique specimen names.
     """
     # sort the specimen names
-    speclist = []
+    speclist = set()
     for rec in data:
         try:
             spec = rec["er_specimen_name"]
         except KeyError as e:
             spec = rec["specimen"]
-        if spec not in speclist:
-            speclist.append(spec)
-    speclist.sort()
-    return speclist
+        speclist.add(spec)
+    return sorted(speclist)
 
 
 def vector_mean(data):
@@ -1612,10 +2093,12 @@ def find_dmag_rec(s, data, **kwargs):
     units : list of units found ['T','K','J'] for tesla, kelvin or joules
     """
     if 'version' in list(kwargs.keys()) and kwargs['version'] == 3:
+        # data model 3 keeps the good/bad flag of a measurement in 'quality'
+        flag_key = 'quality' if 'quality' in data.columns else 'flag'
         # convert dataframe to list of dictionaries
         data = data.to_dict('records')
         spec_key, dec_key, inc_key = 'specimen', 'dir_dec', 'dir_inc'
-        flag_key, temp_key, ac_key = 'flag', 'treat_temp', 'treat_ac_field'
+        temp_key, ac_key = 'treat_temp', 'treat_ac_field'
         meth_key = 'method_codes'
         power_key, time_key = 'treat_mw_power', 'treat_mw_time'
         Mkeys = ['magn_moment', 'magn_volume', 'magn_mass', 'magnitude']
@@ -1640,7 +2123,7 @@ def find_dmag_rec(s, data, **kwargs):
     units = []
     spec_meas = get_dictitem(data, spec_key, s, 'T')
     for rec in spec_meas:
-        if flag_key not in list(rec.keys()):
+        if flag_key not in list(rec.keys()) or rec[flag_key] != 'b':
             rec[flag_key] = 'g'
         skip = 1
         tr = ""
@@ -3186,10 +3669,11 @@ def PintPars(datablock, araiblock, zijdblock, start, end, accept, **kwargs):
                 continue
             temperature = float(temperature)
             methods = [m.strip() for m in rec.get(meth_key, "").split(":")]
+            # the highest temperature before each check at a temperature, in the order of the checks
             if "LT-PTRM-I" in methods:
-                ptrm_starts.setdefault(temperature, peak_temp)
+                ptrm_starts.setdefault(temperature, []).append(peak_temp)
             if "LT-PTRM-Z" in methods:
-                zptrm_starts.setdefault(temperature, peak_temp)
+                zptrm_starts.setdefault(temperature, []).append(peak_temp)
             peak_temp = max(peak_temp, temperature)
 # check if even zero and infield steps
     if len(first_Z) > len(first_I):
@@ -3308,17 +3792,23 @@ def PintPars(datablock, araiblock, zijdblock, start, end, accept, **kwargs):
     infield_steps = {rec[0] for rec in first_I}
     ptrm_check = [rec for rec in ptrm_check if rec[0] in infield_steps]
     zptrm_check = [rec for rec in zptrm_check if rec[0] in infield_steps]
+    def start_of(starts, step, seen):
+        """the highest temperature before the next check at step (the checks are in the order of measurement)"""
+        k = seen.get(step, 0)
+        seen[step] = k + 1
+        previous = starts.get(step, [step])
+        return previous[min(k, len(previous) - 1)]
     if len(ptrm_check) != 0:
-        diffcum, drat_max = 0, 0
+        diffcum, drat_max, seen = 0, 0, {}
         for prec in ptrm_check:
             step = prec[0]
+            check_start = start_of(ptrm_starts, step, seen)
             endbak = end
             zend = end
             while zend > len(zijdblock) - 1:
                 zend = zend - 2  # don't count alteration that happens after this step
             # Preprocessed callers may not supply raw check records.
-            if (step < zijdblock[zend][0]
-                    and ptrm_starts.get(step, step) <= zijdblock[zend][0]):
+            if step < estep and check_start <= estep:
                 Nptrm += 1
                 for irec in first_I:
                     if irec[0] == step:
@@ -3329,15 +3819,15 @@ def PintPars(datablock, araiblock, zijdblock, start, end, accept, **kwargs):
         pars[drats_key] = (100 * abs(diffcum) / first_I[zend][3])
         pars[drat_key] = (100 * abs(drat_max) / first_I[zend][3])
     elif len(zptrm_check) != 0:
-        diffcum = 0
+        diffcum, seen = 0, {}
         for prec in zptrm_check:
             step = prec[0]
+            check_start = start_of(zptrm_starts, step, seen)
             endbak = end
             zend = end
             while zend > len(zijdblock) - 1:
                 zend = zend - 1
-            if (step < zijdblock[zend][0]
-                    and zptrm_starts.get(step, step) <= zijdblock[zend][0]):
+            if step < estep and check_start <= estep:
                 Nptrm += 1
                 for irec in first_I:
                     if irec[0] == step:
@@ -4318,7 +4808,7 @@ def dolnp3_0(Data):
         return ReturnData
 
 
-def dolnp(data, direction_type_key):
+def dolnp(data, direction_type_key, numeric=False):
     """
     Returns fisher mean, a95 for data using the method of McFadden and McElhinny 1988 for lines and planes.
     Handles both data-model 3.0 (dir_dec, dir_inc, method_codes) and 2.5 (dec, inc, magic_method_codes) records.
@@ -4328,12 +4818,39 @@ def dolnp(data, direction_type_key):
     data : list of dicts with keys:
         Data model 3.0: dir_dec, dir_inc, dir_tilt_correction, method_codes
         Data model 2.5: dec, inc, tilt_correction, magic_method_codes
+        A plane may also carry end_dec and end_inc: the direction of the
+        last demagnetization step of its fit, in the same coordinate system,
+        or its stored best-fit vector, dir_bfv_dec and dir_bfv_inc (see
+        lnp_start_vector).
     direction_type_key : key for line/plane classification ('direction_type', 'dir_type', etc.).
         If absent from records, classification falls back to checking method_codes for DE-BFP.
+    numeric : if True, return numbers rather than formatted strings, with the
+        best-fit vectors of the planes (default False: strings, as before)
 
     Returns
     -------
-    dict with keys: dec, inc, n_total, n_lines, n_planes, alpha95, R, K
+    dict with keys: dec, inc, n_total, n_lines, n_planes, alpha95, R, K,
+    tilt_correction. By default these are strings formatted for display
+    (dec, inc and alpha95 to 0.1, K to a whole number, R to 4 decimals).
+    With numeric=True they are floats (n_total, n_lines and n_planes ints;
+    alpha95, R and K NaN where undefined, K inf for a perfect fit), and bfv
+    is the list of [dec, inc] of the best-fit vector on each plane (the point
+    of its great circle used in the mean, MagIC's dir_bfv_dec and
+    dir_bfv_inc), in the order of the planes in data.
+
+    Notes
+    -----
+    The iteration of McFadden and McElhinny (1988) starts from the mean of
+    the lines. Without lines, it starts from the resultant of the planes'
+    last demagnetization steps (end_dec, end_inc), so that the mean is the
+    intersection of the great circles toward which the demagnetization paths
+    move. The two intersections of a set of great circles are antipodal, and
+    the poles to the planes alone do not tell them apart: without end
+    directions or best-fit vectors the iteration starts from D = 180,
+    I = -45 and the polarity of the mean is arbitrary.
+
+    alpha95 can exceed 90 degrees for poorly grouped data; it is reported as
+    calculated (up to 180).
 
     Effects
     -------
@@ -4357,6 +4874,10 @@ def dolnp(data, direction_type_key):
         else:
             is_plane = "DE-BFP" in rec.get(meth_key, '')
         n_lines, n_planes = (0, 1) if is_plane else (1, 0)
+        if numeric:
+            return {"dec": float(rec[dec_key]), "inc": float(rec[inc_key]), "n_total": 1,
+                    "n_lines": n_lines, "n_planes": n_planes, "alpha95": np.nan, "R": np.nan,
+                    "K": np.nan, "tilt_correction": tc, "bfv": []}
         return {
             "dec": '%7.1f ' % float(rec[dec_key]),
             "inc": '%7.1f ' % float(rec[inc_key]),
@@ -4380,17 +4901,9 @@ def dolnp(data, direction_type_key):
     # sort data  into lines and planes and collect cartesian coordinates
     fdata, n_lines, L, n_planes, E = process_data_for_mean(
         data, direction_type_key)
-# set up initial points on the great circles
-    V, XV = [], []
+    XV = []
     if n_planes != 0:
-        if n_lines == 0:
-            # set the initial direction arbitrarily
-            V = dir2cart([180., -45., 1.])
-        else:
-            R = np.sqrt(E[0]**2 + E[1]**2 + E[2]**2)
-            for c in E:
-                # set initial direction as mean of lines
-                V.append(c / R)
+        V = lnp_start_vector(data, E)
         XV = calculate_best_fit_vectors(L, E, V, n_planes)
 # calculating overall mean direction and R
         U = E[:]
@@ -4407,17 +4920,14 @@ def dolnp(data, direction_type_key):
         NP = n_lines + 0.5 * n_planes
         if NP < 1.1:
             NP = 1.1
-        if n_total - R != 0:
+        if not R > 0:  # the points on the circles cancel (or are undefined): no mean
+            a95, K = np.nan, np.nan
+        elif n_total - R > 0:
             K = (NP - 1.) / (n_total - R)
             fac = (20.**(1. / (NP - 1.)) - 1.)
             fac = fac * (NP - 1.) / K
             a = 1. - (fac / R)
-            a95 = a
-            if abs(a) > 1.0:
-                a95 = 1.
-            if a < 0:
-                a95 = -a95
-            a95 = np.arccos(a95) * 180. / np.pi
+            a95 = np.degrees(np.arccos(np.clip(a, -1., 1.)))
         else:
             a95 = 0.
             K = 'inf'
@@ -4425,6 +4935,11 @@ def dolnp(data, direction_type_key):
         fdir = fisher_mean(fdata)
         n_total, R, K, a95 = fdir["n"], fdir["r"], fdir["k"], fdir["alpha95"]
         dirV[0], dirV[1] = fdir["dec"], fdir["inc"]
+    if numeric:
+        return {"dec": float(dirV[0]), "inc": float(dirV[1]), "n_total": int(n_total),
+                "n_lines": int(n_lines), "n_planes": int(n_planes), "alpha95": float(a95),
+                "R": float(R), "K": np.inf if K == 'inf' else float(K), "tilt_correction": tc,
+                "bfv": [[float(v) for v in cart2dir(x)[:2]] for x in XV]}
     fpars["tilt_correction"] = tc
     fpars["n_total"] = '%i ' % (n_total)
     fpars["n_lines"] = '%i ' % (n_lines)
@@ -4442,61 +4957,234 @@ def dolnp(data, direction_type_key):
 
 def vclose(L, V):
     """
-    Calculates the closest vector.
+    Returns the point of the great circle with pole L that is closest to the
+    direction V (McFadden and McElhinny, 1988).
+
+    If V is the pole of the circle (or its antipode), every point of the
+    circle is 90 degrees from it; a fixed point of the circle is returned
+    rather than a division by zero.
+
+    Parameters
+    ----------
+    L : cartesian components of the pole to the great circle
+    V : cartesian components of the direction
+
+    Returns
+    -------
+    list of the three cartesian components of a unit vector on the circle
+
+    Examples
+    --------
+    >>> np.round(pmag.vclose([0., 0., 1.], [1., 0., 1.]), 6)
+    array([1., 0., 0.])
     """
-    lam, X = 0, []
-    for k in range(3):
-        lam = lam + V[k] * L[k]
-    beta = np.sqrt(1. - lam**2)
-    for k in range(3):
-        X.append(((V[k] - lam * L[k]) / beta))
-    return X
+    L = np.asarray(L, dtype=float).ravel()
+    L = L / np.linalg.norm(L)
+    V = np.asarray(V, dtype=float).ravel()
+    X = V - np.dot(V, L) * L
+    beta = np.linalg.norm(X)
+    if beta <= 1e-12 * np.linalg.norm(V):
+        X = np.cross(L, np.eye(3)[np.argmin(np.abs(L))])
+        beta = np.linalg.norm(X)
+    return list(X / beta)
 
 
-def calculate_best_fit_vectors(L, E, V, n_planes):
+def lnp_start_vector(data, E=None):
+    """
+    Returns the direction that the iteration of McFadden and McElhinny (1988)
+    for lines and planes starts from.
+
+    With lines, the iteration starts from their mean, as McFadden and
+    McElhinny (1988) describe. Without lines, it starts from the resultant of
+    the last demagnetization steps of the planes' fits (the end_dec and
+    end_inc of the records), that is, from the direction toward which the
+    demagnetization paths move along their great circles. A plane without
+    end_dec and end_inc contributes its stored best-fit vector (dir_bfv_dec,
+    dir_bfv_inc of the MagIC specimens table) instead, if it has one. The
+    iteration converges to the intersection of the great circles nearest the
+    start, so this start sets the polarity of a mean of planes alone. Without
+    lines or either direction, the start is D = 180, I = -45, as in earlier
+    versions of PmagPy, and the polarity of the mean is arbitrary.
+
+    Parameters
+    ----------
+    data : list of dicts as for dolnp; planes may carry end_dec and end_inc,
+        the direction of the last demagnetization step of the fit in the
+        coordinate system of dec and inc, or dir_bfv_dec and dir_bfv_inc
+    E : sum of the unit vectors of the lines (as process_data_for_mean
+        returns it), default None: no lines
+
+    Returns
+    -------
+    list of the three cartesian components of a unit vector
+
+    Examples
+    --------
+    >>> planes = [{'dir_dec': 90., 'dir_inc': 0., 'dir_type': 'p', 'end_dec': 10., 'end_inc': 50.},
+    ...           {'dir_dec': 0., 'dir_inc': -30., 'dir_type': 'p', 'end_dec': 340., 'end_inc': 55.}]
+    >>> np.round(pmag.cart2dir(pmag.lnp_start_vector(planes)), 1)
+    array([355.9,  53.5,   1. ])
+    """
+    if E is not None:
+        E = np.asarray(E, dtype=float)
+        norm = np.linalg.norm(E)
+        if norm > 0:
+            return list(E / norm)
+    ends = np.zeros(3)
+    for rec in data:
+        for dec_key, inc_key in (('end_dec', 'end_inc'), ('dir_bfv_dec', 'dir_bfv_inc')):
+            try:
+                end_dec, end_inc = float(rec[dec_key]), float(rec[inc_key])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if np.isfinite(end_dec) and np.isfinite(end_inc):
+                ends += np.asarray(dir2cart([end_dec, end_inc, 1.]), dtype=float).ravel()
+                break
+    norm = np.linalg.norm(ends)
+    if norm > 0:
+        return list(ends / norm)
+    return list(np.asarray(dir2cart([180., -45., 1.]), dtype=float).ravel())
+
+
+def _lnp_resultant(poles, E, m):
+    """
+    The resultant of the lines and of the points of the great circles
+    closest to the unit vector m, its length R and the points themselves
+    (the function that McFadden and McElhinny's (1988) iteration maximizes).
+    Returns None if m is the pole of one of the circles.
+    """
+    projections = m - (poles @ m)[:, None] * poles
+    lengths = np.linalg.norm(projections, axis=1)
+    if np.any(lengths < 1e-12):
+        return None
+    points = projections / lengths[:, None]
+    return E + points.sum(axis=0), lengths, points
+
+
+def _lnp_newton(poles, E, m, tolerance, max_steps=100):
+    """
+    Newton's method on the sphere for the direction m that maximizes the
+    length of the resultant of the lines and of the points of the great
+    circles closest to m, R(m) = E.m + sum_k sqrt(1 - (m.p_k)**2), from a
+    start that the iteration of McFadden and McElhinny (1988) has brought
+    near a maximum. Where R curves upward (as it can along nearly parallel
+    circles), the sign of that curvature is reversed, so that each step
+    still climbs (saddle-free Newton), and every step is shortened until R
+    increases. Returns the direction, or None if it does not converge.
+    """
+    for _ in range(max_steps):
+        found = _lnp_resultant(poles, E, m)
+        if found is None:
+            return None
+        resultant, lengths, points = found
+        R = np.dot(m, resultant)
+        # an orthonormal basis of the plane tangent to the sphere at m
+        tangent = np.linalg.svd(np.eye(3) - np.outer(m, m))[0][:, :2]
+        gradient = tangent.T @ resultant
+        hessian = -R * np.eye(2)
+        for pole, length, point in zip(poles, lengths, points):
+            hessian += tangent.T @ (np.eye(3) - np.outer(pole, pole) - np.outer(point, point)) @ tangent / length
+        curvatures, axes = np.linalg.eigh(hessian)
+        concave = np.all(curvatures < 0)
+        curvatures = -np.maximum(np.abs(curvatures), 1e-9 * R)
+        step = -axes @ ((axes.T @ gradient) / curvatures)
+        if np.linalg.norm(step) > 0.5:  # at most about 30 degrees at a time
+            step = step * 0.5 / np.linalg.norm(step)
+        for _ in range(40):
+            trial = m + tangent @ step
+            trial = trial / np.linalg.norm(trial)
+            found = _lnp_resultant(poles, E, trial)
+            if found is not None and np.dot(trial, found[0]) >= R:
+                break
+            step = step / 2.
+        else:
+            trial = m  # no step increases R: m is at the maximum, to rounding
+        moved = np.linalg.norm(trial - m)
+        m = trial
+        if moved <= tolerance:
+            return m if concave else None
+    return None
+
+
+def calculate_best_fit_vectors(L, E, V, n_planes, tolerance=1e-6, max_iterations=10000):
     """
     Calculates the best fit vectors for a set of plane interpretations used in fisher mean calculations.
-    
+
+    The points on the great circles are those of the iteration of McFadden
+    and McElhinny (1988): each is moved in turn to the point of its circle
+    closest to the resultant of the lines and the other points. These passes
+    bring the points near the maximum of the resultant that is nearest the
+    start V; Newton's method on the sphere then finds that maximum. The
+    passes alone converge slowly for great circles that are nearly parallel,
+    whose intersection is poorly defined: there the maximum is flat, and a
+    pass can move the points by thousandths of a degree while they are still
+    degrees from it.
+
     Parameters
     ----------
     L : a list of the "EL, EM, EN" array of MM88 or the cartisian form of dec and inc of the plane interpretation
     E : the sum of the cartisian coordinates of all the line fits to be used in the mean
-    V : initial direction to start iterating from to get plane best fits
+    V : initial direction to start iterating from to get plane best fits (see lnp_start_vector)
     n_planes : number of planes
-    
+    tolerance : the iteration stops when the mean direction moves by less
+        than this angle (degrees) in one step, default 1e-6
+    max_iterations : the most passes over the planes if Newton's method
+        cannot be used, default 10000; a warning is issued if the points have
+        not converged by then
+
     Returns
     -------
     XV : nested list of n_plane by 3 dimension where the 3 are the cartisian dimension of the best fit vector
     """
-    U, XV = E[:], []  # make a copy of E to prevent mutation
-    for pole in L:
-        XV.append(vclose(pole, V))  # get some points on the great circle
-        for c in range(3):
-            U[c] = U[c] + XV[-1][c]
-# iterate to find best agreement
-    angle_tol = 1.
-    while angle_tol > 0.1:
-        angles = []
-        for k in range(n_planes):
-            for c in range(3):
-                U[c] = U[c] - XV[k][c]
-            R = np.sqrt(U[0]**2 + U[1]**2 + U[2]**2)
-            for c in range(3):
-                V[c] = U[c] / R
-            XX = vclose(L[k], V)
-            ang = XX[0] * XV[k][0] + XX[1] * XV[k][1] + XX[2] * XV[k][2]
-            # unit-vector dot products can exceed 1 by rounding; clip before arccos
-            angles.append(np.arccos(np.clip(ang, -1.0, 1.0)) * 180. / np.pi)
-            for c in range(3):
-                XV[k][c] = XX[c]
-                U[c] = U[c] + XX[c]
-            amax = -1
-            for ang in angles:
-                if ang > amax:
-                    amax = ang
-            angle_tol = amax
+    poles = np.asarray(L, dtype=float).reshape(-1, 3)[:n_planes]
+    poles = poles / np.linalg.norm(poles, axis=1)[:, None]
+    V = np.asarray(V, dtype=float).ravel()
+    E = np.asarray(E, dtype=float).ravel()
+    U = E.copy()
+    XV = [np.asarray(vclose(pole, V), dtype=float) for pole in poles]
+    U = U + np.sum(XV, axis=0)
+    step_tolerance = np.radians(tolerance)
 
-    return XV
+    def one_pass():
+        """One pass of McFadden and McElhinny (1988); returns the largest move of a point."""
+        nonlocal U
+        largest_step = 0.
+        for k in range(n_planes):
+            U = U - XV[k]
+            norm = np.linalg.norm(U)
+            if norm == 0:  # a single plane without lines: nothing to move toward
+                U = U + XV[k]
+                continue
+            # the point of great circle k closest to the resultant of the others (MM88 eq. 20)
+            closest = U / norm - np.dot(U / norm, poles[k]) * poles[k]
+            if np.linalg.norm(closest) <= 1e-12:  # the resultant is the circle's pole: no closest point
+                U = U + XV[k]
+                continue
+            new = closest / np.linalg.norm(closest)
+            largest_step = max(largest_step, np.linalg.norm(new - XV[k]))
+            XV[k] = new
+            U = U + new
+        return largest_step
+
+    # passes until the points settle near a maximum (the stopping rule of earlier versions of PmagPy)
+    passes = 0
+    while passes < max_iterations:
+        passes += 1
+        if one_pass() <= np.radians(0.1):
+            break
+    if n_planes + (np.linalg.norm(E) > 0) < 2 or not np.linalg.norm(U) > 0:
+        return [list(x) for x in XV]
+    mean = _lnp_newton(poles, E, U / np.linalg.norm(U), step_tolerance)
+    if mean is not None:
+        return [list(x) for x in _lnp_resultant(poles, E, mean)[2]]
+    # Newton's method failed (R is not concave here): continue the passes
+    while passes < max_iterations:
+        passes += 1
+        if one_pass() <= step_tolerance:
+            break
+    else:
+        warnings.warn("the lines-and-planes iteration did not converge within %d passes" % max_iterations)
+    return [list(x) for x in XV]
 
 
 def process_data_for_mean(data, direction_type_key):
@@ -6426,6 +7114,273 @@ def check_F(AniSpec):
     return chi, chi_inv
 
 
+
+#: field directions (declination, inclination in specimen coordinates) of the standard
+#: remanence anisotropy schemes, in the order they are measured
+ANISO_POSITIONS = {
+    6: [(0., 0.), (90., 0.), (0., 90.), (180., 0.), (270., 0.), (0., -90.)],
+    9: [(315., 0.), (225., 0.), (180., 0.), (90., -45.), (270., -45.), (270., 0.),
+        (180., 45.), (180., -45.), (0., -90.)],
+    15: [(315., 0.), (225., 0.), (180., 0.), (135., 0.), (45., 0.), (90., -45.), (270., -45.),
+         (270., 0.), (270., 45.), (90., 45.), (180., 45.), (180., -45.), (0., -90.), (0., -45.),
+         (0., 45.)],
+}
+
+
+def aniso_design(directions):
+    """
+    Design matrix of a remanence anisotropy experiment (ATRM, AARM, AIRM).
+
+    A unit field along the direction of position i gives the moment
+    M_i = chi H_i, with chi the symmetric tensor of elements s1..s6
+    (s11, s22, s33, s12, s23, s13). Each position contributes three rows to the
+    design matrix A, and the least-squares tensor of the measured components K
+    (in the order of the positions) is B K, with B = (A^T A)^-1 A^T.
+
+    Parameters
+    ----------
+    directions : the declination and inclination of the field in each position,
+        in specimen coordinates, as an (n, 2) array; or 6, 9 or 15 for the
+        standard schemes of ANISO_POSITIONS
+
+    Returns
+    -------
+    A : (3n, 6) design matrix
+    B : (6, 3n) least-squares inverse
+    H : (n, 3) unit field vectors
+
+    Raises
+    ------
+    ValueError : with fewer than six positions, or positions that do not
+        determine all six elements (e.g. all in one plane)
+    """
+    if np.ndim(directions) == 0:
+        directions = ANISO_POSITIONS[int(directions)]
+    directions = np.asarray(directions, dtype=float)
+    n = len(directions)
+    if n < 6:
+        raise ValueError('a tensor has six elements: {} field positions cannot determine it'.format(n))
+    H = np.array([dir2cart([dec, inc, 1.]) for dec, inc in directions], dtype=float)
+    A = np.zeros((3 * n, 6))
+    for i, (a, b, c) in enumerate(H):
+        A[3 * i] = [a, 0, 0, b, 0, c]
+        A[3 * i + 1] = [0, b, 0, a, c, 0]
+        A[3 * i + 2] = [0, 0, c, 0, b, a]
+    if np.linalg.matrix_rank(A) < 6:
+        raise ValueError('the field positions do not determine all six tensor elements')
+    B = np.linalg.inv(A.T @ A) @ A.T
+    return A, B, H
+
+
+def fit_aniso_tensor(moments, directions):
+    """
+    Best-fit remanence anisotropy tensor of moments acquired in unit fields.
+
+    The tensor is normalized to a trace of 1, and sigma is the standard
+    deviation of the normalized fit, sqrt(sum of squared residuals / nf) with
+    nf = 3n - 6 (Hext, 1963), the sigma that dohext takes.
+
+    Parameters
+    ----------
+    moments : the Cartesian moment acquired in each position, baseline removed,
+        as an (n, 3) array or the 3n components in order
+    directions : field directions as aniso_design takes them: an (n, 2) array
+        of declination, inclination, or 6, 9 or 15 for a standard scheme
+
+    Returns
+    -------
+    dict with
+        s : the six elements s1..s6, normalized to a trace of 1
+        trace : the trace of the unnormalized tensor, in the units of moments
+        sigma : the standard deviation of the fit (NaN when nf is 0)
+        nf : degrees of freedom, 3n - 6
+        n_positions : n
+
+    Raises
+    ------
+    ValueError : when the number of moments does not match the positions, the
+        positions do not determine the tensor, or the trace is zero
+    """
+    A, B, H = aniso_design(directions)
+    K = np.asarray(moments, dtype=float).reshape(-1)
+    if len(K) != A.shape[0]:
+        raise ValueError('{} moment components for {} field positions'.format(len(K), len(H)))
+    raw = B @ K
+    trace = float(raw[0] + raw[1] + raw[2])
+    if trace == 0:
+        raise ValueError('the fitted tensor has a trace of zero')
+    s = raw / trace
+    nf = 3 * len(H) - 6
+    residual = K / trace - A @ s
+    sigma = float(np.sqrt(np.sum(residual ** 2) / nf)) if nf > 0 else np.nan
+    return {'s': s, 'trace': trace, 'sigma': sigma, 'nf': nf, 'n_positions': len(H)}
+
+
+def aniso_shape_parameters(tau):
+    """
+    Shape parameters of an anisotropy ellipsoid, under their MagIC column names.
+
+    Parameters
+    ----------
+    tau : eigenvalues tau1 >= tau2 >= tau3, on any positive scale (every
+        parameter is a ratio)
+
+    Returns
+    -------
+    dict with
+        aniso_p : P = tau1/tau3
+        aniso_pp : Jelinek's (1981) corrected degree P'
+        aniso_t : Jelinek's shape T, -1 (prolate) to +1 (oblate)
+        aniso_l, aniso_f : lineation L = tau1/tau2 and foliation F = tau2/tau3
+        aniso_ll, aniso_ff : ln L and ln F
+        aniso_fl : F/L
+        aniso_vg : Graham's V in degrees, sin V = sqrt((tau2-tau3)/(tau1-tau3))
+        aniso_perc : 100 (tau1-tau3)/(tau1+tau2+tau3)
+        aniso_total : 100 (tau1-tau3)/mean
+        T and V are NaN for an isotropic tensor.
+
+    Raises
+    ------
+    ValueError : if an eigenvalue is not positive
+    """
+    t1, t2, t3 = (float(t) for t in tau)
+    if min(t1, t2, t3) <= 0:
+        raise ValueError('eigenvalues must be positive to take their ratios, got {}'.format(tau))
+    eta = np.log([t1, t2, t3])
+    L, F = t1 / t2, t2 / t3
+    params = {'aniso_p': t1 / t3,
+              'aniso_pp': float(np.exp(np.sqrt(2 * np.sum((eta - eta.mean()) ** 2)))),
+              'aniso_l': L, 'aniso_f': F, 'aniso_ll': float(np.log(L)), 'aniso_ff': float(np.log(F)),
+              'aniso_fl': F / L,
+              'aniso_perc': 100 * (t1 - t3) / (t1 + t2 + t3),
+              'aniso_total': 100 * (t1 - t3) / ((t1 + t2 + t3) / 3)}
+    if t1 > t3:
+        params['aniso_t'] = float((2 * eta[1] - eta[0] - eta[2]) / (eta[0] - eta[2]))
+        params['aniso_vg'] = float(np.degrees(np.arcsin(np.sqrt((t2 - t3) / (t1 - t3)))))
+    else:
+        params['aniso_t'] = np.nan
+        params['aniso_vg'] = np.nan
+    return params
+
+
+def aniso_correction_factor(s, dec, inc, lab_field_dec=0., lab_field_inc=-90.):
+    """
+    Remanence anisotropy correction of a paleointensity (Selkin et al., 2000).
+
+    The inverse tensor applied to the remanence gives the direction of the
+    ancient field; the intensity is scaled by the ratio of the tensor's response
+    along the laboratory field to its response along that ancient field. The
+    factor does not depend on the scale of the tensor.
+
+    Parameters
+    ----------
+    s : the six tensor elements s1..s6 (s11, s22, s33, s12, s23, s13)
+    dec, inc : direction of the remanence, in the coordinates of the tensor
+    lab_field_dec, lab_field_inc : direction of the laboratory field, in the
+        same coordinates; default along -z (0, -90)
+
+    Returns
+    -------
+    factor : the factor that multiplies the intensity
+    ancient_dec, ancient_inc : direction of the ancient field
+    """
+    s = [float(v) for v in s]
+    chi = np.array([[s[0], s[3], s[5]], [s[3], s[1], s[4]], [s[5], s[4], s[2]]])
+    ancient = np.linalg.solve(chi, dir2cart([dec, inc, 1.]))
+    ancient_dir = cart2dir(ancient)
+    ancient_unit = ancient / ancient_dir[2]
+    lab_unit = dir2cart([lab_field_dec, lab_field_inc, 1.])
+    factor = np.linalg.norm(chi @ lab_unit) / np.linalg.norm(chi @ ancient_unit)
+    return float(factor), float(ancient_dir[0] % 360.), float(ancient_dir[1])
+
+
+def doaniscorr(spec_rec, aniso_rec=None, lab_field_dec=0., lab_field_inc=-90.):
+    """
+    Correct a specimen's paleointensity direction and intensity for remanence
+    anisotropy, using data model 3 columns.
+
+    The tensor goes through check_F first: when aniso_s_sigma and
+    aniso_s_n_measurements are present and the Hext F test is not significant,
+    the tensor is treated as isotropic and the direction and intensity are
+    returned unchanged (method code DA-AC-NN, tested but none needed). Otherwise
+    the remanence is multiplied by the inverse tensor to recover the ancient
+    field direction, and the intensity is scaled by the ratio of the tensor's
+    response along the laboratory field to its response along that ancient
+    field direction (Selkin et al., 2000). Without a sigma, the correction is
+    applied regardless and check_F prints a warning.
+
+    Apply it once per specimen: the function does not check whether the row
+    has already been corrected (int_corr 'c' or a DA-AC- method code), and a
+    second call corrects the direction and intensity again.
+
+    Args:
+        spec_rec (dict or pandas.Series): specimens row with 'dir_dec',
+            'dir_inc' and 'int_abs' in specimen coordinates (the coordinates
+            of the tensor), and optionally 'method_codes' and
+            'dir_tilt_correction' (which, if given, must be -1).
+        aniso_rec (dict or pandas.Series): row holding the tensor: 'aniso_s'
+            (colon-delimited c11, c22, c33, c12, c23, c13, normalized so that
+            c11 + c22 + c33 = 1 as in MagIC), 'aniso_type' (AMS, AARM, ATRM,
+            AIRM) and, for the F test, 'aniso_s_sigma' and
+            'aniso_s_n_measurements'. Default: spec_rec itself, since data
+            model 3 keeps the tensor on the specimen's row.
+        lab_field_dec, lab_field_inc (float): direction of the laboratory
+            field in specimen coordinates; default along -z (0, -90), the
+            common convention for TRM acquisition along the specimen axis.
+
+    Returns:
+        dict: a copy of spec_rec with 'dir_dec', 'dir_inc' and 'int_abs'
+        corrected (floats), 'int_corr' set to 'c', 'int_corr_aniso' the
+        factor applied to the intensity (1.0 when none was needed), and
+        DA-AC-<aniso_type>, or DA-AC-NN, added to 'method_codes'.
+
+    Raises:
+        ValueError: if spec_rec gives a dir_tilt_correction other than -1
+            (geographic or tilt-corrected directions cannot be corrected with
+            a tensor in specimen coordinates), or if aniso_s does not hold six
+            values.
+    """
+    tilt_correction = spec_rec.get('dir_tilt_correction', None) if hasattr(spec_rec, 'get') else None
+    if tilt_correction not in (None, '') and tilt_correction == tilt_correction:  # NaN: not given
+        if float(tilt_correction) != -1:
+            raise ValueError(
+                'doaniscorr needs the direction in specimen coordinates (dir_tilt_correction -1), '
+                'the coordinates of the anisotropy tensor; got dir_tilt_correction {!r}'.format(tilt_correction))
+    if aniso_rec is None:
+        aniso_rec = spec_rec
+    out = dict(spec_rec)
+    aniso_type = str(aniso_rec['aniso_type']).strip()
+    s = [float(v) for v in str(aniso_rec['aniso_s']).split(':')]
+    if len(s) != 6:
+        raise ValueError('aniso_s must hold six colon-delimited values, got {!r}'.format(aniso_rec['aniso_s']))
+    # check_F takes the data model 2.5 keys
+    ani = {'anisotropy_s{}'.format(k + 1): s[k] for k in range(6)}
+    ani['anisotropy_type'] = aniso_type
+    sigma = aniso_rec.get('aniso_s_sigma', None) if hasattr(aniso_rec, 'get') else None
+    n_meas = aniso_rec.get('aniso_s_n_measurements', None) if hasattr(aniso_rec, 'get') else None
+    if sigma not in (None, '') and n_meas not in (None, '') and sigma == sigma and n_meas == n_meas:
+        ani['anisotropy_sigma'] = float(sigma)
+        ani['anisotropy_n'] = int(float(n_meas))
+    chi, chi_inv = check_F(ani)
+    dec, inc, intensity = float(spec_rec['dir_dec']), float(spec_rec['dir_inc']), float(spec_rec['int_abs'])
+    if np.allclose(chi, np.identity(3)):  # F test not passed: isotropic
+        new_dec, new_inc, factor = dec, inc, 1.
+        aniso_code = 'DA-AC-NN'
+    else:
+        factor, new_dec, new_inc = aniso_correction_factor(s, dec, inc, lab_field_dec, lab_field_inc)
+        aniso_code = 'DA-AC-' + aniso_type
+    out['dir_dec'] = new_dec
+    out['dir_inc'] = new_inc
+    out['int_abs'] = intensity * factor
+    out['int_corr'] = 'c'
+    out['int_corr_aniso'] = factor
+    codes = str(out.get('method_codes', '') or '')
+    if codes in ('', 'nan'):
+        out['method_codes'] = aniso_code
+    else:
+        out['method_codes'] = codes.strip(':') + ':' + aniso_code
+    return out
+
 def vfunc(pars_1, pars_2):
     """
     Calculate the Watson Vw test statistic. Calculated as 2*(Sw-Rw)
@@ -8209,13 +9164,10 @@ def dostilt(s, bed_az, bed_dip):
     array([ 0.33473614  ,  0.32911453  ,  0.33614933  ,  0.0075679934,
         0.0020322995, -0.0014457355], dtype=float32)
     """
-    tau, Vdirs = doseigs(s)
-    Vrot = []
-    for evec in Vdirs:
-        d, i = dotilt(evec[0], evec[1], bed_az, bed_dip)
-        Vrot.append([d, i])
-    s_rot = doeigs_s(tau, Vrot)
-    return s_rot
+    # columns of R: the north, east and down axes after the tilt correction
+    R = np.transpose([dir2cart([*dotilt(dec, inc, bed_az, bed_dip), 1.])
+                      for dec, inc in ((0., 0.), (90., 0.), (0., 90.))])
+    return a2s(R.dot(s2a(s)).dot(R.T))
 
 
 def sbootpars(Taus, Vs):
@@ -8701,13 +9653,21 @@ def sortarai(datablock, s, Zdiff, **kwargs):
             if 180. - gamma < gamma:
                 gamma = 180. - gamma
             GammaChecks.append([temp - 273., gamma])
-    for temp in Treat_PI:  # look through infield steps and find matching Z step
-        step = PISteps[Treat_PI.index(temp)]
+    zero_field = ('LT-NO', 'LT-T-Z', 'LT-PTRM-MD', 'LT-PTRM-AC')
+    for temp, step in zip(Treat_PI, PISteps):  # each pTRM check
         rec = datablock[step]
         dec = float(rec[dec_key])
         inc = float(rec[inc_key])
         st = float(rec[momkey])
-        brec = datablock[step - 1]  # take last record as baseline to subtract
+        # the baseline to subtract: the last zero-field step before the check, or the record before it
+        # (an in-field step at a higher temperature), past any checks in between
+        codes = lambda k: {code.strip() for code in datablock[k][meth_key].split(':')}
+        base = step - 1
+        while base > 0 and not codes(base) & set(zero_field):
+            if 'LT-T-I' in codes(base) and float(datablock[base][temp_key]) > temp:
+                break  # a check right after an in-field step at a higher temperature: as before
+            base -= 1
+        brec = datablock[base]
         pdec = float(brec[dec_key])
         pinc = float(brec[inc_key])
         pint = float(brec[momkey])
@@ -8967,8 +9927,12 @@ def docustom(lon, lat, alt, gh):
     ----------
     lon : east longitude in degrees (0 to 360 or -180 to 180)
     lat : latitude in degrees (-90 to 90)
-    alt : height above mean sea level in km (itype = 1 assumed)
-    gh : list of gauss coefficients
+    alt : height above the WGS84 ellipsoid in km (geodetic coordinates,
+          itype = 1); within about 0.1 km of height above sea level
+    gh : list of gauss coefficients ordered g10, g11, h11, g20, ..., for
+         every degree up to the maximum degree N: N(N + 2) coefficients (120
+         for degree 10, 195 for degree 13). pmag.read_gh_file reads them from
+         a file of l m g h rows.
     
     Returns
     -------
@@ -8981,13 +9945,51 @@ def docustom(lon, lat, alt, gh):
     --------
     >>> gh = pmag.doigrf(30,70,10,2022,coeffs=True)
     >>> pmag.docustom(30,70,10,gh)
-    (10033.695088989529, 2822.610862622648, 53170.834174096184, 54182.8365443324)
+    (10025.394015333486, 2816.456251419654, 53146.727473256484, 54157.322608262686)
+
+    Raises
+    ------
+    ValueError
+        If gh does not hold N(N + 2) coefficients for some degree N >= 1
+        (magsyn would otherwise ignore the coefficients of an incomplete
+        last degree).
     """
+    nmax = int(np.floor(np.sqrt(len(gh) + 1))) - 1
+    if nmax < 1 or nmax * (nmax + 2) != len(gh):
+        raise ValueError(
+            "gh must hold the coefficients of complete degrees, N(N + 2) of "
+            "them (3, 8, 15, ..., 120 for degree 10, 195 for degree 13); "
+            "got {}".format(len(gh)))
     model, date, itype = 0, 0, 1
     sv = np.zeros(4*len(gh))
     colat = 90. - lat
     x, y, z, f = magsyn(gh, sv, model, date, itype, alt, colat, lon)
     return x, y, z, f
+
+
+def read_gh_file(ghfile):
+    """
+    Reads Gauss coefficients from a file with one row per (l, m) term.
+
+    Parameters
+    ----------
+    ghfile : path to a whitespace-delimited file of l m g h rows (degree,
+        order, g and h in nT), ordered by l and then m, with a row for every
+        m from 0 to l. The h of m = 0 rows is ignored (it is zero by
+        definition); pmag.unpack gives rows in this form.
+
+    Returns
+    -------
+    gh : list of coefficients ordered g10, g11, h11, g20, ..., as docustom
+        and magsyn take them
+    """
+    lmgh = np.atleast_2d(np.loadtxt(ghfile))
+    gh = []
+    for l, m, g, h in lmgh[:, :4]:
+        gh.append(g)
+        if m != 0:
+            gh.append(h)
+    return gh
 
 
 def doigrf(lon, lat, alt, date, **kwargs):
@@ -9000,25 +10002,27 @@ def doigrf(lon, lat, alt, date, **kwargs):
     ----------
     lon : east longitude in degrees (0 to 360 or -180 to 180)
     lat : latitude in degrees (-90 to 90)
-    alt : height above mean sea level in km (itype = 1 assumed)
+    alt : height above the WGS84 ellipsoid in km (geodetic coordinates,
+          itype = 1); within about 0.1 km of height above sea level
     date : Required date in years and decimals of a year (A.D.)
 
     Optional Parameters
     -------------------
     coeffs : if True, then return the gh coefficients
-    mod  : model to use ('arch3k','cals3k','pfm9k','hfm10k','cals10k.2','cals10k.1b','cals10k','shadif14k','shawq2k','shawqIA','ggf100k')
+    mod  : model to use ('arch3k','cals3k','pfm9k','pfm9k.2','hfm10k','cals10k.2','cals10k.1b','cals10k','shadif14k','shawq2k','shawqIA','ggf100k')
         arch3k (Korte et al., 2009)
         cals3k (Korte and Constable, 2011)
         cals10k.1b (Korte et al., 2011)
         cals10k (legacy alias for cals10k.1b)
         pfm9k  (Nilsson et al., 2014)
+        pfm9k.2 (Nilsson et al., 2022) [posterior mean, from -7500 to 2000 only]
         hfm.OL1.A1 (Constable et al., 2016)
         cals10k.2 (Constable et al., 2016)
         shadif14k (Pavon-Carrasco et al., 2014)
         shawq2k (Campuzano et al., 2019)
         shawqIA (Osete et al., 2020)
         ggf100k (Panovska et al., 2018) [from -98050 to 1990 only]
-          NB : the first four of these models, are constrained to agree
+          NB : arch3k, cals3k, cals10k.1b and pfm9k are constrained to agree
                with gufm1 (Jackson et al., 2000) for the past four centuries
     Raises
     ------
@@ -9043,7 +10047,7 @@ def doigrf(lon, lat, alt, date, **kwargs):
     Examples
     --------
     >>> pmag.doigrf(30,70,10,2022)
-    (10030.985358058582, 2797.0490284010084, 53258.99275624336, 54267.52675339505)
+    (9976.230485795884, 2894.0953495955855, 53257.760341374116, 54261.31217707065)
     
     >>> pmag.doigrf(30,70,10,2022,coeffs=True)
     array([-2.94048e+04, -1.45090e+03,  4.65250e+03, -2.49960e+03,
@@ -9066,6 +10070,7 @@ def doigrf(lon, lat, alt, date, **kwargs):
         'arch3k': cf.get_arch3k,
         'cals3k': cf.get_cals3k,
         'pfm9k': cf.get_pfm9k,
+        'pfm9k.2': cf.get_pfm9k_2,
         'hfm10k': cf.get_hfm10k,
         'cals10k.2': cf.get_cals10k_2,
         'cals10k.1b': cf.get_cals10k,
@@ -9107,6 +10112,21 @@ def doigrf(lon, lat, alt, date, **kwargs):
         x, y, z, f = magsyn(gh, sv, date, date, itype, alt, colat, lon)
         if 'coeffs' in list(kwargs.keys()):
             return gh
+        return x, y, z, f
+    if model_name == 'pfm9k.2':
+        # pfm9k.2 is tabulated every 50 years over its whole range, so it is
+        # used up to 2000 rather than handing over to IGRF at 1900.
+        start, end = psvmodels[0], psvmodels[-1]
+        if date < start or date > end:
+            raise ValueError("pfm9k.2 is only valid from %s to %s"
+                             % (start, end))
+        i = min(bisect.bisect_right(psvmodels, date) - 1, len(psvmodels) - 2)
+        model = psvmodels[i]
+        gh = psvcoeffs[i]
+        sv = (psvcoeffs[i + 1] - gh) / float(psvmodels[i + 1] - model)
+        x, y, z, f = magsyn(gh, sv, model, date, itype, alt, colat, lon)
+        if 'coeffs' in list(kwargs.keys()):
+            return gh + sv * (date - model)
         return x, y, z, f
     if date < -100000:
         print('too old')
@@ -9213,8 +10233,12 @@ def magsyn(gh, sv, b, date, itype, alt, colat, elong):
  
     Parameters
     ----------
-    gh : main field values for date (calc. in igrf subroutine)
-    sv : secular variation coefficients (calc. in igrf subroutine)
+    gh : main field values for date (calc. in igrf subroutine), ordered
+         g10, g11, h11, g20, ... The synthesis uses every complete degree in
+         gh: a model of maximum degree N has N(N + 2) coefficients (120 for
+         degree 10, 195 for the degree-13 IGRF models from 2000 on).
+    sv : secular variation coefficients (calc. in igrf subroutine), at least
+         as many as the coefficients used from gh
     b : date of dgrf (or igrf) field prior to required date
     date : Required date in years and decimals of a year (A.D.)
     itype : 1, if geodetic coordinates are used, 2 if geocentric
@@ -9239,6 +10263,9 @@ def magsyn(gh, sv, b, date, itype, alt, colat, elong):
 #degree and
 # order 10 as per notes in Malin and Barraclough (1981).
 # coefficients for DGRF 1995 and IGRF 2005 are from http://nssdcftp.gsfc.nasa.gov/models/geomagnetic/igrf/fortran_code/
+# Modified to sum to the maximum degree of the coefficients passed in rather
+# than stopping at degree 10, so that the degree-13 IGRF models (2000 on) are
+# synthesized in full. Coefficient sets of degree 10 are unaffected.
 # igrf subroutine calculates
 # the proper main field and secular variation coefficients (interpolated between
 # dgrf values or extrapolated from 1995 sv values as appropriate).
@@ -9246,10 +10273,18 @@ def magsyn(gh, sv, b, date, itype, alt, colat, elong):
 #
 #       real gh(120),sv(120),p(66),q(66),cl(10),sl(10)
 #               real begin,dateq
-    p = np.zeros((66), 'f')
-    q = np.zeros((66), 'f')
-    cl = np.zeros((10), 'f')
-    sl = np.zeros((10), 'f')
+# maximum degree nmax: the largest complete degree in gh, which holds
+# nmax*(nmax + 2) coefficients (degree 10: 120; degree 13: 195).
+# npq: number of (n, m) terms with 0 <= m <= n <= nmax (66 for degree 10).
+    nmax = int(np.floor(np.sqrt(len(gh) + 1))) - 1
+    if nmax < 1:
+        raise ValueError("magsyn needs at least the 3 degree-1 coefficients; "
+                         "got {}".format(len(gh)))
+    npq = (nmax + 1) * (nmax + 2) // 2
+    p = np.zeros((npq), 'f')
+    q = np.zeros((npq), 'f')
+    cl = np.zeros((nmax), 'f')
+    sl = np.zeros((nmax), 'f')
     begin = b
     t = date - begin
     r = alt
@@ -9285,7 +10320,7 @@ def magsyn(gh, sv, b, date, itype, alt, colat, elong):
     p[2] = st
     q[0] = 0.0
     q[2] = ct
-    for k in range(1, 66):
+    for k in range(1, npq):
         if n < m:   # else go to 2
             m = 0
             n = n + 1
@@ -9857,11 +10892,30 @@ def measurements_methods(meas_data, noave):
     return SpecOuts
 
 
-def _keep_tail_check_marks_of_whole_runs(records):
+def _warn_checks_above_peak(records):
     """
-    For measurements_methods3: leave the "_tail_check" mark only on runs of
-    consecutive records with the same treatment (the replicates vspec_magic3
-    averages) in which every record is marked.
+    For measurements_methods3: warn about a pTRM check coded by the converter at a
+    temperature that no earlier record of the specimen reached, which is likely a
+    mislabelled step; it is kept as a check, as the file labels it.
+    """
+    peak = None
+    for rec in records:
+        try:
+            temperature = float(rec.get("treat_temp", ""))
+        except ValueError:
+            continue
+        if rec.get("_ptrm_check") and peak is not None and temperature > peak:
+            print('-W- {}: a pTRM check at {:g} C follows no heating to that temperature (the highest so far is '
+                  '{:g} C); it is kept as a check, as the file labels it'.format(
+                      rec.get("specimen", ""), temperature - 273, peak - 273))
+        peak = temperature if peak is None else max(peak, temperature)
+
+
+def _keep_check_marks_of_whole_runs(records):
+    """
+    For measurements_methods3: leave the "_tail_check" or "_ptrm_check" mark
+    only on runs of consecutive records with the same treatment (the replicates
+    vspec_magic3 averages) in which every record is marked.
     """
     if not records:
         return
@@ -9876,10 +10930,28 @@ def _keep_tail_check_marks_of_whole_runs(records):
         if rec is not None and state(rec) == state(run[-1]):
             run.append(rec)
             continue
-        if not all(r.get("_tail_check") for r in run):
-            for r in run:
-                r.pop("_tail_check", None)
+        for mark in ("_tail_check", "_ptrm_check"):
+            if not all(r.get(mark) for r in run):
+                for r in run:
+                    r.pop(mark, None)
         run = [rec]
+
+
+def _records_by_specimen(recs):
+    """
+    Group measurement records by specimen name.
+
+    Args:
+        recs (list): measurement records (dicts)
+
+    Returns:
+        dict: specimen name: list of records
+    """
+    groups = {}
+    for rec in recs:
+        if 'specimen' in rec:
+            groups.setdefault(rec['specimen'], []).append(rec)
+    return groups
 
 
 def measurements_methods3(meas_data, noave,savelast=False):
@@ -9901,12 +10973,13 @@ def measurements_methods3(meas_data, noave,savelast=False):
 # step through spec by spec
 #
     SpecTmps, SpecOuts = [], []
+    recs_of = _records_by_specimen(meas_data)
     for spec in sids:
         TRM, IRM3D, ATRM, CR, AC = 0, 0, 0, 0, 0
         expcodes = ""
 # first collect all data for this specimen and do lab treatments
         # list  of measurement records for this specimen
-        SpecRecs = get_dictitem(meas_data, 'specimen', spec, 'T')
+        SpecRecs = recs_of[spec]
         for rec in SpecRecs:
             if 'quality' not in list(rec.keys()):
                 rec['quality'] = 'g'
@@ -9917,6 +10990,10 @@ def measurements_methods3(meas_data, noave,savelast=False):
             # ThellierTool); it is marked here and given its code after them
             if "LT-PTRM-MD" in tmpmeths:
                 rec["_tail_check"] = True
+            # likewise a pTRM check that does not follow a zero-field step at a higher temperature
+            # (e.g. two checks in a row, or one after the in-field step at its temperature)
+            if "LT-PTRM-I" in tmpmeths:
+                rec["_ptrm_check"] = True
             meths = []
             if 'LP-HYS' in tmpmeths:
                 HYS = 1  # catch these!
@@ -9933,6 +11010,9 @@ def measurements_methods3(meas_data, noave,savelast=False):
 # Bypass overwriting method codes if "B" and "D" demag types used by Scott Bogue have been used
             elif rec['method_codes'] == "LP-ARM:LT-NO:LP-DIR-AF" or rec['method_codes'] == "LP-ARM-AFD:LT-AF-Z:LP-DIR-AF":
                 pass
+# microwave steps have no temperature, so the rules below would take them for NRMs and IRMs
+            elif any(code.startswith(("LT-M-", "LT-PMRM")) for code in tmpmeths):
+                meths = [code for code in tmpmeths if code.startswith("LT-")]
 #
 # otherwise write over existing method codes
 #
@@ -9966,7 +11046,16 @@ def measurements_methods3(meas_data, noave,savelast=False):
 #
 # find Thermal/infield/zerofield
 #
-                    elif float(rec["treat_temp"]) > 323:  # treatment done at  high T
+                    elif (rec is SpecRecs[0] and not TRM and 298 <= float(rec["treat_temp"]) <= 303.15
+                          and not any(code in tmpmeths for code in ("LT-T-I", "LT-PTRM-I", "LT-PTRM-MD", "LT-PTRM-Z"))
+                          and ("treat_dc_field" not in rec or str(rec["treat_dc_field"]).strip() == ""
+                               or float(rec["treat_dc_field"]) == 0)):
+                        # a first step at 25 to 30C is the NRM at room temperature (e.g. jr6 T25, 2G 25C)
+                        meths.append("LT-NO")
+                    elif 298 <= float(rec["treat_temp"]) <= 323 and any(code.startswith("LT-") for code in tmpmeths):
+                        # 25 to 50C: an NRM or a heating, as the converter coded it
+                        meths.extend(code for code in tmpmeths if code.startswith("LT-"))
+                    elif float(rec["treat_temp"]) >= 298:  # treatment done at  high T
                         if TRM == 1:
                             if "LT-T-I" not in meths:
                                 # TRM - even if zero applied field!
@@ -10021,6 +11110,7 @@ def measurements_methods3(meas_data, noave,savelast=False):
             SpecTmps.append(rec)
 # ready for second pass through, step through specimens, check whether ptrm, ptrm tail checks, or AARM, etc.
 #
+    recs_of = _records_by_specimen(SpecTmps)
     for spec in sids:
         MD, pTRM, IZ, ZI = 0, 0, 0, 0  # these are flags for the lab protocol codes
         expcodes = ""
@@ -10032,18 +11122,19 @@ def measurements_methods3(meas_data, noave,savelast=False):
             experiment_name = "LP-AN-TRM"
         if CR == 1:
             experiment_name = "LP-CR"
-        NewSpecs = get_dictitem(SpecTmps, 'specimen', spec, 'T')
+        NewSpecs = list(recs_of[spec])
 #
 # first look for replicate measurements
 #
         Ninit = len(NewSpecs)
+        _warn_checks_above_peak(NewSpecs)
         if savelast:
             NewSpecs=NewSpecs[-1] # just keep thelast one
         elif not noave:
             # vspec_magic3 averages each run of consecutive records with the same treatment and
             # keeps the last record of the run; it is a tail check only if every record of the
             # run is one (a zero-field step and the tail check after it are averaged together)
-            _keep_tail_check_marks_of_whole_runs(NewSpecs)
+            _keep_check_marks_of_whole_runs(NewSpecs)
             # averages replicate measurements, returns treatment keys that are
             # being used
             vdata, treatkeys = vspec_magic3(NewSpecs)
@@ -10086,6 +11177,13 @@ def measurements_methods3(meas_data, noave,savelast=False):
             if ("LT-T-Z" in SpecMeths or "LT-LT-Z" in SpecMeths) and experiment_name == "":  # thermal demag steps
                 if TI == 0:
                     experiment_name = "LP-DIR-T"  # just ordinary thermal demag
+                    # alternating field and then thermal demagnetization (AF steps
+                    # after a low-temperature demagnetization are not LP-DIR-AFT)
+                    step_codes = [rec['method_codes'].split(':') for rec in NewSpecs]
+                    first_af = next((k for k, c in enumerate(step_codes) if "LT-AF-Z" in c), None)
+                    first_t = next((k for k, c in enumerate(step_codes) if "LT-T-Z" in c), None)
+                    if first_af is not None and first_t is not None and first_af < first_t:
+                        experiment_name = "LP-DIR-AFT"
                 elif TRM != 1:  # heart pounding - could be some  kind of TRM normalized paleointensity or LP-TRM-TD experiment
                     Temps = []
                     for step in Steps:  # check through the infield steps - if all at same temperature, then must be a demag of a total TRM with checks
@@ -10240,6 +11338,9 @@ def measurements_methods3(meas_data, noave,savelast=False):
                             methcodes = methcodes + "LT-PTRM-Z"
                             meths = methcodes.split(":")
                             pTRM = 1
+                    if rec.pop("_ptrm_check", False) and "LT-T-I" in meths:
+                        meths[meths.index("LT-T-I")] = "LT-PTRM-I"
+                        pTRM = 1
                     methcodes = ""
                     for meth in meths:
                         methcodes = methcodes + meth.strip() + ":"
@@ -10275,6 +11376,7 @@ def measurements_methods3(meas_data, noave,savelast=False):
                     NewSpecs[0]["method_codes"] = methcode[:-1]
                 else:
                     IZorZI = ""  # first measurement is NRM and not one of a pair
+                zero_field_temps = [float(NewSpecs[0]["treat_temp"])] if "LT-T-Z" in methbak else []
                 for k in range(1, len(NewSpecs)):  # hunt through measurements again
                     rec = NewSpecs[k]
                     tmp = rec["method_codes"].split(":")
@@ -10282,6 +11384,12 @@ def measurements_methods3(meas_data, noave,savelast=False):
                     for meth in tmp:
                         # get this guys method codes
                         meths.append(meth.strip())
+                    # an in-field step at a temperature of a zero-field step still to come
+                    new_temp = float(rec["treat_temp"]) not in zero_field_temps and any(
+                        "LT-T-Z" in later["method_codes"].split(":") and
+                        float(later["treat_temp"]) == float(rec["treat_temp"]) for later in NewSpecs[k + 1:])
+                    if "LT-T-Z" in meths:
+                        zero_field_temps.append(float(rec["treat_temp"]))
     #
     # check if this start a new temperature step of a infield/zerofield pair
     #
@@ -10296,7 +11404,8 @@ def measurements_methods3(meas_data, noave,savelast=False):
                             IZorZI = "LP-PI-TRM-ZI"
                             ZI = 1  # at least one ZI pair
                     # new pair after out of sequence PTRM check?
-                    elif float(rec["treat_temp"]) > float(rec_bak["treat_temp"]) and "LT-PTRM-I" in methbak and IZorZI != "LP-PI-TRM-ZI":
+                    elif float(rec["treat_temp"]) > float(rec_bak["treat_temp"]) and "LT-PTRM-I" in methbak and (
+                            IZorZI != "LP-PI-TRM-ZI" or ("LT-T-I" in meths and new_temp)):
                         if "LT-T-I" in meths:  # infield of this pair
                             IZorZI = "LP-PI-TRM-IZ"
                             IZ = 1  # at least one IZ pair
@@ -10401,7 +11510,10 @@ def measurements_methods3(meas_data, noave,savelast=False):
             else:  # not a Thellier-Thellier  or a Shaw experiemnt
                 for rec in NewSpecs:
                     if experiment_name == "":
-                        rec["method_codes"] = "LT-NO"
+                        # a single treatment step (ARM, IRM, TRM...) measured with NRMs keeps its code
+                        if not any(code.startswith("LT-") and code != "LT-NO"
+                                   for code in rec["method_codes"].split(":")):
+                            rec["method_codes"] = "LT-NO"
                         rec["experiment"] = spec + ":LT-NO"
                         rec['treat_step_num'] = '%i' % (
                             measnum)  # assign measurement numbers
@@ -10439,8 +11551,53 @@ def measurements_methods3(meas_data, noave,savelast=False):
         num+=1
         SpecOutsNoColons.append(rec)
     for rec in SpecOutsNoColons:
-        rec.pop("_tail_check", None)  # a mark not used (e.g. outside a Thellier experiment)
+        rec.pop("_tail_check", None)  # marks not used (e.g. outside a Thellier experiment)
+        rec.pop("_ptrm_check", None)
     return SpecOutsNoColons
+
+
+def parse_samp_con(samp_con, Z=1):
+    """
+    Split a sample naming convention such as "4-2" or "7-3" into the
+    convention and its number of characters, as parse_site uses them:
+    4-Z takes the site name to be the sample name without its last Z - 1
+    characters, 7-Z takes it to be the first Z characters of the sample name.
+
+    Parameters
+    ----------
+    samp_con : str
+        naming convention, e.g. "1", "4-2", "7-3"
+    Z : int
+        number of characters returned for conventions other than 4 and 7
+
+    Returns
+    -------
+    convention : str, e.g. "4"
+    Z : int
+    message : str, empty unless the convention is 4 or 7 without a number of
+        characters, or with one that would give empty site names (4-1 or 7-0)
+
+    Examples
+    --------
+    >>> pmag.parse_samp_con("7-4")
+    ('7', 4, '')
+    >>> pmag.parse_samp_con("2")
+    ('2', 1, '')
+    """
+    convention, _, chars = str(samp_con).strip().partition("-")
+    convention = convention.strip()
+    if convention not in ("4", "7"):
+        return convention, Z, ""
+    chars = chars.strip()
+    if not chars.isdecimal():
+        return convention, Z, ("naming convention option [{0}] must be in form "
+                               "{0}-Z where Z is an integer".format(convention))
+    Z = int(chars)
+    if (convention == "4" and Z < 2) or (convention == "7" and Z < 1):
+        return convention, Z, ("naming convention {}-{} would give empty site names "
+                               "(4-Z removes the last Z - 1 characters of the sample name, "
+                               "7-Z keeps the first Z)".format(convention, Z))
+    return convention, Z, ""
 
 
 def parse_site(sample, convention, Z):
@@ -10600,6 +11757,234 @@ def get_tilt(dec_geo, inc_geo, dec_tilt, inc_tilt):
     return DipDir, Dip
 
 
+def _unit_vectors(decs, incs):
+    """unit vectors (n x 3) of declinations and inclinations in degrees"""
+    decs, incs = np.radians(decs), np.radians(incs)
+    return np.column_stack([np.cos(decs) * np.cos(incs), np.sin(decs) * np.cos(incs),
+                            np.sin(incs)])
+
+
+def _angles_between(decs1, incs1, decs2, incs2):
+    """angles in degrees between two sets of directions, element by element"""
+    dots = np.sum(_unit_vectors(decs1, incs1) * _unit_vectors(decs2, incs2), axis=1)
+    return np.degrees(np.arccos(np.clip(dots, -1., 1.)))
+
+
+def _azpl_misfits(pairs, az, pl):
+    """angles in degrees between the geographic directions of pairs of
+    [cdec, cinc, gdec, ginc] and the specimen directions rotated with (az, pl)"""
+    n = len(pairs)
+    gdec, ginc = dogeo_V(np.column_stack([pairs[:, 0], pairs[:, 1], np.full(n, az), np.full(n, pl)]))
+    return _angles_between(gdec, ginc, pairs[:, 2], pairs[:, 3])
+
+
+def _refine_azpl(pairs, az, pl):
+    """
+    Least-squares (az, pl) for pairs of [cdec, cinc, gdec, ginc], starting
+    from (az, pl). Also returns the change in (az, pl), in degrees, along
+    which the misfit grows the least, and the root mean square misfit
+    (in radians) that a change of one degree in that direction adds.
+    """
+    from scipy.optimize import least_squares
+    n = len(pairs)
+    observed = _unit_vectors(pairs[:, 2], pairs[:, 3])
+
+    def residuals(params):
+        gdec, ginc = dogeo_V(np.column_stack([pairs[:, 0], pairs[:, 1],
+                                              np.full(n, params[0]), np.full(n, params[1])]))
+        return (_unit_vectors(gdec, ginc) - observed).ravel()
+
+    fit = least_squares(residuals, [az, pl])
+    eigenvalues, eigenvectors = np.linalg.eigh(fit.jac.T @ fit.jac)
+    az, pl = fit.x
+    return (float(az) % 360., (float(pl) + 180.) % 360. - 180., eigenvectors[:, 0],
+            np.sqrt(max(eigenvalues[0], 0.) / n))
+
+
+def _azpl_axes_angle(az1, pl1, az2, pl2):
+    """the larger of the angles between the X axes and between the Y axes of
+    two sample orientations, in degrees"""
+    axes1 = _unit_vectors([az1, az1 + 90.], [pl1, 0.])
+    axes2 = _unit_vectors([az2, az2 + 90.], [pl2, 0.])
+    return np.degrees(np.arccos(np.clip(np.sum(axes1 * axes2, axis=1), -1., 1.))).max()
+
+
+def get_azpl_from_pairs(pairs, tolerance=0.2, separation=5.):
+    """
+    Recover the sample orientation (azimuth and plunge of the specimen X axis)
+    from several pairs of specimen and geographic directions, so that
+    dogeo(cdec, cinc, az, pl) gives (gdec, ginc) for all of them.
+
+    One pair has two solutions (see get_azpl), and a general rotation fitted to
+    the pairs ignores the constraint built into dogeo (the Y axis is
+    horizontal), so it is not determined when the directions are close to
+    parallel. Instead, both solutions of every pair are tried on all the pairs,
+    and the one with the smallest root mean square misfit is refined by least
+    squares on all of them.
+
+    Parameters
+    ----------
+    pairs : list of [cdec, cinc, gdec, ginc]
+        specimen and geographic directions of the same vectors, e.g. the
+        demagnetization steps of the specimens of one sample
+    tolerance : float
+        root mean square misfit in degrees below which a second orientation
+        fits as well as the returned one (default 0.2)
+    separation : float
+        angle in degrees by which the X or Y axis of a second orientation must
+        differ from the returned one to be reported as an alternative
+        (default 5)
+
+    Returns
+    -------
+    az : float
+        azimuth of the X axis (0-360)
+    pl : float
+        plunge of the X axis (positive down, -180 to 180)
+    misfit : float
+        largest angle in degrees between a given geographic direction and the
+        specimen direction rotated with (az, pl)
+    alternative : tuple or None
+        (az, pl) of an orientation that differs by more than separation and
+        fits with a root mean square misfit within tolerance or twice that of
+        the returned one, so that the pairs cannot tell the two apart (as for
+        one direction, or directions that are all close to parallel); None if
+        there is none. The root mean square is used so that one poor step, such
+        as a weak one near the origin, does not make an orientation ambiguous
+
+    Examples
+    --------
+    >>> pairs = [[d, i] + list(pmag.dogeo(d, i, 120., 60.)) for d, i in [[10., 20.], [200., -45.]]]
+    >>> az, pl, misfit, alternative = pmag.get_azpl_from_pairs(pairs)
+    >>> round(az, 6), round(pl, 6), alternative
+    (120.0, 60.0, None)
+    """
+    pairs = np.atleast_2d(np.asarray(pairs, dtype=float))
+    if pairs.size == 0:
+        raise ValueError('get_azpl_from_pairs needs at least one pair of directions')
+    candidates = []
+    for cdec, cinc, gdec, ginc in pairs:
+        for az, pl in _azpl_candidates(cdec, cinc, gdec, ginc):
+            misfits = _azpl_misfits(pairs, az, pl)
+            candidates.append((np.sqrt(np.mean(misfits ** 2)), az, pl))
+    candidates.sort(key=lambda c: c[0])
+    az, pl, weakest, sensitivity = _refine_azpl(pairs, *candidates[0][1:])
+    misfits = _azpl_misfits(pairs, az, pl)
+    misfit = misfits.max()
+    within = max(tolerance, 2. * np.sqrt(np.mean(misfits ** 2)))
+    alternative = None
+    # a continuum of solutions: e.g. directions along the specimen Y axis
+    # leave the plunge undetermined
+    if sensitivity * separation < np.radians(within):
+        other_az, other_pl = az + 2. * separation * weakest[0], pl + 2. * separation * weakest[1]
+        alternative = (float(other_az) % 360., (float(other_pl) + 180.) % 360. - 180.)
+    # a second, separate solution: e.g. the two solutions of one direction
+    for rms, other_az, other_pl in candidates[1:]:
+        if alternative is not None or rms > within + separation:
+            break  # sorted: the rest fit worse still
+        if _azpl_axes_angle(az, pl, other_az, other_pl) <= separation:
+            continue
+        other_az, other_pl = _refine_azpl(pairs, other_az, other_pl)[:2]
+        if _azpl_axes_angle(az, pl, other_az, other_pl) <= separation:
+            continue
+        if np.sqrt(np.mean(_azpl_misfits(pairs, other_az, other_pl) ** 2)) <= within:
+            alternative = (other_az, other_pl)
+    return az, pl, float(misfit), alternative
+
+
+def get_tilt_from_pairs(pairs):
+    """
+    Recover the bedding orientation (dip direction, dip) from several pairs of
+    geographic and tilt-corrected directions, so that dotilt(dec_geo, inc_geo,
+    dip_direction, dip) gives (dec_tilt, inc_tilt) for all of them.
+
+    get_tilt solves for one pair, which is poorly determined when that
+    direction is close to the strike of the bedding (or to the geographic
+    direction itself). The solution of every pair, and horizontal bedding, are
+    tried on all the pairs, and the one with the smallest root mean square
+    misfit is returned.
+
+    Parameters
+    ----------
+    pairs : list of [dec_geo, inc_geo, dec_tilt, inc_tilt]
+
+    Returns
+    -------
+    dip_direction : float
+        bedding dip direction (0-360)
+    dip : float
+        bedding dip
+    misfit : float
+        largest angle in degrees between a given tilt-corrected direction and
+        the geographic direction corrected with (dip_direction, dip)
+
+    Examples
+    --------
+    >>> pairs = [[d, i] + list(pmag.dotilt(d, i, 200., 45.)) for d, i in [[10., 20.], [200., -45.]]]
+    >>> dip_direction, dip, misfit = pmag.get_tilt_from_pairs(pairs)
+    >>> round(dip_direction, 6), round(dip, 6)
+    (200.0, 45.0)
+    """
+    pairs = np.atleast_2d(np.asarray(pairs, dtype=float))
+    if pairs.size == 0:
+        raise ValueError('get_tilt_from_pairs needs at least one pair of directions')
+    n = len(pairs)
+    candidates = [(0., 0.)] + [get_tilt(*pair) for pair in pairs]
+    scored = []
+    for dip_direction, dip in candidates:
+        tdec, tinc = dotilt_V(np.column_stack([pairs[:, 0], pairs[:, 1],
+                                               np.full(n, dip_direction), np.full(n, dip)]))
+        misfits = _angles_between(tdec, tinc, pairs[:, 2], pairs[:, 3])
+        scored.append((np.sqrt(np.mean(misfits ** 2)), misfits.max(), dip_direction, dip))
+    _, misfit, dip_direction, dip = min(scored, key=lambda s: s[0])
+    return float(dip_direction) % 360., float(dip), float(misfit)
+
+
+def _azpl_candidates(cdec, cinc, gdec, ginc):
+    """
+    The orientations (az, pl) for which dogeo(cdec, cinc, az, pl) gives
+    (gdec, ginc): two in general, with plunges in [-180, 180); one, with
+    plunge 0, when the specimen direction is along the +/- y axis and the
+    plunge is undetermined. See get_azpl.
+    """
+    X = np.asarray(dir2cart([cdec, cinc, 1.]), dtype=float)
+    Xp = np.asarray(dir2cart([gdec, ginc, 1.]), dtype=float)
+    a, b = float(X[0]), float(X[2])
+    zp = float(Xp[2])
+    # Solve a*sin(pl) + b*cos(pl) = zp for pl by writing the LHS as
+    # R*sin(pl + phi) with R = sqrt(a^2 + b^2), phi = atan2(b, a).
+    r2 = a * a + b * b
+    if r2 < 1e-12:
+        # Specimen direction along +/- y axis: plunge has no effect on
+        # how X maps to Xp, so it is undetermined. Default to pl = 0.
+        plunges = [0.0]
+    else:
+        R = np.sqrt(r2)
+        phi = np.arctan2(b, a)
+        s = np.arcsin(np.clip(zp / R, -1.0, 1.0))
+        # Two candidate plunges; both round-trip exactly through dogeo.
+        plunges = [(raw + np.pi) % (2 * np.pi) - np.pi
+                   for raw in (s - phi, np.pi - s - phi)]
+    solutions = []
+    for pl_rad in plunges:
+        # With pl known, az comes from the 2D rotation
+        #     [xp, yp] = R(az) . [u, v]
+        # where u = cos(pl)*X[0] - sin(pl)*X[2] and v = X[1].
+        u = np.cos(pl_rad) * a - np.sin(pl_rad) * b
+        v = float(X[1])
+        xp, yp = float(Xp[0]), float(Xp[1])
+        az_deg = float(np.degrees(np.arctan2(yp * u - xp * v,
+                                             xp * u + yp * v)))
+        # Wrap to [0, 360); guard against tiny negative float values that
+        # would otherwise alias to 360.
+        if az_deg < 0:
+            az_deg += 360.
+        if az_deg >= 360.:
+            az_deg -= 360.
+        solutions.append((az_deg, float(np.degrees(pl_rad))))
+    return solutions
+
+
 def get_azpl(cdec, cinc, gdec, ginc):
     """
     Recover the sample-orientation azimuth and plunge (az, pl) such that
@@ -10632,44 +12017,11 @@ def get_azpl(cdec, cinc, gdec, ginc):
     >>> pmag.get_azpl(85, 110, 80.2, 112.3)
     (324.08509406620256, -12.050207555689255)
     """
-    X = np.asarray(dir2cart([cdec, cinc, 1.]), dtype=float)
-    Xp = np.asarray(dir2cart([gdec, ginc, 1.]), dtype=float)
-    a, b = float(X[0]), float(X[2])
-    zp = float(Xp[2])
-    # Solve a*sin(pl) + b*cos(pl) = zp for pl by writing the LHS as
-    # R*sin(pl + phi) with R = sqrt(a^2 + b^2), phi = atan2(b, a).
-    r2 = a * a + b * b
-    if r2 < 1e-12:
-        # Specimen direction along +/- y axis: plunge has no effect on
-        # how X maps to Xp, so it is undetermined. Default to pl = 0.
-        pl_rad = 0.0
-    else:
-        R = np.sqrt(r2)
-        phi = np.arctan2(b, a)
-        s = np.arcsin(np.clip(zp / R, -1.0, 1.0))
-        # Two candidate plunges; both round-trip exactly through dogeo.
-        candidates = [(raw + np.pi) % (2 * np.pi) - np.pi
-                      for raw in (s - phi, np.pi - s - phi)]
-        # Match the previous function's scan range pl in [-90, 180]
-        # degrees; otherwise accept the smaller candidate.
-        in_range = [c for c in candidates
-                    if -np.pi / 2 - 1e-9 <= c <= np.pi + 1e-9]
-        pl_rad = min(in_range) if in_range else min(candidates)
-    # With pl known, az comes from the 2D rotation
-    #     [xp, yp] = R(az) . [u, v]
-    # where u = cos(pl)*X[0] - sin(pl)*X[2] and v = X[1].
-    u = np.cos(pl_rad) * a - np.sin(pl_rad) * b
-    v = float(X[1])
-    xp, yp = float(Xp[0]), float(Xp[1])
-    az_deg = float(np.degrees(np.arctan2(yp * u - xp * v,
-                                         xp * u + yp * v)))
-    # Wrap to [0, 360); guard against tiny negative float values that
-    # would otherwise alias to 360.
-    if az_deg < 0:
-        az_deg += 360.
-    if az_deg >= 360.:
-        az_deg -= 360.
-    return az_deg, float(np.degrees(pl_rad))
+    candidates = _azpl_candidates(cdec, cinc, gdec, ginc)
+    # Match the previous function's scan range pl in [-90, 180]
+    # degrees; otherwise accept the smaller candidate.
+    in_range = [c for c in candidates if -90. - 1e-7 <= c[1] <= 180. + 1e-7]
+    return min(in_range or candidates, key=lambda c: c[1])
 
 
 def set_priorities(SO_methods, ask):
@@ -10678,8 +12030,7 @@ def set_priorities(SO_methods, ask):
     """
     # if ask set to 1, then can change priorities
     SO_methods = [meth.strip() for meth in SO_methods]
-    SO_defaults = ['SO-SUN', 'SO-GPS-DIFF', 'SO-SUN-SIGHT', 'SO-SIGHT', 'SO-SIGHT-BS',
-                   'SO-CMD-NORTH', 'SO-MAG', 'SO-SM', 'SO-REC', 'SO-V', 'SO-CORE', 'SO-NO']
+    SO_defaults = list(SO_PRIORITY)
     SO_priorities, prior_list = [], []
     if len(SO_methods) >= 1:
         for l in range(len(SO_defaults)):
@@ -10776,8 +12127,8 @@ def getvec(gh, lat, lon):
     --------
     >>> gh = pmag.doigrf(30,70,10,2022,coeffs=True)
     >>> pmag.getvec(gh, 30,70)
-    array([2.007319473143944e+00, 4.740186709049829e+01,
-       4.831229434010185e+04])
+    array([2.025879013093989e+00, 4.737001077378558e+01,
+       4.830093295236430e+04])
     """
     sv = []
     pad = 120 - len(gh)
@@ -12312,7 +13663,7 @@ def do_mag_map(date, lon_0=0, alt=0, file="", mod="cals10k",resolution='low'):
 
     Optional Parameters
     -------------------
-    mod  = model to use ('arch3k','cals3k','pfm9k','hfm10k','cals10k.2','shadif14k','cals10k.1b','cals10k','shawq2k','shawqIA','ggf100k','custom')
+    mod  = model to use ('arch3k','cals3k','pfm9k','pfm9k.2','hfm10k','cals10k.2','shadif14k','cals10k.1b','cals10k','shawq2k','shawqIA','ggf100k','custom')
            cals10k is a legacy alias for cals10k.1b
     file = l m g h formatted filefor custom model
     lon_0 : central longitude for Hammer projection

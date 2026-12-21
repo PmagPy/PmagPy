@@ -19,7 +19,9 @@ def main():
         -f FILE: specify input file
         -Fsa FILE: specify sample output file, default is: samples.txt
         -Fsi FILE: specify site output file, default is: sites.txt
-        -Iso:  import sample orientation info - default is to set sample_az/dip to 0,0
+        -Iso:  import sample orientation info, for directions measured in specimen coordinates;
+            default is to set sample az/dip to 0,0 with method code SO-NO, for measurement files
+            whose directions are already in geographic coordinates
         -ncn NCON:  specify naming convention: default is #1 below
         -mcd: specify sampling method codes as a colon delimited string:  [default is: FS-FD:SO-POM:SO-SUN]
              FS-FD field sampling done with a drill
@@ -34,7 +36,7 @@ def main():
 
     INPUT FORMAT
         Input files must be tab delimited:
-            Samp  Az Dip Dip_dir Dip
+            Samp  Az Dip Strike Dip Lat Long
         Orientation convention:
              Lab arrow azimuth = mag_azimuth; Lab arrow dip = 90-field_dip
                 e.g. field_dip is degrees from horizontal of drill direction
@@ -85,12 +87,10 @@ def main():
         print(samp_con)#, Z)
     meths = pmag.get_named_arg("-mcd", 'FS-FD:SO-POM:SO-SUN')
     location_name = pmag.get_named_arg("-loc", "unknown")
-    if "-Iso" in args:
-        ignore = 0
-    else:
-        ignore = 1
+    ignore_dip = "-Iso" not in args
 
-    program_ran, message = convert.huji_sample(orient_file, meths, location_name, samp_con, ignore)
+    program_ran, message = convert.huji_sample(orient_file, meths, location_name, samp_con, ignore_dip,
+                                               data_model_num, samp_file, site_file)
     if not program_ran:
         print("-E-", message)
         sys.exit(1)

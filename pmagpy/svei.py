@@ -389,6 +389,7 @@ def xy_eq2u_3D(x,y,hem=1):
         - The x, y pair is assumed to come from an equal area plot.
         - The hem parameter determines the hemisphere of the u vector (1 for northern hemisphere, -1 for southern hemisphere).
     """
+    u = np.zeros(3)
     if x==0 and y==0:
         u[0] = 0.
         u[1] = 0.
@@ -555,7 +556,7 @@ def GGP_LL(GGPmodel,lat,degree,di_block):
     XX = np.zeros(n)
     YY = np.zeros(n)
     for i in range(n):
-        u = dir2cart((D[i],I[i]))
+        u = pmag.dir2cart((D[i],I[i]))
         XX[i],YY[i] = u3D_2_xyeq(np.squeeze(u))
 
     s = np.zeros(np.shape(XX))
@@ -1635,7 +1636,7 @@ def AD_dec(Ds,Dcdf): #AD test for distribution of declinations
     Anderson-Darling test for the distribution of declinations.
 
     Parameters:
-        Ds (array-like): Array of observed declinations in degrees.
+        Ds (array-like): Array of observed declinations in degrees, rotated so that the principal direction (V1) points north, with reverse directions flipped to normal polarity, as svei_test does.
         Dcdf (callable): Pchip function representing the cumulative distribution function (CDF) of declinations for a given latitude.
 
     Returns:
@@ -1668,7 +1669,7 @@ def AD_test(Ds,Is,GGPmodel,lat,degree,plot=False,cite="",saveto=False): #perform
     Perform the Anderson-Darling (AD) test on observed inclinations and declinations.
 
     Parameters:
-        Ds (array-like): Array of observed declinations in degrees.
+        Ds (array-like): Array of observed declinations in degrees, rotated so that the principal direction (V1) points north, with reverse directions flipped to normal polarity, as svei_test does.
         Is (array-like): Array of observed inclinations in degrees.
         GGPmodel (dict): GGP model definition.
         lat (float): Assumed latitude of the site.
@@ -1830,7 +1831,7 @@ def AD_test_w_kappa(Ds,Is,GGPmodel,degree=8,lat=False,kappa=-1,plot=False,cite="
     Perform the Anderson-Darling (AD) test on observed inclinations and declinations.
 
     Parameters:
-        Ds (array): Array of observed declinations (degrees).
+        Ds (array): Array of observed declinations (degrees), rotated so that the principal direction (V1) points north, with reverse directions flipped to normal polarity, as svei_test does.
         Is (array): Array of observed inclinations (degrees).
         GGPmodel: GGP model definition.
         degree (int): Maximum degree of the GGP model. Default is 8.
@@ -1894,7 +1895,6 @@ def AD_test_w_kappa(Ds,Is,GGPmodel,degree=8,lat=False,kappa=-1,plot=False,cite="
         #di_block=np.column_stack((Ds,Is_f))
         pars=pmag.doprinc(di_block) # calculate principal component parameters
         lat=np.absolute(pmag.plat(pars['inc']))
-        print ('lat from inc: ',lat)#DEBUG
 
     n = np.size(Is)
     if n<5:
@@ -2018,79 +2018,6 @@ def GGPmodels(model='TK03_GAD'):
     print ('no such model name')
     return False 
 
-def svei_di(di_block,model='TK03_GAD',kappa=-1,lat=False, polarity=False,plot=True,save=False,saveto=""): # tests di_block against model 
-        """
-    Makes plots from a di_block and performs an AD, E and V2 tests with a specified GGP model.
-
-    Parameters:
-        di_block (numpy.ndarray): An array of directional data represented as (declination, inclination) pairs.
-        model (str, optional): The name of the GGP model to use. Default is 'TK03_GAD'. 
-            options are: 
-                CP88: from Constable and Parker, 1988
-                QC96: Quidelleur and Courtillot
-                CJ98: Constable and Johnson
-                TK03_GAD:  Tauxe and Kent, 2004
-                BCE19_GAD: Brandt et al., 2019 
-
-        kappa (float, optional): The kappa value for Fisher distribution of directions. Default is -1 (infinity)
-        lat (float, optional): The latitude for paleolatitude correction. Default is False., When False, uses the latitude estimated from the dataset inclination
-        polarity (bool or str, optional): Determines the polarity of the directional data. Default is False (use all directions).
-                                          - False: Combine normal and reverse directions (non-polarized).
-                                          - 'N': Use normal directions only.
-                                          - 'R': Use reverse directions only.
-        plot (bool, optional): Whether to plot the data. Default is True.
-        save (bool, optional): Whether to save the plots. Default is False.
-        saveto (str, optional): The path to save the plots (if save is True). Default is an empty string.
-
-    Returns:
-        tuple: A tuple containing the following elements:
-            - H (float): The result of the AD test statistic.
-            - A2I (float): The result of the inclination-only AD test statistic.
-            - A2D (float): The result of the declination-only AD test statistic.
-            - pID (float): The p-value for the inclination and declination AD tests.
-            - lat (float): The corrected paleolatitude.
-            - di_block (numpy.ndarray): The modified di_block array after transformations.
-        """
-        GGPmodel=GGPmodels(model=model) # get model dictionary
-        
-        pars=pmag.doprinc(di_block) # calculate principal component parameters
-        # rotate Ds
-        if (pars['dec']>90) & (pars['dec']<270):pars['dec']=(pars['dec']-180)%360
-        decs,incs=(di_block.transpose()[0]-pars['dec'])%360,di_block.transpose()[1]
-        #incs=pmag.unsquish(incs,flat)# do the unflattening requested
-        rot_block=np.array((decs,incs)).transpose()
-        if not polarity: # combine NR
-            flipped=pmag.flip(rot_block,combine=True)
-            ppars=pmag.fisher_mean(flipped)
-            flipped=np.array(flipped).transpose()
-            if (ppars['dec']>90) & (ppars['dec']<270):
-                Ds=(flipped[0]-180)%360
-            else:
-                Ds=(flipped[0])
-    #        Ds=flipped[0]-180
-            Is=flipped[1]
-        else:
-            N,R =pmag.flip(rot_block,combine=False)
-            if polarity == 'N':     
-                ppars=pmag.fisher_mean(N)
-                flipped=np.array(N).transpose()
-                Ds=(flipped[0])
-            else:
-                flipped=np.array(R).transpose()
-                ppars=pmag.fisher_mean(R)
-                if (ppars['dec']>90) & (ppars['dec']<270):
-                    Ds=(flipped[0]-180)%360
-                else:
-                    Ds=(flipped[0])
-    #        Ds=flipped[0]-180
-            Is=flipped[1]
-        di_block=np.column_stack((Ds,Is))
-        if save:
-            H,A2I,A2D,pID,lat = svei_test(Ds,Is,GGPmodel,lat=lat,kappa=kappa,plot=plot,saveto=saveto)
-        else:
-            H,A2I,A2D,pID,lat = svei_test(Ds,Is,GGPmodel,lat=lat,kappa=kappa,plot=plot)
-        return H,A2I,A2D,pID,lat,di_block
-
 def find_flat(di_block,save=False,polarity=False,plot=False,study=False,kappa=50,saveto='find_flat.pdf',model_name='THG24',
                    quick=False,verbose=False,num_sims=1000,cdf_samples=2_000_000,
                    sim_batch_size=None,random_seed=None):
@@ -2139,12 +2066,12 @@ def find_flat(di_block,save=False,polarity=False,plot=False,study=False,kappa=50
             - lat: Corrected paleolatitudes.
             - inc: Inclinations.
             - pID: pIDmin values for the inclination and declination AD tests.
-            - V2dec (float): Declination of minor principle component of data set. 
+            - V2dec (float): Declination of the V2 eigenvector of the data set, after rotating so that V1 points north.
             - V2sim_min, V2sim_max (floats): Bounds on V2dec from Monte Carlo simulation
             - V2_result (integer): 0 if V2dec not in bounds, 1 if in bounds (consistent)
             - E (float): Elongation (tau2/tau3) of data set 
             - Esim_min, Esim_max (floats): Bounds on elongation from Monte Carlo simulation
-            - E_result (integer): 0 if V2dec not in bounds, 1 if in bounds (consistent)
+            - E_result (integer): 0 if E not in bounds, 1 if in bounds (consistent)
             - random_seed (integer): the seed of the scan; passing it as
               random_seed repeats the scan (None if a Generator was passed).
         If the data are consistent with the model before unflattening, the
@@ -2432,7 +2359,7 @@ def svei_test(di_block,model_name='TK03_GAD',degree=8,lat=False,kappa=-1,plot=Fa
             V2_result (integer): 0 if V2dec not in bounds, 1 if in bounds (consistent)
             E (float): Elongation (tau2/tau3) of data set 
             Esim_min, Esim_max (floats): Bounds on elongation from Monte Carlo simulation
-            E_result (integer): 0 if V2dec not in bounds, 1 if in bounds (consistent)
+            E_result (integer): 0 if E not in bounds, 1 if in bounds (consistent)
             random_seed (integer): the seed of the test; passing it as
                 random_seed repeats the test (None if a Generator was passed).
     """    
@@ -2733,12 +2660,12 @@ def svei_test_varkap(di_block,model_name='THG24',degree=8,lat=False,plot=False,c
             A2D (float): Test statistic for declinations.
             pID (float): Representation of combined p-values (can be used for minimization to optimize latitude).
             lat (float): Latitude of the site.
-            V2dec (float): Declination of minor principle component of data set. 
+            V2dec (float): Declination of the V2 eigenvector of the data set, after rotating so that V1 points north.
             V2sim_min, V2sim_max (floats): Bounds on V2dec from Monte Carlo simulation
             V2_result (integer): 0 if V2dec not in bounds, 1 if in bounds (consistent)
             E (float): Elongation (tau2/tau3) of data set 
             Esim_min, Esim_max (floats): Bounds on elongation from Monte Carlo simulation
-            E_result (integer): 0 if V2dec not in bounds, 1 if in bounds (consistent)
+            E_result (integer): 0 if E not in bounds, 1 if in bounds (consistent)
             random_seed (integer): the seed of the test; passing it as
                 random_seed repeats the test (None if a Generator was passed).
     """    

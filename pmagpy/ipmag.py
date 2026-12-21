@@ -58,22 +58,24 @@ def igrf(input_list, mod='', ghfile=""):
             "" : Use the IGRF14 model by default
             'custom' : use values supplied in ghfile
             or choose from this list
-            ['arch3k','cals3k','pfm9k','hfm10k','cals10k.2','cals10k','cals10k.1b','shadif14k','shawq2k','shawqIA','ggf100k']
+            ['arch3k','cals3k','pfm9k','pfm9k.2','hfm10k','cals10k.2','cals10k','cals10k.1b','shadif14k','shawq2k','shawqIA','ggf100k']
             where:
                 - arch3k (Korte et al., 2009)
                 - cals3k (Korte and Constable, 2011)
                 - cals10k.1b (Korte et al., 2011)
                 - cals10k (legacy alias for cals10k.1b)
                 - pfm9k  (Nilsson et al., 2014)
+                - pfm9k.2 (Nilsson et al., 2022) [posterior mean; only dates from -7500 to 2000 allowed]
                 - hfm10k is the hfm.OL1.A1 of Constable et al. (2016)
                 - cals10k.2 (Constable et al., 2016)
                 - shadif14k (Pavon-Carrasco et al., 2014)
                 - shawq2k (Campuzano et al., 2019)
                 - shawqIA (Osete et al., 2020)
                 - ggf100k (Panovska et al., 2018) [only dates from -98050 to 1990 allowed]
-                - the first four of these models, are constrained to agree
-                - with gufm1 (Jackson et al., 2000) for the past four centuries
-        gh : path to file with l m g h data
+            arch3k, cals3k, cals10k.1b and pfm9k are constrained to agree
+            with gufm1 (Jackson et al., 2000) for the past four centuries
+        ghfile : path to a file of l m g h rows, one per (l, m) term ordered
+            by l and then m (see pmag.read_gh_file); sets mod to 'custom'
 
     Returns:
         igrf_array 
@@ -82,20 +84,14 @@ def igrf(input_list, mod='', ghfile=""):
     Examples:
         >>> local_field = ipmag.igrf([2013.6544, .052, 37.87, -122.27])
         >>> local_field
-        array([1.431355648576314e+01, 6.148304376287219e+01, 4.899264739340517e+04])
+        array([1.393150992872937e+01, 6.134397297460625e+01, 4.874198496925057e+04])
         >>> ipmag.igrf_print(local_field)
-        Declination: 14.314
-        Inclination: 61.483
-        Intensity: 48992.647 nT
+        Declination: 13.932
+        Inclination: 61.344
+        Intensity: 48741.985 nT
     """
     if ghfile != "":
-        lmgh = np.loadtxt(ghfile)
-        gh = []
-        lmgh = np.loadtxt(ghfile).transpose()
-        gh.append(lmgh[2][0])
-        for i in range(1, lmgh.shape[1]):
-            gh.append(lmgh[2][i])
-            gh.append(lmgh[3][i])
+        gh = pmag.read_gh_file(ghfile)
         if len(gh) == 0:
             print('no valid gh file')
             return
@@ -128,9 +124,9 @@ def igrf_print(igrf_array):
 
         >>> local_field = ipmag.igrf([2013.6544, .052, 37.87, -122.27])
         >>> ipmag.igrf_print(local_field)
-        Declination: 14.314
-        Inclination: 61.483
-        Intensity: 48992.647 nT
+        Declination: 13.932
+        Inclination: 61.344
+        Intensity: 48741.985 nT
     """
     print("Declination: %0.3f" % (igrf_array[0]))
     print("Inclination: %0.3f" % (igrf_array[1]))
@@ -921,13 +917,14 @@ def do_flip(dec=None, inc=None, di_block=None, unit_vector=True):
         dec_flip = []
         inc_flip = []
         for n in range(0, len(dec)):
-            dec_flip.append((dec[n] - 180.) % 360.0)
-            inc_flip.append(-inc[n])
+            d, i = pmag.antipode(dec[n], inc[n])
+            dec_flip.append(d)
+            inc_flip.append(i)
         return dec_flip, inc_flip
     else:
         dflip = []
         for rec in di_block:
-            d, i = (rec[0] - 180.) % 360., -rec[1]
+            d, i = pmag.antipode(rec[0], rec[1])
             if unit_vector:
                 dflip.append([d, i, 1.0])
             if not unit_vector:
@@ -2255,10 +2252,7 @@ def lat_from_pole(ref_loc_lon, ref_loc_lat, pole_plon, pole_plat):
     Returns:
         paleolatitude for location based on pole
     """
-    ref_loc = (ref_loc_lon, ref_loc_lat)
-    pole = (pole_plon, pole_plat)
-    paleo_lat = 90 - pmag.angle(pole, ref_loc)
-    return float(paleo_lat[0])
+    return pmag.lat_from_pole(ref_loc_lon, ref_loc_lat, pole_plon, pole_plat)
 
 
 def inc_from_lat(lat):
@@ -3914,8 +3908,10 @@ def combine_magic(filenames, outfile='measurements.txt', data_model=3, magic_tab
             return False
         if file_type not in con.table_names:
             file_type = magic_table
-        infiles = [pd.read_csv(infile, sep='\t', header=1)
+        infiles = [pd.read_csv(infile, sep='\t', header=1, dtype=cb.NAME_COLUMNS)
                    for infile in filenames]
+        for infile in infiles:
+            cb.repair_names(infile)
         df = pd.concat(infiles, ignore_index=True, sort=True)
         # drop any fully duplicated rows
         df.drop_duplicates(inplace=True)
@@ -4654,9 +4650,13 @@ def core_depthplot(input_dir_path='.', meas_file='measurements.txt', spc_file=''
             # get all non-blank data for this specimen
             meas_data = pmag.get_dictitem(Meas, m, '', 'F')
             if len(meas_data) > 0:
-                print('using intensity key:', m)
                 meas_key = m
                 break
+        for m in intlist:  # prefer one that all records have
+            if len(Meas) > 0 and len(pmag.get_dictitem(Meas, m, '', 'F')) == len(Meas):
+                meas_key = m
+                break
+        print('using intensity key:', meas_key)
         # fish out the desired method code
         m1 = pmag.get_dictitem(Meas, meth_col_name, method, 'has')
         if method == 'LT-T-Z':
@@ -5856,6 +5856,63 @@ def contribution_to_magic(contribution, dir_path='.'):
     upload_magic(dir_path=dir_path, input_dir_path=dir_path)
     
 
+EARTHREF_MAGIC_API = 'https://api.earthref.org/v1/MagIC/{}'
+# (connect, read) timeouts in seconds for EarthRef API requests, so that a
+# stalled connection returns an error instead of blocking indefinitely
+EARTHREF_TIMEOUT = (10, 300)
+
+
+def _earthref_request(request_function, endpoint, response, **kwargs):
+    """
+    Send a request to the EarthRef MagIC API.
+
+    Args:
+        request_function (function): requests.post, requests.put or
+            requests.delete
+        endpoint (str): path after .../v1/MagIC/, e.g. 'private/validate'
+        response (dict): the calling function's response dict; 'url' is set
+            to the URL requested, and 'errors' to the reason if the request
+            could not be completed
+        **kwargs: passed on to request_function (e.g. params, auth, files)
+
+    Returns:
+        requests.models.Response, or None if no response was received
+        (connection error or timeout)
+    """
+    try:
+        api_response = request_function(EARTHREF_MAGIC_API.format(endpoint),
+                                         timeout=EARTHREF_TIMEOUT, **kwargs)
+    except requests.exceptions.RequestException as e:
+        response['errors'] = str(e)
+        return None
+    response['url'] = api_response.request.url
+    return api_response
+
+
+def _earthref_error(api_response, contribution_id=None):
+    """
+    Get the error message from a failed EarthRef API response.
+
+    Args:
+        api_response (requests.models.Response): response from the EarthRef API
+        contribution_id (int): ID of the contribution requested, used in the
+            message for HTTP 204 (no matching private contribution)
+
+    Returns:
+        str: the first message in the response's JSON "errors" list, or
+        "HTTP <status code>" if the body has no such message (e.g. it is
+        empty or not JSON)
+    """
+    if api_response.status_code == 204:
+        if contribution_id is None:
+            return 'No matching private contribution (HTTP 204)'
+        return 'No private contribution with ID {} in your private workspace (HTTP 204)'.format(contribution_id)
+    try:
+        return api_response.json()['errors'][0]['message']
+    except (ValueError, KeyError, IndexError, TypeError):
+        return 'HTTP {}'.format(api_response.status_code)
+
+
 def create_private_contribution(username="",password=""):
     """
     Create a private contribution on earthref.org/MagIC.
@@ -5867,41 +5924,37 @@ def create_private_contribution(username="",password=""):
             password for username
 
     Returns:
-        **response** API requests.models.Response
-            response.status_code: bool
+        **response** dict
+            response['status_code'] : bool
                 True : successful creation of private workspace
             response['url'] : str
                 URL of request
             response['method'] : str
                 'POST'
-            response['id'] : str
-                if successful, MagIC ID number created
+            response['id'] : int
+                if successful, MagIC ID number created; otherwise None
             response['errors'] : str
-                if unsuccessful, error message
+                if unsuccessful, error message; otherwise None
     """
-    api = 'https://api.earthref.org/v1/MagIC/{}'
     response={}
     response['status_code']=False
     response['errors']='Failed to contact database'
-    response['status_code']=False
     response['method']='POST'
-    try:
-        create_response = requests.post(api.format('private'), auth=(username, password))
-        if create_response.status_code==201:
-            response['status_code']=True
-            response['errors']=None
-            response['method']='POST'
-            response['url']=create_response.request.url
+    response['id']=None
+    create_response = _earthref_request(requests.post, 'private', response,
+                                        auth=(username, password))
+    if create_response is None:
+        return response
+    if create_response.status_code==201:
+        try:
             response['id']=create_response.json()['id']
-        else:
-            response['status_code']=False
-            response['method']='POST'
-            response['url']=create_response.request.url
-            response['id']='None'
-            response['errors']=create_response.json()['errors'][0]['message']
-    except Exception as e:
-        print("Error creating private contribution:", e)
-        pass
+        except (ValueError, KeyError, TypeError):
+            response['errors']='Contribution created, but its ID could not be read from the response'
+            return response
+        response['status_code']=True
+        response['errors']=None
+    else:
+        response['errors']=_earthref_error(create_response)
     return response
 
 
@@ -5917,152 +5970,185 @@ def delete_private_contribution(contribution_id,username="",password=""):
         password : str
             password for username
 
-    Returns:   
-        **response** (API requests.models.Response)
-            response.status_code: bool
-                True : successful creation of private workspace
+    Returns:
+        **response** dict
+            response['status_code'] : bool
+                True : successful deletion of the private contribution
             response['url'] : str
                 URL of request
-            response['method'] : 
+            response['method'] :
                 'DELETE'
-            response['id'] : str
-                if successful, MagIC ID contribution deleted
+            response['id'] : int
+                if successful, MagIC ID contribution deleted; otherwise None
             response['errors'] : str
-                if unsuccessful, error message
+                if unsuccessful, error message; otherwise None
     """
-    api = 'https://api.earthref.org/v1/MagIC/{}'
     response={}
     response['status_code']=False
     response['errors']='Failed to contact database'
     response['method']='DELETE'
-    try:
-        delete_response = requests.delete(api.format('private'),
-                                          params={'id':contribution_id},
-                                          auth=(username, password))
-        if delete_response.status_code==200:
-            response['status_code']=True
-            response['url']=delete_response.request.url
-            response['id']=contribution_id
-            response['errors']='None'
-        else:
-            response['status_code']=False
-            response['url']=delete_response.request.url
-            response['id']='None'
-            response['errors']=delete_response.json()['errors'][0]['message']
-    except Exception as e:
-        print("Error deleting private contribution:", e)
-        pass
+    response['id']=None
+    delete_response = _earthref_request(requests.delete, 'private', response,
+                                        params={'id': contribution_id},
+                                        auth=(username, password))
+    if delete_response is None:
+        return response
+    if delete_response.status_code==200:
+        response['status_code']=True
+        response['id']=contribution_id
+        response['errors']=None
+    else:
+        response['errors']=_earthref_error(delete_response, contribution_id)
     return response
 
 
-def upload_to_private_contribution(contribution_id, upload_file,username="",password=""):
+def upload_to_private_contribution(contribution_id, upload_file,username="",password="",wait=5):
     """
-    Upload to a private contribution on earthref.org/MagIC.
+    Upload a file to a private contribution on earthref.org/MagIC, replacing
+    the contribution's tables with those of the file.
+
+    The EarthRef API (https://api.earthref.org/v1/openapi.yaml) takes the file
+    as multipart/form-data in a field named "file"; a text/plain body is
+    rejected with HTTP 500. The API accepts the upload (HTTP 202) and then
+    processes it asynchronously, with no way to ask when processing has
+    finished. After a successful upload this function therefore waits `wait`
+    seconds before returning, so that validating or downloading the
+    contribution next sees the new tables.
 
     Parameters
     ----------
     contribution_id: int
-        ID of MagIC contribution to delete
+        ID of the private MagIC contribution to upload to
     upload_file: str
-        file to upload (complete path)
+        file to upload (complete path), e.g. one written by ipmag.upload_magic
     username : str
         personal username for MagIC
     password : str
         password for username
+    wait : float
+        seconds to wait after a successful upload for the API to process it
+        (default 5); increase this for large files, or set 0 to return at once
 
     Returns
-    ---------
-    response: API requests.models.Response
-        response.status_code: bool
-            True : successful creation of private workspace
+    -------
+    response: dict
+        response['status_code']: bool
+            True : successful upload
         response['url'] : str
             URL of request
         response['method']='PUT'
         response['errors'] : str
-            if unsuccessful, error message
+            if unsuccessful, error message; otherwise None
+        response['id'] : int
+            if successful, ID of the private contribution uploaded to (a new
+            one when contribution_id is that of a public contribution);
+            otherwise None
     """
-    api = 'https://api.earthref.org/v1/MagIC/{}'
     response={}
     response['status_code']=False
     response['errors']='Failed to contact database'
     response['method']='PUT'
     response['upload_file']=upload_file
+    response['id']=None
     try:
-        with open(upload_file, 'rb', encoding="utf-8") as f:
-            upload_response = requests.put(api.format('private'),
-                                          params={'id':contribution_id},
-                                          auth=(username, password),
-                                          headers={'Content-Type': 'text/plain'},
-                                          data=f)
-        if upload_response.status_code==202:
-            response['status_code']=True
-            response['url']=upload_response.request.url
-            response['errors']='None'
-        else:
-            response['status_code']=False
-            response['url']=upload_response.request.url
-            #response['errors']=upload_response.json()['errors'][0]['message']
-    except Exception as e:
-        print ('trouble uploading:', e)
-        print (upload_response.json()['errors'])
+        f = open(upload_file, 'rb')
+    except OSError as e:
+        response['errors'] = str(e)
+        return response
+    with f:
+        upload_response = _earthref_request(requests.put, 'private', response,
+                                            params={'id': contribution_id},
+                                            auth=(username, password),
+                                            files={'file': (os.path.basename(upload_file), f, 'text/plain')})
+    if upload_response is None:
+        return response
+    if upload_response.status_code==202:
+        response['status_code']=True
+        response['errors']=None
+        # the API creates a new private contribution when the ID given is a
+        # public one, and returns the new ID
+        try:
+            body=upload_response.json()
+        except ValueError:
+            body=None
+        response['id']=body.get('id', contribution_id) if isinstance(body, dict) else contribution_id
+        if wait:
+            time.sleep(wait)
+    else:
+        response['errors']=_earthref_error(upload_response, contribution_id)
     return response
 
 
 def validate_private_contribution(contribution_id,username="",password="",verbose=True):
     """
-    validate private contribution in MagIC
+    Validate a private contribution on earthref.org/MagIC.
+
+    Uploads are processed asynchronously and the EarthRef API does not report
+    when processing has finished, so validating too soon after an upload can
+    check the contribution's previous tables. upload_to_private_contribution
+    waits for processing (see its `wait` argument) before returning.
 
     Parameters
     ----------
     contribution_id: int
-        ID of MagIC contribution to delete
+        ID of the private MagIC contribution to validate
     username : str
         personal username for MagIC
     password : str
         password for username
     verbose : bool
-        if True, print error messages
+        if True, print the validation errors and warnings, or the reason
+        validation failed
 
     Returns
-    ---------
-    response: API requests.models.Response
-        response.status_code: bool
+    -------
+    response: dict
+        response['status_code']: bool
             True : successful validation of private workspace
         response['url'] : str
             URL of request
-        response['results'] : dictionary of validation results
-        response['method']='POST'
+        response['validation_results'] : list of validation errors
+            (empty if there are none; None if validation did not run)
+        response['validation_warnings'] : list of validation warnings
+            (empty if there are none; None if validation did not run)
+        response['method']='PUT'
         response['errors'] : str
-            if unsuccessful, error message
+            if unsuccessful, error message; otherwise None
     """
-    api = 'https://api.earthref.org/v1/MagIC/{}'
-    import json
     response={}
     response['status_code']=False
     response['errors']='Failed to contact database'
-    response['method']='POST'
+    response['method']='PUT'
     response['contribution_id']=contribution_id
-    try:
-        create_response = requests.put(api.format('private/validate'),
-                                          params={'id':contribution_id},
+    response['validation_results']=None
+    response['validation_warnings']=None
+    validate_response = _earthref_request(requests.put, 'private/validate', response,
+                                          params={'id': contribution_id},
                                           auth=(username, password))
-        if create_response.status_code==200:
+    # if validate_response is None the request failed and response['errors']
+    # already holds the reason
+    if validate_response is not None and validate_response.status_code==200:
+        try:
+            validation=validate_response.json()['validation']
+        except (ValueError, KeyError, TypeError):
+            validation=None
+        if isinstance(validation, dict):
+            # the API may send null rather than an empty list
+            response['validation_results']=validation.get('errors') or []
+            response['validation_warnings']=validation.get('warnings') or []
             response['status_code']=True
-            response['url']=create_response.request.url
-            response['errors']='None'
-            errors_dict=json.loads(create_response.text)
-            response['validation_results']=errors_dict['validation']['errors']
-            if verbose:
-                print('Validated contribution with ID', contribution_id, ':\n', response['validation_results'])
+            response['errors']=None
         else:
-            response['status_code']=False
-            response['url']=create_response.request.url
-            response['errors']=create_response.json()['errors'][0]['message']
-            response['validation_results']='None'
-            print('A private contribution with ID', contribution_id,
-                  ' could not be found in your private workspace for validation\n')
-    except Exception as e:
-        print ('trouble validating:', e)
+            response['errors']='Validation result could not be read from the response (HTTP 200)'
+    elif validate_response is not None:
+        response['errors']=_earthref_error(validate_response, contribution_id)
+    if verbose:
+        if response['status_code']:
+            print('Validated contribution with ID', contribution_id)
+            print('Errors:', response['validation_results'])
+            print('Warnings:', response['validation_warnings'])
+        else:
+            print('Trouble validating contribution with ID', contribution_id, ':', response['errors'])
     return response
 
 
@@ -7581,8 +7667,9 @@ def azdip_magic(orient_file='orient.txt', samp_file="samples.txt", samp_con="1",
         Input files must be space delimited:
             Samp  Az Dip Strike Dip
         Orientation convention:
-             Lab arrow azimuth = mag_azimuth; Lab arrow dip = 90-field_dip
+             Lab arrow azimuth = mag_azimuth; Lab arrow dip = field_dip-90
                 e.g. field_dip is degrees from horizontal of drill direction
+                (convention 5 of pmag.orient)
         Magnetic declination convention:
              Az is already corrected in file
 
@@ -7597,7 +7684,7 @@ def azdip_magic(orient_file='orient.txt', samp_file="samples.txt", samp_con="1",
         samp_file = "samples.txt"
     DEBUG = 0
     version_num = pmag.get_version()
-    or_con, corr = "3", "1"
+    or_con, corr = "5", "1"
     # date of sampling, latitude (pos North), longitude (pos East)
     date, lat, lon = "", "", ""
     bed_dip, bed_dip_dir = "", ""
@@ -7674,21 +7761,20 @@ def azdip_magic(orient_file='orient.txt', samp_file="samples.txt", samp_con="1",
             SampOut.append(MagRec)
             if MagRec['er_sample_name'] not in samplist:
                 samplist.append(MagRec['er_sample_name'])
+    if data_model != 2:
+        # translate sample records to MagIC 3
+        SampOut = [map_magic.mapping(samp, map_magic.samp_magic2_2_magic3_map) for samp in SampOut]
+    # keep the samples of the file appended to that are not in the AzDip file
+    name_column = "er_sample_name" if data_model == 2 else "sample"
+    replaced = sorted({samp.get(name_column) for samp in SampRecs} & set(samplist))
+    if replaced:
+        print('-W- {} sample(s) of {} are replaced by those of the AzDip file: {}'.format(
+            len(replaced), samp_file, ', '.join(replaced)))
     for samp in SampRecs:
-        if samp not in samplist:
+        if samp.get(name_column) not in samplist:
             SampOut.append(samp)
     Samps, keys = pmag.fillkeys(SampOut)
-    if data_model == 2:
-        # write to file
-        pmag.magic_write(samp_file, Samps, "er_samples")
-    else:
-        # translate sample records to MagIC 3
-        Samps3 = []
-        for samp in Samps:
-            Samps3.append(map_magic.mapping(
-                samp, map_magic.samp_magic2_2_magic3_map))
-        # write to file
-        pmag.magic_write(samp_file, Samps3, "samples")
+    pmag.magic_write(samp_file, Samps, "er_samples" if data_model == 2 else "samples")
     print("Data saved in ", samp_file)
     return True, None
 
@@ -8201,6 +8287,41 @@ def curie(path_to_file='.', file_name='', magic=False,
     plt.show()
 
 
+def _criterion_value(value):
+    """
+    Convert a selection criterion read from a table to a number if it is one.
+
+    Parameters:
+        value : str
+            the criterion value as read from the criteria table
+
+    Returns:
+        float, or the value unchanged if it is not a number (e.g. 'l' for a
+        direction type)
+    """
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return value
+
+
+def _latex_escape(text):
+    """
+    Escape the characters of a table cell that LaTeX treats as special.
+
+    Parameters:
+        text : str
+            the text of the cell
+
+    Returns:
+        str, safe to write into a LaTeX table
+    """
+    replacements = {'\\': r'\textbackslash{}', '&': r'\&', '%': r'\%', '$': r'\$',
+                    '#': r'\#', '_': r'\_', '{': r'\{', '}': r'\}',
+                    '~': r'\textasciitilde{}', '^': r'\textasciicircum{}'}
+    return ''.join(replacements.get(char, char) for char in str(text))
+
+
 def pmag_results_extract(res_file="pmag_results.txt", crit_file="", spec_file="",
                          age_file="", latex=False, grade=False, WD="."):
     """
@@ -8252,8 +8373,8 @@ def pmag_results_extract(res_file="pmag_results.txt", crit_file="", spec_file=""
         Crits = []
     SiteCols = ["Site", "Location",
                 "Lat. (N)", "Long. (E)", "Age ", "Age sigma", "Units"]
-    SiteKeys = ["er_site_names", "average_lat", "average_lon", "average_age",
-                "average_age_sigma", "average_age_unit"]
+    SiteKeys = ["er_site_names", "er_location_names", "average_lat", "average_lon",
+                "average_age", "average_age_sigma", "average_age_unit"]
     DirCols = ["Site", 'Comp.', "perc TC", "Dec.", "Inc.", "Nl", "Np", "k    ", "R", "a95",
                "PLat", "PLong"]
     DirKeys = ["er_site_names", "pole_comp_name", "tilt_correction", "average_dec", "average_inc",
@@ -8291,15 +8412,21 @@ def pmag_results_extract(res_file="pmag_results.txt", crit_file="", spec_file=""
                    'average_int_n', 'average_int_nn', 'vgp_dp', 'vgp_dm', 'vgp_sigma',
                    'vgp_alpha95', 'vgp_n', 'vdm_sigma', 'vdm_n', 'vadm_sigma', 'vadm_n']
     if crit_file:
-        crit = Crits[0]  # get a list of useful keys
-        for key in list(crit.keys()):
-            if key not in AllowedKeys:
-                del(crit[key])
-        for key in list(crit.keys()):
-            if (not crit[key]) or (eval(crit[key]) > 1000) or (eval(crit[key]) == 0):
-                # get rid of all blank or too big ones or too little ones
-                del(crit[key])
-        CritKeys = list(crit.keys())
+        # keep the useful criteria of every row, not blank, too big or too little ones
+        CritKeys = []
+        UsedCrits = []
+        for crit in Crits:
+            used = {}
+            for key, val in crit.items():
+                value = _criterion_value(val)
+                if key in AllowedKeys and val and not (
+                        isinstance(value, float) and (value > 1000 or value == 0)):
+                    used[key] = val
+                    if key not in CritKeys:
+                        CritKeys.append(key)
+            if used:
+                UsedCrits.append(used)
+        Crits = UsedCrits
     if spec_file:
         Specs, file_type = pmag.magic_read(spec_file)
         fsp = open(Specout, 'w')  # including specimen intensities if desired
@@ -8313,7 +8440,7 @@ def pmag_results_extract(res_file="pmag_results.txt", crit_file="", spec_file=""
             SpecCols.append('Grade')
             SpecKeys.append('specimen_grade')
         for x in Xtra:  # put in the new intensity keys if present
-            if x in list(Specs[0].keys()):
+            if Specs and x in list(Specs[0].keys()):
                 SpecKeys.append(x)
                 newkey = ""
                 for k in x.split('_')[1:]:
@@ -8355,76 +8482,79 @@ def pmag_results_extract(res_file="pmag_results.txt", crit_file="", spec_file=""
         for k in range(len(SiteCols)):
             fstring = fstring + 'r'
         sf.write(fstring + '}\n')
-        sf.write(r'\hline\n')
+        sf.write('\\hline\n')
         fstring = tabstring
         for k in range(len(DirCols)):
             fstring = fstring + 'r'
         f.write(fstring + '}\n')
-        f.write(r'\hline\n')
+        f.write('\\hline\n')
         fstring = tabstring
         for k in range(len(IntCols)):
             fstring = fstring + 'r'
         fI.write(fstring + '}\n')
-        fI.write(r'\hline\n')
+        fI.write('\\hline\n')
         fstring = tabstring
         if crit_file:
             for k in range(len(CritKeys)):
                 fstring = fstring + 'r'
             cr.write(fstring + '}\n')
-            cr.write(r'\hline\n')
+            cr.write('\\hline\n')
         if spec_file:
             fstring = tabstring
             for k in range(len(SpecCols)):
                 fstring = fstring + 'r'
             fsp.write(fstring + '}\n')
-            fsp.write(r'\hline\n')
+            fsp.write('\\hline\n')
     else:   # just set the tab and line endings for tab delimited
         sep = ' \t '
         end = ''
+
+    def cell(value):
+        return _latex_escape(value) if latex else value
 # now write out the actual column headers
     Soutstring, Doutstring, Ioutstring, Spoutstring, Croutstring = "", "", "", "", ""
     for k in range(len(SiteCols)):
         Soutstring = Soutstring + SiteCols[k] + sep
-    Soutstring = Soutstring.strip(sep)
+    Soutstring = Soutstring[:-len(sep)]
     Soutstring = Soutstring + end + '\n'
     sf.write(Soutstring)
     for k in range(len(DirCols)):
         Doutstring = Doutstring + DirCols[k] + sep
-    Doutstring = Doutstring.strip(sep)
+    Doutstring = Doutstring[:-len(sep)]
     Doutstring = Doutstring + end + '\n'
     f.write(Doutstring)
     for k in range(len(IntCols)):
         Ioutstring = Ioutstring + IntCols[k] + sep
-    Ioutstring = Ioutstring.strip(sep)
+    Ioutstring = Ioutstring[:-len(sep)]
     Ioutstring = Ioutstring + end + '\n'
     fI.write(Ioutstring)
     if crit_file:
         for k in range(len(CritKeys)):
-            Croutstring = Croutstring + CritKeys[k] + sep
-        Croutstring = Croutstring.strip(sep)
+            Croutstring = Croutstring + cell(CritKeys[k]) + sep
+        Croutstring = Croutstring[:-len(sep)]
         Croutstring = Croutstring + end + '\n'
         cr.write(Croutstring)
     if spec_file:
         for k in range(len(SpecCols)):
             Spoutstring = Spoutstring + SpecCols[k] + sep
-        Spoutstring = Spoutstring.strip(sep)
+        Spoutstring = Spoutstring[:-len(sep)]
         Spoutstring = Spoutstring + end + "\n"
         fsp.write(Spoutstring)
     if latex:  # put in a horizontal line in latex file
-        f.write(r'\hline\n')
-        sf.write(r'\hline\n')
-        fI.write(r'\hline\n')
+        f.write('\\hline\n')
+        sf.write('\\hline\n')
+        fI.write('\\hline\n')
         if crit_file:
-            cr.write(r'\hline\n')
+            cr.write('\\hline\n')
         if spec_file:
-            fsp.write(r'\hline\n')
+            fsp.write('\\hline\n')
  # do criteria
     if crit_file:
         for crit in Crits:
             Croutstring = ""
             for key in CritKeys:
-                Croutstring = Croutstring + crit[key] + sep
-            Croutstring = Croutstring.strip(sep) + end
+                Croutstring = Croutstring + cell(crit.get(key, ' ')) + sep
+            Croutstring = Croutstring[:-len(sep)] + end
             cr.write(Croutstring + '\n')
  # do directions
     # get all results with VGPs
@@ -8446,13 +8576,17 @@ def pmag_results_extract(res_file="pmag_results.txt", crit_file="", spec_file=""
             Soutstring, Doutstring = "", ""
             for key in SiteKeys:
                 if key in list(site.keys()):
-                    Soutstring = Soutstring + site[key] + sep
-            Soutstring = Soutstring.strip(sep) + end
+                    Soutstring = Soutstring + cell(site[key]) + sep
+                else:
+                    Soutstring = Soutstring + " " + sep
+            Soutstring = Soutstring[:-len(sep)] + end
             sf.write(Soutstring + '\n')
             for key in DirKeys:
                 if key in list(site.keys()):
-                    Doutstring = Doutstring + site[key] + sep
-            Doutstring = Doutstring.strip(sep) + end
+                    Doutstring = Doutstring + cell(site[key]) + sep
+                else:
+                    Doutstring = Doutstring + " " + sep
+            Doutstring = Doutstring[:-len(sep)] + end
             f.write(Doutstring + '\n')
 # now do intensities
     VADMs = pmag.get_dictitem(Sites, 'vadm', '', 'F')
@@ -8462,10 +8596,10 @@ def pmag_results_extract(res_file="pmag_results.txt", crit_file="", spec_file=""
             Soutstring = ""
             for key in SiteKeys:
                 if key in list(site.keys()):
-                    Soutstring = Soutstring + site[key] + sep
+                    Soutstring = Soutstring + cell(site[key]) + sep
                 else:
                     Soutstring = Soutstring + " " + sep
-            Soutstring = Soutstring.strip(sep) + end
+            Soutstring = Soutstring[:-len(sep)] + end
             sf.write(Soutstring + '\n')
         if len(site['er_site_names'].split(":")) == 1 and site['data_type'] == 'i':
             if 'average_int_sigma_perc' not in list(site.keys()):
@@ -8487,8 +8621,8 @@ def pmag_results_extract(res_file="pmag_results.txt", crit_file="", spec_file=""
         for key in IntKeys:
             if key not in list(site.keys()):
                 site[key] = ""
-            outstring = outstring + site[key] + sep
-        outstring = outstring.strip(sep) + end + '\n'
+            outstring = outstring + cell(site[key]) + sep
+        outstring = outstring[:-len(sep)] + end + '\n'
         fI.write(outstring)
 #    VDMs=pmag.get_dictitem(Sites,'vdm','','F') # get non-blank VDMs
 #    for site in VDMs: # do results level stuff
@@ -8508,9 +8642,12 @@ def pmag_results_extract(res_file="pmag_results.txt", crit_file="", spec_file=""
     if spec_file:
         SpecsInts = pmag.get_dictitem(Specs, 'specimen_int', '', 'F')
         for spec in SpecsInts:
-            spec['trange'] = '%i' % (int(float(spec['measurement_step_min']) - 273)) + \
-                '-' + '%i' % (int(float(spec['measurement_step_max']) - 273))
-            meths = spec['magic_method_codes'].split(':')
+            try:
+                spec['trange'] = '%i' % (int(float(spec['measurement_step_min']) - 273)) + \
+                    '-' + '%i' % (int(float(spec['measurement_step_max']) - 273))
+            except (KeyError, ValueError):
+                spec['trange'] = ''
+            meths = spec.get('magic_method_codes', '').split(':')
             corrections = ''
             for meth in meths:
                 if 'DA' in meth:
@@ -8525,27 +8662,27 @@ def pmag_results_extract(res_file="pmag_results.txt", crit_file="", spec_file=""
                     spec[key] = '%7.1f' % (float(spec[key]) * 1e6)
                 if key in Zeta:
                     spec[key] = '%7.1f' % (float(spec[key]) * 1e-21)
-                outstring = outstring + spec[key] + sep
-            fsp.write(outstring.strip(sep) + end + '\n')
+                outstring = outstring + cell(spec.get(key, ' ')) + sep
+            fsp.write(outstring[:-len(sep)] + end + '\n')
     #
     if latex:  # write out the tail stuff
-        f.write(r'\hline\n')
-        sf.write(r'\hline\n')
-        fI.write(r'\hline\n')
-        f.write(r'\end{longtable}\n')
-        sf.write(r'\end{longtable}\n')
-        fI.write(r'\end{longtable}\n')
-        f.write(r'\end{document}\n')
-        sf.write(r'\end{document}\n')
-        fI.write(r'\end{document}\n')
+        f.write('\\hline\n')
+        sf.write('\\hline\n')
+        fI.write('\\hline\n')
+        f.write('\\end{longtable}\n')
+        sf.write('\\end{longtable}\n')
+        fI.write('\\end{longtable}\n')
+        f.write('\\end{document}\n')
+        sf.write('\\end{document}\n')
+        fI.write('\\end{document}\n')
         if spec_file:
-            fsp.write(r'\hline\n')
-            fsp.write(r'\end{longtable}\n')
-            fsp.write(r'\end{document}\n')
+            fsp.write('\\hline\n')
+            fsp.write('\\end{longtable}\n')
+            fsp.write('\\end{document}\n')
         if crit_file:
-            cr.write(r'\hline\n')
-            cr.write(r'\end{longtable}\n')
-            cr.write(r'\end{document}\n')
+            cr.write('\\hline\n')
+            cr.write('\\end{longtable}\n')
+            cr.write('\\end{document}\n')
     f.close()
     sf.close()
     fI.close()
@@ -9800,26 +9937,82 @@ def zeq(path_to_file='.', file='', data="", units='U', calculation_type="DE-BFL"
             pmagplotlib.save_plots(ZED, files)
 
 
-def _aniso_rotate_specimen_tensors(spec_df, sample_df, correction):
-    """Rotate a complete specimen-frame set, or leave the existing fallback in use."""
-    records = spec_df[spec_df['aniso_tilt_correction'] == -1].copy()
+def _aniso_sample_orientation(sample_df, sample, correction):
+    """
+    Find the orientation of a sample for rotating its anisotropy tensors.
+
+    Rows flagged as bad (orientation_quality 'b') and rows without the
+    values the rotation needs are skipped. When the remaining rows disagree,
+    the row with the highest priority SO- method code (pmag.set_priorities)
+    is used; if that does not settle it, no orientation is returned.
+
+    Parameters:
+        sample_df (pandas.DataFrame): MagIC samples table with a sample column
+        sample (str): sample name
+        correction (int): 0 (geographic) or 100 (tilt-corrected)
+
+    Returns:
+        tuple: (pandas.Series with azimuth and dip, plus bed_dip_direction
+        and bed_dip for correction 100, or None; a message saying why the
+        orientation is None, otherwise an empty string)
+    """
     columns = ['azimuth', 'dip']
     if correction == 100:
         columns += ['bed_dip_direction', 'bed_dip']
-    if records.empty or 'sample' not in records or not set(columns).issubset(sample_df.columns):
-        return None
+    rows = sample_df[sample_df['sample'].astype(str) == str(sample)]
+    if rows.empty:
+        return None, "sample {} is not in the samples table".format(sample)
+    if 'orientation_quality' in rows:
+        rows = rows[rows['orientation_quality'].fillna('').astype(str).str.strip().str.lower() != 'b']
+    values = rows.reindex(columns=columns).apply(pd.to_numeric, errors='coerce')
+    finite = np.isfinite(values.to_numpy(dtype=float, na_value=np.nan))
+    if not finite.all(axis=1).any():
+        if correction == 100 and finite[:, :2].all(axis=1).any():
+            return None, "no bedding orientation (bed_dip_direction, bed_dip) for sample {}".format(sample)
+        return None, "no orientation (azimuth, dip) for sample {}".format(sample)
+    rows, values = rows[finite.all(axis=1)], values[finite.all(axis=1)]
+    if len(values.drop_duplicates()) > 1:
+        methods = rows['method_codes'] if 'method_codes' in rows else pd.Series('', index=rows.index)
+        so_codes = methods.fillna('').astype(str).str.split(':').apply(
+            lambda codes: {code.strip() for code in codes if code.strip().startswith('SO-')})
+        for method in pmag.set_priorities(sorted(set().union(*so_codes)), 0):
+            preferred = values[so_codes.apply(lambda codes: method in codes)]
+            if len(preferred):
+                values = preferred
+                break
+        if len(values.drop_duplicates()) > 1:
+            return None, "conflicting orientations for sample {}".format(sample)
+    return values.iloc[0], ""
+
+
+def _aniso_rotate_specimen_tensors(spec_df, sample_df, correction):
+    """
+    Rotate specimen-coordinate anisotropy tensors into geographic or
+    tilt-corrected coordinates.
+
+    Parameters:
+        spec_df (pandas.DataFrame): anisotropy records; those with
+            aniso_tilt_correction -1 are rotated
+        sample_df (pandas.DataFrame): MagIC samples table with a sample column
+        correction (int): 0 (geographic) or 100 (tilt-corrected)
+
+    Returns:
+        tuple: (the rotated records, or None if any of them cannot be rotated;
+        a message saying why, otherwise an empty string)
+    """
+    records = spec_df[pd.to_numeric(spec_df['aniso_tilt_correction'], errors='coerce') == -1].copy()
+    if records.empty:
+        return None, "no specimen-coordinate tensors to rotate"
+    if 'sample' not in records:
+        return None, "the specimens table has no sample column"
+    if 'sample' not in sample_df:
+        return None, "the samples table has no sample column"
     tensors = []
     for _, record in records.iterrows():
-        if record['sample'] not in sample_df.index:
-            return None
-        orientations = sample_df.loc[[record['sample']], columns].apply(
-            pd.to_numeric, errors='coerce').drop_duplicates()
-        # Do not silently omit unoriented samples or choose between conflicting
-        # orientations when computing the mean tensor.
-        if len(orientations) != 1 or not np.isfinite(
-                orientations.to_numpy(dtype=float, na_value=np.nan)).all():
-            return None
-        orientation = orientations.iloc[0]
+        # Do not silently omit unoriented samples when computing a mean tensor.
+        orientation, problem = _aniso_sample_orientation(sample_df, record['sample'], correction)
+        if orientation is None:
+            return None, "specimen {}: {}".format(record['specimen'], problem)
         tensor = [float(value) for value in record['aniso_s'].split(':')]
         tensor = pmag.dosgeo(tensor, orientation['azimuth'], orientation['dip'])
         if correction == 100:
@@ -9827,7 +10020,7 @@ def _aniso_rotate_specimen_tensors(spec_df, sample_df, correction):
         tensors.append(':'.join(str(value) for value in tensor))
     records['aniso_s'] = tensors
     records['aniso_tilt_correction'] = correction
-    return records
+    return records, ""
 
 
 def aniso_magic(infile='specimens.txt', samp_file='samples.txt', site_file='sites.txt', verbose=True,
@@ -10042,12 +10235,21 @@ def aniso_magic(infile='specimens.txt', samp_file='samples.txt', site_file='site
         spec_df["aniso_s_n_measurements"] = "6"
     if "aniso_s_sigma" not in spec_df.columns:
         spec_df["aniso_sigma"] = "0"
+    if CS in (0, 100) and 'samples' in con.tables:
+        # Rotate the specimen-coordinate tensors of every specimen (and
+        # anisotropy type) that has no tensor stored in the requested frame.
+        corrections = pd.to_numeric(spec_df['aniso_tilt_correction'], errors='coerce')
+        aniso_types = spec_df['aniso_type'].fillna('') if 'aniso_type' in spec_df else pd.Series('', index=spec_df.index)
+        keys = pd.Series(list(zip(spec_df['specimen'], aniso_types)), index=spec_df.index)
+        stored = set(keys[corrections == CS])
+        unrotated = spec_df[(corrections == -1) & ~keys.isin(stored)]
+        if len(unrotated):
+            rotated, problem = _aniso_rotate_specimen_tensors(unrotated, con.tables['samples'].df, CS)
+            if rotated is not None:
+                spec_df = pd.concat([spec_df, rotated])
+            elif verbose:
+                print("-W- aniso_magic: specimen-coordinate tensors not rotated ({})".format(problem))
     orlist = spec_df['aniso_tilt_correction'].dropna().unique()
-    if CS not in orlist and CS in (0, 100) and 'samples' in con.tables:
-        rotated = _aniso_rotate_specimen_tensors(spec_df, con.tables['samples'].df, CS)
-        if rotated is not None:
-            spec_df = pd.concat([spec_df, rotated])
-            orlist = spec_df['aniso_tilt_correction'].dropna().unique()
     if CS not in orlist:
         if len(orlist) > 0:
             CS = orlist[0]
@@ -10561,452 +10763,6 @@ def plot_aniso(fignum, aniso_df, Dir=[], PDir=[], ipar=False, ihext=True, ivec=F
     return figs
 
 
-def aarm_magic_dm2(infile, dir_path=".", input_dir_path="",
-               spec_file='specimens.txt', samp_file="samples.txt", data_model_num=3,
-               coord='s'):
-    """
-    Converts AARM  data to best-fit tensor (6 elements plus sigma)
-
-    Parameters:
-        infile (str): 
-            input measurement file
-        dir_path (str): 
-            output directory, default "."
-        input_dir_path (str): 
-            input file directory IF different from dir_path, default ""
-        spec_file (str): 
-            input/output specimen file name, default "specimens.txt"
-        samp_file (str): 
-            input sample file name, default "samples.txt"
-        data_model_num (int): 
-            MagIC data model [2, 3], default 3
-        coord (str): 
-            coordinate system specimen/geographic/tilt-corrected,
-            ['s', 'g', 't'], default 's'
-
-    Returns:
-        Tuple 
-            True or False indicating if conversion was successful, output file name written
-
-    Info:
-        Input for is a series of baseline, ARM pairs.
-        The baseline should be the AF demagnetized state (3 axis demag is
-        preferable) for the following ARM acquisition. The order of the
-        measurements is:
-           positions 1,2,3, 6,7,8, 11,12,13 (for 9 positions)
-
-           positions 1,2,3,4, 6,7,8,9, 11,12,13,14 (for 12 positions)
-
-           positions 1-15 (for 15 positions)
-    """
-    data_model_num = int(float(data_model_num))
-    input_dir_path, dir_path = pmag.fix_directories(input_dir_path, dir_path)
-    # get full file names
-    meas_file = pmag.resolve_file_name(infile, input_dir_path)
-    spec_file = pmag.resolve_file_name(spec_file, input_dir_path)
-    samp_file = pmag.resolve_file_name(samp_file, input_dir_path)
-    output_spec_file = os.path.join(dir_path, os.path.split(spec_file)[1])
-    # get coordinate system
-    coords = {'s': '-1', 'g': '0', 't': '100'}
-    if coord not in coords.values():
-        coord = coords.get(str(coord), '-1')
-
-    if data_model_num == 3:
-        meas_data = []
-        meas_data3, file_type = pmag.magic_read(meas_file)
-        if file_type != 'measurements':
-            print(file_type, "This is not a valid MagIC 3.0. measurements file ")
-            return False, "{} is not a valid MagIC 3.0. measurements file ".format(meas_file)
-        # convert meas_data to 2.5
-        for rec in meas_data3:
-            meas_map = map_magic.meas_magic3_2_magic2_map
-            meas_data.append(map_magic.mapping(rec, meas_map))
-        spec_data = []
-        spec_data3, file_type = pmag.magic_read(spec_file)
-        for rec in spec_data3:
-            spec_map = map_magic.spec_magic3_2_magic2_map
-            spec_data.append(map_magic.mapping(rec, spec_map))
-    else:  # data  model 2
-        rmag_anis = "rmag_anisotropy.txt"
-        rmag_res = "rmag_results.txt"
-        rmag_anis = pmag.resolve_file_name(rmag_anis, input_dir_path)
-        rmag_res = pmag.resolve_file_name(rmag_res, input_dir_path)
-        meas_data, file_type = pmag.magic_read(meas_file)
-        if file_type != 'magic_measurements':
-            print(file_type, "This is not a valid MagIC 2.5 magic_measurements file ")
-            return False, "{} is not a valid MagIC 2.5. measurements file ".format(meas_file)
-    # fish out relevant data
-    meas_data = pmag.get_dictitem(
-        meas_data, 'magic_method_codes', 'LP-AN-ARM', 'has')
-
-    if coord != '-1':  # need to read in sample data
-        if data_model_num == 3:
-            samp_data3, file_type = pmag.magic_read(samp_file)
-            if file_type != 'samples':
-                print(file_type, "This is not a valid samples file ")
-                print("Only specimen coordinates will be calculated")
-                coord = '-1'
-            else:
-                # translate to 2
-                samp_data = []
-                samp_map = map_magic.samp_magic3_2_magic2_map
-                for rec in samp_data3:
-                    samp_data.append(map_magic.mapping(rec, samp_map))
-        else:
-            samp_data, file_type = pmag.magic_read(samp_file)
-            if file_type != 'er_samples':
-                print(file_type, "This is not a valid er_samples file ")
-                print("Only specimen coordinates will be calculated")
-                coord = '-1'
-    #
-    # sort the specimen names
-    #
-    ssort = []
-    for rec in meas_data:
-        spec = rec["er_specimen_name"]
-        if spec not in ssort:
-            ssort.append(spec)
-    if len(ssort) > 1:
-        sids = sorted(ssort)
-    else:
-        sids = ssort
-    #
-    # work on each specimen
-    #
-    specimen = 0
-    RmagSpecRecs, RmagResRecs = [], []
-    SpecRecs, SpecRecs3 = [], []
-    while specimen < len(sids):
-        s = sids[specimen]
-        RmagSpecRec = {}
-        RmagResRec = {}
-        # get old specrec here if applicable
-        if data_model_num == 3:
-            if spec_data:
-                try:
-                    RmagResRec = pmag.get_dictitem(
-                        spec_data, 'er_specimen_name', s, 'T')[0]
-                    RmagSpecRec = pmag.get_dictitem(
-                        spec_data, 'er_specimen_name', s, 'T')[0]
-                except IndexError:
-                    pass
-
-        data = []
-        method_codes = []
-    #
-    # find the data from the meas_data file for this sample
-    #
-        data = pmag.get_dictitem(meas_data, 'er_specimen_name', s, 'T')
-    #
-    # find out the number of measurements (9, 12 or 15)
-    #
-        npos = int(len(data) / 2)
-        if npos == 9:
-            #
-            # get dec, inc, int and convert to x,y,z
-            #
-            # B matrix made from design matrix for positions
-            B, H, tmpH = pmag.designAARM(npos)
-            X = []
-            for rec in data:
-                Dir = []
-                Dir.append(float(rec["measurement_dec"]))
-                Dir.append(float(rec["measurement_inc"]))
-                Dir.append(float(rec["measurement_magn_moment"]))
-                X.append(pmag.dir2cart(Dir))
-        #
-        # subtract baseline and put in a work array
-        #
-            work = np.zeros((npos, 3), 'f')
-            for i in range(npos):
-                for j in range(3):
-                    work[i][j] = X[2 * i + 1][j] - X[2 * i][j]
-        #
-        # calculate tensor elements
-        # first put ARM components in w vector
-        #
-            w = np.zeros((npos * 3), 'f')
-            index = 0
-            for i in range(npos):
-                for j in range(3):
-                    w[index] = work[i][j]
-                    index += 1
-            s = np.zeros((6), 'f')  # initialize the s matrix
-            for i in range(6):
-                for j in range(len(w)):
-                    s[i] += B[i][j] * w[j]
-            trace = s[0] + s[1] + s[2]   # normalize by the trace
-            for i in range(6):
-                s[i] = s[i] / trace
-            a = pmag.s2a(s)
-        # ------------------------------------------------------------
-        #  Calculating dels is different than in the Kappabridge
-        #  routine. Use trace normalized tensor (a) and the applied
-        #  unit field directions (tmpH) to generate model X,Y,Z
-        #  components. Then compare these with the measured values.
-        # ------------------------------------------------------------
-            S = 0.
-            comp = np.zeros((npos * 3), 'f')
-            for i in range(npos):
-                for j in range(3):
-                    index = i * 3 + j
-                    compare = a[j][0] * tmpH[i][0] + a[j][1] * \
-                        tmpH[i][1] + a[j][2] * tmpH[i][2]
-                    comp[index] = compare
-            for i in range(npos * 3):
-                d = (w[i] / trace) - comp[i]  # del values
-                S += d * d
-            nf = float(npos * 3 - 6)  # number of degrees of freedom
-            if S > 0:
-                sigma = np.sqrt(S / nf)
-            else:
-                sigma = 0
-            RmagSpecRec["rmag_anisotropy_name"] = data[0]["er_specimen_name"]
-            RmagSpecRec["er_location_name"] = data[0].get(
-                "er_location_name", "")
-            RmagSpecRec["er_specimen_name"] = data[0]["er_specimen_name"]
-            if "er_sample_name" not in RmagSpecRec:
-                RmagSpecRec["er_sample_name"] = data[0].get(
-                    "er_sample_name", "")
-            RmagSpecRec["er_site_name"] = data[0].get("er_site_name", "")
-            RmagSpecRec["magic_experiment_names"] = RmagSpecRec["rmag_anisotropy_name"] + ":AARM"
-            RmagSpecRec["er_citation_names"] = "This study"
-            RmagResRec["rmag_result_name"] = data[0]["er_specimen_name"] + ":AARM"
-            RmagResRec["er_location_names"] = data[0].get(
-                "er_location_name", "")
-            RmagResRec["er_specimen_names"] = data[0]["er_specimen_name"]
-            if not "er_sample_name" not in RmagResRec:
-                RmagResRec["er_sample_names"] = data[0].get(
-                    "er_sample_name", "")
-            RmagResRec["er_site_names"] = data[0].get("er_site_name", "")
-            RmagResRec["magic_experiment_names"] = RmagSpecRec["rmag_anisotropy_name"] + ":AARM"
-            RmagResRec["er_citation_names"] = "This study"
-            if "magic_instrument_codes" in list(data[0].keys()):
-                RmagSpecRec["magic_instrument_codes"] = data[0]["magic_instrument_codes"]
-            else:
-                RmagSpecRec["magic_instrument_codes"] = ""
-            RmagSpecRec["anisotropy_type"] = "AARM"
-            RmagSpecRec["anisotropy_description"] = "Hext statistics adapted to AARM"
-            if coord != '-1':  # need to rotate s
-                # set orientation priorities
-                SO_methods = []
-                for rec in samp_data:
-                    if "magic_method_codes" not in rec:
-                        rec['magic_method_codes'] = 'SO-NO'
-                    if "magic_method_codes" in rec:
-                        methlist = rec["magic_method_codes"]
-                        for meth in methlist.split(":"):
-                            if "SO" in meth and "SO-POM" not in meth.strip():
-                                if meth.strip() not in SO_methods:
-                                    SO_methods.append(meth.strip())
-                SO_priorities = pmag.set_priorities(SO_methods, 0)
-# continue here
-                redo, p = 1, 0
-                if len(SO_methods) <= 1:
-                    az_type = SO_methods[0]
-                    orient = pmag.find_samp_rec(
-                        RmagSpecRec["er_sample_name"], samp_data, az_type)
-                    if orient["sample_azimuth"] != "":
-                        method_codes.append(az_type)
-                    redo = 0
-                while redo == 1:
-                    if p >= len(SO_priorities):
-                        print("no orientation data for ", s)
-                        orient["sample_azimuth"] = ""
-                        orient["sample_dip"] = ""
-                        method_codes.append("SO-NO")
-                        redo = 0
-                    else:
-                        az_type = SO_methods[SO_methods.index(
-                            SO_priorities[p])]
-                        orient = pmag.find_samp_rec(
-                            RmagSpecRec["er_sample_name"], samp_data, az_type)
-                        if orient["sample_azimuth"] != "":
-                            method_codes.append(az_type)
-                            redo = 0
-                    p += 1
-                az, pl = orient['sample_azimuth'], orient['sample_dip']
-                s = pmag.dosgeo(s, az, pl)  # rotate to geographic coordinates
-                if coord == '100':
-                    sample_bed_dir, sample_bed_dip = orient['sample_bed_dip_direction'], orient['sample_bed_dip']
-                    # rotate to geographic coordinates
-                    s = pmag.dostilt(s, sample_bed_dir, sample_bed_dip)
-            hpars = pmag.dohext(nf, sigma, s)
-        #
-        # prepare for output
-        #
-            RmagSpecRec["anisotropy_s1"] = '%8.6f' % (s[0])
-            RmagSpecRec["anisotropy_s2"] = '%8.6f' % (s[1])
-            RmagSpecRec["anisotropy_s3"] = '%8.6f' % (s[2])
-            RmagSpecRec["anisotropy_s4"] = '%8.6f' % (s[3])
-            RmagSpecRec["anisotropy_s5"] = '%8.6f' % (s[4])
-            RmagSpecRec["anisotropy_s6"] = '%8.6f' % (s[5])
-            RmagSpecRec["anisotropy_mean"] = '%8.3e' % (trace / 3)
-            RmagSpecRec["anisotropy_sigma"] = '%8.6f' % (sigma)
-            RmagSpecRec["anisotropy_unit"] = "Am^2"
-            RmagSpecRec["anisotropy_n"] = '%i' % (npos)
-            RmagSpecRec["anisotropy_tilt_correction"] = coord
-            # used by thellier_gui - must be taken out for uploading
-            RmagSpecRec["anisotropy_F"] = '%7.1f ' % (hpars["F"])
-            # used by thellier_gui - must be taken out for uploading
-            RmagSpecRec["anisotropy_F_crit"] = hpars["F_crit"]
-            RmagResRec["anisotropy_t1"] = '%8.6f ' % (hpars["t1"])
-            RmagResRec["anisotropy_t2"] = '%8.6f ' % (hpars["t2"])
-            RmagResRec["anisotropy_t3"] = '%8.6f ' % (hpars["t3"])
-            RmagResRec["anisotropy_v1_dec"] = '%7.1f ' % (hpars["v1_dec"])
-            RmagResRec["anisotropy_v2_dec"] = '%7.1f ' % (hpars["v2_dec"])
-            RmagResRec["anisotropy_v3_dec"] = '%7.1f ' % (hpars["v3_dec"])
-            RmagResRec["anisotropy_v1_inc"] = '%7.1f ' % (hpars["v1_inc"])
-            RmagResRec["anisotropy_v2_inc"] = '%7.1f ' % (hpars["v2_inc"])
-            RmagResRec["anisotropy_v3_inc"] = '%7.1f ' % (hpars["v3_inc"])
-            RmagResRec["anisotropy_ftest"] = '%7.1f ' % (hpars["F"])
-            RmagResRec["anisotropy_ftest12"] = '%7.1f ' % (hpars["F12"])
-            RmagResRec["anisotropy_ftest23"] = '%7.1f ' % (hpars["F23"])
-            RmagResRec["result_description"] = 'Critical F: ' + \
-                hpars["F_crit"] + ';Critical F12/F13: ' + hpars["F12_crit"]
-            if hpars["e12"] > hpars["e13"]:
-                RmagResRec["anisotropy_v1_zeta_semi_angle"] = '%7.1f ' % (
-                    hpars['e12'])
-                RmagResRec["anisotropy_v1_zeta_dec"] = '%7.1f ' % (
-                    hpars['v2_dec'])
-                RmagResRec["anisotropy_v1_zeta_inc"] = '%7.1f ' % (
-                    hpars['v2_inc'])
-                RmagResRec["anisotropy_v2_zeta_semi_angle"] = '%7.1f ' % (
-                    hpars['e12'])
-                RmagResRec["anisotropy_v2_zeta_dec"] = '%7.1f ' % (
-                    hpars['v1_dec'])
-                RmagResRec["anisotropy_v2_zeta_inc"] = '%7.1f ' % (
-                    hpars['v1_inc'])
-                RmagResRec["anisotropy_v1_eta_semi_angle"] = '%7.1f ' % (
-                    hpars['e13'])
-                RmagResRec["anisotropy_v1_eta_dec"] = '%7.1f ' % (
-                    hpars['v3_dec'])
-                RmagResRec["anisotropy_v1_eta_inc"] = '%7.1f ' % (
-                    hpars['v3_inc'])
-                RmagResRec["anisotropy_v3_eta_semi_angle"] = '%7.1f ' % (
-                    hpars['e13'])
-                RmagResRec["anisotropy_v3_eta_dec"] = '%7.1f ' % (
-                    hpars['v1_dec'])
-                RmagResRec["anisotropy_v3_eta_inc"] = '%7.1f ' % (
-                    hpars['v1_inc'])
-            else:
-                RmagResRec["anisotropy_v1_zeta_semi_angle"] = '%7.1f ' % (
-                    hpars['e13'])
-                RmagResRec["anisotropy_v1_zeta_dec"] = '%7.1f ' % (
-                    hpars['v3_dec'])
-                RmagResRec["anisotropy_v1_zeta_inc"] = '%7.1f ' % (
-                    hpars['v3_inc'])
-                RmagResRec["anisotropy_v3_zeta_semi_angle"] = '%7.1f ' % (
-                    hpars['e13'])
-                RmagResRec["anisotropy_v3_zeta_dec"] = '%7.1f ' % (
-                    hpars['v1_dec'])
-                RmagResRec["anisotropy_v3_zeta_inc"] = '%7.1f ' % (
-                    hpars['v1_inc'])
-                RmagResRec["anisotropy_v1_eta_semi_angle"] = '%7.1f ' % (
-                    hpars['e12'])
-                RmagResRec["anisotropy_v1_eta_dec"] = '%7.1f ' % (
-                    hpars['v2_dec'])
-                RmagResRec["anisotropy_v1_eta_inc"] = '%7.1f ' % (
-                    hpars['v2_inc'])
-                RmagResRec["anisotropy_v2_eta_semi_angle"] = '%7.1f ' % (
-                    hpars['e12'])
-                RmagResRec["anisotropy_v2_eta_dec"] = '%7.1f ' % (
-                    hpars['v1_dec'])
-                RmagResRec["anisotropy_v2_eta_inc"] = '%7.1f ' % (
-                    hpars['v1_inc'])
-            if hpars["e23"] > hpars['e12']:
-                RmagResRec["anisotropy_v2_zeta_semi_angle"] = '%7.1f ' % (
-                    hpars['e23'])
-                RmagResRec["anisotropy_v2_zeta_dec"] = '%7.1f ' % (
-                    hpars['v3_dec'])
-                RmagResRec["anisotropy_v2_zeta_inc"] = '%7.1f ' % (
-                    hpars['v3_inc'])
-                RmagResRec["anisotropy_v3_zeta_semi_angle"] = '%7.1f ' % (
-                    hpars['e23'])
-                RmagResRec["anisotropy_v3_zeta_dec"] = '%7.1f ' % (
-                    hpars['v2_dec'])
-                RmagResRec["anisotropy_v3_zeta_inc"] = '%7.1f ' % (
-                    hpars['v2_inc'])
-                RmagResRec["anisotropy_v3_eta_semi_angle"] = '%7.1f ' % (
-                    hpars['e13'])
-                RmagResRec["anisotropy_v3_eta_dec"] = '%7.1f ' % (
-                    hpars['v1_dec'])
-                RmagResRec["anisotropy_v3_eta_inc"] = '%7.1f ' % (
-                    hpars['v1_inc'])
-                RmagResRec["anisotropy_v2_eta_semi_angle"] = '%7.1f ' % (
-                    hpars['e12'])
-                RmagResRec["anisotropy_v2_eta_dec"] = '%7.1f ' % (
-                    hpars['v1_dec'])
-                RmagResRec["anisotropy_v2_eta_inc"] = '%7.1f ' % (
-                    hpars['v1_inc'])
-            else:
-                RmagResRec["anisotropy_v2_zeta_semi_angle"] = '%7.1f ' % (
-                    hpars['e12'])
-                RmagResRec["anisotropy_v2_zeta_dec"] = '%7.1f ' % (
-                    hpars['v1_dec'])
-                RmagResRec["anisotropy_v2_zeta_inc"] = '%7.1f ' % (
-                    hpars['v1_inc'])
-                RmagResRec["anisotropy_v3_eta_semi_angle"] = '%7.1f ' % (
-                    hpars['e23'])
-                RmagResRec["anisotropy_v3_eta_dec"] = '%7.1f ' % (
-                    hpars['v2_dec'])
-                RmagResRec["anisotropy_v3_eta_inc"] = '%7.1f ' % (
-                    hpars['v2_inc'])
-                RmagResRec["anisotropy_v3_zeta_semi_angle"] = '%7.1f ' % (
-                    hpars['e13'])
-                RmagResRec["anisotropy_v3_zeta_dec"] = '%7.1f ' % (
-                    hpars['v1_dec'])
-                RmagResRec["anisotropy_v3_zeta_inc"] = '%7.1f ' % (
-                    hpars['v1_inc'])
-                RmagResRec["anisotropy_v2_eta_semi_angle"] = '%7.1f ' % (
-                    hpars['e23'])
-                RmagResRec["anisotropy_v2_eta_dec"] = '%7.1f ' % (
-                    hpars['v3_dec'])
-                RmagResRec["anisotropy_v2_eta_inc"] = '%7.1f ' % (
-                    hpars['v3_inc'])
-            RmagResRec["tilt_correction"] = '-1'
-            RmagResRec["anisotropy_type"] = 'AARM'
-            RmagResRec["magic_method_codes"] = 'LP-AN-ARM:AE-H'
-            RmagSpecRec["magic_method_codes"] = 'LP-AN-ARM:AE-H'
-            RmagResRec["magic_software_packages"] = pmag.get_version()
-            RmagSpecRec["magic_software_packages"] = pmag.get_version()
-            specimen += 1
-            RmagSpecRecs.append(RmagSpecRec)
-            RmagResRecs.append(RmagResRec)
-            if data_model_num == 3:
-                SpecRec = RmagResRec.copy()
-                SpecRec.update(RmagSpecRec)
-                SpecRecs.append(SpecRec)
-
-        else:
-            print('skipping specimen ', s,
-                  ' only 9 positions supported', '; this has ', npos)
-            specimen += 1
-
-    if data_model_num == 3:
-        # translate records
-        for rec in SpecRecs:
-            rec3 = map_magic.convert_aniso('magic3', rec)
-            SpecRecs3.append(rec3)
-
-        # write output to 3.0 specimens file
-        res, ofile = pmag.magic_write(output_spec_file, SpecRecs3, 'specimens')
-        print("specimen data stored in {}".format(output_spec_file))
-        if not res:
-            return False, "Something went wrong and no records were created.  Are you sure your measurement file has the method code 'LP-AN-ARM'?"
-        return True, output_spec_file
-
-    else:
-        if rmag_anis == "":
-            rmag_anis = "rmag_anisotropy.txt"
-        pmag.magic_write(rmag_anis, RmagSpecRecs, 'rmag_anisotropy')
-        print("specimen tensor elements stored in ", rmag_anis)
-        if rmag_res == "":
-            rmag_res = "rmag_results.txt"
-        pmag.magic_write(rmag_res, RmagResRecs, 'rmag_results')
-        print("specimen statistics and eigenparameters stored in ", rmag_res)
-        return True, rmag_anis
-
 def get_matrix(n_pos=6):
     """
     returns design matrix for anisotropy experiments
@@ -11020,7 +10776,7 @@ def get_matrix(n_pos=6):
     Matrices definitions:
         A design matrix
         B np.dot(inv(np.dot(A.transpose(),A)),A.transpose())
-        tmpH is used for sigma calculation (9,15 measurements only)
+        tmpH the unit field vectors of the positions (pmag.aniso_design)
         
         Anisotropy tensor:
         
@@ -11037,56 +10793,16 @@ def get_matrix(n_pos=6):
                                         |s4|
                                         |s5|
     """
-    if n_pos not in [6,9,15]:
+    if n_pos not in pmag.ANISO_POSITIONS:
         print ('n_pos ',n_pos,' not available')
         return False
-    Matrices = {}
-    A = np.zeros((n_pos * 3, 6), 'f')
-
-    if n_pos == 6:
-            positions = [[0., 0., 1.], [90., 0., 1.], [0., 90., 1.],
-                         [180., 0., 1.], [270., 0., 1.], [0., -90., 1.]]
-
-    if n_pos == 15:
-            positions = [[315., 0., 1.], [225., 0., 1.], [180., 0., 1.], [135., 0., 1.], [45., 0., 1.],
-                         [90., -45., 1.], [270., -45., 1.], [270., 0., 1.], [270., 45., 1.], [90., 45., 1.],
-                         [180., 45., 1.], [180., -45., 1.], [0., -90., 1.], [0, -45., 1.], [0, 45., 1.]]
-    if n_pos == 9:
-            positions = [[315., 0., 1.], [225., 0., 1.], [180., 0., 1.],
-                        [90., -45., 1.], [270., -45., 1.], [270., 0., 1.],
-                         [180., 45., 1.], [180., -45., 1.], [0., -90., 1.]]
-
-    tmpH = np.zeros((n_pos, 3), 'f')  # define tmpH
-    for i in range(len(positions)):
-            CART = pmag.dir2cart(positions[i])
-            a = CART[0]
-            b = CART[1]
-            c = CART[2]
-            A[3 * i][0] = a
-            A[3 * i][3] = b
-            A[3 * i][5] = c
-
-            A[3 * i + 1][1] = b
-            A[3 * i + 1][3] = a
-            A[3 * i + 1][4] = c
-
-            A[3 * i + 2][2] = c
-            A[3 * i + 2][4] = b
-            A[3 * i + 2][5] = a
-
-            tmpH[i][0] = CART[0]
-            tmpH[i][1] = CART[1]
-            tmpH[i][2] = CART[2]
-
-    B = np.dot(inv(np.dot(A.transpose(), A)), A.transpose())
-
-    Matrices['A'] = A
-    Matrices['B'] = B
-    Matrices['tmpH'] = tmpH
+    A, B, tmpH = pmag.aniso_design(n_pos)
+    Matrices = {'A': A, 'B': B, 'tmpH': tmpH}
     return Matrices
 
 def aarm_magic(meas_file, dir_path=".", input_dir_path="",
-               input_spec_file='specimens.txt', output_spec_file='specimens.txt'):
+               input_spec_file='specimens.txt', output_spec_file='specimens.txt',
+               samp_file='samples.txt', coord='s'):
     """
     Converts AARM  data to best-fit tensor (6 elements plus sigma)
 
@@ -11101,6 +10817,17 @@ def aarm_magic(meas_file, dir_path=".", input_dir_path="",
             input specimen file name, default "specimens.txt"
         output_spec_file (str): 
             output specimen file name, default "specimens.txt"
+        samp_file (str):
+            MagIC 3 samples table with orientation data, required for g or t
+        coord (str):
+            's' (default), 'g' (geographic), or 't' (tilt-corrected).
+            The equivalent MagIC correction values '-1', '0', and '100'
+            are also accepted.
+            The requested rotated tensor is written in addition to the
+            specimen-coordinate tensor. AARM tensors already in the
+            specimens table in geographic or tilt-corrected coordinates
+            are recalculated from the new specimen-coordinate tensor, so
+            the samples file is needed for them too.
 
     Returns:
         Tuple : (True or False indicating if conversion was successful, output file name written
@@ -11110,7 +10837,11 @@ def aarm_magic(meas_file, dir_path=".", input_dir_path="",
         Input for is a series of baseline, ARM pairs.
         The baseline should be the AF demagnetized state (3 axis demag is
         preferable) for the following ARM acquisition. The order of the
-        measurements is:
+        measurements is determined by complete, unique numeric treat_step_num
+        or sequence values. If both are present they must agree; if neither
+        is present, file order is used. Each specimen must have at most one
+        experiment and each LT-AF-I step must follow an LT-AF-Z baseline.
+        Within the experiment, the in-field positions must be in this order:
             for 6 positions (AF demag before each step):
                 1) labfield parallel to X
                 2) labfield parallel to Y
@@ -11128,6 +10859,26 @@ def aarm_magic(meas_file, dir_path=".", input_dir_path="",
     meas_file = pmag.resolve_file_name(meas_file, input_dir_path)
     input_spec_file = pmag.resolve_file_name(input_spec_file, input_dir_path)
     output_spec_file = pmag.resolve_file_name(output_spec_file, dir_path)
+    coordinates = {'s': 's', '-1': 's', 'g': 'g', '0': 'g', 't': 't', '100': 't'}
+    if str(coord) not in coordinates:
+        return False, "Invalid coordinate system {!r}; choose s, g, or t".format(coord)
+    coord = coordinates[str(coord)]
+    # Orientations are needed for a rotated frame that is requested, and for
+    # one already in the specimens table, which is recalculated.
+    sample_df, sample_problem = None, ""
+    sample_path = pmag.resolve_file_name(samp_file, input_dir_path)
+    if os.path.isfile(sample_path):
+        sample_recs, file_type = pmag.magic_read(sample_path)
+        if file_type != 'samples':
+            sample_problem = "{} is not a valid samples file".format(sample_path)
+        else:
+            sample_df = pd.DataFrame.from_records(sample_recs)
+            if 'sample' not in sample_df:
+                sample_df, sample_problem = None, "{} has no sample column".format(sample_path)
+    else:
+        sample_problem = "samples file {} not found".format(sample_path)
+    if coord != 's' and sample_df is None:
+        return False, sample_problem
     aniso_spec_columns=['aniso_alt','aniso_ftest','aniso_ftest12','aniso_ftest23','aniso_ftest_quality','aniso_p',
                         'aniso_s','aniso_s_n_measurements','aniso_s_sigma','aniso_tilt_correction','aniso_type',
                         'aniso_v1','aniso_v2','aniso_v3','citations','description','method_codes','sample','software_packages','specimen']
@@ -11139,14 +10890,12 @@ def aarm_magic(meas_file, dir_path=".", input_dir_path="",
                 "-E- {} is not a valid measurements file, {}".format(meas_file, file_type))
             print ('if you are using data model 2.0 please upgrade to data model 3.0')
             return False, "{} is not a valid measurements file".format(meas_file)
-    old_specs=False
     old_spec_recs, file_type = pmag.magic_read(input_spec_file)
     if file_type != 'specimens':
             print("-W- {} is not a valid specimens file ".format(input_spec_file))
             old_spec_df=pd.DataFrame(columns=aniso_spec_columns)
             print ('creating new specimens.txt file')
     else:
-        old_specs=True
         old_spec_df=pd.DataFrame.from_dict(old_spec_recs)
     # check format of output specimens table
     for col in aniso_spec_columns:
@@ -11154,7 +10903,8 @@ def aarm_magic(meas_file, dir_path=".", input_dir_path="",
             old_spec_df[col]=np.nan
     old_spec_df[aniso_spec_columns] = old_spec_df[aniso_spec_columns].astype(object)
     df=pd.DataFrame.from_dict(meas_data)
-    df=df[df['method_codes'].str.contains('LP-AN-ARM')]
+    df = df[df['method_codes'].fillna('').str.split(':').apply(
+        lambda codes: 'LP-AN-ARM' in [code.strip() for code in codes])]
     if not len(df):
         print("-E- No measurement records found with code LP-AN-ARM")
         return False, "No measurement records found with code LP-AN-ARM"
@@ -11168,17 +10918,44 @@ def aarm_magic(meas_file, dir_path=".", input_dir_path="",
     # work on each specimen
     #
     for spec in sids:
-        meas_df=df[df['specimen']==spec]
+        meas_df = df[df['specimen'] == spec]
+        if 'experiment' in meas_df:
+            experiments = meas_df['experiment'].fillna('').astype(str).str.strip()
+            if (experiments != '').any() and ((experiments == '').any() or experiments.nunique() != 1):
+                return False, "{} has missing or multiple AARM experiments".format(spec)
+
+        order = None
+        for column in ('treat_step_num', 'sequence'):
+            if column not in meas_df:
+                continue
+            values = meas_df[column].fillna('').astype(str).str.strip()
+            if not (values != '').any():
+                continue
+            numeric = pd.to_numeric(values, errors='coerce')
+            if not np.isfinite(numeric.to_numpy(dtype=float)).all() or numeric.duplicated().any():
+                return False, "{} has missing, invalid, or duplicate {} values".format(spec, column)
+            column_order = numeric.sort_values(kind='stable').index.tolist()
+            if order is not None and order != column_order:
+                return False, "{} has conflicting treat_step_num and sequence order".format(spec)
+            order = column_order
+        if order is not None:
+            meas_df = meas_df.loc[order]
+        treatments = meas_df['method_codes'].fillna('').str.split(':').apply(
+            lambda codes: {code.strip() for code in codes})
         # first determine n_pos
-        aarm_df=meas_df[meas_df['method_codes'].str.contains('LT-AF-I')]
-        n_pos=len(aarm_df)
+        n_pos = sum('LT-AF-I' in codes for codes in treatments)
 
         if n_pos!= 6 and n_pos != 9 and n_pos != 15:
             print( 'aarm_magic only available for n=6,9,15')
             return False, "{} has {} in-field (LT-AF-I) steps; aarm_magic is only available for n=6,9,15".format(spec, n_pos)
         else:
-            aarm_df=meas_df[meas_df['method_codes'].str.contains('LP-AN-ARM')]
-            aarm_df['treat_step_num']=range(len(aarm_df))
+            expected = [{'LT-AF-Z'}, {'LT-AF-I'}] * n_pos
+            actual = [{'LT-AF-Z' if code.startswith('LT-AF-Z-') else code
+                        for code in codes if code.startswith('LT-')}
+                       for codes in treatments]
+            if actual != expected:
+                return False, "{} must have one LT-AF-Z baseline before each LT-AF-I step".format(spec)
+            aarm_df = meas_df
             # subtract baseline
             M=[]
             aarm_dirs=aarm_df[['dir_dec','dir_inc','magn_moment']].astype('float').values
@@ -11209,19 +10986,74 @@ def aarm_magic(meas_file, dir_path=".", input_dir_path="",
                 new_spec_df['aniso_type']='AARM'
                 new_spec_df['software_packages']=pmag.get_version()
                 new_spec_df['citations']='This study'
-                if old_specs and 'aniso_s' in old_spec_df.columns and not old_spec_df.loc[(old_spec_df['specimen']==spec)&
-                    (old_spec_df['aniso_type']=='AARM')].empty: # there is a previous record of AARM for this specimen
-                        print ('replacing existing AARM data for ',spec)
-                        for col in ['aniso_ftest','aniso_ftest12','aniso_ftest23','aniso_p','aniso_s','aniso_s_n_measurements','aniso_s_sigma','aniso_type','aniso_v1','aniso_v2','aniso_v3','aniso_ftest_quality','aniso_tilt_correction','description','software_packages','citations']:
-                            old_spec_df.loc[(old_spec_df['specimen']==spec)&(old_spec_df['aniso_type']=='AARM')&
-                                (old_spec_df[col].notnull()),col]=new_spec_df[col].values[0] # replace existing AARM data for this specimen
-                elif old_specs and 'aniso_s' in old_spec_df.columns and not old_spec_df.loc[old_spec_df['specimen']==spec].empty: # there is a no previous record of AARM for this specimen
-                    print ('adding AARM data for ',spec)
-                    for col in ['aniso_ftest','aniso_ftest12','aniso_ftest23','aniso_p','aniso_s','aniso_s_n_measurements','aniso_s_sigma','aniso_type','aniso_v1','aniso_v2','aniso_v3','aniso_ftest_quality','aniso_tilt_correction','description','software_packages','citations']:
-                        old_spec_df.loc[old_spec_df['specimen']==spec,col]=new_spec_df[col].values[0] # add AARM data for this specimen
-                else: # no record of this specimen, just append to the end of the existing data frame
-                    print ('creating new record for specimen ',spec)
-                    old_spec_df=pd.concat([old_spec_df,new_spec_df]) # add in new record
+                samples = old_spec_df.loc[old_spec_df['specimen'] == spec, 'sample'].dropna()
+                if 'sample' in meas_df:
+                    samples = pd.concat([samples, meas_df['sample'].dropna()])
+                samples = samples.astype(str).str.strip()
+                samples = samples[samples != ''].unique()
+                existing_frames = pd.to_numeric(
+                    old_spec_df.loc[(old_spec_df['specimen'] == spec) &
+                                    (old_spec_df['aniso_type'] == 'AARM'),
+                                    'aniso_tilt_correction'], errors='coerce')
+                rotated_frames = {int(frame) for frame in existing_frames.dropna() if frame in (0, 100)}
+                if coord != 's':
+                    rotated_frames.add(0 if coord == 'g' else 100)
+                if rotated_frames and len(samples) != 1:
+                    return False, "Missing or conflicting sample for specimen {}".format(spec)
+                if len(samples) == 1:
+                    new_spec_df['sample'] = samples[0]
+
+                new_records = [new_spec_df]
+                for correction in sorted(rotated_frames):
+                    if sample_df is None:
+                        return False, "AARM records for {} in coordinate frame {} cannot be recalculated: {}".format(
+                            spec, correction, sample_problem)
+                    rotated, problem = _aniso_rotate_specimen_tensors(new_spec_df, sample_df, correction)
+                    if rotated is None:
+                        return False, "Cannot rotate the AARM tensor of specimen {} into coordinate frame {}: {}".format(
+                            spec, correction, problem)
+                    tensor = [float(value) for value in rotated.iloc[0]['aniso_s'].split(':')]
+                    taus, vectors = np.linalg.eigh(pmag.s2a(tensor))
+                    for index, eigen_index in enumerate((2, 1, 0), 1):
+                        direction = pmag.cart2dir(vectors[:, eigen_index])
+                        if direction[1] < 0:
+                            direction[0] = (direction[0] + 180) % 360
+                            direction[1] = -direction[1]
+                        rotated['aniso_v{}'.format(index)] = "{:f}:{:.1f}:{:.1f}".format(
+                            taus[eigen_index], direction[0], direction[1])
+                    new_records.append(rotated)
+
+                for new_record in new_records:
+                    correction = new_record.iloc[0]['aniso_tilt_correction']
+                    existing_correction = pd.to_numeric(old_spec_df['aniso_tilt_correction'], errors='coerce')
+                    matching = ((old_spec_df['specimen'] == spec) &
+                                (old_spec_df['aniso_type'] == 'AARM') &
+                                ((existing_correction == correction) |
+                                 ((correction == -1) &
+                                  old_spec_df['aniso_tilt_correction'].fillna('').eq(''))))
+                    if matching.sum() > 1:
+                        return False, "Multiple AARM records for specimen {} in coordinate frame {}".format(
+                            spec, correction)
+                    if not matching.any() and correction == -1:
+                        matching = ((old_spec_df['specimen'] == spec) &
+                                    old_spec_df['aniso_type'].fillna('').eq('') &
+                                    old_spec_df['aniso_s'].fillna('').eq(''))
+                        if matching.any():
+                            matching.loc[matching[matching].index[1:]] = False
+                    if matching.any():
+                        for col in new_record.columns:
+                            if col not in ('specimen', 'sample', 'method_codes'):
+                                old_spec_df.loc[matching, col] = new_record.iloc[0][col]
+                        for index, value in old_spec_df.loc[matching, 'method_codes'].items():
+                            codes = [] if pd.isna(value) else [code.strip() for code in str(value).split(':') if code.strip()]
+                            if 'LP-AN-ARM' not in codes:
+                                codes.append('LP-AN-ARM')
+                            old_spec_df.at[index, 'method_codes'] = ':'.join(codes)
+                        if 'sample' in new_record:
+                            missing_sample = old_spec_df['sample'].fillna('').eq('')
+                            old_spec_df.loc[matching & missing_sample, 'sample'] = new_record.iloc[0]['sample']
+                    else:
+                        old_spec_df = pd.concat([old_spec_df, new_record], ignore_index=True)
             else:
                 print ('something wrong with measurements for: ',spec)
     old_spec_df = old_spec_df.astype(object).fillna("")
@@ -11235,15 +11067,8 @@ def calculate_aniso_parameters(K,n_pos=6):
         calculate anisotropy parameters from n_pos positions plus optional baseline measurements
     """
     aniso_parameters = {}
-    Matrices=get_matrix(n_pos)
-    tmpH=Matrices['tmpH']
-    B = Matrices['B']
-    S_bs = np.dot(B, K)
-
-    # normalize by trace
-    trace = S_bs[0] + S_bs[1] + S_bs[2]
-    S_bs = S_bs / trace
-    s1, s2, s3, s4, s5, s6 = S_bs[0], S_bs[1], S_bs[2], S_bs[3], S_bs[4], S_bs[5]
+    fit = pmag.fit_aniso_tensor(K, n_pos)
+    s1, s2, s3, s4, s5, s6 = fit['s']
     s_matrix = [[s1, s4, s6], [s4, s2, s5], [s6, s5, s3]]
     s_vec=[s1,s2,s3,s4,s5,s6]
     # calculate eigen vector,
@@ -11268,21 +11093,7 @@ def calculate_aniso_parameters(K,n_pos=6):
     aniso_parameters['aniso_p'] = "%f" % (t1 / t3)
     if len(K) / 3 == 9 or len(K) / 3 == 6 or len(K) / 3 == 15:
         n_pos = len(K) / 3
-        tmpH = Matrices['tmpH']
-        a = s_matrix
-        S = 0.
-        comp = np.zeros((int(n_pos) * 3), 'f')
-        for i in range(int(n_pos)):
-            for j in range(3):
-                index = i * 3 + j
-                compare = a[j][0] * tmpH[i][0] + a[j][1] * \
-                    tmpH[i][1] + a[j][2] * tmpH[i][2]
-                comp[index] = compare
-        for i in range(int(n_pos * 3)):
-            d = K[i] / trace - comp[i]  # del values
-            S += d * d
-        nf = float(n_pos * 3 - 6)  # number of degrees of freedom
-        sigma = np.sqrt(S / nf)  # 0 if the tensor fits the measurements exactly
+        nf, sigma = fit['nf'], fit['sigma']
         hpars = pmag.dohext(nf, sigma, [s1, s2, s3, s4, s5, s6])
         aniso_parameters['aniso_tilt_correction']=-1
         aniso_parameters['aniso_s_sigma'] = "%f" % sigma
@@ -11680,20 +11491,10 @@ def zeq_magic(meas_file='measurements.txt', spec_file='',crd='s', dir_path = "."
             'LT-NO')]  # get the NRM data
         spec_df_th = spec_df[spec_df.method_codes.str.contains(
             'LT-T-Z')]  # zero field thermal demag steps
-        try:
-            cond = spec_df.method_codes.str.contains(r'(^|[\s\:])LT-PTRM')
-            spec_df_th = spec_df_th[-cond]  # get rid of some pTRM steps
-        except ValueError:
-            keep_inds = []
-            n = 0
-            for ind, row in spec_df_th.copy().iterrows():
-                if 'LT-PTRM' in row['method_codes'] and 'ALT-PTRM' not in row['method_codes']:
-                    keep_inds.append(n)
-                else:
-                    pass
-                n += 1
-            if len(keep_inds) < n:
-                spec_df_th = spec_df_th.iloc[keep_inds]
+        # get rid of pTRM checks among the zero field steps; the mask is built on
+        # spec_df_th itself because measurement names (the index) can repeat
+        cond = spec_df_th.method_codes.str.contains(r'(?:^|[\s\:])LT-PTRM')
+        spec_df_th = spec_df_th[~cond]
         spec_df_af = spec_df[spec_df.method_codes.str.contains('LT-AF-Z')]
         this_spec_meas_df = None
         datablock = None
@@ -12066,6 +11867,7 @@ def thellier_magic(meas_file="measurements.txt", dir_path=".", input_dir_path=""
     # get all the Thellier data; the magnetization column is chosen for each specimen (make_plots)
     thel_data = meas_df.dropna(subset=['method_codes'])
     thel_data = thel_data[thel_data['method_codes'].str.contains('LP-PI-TRM')]
+    thel_data = thel_data[~thel_data['method_codes'].str.contains('LP-PI-ALT-AFARM')]
     specimens = thel_data.specimen.unique()  # list of specimen names
     if len(specimens) == 0:
         print('there are no data for plotting')
@@ -12592,25 +12394,25 @@ def sites_extract(site_file='sites.txt', directions_file='directions.xlsx',
     """
     # initialize outfile names
     input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, output_dir_path)
+    fname = pmag.resolve_file_name(site_file, input_dir_path)
     try:
-        fname = pmag.resolve_file_name(site_file, input_dir_path)
-    except IOError:
+        sites_df = pd.read_csv(fname, sep='\t', header=1, dtype=cb.NAME_COLUMNS)
+    except (IOError, pd.errors.EmptyDataError, pd.errors.ParserError):
         print("bad site file name")
         return False, "bad site file name"
-    sites_df = pd.read_csv(fname, sep='\t', header=1)
     dir_df = map_magic.convert_site_dm3_table_directions(sites_df)
     dir_file = pmag.resolve_file_name(directions_file, output_dir_path)
     if len(dir_df):
         if latex:
             dir_file = _latex_file_name(dir_file)
             directions_out = open(dir_file, 'w+', errors="backslashreplace")
-            directions_out.write(r'\documentclass{article}\n')
+            directions_out.write('\\documentclass{article}\n')
             directions_out.write('\\usepackage{booktabs}\n')
             directions_out.write('\\usepackage{longtable}\n')
             directions_out.write('\\begin{document}')
             directions_out.write(dir_df.to_latex(
-                index=False, longtable=True, multicolumn=False))
-            directions_out.write(r'\end{document}\n')
+                index=False, longtable=True, escape=True, multicolumn=False))
+            directions_out.write('\\end{document}\n')
             directions_out.close()
         else:
             dir_file = _excel_file_name(dir_file)
@@ -12625,13 +12427,13 @@ def sites_extract(site_file='sites.txt', directions_file='directions.xlsx',
             intensity_file = _latex_file_name(intensity_file)
             intensities_out = open(intensity_file, 'w+',
                                    errors="backslashreplace")
-            intensities_out.write(r'\documentclass{article}\n')
+            intensities_out.write('\\documentclass{article}\n')
             intensities_out.write('\\usepackage{booktabs}\n')
             intensities_out.write('\\usepackage{longtable}\n')
             intensities_out.write('\\begin{document}')
             intensities_out.write(int_df.to_latex(
-                index=False, longtable=True, multicolumn=False))
-            intensities_out.write(r'\end{document}\n')
+                index=False, longtable=True, escape=True, multicolumn=False))
+            intensities_out.write('\\end{document}\n')
             intensities_out.close()
         else:
             intensity_file = _excel_file_name(intensity_file)
@@ -12640,12 +12442,13 @@ def sites_extract(site_file='sites.txt', directions_file='directions.xlsx',
         print("No intensity data for output.")
         intensity_file = None
 # site info
-    nfo_df = sites_df.dropna(subset=['lat', 'lon'])  # delete blank locations
+    nfo_df = sites_df.dropna(subset=['lat', 'lon']) if {'lat', 'lon'}.issubset(
+        sites_df.columns) else sites_df.iloc[0:0]  # delete blank locations
     if len(nfo_df) > 0:
         SiteCols = ["Site", "Location", "Lat. (N)", "Long. (E)"]
         info_file = pmag.resolve_file_name(info_file, output_dir_path)
         age_cols = ['age', 'age_sigma', 'age_unit']
-        for col in age_cols:
+        for col in age_cols + ['location']:
             if col not in nfo_df:
                 nfo_df[col] = None
         test_age = nfo_df.dropna(subset=['age', 'age_sigma', 'age_unit'])
@@ -12663,13 +12466,13 @@ def sites_extract(site_file='sites.txt', directions_file='directions.xlsx',
         if latex:
             info_file = _latex_file_name(info_file)
             info_out = open(info_file, 'w+', errors="backslashreplace")
-            info_out.write(r'\documentclass{article}\n')
+            info_out.write('\\documentclass{article}\n')
             info_out.write('\\usepackage{booktabs}\n')
             info_out.write('\\usepackage{longtable}\n')
             info_out.write('\\begin{document}')
             info_out.write(nfo_df.to_latex(
-                index=False, longtable=True, multicolumn=False))
-            info_out.write(r'\end{document}\n')
+                index=False, longtable=True, escape=True, multicolumn=False))
+            info_out.write('\\end{document}\n')
             info_out.close()
         else:
             info_file = _excel_file_name(info_file)
@@ -12711,22 +12514,22 @@ def specimens_extract(spec_file='specimens.txt', output_file='specimens.xlsx', l
         writes Excel (.xlsx) or latex formatted tables for use in publications
     """
     input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, output_dir_path)
+    fname = pmag.resolve_file_name(spec_file, input_dir_path)
     try:
-        fname = pmag.resolve_file_name(spec_file, input_dir_path)
-    except IOError:
+        spec_df = pd.read_csv(fname, sep='\t', header=1, dtype=cb.NAME_COLUMNS)
+    except (IOError, pd.errors.EmptyDataError, pd.errors.ParserError):
         print("bad specimen file name")
         return False, "bad specimen file name"
-    spec_df = pd.read_csv(fname, sep='\t', header=1)
     spec_df.dropna(axis='columns', how='all', inplace=True)
     if 'int_abs' in spec_df.columns:
         spec_df.dropna(subset=['int_abs'], inplace=True)
-    if len(spec_df) > 0:
+    if len(spec_df) > 0 and 'int_abs' in spec_df.columns:
         table_df = map_magic.convert_specimen_dm3_table(spec_df)
         out_file = pmag.resolve_file_name(output_file, output_dir_path)
         if latex:
             out_file = _latex_file_name(out_file)
             info_out = open(out_file, 'w+', errors="backslashreplace")
-            info_out.write(r'\documentclass{article}\n')
+            info_out.write('\\documentclass{article}\n')
             info_out.write('\\usepackage{booktabs}\n')
             if landscape:
                 info_out.write('\\usepackage{lscape}')
@@ -12738,8 +12541,8 @@ def specimens_extract(spec_file='specimens.txt', output_file='specimens.xlsx', l
             info_out.write(table_df.to_latex(index=False, longtable=longtable,
                                              escape=True, multicolumn=False))
             if landscape:
-                info_out.write(r'\end{landscape}\n')
-            info_out.write(r'\end{document}\n')
+                info_out.write('\\end{landscape}\n')
+            info_out.write('\\end{document}\n')
             info_out.close()
         else:
             out_file = _excel_file_name(out_file)
@@ -12747,6 +12550,7 @@ def specimens_extract(spec_file='specimens.txt', output_file='specimens.xlsx', l
 
     else:
         print("No specimen data for output.")
+        return True, []
     return True, [out_file]
 
 
@@ -12776,12 +12580,12 @@ def criteria_extract(crit_file='criteria.txt', output_file='criteria.xlsx',
         writes Excel (.xlsx) or latex formatted tables for use in publications
     """
     input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, output_dir_path)
+    fname = pmag.resolve_file_name(crit_file, input_dir_path)
     try:
-        fname = pmag.resolve_file_name(crit_file, input_dir_path)
-    except IOError:
+        crit_df = pd.read_csv(fname, sep='\t', header=1)
+    except (IOError, pd.errors.EmptyDataError, pd.errors.ParserError):
         print("bad criteria file name")
         return False, "bad criteria file name"
-    crit_df = pd.read_csv(fname, sep='\t', header=1)
     if len(crit_df) > 0:
         out_file = pmag.resolve_file_name(output_file, output_dir_path)
 
@@ -12801,7 +12605,7 @@ def criteria_extract(crit_file='criteria.txt', output_file='criteria.xlsx',
                 '>'), 'operation'] = 'minimum'
             crit_df.loc[crit_df['Operation'] == '=', 'operation'] = 'equal to'
             info_out = open(out_file, 'w+', errors="backslashreplace")
-            info_out.write(r'\documentclass{article}\n')
+            info_out.write('\\documentclass{article}\n')
             info_out.write('\\usepackage{booktabs}\n')
             # info_out.write('\\usepackage{longtable}\n')
             # T1 will ensure that symbols like '<' are formatted correctly
@@ -12809,7 +12613,7 @@ def criteria_extract(crit_file='criteria.txt', output_file='criteria.xlsx',
             info_out.write('\\begin{document}')
             info_out.write(crit_df.to_latex(index=False, longtable=False,
                                             escape=True, multicolumn=False))
-            info_out.write(r'\end{document}\n')
+            info_out.write('\\end{document}\n')
             info_out.close()
         else:
             out_file = _excel_file_name(out_file)
@@ -12817,6 +12621,7 @@ def criteria_extract(crit_file='criteria.txt', output_file='criteria.xlsx',
 
     else:
         print("No criteria for output.")
+        return True, []
     return True, [out_file]
 
 
@@ -13023,6 +12828,8 @@ def site_means_magic(dir_path=".", input_dir_path="", spec_file="specimens.txt",
             continue
         rows.append({'site': site, 'dir_comp_name': component, 'dir_tilt_correction': int(tilt),
                      'dir_dec': dec, 'dir_inc': inc, 'dir_type': 'p' if 'DE-BFP' in fit else 'l',
+                     'dir_bfv_dec': _mean_number(row.get('dir_bfv_dec')),
+                     'dir_bfv_inc': _mean_number(row.get('dir_bfv_inc')),
                      'specimen': row['specimen'], 'sample': row.get('sample', ''),
                      'codes': [code for code in codes if code.startswith('LP-')]})
     if not rows:
@@ -13046,23 +12853,32 @@ def site_means_magic(dir_path=".", input_dir_path="", spec_file="specimens.txt",
             ', '.join(missing.astype(str))))
     for (site, component, tilt), group in directions.groupby(['site', 'dir_comp_name', 'dir_tilt_correction'],
                                                             sort=False):
-        records = group[['dir_dec', 'dir_inc', 'dir_tilt_correction', 'dir_type']].to_dict('records')
+        # a plane's stored best-fit vector sets the polarity of a mean of planes (pmag.lnp_start_vector)
+        records = group[['dir_dec', 'dir_inc', 'dir_tilt_correction', 'dir_type',
+                         'dir_bfv_dec', 'dir_bfv_inc']].to_dict('records')
         specimen_lines = sum(rec['dir_type'] == 'l' for rec in records)
         specimen_planes = len(records) - specimen_lines
         if average_by == 'samples':
             records = []
             for _, sample in group.groupby('sample', sort=False):
-                sample_records = sample[['dir_dec', 'dir_inc', 'dir_tilt_correction', 'dir_type']].to_dict('records')
-                sample_mean = pmag.dolnp(sample_records, 'dir_type')
-                single_plane = int(sample_mean['n_lines']) == 0 and int(sample_mean['n_planes']) == 1
-                records.append({'dir_dec': float(sample_mean['dec']), 'dir_inc': float(sample_mean['inc']),
-                                'dir_tilt_correction': tilt, 'dir_type': 'p' if single_plane else 'l'})
-        lnp = pmag.dolnp(records, 'dir_type')
-        n_lines, n_planes = int(lnp['n_lines']), int(lnp['n_planes'])
+                sample_records = sample[['dir_dec', 'dir_inc', 'dir_tilt_correction', 'dir_type',
+                                         'dir_bfv_dec', 'dir_bfv_inc']].to_dict('records')
+                sample_mean = pmag.dolnp(sample_records, 'dir_type', numeric=True)
+                single_plane = sample_mean['n_lines'] == 0 and sample_mean['n_planes'] == 1
+                record = {'dir_dec': sample_mean['dec'], 'dir_inc': sample_mean['inc'],
+                          'dir_tilt_correction': tilt, 'dir_type': 'p' if single_plane else 'l'}
+                if single_plane:
+                    # the pole of the sample's one plane, with the plane's best-fit vector, which
+                    # sets the polarity of a site mean of planes (pmag.lnp_start_vector)
+                    plane = next(rec for rec in sample_records if rec['dir_type'] == 'p')
+                    record.update(dir_bfv_dec=plane['dir_bfv_dec'], dir_bfv_inc=plane['dir_bfv_inc'])
+                records.append(record)
+        lnp = pmag.dolnp(records, 'dir_type', numeric=True)
+        n_lines, n_planes = lnp['n_lines'], lnp['n_planes']
         if n_lines == 0 and n_planes == 1:
             continue  # the pole of a single plane is not a direction
         mean = {'site': site, 'dir_comp_name': component, 'dir_tilt_correction': str(tilt),
-                'dir_dec': round(float(lnp['dec']), 1), 'dir_inc': round(float(lnp['inc']), 1),
+                'dir_dec': round(lnp['dec'], 1), 'dir_inc': round(lnp['inc'], 1),
                 'dir_n_specimens': str(specimen_lines + specimen_planes),
                 'dir_n_specimens_lines': str(specimen_lines),
                 'dir_n_specimens_planes': str(specimen_planes),
@@ -13080,10 +12896,10 @@ def site_means_magic(dir_path=".", input_dir_path="", spec_file="specimens.txt",
             mean['location'] = location[site]
         if site in position:
             lat, lon = position[site]
-            plon, plat, dp, dm = pmag.dia_vgp(mean['dir_dec'], mean['dir_inc'], mean.get('dir_alpha95', 0.),
+            plon, plat, dp, dm = pmag.dia_vgp(mean['dir_dec'], mean['dir_inc'], mean.get('dir_alpha95', np.nan),
                                               lat, lon)
             mean.update(vgp_lat=round(plat, 1), vgp_lon=round(plon % 360., 1))
-            if 'dir_alpha95' in mean:
+            if np.isfinite(dp):
                 mean.update(vgp_dp=round(dp, 1), vgp_dm=round(dm, 1))
             codes.append('DE-DI')
         mean['method_codes'] = ':'.join(codes)
@@ -14024,6 +13840,8 @@ def polemap_magic(loc_file="locations.txt", dir_path=".", interactive=False, crd
 
 
     # truncate location names so that ultra long filenames are not created
+    # (the image record keeps all of them)
+    all_locations = locations
     if len(locations) > 50:
         locations = locations[:50]
     if pmagplotlib.isServer:
@@ -14040,13 +13858,6 @@ def polemap_magic(loc_file="locations.txt", dir_path=".", interactive=False, crd
     else:
         # use readable naming convention for non-database use
         files['map'] = '{}_POLE_map_{}.{}'.format(locations, crd, fmt)
-
-    if image_records:
-        image_rec = {'location': locations, 'file': files['map'], 'type': 'Pole Map',
-                     'title': 'Pole map ' + locations,
-                     'timestamp': date.today().isoformat(),
-                     'software_packages': version.version}
-        image_recs.append(image_rec)
 
 
     #
@@ -14108,9 +13919,21 @@ def polemap_magic(loc_file="locations.txt", dir_path=".", interactive=False, crd
             save_plots = True
         else:
             print("Good bye")
-            return
+            if image_records:
+                return True, [], image_recs
+            return True, []
     if save_plots:
-        saved = pmagplotlib.save_plots(FIG, files)
+        # the map is saved on its own so that its image record names the file
+        # save_plots wrote for it, and is left out if that save failed
+        map_saved = pmagplotlib.save_plots({'map': FIG['map']}, files)
+        others = {key: fig for key, fig in FIG.items() if key != 'map'}
+        saved = map_saved + pmagplotlib.save_plots(others, files)
+        if image_records and map_saved:
+            image_rec = {'location': all_locations, 'file': map_saved[0], 'type': 'Pole Map',
+                         'title': 'Pole map ' + all_locations,
+                         'timestamp': date.today().isoformat(),
+                         'software_packages': version.version}
+            image_recs.append(image_rec)
     if image_records:
         return True, saved, image_recs
     return True, saved
@@ -14714,7 +14537,8 @@ def vgpmap_magic(dir_path=".", results_file="sites.txt", crd="",
             else:
                 files[key] = 'LO:_' + location + '_TY:_VGP_map.' + fmt
         else:  # use more readable naming convention
-            files[key] = '{}_VGP_map.{}'.format(location, fmt)
+            # truncate location names so that ultra long filenames are not created
+            files[key] = '{}_VGP_map.{}'.format(location[:50], fmt)
 
 
     if pmagplotlib.isServer:
@@ -14731,20 +14555,22 @@ def vgpmap_magic(dir_path=".", results_file="sites.txt", crd="",
             save_plots = True
         else:
             print("Good bye")
-            if image_recs:
+            if image_records:
                 return True, [], image_recs
             return True, []
+    saved = []
     if save_plots:
         version_num = pmag.get_version()
-        pmagplotlib.save_plots(FIG, files)
+        saved = pmagplotlib.save_plots(FIG, files)
         if image_records:
-            for file_type, filename in files.items():
+            for filename in saved:
                 image_rec = {'file': filename, 'title': "map of VGPs", 'type': 'VGP Map',
                              'keywords': "", 'software_packages': version_num,
                              'timestamp': date.today().isoformat()}
                 image_recs.append(image_rec)
-            return True, files.values, image_recs
-        return True, files.values()
+    if image_records:
+        return True, saved, image_recs
+    return True, saved
 
 
 def histplot(infile="", data=(), outfile="",

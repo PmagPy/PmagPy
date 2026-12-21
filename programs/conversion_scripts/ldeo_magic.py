@@ -22,7 +22,7 @@ OPTIONS
     -Fsa FILE: specify output samples.txt file, default is samples.txt
     -Fsi FILE: specify output sites.txt file, default is sites.txt # LORI
     -Flo FILE: specify output locations.txt file, default is locations.txt
-    -LP [colon delimited list of protocols, include all that apply]
+    -LP [colon delimited list of protocols, include all that apply], required
         AF:  af demag
         T: thermal including thellier but not trm acquisition
         S: Shaw method
@@ -155,7 +155,7 @@ def main():
         kwargs['trm_peakT'] = sys.argv[ind+1]
     if '-mv' in sys.argv:
         ind = sys.argv.index('-mv')
-        kwargs['mv'] = sys.argv[ind+1]
+        kwargs['mass_or_vol'] = sys.argv[ind+1]
 
     convert.ldeo(**kwargs)
 

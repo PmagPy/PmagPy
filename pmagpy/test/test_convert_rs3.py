@@ -28,7 +28,7 @@ class TestRs3Magic(unittest.TestCase):
         self.filelist = ['specimens.txt', 'samples.txt', 'sites.txt', 'locations.txt',
                          'measurements.txt', 'custom_meas.txt', 'changed_P2.rs3',
                          'agico_6_0_6_0.rs3', 'fiducial_3.rs3', 'OL01-2B.rs3',
-                         'no_units.rs3', 'coordinates.rs3', 'PRG2-1C (2).rs3']
+                         'no_units.rs3', 'coordinates.rs3', 'PRG2-1C (2).rs3', 'no_pole.rs3']
         # files of Vernet et al. (2026) in a folder of their own, so that the
         # conversions of the whole rs3_magic folder above leave them out
         self.garrotxa_dir = os.path.join(self.input_dir, 'garrotxa')
@@ -235,6 +235,54 @@ class TestRs3Magic(unittest.TestCase):
         spec_df = self.raw('specimens')
         self.assertEqual(set(spec_df['experiments']), {'PRG6-2A_LP-DIR-T_LP-DIR-AF'})
         self.assertEqual(self.fit('PRG6-2A', 'CA', 0)['method_codes'], 'DE-BFL-A:LP-DIR-AF:DA-DIR-GEO')
+
+    def test_rs3_great_circle_without_pole(self):
+        """
+        A great circle saved with every direction 0.0 (as in E010201.rs3 and
+        one other file of Calvo-Rathert et al., Zenodo 10.5281/zenodo.23573281)
+        has no pole: it is left out, not written as a pole at 0/0
+        """
+        import contextlib
+        import io
+        self.changed_copy(os.path.join(self.input_dir, 'BO6-6-3.rs3'), 'no_pole.rs3',
+                          [('0.9999999  37.0   7.1 339.7 -28.2', '        0   0.0   0.0   0.0   0.0')])
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            program_ran, outfile = convert.rs3(input_dir_path=WD, mag_file='no_pole.rs3')
+        self.assertTrue(program_ran, outfile)
+        self.assertIn('great circle GW is stored without a pole', output.getvalue())
+        df = self.read('specimens')
+        self.assertNotIn('GW', set(df['dir_comp'].dropna()))
+        self.assertIn('CA2', set(df['dir_comp'].dropna()))
+
+    def test_rs3_only_great_circle_without_pole_and_fiducial_at_3_oclock(self):
+        """
+        The pole-less great circle is recognized before the declinations are
+        rotated for P1 = 3 (which would turn its 0.0 into 90.0), and a specimen
+        whose only fit it was still has its record in the specimens table
+        """
+        import contextlib
+        import io
+        with open(os.path.join(self.input_dir, 'PRG2-1C.rs3'), encoding='latin-1') as f:
+            lines = f.read().splitlines()
+        changed = lines[:1] + [lines[1].replace('12 90 12 90', '3  90 12 90'), lines[2]]
+        for line in lines[3:]:
+            if line.startswith('C '):
+                continue
+            dsp = float(line[27:33])
+            changed.append(line[:27] + '%6.1f' % ((dsp - 90) % 360) + line[33:])
+        great_circle = [line for line in lines if line.startswith('C  CA')][0]
+        changed.append('G' + great_circle[1:27] + '   0.0' * 4 + great_circle[51:])
+        with open(os.path.join(WD, 'no_pole.rs3'), 'w', encoding='latin-1') as f:
+            f.write('\n'.join(changed) + '\n')
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            program_ran, outfile = convert.rs3(mag_file='no_pole.rs3', input_dir_path=WD)
+        self.assertTrue(program_ran, outfile)
+        self.assertIn('great circle CA is stored without a pole', output.getvalue())
+        df = self.raw('specimens')
+        self.assertEqual(list(df['specimen']), ['PRG2-1C'])
+        self.assertNotIn('dir_dec', df.dropna(axis=1, how='all').columns)
 
     def test_rs3_specimens_without_fits(self):
         # the record of a specimen without stored fits names its experiment and protocol
@@ -482,6 +530,114 @@ class TestRs3Magic(unittest.TestCase):
         self.assertAlmostEqual(float(site_df.loc['PRG1', 'lon']), 10)
         meas_df = cb.MagicDataFrame(os.path.join(WD, 'custom_meas.txt')).df
         self.assertEqual(set(meas_df['instrument_codes']), {'instrument'})
+
+    def test_rs3_af_fit_with_limits_in_degrees(self):
+        """
+        Remasoft can write the limits of a fit of AF steps with the degree sign (e.g. GA10-04A of Calvin et
+        al., 2026): a copy of PRG2-1C, an AF demagnetization, with such limits gives the same fits
+        """
+        program_ran, outfile = convert.rs3(input_dir_path=self.input_dir, mag_file='PRG2-1C.rs3')
+        self.assertTrue(program_ran)
+        expected = self.fit('PRG2-1C', 'CA', 0)
+        self.changed_copy(os.path.join(self.input_dir, 'PRG2-1C.rs3'), 'no_units.rs3',
+                          [('8mT       90mT OA', '8\xb0C       90\xb0C OA'), ('NRM       8mT ', 'NRM       8\xb0C ')])
+        program_ran, outfile = convert.rs3(mag_file='no_units.rs3', input_dir_path=WD)
+        self.assertTrue(program_ran)
+        fit = self.fit('PRG2-1C', 'CA', 0)
+        for column in ('meas_step_min', 'meas_step_max', 'meas_step_unit', 'dir_n_measurements', 'method_codes'):
+            self.assertEqual(fit[column], expected[column])
+        self.assertIn('limits written as 8\xb0C and 90\xb0C in the file are 8 mT and 90 mT', fit['description'])
+
+    def test_rs3_thermal_fit_with_limits_in_mt(self):
+        """
+        the converse: a copy of PRG1-6B, a thermal demagnetization, with its fit limits written in mT,
+        gives the same fit as the file, as the limits are among the thermal steps and there are no AF steps
+        """
+        program_ran, outfile = convert.rs3(input_dir_path=self.input_dir, mag_file='PRG1-6B.rs3')
+        self.assertTrue(program_ran)
+        expected = self.fit('PRG1-6B', 'CA1', 0)
+        self.changed_copy(os.path.join(self.input_dir, 'PRG1-6B.rs3'), 'no_units.rs3',
+                          [('300\xb0C     580\xb0C OA', '300mT     580mT OA')])
+        program_ran, outfile = convert.rs3(mag_file='no_units.rs3', input_dir_path=WD)
+        self.assertTrue(program_ran)
+        fit = self.fit('PRG1-6B', 'CA1', 0)
+        for column in ('meas_step_min', 'meas_step_max', 'meas_step_unit', 'dir_n_measurements', 'method_codes'):
+            self.assertEqual(fit[column], expected[column])
+        self.assertIn('limits written as 300mT and 580mT in the file are 300 \xb0C and 580 \xb0C',
+                      fit['description'])
+
+    def test_rs3_fit_from_af_step_to_thermal_step(self):
+        """
+        amf1805 (NE Svalbard): AF steps from 2.5 to 20 mT, then thermal steps from 50 to 450 \xb0C, and
+        every fit limit written in \xb0C. A fit written 20\xb0C to 400\xb0C runs from the 20 mT step to
+        400 \xb0C (the stored line is the free line of those 12 steps); one written 50\xb0C to 400\xb0C
+        is thermal; one written 2.5\xb0C to 15\xb0C is AF
+        """
+        import contextlib
+        import io
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            program_ran, outfile = convert.rs3(input_dir_path=os.path.join(self.input_dir, 'svalbard'),
+                                               mag_file='amf1805.rs3')
+        self.assertTrue(program_ran)
+        self.assertNotIn('not reproduced', output.getvalue())
+        df = self.read('specimens')
+        df = df[df['dir_tilt_correction'].astype(float) == -1]
+        df = df.assign(dir_dec=df['dir_dec'].astype(float)).set_index('dir_dec')
+
+        def blank(value):
+            return str(value) in ('', 'nan', 'None')
+
+        # 20°C to 400°C: from an AF step to a thermal step
+        mixed = df.loc[177.5]
+        self.assertEqual(mixed['dir_comp'], 'Cpca2')
+        self.assertTrue(mixed['method_codes'].startswith('DE-BFL:LP-DIR-T:LP-DIR-AF'))
+        self.assertEqual(int(float(mixed['dir_n_measurements'])), 12)
+        for column in ('meas_step_min', 'meas_step_max', 'meas_step_unit'):
+            self.assertTrue(blank(mixed[column]))
+        self.assertIn('limit written as 20\xb0C in the file is 20 mT', mixed['description'])
+        self.assertIn('fit from 20 mT to 400 \xb0C', mixed['description'])
+        # 50°C to 400°C: thermal, unchanged
+        thermal = df.loc[179.7]
+        self.assertTrue(thermal['method_codes'].startswith('DE-BFL:LP-DIR-T'))
+        self.assertAlmostEqual(float(thermal['meas_step_min']), 323.)
+        self.assertAlmostEqual(float(thermal['meas_step_max']), 673.)
+        self.assertEqual(int(float(thermal['dir_n_measurements'])), 11)
+        self.assertTrue(blank(thermal['description']))
+        # 2.5°C to 15°C: AF
+        af = df.loc[202.2]
+        self.assertTrue(af['method_codes'].startswith('DE-BFL:LP-DIR-AF'))
+        self.assertAlmostEqual(float(af['meas_step_min']), 0.0025)
+        self.assertAlmostEqual(float(af['meas_step_max']), 0.015)
+        self.assertEqual(af['meas_step_unit'], 'T')
+        self.assertEqual(int(float(af['dir_n_measurements'])), 5)
+        self.assertIn('limits written as 2.5\xb0C and 15\xb0C in the file are 2.5 mT and 15 mT',
+                      af['description'])
+
+    def test_rs3_fit_from_nrm_not_in_file(self):
+        """
+        amf0403 (NE Svalbard) has no NRM row and starts at 20 mT: its fit from the NRM to 20 mT is not
+        matched to the 20 mT step, so no number of steps is written; files that write the NRM as an AF
+        step at 0 mT (PRG2-1C) still have their fits from the NRM
+        """
+        import contextlib
+        import io
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            program_ran, outfile = convert.rs3(input_dir_path=os.path.join(self.input_dir, 'svalbard'),
+                                               mag_file='amf0403.rs3')
+        self.assertTrue(program_ran)
+        self.assertIn('-W- amf0403.rs3: fit Caf1 starts at the NRM, which is not in the file', output.getvalue())
+        fit = self.fit('amf0403', 'Caf1', -1)
+        self.assertTrue(str(fit.get('dir_n_measurements', '')) in ('', 'nan', 'None'))
+        self.assertTrue(fit['method_codes'].startswith('DE-BFL:LP-DIR-AF'))
+        self.assertAlmostEqual(float(fit['meas_step_max']), 0.02)
+        self.assertIn('the fit starts at the NRM, which is not among the steps in the file', fit['description'])
+        program_ran, outfile = convert.rs3(input_dir_path=self.input_dir, mag_file='PRG2-1C.rs3')
+        self.assertTrue(program_ran)
+        fit = self.fit('PRG2-1C', 'CB', 0)
+        self.assertGreater(int(float(fit['dir_n_measurements'])), 1)
+        self.assertNotIn('NRM', str(fit.get('description', '')))
 
     def test_rs3_m_rows(self):
         """

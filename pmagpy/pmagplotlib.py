@@ -990,7 +990,7 @@ def plot_zij(fignum, datablock, angle, s, norm=True, ax=None, frame=True,
                         annotation_clip=False, **label_at[end])
 
 
-def plot_mag(fignum, datablock, s, num, units, norm):
+def plot_mag(fignum, datablock, s, num, units, norm, ax=None):
     """
     plots magnetization against (de)magnetizing temperature or field
 
@@ -1002,6 +1002,8 @@ def plot_mag(fignum, datablock, s, num, units, norm):
     num : matplotlib figure number, can set to 1
     units : [T,K,U] for tesla, kelvin or arbitrary
     norm : [True,False] if True, normalize
+    ax : matplotlib axis on which to draw, for use as a panel of a larger
+         figure; default None draws on figure fignum
 
     Effects
     ______
@@ -1012,7 +1014,9 @@ def plot_mag(fignum, datablock, s, num, units, norm):
     for plotrec in datablock:
         Ints.append(plotrec[3])
     Ints.sort()
-    plt.figure(num=fignum)
+    if ax is None:
+        plt.figure(num=fignum)
+        ax = plt.gca()
     T, M, Tv, recnum = [], [], [], 0
     Mex, Tex, Vdif = [], [], []
     recbak = []
@@ -1068,7 +1072,7 @@ def plot_mag(fignum, datablock, s, num, units, norm):
             delta = .005 * M[0]
             if num == 1:
                 if recnum % 2 == 0:
-                    plt.text(T[-1] + delta, M[-1],
+                    ax.text(T[-1] + delta, M[-1],
                              (' ' + str(recnum)), fontsize=9)
             recnum += 1
         else:
@@ -1082,32 +1086,32 @@ def plot_mag(fignum, datablock, s, num, units, norm):
         globals.MTlist = T
         globals.MTlisty = M
     if len(Mex) > 0 and len(Tex) > 0:
-        plt.scatter(Tex, Mex, marker='d', color='k')
+        ax.scatter(Tex, Mex, marker='d', color='k')
     if len(Vdif) > 0:
         Vdif.append(vdir[2]/Ints[-1])
         Vdif.append(0)
     if Tv:
         Tv.append(Tv[-1])
-    plt.plot(T, M)
-    plt.plot(T, M, 'ro')
+    ax.plot(T, M)
+    ax.plot(T, M, 'ro')
     if len(Tv) == len(Vdif) and norm:
-        plt.plot(Tv, Vdif, 'g-')
+        ax.plot(Tv, Vdif, 'g-')
     if units == "T":
-        plt.xlabel("Step (mT)")
+        ax.set_xlabel("Step (mT)")
     elif units == "K":
-        plt.xlabel("Step (C)")
+        ax.set_xlabel("Step (C)")
     elif units == "J":
-        plt.xlabel("Step (J)")
+        ax.set_xlabel("Step (J)")
     else:
-        plt.xlabel("Step [mT,C]")
+        ax.set_xlabel("Step [mT,C]")
     if norm == 1:
-        plt.ylabel("Fractional Magnetization")
+        ax.set_ylabel("Fractional Magnetization")
     if norm == 0:
-        plt.ylabel("Magnetization")
-    plt.axvline(0, color='k')
-    plt.axhline(0, color='k')
+        ax.set_ylabel("Magnetization")
+    ax.axvline(0, color='k')
+    ax.axhline(0, color='k')
     tstring = s
-    plt.title(tstring)
+    ax.set_title(tstring)
     plt.draw()
 
 
@@ -1968,61 +1972,13 @@ def plot_ell(fignum, pars, col='k', lower=True, plot=True):
     lower : boolean, if True, lower hemisphere projection
     plot : boolean, if False, return the points, if True, make the plot
     """
-    rad = np.pi/180.
-    Pdec, Pinc, beta, Bdec, Binc, gamma, Gdec, Ginc = pars[0], pars[
-        1], pars[2], pars[3], pars[4], pars[5], pars[6], pars[7]
-    if beta > 90. or gamma > 90:
-        beta = 180. - beta
-        gamma = 180. - gamma
-        Pdec = Pdec - 180.
-        Pinc = -Pinc
-    beta, gamma = beta * rad, gamma * rad  # convert to radians
-    X_ell, Y_ell, X_up, Y_up, PTS = [], [], [], [], []
-    nums = 201
-    xnum = float(nums - 1.0) / 2.0
-# set up t matrix
-    t = [[0, 0, 0], [0, 0, 0], [0, 0, 0]]
-    X = pmag.dir2cart((Pdec, Pinc, 1.0))  # convert to cartesian coordintes
-    if lower == 1 and X[2] < 0:
-        for i in range(3):
-            X[i] = -X[i]
-# set up rotation matrix t
-    t[0][2] = X[0]
-    t[1][2] = X[1]
-    t[2][2] = X[2]
-    X = pmag.dir2cart((Bdec, Binc, 1.0))
-    if lower == 1 and X[2] < 0:
-        for i in range(3):
-            X[i] = -X[i]
-    t[0][0] = X[0]
-    t[1][0] = X[1]
-    t[2][0] = X[2]
-    X = pmag.dir2cart((Gdec, Ginc, 1.0))
-    if lower == 1 and X[2] < 0:
-        for i in range(3):
-            X[i] = -X[i]
-    t[0][1] = X[0]
-    t[1][1] = X[1]
-    t[2][1] = X[2]
-# set up v matrix
-    v = [0, 0, 0]
-    for i in range(nums):  # incremental point along ellipse
-        psi = float(i) * np.pi / xnum
-        v[0] = np.sin(beta) * np.cos(psi)
-        v[1] = np.sin(gamma) * np.sin(psi)
-        v[2] = np.sqrt(1. - v[0]**2 - v[1]**2)
-        elli = [0, 0, 0]
-# calculate points on the ellipse
-        for j in range(3):
-            for k in range(3):
-                # cartesian coordinate j of ellipse
-                elli[j] = elli[j] + t[j][k] * v[k]
-        pts = pmag.cart2dir(elli)
-        PTS.append([pts[0], pts[1]])
+    X_ell, Y_ell, X_up, Y_up = [], [], [], []
+    PTS = pmag.ellipse_points(pars, lower)
+    for dec, inc in PTS:
+        elli = pmag.dir2cart([dec, inc, 1.0])
         # put on an equal area projection
         R = np.sqrt(1. - abs(elli[2])) / (np.sqrt(elli[0]**2 + elli[1]**2))
-        if pts[1] <= 0:
-            #            for i in range(3): elli[i]=-elli[i]
+        if inc <= 0:
             if len(X_ell) != 0:
                 X_ell.append(np.nan)
                 Y_ell.append(np.nan)
@@ -2774,45 +2730,6 @@ def plot_xft(fignum, XF, T, e, b):
     plt.title(e + ': B = ' + '%8.1e' % (b) + ' T')
 
     plt.legend(['%i' % (int(T)) + ' K'])
-
-
-def plot_xbt(fignum, XB, T, e, f):
-    """
-    function to plot chi measurements as a function of field, holding
-    temperature and frequency constant
-
-    .. deprecated:: 4.6.0
-       ``pmagplotlib.plot_xbt`` is deprecated and will be removed in a
-       future release. It was used by the retired MagIC 2 program
-       ``chi_magic2.py``.
-
-    Parameters
-    ----------
-    fignum : matplotlib figure number
-    XB : nested list of [susceptibility, field] pairs
-    T : temperature (K) at which the measurements were made
-    e : experiment name, used in the title
-    f : frequency (Hz) at which the measurements were made
-    """
-    warnings.warn(
-        "pmagplotlib.plot_xbt is deprecated and will be removed in a future release.",
-        FutureWarning,
-        stacklevel=2,
-    )
-    plt.figure(num=fignum)
-    plt.clf()
-    if not isServer:
-        plt.figtext(.02, .01, version_num)
-    plt.xlabel('Field (T)')
-    plt.ylabel('Susceptibility (m^3/kg)')
-    k = 0
-    B, X = [], []
-    for xb in XB:
-        X.append(xb[0])
-        B.append(xb[1])
-    plt.plot(B, X)
-    plt.legend(['%i' % (int(T)) + ' K'])
-    plt.title(e + ': f = ' + '%i' % (int(f)) + ' Hz')
 
 
 def plot_anis(ANIS, Ss, iboot, ihext, ivec, ipar, title, plot, comp, vec, Dir, nb):

@@ -23,9 +23,12 @@ def get_n_ptrm(tmin, tmax, ptrm_temps, ptrm_starting_temps):
             ptrm_checks_included_temps.append(check)
     return len(ptrm_checks_included_temps), ptrm_checks_included_temps
 
-def get_max_ptrm_check(ptrm_checks_included_temps, ptrm_checks_all_temps, ptrm_x, t_Arai, x_Arai):
+def get_max_ptrm_check(ptrm_checks_included_temps, ptrm_checks_all_temps, ptrm_x, t_Arai, x_Arai,
+                       ptrm_checks_included_indices=None):
     """
-    input: ptrm_checks_included_temps, ptrm_checks_all_temps, ptrm_x, t_Arai, x_Arai.
+    input: ptrm_checks_included_temps, ptrm_checks_all_temps, ptrm_x, t_Arai, x_Arai, and optionally
+    the positions of the included checks in ptrm_checks_all_temps (needed when two checks have the
+    same temperature; without them each included temperature takes its first check).
     sorts through included ptrm_checks and finds the largest ptrm check diff,
     the sum of the total diffs,
     and the percentage of the largest check / original measurement at that temperature step
@@ -39,8 +42,9 @@ def get_max_ptrm_check(ptrm_checks_included_temps, ptrm_checks_all_temps, ptrm_x
     ptrm_compare = []
     check_percents = []
     ptrm_checks_all_temps = list(ptrm_checks_all_temps)
-    for check in ptrm_checks_included_temps: # goes through each included temperature step
-        ptrm_ind = ptrm_checks_all_temps.index(check) # indexes the number of the check
+    if ptrm_checks_included_indices is None:
+        ptrm_checks_included_indices = [ptrm_checks_all_temps.index(check) for check in ptrm_checks_included_temps]
+    for check, ptrm_ind in zip(ptrm_checks_included_temps, ptrm_checks_included_indices):
         ptrm_check = ptrm_x[ptrm_ind] # x value at that temperature step
         ptrm_compare.append(ptrm_check) #
         arai_ind = t_Arai.index(check)
