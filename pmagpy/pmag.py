@@ -8054,7 +8054,7 @@ def _aniso_mean_susceptibility(stored, s, unit):
         value = np.nan
     if np.isfinite(value):
         return value
-    if not _is_blank(unit) and str(unit).strip() not in ('Normalized by trace', 'deviatoric'):
+    if not _is_blank(unit) and str(unit).strip() in ('SI', 'Am^2', 'Am2', 'm^3/kg', 'm3/kg'):
         return float((s[0] + s[1] + s[2]) / 3.)
     return np.nan
 
