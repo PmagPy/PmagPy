@@ -2197,8 +2197,9 @@ def bgc(mag_file, dir_path=".", input_dir_path="",
         number of characters to designate a specimen, default 0
     meth_code : str
         colon-delimited method codes of the samples (how they were taken and
-        oriented, e.g. SO-MAG, SO-SUN, SO-SIGHT), to which SO-CMD-NORTH is added, default "": SO-NO is
-        written. Lab protocol codes (LP-) are not written to the samples
+        oriented, e.g. SO-MAG, SO-SUN, SO-SIGHT), default "". SO-CMD-NORTH is
+        added when the file gives a local declination; SO-NO is written when
+        no code is left. Lab protocol codes (LP-) are not written to the samples
     volume : float
         volume in ccs, default 12.
     user : str
@@ -11443,7 +11444,7 @@ def _ldeo_orientations(directions, SpecRecs, SampRecs):
     """
     tolerance = _LDEO_ORIENTATION_TOLERANCE
     orientations = {}
-    unoriented, not_found = [], []
+    unoriented, not_found, bedding_not_found = [], [], []
     for specimen, rows in directions.items():
         rows = np.array(rows, dtype=float)
         specimen_dirs, geographic, tilted = rows[:, 0:2], rows[:, 2:4], rows[:, 4:6]
@@ -11462,7 +11463,7 @@ def _ldeo_orientations(directions, SpecRecs, SampRecs):
             if misfit <= tolerance and other_misfit > tolerance:
                 orientation.update({'bed_dip_direction': dip_direction, 'bed_dip': bed_dip})
             else:
-                not_found.append(specimen + " (bedding)")
+                bedding_not_found.append(specimen)
         orientations[specimen] = orientation
     sample_of = {rec['specimen']: rec['sample'] for rec in SpecRecs}
     by_sample = {}
@@ -11492,6 +11493,9 @@ def _ldeo_orientations(directions, SpecRecs, SampRecs):
     if not_found:
         print("-W- no single orientation reproduces the geographic or tilt-corrected directions of "
               "{} specimen(s), which get none: {}".format(len(not_found), ", ".join(not_found[:10])))
+    if bedding_not_found:
+        print("-W- no single bedding reproduces the tilt-corrected directions of {} specimen(s), which get an "
+              "azimuth and dip but no bedding: {}".format(len(bedding_not_found), ", ".join(bedding_not_found[:10])))
     if disagree:
         print("-W- the specimens of {} sample(s) imply different orientations, so the samples get "
               "none: {}".format(len(disagree), ", ".join(disagree[:10])))
