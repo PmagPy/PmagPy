@@ -164,7 +164,7 @@ def build_step_table(spec_meas: pd.DataFrame, intensity_col: str,
 
     Rows that belong to another experiment sharing the file (anisotropy, TRM
     acquisition, cooling rate, AF demagnetisation) are left out; they are read
-    separately by :class:`PintData`.
+    separately (:func:`nlt_from_measurements`, :func:`cooling_rate_from_measurements`).
 
     The rows are read as plain dicts and the table built once at the end: a
     study of a few hundred specimens opens in a fraction of the time a
