@@ -12724,6 +12724,22 @@ def _mean_merge(existing, new, level, key_columns):
     return out.astype(object).where(out.notna(), '')
 
 
+def _mean_rows(means, one_decimal, four_decimals, counts):
+    """means rounded as MagIC tables hold them: 0.1 degree, R to 4 decimals, counts as whole numbers
+    (text); a value that is not finite (alpha95 of one direction, the k of a perfect fit) is NaN"""
+    means = means.copy()
+    for cols, digits in ((one_decimal, 1), (four_decimals, 4)):
+        for col in cols:
+            if col in means.columns:
+                values = pd.to_numeric(means[col], errors='coerce').round(digits)
+                means[col] = values.where(np.isfinite(values), np.nan)
+    for col in counts:
+        if col in means.columns:
+            values = pd.to_numeric(means[col], errors='coerce')
+            means[col] = [str(int(v)) if np.isfinite(v) else '' for v in values]
+    return means
+
+
 def site_means_magic(dir_path=".", input_dir_path="", spec_file="specimens.txt", samp_file="samples.txt",
                      site_file="sites.txt", out_file="", coords=(0, 100), components=None,
                      include_bad=False, write=True, average_by="specimens"):
@@ -12845,66 +12861,42 @@ def site_means_magic(dir_path=".", input_dir_path="", spec_file="specimens.txt",
             if str(row.get('location', '')).strip():
                 location.setdefault(row['site'], row['location'])
 
-    means = []
     directions = pd.DataFrame(rows).drop_duplicates(subset=['specimen', 'dir_comp_name', 'dir_tilt_correction'])
     if average_by == 'samples' and (directions['sample'].astype(str).str.strip() == '').any():
         missing = directions.loc[directions['sample'].astype(str).str.strip() == '', 'specimen']
         raise ValueError("Sample identifiers required for sample-weighted means: {}".format(
             ', '.join(missing.astype(str))))
-    for (site, component, tilt), group in directions.groupby(['site', 'dir_comp_name', 'dir_tilt_correction'],
-                                                            sort=False):
-        # a plane's stored best-fit vector sets the polarity of a mean of planes (pmag.lnp_start_vector)
-        records = group[['dir_dec', 'dir_inc', 'dir_tilt_correction', 'dir_type',
-                         'dir_bfv_dec', 'dir_bfv_inc']].to_dict('records')
-        specimen_lines = sum(rec['dir_type'] == 'l' for rec in records)
-        specimen_planes = len(records) - specimen_lines
-        if average_by == 'samples':
-            records = []
-            for _, sample in group.groupby('sample', sort=False):
-                sample_records = sample[['dir_dec', 'dir_inc', 'dir_tilt_correction', 'dir_type',
-                                         'dir_bfv_dec', 'dir_bfv_inc']].to_dict('records')
-                sample_mean = pmag.dolnp(sample_records, 'dir_type', numeric=True)
-                single_plane = sample_mean['n_lines'] == 0 and sample_mean['n_planes'] == 1
-                record = {'dir_dec': sample_mean['dec'], 'dir_inc': sample_mean['inc'],
-                          'dir_tilt_correction': tilt, 'dir_type': 'p' if single_plane else 'l'}
-                if single_plane:
-                    # the pole of the sample's one plane, with the plane's best-fit vector, which
-                    # sets the polarity of a site mean of planes (pmag.lnp_start_vector)
-                    plane = next(rec for rec in sample_records if rec['dir_type'] == 'p')
-                    record.update(dir_bfv_dec=plane['dir_bfv_dec'], dir_bfv_inc=plane['dir_bfv_inc'])
-                records.append(record)
-        lnp = pmag.dolnp(records, 'dir_type', numeric=True)
-        n_lines, n_planes = lnp['n_lines'], lnp['n_planes']
-        if n_lines == 0 and n_planes == 1:
-            continue  # the pole of a single plane is not a direction
-        mean = {'site': site, 'dir_comp_name': component, 'dir_tilt_correction': str(tilt),
-                'dir_dec': round(lnp['dec'], 1), 'dir_inc': round(lnp['inc'], 1),
-                'dir_n_specimens': str(specimen_lines + specimen_planes),
-                'dir_n_specimens_lines': str(specimen_lines),
-                'dir_n_specimens_planes': str(specimen_planes),
-                'dir_n_samples': str(len(set(group['sample']) - {''})),
-                'specimens': ':'.join(group['specimen']),
-                'samples': ':'.join(dict.fromkeys(s for s in group['sample'] if s)),
-                'result_type': 'a', 'result_quality': 'g', 'citations': 'This study',
-                'software_packages': pmag.get_version()}
-        for key, col, digits in (('alpha95', 'dir_alpha95', 1), ('K', 'dir_k', 1), ('R', 'dir_r', 4)):
-            value = _mean_number(lnp.get(key))
-            if value is not None and np.isfinite(value):
-                mean[col] = round(value, digits)
-        codes = _mean_codes([':'.join(c) for c in group['codes']]) + ['DE-FM-LP' if n_planes else 'DE-FM']
-        if site in location:
-            mean['location'] = location[site]
-        if site in position:
-            lat, lon = position[site]
-            plon, plat, dp, dm = pmag.dia_vgp(mean['dir_dec'], mean['dir_inc'], mean.get('dir_alpha95', np.nan),
-                                              lat, lon)
-            mean.update(vgp_lat=round(plat, 1), vgp_lon=round(plon % 360., 1))
-            if np.isfinite(dp):
-                mean.update(vgp_dp=round(dp, 1), vgp_dm=round(dm, 1))
-            codes.append('DE-DI')
-        mean['method_codes'] = ':'.join(codes)
-        means.append(mean)
-    means = pd.DataFrame(means)
+    by = ['site', 'dir_comp_name', 'dir_tilt_correction']
+    if average_by == 'samples':
+        # a sample mean of one plane is still that plane (with the direction that sets its polarity)
+        sample_means = pmag.direction_means(directions, by + ['sample'])
+        sample_means['dir_type'] = np.where(pmag.lone_plane_means(sample_means), 'p', 'l')
+        means = pmag.direction_means(sample_means, by, n_column='dir_n_samples')
+    else:
+        means = pmag.direction_means(directions, by)
+    means = means[~pmag.lone_plane_means(means)].reset_index(drop=True)  # the pole of a single plane is not a direction
+    if len(means):
+        means['location'] = [location.get(site, np.nan) for site in means['site']]
+        means['lat'] = [position.get(site, (np.nan, np.nan))[0] for site in means['site']]
+        means['lon'] = [position.get(site, (np.nan, np.nan))[1] for site in means['site']]
+        means = pmag.mean_vgps(means)
+        lab_codes = {key: _mean_codes([':'.join(c) for c in group['codes']])
+                     for key, group in directions.groupby(by, sort=False)}
+        codes = []
+        for _, mean in means.iterrows():
+            row_codes = lab_codes[(mean['site'], mean['dir_comp_name'], mean['dir_tilt_correction'])] + \
+                [mean['method_codes']] + (['DE-DI'] if np.isfinite(mean['vgp_lat']) else [])
+            codes.append(':'.join(row_codes))
+        means['method_codes'] = codes
+        means = _mean_rows(means, ('dir_dec', 'dir_inc', 'dir_alpha95', 'dir_k', 'vgp_lat', 'vgp_lon',
+                                   'vgp_dp', 'vgp_dm'), ('dir_r',),
+                           ('dir_n_specimens', 'dir_n_specimens_lines', 'dir_n_specimens_planes',
+                            'dir_n_samples', 'dir_tilt_correction'))
+        means = means.drop(columns=['lat', 'lon', 'end_dec', 'end_inc'])
+        if means['location'].isna().all():
+            means = means.drop(columns=['location'])
+        means = means.assign(result_type='a', result_quality='g', citations='This study',
+                             software_packages=pmag.get_version())
     if not len(means):
         print('-W- no site means: each site has a single plane only')
         return means
@@ -12917,14 +12909,18 @@ def site_means_magic(dir_path=".", input_dir_path="", spec_file="specimens.txt",
 
 def location_means_magic(dir_path=".", input_dir_path="", site_file="sites.txt", loc_file="locations.txt",
                          out_file="", coords=(0, 100), components=None, common_polarity=True,
-                         include_bad=False, write=True):
+                         include_bad=False, write=True, reference_pole=pmag.PRESENT_NORTH_POLE):
     """
     Average the site means of the sites table into the mean directions and poles of the locations table.
 
     For each location, component (dir_comp_name) and coordinate system, the
-    mean direction is the Fisher mean of the site mean directions and the
-    pole the Fisher mean of their VGPs (pmag.fisher_mean). Site means are
-    made with site_means_magic or another program (e.g. Demag GUI).
+    mean direction is the mean of the site mean directions and the pole the
+    Fisher mean of their VGPs (pmag.location_means). The site means are
+    averaged as lines and planes (pmag.dolnp; the Fisher mean when every site
+    mean is a line): a site mean resting on a single plane and no line
+    (dir_n_specimens_lines 0, dir_n_specimens_planes 1) is the pole of that
+    plane, and enters as a plane. Site means are made with site_means_magic
+    or another program (e.g. Demag GUI).
 
     Parameters
     ----------
@@ -12944,22 +12940,35 @@ def location_means_magic(dir_path=".", input_dir_path="", site_file="sites.txt",
     components : sequence of str
         the components (dir_comp_name) averaged, default None: every component
     common_polarity : bool
-        bring the directions (and VGPs) to a common polarity before averaging,
-        about their principal axis (pmag.flip), default True. The share of
-        VGPs inverted is written to pole_reversed_perc.
+        bring the sites to a common polarity before averaging, default True.
+        A site's polarity is decided once, from its VGP: the VGPs' principal
+        axis is pointed at the hemisphere of reference_pole
+        (pmag.vgp_polarity_axis), and a site whose VGP is more than 90 degrees
+        from it is reversed, its direction and its VGP inverted together, so
+        that the mean direction and the pole rest on the same choice. A site
+        without a VGP follows the mean of those with one or, when none has
+        one, the principal axis of the directions. The share of VGPs inverted
+        is written to pole_reversed_perc.
     include_bad : bool
         include site means with result_quality "b", default False
     write : bool
         write the locations table, default True
+    reference_pole : tuple
+        (latitude, longitude) of the north pole polarity is decided against,
+        default the present geographic north pole (pmag.PRESENT_NORTH_POLE)
 
     Returns
     -------
     DataFrame of the location means (empty when there are none). Each row has
     dir_tilt_correction, dir_dec, dir_inc, dir_alpha95, dir_k, dir_r,
-    dir_n_sites, dir_n_specimens, the sites averaged and, with two or more
-    VGPs, the pole (pole_lat, pole_lon, pole_alpha95, pole_k, pole_r,
-    pole_n_sites, pole_reversed_perc); pole_comp_name and the description name
-    the component. Method codes: DE-FM, DE-VGP with a pole, and the lab
+    dir_n_sites, the sums of the sites' dir_n_specimens (or of their
+    dir_n_specimens_lines and dir_n_specimens_planes), dir_n_specimens_lines,
+    dir_n_specimens_planes and dir_n_samples where the sites give them, the
+    sites averaged and, with two or more VGPs, the pole (pole_lat, pole_lon,
+    pole_alpha95, pole_k, pole_r, pole_n_sites, pole_reversed_perc when the
+    sites are unified) with paleolat where the sites have lat and lon (that of
+    the mean position of the sites with VGPs); pole_comp_name and the
+    description name the component. Method codes: DE-FM, DE-VGP with a pole, and the lab
     protocol codes of the sites. Infinite k values are omitted, as for site means.
 
     Info
@@ -12990,57 +12999,33 @@ def location_means_magic(dir_path=".", input_dir_path="", site_file="sites.txt",
         component = str(row.get('dir_comp_name', '')).strip()
         if components is not None and component not in components:
             continue
-        rows.append({'location': row['location'], 'component': component, 'tilt': int(tilt), 'site': row['site'],
-                     'dir': [dec, inc], 'vgp': [_mean_number(row.get('vgp_lon')), _mean_number(row.get('vgp_lat'))],
-                     'n_specimens': _mean_number(row.get('dir_n_specimens')) or 0,
-                     'codes': [c for c in _mean_codes([row.get('method_codes', '')]) if c.startswith('LP-')]})
+        rec = {'location': row['location'], 'dir_comp_name': component, 'dir_tilt_correction': int(tilt),
+               'site': row['site'], 'dir_dec': dec, 'dir_inc': inc,
+               'codes': [c for c in _mean_codes([row.get('method_codes', '')]) if c.startswith('LP-')]}
+        for col in ('vgp_lon', 'vgp_lat', 'lat', 'lon', 'dir_n_specimens', 'dir_n_specimens_lines',
+                    'dir_n_specimens_planes', 'dir_n_samples'):
+            value = _mean_number(row.get(col))
+            rec[col] = np.nan if value is None else value
+        rows.append(rec)
     if not rows:
         print('-W- no site means to average in', site_file)
         return pd.DataFrame()
 
-    def unify(block):
-        """the directions brought to the polarity of the majority, and the number inverted"""
-        if not common_polarity or len(block) < 2:
-            return block, 0
-        normal, reverse = pmag.flip(block)
-        if len(reverse) > len(normal):  # pmag.flip takes the sign of the principal axis
-            return [[(d + 180.) % 360., -i] for d, i in normal + reverse], len(normal)
-        return normal + reverse, len(reverse)
-
-    means = []
-    frame = pd.DataFrame(rows).drop_duplicates(subset=['location', 'component', 'tilt', 'site'])
-    for (location, component, tilt), group in frame.groupby(['location', 'component', 'tilt'], sort=False):
-        block, _ = unify([list(d) for d in group['dir']])
-        fpars = pmag.fisher_mean(block)
-        mean = {'location': location, 'dir_tilt_correction': str(tilt),
-                'dir_dec': round(fpars['dec'], 1), 'dir_inc': round(fpars['inc'], 1),
-                'dir_n_sites': str(len(block)), 'dir_n_specimens': str(int(group['n_specimens'].sum())),
-                'sites': ':'.join(group['site']), 'result_type': 'a', 'result_quality': 'g',
-                'citations': 'This study', 'software_packages': pmag.get_version(),
-                'description': '{} component'.format(component) if component else ''}
-        if len(block) > 1:
-            mean.update(dir_alpha95=round(fpars['alpha95'], 1), dir_r=round(fpars['r'], 4))
-            k = _mean_number(fpars['k'])
-            if k is not None and np.isfinite(k):
-                mean['dir_k'] = round(k, 1)
-        codes = _mean_codes([':'.join(c) for c in group['codes']]) + ['DE-FM']
-        vgps = [list(v) for v in group['vgp'] if v[0] is not None and v[1] is not None]
-        if len(vgps) > 1:
-            vgps, inverted = unify(vgps)
-            ppars = pmag.fisher_mean(vgps)
-            mean.update(pole_lat=round(ppars['inc'], 1), pole_lon=round(ppars['dec'] % 360., 1),
-                        pole_alpha95=round(ppars['alpha95'], 1), pole_r=round(ppars['r'], 4),
-                        pole_n_sites=str(len(vgps)), pole_comp_name=component,
-                        pole_reversed_perc=round(100. * inverted / len(vgps), 1))
-            k = _mean_number(ppars['k'])
-            if k is not None and np.isfinite(k):
-                mean['pole_k'] = round(k, 1)
-            codes.append('DE-VGP')
-        elif component:
-            mean['pole_comp_name'] = component
-        mean['method_codes'] = ':'.join(codes)
-        means.append(mean)
-    means = pd.DataFrame(means)
+    by = ['location', 'dir_comp_name', 'dir_tilt_correction']
+    frame = pd.DataFrame(rows).drop_duplicates(subset=by + ['site'])
+    means = pmag.location_means(frame, by, unify=common_polarity, reference_pole=reference_pole)
+    lab_codes = {key: _mean_codes([':'.join(c) for c in group['codes']]) for key, group in frame.groupby(by, sort=False)}
+    means['method_codes'] = [':'.join(lab_codes[(m['location'], m['dir_comp_name'], m['dir_tilt_correction'])]
+                                      + [m['method_codes']]) for _, m in means.iterrows()]
+    means['description'] = ['{} component'.format(c) if c else '' for c in means['dir_comp_name']]
+    means['pole_comp_name'] = means['dir_comp_name']
+    means = _mean_rows(means, ('dir_dec', 'dir_inc', 'dir_alpha95', 'dir_k', 'pole_lat', 'pole_lon',
+                               'pole_alpha95', 'pole_k', 'pole_reversed_perc', 'paleolat'), ('dir_r', 'pole_r'),
+                       ('dir_n_sites', 'dir_n_specimens', 'dir_n_specimens_lines', 'dir_n_specimens_planes',
+                        'dir_n_samples', 'pole_n_sites', 'dir_tilt_correction'))
+    means = means.drop(columns=['dir_comp_name', 'end_dec', 'end_inc', 'dir_reversed_perc'])
+    means = means.assign(result_type='a', result_quality='g', citations='This study',
+                         software_packages=pmag.get_version())
     if write:
         merged = _mean_merge(locations, means, 'location', ('pole_comp_name', 'dir_tilt_correction'))
         out = pmag.resolve_file_name(out_file or os.path.basename(loc_file), dir_path)
