@@ -5017,7 +5017,7 @@ def direction_means(directions, by, n_column='dir_n_specimens'):
     df = directions.reset_index(drop=True)
     specimen_rows = n_column == 'dir_n_specimens'
     means = []
-    for keys, group in df.groupby(by, sort=False):
+    for keys, group in df.groupby(by, sort=False, dropna=False):
         keys = keys if isinstance(keys, tuple) else (keys,)
         records = []
         for _, row in group.iterrows():
@@ -5158,6 +5158,9 @@ def common_polarity(rows, axis=None, reference_pole=PRESENT_NORTH_POLE, flip=Fal
 def _invert_rows(rows, flipped):
     """rows with the directions and VGPs of the flipped ones replaced by their antipodes"""
     rows = rows.copy()
+    for col in ('dir_dec', 'dir_inc', 'vgp_lon', 'vgp_lat'):
+        if col in rows.columns:
+            rows[col] = _row_numbers(rows, col)
     dirs = np.column_stack([_row_numbers(rows, 'dir_dec'), _row_numbers(rows, 'dir_inc')])
     vgps = np.column_stack([_row_numbers(rows, 'vgp_lon'), _row_numbers(rows, 'vgp_lat')])
     for i in np.flatnonzero(flipped):
@@ -5217,22 +5220,25 @@ def location_means(site_means, by, unify=True, polarity_by=None, reference_pole=
     rows = site_means.reset_index(drop=True).copy()
     if 'dir_type' not in rows.columns:
         rows['dir_type'] = np.where(lone_plane_means(rows), 'p', 'l')
-    for col in ('vgp_lon', 'vgp_lat'):
-        if col not in rows.columns:
-            rows[col] = np.nan
+    for col in ('dir_dec', 'dir_inc', 'vgp_lon', 'vgp_lat'):
+        rows[col] = _row_numbers(rows, col)
+
+    def scope_key(values):
+        """the values of polarity_by as a key, a blank and NaN alike"""
+        return tuple('' if pd.isna(value) else value for value in values)
+
     axes = {}
     if unify and polarity_by:
         lines = rows[(rows['dir_type'] != 'p') & rows['vgp_lon'].notna() & rows['vgp_lat'].notna()]
-        for keys, scope in lines.groupby(list(polarity_by), sort=False):
-            axes[keys if isinstance(keys, tuple) else (keys,)] = vgp_polarity_axis(
-                scope[['vgp_lon', 'vgp_lat']].astype(float).values.tolist(), reference_pole)
+        for keys, scope in lines.groupby(list(polarity_by), sort=False, dropna=False):
+            axes[scope_key(keys if isinstance(keys, tuple) else (keys,))] = vgp_polarity_axis(
+                scope[['vgp_lon', 'vgp_lat']].values.tolist(), reference_pole)
     out = []
-    for keys, group in rows.groupby(by, sort=False):
+    for keys, group in rows.groupby(by, sort=False, dropna=False):
         if unify:
             axis = None
             if polarity_by:
-                scope = tuple(group[col].iloc[0] for col in polarity_by)
-                axis = axes.get(scope)
+                axis = axes.get(scope_key(group[col].iloc[0] for col in polarity_by))
             group, flipped = common_polarity(group, axis, reference_pole, flip)
         else:
             flipped = (group['dir_type'] != 'p').to_numpy() & flip
