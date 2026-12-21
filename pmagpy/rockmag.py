@@ -15040,7 +15040,7 @@ def _match_specimen_rows(specimens_df, experiment_name, specimen_name):
 # columns that describe a specimen rather than a result: a row added for a
 # new result carries these over from the specimen's existing row and nothing
 # else (method codes, descriptions and result columns belong to the result)
-_SPECIMEN_IDENTITY_COLUMNS = ('specimen', 'sample', 'citations', 'result_quality',
+_SPECIMEN_IDENTITY_COLUMNS = ('specimen', 'sample', 'citations',
                               'weight', 'volume', 'geologic_classes',
                               'geologic_types', 'lithologies')
 
