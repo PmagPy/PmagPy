@@ -746,8 +746,9 @@ def _zij_fit_ends(treatments, XYZ, fit, angle):
     _______
     tail, tip : X, Y, Z coordinates of the two ends of the arrow, which runs
         from just beyond the last step of the fit (tail) to just beyond the
-        first (tip), and from the origin for an anchored line ('DE-BFL-A');
-        or None, None for a plane ('DE-BFP') or a Fisher mean ('DE-FM'),
+        first (tip); for an anchored line ('DE-BFL-A') whose steps are on one
+        side of the origin, the end nearer the origin is the origin; or None,
+        None for a plane ('DE-BFP') or a Fisher mean ('DE-FM'),
         which have no line on a Zijderveld diagram (a Fisher mean is a
         direction, for an equal-area plot)
     """
@@ -772,9 +773,12 @@ def _zij_fit_ends(treatments, XYZ, fit, angle):
     extension = 0.08 * np.ptp(along)
     tail = center + (along[-1] - sense * extension) * direction
     tip = center + (along[0] + sense * extension) * direction
-    if calculation_type == 'DE-BFL-A' and sense * along[-1] > 0:
+    if calculation_type == 'DE-BFL-A':
         # an anchored line runs from the origin out to its steps
-        tail = np.zeros(3)
+        if sense * along[-1] > 0:
+            tail = np.zeros(3)
+        elif sense * along[0] < 0:
+            tip = np.zeros(3)
     return tail, tip
 
 
