@@ -36,7 +36,8 @@ OPTIONS
     -lon LON: longitude of site (also used as bounding longitude for location)
     -A: don't average replicate measurements
     -mcd: [SO-MAG,SO-SUN,SO-SIGHT...] supply how these samples were oriented
-    -dc B PHI THETA: dc lab field (in microTesla), phi,and theta (in degrees) must be spaced after flag (i.e -dc 30 0 -90)
+    -dc B [PHI THETA]: dc lab field (in microTesla), phi,and theta (in degrees) must be spaced after flag (i.e -dc 30 0 -90);
+          without PHI THETA the direction is inferred from the pTRMs of the data
     -mno: number of orientations measured (default=8)
     -dmy: the dates are day/month/year (default: month/day/year); if only the other order reads the dates of the file, it is used
 
@@ -100,8 +101,10 @@ def main():
     if '-dc' in sys.argv:
         ind = sys.argv.index('-dc')
         kwargs['labfield'] = sys.argv[ind+1]
-        kwargs['phi'] = sys.argv[ind+2]
-        kwargs['theta'] = sys.argv[ind+3]
+        try:
+            kwargs['phi'], kwargs['theta'] = float(sys.argv[ind+2]), float(sys.argv[ind+3])
+        except (IndexError, ValueError):
+            pass
     if '-spc' in sys.argv:
         ind = sys.argv.index("-spc")
         kwargs['specnum'] = sys.argv[ind+1]

@@ -2,6 +2,7 @@
 # -*- coding: cp1252 -*-
 
 import codecs
+import datetime
 from datetime import date
 import importlib
 import os
@@ -6945,10 +6946,31 @@ def specimens_results_magic(infile='pmag_specimens.txt', measfile='magic_measure
         print("No Results level table")
 
 
+def _orientation_declination(choice, name):
+    """
+    A declination correction of orientation_magic as (mode, value).
+
+    Args:
+        choice (str or float): 'igrf', 'none', or a declination in degrees
+            (east positive), as a number or a string of one
+        name (str): the argument, for the error message
+
+    Returns:
+        tuple: ('igrf', None), ('none', None) or ('value', declination)
+    """
+    if isinstance(choice, str) and choice.strip().lower() in ('igrf', 'none'):
+        return choice.strip().lower(), None
+    try:
+        return 'value', float(choice)
+    except (TypeError, ValueError):
+        raise ValueError("{} must be 'igrf', 'none' or a declination in degrees, not {!r}".format(name, choice))
+
+
 def orientation_magic(or_con=1, dec_correction_con=1, dec_correction=0, bed_correction=True,
                       samp_con='1', hours_from_gmt=0, method_codes='', average_bedding=False,
                       orient_file='orient.txt', samp_file='samples.txt', site_file='sites.txt',
-                      output_dir_path='.', input_dir_path='', append=False, data_model=3):
+                      output_dir_path='.', input_dir_path='', append=False, data_model=3,
+                      azimuth_declination=None, bedding_declination=None):
     """
     use this function to convert tab delimited field notebook information to MagIC formatted tables (er_samples and er_sites)
 
@@ -6962,7 +6984,7 @@ def orientation_magic(or_con=1, dec_correction_con=1, dec_correction=0, bed_corr
         site_name sample_name mag_azimuth field_dip date lat long sample_lithology sample_type sample_class shadow_angle hhmm stratigraphic_height bedding_dip_direction bedding_dip GPS_baseline image_name image_look image_photographer participants method_codes site_description sample_description GPS_Az, sample_igsn, sample_texture, sample_cooling_rate, cooling_rate_corr, cooling_rate_mcd
 
     defaults:
-    orientation_magic(or_con=1, dec_correction_con=1, dec_correction=0, bed_correction=True, samp_con='1', hours_from_gmt=0, method_codes='', average_bedding=False, orient_file='orient.txt', samp_file='er_samples.txt', site_file='er_sites.txt', output_dir_path='.', input_dir_path='', append=False):
+    orientation_magic(or_con=1, dec_correction_con=1, dec_correction=0, bed_correction=True, samp_con='1', hours_from_gmt=0, method_codes='', average_bedding=False, orient_file='orient.txt', samp_file='er_samples.txt', site_file='er_sites.txt', output_dir_path='.', input_dir_path='', append=False, azimuth_declination=None, bedding_declination=None):
     orientation conventions:
         [1] Standard Pomeroy convention of azimuth and hade (degrees from vertical down)
              of the drill direction (field arrow).  lab arrow azimuth= sample_azimuth = mag_azimuth;
@@ -6983,11 +7005,30 @@ def orientation_magic(or_con=1, dec_correction_con=1, dec_correction=0, bed_corr
         [8] Lab arrow azimuth = mag_azimuth-180; Lab arrow dip = 90-field_dip
 
 
-    Magnetic declination convention:
-        [1] Use the IGRF value at the lat/long and date supplied [default]
-        [2] Will supply declination correction
-        [3] mag_az is already corrected in file
-        [4] Correct mag_az but not bedding_dip_dir
+    Declination corrections:
+        The magnetic compass azimuths of the samples (mag_azimuth, and
+        mag_az_bs) and the bedding dip directions (bedding_dip_direction) are
+        corrected separately, each with azimuth_declination and
+        bedding_declination:
+            'igrf': the IGRF declination at the sample's lat, long and date [default for both]
+            a number: that declination in degrees (east positive)
+            'none': already corrected to true north (e.g. measured with a
+                sun compass, or by a compass set to the local declination)
+        A corrected azimuth is written as a sample record with SO-CMD-NORTH and
+        its correction in azimuth_dec_correction, next to the SO-MAG record of
+        the azimuth as measured. A bedding correction is given in the sample
+        description.
+
+        Left as None, the two are set by the older dec_correction_con,
+        dec_correction and bed_correction, which existing scripts keep using:
+        [1] IGRF for the azimuths and the bedding [default]
+        [2] the value dec_correction for the azimuths and the bedding
+        [3] neither: mag_azimuth and bedding_dip_direction are already corrected
+        [4] the azimuths with dec_correction, or the IGRF declination if it is
+            0; the bedding is not corrected
+        and bed_correction=False leaves the bedding uncorrected. A value given
+        for azimuth_declination or bedding_declination replaces what these
+        give for it.
 
     Sample naming convention:
         [1] XXXXY: where XXXX is an arbitrary length site designation and Y
@@ -7034,6 +7075,8 @@ def orientation_magic(or_con=1, dec_correction_con=1, dec_correction=0, bed_corr
     # date of sampling, latitude (pos North), longitude (pos East)
     date, lat, lon = "", "", ""
     bed_dip, bed_dip_dir = "", ""
+    dip_dir = ""  # last recorded bedding dip direction (declination-corrected)
+    dip_dir_note = ""  # how it was corrected, for the sample description
     Lats, Lons = [], []  # list of latitudes and longitudes
     # lists of Sample records and Site records
     SampOuts, SiteOuts, ImageOuts = [], [], []
@@ -7077,9 +7120,22 @@ def orientation_magic(or_con=1, dec_correction_con=1, dec_correction=0, bed_corr
             raise Exception(
                 "If using sample naming convention 7, you must provide the number of characters with which to distinguish sample from site.  [7-Z] [XXX]YYY:  XXX is site designation with Z characters from samples  XXXYYY")
 
-    if dec_correction_con == 2 and not dec_correction:
+    # the declination corrections of the azimuths and the bedding from the older
+    # convention, where they are not given
+    legacy = {1: ('igrf', 'igrf'), 2: (dec_correction, dec_correction), 3: ('none', 'none'),
+              4: (dec_correction if dec_correction else 'igrf', 'none')}
+    if dec_correction_con not in legacy:
+        raise ValueError("dec_correction_con must be 1, 2, 3 or 4, not {}".format(dec_correction_con))
+    if dec_correction_con == 2 and not dec_correction and (azimuth_declination is None or
+                                                           bedding_declination is None):
         raise Exception(
             "If using magnetic declination convention 2, you must also provide a declincation correction in degrees")
+    if azimuth_declination is None:
+        azimuth_declination = legacy[dec_correction_con][0]
+    if bedding_declination is None:
+        bedding_declination = legacy[dec_correction_con][1] if bed_correction else 'none'
+    azimuth_mode, azimuth_value = _orientation_declination(azimuth_declination, 'azimuth_declination')
+    bedding_mode, bedding_value = _orientation_declination(bedding_declination, 'bedding_declination')
 
     SampRecs, SiteRecs, ImageRecs = [], [], []
     SampRecs_sorted, SiteRecs_sorted = {}, {}
@@ -7295,9 +7351,14 @@ def orientation_magic(or_con=1, dec_correction_con=1, dec_correction=0, bed_corr
                 yy = 1900 + yy
             else:
                 yy = 2000 + yy
-            decimal_year = yy + float(mmddyy[0])/12
+            try:
+                day = datetime.date(yy, int(mmddyy[0]), int(mmddyy[1]))
+                year_length = (datetime.date(yy + 1, 1, 1) - datetime.date(yy, 1, 1)).days
+                decimal_year = yy + ((day - datetime.date(yy, 1, 1)).days + 0.5) / year_length
+            except ValueError:
+                decimal_year = yy + (float(mmddyy[0]) - 0.5) / 12
             sample_date = '%i:%s:%s' % (yy, mmddyy[0], mmddyy[1])
-            time = OrRec['hhmm']
+            time = OrRec.get('hhmm', '')
             if time:
                 sample_date += (':' + time)
             MagRec["sample_date"] = sample_date.strip(':')
@@ -7315,14 +7376,19 @@ def orientation_magic(or_con=1, dec_correction_con=1, dec_correction=0, bed_corr
                 # keep last record if blank
                 MagRec["sample_height"] = stratpos
 #
-        # get magnetic declination (corrected with igrf value)
-        if dec_correction_con == 1 and MagRec['sample_azimuth'] != "":
+        # the declination corrections of the azimuth and the bedding of this sample
+        igrf_declination = None
+        if ((azimuth_mode == 'igrf' and (MagRec['sample_azimuth'] != "" or
+                                         OrRec.get("mag_az_bs", "").strip() != "")) or
+                (bedding_mode == 'igrf' and OrRec.get("bedding_dip_direction", "") != "")):
             try:
                 x, y, z, f = pmag.doigrf(lon, lat, 0, decimal_year)
             except TypeError: # see issue 617
                 return None, "Only dates prior to 2030 supported"
-            Dir = pmag.cart2dir((x, y, z))
-            dec_correction = Dir[0]
+            igrf_declination = pmag.cart2dir((x, y, z))[0]
+        azimuth_correction = {'igrf': igrf_declination, 'value': azimuth_value, 'none': 0.}[azimuth_mode]
+        bedding_correction = {'igrf': igrf_declination, 'value': bedding_value, 'none': 0.}[bedding_mode]
+        bedding_note = ""
         if "bedding_dip" in list(OrRec.keys()):
             if OrRec["bedding_dip"] != "":
                 MagRec["sample_bed_dip"] = OrRec["bedding_dip"]
@@ -7332,14 +7398,19 @@ def orientation_magic(or_con=1, dec_correction_con=1, dec_correction=0, bed_corr
         else:
             MagRec["sample_bed_dip"] = '0'
         if "bedding_dip_direction" in list(OrRec.keys()):
-            if OrRec["bedding_dip_direction"] != "" and bed_correction == 1:
-                dd = float(OrRec["bedding_dip_direction"]) + dec_correction
-                if dd > 360.:
-                    dd = dd - 360.
-                MagRec["sample_bed_dip_direction"] = '%7.1f' % (dd)
-                dip_dir = MagRec["sample_bed_dip_direction"]
-            else:
-                MagRec["sample_bed_dip_direction"] = OrRec['bedding_dip_direction']
+            if OrRec["bedding_dip_direction"] != "":
+                if bedding_mode != 'none':
+                    dd = (float(OrRec["bedding_dip_direction"]) + bedding_correction) % 360.
+                    dip_dir = '%7.1f' % (dd)
+                    dip_dir_note = 'Bedding dip direction corrected for declination ({:.1f}, {})'.format(
+                        bedding_correction, 'IGRF' if bedding_mode == 'igrf' else 'supplied by user')
+                else:
+                    dip_dir = OrRec['bedding_dip_direction']
+                    dip_dir_note = ""
+            # a blank inherits the last recorded (corrected) direction,
+            # as bedding_dip does
+            MagRec["sample_bed_dip_direction"] = dip_dir
+            bedding_note = dip_dir_note
         else:
             MagRec["sample_bed_dip_direction"] = '0'
         if average_bedding:
@@ -7350,7 +7421,7 @@ def orientation_magic(or_con=1, dec_correction_con=1, dec_correction=0, bed_corr
             MagRec["sample_declination_correction"] = ''
             methcodes = methcodes + ':SO-NO'
         MagRec["magic_method_codes"] = methcodes
-        MagRec['sample_description'] = sample_description
+        MagRec['sample_description'] = ':'.join(x for x in (sample_description, bedding_note) if x)
     #
     # work on the site stuff too
         if 'site_name' in list(OrRec.keys()) and OrRec['site_name'] != "":
@@ -7454,10 +7525,8 @@ def orientation_magic(or_con=1, dec_correction_con=1, dec_correction=0, bed_corr
                 MagRec['magic_method_codes'] = MagRec['magic_method_codes'].strip(
                     ":")
             SampOuts.append(MagRec)
-            if MagRec['sample_azimuth'] != "" and dec_correction_con != 3:
-                az = labaz + dec_correction
-                if az > 360.:
-                    az = az - 360.
+            if MagRec['sample_azimuth'] != "" and azimuth_mode != 'none':
+                az = (labaz + azimuth_correction) % 360.
                 CMDRec = {}
                 for key in list(MagRec.keys()):
                     CMDRec[key] = MagRec[key]  # make a copy of MagRec
@@ -7466,12 +7535,12 @@ def orientation_magic(or_con=1, dec_correction_con=1, dec_correction=0, bed_corr
                 CMDRec["magic_method_codes"] = CMDRec['magic_method_codes'].strip(
                     ':')
                 CMDRec["sample_declination_correction"] = '%7.1f' % (
-                    dec_correction)
-                if dec_correction_con == 1:
-                    CMDRec['sample_description'] = sample_description + \
+                    azimuth_correction)
+                if azimuth_mode == 'igrf':
+                    CMDRec['sample_description'] = MagRec['sample_description'] + \
                         ':Declination correction calculated from IGRF'
                 else:
-                    CMDRec['sample_description'] = sample_description + \
+                    CMDRec['sample_description'] = MagRec['sample_description'] + \
                         ':Declination correction supplied by user'
                 CMDRec["sample_description"] = CMDRec['sample_description'].strip(
                     ':')
@@ -7481,12 +7550,10 @@ def orientation_magic(or_con=1, dec_correction_con=1, dec_correction=0, bed_corr
                 for key in list(MagRec.keys()):
                     SRec[key] = MagRec[key]  # make a copy of MagRec
                 labaz = float(OrRec["mag_az_bs"])
-                az = labaz + dec_correction
-                if az > 360.:
-                    az = az - 360.
+                az = (labaz + azimuth_correction) % 360.
                 SRec["sample_azimuth"] = '%7.1f' % (az)
                 SRec["sample_declination_correction"] = '%7.1f' % (
-                    dec_correction)
+                    azimuth_correction)
                 SRec["magic_method_codes"] = methcodes + \
                     ':SO-SIGHT-BACK:SO-CMD-NORTH'
                 SampOuts.append(SRec)
@@ -7500,7 +7567,7 @@ def orientation_magic(or_con=1, dec_correction_con=1, dec_correction=0, bed_corr
                     hours_from_gmt = 0
                 SunRec, sundata = {}, {}
                 shad_az = float(OrRec["shadow_angle"])
-                if not OrRec["hhmm"]:
+                if not OrRec.get("hhmm", ""):
                     print('If using the column shadow_angle for sun compass data, you must also provide the time for each sample.  Sample ',
                           sample, ' has shadow_angle but is missing the "hh:mm" column.')
                 else:  # calculate sun declination

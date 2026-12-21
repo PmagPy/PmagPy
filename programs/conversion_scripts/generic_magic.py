@@ -80,7 +80,7 @@ OPTIONS
     -loc LOCNAME: specify location/study name.
     -lat LAT: latitude of site (also used as bounding latitude for location)
     -lon LON: longitude of site (also used as bounding longitude for location)
-    -dc B PHI THETA:
+    -dc B [PHI THETA] (without PHI THETA the direction is inferred from the pTRMs of the data):
         B: dc lab field (in micro tesla)
         PHI (declination). takes numbers from 0 to 360
         THETA (inclination). takes numbers from -90 to 90
@@ -198,8 +198,10 @@ def main():
     if "-dc" in sys.argv:
         ind = sys.argv.index("-dc")
         kwargs['labfield'] = sys.argv[ind+1]
-        kwargs['labfield_phi'] = sys.argv[ind+2]
-        kwargs['labfield_theta'] = sys.argv[ind+3]
+        try:
+            kwargs['labfield_phi'], kwargs['labfield_theta'] = float(sys.argv[ind+2]), float(sys.argv[ind+3])
+        except (IndexError, ValueError):
+            pass
     if '-exp' in sys.argv:
         ind = sys.argv.index("-exp")
         kwargs['experiment'] = sys.argv[ind+1]
