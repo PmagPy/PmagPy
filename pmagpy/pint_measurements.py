@@ -58,7 +58,7 @@ __all__ = [
     "anisotropy_from_measurements", "anisotropy_from_specimens_table", "specimen_anisotropy",
     "auxiliary_experiments", "Correction", "PintResult", "is_accepted", "anisotropy_gate", "specimen_result",
     "interpretations_from_specimens_table", "study_results", "group_means", "site_positions",
-    "sample_positions", "site_inclinations", "criteria_from_table", "criteria_to_table",
+    "sample_positions", "site_inclinations", "location_means", "criteria_from_table", "criteria_to_table",
     "result_quality", "specimen_rows", "group_rows",
 ]
 
@@ -86,6 +86,13 @@ CODE_ANISO_ARM = "LP-AN-ARM"
 CODE_COOLING_RATE = "LP-CR-TRM"
 EXCLUDED_PROTOCOLS = (CODE_TRM_ACQUISITION, "LP-TRM-TD", CODE_ANISO_TRM, CODE_ANISO_ARM,
                       CODE_COOLING_RATE, "LP-X", "LP-PI-MULT", "LP-PI-REL-PT", "LP-PI-ARM")
+#: experiments whose heating can also be a step of the Thellier experiment: a row
+#: coded with one of these *and* its own paleointensity protocol code (e.g. the
+#: antiparallel heatings at the anisotropy temperature that are also the +/-z
+#: positions of the ATRM tensor, ``LT-T-I:LP-PI-TRM:LP-PI-TRM-II:LP-AN-TRM``) is a
+#: step of both, and is kept in the step table
+SHARED_EXPERIMENTS = (CODE_TRM_ACQUISITION, "LP-TRM-TD", CODE_ANISO_TRM, CODE_ANISO_ARM,
+                      CODE_COOLING_RATE)
 
 STEP_NRM, STEP_Z, STEP_I = "NRM", "Z", "I"
 STEP_PTRM, STEP_TAIL, STEP_ADD = "P", "T", "A"
@@ -187,7 +194,14 @@ def build_step_table(spec_meas: pd.DataFrame, intensity_col: str,
 
     Rows that belong to another experiment sharing the file (anisotropy, TRM
     acquisition, cooling rate, AF demagnetisation) are left out; they are read
-    separately (:func:`nlt_from_measurements`, :func:`cooling_rate_from_measurements`).
+    separately (:func:`nlt_from_measurements`,
+    :func:`cooling_rate_from_measurements`). A row that carries its own
+    paleointensity protocol code as well as the code of an experiment that can
+    share its heating (:data:`SHARED_EXPERIMENTS`) is a step of both and is kept. A row
+    with a paleointensity code and the code of another kind of experiment
+    (``LP-PI-ARM``, ``LP-X``, ...) is set aside, and the treatments set aside are
+    listed in ``steps.attrs["set_aside"]`` (and ``warnings``), which
+    :func:`build_arai` copies into ``AraiData.dropped``.
 
     The rows are read as plain dicts and the table built once at the end: a
     study of a few hundred specimens opens in a fraction of the time a
@@ -209,14 +223,19 @@ def build_step_table(spec_meas: pd.DataFrame, intensity_col: str,
         keys = list(range(n))
     records = [rec for _, rec in sorted(zip(keys, records), key=lambda kv: kv[0])]   # a stable sort
 
-    protocols, excluded = set(PI_PROTOCOLS), set(EXCLUDED_PROTOCOLS)
+    protocols = set(PI_PROTOCOLS)
+    excluded = set(EXCLUDED_PROTOCOLS) - set(SHARED_EXPERIMENTS)
     rows = []
+    set_aside: Dict[str, set] = {}
     for pos, rec in enumerate(records):
         codes = _split_codes(rec.get("method_codes", ""))
         cset = set(codes)
         if not (cset & protocols):
             continue
         if cset & excluded:
+            temp = _to_float(rec.get("treat_temp"), np.nan)
+            label = "NRM" if np.isnan(temp) else f"{temp - KELVIN_OFFSET:.0f}°C"
+            set_aside.setdefault(":".join(sorted(cset & excluded)), set()).add(label)
             continue
         kind = _step_kind(codes)
         if kind is None:
@@ -267,6 +286,15 @@ def build_step_table(spec_meas: pd.DataFrame, intensity_col: str,
     if len(steps):
         labels = [f"{t - KELVIN_OFFSET:.0f}°C" for t in steps["treat_temp"]]
         steps["label"] = ["NRM" if k == STEP_NRM else lab for k, lab in zip(steps["kind"], labels)]
+    notes = []
+    for code, labels_aside in sorted(set_aside.items()):
+        temps = sorted(labels_aside, key=lambda lab: (lab != "NRM", float(lab[:-2]) if lab != "NRM" else 0.0))
+        notes.append(f"rows coded both {' or '.join(PI_PROTOCOLS)} and {code} (another experiment) are "
+                     f"set aside at {', '.join(temps)}")
+    steps.attrs["set_aside"] = notes
+    if notes and warnings is not None:
+        specimen = records[0].get("specimen", "?") if records else "?"
+        warnings.extend(f"{specimen}: {note}" for note in notes)
     return steps
 
 
@@ -549,8 +577,8 @@ def build_arai(steps: pd.DataFrame, warnings: Optional[list] = None) -> Optional
     return AraiData(x=np.array(x), y=np.array(y), temps=temps_arr,
                     nrm_vectors=np.array(nrmv), trm_vectors=np.array(trmv),
                     steps=labels, rows=rows, ptrm_checks=ptrm, tail_checks=tail,
-                    additivity_checks=add, check_rows=check_rows, dropped=notes,
-                    protocol=protocol)
+                    additivity_checks=add, check_rows=check_rows,
+                    dropped=list(steps.attrs.get("set_aside", [])) + notes, protocol=protocol)
 
 
 def _antiparallel_pairs(steps: pd.DataFrame) -> Dict[float, Tuple[pd.Series, pd.Series]]:
@@ -1018,7 +1046,35 @@ def tensor_from_measurements(meas: pd.DataFrame, specimen: str, aniso_type: str,
     return {"s": s, "type": aniso_type, "alteration": alteration, "sigma": core["sigma"], "nf": core["nf"],
             "hext": hext_statistics(s, core["sigma"], core["nf"]),
             "n_positions": core["n_positions"], "baseline_subtracted": core["n_baselines"] > 0,
+            "positions_assumed": _aniso_positions_assumed(rows, aniso_type, core.get("temperature", np.nan)),
             "source": "measurements"}
+
+
+def _aniso_positions_assumed(rows: pd.DataFrame, aniso_type: str, temperature: float = np.nan) -> str:
+    """Why ``pmag.aniso_measurement_tensor`` took the positions of an anisotropy experiment from
+    the standard scheme in measurement order, or '' when it read them from the rows.
+
+    It does so when the in-field steps do not all record ``treat_dc_field_phi`` and
+    ``treat_dc_field_theta``, or record the same direction at every position (the
+    directions lost in conversion): the tensor is then right only if the laboratory
+    measured the positions in the standard order.
+    """
+    protocol = pmag.ANISO_PROTOCOLS[aniso_type]
+    codes = rows["method_codes"].fillna("").astype(str).map(lambda v: set(_split_codes(v)))
+    in_field = codes.map(lambda c: protocol["code"] in c and protocol["in_field"] in c and "LT-PTRM-I" not in c)
+    steps = rows[in_field]
+    if aniso_type == "ATRM" and np.isfinite(temperature) and "treat_temp" in steps.columns:
+        steps = steps[(pd.to_numeric(steps["treat_temp"], errors="coerce") - temperature).abs() < 0.5]
+    if not {"treat_dc_field_phi", "treat_dc_field_theta"} <= set(steps.columns):
+        return "the field directions (treat_dc_field_phi/theta) are not recorded"
+    phi = pd.to_numeric(steps["treat_dc_field_phi"], errors="coerce")
+    theta = pd.to_numeric(steps["treat_dc_field_theta"], errors="coerce")
+    if not (phi.notna().all() and theta.notna().all()):
+        return "the field directions (treat_dc_field_phi/theta) are not recorded at every position"
+    if phi.nunique() + theta.nunique() <= 2:
+        return (f"every position records the same field direction ({phi.iloc[0]:g}, {theta.iloc[0]:g}), "
+                f"as when the directions are lost in conversion")
+    return ""
 
 
 def anisotropy_from_measurements(meas: pd.DataFrame, specimen: str, prefer: str = "AARM",
@@ -1088,14 +1144,17 @@ def auxiliary_experiments(measurements: pd.DataFrame, specimens: Dict[str, Speci
         :func:`specimen_anisotropy`, :func:`nlt_from_measurements` and
         :func:`cooling_rate_from_measurements` give), ``unread`` (kind -> the
         specimens with such an experiment that could not be read), ``tensor_notes``
-        (stored tensors not used, and why) and ``frame_assumed`` (stored tensors
-        taken to be in specimen coordinates).
+        (stored tensors not used, and why), ``frame_assumed`` (stored tensors
+        taken to be in specimen coordinates) and ``positions_assumed`` (why -> the
+        specimens whose tensor from the measurements takes its field positions from
+        the standard scheme in measurement order, :func:`_aniso_positions_assumed`).
     """
     meas = measurements.assign(specimen=measurements["specimen"].astype(str))
     by_specimen = {name: rows for name, rows in meas.groupby("specimen", sort=False)}
     empty = meas.iloc[0:0]
     rates = sample_cooling_rates(samples_table)
     out = {"anisotropy": {}, "nlt": {}, "cooling_rate": {}, "tensor_notes": [], "frame_assumed": [],
+           "positions_assumed": {},
            "unread": {"anisotropy": [], "NLT": [], "cooling-rate": []}}
     for name, spec in specimens.items():
         own = by_specimen.get(name, empty)
@@ -1108,6 +1167,10 @@ def auxiliary_experiments(measurements: pd.DataFrame, specimens: Dict[str, Speci
         aniso = specimen_anisotropy(own, specimens_table, name, column, out["tensor_notes"])
         if aniso is not None:
             out["anisotropy"][name] = aniso
+            for tensor in [aniso, *(aniso.get("alternatives") or {}).values()]:
+                if tensor.get("positions_assumed"):
+                    out["positions_assumed"].setdefault(tensor["positions_assumed"], []).append(
+                        f"{name} ({tensor['type']})")
         elif codes & {CODE_ANISO_TRM, CODE_ANISO_ARM}:
             out["unread"]["anisotropy"].append(name)
         nlt = nlt_from_measurements(own, name, intensity_column=column)
@@ -1659,6 +1722,10 @@ def group_means(results: Sequence[PintResult], level: str = "site", criteria: Op
                 site_incs: Optional[Dict[str, float]] = None) -> pd.DataFrame:
     """Sample, site or location means of specimen results (``pint_stats.group_statistics``).
 
+    A location mean is the mean of its site means, each site one estimate, as MagIC's
+    locations table holds it (:func:`location_means`); the rest of this describes the
+    sample and site means.
+
     The members of a group are its accepted results (:func:`is_accepted`), or, with
     ``only_accepted`` False, every interpreted one; ``corrected_only`` keeps those with a
     correction applied. With ``include_rejected`` a group none of whose interpreted
@@ -1679,6 +1746,9 @@ def group_means(results: Sequence[PintResult], level: str = "site", criteria: Op
         ``vadm_sigma``, ``vdm_inc``, ``vdm``, ``vdm_sigma``.
     """
     criteria = criteria if criteria is not None else ps.CRITERIA_SETS[ps.NO_CRITERIA]
+    if level == "location":
+        return location_means(results, criteria, only_accepted=only_accepted,
+                              corrected_only=corrected_only, scatter_bound=scatter_bound)
     site_coords, sample_coords = site_coords or {}, sample_coords or {}
     sample_sites = dict(sample_sites or {})
     for res in results:
@@ -1754,6 +1824,59 @@ def group_means(results: Sequence[PintResult], level: str = "site", criteria: Op
     return pd.DataFrame(rows)
 
 
+def location_means(results: Sequence[PintResult], criteria: Optional[ps.CriteriaSet] = None,
+                   only_accepted: bool = True, corrected_only: bool = False,
+                   scatter_bound: bool = True) -> pd.DataFrame:
+    """Location means of site means: each site that passes the site criteria is one estimate.
+
+    The site means are :func:`group_means` at the site level (with ``only_accepted`` and
+    ``corrected_only``); a site that fails the site criteria (``passed`` False) is left out,
+    one with no verdict (no site criteria) is used. N is the number of sites, and the
+    standard deviation is that of the site means, so that a site with many specimens counts
+    once, as in MagIC's locations table. No criteria are applied to a location mean
+    (``passed`` None): the published sets have none at that level.
+
+    Returns:
+        DataFrame, one row per location in natural order: ``location``, ``n`` (sites),
+        ``n_sites``, ``n_samples``, ``n_specimens``, ``sites``, ``specimens``, ``int_abs``,
+        ``int_abs_sigma``, ``int_abs_sigma_perc`` (microtesla and percent), ``dBN_percent``,
+        ``passed``, ``failures`` and ``sites_left_out`` (the sites failing the site criteria).
+    """
+    criteria = criteria if criteria is not None else ps.CRITERIA_SETS[ps.NO_CRITERIA]
+    sites = group_means(results, "site", criteria, only_accepted=only_accepted,
+                        corrected_only=corrected_only, scatter_bound=False)
+    location_of: Dict[str, str] = {}
+    for res in results:
+        if res.site and res.location:
+            location_of.setdefault(res.site, res.location)
+    by_location: Dict[str, list] = {}
+    left_out: Dict[str, list] = {}
+    for row in sites.to_dict("records"):
+        location = location_of.get(row["site"], "")
+        if not location or not np.isfinite(row["int_abs"]):
+            continue
+        if row.get("passed") is False:
+            left_out.setdefault(location, []).append(row["site"])
+            continue
+        by_location.setdefault(location, []).append(row)
+    rows = []
+    for name in sorted(by_location, key=_natural_key):
+        members = by_location[name]
+        stats = ps.group_statistics([m["int_abs"] for m in members], scatter_bound=scatter_bound)
+        rows.append({"location": name, "n": len(members), "n_sites": len(members),
+                     "n_samples": int(sum(m["n_samples"] for m in members)),
+                     "n_specimens": int(sum(m["n"] for m in members)),
+                     "sites": ":".join(m["site"] for m in members),
+                     "specimens": ":".join(m["specimens"] for m in members),
+                     "int_abs": float(stats["mean"]) if stats["mean"] else np.nan,
+                     "int_abs_sigma": float(stats["sd"]) if stats["sd"] else np.nan,
+                     "int_abs_sigma_perc": float(stats["dB_percent"]) if stats["dB_percent"] else np.nan,
+                     "dBN_percent": float(stats["dBN_percent"]) if stats.get("dBN_percent") else np.nan,
+                     "passed": None, "failures": "",
+                     "sites_left_out": ":".join(left_out.get(name, []))})
+    return pd.DataFrame(rows)
+
+
 # ---------------------------------------------------------------------------
 # Criteria as MagIC criteria rows
 # ---------------------------------------------------------------------------
@@ -1793,8 +1916,11 @@ def criteria_from_table(table: Optional[pd.DataFrame], name: str = "This study"
     paleointensity criteria are read: ``table_column``, ``criterion_operation``
     and ``criterion_value``, as the legacy Thellier GUI writes them
     (``pmag.write_criteria_to_file``). A value of -999, the legacy "not set",
-    is passed over; values in tesla are converted to the microtesla the
-    statistics are in; a Boolean value is tested with '='. Returns
+    is passed over; values in tesla, the unit of MagIC's intensity columns, are
+    converted to the microtesla the statistics are in; a Boolean value is tested
+    with '='. A criterion no result can pass (``sites.int_abs_sigma <= -1``: a
+    standard deviation cannot be negative; ``pint_stats.impossible_criterion``)
+    is not applied, and is listed in ``unread`` with the reason. Returns
     ``(None, unread)`` when no criterion can be read.
     """
     if table is None or "table_column" not in table.columns:
@@ -1825,7 +1951,13 @@ def criteria_from_table(table: Optional[pd.DataFrame], name: str = "This study"
             if value == -999:
                 continue
             value = value / MAGIC_UNIT_SCALE.get(key, 1.0)
-        levels[level].append(ps.Criterion(key, op, value))
+        crit = ps.Criterion(key, op, value)
+        impossible = ps.impossible_criterion(crit)
+        if impossible:
+            unit = " T" if key in MAGIC_UNIT_SCALE else ""
+            unread.append(f"{column} {op} {raw}{unit} ({impossible})")
+            continue
+        levels[level].append(crit)
     if not any(levels.values()):
         return None, unread
     citation = "This study"

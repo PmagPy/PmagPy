@@ -72,6 +72,38 @@ class TestArai:
         assert any("flagged duplicate was replaced by a good repeat" in n for n in arai.dropped)
 
 
+class TestSharedRows:
+    """Rows coded with a paleointensity protocol and another experiment's code (PmagPy Intensity
+    validation M1): del Rio et al.'s antiparallel heatings at the anisotropy temperature are also
+    the +/-z positions of the ATRM tensor, ``LT-T-I:LP-PI-TRM:LP-PI-TRM-II:LP-AN-TRM``."""
+
+    @pytest.mark.parametrize("protocol", ["TT", "Coe"])
+    def test_a_heating_shared_with_the_anisotropy_experiment_stays_in_the_arai_plot(self, protocol):
+        spec = synth.Specimen("Sa", 25.0, protocol=protocol)
+        rows = synth.measurement_rows(spec)
+        _, plain = arai_of(rows)
+        for row in rows:
+            if np.isclose(row["treat_temp"], 500 + 273) and "LT-T-I" in row["method_codes"]:
+                row["method_codes"] += ":LP-AN-TRM"
+        _, arai = arai_of(rows)
+        assert arai.n == plain.n == len(spec.temps) and 500 + 273 in arai.temps
+        assert np.allclose(arai.x, plain.x, rtol=1e-12) and np.allclose(arai.y, plain.y, rtol=1e-12)
+        assert arai.dropped == []
+
+    def test_a_row_of_another_paleointensity_experiment_is_set_aside_and_said(self):
+        spec = synth.Specimen("Sb", 25.0, protocol="Coe")
+        rows = synth.measurement_rows(spec)
+        for row in rows:
+            if np.isclose(row["treat_temp"], 500 + 273):
+                row["method_codes"] += ":LP-PI-ARM"
+        notes = []
+        steps = pim.build_step_table(pd.DataFrame(rows), "magn_moment", notes)
+        arai = pim.build_arai(steps)
+        assert 500 + 273 not in arai.temps and arai.n == len(spec.temps) - 1
+        assert any("LP-PI-ARM" in n and "500°C" in n for n in arai.dropped)
+        assert any(n.startswith("Sb:") and "500°C" in n for n in notes)
+
+
 class TestChecks:
     def test_an_ideal_check_regains_the_arai_ptrm(self):
         spec = synth.Specimen("Ca", 25.0, protocol="Coe")
@@ -193,6 +225,18 @@ class TestTrmExperiments:
         assert result["flag"] == "calculated" and result["n"] == 3
         assert result["lab_rate"] == lab_rate and result["alteration"] == pytest.approx(0.0, abs=1e-9)
         assert result["factor"] == pytest.approx(1.0 / (1.0 + slope * np.log(lab_rate / ancient)), rel=1e-9)
+
+    def test_an_atrm_with_lost_field_directions_says_its_positions_are_assumed(self):
+        spec = synth.Specimen("Aa", 35.0, tensor=[0.40, 0.33, 0.27, 0.03, -0.02, 0.04])
+        good = pd.DataFrame(synth.atrm_rows(spec))
+        assert pim.tensor_from_measurements(good, "Aa", "ATRM")["positions_assumed"] == ""
+        lost = good.assign(treat_dc_field_phi=45.0, treat_dc_field_theta=45.0)
+        tensor = pim.tensor_from_measurements(lost, "Aa", "ATRM")
+        assert tensor["positions_assumed"].startswith("every position records the same field direction")
+        # the rows are in the standard order here, so the tensor is still the right one
+        assert np.allclose(tensor["s"], pim.tensor_from_measurements(good, "Aa", "ATRM")["s"], atol=1e-12)
+        missing = good.drop(columns=["treat_dc_field_phi", "treat_dc_field_theta"])
+        assert "not recorded" in pim.tensor_from_measurements(missing, "Aa", "ATRM")["positions_assumed"]
 
     def test_without_an_ancient_rate_there_is_no_correction(self):
         spec = synth.Specimen("Ra", 25.0, cr=(0.05, 10.0, None))
