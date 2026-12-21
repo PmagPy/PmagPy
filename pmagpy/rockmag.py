@@ -2169,7 +2169,20 @@ _DEFAULT_MAGN_UNIT = 'Am²/kg'
 # are logarithmic (dB). Parameters that are ratios, logarithms of ratios, or
 # F statistics (Q, Qf, sigma, the FNL family) are dimensionless and are
 # reported without a unit.
-_HYST_MAGN_PARAMS = ('Mr', 'Ms', 'Ms_se', 'Mrh', 'Mih', 'Me')
+_HYST_MAGN_PARAMS = ('Mr', 'Ms', 'Ms_se', 'Mrh', 'Mih', 'Me', 'Ms_linear', 'Ms_linear_se', 'Ms_nonlinear',
+                     'Ms_nonlinear_se')
+
+#: the lower edge of the linear high-field fit that process_hyst_loop keeps
+#: beside the approach-to-saturation fit when the latter gives Ms (the
+#: middle window of the saturation test)
+HYST_LINEAR_MS_CUTOFF = 0.7
+
+#: how the reported Ms was found, by process_hyst_loop's 'hf_fit'
+HYST_MS_FITS = {
+    'linear': 'linear high-field fit',
+    'inverse_field': ('approach-to-saturation fit M = Ms + chi_HF B + a1/B + a2/B^2 from 60% of the '
+                      'peak field (Jackson and Solheid, 2010)'),
+}
 
 # upper edge of every high-field fit and test window, as a fraction of the
 # peak field: the IRM convention that keeps the loop tips, where the field
@@ -5310,6 +5323,8 @@ _HYST_UNDEFINED_RESULTS = {
     'Fnl_lin': None, 'plot': None,
     'Ms_se': np.nan, 'Ms_ci95': (np.nan, np.nan), 'chi_HF_se': np.nan,
     'chi_HF_ci95': (np.nan, np.nan), 'hf_fit': None, 'hf_fit_results': None,
+    'Ms_linear': np.nan, 'Ms_linear_se': np.nan, 'chi_HF_linear': np.nan, 'linear_HF_cutoff': np.nan,
+    'Ms_nonlinear': np.nan, 'Ms_nonlinear_se': np.nan, 'Ms_nonlinear_ci95': (np.nan, np.nan),
 }
 
 
@@ -5579,7 +5594,18 @@ def process_hyst_loop(field, magnetization, specimen_name='', show_results_table
               by `hyst_saturation_null`'s factors)
             - 'Ms_ci95', 'chi_HF_ci95': (2.5th, 97.5th) bootstrap
               percentiles (NaN for the linear fit or n_bootstrap=0)
-            - 'hf_fit': 'linear' or the approach-to-saturation model used
+            - 'hf_fit': the fit that gave Ms and chi_HF: 'linear' or the
+              approach-to-saturation model used (HYST_MS_FITS describes them)
+            - 'Ms_linear', 'Ms_linear_se', 'chi_HF_linear': the linear
+              high-field fit from 'linear_HF_cutoff' of the peak field: the
+              reported one's when hf_fit is 'linear', else the fit from
+              HYST_LINEAR_MS_CUTOFF (70%), the Ms that instrument software
+              reports
+            - 'Ms_nonlinear', 'Ms_nonlinear_se', 'Ms_nonlinear_ci95': the
+              approach-to-saturation fit from 60% of the peak field, with
+              its bootstrap standard error and interval: the reported one's
+              when hf_fit is 'inverse_field', else fitted beside the linear
+              fit (NaN when the window holds too few points)
             - 'hf_fit_results': the result of that fit, without the
               bootstrap samples (call hyst_approach_to_saturation_fit
               directly for those)
@@ -5746,6 +5772,8 @@ def process_hyst_loop(field, magnetization, specimen_name='', show_results_table
         Ms_ci95 = chi_HF_ci95 = (np.nan, np.nan)
         Fnl_lin = None
         hf_fit = 'linear'
+        linear_HF_cutoff = linear_window
+        Ms_linear, Ms_linear_se, chi_HF_linear = Ms, Ms_se, chi_HF
     else:
         # approach-to-saturation fit, with the bootstrap of Jackson and
         # Solheid (2010) for the uncertainty of Ms and chi_HF
@@ -5758,6 +5786,14 @@ def process_hyst_loop(field, magnetization, specimen_name='', show_results_table
         # into every pipeline result; the summary statistics are
         hf_fit_results = {**hf_fit_results, 'bootstrap': None}
         hf_fit = 'inverse_field'
+        # the linear high-field fit from 70% of the peak field, the Ms that
+        # instrument software and IRM's processing report, is kept beside it
+        linear_HF_cutoff = HYST_LINEAR_MS_CUTOFF
+        linear = hyst_linear_hf_fit(centered_H, drift_corr_M, linear_HF_cutoff)
+        se_factors = saturation_null.get(linear_HF_cutoff, {})
+        Ms_linear = linear['Ms']
+        Ms_linear_se = linear['Ms_se'] * se_factors.get('Ms_se_factor', 1.0)
+        chi_HF_linear = linear['chi_HF']
 
     # test loop closure at high field and flag the result; processing
     # continues regardless
@@ -5786,6 +5822,19 @@ def process_hyst_loop(field, magnetization, specimen_name='', show_results_table
     closure_state = loop_closure_test_results['closure_state']
     if closure_state != 'closed':
         _print_closure_flag(specimen_name, loop_closure_test_results)
+
+    # the approach-to-saturation Ms, with its bootstrap interval, is kept
+    # when the linear fit gives Ms too (after the closure statistics, so
+    # that a shared random generator gives those the same draws as before)
+    if hf_fit == 'inverse_field':
+        Ms_nonlinear, Ms_nonlinear_se, Ms_nonlinear_ci95 = Ms, Ms_se, Ms_ci95
+    elif n_fit_window >= _MIN_HF_FIT_POINTS:
+        nonlinear = hyst_approach_to_saturation_fit(centered_H, drift_corr_M, 0.6, 'inverse_field',
+                                                    n_bootstrap=n_bootstrap, rng=rng)
+        Ms_nonlinear, Ms_nonlinear_se = nonlinear['Ms'], nonlinear['Ms_se']
+        Ms_nonlinear_ci95 = nonlinear['Ms_ci95']
+    else:
+        Ms_nonlinear, Ms_nonlinear_se, Ms_nonlinear_ci95 = np.nan, np.nan, (np.nan, np.nan)
 
      # apply high field correction
     slope_corr_M = hyst_slope_correction(centered_H, drift_corr_M, chi_HF)
@@ -5871,13 +5920,18 @@ def process_hyst_loop(field, magnetization, specimen_name='', show_results_table
                'Ms': Ms, 'Ms_se': Ms_se, 'Ms_ci95': Ms_ci95,
                'chi_HF_se': chi_HF_se, 'chi_HF_ci95': chi_HF_ci95,
                'hf_fit': hf_fit, 'hf_fit_results': hf_fit_results,
+               'Ms_linear': Ms_linear, 'Ms_linear_se': Ms_linear_se, 'chi_HF_linear': chi_HF_linear,
+               'linear_HF_cutoff': linear_HF_cutoff,
+               'Ms_nonlinear': Ms_nonlinear, 'Ms_nonlinear_se': Ms_nonlinear_se,
+               'Ms_nonlinear_ci95': Ms_nonlinear_ci95,
                'Bc': Bc, 'M_sn_f': M_sn_f,
                'Qf': Qf, 'Fnl_lin': Fnl_lin,
                'plot': p}
     
     if show_results_table and _HAS_BOKEH and p_slope_corr is not None:
         _show_hyst_summary_table({
-            'Mr': Mr, 'Ms': Ms, 'Ms_se': Ms_se, 'Bc': Bc, 'Brh': Brh, 'sigma': sigma,
+            'Mr': Mr, 'Ms': Ms, 'Ms_se': Ms_se, 'Ms_linear': Ms_linear, 'Ms_nonlinear': Ms_nonlinear,
+            'Bc': Bc, 'Brh': Brh, 'sigma': sigma,
             'Q': loop_centering_results['Q'], 'Qf': Qf, 'chi_HF': chi_HF,
             'FNL60': loop_saturation_stats['FNL60'],
             'FNL70': loop_saturation_stats['FNL70'],
@@ -6042,6 +6096,29 @@ _HYST_LOOP_COLUMNS = ('hyst_ms_mass', 'hyst_ms_volume', 'hyst_ms_moment', 'hyst_
                       'hyst_bcr_bc', 'hyst_sq', 'hyst_ss', 'hyst_th')
 
 
+def hyst_ms_method(hf_fit, linear_HF_cutoff=np.nan):
+    """
+    How a hysteresis result's Ms was found, in words, from process_hyst_loop's
+    'hf_fit' and 'linear_HF_cutoff' (HYST_MS_FITS); '' when hf_fit is not
+    given (a statistically linear loop has no Ms).
+
+    MagIC's method codes have none for an approach-to-saturation fit, so
+    add_hyst_stats_to_specimens_table writes this to the description
+    ('Ms_method'), with both Ms values.
+    """
+    if not isinstance(hf_fit, str) or hf_fit not in HYST_MS_FITS:
+        return ''
+    text = HYST_MS_FITS[hf_fit]
+    if hf_fit == 'linear':
+        try:
+            cutoff = float(linear_HF_cutoff)
+        except (TypeError, ValueError):
+            cutoff = np.nan
+        if np.isfinite(cutoff):
+            text += f' from {100 * cutoff:.0f}% of the peak field'
+    return text
+
+
 def _clear_hyst_loop_result(specimens_df, position):
     """Blank the hysteresis-loop columns (_HYST_LOOP_COLUMNS) of the row at
     `position` and drop its SM-* method codes, which describe how an earlier
@@ -6100,7 +6177,14 @@ def add_hyst_stats_to_specimens_table(specimens_df, hyst_results, overwrite=True
     susceptibility in any normalization, hyst_bc_offset, hyst_mr_ms,
     hyst_bcr_bc, hyst_sq, hyst_ss, hyst_th) are cleared, and so are its SM-*
     method codes (e.g. SM-REG-LIN:SM-SLOPE of IRM's processing), before the
-    result is written. hyst_bc_offset is the field offset the loop centering
+    result is written.
+
+    Ms is the reported fit's ('hf_fit': the approach-to-saturation fit when
+    the high field is not linear, as Jackson and Solheid (2010) prescribe).
+    MagIC has no method code for that fit, so the description records it
+    in words ('Ms_method', hyst_ms_method), beside 'hf_fit', and holds both
+    estimates: 'Ms_linear' (with 'Ms_linear_se' and 'linear_HF_cutoff') and
+    'Ms_nonlinear' (with 'Ms_nonlinear_se' and 'Ms_nonlinear_ci95'). hyst_bc_offset is the field offset the loop centering
     removed (tesla) and hyst_mr_ms is Mr/Ms; hyst_bcr_bc is recomputed when
     the row has hyst_bcr. hyst_bcr itself (from a backfield curve) is kept.
 
@@ -6157,6 +6241,8 @@ def add_hyst_stats_to_specimens_table(specimens_df, hyst_results, overwrite=True
                 'HF_Mrh_fraction_Mmax', 'closure_normalization',
                 'low_quality', 'loop_is_saturated',
                 'Ms_se', 'chi_HF_se', 'hf_fit',
+                'Ms_linear', 'Ms_linear_se', 'chi_HF_linear', 'linear_HF_cutoff',
+                'Ms_nonlinear', 'Ms_nonlinear_se', 'Ms_nonlinear_ci95',
                 'magn_unit', 'processed_by']
 
     # ensure MagIC columns exist in specimens_df
@@ -6248,10 +6334,16 @@ def add_hyst_stats_to_specimens_table(specimens_df, hyst_results, overwrite=True
         # also reads legacy Python-dict cells written by older versions.
         additional_stats_dict = {key: row[key] for key in additional_keys
                                  if key in row.index}
+        method = hyst_ms_method(row.get('hf_fit'), row.get('linear_HF_cutoff'))
+        if method:
+            additional_stats_dict['Ms_method'] = method
         if withhold:
-            for key in ('Ms_se', 'chi_HF_se', 'HF_Mrh_fraction_se_total', 'HF_Mrh_fraction_upper'):
+            for key in ('Ms_se', 'chi_HF_se', 'HF_Mrh_fraction_se_total', 'HF_Mrh_fraction_upper',
+                        'Ms_linear', 'Ms_linear_se', 'chi_HF_linear', 'Ms_nonlinear', 'Ms_nonlinear_se'):
                 if key in additional_stats_dict:
                     additional_stats_dict[key] = np.nan
+            if 'Ms_nonlinear_ci95' in additional_stats_dict:
+                additional_stats_dict['Ms_nonlinear_ci95'] = (np.nan, np.nan)
         desc_col = specimens_df.columns.get_loc('description')
         text, description_dict = parse_specimen_description(
             specimens_df.iloc[ipos, desc_col])
