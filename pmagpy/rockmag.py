@@ -2251,7 +2251,9 @@ def susceptibility_frequency_dependence(experiment, temperature=None, f_lf=None,
             ``meas_temp`` and ``susc_chi_mass`` or ``susc_chi_volume`` (the
             first holding numbers is used, as :func:`mpms_susceptibility_column`).
         temperature: Temperature (K) to evaluate at; the measured temperature
-            nearest to it is used. Default: the one nearest 300 K.
+            nearest to it is used. Default: the one nearest 300 K. A bridge
+            measurement without meas_temp is taken to be at one temperature
+            (returned as NaN).
         f_lf, f_hf: Low and high frequencies (Hz); the measured frequencies
             nearest to them are used. Default: the lowest and the highest.
 
@@ -2265,15 +2267,21 @@ def susceptibility_frequency_dependence(experiment, temperature=None, f_lf=None,
             frequencies at the temperature used.
     """
     column, _, unit = mpms_susceptibility_column(experiment)
-    data = pd.DataFrame({"T": pd.to_numeric(experiment["meas_temp"], errors="coerce"),
+    meas_temp = (experiment["meas_temp"] if "meas_temp" in experiment.columns
+                 else pd.Series(np.nan, index=experiment.index))
+    data = pd.DataFrame({"T": pd.to_numeric(meas_temp, errors="coerce"),
                          "f": pd.to_numeric(experiment["meas_freq"], errors="coerce"),
-                         "chi": pd.to_numeric(experiment[column], errors="coerce")}).dropna()
+                         "chi": pd.to_numeric(experiment[column], errors="coerce")}).dropna(subset=["f", "chi"])
     if data.empty:
-        raise ValueError("the experiment has no measurements with temperature, frequency and susceptibility")
-    temps = np.unique(data["T"].round(1))
-    target = 300.0 if temperature is None else float(temperature)
-    used_T = float(temps[np.argmin(np.abs(temps - target))])
-    at_T = data[(data["T"] - used_T).abs() <= 0.5]
+        raise ValueError("the experiment has no measurements with frequency and susceptibility")
+    if data["T"].notna().any():
+        data = data.dropna(subset=["T"])
+        temps = np.unique(data["T"].round(1))
+        target = 300.0 if temperature is None else float(temperature)
+        used_T = float(temps[np.argmin(np.abs(temps - target))])
+        at_T = data[(data["T"] - used_T).abs() <= 0.5]
+    else:
+        used_T, at_T = np.nan, data
     freqs = np.unique(at_T["f"])
     if len(freqs) < 2:
         raise ValueError(f"fewer than two frequencies measured at {used_T:g} K")
