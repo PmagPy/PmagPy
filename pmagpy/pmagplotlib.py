@@ -1227,8 +1227,10 @@ def plot_dir(ZED, pars, datablock, angle):
         plt.show()
         return
     StartDir, EndDir = [0, 0, 1.], [0, 0, 1.]
+    start_found = False
     for rec in datablock:
-        if rec[0] == pars["measurement_step_min"]:
+        if rec[0] == pars["measurement_step_min"] and not start_found:
+            start_found = True
             StartDir[0] = rec[1]
             StartDir[1] = rec[2]
             if pars["specimen_direction_type"] == 'l':
