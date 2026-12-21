@@ -9560,9 +9560,10 @@ def add_curie_estimates_to_specimens_table(
     the two-tangent method, and ``curie_t_range_K`` for the derivative
     methods when a ``t_range`` was given.
 
-    Where the method gives a standard error sigma (the Landau fit, the Ms^2
-    extrapolation and the Curie-Weiss fit, from their fit covariance; not
-    the inflection, maximum-curvature or two-tangent estimates), the row's
+    Where the method gives a standard error sigma of a critical_temp (the
+    Landau fit and the Ms^2 extrapolation, from their fit covariance; not
+    the inflection, maximum-curvature or two-tangent estimates, and not the
+    Curie-Weiss theta, which is not written to critical_temp), the row's
     ``critical_temp_low`` and ``critical_temp_high`` are critical_temp -/+
     1.96 sigma (K), a 95% interval of the estimate that leaves out the
     choice of window and model; the description says so
