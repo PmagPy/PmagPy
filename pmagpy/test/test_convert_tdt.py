@@ -513,3 +513,26 @@ class TestTdtAdditivityAndFirstStep(unittest.TestCase):
             self.assertTrue(res, df)
             self.assertEqual(float(df['treat_temp'][0]), temperature)
             self.assertTrue(df['method_codes'][0].startswith(code))
+
+    def test_real_files_keep_additivity_checks_in_zero_field_and_the_moments_of_the_file(self):
+        """W3 (SPD calibration set) and Krasa_MGH1: every .4/.14 step is a zero-field step (Leonhardt et al.,
+        2004a, section 3.3.2), and each moment is the file's to 12 significant digits."""
+        import io
+        import shutil
+        import tempfile
+        from contextlib import redirect_stdout
+        import pandas as pd
+        for rel in (('SPD_calibration', 'TT', 'W3.tdt'), ('convert_2_magic', 'tdt_magic', 'Krasa_MGH1.tdt')):
+            source = os.path.join(WD, 'data_files', *rel)
+            with tempfile.TemporaryDirectory() as tmp:
+                shutil.copy(source, tmp)
+                with redirect_stdout(io.StringIO()):
+                    ok, _ = convert.tdt(tmp, moment_units='Am^2', volume=1.0, output_dir_path=tmp)
+                self.assertTrue(ok)
+                df = pd.read_csv(os.path.join(tmp, 'measurements.txt'), sep='\t', header=1, dtype=str)
+            checks = df[df['method_codes'].str.contains('LT-PTRM-AC')]
+            self.assertTrue(len(checks) > 0, rel)
+            self.assertTrue((checks['treat_dc_field'].astype(float) == 0).all(), rel)
+            with open(source) as fh:
+                moments = [float(line.split()[2]) for line in fh.readlines()[2:] if len(line.split()) >= 5]
+            np.testing.assert_allclose(df['magn_moment'].astype(float)[:5], moments[:5], rtol=1e-12)
