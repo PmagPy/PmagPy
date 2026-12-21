@@ -194,9 +194,10 @@ def build_step_table(spec_meas: pd.DataFrame, intensity_col: str,
 
     Rows that belong to another experiment sharing the file (anisotropy, TRM
     acquisition, cooling rate, AF demagnetisation) are left out; they are read
-    separately by :class:`PintData`. A row that carries its own paleointensity
-    protocol code as well as the code of an experiment that can share its
-    heating (:data:`SHARED_EXPERIMENTS`) is a step of both and is kept. A row
+    separately (:func:`nlt_from_measurements`,
+    :func:`cooling_rate_from_measurements`). A row that carries its own
+    paleointensity protocol code as well as the code of an experiment that can
+    share its heating (:data:`SHARED_EXPERIMENTS`) is a step of both and is kept. A row
     with a paleointensity code and the code of another kind of experiment
     (``LP-PI-ARM``, ``LP-X``, ...) is set aside, and the treatments set aside are
     listed in ``steps.attrs["set_aside"]`` (and ``warnings``), which
@@ -1029,8 +1030,11 @@ def tensor_from_measurements(meas: pd.DataFrame, specimen: str, aniso_type: str,
                              intensity_column: str = "magn_moment") -> Optional[dict]:
     """A specimen's ATRM or AARM tensor from its measurements (``pmag.aniso_measurement_tensor``), or None.
 
-    ``alteration`` is SPD's delta_TRM_anis (``pint_stats.alteration_percent``)
-    of the check against the step in its position, both less the baseline.
+    ``alteration`` is the check's difference from the step in its position, both less the
+    baseline, in percent of their mean: ``aniso_alt`` as ``pmag.aniso_measurement_tensor``,
+    ``atrm_magic`` and the legacy Thellier GUI give it, so the alteration limit
+    (:func:`anisotropy_gate`) reads the same number for a tensor from measurements and one
+    stored in the specimens table.
     """
     rows = meas[meas["specimen"].astype(str) == str(specimen)]
     try:
@@ -1038,8 +1042,7 @@ def tensor_from_measurements(meas: pd.DataFrame, specimen: str, aniso_type: str,
     except (ValueError, np.linalg.LinAlgError):
         return None
     s = [float(v) for v in core["s"]]
-    alteration = ps.alteration_percent(core["first_moment"], core["check_moment"]) \
-        if np.isfinite(core["first_moment"]) and np.isfinite(core["check_moment"]) else np.nan
+    alteration = float(core["alteration"])
     return {"s": s, "type": aniso_type, "alteration": alteration, "sigma": core["sigma"], "nf": core["nf"],
             "hext": hext_statistics(s, core["sigma"], core["nf"]),
             "n_positions": core["n_positions"], "baseline_subtracted": core["n_baselines"] > 0,
@@ -1130,9 +1133,11 @@ def auxiliary_experiments(measurements: pd.DataFrame, specimens: Dict[str, Speci
                           samples_table: Optional[pd.DataFrame] = None) -> dict:
     """The anisotropy tensors, NLT coefficients and cooling-rate factors of every specimen.
 
-    A specimen without its own cooling-rate experiment inherits the mean factor of
-    its sample's specimens that have one (``flag`` 'inferred'), as the legacy
-    Thellier GUI did.
+    A specimen without a calculated cooling-rate factor of its own (no experiment,
+    or one that altered by more than 5% or could not be fit) inherits the mean
+    factor of its sample's specimens that have one (``flag`` 'inferred'), as the
+    legacy Thellier GUI did; the flag of its own experiment is kept before it
+    ('altered:inferred', as the legacy GUI's 'alteration > 5% :inferred').
 
     Returns:
         dict of ``anisotropy``, ``nlt`` and ``cooling_rate`` (specimen -> what
@@ -1189,8 +1194,10 @@ def auxiliary_experiments(measurements: pd.DataFrame, specimens: Dict[str, Speci
             continue
         values = by_sample.get(spec.sample)
         if values:
-            out["cooling_rate"][name] = {"factor": float(np.mean(values)), "flag": "inferred",
-                                         "n": len(values), "alteration": np.nan}
+            own = out["cooling_rate"].get(name) or {}
+            flag = f"{own['flag']}:inferred" if own.get("flag") else "inferred"
+            out["cooling_rate"][name] = {"factor": float(np.mean(values)), "flag": flag,
+                                         "n": len(values), "alteration": own.get("alteration", np.nan)}
     return out
 
 
@@ -1383,8 +1390,10 @@ def specimen_result(spec: SpecimenExperiment, imin: int, imax: int, criteria: Op
         if np.isfinite(corrected):
             value = corrected * 1e6
             sensitivity = ps.nlt_sensitivity(b, spec.blab, nlt["A2"], applied_c)
+            # the NLT factor alone, as the legacy Thellier GUI gave it (B_NLT / B_aniso):
+            # value already carries the anisotropy factor, which int_corr_aniso records
             res.corrections["nlt"] = Correction(
-                "nlt", value / uncorrected if uncorrected else np.nan, True,
+                "nlt", value / (uncorrected * applied_c) if uncorrected else np.nan, True,
                 CORRECTION_CODES["nlt"], "measurements",
                 {"A1": nlt["A1"], "A2": nlt["A2"], "alteration": nlt.get("alteration")},
                 "hyperbolic tangent TRM acquisition fit")
@@ -1415,7 +1424,9 @@ def specimen_result(spec: SpecimenExperiment, imin: int, imax: int, criteria: Op
                 "cooling_rate", float(factor), True, CORRECTION_CODES["cooling_rate"],
                 cr.get("flag", ""), {k: cr.get(k) for k in ("alteration", "n", "ancient_rate",
                                                             "lab_rate", "slope")},
-                f"cooling-rate correction ({cr.get('flag', 'calculated')})")
+                f"cooling-rate correction ({cr.get('flag', 'calculated')})"
+                + (": the specimen's own experiment altered by more than 5%, so its sample's mean is used"
+                   if str(cr.get("flag", "")).startswith("altered") else ""))
         else:
             res.corrections["cooling_rate"] = Correction(
                 "cooling_rate", np.nan, False, "", cr.get("flag", ""), {},
@@ -1519,9 +1530,13 @@ def interpretations_from_specimens_table(table: Optional[pd.DataFrame],
         if np.isnan(tmin) or np.isnan(tmax):
             problems.append(f"{name}: a stored result has no step bounds and is kept as stored")
             continue
-        unit = str(row.get("meas_step_unit", "K") or "K")
-        if unit == "Celsius":
+        unit = row.get("meas_step_unit")
+        unit = "K" if _is_null(unit) else str(unit).strip()
+        if unit in ("C", "Celsius"):
             tmin, tmax = tmin + KELVIN_OFFSET, tmax + KELVIN_OFFSET
+        elif unit not in ("", "K"):
+            problems.append(f"{name}: stored bounds in {unit}, not K or C, are left out")
+            continue
         temps = spec.arai.temps
         imin, imax, exact = _stored_bounds(temps, tmin, tmax)
         if not exact:

@@ -384,3 +384,66 @@ class TestRows:
         row = pim.group_rows(means, "site", specimens=specimens).iloc[0]
         assert row["int_abs"] == pytest.approx(25e-6, rel=1e-9) and row["int_n_specimens"] == 2
         assert row["result_quality"] == "g" and row["location"] == "loc1" and row["result_type"] == "a"
+
+
+class TestReviewFixes:
+    """Cases from the review of #1154: anisotropy with NLT, stored bounds in C, an altered
+    cooling-rate experiment, the anisotropy alteration and a site with several positions."""
+
+    def test_the_nlt_factor_leaves_out_the_anisotropy_factor(self, tmp_path):
+        spec = synth.Specimen("b1a", 70.0, tensor=TENSOR, nlt=(1.0, 1 / 60e-6), anc_dir=(20., 60.))
+        path = synth.write_study(str(tmp_path / "both"), [spec],
+                                 extra_rows=synth.atrm_rows(spec) + synth.nlt_rows(spec))
+        specimens, aux = study(path)
+        res = whole_plot(specimens, aux, "b1a")
+        aniso, nlt = res.corrections["anisotropy"], res.corrections["nlt"]
+        assert aniso.applied and nlt.applied
+        # the recorded factors multiply out to the correction applied
+        assert res.b_anc_uncorrected * aniso.factor * nlt.factor == pytest.approx(res.b_anc, rel=1e-9)
+        row = pim.specimen_rows([res], specimens).iloc[0]
+        assert float(row["int_corr_nlt"]) * float(row["int_corr_aniso"]) == \
+            pytest.approx(res.b_anc / res.b_anc_uncorrected, rel=1e-3)
+
+    def test_stored_bounds_in_celsius(self, tmp_path):
+        specimens, _ = study(synth.write_study(str(tmp_path / "c"), [synth.Specimen("s1a", 20.0)]))
+        temps = specimens["s1a"].arai.temps
+        rows = [{"specimen": "s1a", "meas_step_min": temps[2] - 273.15, "meas_step_max": temps[-1] - 273.15,
+                 "meas_step_unit": "C", "method_codes": "LP-PI-TRM", "int_abs": 2e-5}]
+        interps, problems = pim.interpretations_from_specimens_table(pd.DataFrame(rows), specimens)
+        assert not problems and interps["s1a"]["imin"] == 2 and interps["s1a"]["imax"] == len(temps) - 1
+        rows[0]["meas_step_unit"] = "mT"
+        interps, problems = pim.interpretations_from_specimens_table(pd.DataFrame(rows), specimens)
+        assert "s1a" not in interps and "mT" in problems[0]
+
+    def test_an_altered_cooling_rate_experiment_takes_its_sample_mean_and_says_so(self, tmp_path, monkeypatch):
+        specs = [synth.Specimen("c1a", 40.0), synth.Specimen("c1b", 40.0)]
+        path = synth.write_study(str(tmp_path / "cr"), specs, sample_cooling=1000.0)
+        own = {"c1a": {"factor": 0.9, "flag": "calculated", "alteration": 1.0},
+               "c1b": {"factor": np.nan, "flag": "altered", "alteration": 8.0}}
+        monkeypatch.setattr(pim, "cooling_rate_from_measurements", lambda rows, name, *a, **k: dict(own[name]))
+        specimens, aux = study(path)
+        assert specimens["c1a"].sample == specimens["c1b"].sample
+        assert aux["cooling_rate"]["c1b"]["factor"] == 0.9
+        assert aux["cooling_rate"]["c1b"]["flag"] == "altered:inferred"
+        assert aux["cooling_rate"]["c1b"]["alteration"] == 8.0
+        res = whole_plot(specimens, aux, "c1b")
+        assert res.corrections["cooling_rate"].applied and "altered by more than 5%" in \
+            res.corrections["cooling_rate"].message
+
+    def test_the_anisotropy_alteration_is_aniso_alt(self, tmp_path):
+        spec = synth.Specimen("a1a", 35.0, tensor=TENSOR, anc_dir=(20., 60.))
+        rows = synth.atrm_rows(spec)
+        check = dict(rows[1], measurement="a1a-check", sequence=rows[-1]["sequence"] + 1,
+                     method_codes="LT-PTRM-I:LP-AN-TRM", treat_step_num=99,
+                     magn_moment=rows[1]["magn_moment"] * 0.951)
+        tensor = pim.tensor_from_measurements(pd.DataFrame(rows + [check]), "a1a", "ATRM")
+        # 4.9% of the first, 5.02% of the mean of the two (aniso_alt, as atrm_magic writes it)
+        assert tensor["alteration"] == pytest.approx(100 * 0.049 / np.mean([1, 0.951]), rel=1e-3)
+        assert "altered by 5.0%" in pim.anisotropy_gate(tensor)
+
+    def test_a_site_with_several_positions_takes_their_mean(self):
+        sites = pd.DataFrame({"site": ["s1", "s1", "s2"], "lat": [10., 11., 0.], "lon": [179., -179., 5.]})
+        coords = pim.site_positions(sites)
+        lat, lon = coords["s1"]
+        assert lat == pytest.approx(10.5, abs=0.01) and abs(lon) == pytest.approx(180, abs=0.01)
+        assert coords["s2"] == (0., 5.)

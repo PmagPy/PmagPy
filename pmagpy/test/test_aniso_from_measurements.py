@@ -88,6 +88,21 @@ class TestAarm:
         np.testing.assert_allclose(fit['s'], S_TRUE, atol=1e-6)
         assert fit['n_positions'] == 8 and fit['n_baselines'] == 8
 
+    def test_six_positions_recorded_as_the_sio_converter_numbers_them(self, capsys):
+        # acquired along +x, +y, +z, -x, -y, -z, recorded (as sio() writes position k) as the
+        # first six directions of the fifteen-position scheme: taken as the six-position scheme
+        rows = self.rows(pmag.ANISO_POSITIONS[6])
+        in_field = rows['method_codes'].str.startswith('LT-AF-I')
+        rows.loc[in_field, ['treat_dc_field_phi', 'treat_dc_field_theta']] = pmag.ANISO_POSITIONS[15][:6]
+        fit = pmag.aniso_measurement_tensor(rows, 'AARM')
+        np.testing.assert_allclose(fit['s'], S_TRUE, atol=1e-6)
+        assert 'fifteen-position scheme' in capsys.readouterr().out
+
+    def test_nine_positions_of_the_fifteen_are_read_as_recorded(self, capsys):
+        fit = pmag.aniso_measurement_tensor(self.rows(pmag.ANISO_POSITIONS[9]), 'AARM')
+        np.testing.assert_allclose(fit['s'], S_TRUE, atol=1e-6)
+        assert '-W-' not in capsys.readouterr().out
+
     def test_a_repeated_position_is_an_error(self):
         positions = list(pmag.ANISO_POSITIONS[6]) + [pmag.ANISO_POSITIONS[6][0]]
         with pytest.raises(ValueError, match='more than once'):
