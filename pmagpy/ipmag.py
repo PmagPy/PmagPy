@@ -9937,7 +9937,41 @@ def zeq(path_to_file='.', file='', data="", units='U', calculation_type="DE-BFL"
             pmagplotlib.save_plots(ZED, files)
 
 
-def _aniso_sample_orientation(sample_df, sample, correction):
+def specimen_orientation(spec_df, specimen):
+    """The azimuth and dip of a specimen's own x direction, where the specimens table gives them.
+
+    MagIC data model 3 gives a specimen an optional orientation (``specimens.azimuth``,
+    ``specimens.dip``) for pieces cut in different directions from one oriented
+    sample. Functions that take ``use_specimen_orientation=True`` use it in place
+    of the sample's azimuth and dip; the bedding still comes from the sample.
+
+    Args:
+        spec_df (pandas.DataFrame): specimens table, with a ``specimen`` column or
+            indexed by specimen name.
+        specimen (str): specimen name.
+
+    Returns:
+        tuple or None: (azimuth, dip) from the first of the specimen's rows that
+        gives both as numbers, or None when no row does. Rows that give a
+        different orientation are reported with a warning.
+    """
+    if spec_df is None or not len(spec_df) or not {'azimuth', 'dip'}.issubset(spec_df.columns):
+        return None
+    names = spec_df['specimen'] if 'specimen' in spec_df.columns else pd.Series(spec_df.index, index=spec_df.index)
+    rows = spec_df[(names.astype(str) == str(specimen)).to_numpy()]
+    azimuths = pd.to_numeric(rows['azimuth'], errors='coerce').to_numpy(dtype=float)
+    dips = pd.to_numeric(rows['dip'], errors='coerce').to_numpy(dtype=float)
+    given = np.isfinite(azimuths) & np.isfinite(dips)
+    if not given.any():
+        return None
+    azimuths, dips = azimuths[given], dips[given]
+    if not (np.allclose(azimuths, azimuths[0]) and np.allclose(dips, dips[0])):
+        print('-W- specimen {}: its rows give different orientations; azimuth/dip {:g}/{:g} was used'.format(
+            specimen, azimuths[0], dips[0]))
+    return float(azimuths[0]), float(dips[0])
+
+
+def _aniso_sample_orientation(sample_df, sample, correction, bedding_only=False):
     """
     Find the orientation of a sample for rotating its anisotropy tensors.
 
@@ -9950,13 +9984,16 @@ def _aniso_sample_orientation(sample_df, sample, correction):
         sample_df (pandas.DataFrame): MagIC samples table with a sample column
         sample (str): sample name
         correction (int): 0 (geographic) or 100 (tilt-corrected)
+        bedding_only (bool): only the bedding (bed_dip_direction, bed_dip)
+            is needed, for a specimen with its own azimuth and dip; use with
+            correction 100
 
     Returns:
-        tuple: (pandas.Series with azimuth and dip, plus bed_dip_direction
-        and bed_dip for correction 100, or None; a message saying why the
-        orientation is None, otherwise an empty string)
+        tuple: (pandas.Series with azimuth and dip (unless bedding_only),
+        plus bed_dip_direction and bed_dip for correction 100, or None; a
+        message saying why the orientation is None, otherwise an empty string)
     """
-    columns = ['azimuth', 'dip']
+    columns = [] if bedding_only else ['azimuth', 'dip']
     if correction == 100:
         columns += ['bed_dip_direction', 'bed_dip']
     rows = sample_df[sample_df['sample'].astype(str) == str(sample)]
@@ -9967,7 +10004,7 @@ def _aniso_sample_orientation(sample_df, sample, correction):
     values = rows.reindex(columns=columns).apply(pd.to_numeric, errors='coerce')
     finite = np.isfinite(values.to_numpy(dtype=float, na_value=np.nan))
     if not finite.all(axis=1).any():
-        if correction == 100 and finite[:, :2].all(axis=1).any():
+        if correction == 100 and (bedding_only or finite[:, :2].all(axis=1).any()):
             return None, "no bedding orientation (bed_dip_direction, bed_dip) for sample {}".format(sample)
         return None, "no orientation (azimuth, dip) for sample {}".format(sample)
     rows, values = rows[finite.all(axis=1)], values[finite.all(axis=1)]
@@ -9985,7 +10022,7 @@ def _aniso_sample_orientation(sample_df, sample, correction):
     return values.iloc[0], ""
 
 
-def _aniso_rotate_specimen_tensors(spec_df, sample_df, correction):
+def _aniso_rotate_specimen_tensors(spec_df, sample_df, correction, specimens_df=None):
     """
     Rotate specimen-coordinate anisotropy tensors into geographic or
     tilt-corrected coordinates.
@@ -9993,8 +10030,13 @@ def _aniso_rotate_specimen_tensors(spec_df, sample_df, correction):
     Parameters:
         spec_df (pandas.DataFrame): anisotropy records; those with
             aniso_tilt_correction -1 are rotated
-        sample_df (pandas.DataFrame): MagIC samples table with a sample column
+        sample_df (pandas.DataFrame or None): MagIC samples table with a
+            sample column
         correction (int): 0 (geographic) or 100 (tilt-corrected)
+        specimens_df (pandas.DataFrame, optional): MagIC specimens table; a
+            specimen that gives its own azimuth and dip there
+            (specimen_orientation) is rotated with those, and its bedding is
+            its sample's
 
     Returns:
         tuple: (the rotated records, or None if any of them cannot be rotated;
@@ -10005,16 +10047,21 @@ def _aniso_rotate_specimen_tensors(spec_df, sample_df, correction):
         return None, "no specimen-coordinate tensors to rotate"
     if 'sample' not in records:
         return None, "the specimens table has no sample column"
-    if 'sample' not in sample_df:
-        return None, "the samples table has no sample column"
     tensors = []
     for _, record in records.iterrows():
-        # Do not silently omit unoriented samples when computing a mean tensor.
-        orientation, problem = _aniso_sample_orientation(sample_df, record['sample'], correction)
-        if orientation is None:
-            return None, "specimen {}: {}".format(record['specimen'], problem)
+        own_orientation = specimen_orientation(specimens_df, record['specimen'])
+        orientation = None
+        if own_orientation is None or correction == 100:
+            if sample_df is None or 'sample' not in sample_df:
+                return None, "the samples table has no sample column"
+            # Do not silently omit unoriented samples when computing a mean tensor.
+            orientation, problem = _aniso_sample_orientation(sample_df, record['sample'], correction,
+                                                             bedding_only=own_orientation is not None)
+            if orientation is None:
+                return None, "specimen {}: {}".format(record['specimen'], problem)
+        azimuth, dip = own_orientation if own_orientation is not None else (orientation['azimuth'], orientation['dip'])
         tensor = [float(value) for value in record['aniso_s'].split(':')]
-        tensor = pmag.dosgeo(tensor, orientation['azimuth'], orientation['dip'])
+        tensor = pmag.dosgeo(tensor, azimuth, dip)
         if correction == 100:
             tensor = pmag.dostilt(tensor, orientation['bed_dip_direction'], orientation['bed_dip'])
         tensors.append(':'.join(str(value) for value in tensor))
@@ -10030,7 +10077,8 @@ def aniso_magic(infile='specimens.txt', samp_file='samples.txt', site_file='site
                 iboot=False, vec=0, Dir=[], PDir=[], crd="s", num_bootstraps=1000,
                 dir_path=".", fignum=1, save_plots=True, interactive=False, fmt="png",
                 contribution=None, image_records=False, source='specimens',
-                experiments=None, method_codes=None, treatments=None, plot_mean=True):
+                experiments=None, method_codes=None, treatments=None, plot_mean=True,
+                use_specimen_orientation=False):
     """
     Makes plots of anisotropy eigenvectors, eigenvalues and confidence bounds
     All directions are on the lower hemisphere.
@@ -10118,6 +10166,12 @@ def aniso_magic(infile='specimens.txt', samp_file='samples.txt', site_file='site
             anisotropy types raises ValueError. The ordinal treat_step_num is
             not a physical condition. With False, individual axes from multiple
             steps can be plotted together, including a single measured tensor.
+        use_specimen_orientation : bool, default False
+            when tensors in specimen coordinates are rotated into geographic or
+            tilt-corrected coordinates, a specimen whose row in the specimens
+            table gives its own azimuth and dip (of its x direction) is rotated
+            with those rather than with its sample's; its bedding is still the
+            sample's. Specimens without their own keep the sample's.
 
     Examples:
         Plot the mean AMS after a 50 mT AF treatment along X::
@@ -10235,7 +10289,7 @@ def aniso_magic(infile='specimens.txt', samp_file='samples.txt', site_file='site
         spec_df["aniso_s_n_measurements"] = "6"
     if "aniso_s_sigma" not in spec_df.columns:
         spec_df["aniso_sigma"] = "0"
-    if CS in (0, 100) and 'samples' in con.tables:
+    if CS in (0, 100) and ('samples' in con.tables or use_specimen_orientation):
         # Rotate the specimen-coordinate tensors of every specimen (and
         # anisotropy type) that has no tensor stored in the requested frame.
         corrections = pd.to_numeric(spec_df['aniso_tilt_correction'], errors='coerce')
@@ -10244,7 +10298,9 @@ def aniso_magic(infile='specimens.txt', samp_file='samples.txt', site_file='site
         stored = set(keys[corrections == CS])
         unrotated = spec_df[(corrections == -1) & ~keys.isin(stored)]
         if len(unrotated):
-            rotated, problem = _aniso_rotate_specimen_tensors(unrotated, con.tables['samples'].df, CS)
+            sample_df = con.tables['samples'].df if 'samples' in con.tables else None
+            specimens_df = con.tables['specimens'].df if use_specimen_orientation and 'specimens' in con.tables else None
+            rotated, problem = _aniso_rotate_specimen_tensors(unrotated, sample_df, CS, specimens_df)
             if rotated is not None:
                 spec_df = pd.concat([spec_df, rotated])
             elif verbose:
@@ -11320,7 +11376,8 @@ def _fit_type_from_method_codes(method_codes):
 
 def zeq_magic(meas_file='measurements.txt', spec_file='',crd='s', dir_path = ".", input_dir_path="", angle=0,
               n_plots=5, save_plots=True, fmt="svg", interactive=False, specimen="",
-              samp_file='samples.txt', contribution=None,fignum=1, image_records=False):
+              samp_file='samples.txt', contribution=None,fignum=1, image_records=False,
+              use_specimen_orientation=False):
     """
     eeq_magic makes zijderveld and equal area plots for magic formatted measurements files.
 
@@ -11362,6 +11419,12 @@ def zeq_magic(meas_file='measurements.txt', spec_file='',crd='s', dir_path = "."
     image_records : generate and return a record for each image in a list of dicts
         which can be ingested by pmag.magic_write
         bool, default False
+    use_specimen_orientation : bool, default False
+        if True, a specimen whose row in the specimens table gives its own
+        azimuth and dip (of its x direction) is rotated into geographic
+        coordinates with those rather than with its sample's; its bedding
+        is still the sample's. Specimens without their own keep the sample's.
+        Needs the specimens table (``spec_file`` or ``contribution``).
 
     Returns
     -------
@@ -11509,8 +11572,10 @@ def zeq_magic(meas_file='measurements.txt', spec_file='',crd='s', dir_path = "."
         # geographic or tilt-corrected coordinates need the sample's azimuth and dip; without them the
         # specimen is drawn in specimen coordinates, with one warning
         rotate = coord != "-1"
+        own_orientation = specimen_orientation(spec_container.df, spec) \
+            if use_specimen_orientation and spec_container else None
         if rotate:
-            oriented = len(samp_df) > 0 and all(
+            oriented = own_orientation is not None or len(samp_df) > 0 and all(
                 col in samp_df.columns and samp_df[col].apply(cb.not_null, args=(False,)).any()
                 for col in ('azimuth', 'dip'))
             if not oriented:
@@ -11526,7 +11591,8 @@ def zeq_magic(meas_file='measurements.txt', spec_file='',crd='s', dir_path = "."
                 print('-W- Some dec/inc/moment data were missing for specimen {}, so {} measurement row(s) were excluded'.format(s, n_rows - len(this_spec_meas_df)))
             # geographic transformation
             if rotate:
-                this_spec_meas_df = transform_to_geographic(this_spec_meas_df, samp_df, samp, coord)
+                this_spec_meas_df = transform_to_geographic(this_spec_meas_df, samp_df, samp, coord,
+                                                            specimen_orientation=own_orientation)
             units = 'K'  # units are kelvin
             try:
                 this_spec_meas_df[int_key] = this_spec_meas_df[int_key].astype(float)
@@ -11546,7 +11612,8 @@ def zeq_magic(meas_file='measurements.txt', spec_file='',crd='s', dir_path = "."
                 print('-W- Some dec/inc/moment data were missing for specimen {}, so {} measurement row(s) were excluded'.format(s, n_rows - len(this_spec_meas_df)))
             # geographic transformation
             if rotate:
-                this_spec_meas_df = transform_to_geographic(this_spec_meas_df, samp_df, samp, coord)
+                this_spec_meas_df = transform_to_geographic(this_spec_meas_df, samp_df, samp, coord,
+                                                            specimen_orientation=own_orientation)
             units = 'T'  # these are AF data
             try:
                 this_spec_meas_df[int_key] = this_spec_meas_df[int_key].astype(float)
@@ -11691,7 +11758,7 @@ def zeq_magic(meas_file='measurements.txt', spec_file='',crd='s', dir_path = "."
         return True, saved, image_recs
     return True, saved
 
-def transform_to_geographic(this_spec_meas_df, samp_df, samp, coord="0"):
+def transform_to_geographic(this_spec_meas_df, samp_df, samp, coord="0", specimen_orientation=None):
     """
     Transform decs/incs to geographic coordinates.
     Calls pmag.dogeo_V for the heavy lifting
@@ -11701,6 +11768,9 @@ def transform_to_geographic(this_spec_meas_df, samp_df, samp, coord="0"):
     this_spec_meas_df : pandas dataframe of measurements for a single specimen
     samp_df : pandas dataframe of samples
     samp : samp name
+    specimen_orientation : tuple, default None
+        (azimuth, dip) of the specimen's own x direction, used in place of the
+        sample's; the bedding is still the sample's
 
     Returns
     ---------
@@ -11712,8 +11782,14 @@ def transform_to_geographic(this_spec_meas_df, samp_df, samp, coord="0"):
     incs = this_spec_meas_df['dir_inc'].values.tolist()
     if not len(decs):
         return this_spec_meas_df
-    or_info, az_type = pmag.get_orient(samp_df,samp,data_model=3)
-    if 'azimuth' in or_info.keys() and cb.not_null(or_info['azimuth'], False):
+    if specimen_orientation is not None and not len(samp_df):
+        or_info = {}
+    else:
+        or_info, az_type = pmag.get_orient(samp_df,samp,data_model=3)
+    if specimen_orientation is not None:
+        azimuths = len(decs) * [specimen_orientation[0]]
+        dips = len(decs) * [specimen_orientation[1]]
+    elif 'azimuth' in or_info.keys() and cb.not_null(or_info['azimuth'], False):
         azimuths=len(decs)*[or_info['azimuth']]
         dips=len(decs)*[or_info['dip']]
     # if azimuth/dip is missing, or orientation is bad,
