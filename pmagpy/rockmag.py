@@ -2300,11 +2300,11 @@ def add_frequency_dependence_to_specimens_table(specimens_df, experiment_name, r
 
     ``susc_f`` gets chi_fd (as :data:`SUSC_F_AS` says: a fraction), and
     ``susc_f_low`` / ``susc_f_high`` the two frequencies (Hz), on the rows
-    whose 'experiments' cell names the AC susceptibility experiment; those
-    rows get the experiment's protocol code. When no row names the experiment
-    and ``specimen_name`` is given, a row is added for the experiment carrying
-    that specimen's identity columns, as :func:`add_Bcr_to_specimens_table`
-    does. The input DataFrame is not modified.
+    whose 'experiments' cell names the AC susceptibility experiment and that
+    hold no direction, intensity or anisotropy tensor; those rows get the
+    experiment's protocol code. When there is no such row, a row is added for
+    the experiment carrying its specimen's identity columns, as
+    :func:`add_Bcr_to_specimens_table` does. The input DataFrame is not modified.
 
     Args:
         specimens_df: The MagIC specimens table.
@@ -2326,15 +2326,16 @@ def add_frequency_dependence_to_specimens_table(specimens_df, experiment_name, r
     if not np.isfinite(chi_fd):
         raise ValueError(f"chi_fd must be a finite number, not {result['chi_fd']}")
     specimens_df = specimens_df.copy()
-    mask = _match_specimen_rows(specimens_df, experiment_name, None)
+    mask = _rock_magnetic_rows(specimens_df, experiment_name)
     if not mask.any():
+        specimen_name = specimen_name or _specimen_of_experiment(specimens_df, experiment_name)
         if specimen_name is None:
             raise ValueError(
                 f"no specimens row matches experiment '{experiment_name}'; the frequency dependence was not "
                 "recorded. Pass specimen_name to add a row for the experiment.")
         specimens_df = _append_specimen_row(
             specimens_df, _specimen_identity_row(specimens_df, specimen_name, experiment_name, protocol_code))
-        mask = _match_specimen_rows(specimens_df, experiment_name, None)
+        mask = _rock_magnetic_rows(specimens_df, experiment_name)
     values = {"susc_f": chi_fd * _SUSC_F_SCALE[SUSC_F_AS], "susc_f_low": float(result["f_lf"]),
               "susc_f_high": float(result["f_hf"])}
     for column, value in values.items():
@@ -6667,6 +6668,10 @@ def add_hyst_stats_to_specimens_table(specimens_df, hyst_results, overwrite=True
     update your table, e.g.:
         specimens = add_hyst_stats_to_specimens_table(specimens, hyst_results)
 
+    A loop's result goes to the first row that names its experiment and
+    holds no direction, intensity or anisotropy tensor, else to a new row
+    for the experiment carrying the specimen's identity columns.
+
     Parameters
     ----------
     specimens_df : pandas.DataFrame
@@ -6802,8 +6807,9 @@ def add_hyst_stats_to_specimens_table(specimens_df, hyst_results, overwrite=True
         experiment_name = row['experiment']
         # colon-delimited 'experiments' cells (several experiments per row)
         # must match the single experiment name, so use the shared token
-        # matching rather than exact equality
-        mask = _match_specimen_rows(specimens_df, experiment_name, None)
+        # matching rather than exact equality; a row that holds a direction,
+        # intensity or anisotropy tensor is not the loop's
+        mask = _rock_magnetic_rows(specimens_df, experiment_name)
 
         if overwrite and mask.any():
             ipos = mask.values.nonzero()[0][0]
@@ -10589,10 +10595,13 @@ def add_Bcr_to_specimens_table(specimens_df, experiment_name, Bcr, specimen_name
 
     The value goes to ``rem_bcr`` (tesla) of the rows whose 'experiments'
     cell names the backfield experiment, which get the method code of the
-    experiment's protocol (LP-BCR-BF, or ``protocol_code``). When no row names the experiment and ``specimen_name`` is
-    given, a row is added for the experiment carrying that specimen's
-    identity columns (specimen, sample, citations, ...) but none of the
-    method codes, description or results of its other rows: a table with
+    experiment's protocol (LP-BCR-BF, or ``protocol_code``). A row that holds
+    a direction, an intensity or an anisotropy tensor is never written into.
+    When no other row names the experiment, a row is added for the
+    experiment carrying the identity columns of its specimen
+    (``specimen_name``, else the specimen of a row that names the
+    experiment): specimen, sample, citations, ..., but none of the
+    method codes, description or results of its other rows. A table with
     one row per specimen, as the PmagPy apps' Metadata page writes, then
     gains a row for the experiment. The input DataFrame is not modified;
     assign the return value, e.g.
@@ -10628,8 +10637,9 @@ def add_Bcr_to_specimens_table(specimens_df, experiment_name, Bcr, specimen_name
         raise ValueError(f'Bcr must be a positive finite value in tesla, not {Bcr}')
     protocol_code = protocol_code or BCR_METHOD_CODES
     specimens_df = specimens_df.copy()
-    mask = _match_specimen_rows(specimens_df, experiment_name, None)
+    mask = _rock_magnetic_rows(specimens_df, experiment_name)
     if not mask.any():
+        specimen_name = specimen_name or _specimen_of_experiment(specimens_df, experiment_name)
         if specimen_name is None:
             raise ValueError(
                 f"no specimens row matches experiment '{experiment_name}'; the "
@@ -10639,7 +10649,7 @@ def add_Bcr_to_specimens_table(specimens_df, experiment_name, Bcr, specimen_name
         specimens_df = _append_specimen_row(
             specimens_df, _specimen_identity_row(specimens_df, specimen_name,
                                                  experiment_name, protocol_code))
-        mask = _match_specimen_rows(specimens_df, experiment_name, None)
+        mask = _rock_magnetic_rows(specimens_df, experiment_name)
     if 'rem_bcr' in specimens_df.columns:
         specimens_df['rem_bcr'] = pd.to_numeric(specimens_df['rem_bcr'], errors='coerce')
     else:
@@ -15036,6 +15046,33 @@ def _match_specimen_rows(specimens_df, experiment_name, specimen_name):
     if not mask.any() and 'specimen' in specimens_df.columns:
         mask = specimens_df['specimen'] == specimen_name
     return mask
+
+
+#: the specimens columns of paleomagnetic results (a direction, an intensity,
+#: an anisotropy tensor), which a rock-magnetic result never shares a row with
+_PALEOMAG_RESULT_PREFIXES = ('dir_dec', 'dir_inc', 'int_abs', 'aniso_s')
+
+
+def _rock_magnetic_rows(specimens_df, experiment_name):
+    """Boolean mask of the rows a rock-magnetic result of an experiment may
+    be written to: those that name the experiment (`_match_specimen_rows`)
+    and hold no direction, intensity or anisotropy tensor. A specimen row of
+    a converted study can list every experiment of the specimen beside its
+    directional result; its method codes describe that result."""
+    mask = _match_specimen_rows(specimens_df, experiment_name, None)
+    columns = [col for col in specimens_df.columns if str(col).startswith(_PALEOMAG_RESULT_PREFIXES)]
+    if columns:
+        holds = specimens_df[columns].apply(pd.to_numeric, errors='coerce').notna().any(axis=1)
+        mask = pd.Series(mask.to_numpy() & ~holds.to_numpy(), index=specimens_df.index)
+    return mask
+
+
+def _specimen_of_experiment(specimens_df, experiment_name):
+    """The specimen of the first row that names the experiment, or None."""
+    named = _match_specimen_rows(specimens_df, experiment_name, None)
+    if named.any() and 'specimen' in specimens_df.columns:
+        return specimens_df.loc[named.to_numpy(), 'specimen'].iloc[0]
+    return None
 
 
 # columns that describe a specimen rather than a result: a row added for a
