@@ -11108,7 +11108,8 @@ def unmix_coercivity_bayes(x, magnetization, n_components=2,
         correlation between neighboring residuals at the median field
         spacing). None (default) uses AR(1) for space='curve' and
         independent residuals for space='spectrum'; True or False sets it
-        explicitly. See "Choosing a noise model" above.
+        explicitly. With AR(1), measurements repeated at the same field
+        are averaged before fitting. See "Choosing a noise model" above.
     nlive : int
         Number of live points (default 250).
     dlogz : float
@@ -11167,7 +11168,7 @@ def unmix_coercivity_bayes(x, magnetization, n_components=2,
     if ar1:
         # the AR(1) residual model needs the data in field order
         order = np.argsort(x, kind='stable')
-        x, y = x[order], y[order]
+        x, y = collapse_hyst_field_plateaus(x[order], y[order])
     measured_remanence = _measured_remanence(x, y, 'curve', curve_type)
     if space == 'spectrum':
         # fit the finite-difference spectrum dM/dlog10(B); there is no
