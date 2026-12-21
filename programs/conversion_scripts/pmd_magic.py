@@ -24,8 +24,8 @@ OPTIONS
     -A: don't average replicate measurements
     -dmg TYPE: demag type ('t' for thermal, 'af' for AF demag) of every step after
                the NRM; by default the type is read from the step labels (H020, A020,
-               20mT: AF; T350, 350C: thermal), and steps labelled with a number alone
-               are read as thermal in PAL files
+               20mT: AF; T350, 350C: thermal); steps labelled with a number alone
+               need it, also in PAL files
     -ncn NCON: specify naming convention
     Sample naming convention:
         [1] XXXXY: where XXXX is an arbitrary length site designation and Y
@@ -83,7 +83,7 @@ def main():
     noave = 0
     if "-A" in sys.argv:
         noave = 1
-    meth_code = pmag.get_named_arg('-mcd', "LP-NO")
+    meth_code = pmag.get_named_arg('-mcd', "")
     agico_parameters = pmag.get_named_arg('-agico', '')
     convert.pmd(mag_file, dir_path, input_dir_path, meas_file,
                 spec_file, samp_file, site_file, loc_file,

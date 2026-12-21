@@ -905,6 +905,33 @@ class TestJr6Jr6:
         meas = read_table(os.path.join(str(tmp_path), 'measurements.txt'))
         assert meas['treat_temp'].max() > 773
 
+    @pytest.mark.parametrize('jr', [False, True])
+    def test_step_type_and_sample_method_codes_are_separate(self, tmp_path, jr):
+        """
+        one meth_code gave the type of the steps labelled with a number alone and the samples'
+        method codes: orientation codes could not be given with it, and with JR=True the IODP
+        codes added to it made LP-DIR-AF no longer read as a step type. step_type now gives the
+        type, meth_code the samples' codes only
+        """
+        with open(str(tmp_path / 'num.jr6'), 'w') as f:
+            for step in ('NRM', '10', '20'):
+                f.write('BR14B   {:>6}      -1.01  1.02 -6.95  -1 342  28   0   0   0   0 12 90 12  0   1\n'.format(step))
+        for k, kwargs in enumerate((dict(step_type='AF', meth_code='SO-SUN'), dict(meth_code='LP-DIR-AF:SO-SUN'))):
+            (tmp_path / str(k)).mkdir()
+            result, out, cwd = convert_into(tmp_path / str(k), lambda out: convert.jr6_jr6(
+                'num.jr6', input_dir_path=str(tmp_path), dir_path=out, specnum=0, JR=jr, **kwargs))
+            assert result[0] is True, result
+            meas = read_table(os.path.join(out, 'measurements.txt'))
+            assert [code.split(':')[0] for code in meas['method_codes']] == ['LT-NO', 'LT-AF-Z', 'LT-AF-Z']
+            assert list(meas['treat_ac_field']) == pytest.approx([0, 0.01, 0.02])
+            samples = read_table(os.path.join(out, 'samples.txt'))
+            expected = 'SO-SUN:FS-C-DRILL-IODP:SP-SS-C:SO-V' if jr else 'SO-SUN'
+            assert list(samples['method_codes']) == [expected]
+        (tmp_path / 'none').mkdir()
+        result, out, cwd = convert_into(tmp_path / 'none', lambda out: convert.jr6_jr6(
+            'num.jr6', input_dir_path=str(tmp_path), dir_path=out, specnum=0, JR=jr))
+        assert result[0] is False and 'step_type' in result[1]
+
     def test_files_beside_the_input_folder_are_kept(self, tmp_path):
         # jr6_jr6 used to delete '<path up to the first dot>.tmp', which for an
         # input folder with a dot in its name is a file outside that folder
@@ -994,6 +1021,86 @@ class TestLdeo:
         assert result[0] is False
         assert 'AARM' in result[1]
 
+    @pytest.mark.parametrize('codelist, said', [
+        ('AF:T', 'every step would be read as thermal'), ('AF:TRM', 'every step would be read as thermal'),
+        ('S', 'Shaw experiments'), ('AF:I', 'IRM acquisition'), ('AF:D', 'double AF')])
+    def test_protocols_it_does_not_read_are_refused(self, tmp_path, codelist, said):
+        """AF with T read every step as thermal; S, I, D and G were accepted and never read"""
+        result, out, cwd = convert_into(tmp_path, lambda out: convert.ldeo(
+            'ldeo_magic_example.dat', codelist=codelist, input_dir_path=in_dir('ldeo_magic'), dir_path=out))
+        assert result[0] is False
+        assert said in result[1]
+        assert os.listdir(out) == []
+
+    def test_orientation_from_the_geographic_directions(self, run):
+        # every step of is031c2 rotated with azimuth 255, dip -74 gives its GDECL/GINCL
+        # (e.g. 163.9/17.5 -> 337.1/74.5), and with bedding 239/5 its BDECL/BINCL
+        out = run('ldeo_orient', lambda out: convert.ldeo('ldeo_magic_example.dat', codelist='AF',
+                                                          input_dir_path=in_dir('ldeo_magic'), dir_path=out))
+        samples = read_table(os.path.join(out, 'samples.txt')).set_index('sample')
+        assert samples['azimuth'].notna().all() and samples['dip'].notna().all()
+        is031c2 = samples.loc['is031c2']
+        assert is031c2['azimuth'] == pytest.approx(255, abs=0.2)
+        assert is031c2['dip'] == pytest.approx(-74, abs=0.2)
+        assert (is031c2['bed_dip_direction'], is031c2['bed_dip']) == pytest.approx((239, 5), abs=0.5)
+        geo = pmag.dogeo(163.9, 17.5, is031c2['azimuth'], is031c2['dip'])
+        assert pmag.angle(geo, [337.1, 74.5])[0] < 0.25
+        tilt = pmag.dotilt(*geo, is031c2['bed_dip_direction'], is031c2['bed_dip'])
+        assert pmag.angle(tilt, [319.1, 74.4])[0] < 0.25
+
+    def test_known_orientation_is_recovered(self, run, tmp_path):
+        # directions rotated with a known orientation (x direction 123/37, beyond the
+        # vertical for the second specimen) and bedding (210/25), rounded to 0.1 degree
+        # as the format writes them
+        orientations = {'syn01a': (123., 37., 210., 25.), 'syn02a': (271., -98., 210., 25.)}
+        steps = [(0, 20., 40.), (10, 35., 30.), (20, 60., 20.), (40, 120., -10.)]
+        lines = ['synthetic file', 'LAT:   .00  LON:    .00',
+                 '    ID     TREAT  I  CD    J    CDECL CINCL  GDECL GINCL  BDECL BINCL  SUSC  M/V',
+                 '_' * 80]
+        for specimen, (az, dip, bed_az, bed_dip) in orientations.items():
+            for treat, dec, inc in steps:
+                gdec, ginc = pmag.dogeo(dec, inc, az, dip)
+                bdec, binc = pmag.dotilt(gdec, ginc, bed_az, bed_dip)
+                lines.append('{}  {:>5}  SD  0 100.0 {:.1f} {:.1f} {:.1f} {:.1f} {:.1f} {:.1f}  .0  .0'.format(
+                    specimen, treat, dec, inc, gdec, ginc, bdec, binc))
+        (tmp_path / 'syn.dat').write_text('\n'.join(lines) + '\n')
+        out = run('ldeo_known', lambda out: convert.ldeo('syn.dat', codelist='AF', input_dir_path=str(tmp_path),
+                                                         dir_path=out))
+        samples = read_table(os.path.join(out, 'samples.txt')).set_index('sample')
+        for specimen, (az, dip, bed_az, bed_dip) in orientations.items():
+            found = samples.loc[specimen]
+            assert (found['azimuth'], found['dip']) == pytest.approx((az, dip), abs=0.2)
+            assert (found['bed_dip_direction'], found['bed_dip']) == pytest.approx((bed_az, bed_dip), abs=0.2)
+
+    def test_iodp_files(self, run, tmp_path):
+        # an LDGO file exported from the IODP database (Maffione and Morris, 2022): a title
+        # of several words, carriage returns only, J in A/m with five digits, geographic
+        # directions equal to the core directions (no orientation), SUSC and M/V of 0
+        lines = ['U1438 Hole E filtered for pc ends and disturbed intervals',
+                 'LAT:  0.00  LON:   0.00',
+                 '  ID       TREAT  I  CD    J    CDECL CINCL  GDECL GINCL  BDECL BINCL  SUSC  M/V',
+                 '_' * 80,
+                 '8E051R2010  0  SD  0  0.19775  346.6  60.4  346.6  60.4  346.6  60.4  0  0',
+                 '8E051R2010  25  SD  0  0.052329  357.2  40.9  357.2  40.9  357.2  40.9  0  0']
+        (tmp_path / 'hole.ldgo').write_bytes(('\r'.join(lines) + '\r').encode())
+        out = run('ldeo_iodp', lambda out: convert.ldeo('hole.ldgo', codelist='AF', intensity_units='A/m',
+                                                        input_dir_path=str(tmp_path), dir_path=out))
+        meas = read_table(os.path.join(out, 'measurements.txt'))
+        assert list(meas['magn_volume']) == [0.19775, 0.052329]
+        assert 'magn_moment' not in meas or meas['magn_moment'].isna().all()
+        samples = read_table(os.path.join(out, 'samples.txt'))
+        assert 'azimuth' not in samples or samples['azimuth'].isna().all()
+        specimens = read_table(os.path.join(out, 'specimens.txt'))
+        for col in ['volume', 'susc_chi_volume']:
+            assert col not in specimens or specimens[col].isna().all()
+
+    def test_unknown_intensity_units_are_refused(self, tmp_path):
+        result, out, cwd = convert_into(tmp_path, lambda out: convert.ldeo(
+            'ldeo_magic_example.dat', codelist='AF', intensity_units='mA/m',
+            input_dir_path=in_dir('ldeo_magic'), dir_path=out))
+        assert result[0] is False
+        assert 'intensity_units' in result[1]
+
 
 class TestLivdb:
     """
@@ -1029,6 +1136,15 @@ class TestLivdb:
             assert row['treat_dc_field'] == pytest.approx(field * 1e-6)
             expected = 'LT-NO' if temp == 0 else code[step]
             assert row['method_codes'].startswith(expected), (temp, step, row['method_codes'])
+
+    def test_orientation_of_the_header(self, run):
+        # IT1-5B.csv: Sample Dip 50, Sample Dec 250.0, read as core dip and azimuth + 90
+        # (the convention of the files of Lloyd et al., 2026)
+        out = run('livdb_orientation', lambda out: convert.livdb(
+            os.path.join(in_dir('livdb_magic'), 'AF_D_Shaw'), output_dir_path=out))
+        specimens = read_table(os.path.join(out, 'specimens.txt'))
+        it1_5b = specimens[specimens['specimen'].str.strip() == 'IT1-5B'].iloc[0]
+        assert (it1_5b['azimuth'], it1_5b['dip']) == (160, -40)
 
     @pytest.mark.parametrize('folder', ['TH_IZZI+', 'MW_C+', 'MW_IZZI+andC++', 'MW_OT+', 'MW_P'])
     def test_matches_the_reference_tables(self, run, folder):
@@ -1174,6 +1290,59 @@ class TestLivdb:
                                                              output_dir_path=out))
             specimens = read_table(os.path.join(out, 'specimens.txt')).set_index('specimen')
             assert specimens.loc[specimen, 'volume'] == pytest.approx(volume)
+
+    @staticmethod
+    def izzi_file(path, experiment, microwave=False, af=0):
+        """
+        one IZZI specimen: NRM, then 100 IZ and 200 ZI, in a 30 uT field along -z, heated
+        (TH column) or by microwaves (Microwave Power and Step Number), with an AF peak field
+        given with every heating line
+        """
+        lines = ['SYN01A ,99,999,0,0,0,0,0,0,0,{},Someone,2G,Oven,,20130828,DB,10.0,2500'.format(experiment)]
+        steps = [(0, 'NRM', 0), (100, 'I', 30), (100, 'Z', 0), (200, 'Z', 0), (200, 'I', 30)]
+        for i, (temp, kind, field) in enumerate(steps):
+            power, number = (50 if temp else 0, temp // 100) if microwave else (0, temp)
+            lines.append('{},{},{},{},0,{},25,{},0,{},01-15-2014,10:0{}:00,,{},{},0,0,0,0,0,{},{}'.format(
+                number, power, 5 if power else 0, 100.0 - 20 * i, -10.0 * (kind == 'I'), field,
+                -90 if field else 0, i, number, kind, af if temp else 0, 0 if microwave else temp))
+        lines.append('END')
+        path.write_text('\n'.join(lines) + '\n')
+
+    @pytest.mark.parametrize('experiment, microwave, expected', [
+        ('IZZI+', False, 'TH-PI-IZZI+'), ('IZZI+', True, 'MW-PI-IZZI+'), ('THAF-PI-IZZI+', False, 'TH-PI-IZZI+'),
+        ('TH-IZZI+', False, 'TH-PI-IZZI+')])
+    def test_protocol_types_read_with_the_heating_of_their_lines(self, run, tmp_path, experiment, microwave,
+                                                                   expected):
+        """
+        a protocol named without its heating (Lloyd et al., 2026: 'IZZI+', 'THAF-PI-IZZI+') is read
+        with the heating its lines give: peak temperatures (thermal) or microwave powers
+        """
+        self.izzi_file(tmp_path / 'syn.csv', experiment, microwave)
+        out = run('livdb_type', lambda out: convert.livdb(str(tmp_path), output_dir_path=out))
+        meas = read_table(os.path.join(out, 'measurements.txt'))
+        protocols = {'TH-PI-IZZI+': 'LP-PI-TRM:LP-PI-BT-IZZI:LP-PI-ALT-PTRM',
+                     'MW-PI-IZZI+': 'LP-PI-M:LP-PI-BT-IZZI:LP-PI-ALT-PMRM'}[expected]
+        steps = ['LT-M-I', 'LT-M-Z', 'LT-M-Z', 'LT-M-I'] if microwave else ['LT-T-I', 'LT-T-Z', 'LT-T-Z', 'LT-T-I']
+        assert [code.split(':')[0] for code in meas['method_codes']] == ['LT-NO'] + steps
+        assert all(code.endswith(protocols) for code in meas['method_codes'])
+
+    @pytest.mark.parametrize('experiment, why', [('1/0/1900', 'a date'), ('0', 'no experiment type')])
+    def test_headers_without_a_protocol_are_left_out_and_said(self, tmp_path, experiment, why, capsys):
+        self.izzi_file(tmp_path / 'syn.csv', experiment)
+        ok, message = convert.livdb(str(tmp_path), output_dir_path=str(tmp_path))
+        assert not ok
+        printed = capsys.readouterr().out
+        assert "1 specimen(s) left out, 5 measurements: experiment type '{}' is {}".format(experiment, why) in printed
+
+    def test_af_field_given_with_every_heating_step(self, run, tmp_path):
+        """an AF peak field written on every heating line is kept in the description, not as a treatment"""
+        self.izzi_file(tmp_path / 'syn.csv', 'TH-PI-IZZI+', af=50)
+        out = run('livdb_af', lambda out: convert.livdb(str(tmp_path), output_dir_path=out))
+        meas = read_table(os.path.join(out, 'measurements.txt'))
+        assert (meas['treat_ac_field'].fillna(0) == 0).all()
+        assert [code.split(':')[0] for code in meas['method_codes']][:2] == ['LT-NO', 'LT-T-I']
+        assert meas['description'].iloc[1:].str.contains('AF peak field given with this heating step in the '
+                                                         'file: 50 mT').all()
 
     @pytest.mark.parametrize('experiment, af_column, th_column, field, code', [
         ('AF-D', ['0', '10', '20'], ['999', '999', '999'], 'treat_ac_field', 'LT-AF-Z:LP-DIR-AF'),
