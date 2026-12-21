@@ -7378,7 +7378,8 @@ def orientation_magic(or_con=1, dec_correction_con=1, dec_correction=0, bed_corr
 #
         # the declination corrections of the azimuth and the bedding of this sample
         igrf_declination = None
-        if ((azimuth_mode == 'igrf' and MagRec['sample_azimuth'] != "") or
+        if ((azimuth_mode == 'igrf' and (MagRec['sample_azimuth'] != "" or
+                                         OrRec.get("mag_az_bs", "").strip() != "")) or
                 (bedding_mode == 'igrf' and OrRec.get("bedding_dip_direction", "") != "")):
             try:
                 x, y, z, f = pmag.doigrf(lon, lat, 0, decimal_year)
