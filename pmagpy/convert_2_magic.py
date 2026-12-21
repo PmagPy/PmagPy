@@ -12551,7 +12551,9 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
     convention is not documented for the format; it is the one of the files
     of Lloyd et al. (2026, Science Advances), where it reproduces the
     orientations of the same specimens in Paleomagnetism.org (Utrecht)
-    files. Sample Dip 99 or Sample Dec 999 (not given) leave both blank.
+    files. Sample Dip 99 or Sample Dec 999 (not given) leave both blank, and
+    so do Sample Dec 0 and Sample Dip 0 together, the values of headers whose
+    orientation fields were left at 0 (e.g. the ATPI example), with a warning.
 
     Input file format
     -----------------
@@ -12794,9 +12796,9 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
     MagRecs = []
     measurement_headers = []
     ErRecs = []
-    unoriented_zero = []
-    # specimens given an azimuth and dip from Sample Dec and Sample Dip
-    oriented = []
+    # specimens given an azimuth and dip from Sample Dec and Sample Dip, and those
+    # whose header gives Sample Dec 0 and Sample Dip 0
+    oriented, zero_orientation = [], []
     input_dir_path, output_dir_path = pmag.fix_directories(input_dir_path, output_dir_path)
     if not os.path.isdir(input_dir_path):
         print("-W- No such input directory: {}".format(input_dir_path))
@@ -13155,13 +13157,18 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
                                 if t > 50:
                                     no_treatments_yet=False
                             # a line of its own (not a heating or microwave step) with an AF peak field;
-                            # an AF field written with every heating step is not such a step
+                            # an AF field written with every heating step is not such a step. A peak
+                            # temperature of 50 C or less (room temperature, as for no_treatments_yet)
+                            # and the placeholders 999 and -99 are not heatings
                             heated = False
-                            for key, kind in [('TH Demag/Remag Peak Temperature', 'TH-'), ('Microwave Power', 'MW-')]:
+                            for key, kind, lowest in [('TH Demag/Remag Peak Temperature', 'TH-', 50),
+                                                      ('Microwave Power', 'MW-', 0)]:
                                 try:
-                                    heated = heated or (kind in Experiment_Type and float(meas_line[key]) != 0)
+                                    value = float(meas_line[key])
                                 except ValueError:
-                                    pass
+                                    continue
+                                heated = heated or (kind in Experiment_Type and value > lowest and
+                                                    value not in (999, -99))
                             if heated:
                                 # the format does not say what an AF field given with a heating
                                 # step means; it is kept in the description, not as a treatment
@@ -13502,7 +13509,7 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
                         ErRec[spec_dip_col] = ""
                         ErRec[spec_azimuth_col] = ""
                         if sample_dip == 0 and sample_dec == 0:
-                            unoriented_zero.append(ErRec[spec_col])
+                            zero_orientation.append(ErRec[spec_col].strip())
                         elif sample_dip not in (99, -99) and sample_dec not in (999, -99):
                             ErRec[spec_dip_col] = '%g' % (sample_dip - 90)
                             ErRec[spec_azimuth_col] = '%g' % ((sample_dec - 90) % 360)
@@ -13528,14 +13535,15 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
                                 specimen_headers.append(key)
 
 
-    if unoriented_zero:
-        print("-W- {} specimens have Sample Dip and Sample Dec both 0 (e.g. {}), taken as not oriented "
-              "(Livdb's code for unknown is 99/999); no azimuth or dip is written for them".format(
-                  len(unoriented_zero), ", ".join(unoriented_zero[:3])))
     if oriented:
         print("-W- the azimuth and dip of {} specimen(s) are Sample Dec - 90 and Sample Dip - 90 of the file "
               "headers, the convention of the Liverpool files of Lloyd et al. (2026), which is not documented "
               "for the format: check them against your field records".format(len(oriented)))
+    if zero_orientation:
+        print("-W- the headers of {} specimen(s) give Sample Dec 0 and Sample Dip 0, as headers whose orientation "
+              "was not filled in do; they are written without an azimuth and dip: {}".format(
+                  len(zero_orientation), ', '.join(zero_orientation[:5]) +
+                  (', ...' if len(zero_orientation) > 5 else '')))
     for (name, how), specimens in sorted(read_as.items()):
         print("-W- {}: {} ({} specimen(s): {})".format(name, how, len(specimens), ', '.join(specimens[:5]) +
                                                       (', ...' if len(specimens) > 5 else '')))
