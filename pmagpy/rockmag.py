@@ -11569,9 +11569,11 @@ def unmix_coercivity_spectrum(x, spectrum, n_components=None,
     curve : tuple of array-like, optional
         (x, magnetization) of the remanence curve the spectrum was derived
         from, used for the automatic starting points (when None the curve
-        is rebuilt by integrating the spectrum) and kept in the result as
-        'curve', so that unmixing_bootstrap can resample the measurements
-        before differencing.
+        is rebuilt by integrating the spectrum, for the starting points
+        only) and kept in the result as 'curve', so that unmixing_bootstrap
+        can resample the measurements before differencing. A rebuilt curve
+        is not kept: it is smoothed by the integration, and resampling it
+        would understate the uncertainty.
 
     Returns
     -------
@@ -11593,7 +11595,8 @@ def unmix_coercivity_spectrum(x, spectrum, n_components=None,
     if initial_parameters is None:
         if n_components is None:
             raise ValueError('specify n_components or initial_parameters')
-        if curve is None:
+        seed_curve = curve
+        if seed_curve is None:
             # the curve the spectrum came from, up to a constant
             x_values = np.asarray(x, dtype=float)
             values = np.asarray(spectrum, dtype=float)
@@ -11602,8 +11605,8 @@ def unmix_coercivity_spectrum(x, spectrum, n_components=None,
             x_values, values = x_values[finite][order], values[finite][order]
             steps = np.concatenate([[0.0], np.diff(x_values) * 0.5 * (values[1:] + values[:-1])])
             sign = -1.0 if curve_type == 'backfield' else 1.0
-            curve = (x_values, sign * np.cumsum(steps))
-        candidates = _initial_parameter_candidates(curve[0], curve[1], n_components,
+            seed_curve = (x_values, sign * np.cumsum(steps))
+        candidates = _initial_parameter_candidates(seed_curve[0], seed_curve[1], n_components,
                                                    curve_type=curve_type)
         candidates.append(estimate_coercivity_components(
             x, spectrum, n_components, curve_type=curve_type))
