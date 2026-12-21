@@ -197,9 +197,10 @@ def build_step_table(spec_meas: pd.DataFrame, intensity_col: str,
 
     Rows that belong to another experiment sharing the file (anisotropy, TRM
     acquisition, cooling rate, AF demagnetisation) are left out; they are read
-    separately by :class:`PintData`. A row that carries its own paleointensity
-    protocol code as well as the code of an experiment that can share its
-    heating (:data:`SHARED_EXPERIMENTS`) is a step of both and is kept. A row
+    separately (:func:`nlt_from_measurements`,
+    :func:`cooling_rate_from_measurements`). A row that carries its own
+    paleointensity protocol code as well as the code of an experiment that can
+    share its heating (:data:`SHARED_EXPERIMENTS`) is a step of both and is kept. A row
     with a paleointensity code and the code of another kind of experiment
     (``LP-PI-ARM``, ``LP-X``, ...) is set aside, and the treatments set aside are
     listed in ``steps.attrs["set_aside"]`` (and ``warnings``), which
