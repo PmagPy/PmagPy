@@ -10159,6 +10159,10 @@ def jr6_jr6(mag_file, dir_path=".", input_dir_path="",
         stops and names it.
         The steps read are NRM, AF (A10, AD10, 10 mT) and thermal (T100, TD100,
         100 C), and numbers alone if step_type is AF or T.
+        A placeholder line, whose three components are 0 or whose exponent is
+        -100 (as in some files before the real measurement of a step), has no
+        moment or direction: it is left out with a warning naming its
+        specimen and step.
 
     Orientation:
         Each line gives the sample azimuth and dip, the bedding (foliation)
@@ -10242,6 +10246,15 @@ def jr6_jr6(mag_file, dir_path=".", input_dir_path="",
         return False, "no data in {}".format(mag_file)
     data = pd.DataFrame(rows, columns=columns)
     data[components] = data[components].astype(np.float32)
+    placeholder = (data[components] == 0).all(axis=1) | (data['expon'] == -100)
+    if placeholder.any():
+        left_out = ['{} {}'.format(row['specimen'], row['step']) for _, row in data[placeholder].iterrows()]
+        print('-W- {} placeholder line(s), with components 0 or exponent -100, have no moment and are left out: {}'
+              .format(len(left_out), ', '.join(left_out[:10]) + (', ...' if len(left_out) > 10 else '')))
+        data = data[~placeholder].reset_index(drop=True)
+        if data.empty:
+            print('No data')
+            return False, "no measurements in {} other than placeholder lines".format(mag_file)
 
     if JR:
         data['z'] = -data['negz']
