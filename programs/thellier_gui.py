@@ -1397,10 +1397,10 @@ else:
 
         menu_preferences = wx.Menu()
 
-        m_preferences_apperance = menu_preferences.Append(
-            -1, "&Appearence preferences", "")
+        m_preferences_appearance = menu_preferences.Append(
+            -1, "&Appearance preferences", "")
         self.Bind(wx.EVT_MENU, self.on_menu_appearance_preferences,
-                  m_preferences_apperance)
+                  m_preferences_appearance)
 
         m_preferences_spd = menu_preferences.Append(
             -1, "&Specimen paleointensity statistics (from SPD list)", "")
@@ -2111,11 +2111,8 @@ else:
                         self.preferences["show_Arai_temperatures"])
                 except:
                     self.show_Arai_temperatures.SetValue(True)
-                try:
-                    self.show_Arai_temperatures_steps.SetValue(
-                        self.preferences["show_Arai_temperatures_steps"])
-                except:
-                    self.show_Arai_temperatures_steps.SetValue(1.)
+                self.show_Arai_temperatures_steps.SetValue(
+                    int(self.preferences["show_Arai_temperatures_steps"]))
 
                 try:
                     self.show_Arai_pTRM_arrows.SetValue(
@@ -2127,11 +2124,8 @@ else:
                         self.preferences["show_Zij_temperatures"])
                 except:
                     self.show_Zij_temperatures.SetValue(True)
-                try:
-                    self.show_Zij_temperatures_steps.SetValue(
-                        self.preferences["show_Zij_temperatures_steps"])
-                except:
-                    self.show_Zij_temperatures_steps.SetValue(1.)
+                self.show_Zij_temperatures_steps.SetValue(
+                    int(self.preferences["show_Zij_temperatures_steps"]))
                 try:
                     self.show_eqarea_temperatures.SetValue(
                         self.preferences["show_eqarea_temperatures"])
@@ -2261,10 +2255,10 @@ else:
         preferences = {}
         preferences['gui_resolution'] = 100.
         preferences['show_Arai_temperatures'] = True
-        preferences['show_Arai_temperatures_steps'] = 1.
+        preferences['show_Arai_temperatures_steps'] = 1
         preferences['show_Arai_pTRM_arrows'] = True
         preferences['show_Zij_temperatures'] = False
-        preferences['show_Zij_temperatures_steps'] = 1.
+        preferences['show_Zij_temperatures_steps'] = 1
         preferences['show_eqarea_temperatures'] = False
         preferences['show_eqarea_pTRMs'] = True
         preferences['show_eqarea_IZZI_colors'] = False

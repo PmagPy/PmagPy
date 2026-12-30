@@ -1,7 +1,12 @@
 """Regression tests for the Thellier GUI plot layout."""
 
 import ast
+import os
 from pathlib import Path
+import sys
+from types import SimpleNamespace
+
+import pytest
 
 
 THELLIER_GUI = (
@@ -47,3 +52,38 @@ def test_main_plot_columns_preserve_their_aspect_ratios():
         shaped_items.update(_names(node.args[0]))
 
     assert {"canvas1", "sizer_grid_plots"} <= shaped_items
+
+
+@pytest.mark.parametrize("steps", [(1.0, 1.0), (2.0, 3.0), (4, 5)])
+def test_appearance_preferences_accept_saved_step_values(steps):
+    if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
+        pytest.skip("wx requires a display")
+    wx = pytest.importorskip("wx")
+    from programs import thellier_gui
+
+    app = wx.GetApp() or wx.App(False)
+    frame = SimpleNamespace(acceptance_criteria={}, read_preferences_file=lambda: {})
+    frame.preferences = thellier_gui.Arai_GUI.get_preferences(frame)
+    frame.preferences["show_Arai_temperatures_steps"] = steps[0]
+    frame.preferences["show_Zij_temperatures_steps"] = steps[1]
+    dialogs = []
+    saved = []
+
+    def show_dialog(dialog):
+        dialogs.append(dialog)
+        assert dialog.show_Arai_temperatures_steps.GetValue() == steps[0]
+        assert dialog.show_Zij_temperatures_steps.GetValue() == steps[1]
+        dialog.show_Arai_temperatures_steps.SetValue(6)
+        dialog.show_Zij_temperatures_steps.SetValue(7)
+        return wx.ID_OK
+
+    frame.show_dlg = show_dialog
+    frame.write_preferences_to_file = saved.append
+    try:
+        thellier_gui.Arai_GUI.on_menu_appearance_preferences(frame, None)
+        assert frame.preferences["show_Arai_temperatures_steps"] == 6
+        assert frame.preferences["show_Zij_temperatures_steps"] == 7
+        assert saved == [False]
+    finally:
+        for dialog in dialogs:
+            dialog.Destroy()
