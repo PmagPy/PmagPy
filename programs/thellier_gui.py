@@ -3049,6 +3049,8 @@ You can combine multiple measurement files into one measurement file using Pmag 
 
             # calculate eigen vector,
             t, evectors = eig(s_matrix)
+            # real for a symmetric matrix, but NumPy 2.5 returns complex arrays
+            t, evectors = t.real, evectors.real
             # sort vectors
             t = list(t)
             t1 = max(t)

@@ -38,8 +38,19 @@ def get_orientation_tensor(X1_p, X2_p, X3_p):
                      [sum(X1_p * X2_p), sum(X2_p * X2_p), sum(X2_p * X3_p)],
                      [sum(X1_p * X3_p), sum(X2_p * X3_p), sum(X3_p * X3_p)]]
     #print 'orientation_tensor (should be same as cov(M)', orient_tensor
-    tau, V = numpy.linalg.eig(orient_tensor) 
+    tau, V = symmetric_eig(orient_tensor)
     return {'orient_tensor': orient_tensor, 'tau': tau, 'V': V}
+
+def symmetric_eig(T):
+    """
+    eigenvalues and eigenvectors of the real symmetric matrix T, as real numbers
+
+    From NumPy 2.5 on, numpy.linalg.eig returns complex arrays for every matrix.
+    The eigenvalues of a real symmetric matrix are real, so their imaginary
+    parts hold no information.
+    """
+    evalues, evectors = numpy.linalg.eig(T)
+    return evalues.real.copy(), evectors.real.copy()
 
 def tauV(T):
     """      
@@ -47,7 +58,7 @@ def tauV(T):
     """
     t,V,tr=[],[],0.
     ind1,ind2,ind3=0,1,2
-    evalues,evectmps=numpy.linalg.eig(T)
+    evalues,evectmps=symmetric_eig(T)
     evectors=numpy.transpose(evectmps)  # to make compatible with Numeric convention
     for tau in evalues:
         tr += tau  # tr totals tau values
