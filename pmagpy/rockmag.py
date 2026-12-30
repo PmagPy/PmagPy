@@ -7396,8 +7396,8 @@ _CURIE_CHI_METHOD_CAVEATS = {
 
 _CURIE_METHOD_NOTES = {
     "inflection": (
-        "inflection point (minimum of dy/dT); for in-field M(T) this is the "
-        "Curie temperature (Fabian et al., 2013)"
+        "inflection point (minimum of dM/dT or dχ/dT); for in-field M(T) "
+        "this is the Curie temperature (Fabian et al., 2013)"
     ),
     "max_curvature": (
         "maximum of d2y/dT2 (Ade-Hall et al., 1965; legacy ipmag.curie); "
@@ -7884,6 +7884,7 @@ def plot_curie_estimates(
 
     data_type = _resolve_thermomag_data_type(data_type, magnetic_column)
     is_susceptibility = data_type == "susceptibility"
+    derivative_label = "dχ/dT" if is_susceptibility else "dM/dT"
     if methods is None:
         if is_susceptibility:
             methods = ("inflection", "max_curvature", "inverse_susceptibility")
@@ -8001,7 +8002,7 @@ def plot_curie_estimates(
                 ax_deriv.plot(d["T"], d["dy_dT"],
                               color=style["line_color"],
                               linestyle=style["linestyle"], linewidth=1.2,
-                              label=f"dy/dT ({branch})")
+                              label=f"{derivative_label} ({branch})")
                 if "inflection" in methods and np.isfinite(r["inflection_temp"]):
                     ax_deriv.axvline(r["inflection_temp"],
                                      color=_CURIE_METHOD_COLORS["inflection"],
@@ -8043,7 +8044,7 @@ def plot_curie_estimates(
     ax_main.set_ylabel(y_label)
     ax_main.legend(fontsize=8, loc=legend_loc)
     if ax_deriv is not None:
-        ax_deriv.set_ylabel("dy/dT")
+        ax_deriv.set_ylabel(derivative_label)
         ax_deriv.legend(fontsize=8, loc="lower left")
     if ax_inv is not None and ax_inv.has_data():
         ax_inv.set_ylabel("1/χ")
