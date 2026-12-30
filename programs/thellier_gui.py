@@ -5404,7 +5404,7 @@ You can combine multiple measurement files into one measurement file using Pmag 
         # self.y_additivity_check=self.Data[self.s]['y_additivity_check']
 
         self.araiplot.clear()
-        self.araiplot.plot(x_Arai, y_Arai, '0.2', lw=0.75, clip_on=False)
+        self.araiplot.plot(x_Arai, y_Arai, '0.2', lw=0.75)
 
         for i in range(len(self.Data[self.s]['steps_Arai'])):
             if self.Data[self.s]['steps_Arai'][i] == "ZI":
@@ -5420,10 +5420,10 @@ You can combine multiple measurement files into one measurement file using Pmag 
                     "-E- Can't plot Arai plot. check the data for specimen %s\n" % s)
         if len(x_Arai_ZI) > 0:
             self.araiplot.scatter(x_Arai_ZI, y_Arai_ZI, marker='o', facecolor='r',
-                                  edgecolor='k', s=25 * self.GUI_RESOLUTION, clip_on=False)
+                                  edgecolor='k', s=25 * self.GUI_RESOLUTION)
         if len(x_Arai_IZ) > 0:
             self.araiplot.scatter(x_Arai_IZ, y_Arai_IZ, marker='o', facecolor='b',
-                                  edgecolor='k', s=25 * self.GUI_RESOLUTION, clip_on=False)
+                                  edgecolor='k', s=25 * self.GUI_RESOLUTION)
 
         # pTRM checks
         if 'x_ptrm_check' in self.Data[self.s]:
@@ -5435,14 +5435,14 @@ You can combine multiple measurement files into one measurement file using Pmag 
                         xx1, yy1 = self.Data[s]['x_ptrm_check_starting_point'][i], self.Data[s]['y_ptrm_check_starting_point'][i]
                         xx2, yy2 = self.Data[s]['x_ptrm_check'][i], self.Data[s]['y_ptrm_check'][i]
                         self.araiplot.plot(
-                            [xx1, xx2], [yy1, yy1], color="0.5", lw=0.5, alpha=0.5, clip_on=False)
+                            [xx1, xx2], [yy1, yy1], color="0.5", lw=0.5, alpha=0.5)
                         self.araiplot.plot(
-                            [xx2, xx2], [yy1, yy2], color="0.5", lw=0.5, alpha=0.5, clip_on=False)
+                            [xx2, xx2], [yy1, yy2], color="0.5", lw=0.5, alpha=0.5)
 
         # Tail checks
         if len(x_tail_check > 0):
             self.araiplot.scatter(x_tail_check, y_tail_check, marker='s', edgecolor='0.1',
-                                  alpha=1.0, facecolor='None', s=80 * self.GUI_RESOLUTION, lw=1, clip_on=False)
+                                  alpha=1.0, facecolor='None', s=80 * self.GUI_RESOLUTION, lw=1)
 
         # Additivity checks
 
@@ -5450,16 +5450,16 @@ You can combine multiple measurement files into one measurement file using Pmag 
         if 'x_additivity_check' in self.Data[self.s]:
             if len(self.Data[self.s]['x_additivity_check']) > 0:
                 self.araiplot.scatter(self.Data[self.s]['x_additivity_check'], self.Data[self.s]['y_additivity_check'],
-                                      marker='D', edgecolor='0.1', alpha=1.0, facecolor='None', s=80 * self.GUI_RESOLUTION, lw=1, clip_on=False)
+                                      marker='D', edgecolor='0.1', alpha=1.0, facecolor='None', s=80 * self.GUI_RESOLUTION, lw=1)
                 if self.preferences['show_Arai_pTRM_arrows']:
                     for i in range(len(self.Data[self.s]['x_additivity_check'])):
                         xx1, yy1 = self.Data[s]['x_additivity_check_starting_point'][
                             i], self.Data[s]['y_additivity_check_starting_point'][i]
                         xx2, yy2 = self.Data[s]['x_additivity_check'][i], self.Data[s]['y_additivity_check'][i]
                         self.araiplot.plot(
-                            [xx1, xx1], [yy1, yy2], color="0.5", lw=0.5, alpha=0.5, clip_on=False)
+                            [xx1, xx1], [yy1, yy2], color="0.5", lw=0.5, alpha=0.5)
                         self.araiplot.plot(
-                            [xx1, xx2], [yy2, yy2], color="0.5", lw=0.5, alpha=0.5, clip_on=False)
+                            [xx1, xx2], [yy2, yy2], color="0.5", lw=0.5, alpha=0.5)
 
         # Arai plot temperatures
 
@@ -5474,12 +5474,12 @@ You can combine multiple measurement files into one measurement file using Pmag 
             if self.preferences['show_Arai_temperatures'] and int(self.preferences['show_Arai_temperatures_steps']) != 1:
                 if (i + 1) % int(self.preferences['show_Arai_temperatures_steps']) == 0 and i != 0:
                     self.araiplot.text(x_Arai[i], y_Arai[i], "  %.0f" % self.tmp_c,
-                                       fontsize=10, color='gray', ha='left', va='center', clip_on=False)
+                                       fontsize=10, color='gray', ha='left', va='center', clip_on=True)
             elif not self.preferences['show_Arai_temperatures']:
                 continue
             else:
                 self.araiplot.text(x_Arai[i], y_Arai[i], "  %.0f" % self.tmp_c,
-                                   fontsize=10, color='gray', ha='left', va='center', clip_on=False)
+                                   fontsize=10, color='gray', ha='left', va='center', clip_on=True)
 
 
 # if len(self.x_additivity_check >0):
@@ -5745,9 +5745,9 @@ You can combine multiple measurement files into one measurement file using Pmag 
                 self.eqplot.plot(x, y, "--", color='k')
 
                 self.eqplot.scatter(lan_cooling_rates, moment_norm, marker='o',
-                                    facecolor='b', edgecolor='k', s=25, clip_on=False)
+                                    facecolor='b', edgecolor='k', s=25)
                 self.eqplot.scatter(
-                    [x0], [y0], marker='s', facecolor='r', edgecolor='k', s=25, clip_on=False)
+                    [x0], [y0], marker='s', facecolor='r', edgecolor='k', s=25)
 
                 # self.Data_info["er_samples"][
                 self.eqplot.set_ylabel("TRM / TRM[oven]", fontsize=FONTSIZE_1)
@@ -5807,9 +5807,9 @@ You can combine multiple measurement files into one measurement file using Pmag 
 
                 self.mplot.clear()
                 self.mplot.plot(temperatures_NRMS, M_NRMS, 'bo-', mec='0.2',
-                                markersize=5 * self.GUI_RESOLUTION, lw=1, clip_on=False)
+                                markersize=5 * self.GUI_RESOLUTION, lw=1)
                 self.mplot.plot(temperatures_NRMS, M_pTRMS, 'ro-', mec='0.2',
-                                markersize=5 * self.GUI_RESOLUTION, lw=1, clip_on=False)
+                                markersize=5 * self.GUI_RESOLUTION, lw=1)
                 if self.Data[self.s]['T_or_MW'] != "MW":
                     self.mplot.set_xlabel("C", fontsize=FONTSIZE_1)
                 else:
