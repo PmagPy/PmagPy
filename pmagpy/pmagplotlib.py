@@ -763,7 +763,7 @@ def _zij_fit_ends(treatments, XYZ, fit, angle):
         raise ValueError("no good step with treatment measurement_step_max = "
                          "{} at or after measurement_step_min = {}".format(
                              fit['measurement_step_max'], fit['measurement_step_min']))
-    steps = XYZ[start:start + ends[0] + 1]
+    steps = XYZ[start:start + ends[-1] + 1]
     # a point on the line: the origin for anchored lines and for means,
     # otherwise the center of mass of the steps of the fit
     if calculation_type in ('DE-BFL-A', 'DE-FM', 'DE-VM'):
@@ -1227,8 +1227,10 @@ def plot_dir(ZED, pars, datablock, angle):
         plt.show()
         return
     StartDir, EndDir = [0, 0, 1.], [0, 0, 1.]
+    start_found = False
     for rec in datablock:
-        if rec[0] == pars["measurement_step_min"]:
+        if rec[0] == pars["measurement_step_min"] and not start_found:
+            start_found = True
             StartDir[0] = rec[1]
             StartDir[1] = rec[2]
             if pars["specimen_direction_type"] == 'l':
