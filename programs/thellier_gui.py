@@ -755,32 +755,18 @@ DESCRIPTION
             gui_theme.style_control(
                 getattr(self, "{}_window".format(stat)))
 
-        self.Blab_label = wx.StaticText(
-            self.top_panel, label="B_lab", style=wx.ALIGN_CENTRE)
-        self.Banc_label = wx.StaticText(
-            self.top_panel, label="B_anc", style=wx.ALIGN_CENTRE)
-        self.aniso_corr_label = wx.StaticText(
-            self.top_panel, label="Aniso\ncorr", style=wx.ALIGN_CENTRE)
-        self.nlt_corr_label = wx.StaticText(
-            self.top_panel, label="NLT\ncorr", style=wx.ALIGN_CENTRE)
-        self.cr_corr_label = wx.StaticText(
-            self.top_panel, label="CR\ncorr", style=wx.ALIGN_CENTRE)
-        self.dec_label = wx.StaticText(
-            self.top_panel, label="Dec", style=wx.ALIGN_CENTRE)
-        self.inc_label = wx.StaticText(
-            self.top_panel, label="Inc", style=wx.ALIGN_CENTRE)
-
         # handle Specimen Results Sizer
         sizer_specimen_results = wx.StaticBoxSizer(wx.StaticBox(
             self.top_panel, wx.ID_ANY, "specimen results"), wx.HORIZONTAL)
-        specimen_stat_window = self.labelled_boxes_sizer(
-            [(self.Blab_label, self.Blab_window),
-             (self.Banc_label, self.Banc_window),
-             (self.aniso_corr_label, self.Aniso_factor_window),
-             (self.nlt_corr_label, self.NLT_factor_window),
-             (self.cr_corr_label, self.CR_factor_window),
-             (self.dec_label, self.declination_window),
-             (self.inc_label, self.inclination_window)], h_space, v_space)
+        specimen_stat_window = self.grouped_boxes_sizer(
+            self.top_panel,
+            [("field B (\u00b5T)", [("lab", self.Blab_window),
+                                ("ancient", self.Banc_window)]),
+             ("corrections", [("aniso", self.Aniso_factor_window),
+                              ("NLT", self.NLT_factor_window),
+                              ("CR", self.CR_factor_window)]),
+             ("direction (\u00b0)", [("dec", self.declination_window),
+                                 ("inc", self.inclination_window)])])
         sizer_specimen_results.Add(
             specimen_stat_window, 1, wx.EXPAND | wx.ALL, h_space)
 
@@ -794,24 +780,18 @@ DESCRIPTION
             gui_theme.style_control(
                 getattr(self, "{}_window".format(key)))
 
-        sample_mean_label = wx.StaticText(
-            self.top_panel, label="\nmean", style=wx.TE_CENTER)
-        sample_N_label = wx.StaticText(
-            self.top_panel, label="\nN", style=wx.TE_CENTER)
-        sample_std_label = wx.StaticText(
-            self.top_panel, label="\nstd uT", style=wx.TE_CENTER)
-        sample_std_per_label = wx.StaticText(
-            self.top_panel, label="\nstd %", style=wx.TE_CENTER)
-
         # handle samples/sites results sizers
         sizer_sample_results = wx.StaticBoxSizer(wx.StaticBox(
             self.top_panel, wx.ID_ANY, "sample/site results"), wx.HORIZONTAL)
-        sample_stat_window = self.labelled_boxes_sizer(
-            [(sample_mean_label, self.sample_int_uT_window),
-             (sample_N_label, self.sample_int_n_window),
-             (sample_std_label, self.sample_int_sigma_window),
-             (sample_std_per_label, self.sample_int_sigma_perc_window)],
-            h_space, v_space)
+        sample_stat_window = self.grouped_boxes_sizer(
+            self.top_panel,
+            [("field B (\u00b5T)", [("mean", self.sample_int_uT_window),
+                                ("std", self.sample_int_sigma_window)]),
+             ("statistics", [("std %", self.sample_int_sigma_perc_window),
+                             ("N", self.sample_int_n_window)])])
+        # the two results that matter most stand out
+        for window in (self.Banc_window, self.sample_int_uT_window):
+            window.SetFont(window.GetFont().Bold())
         sizer_sample_results.Add(
             sample_stat_window, 1, wx.EXPAND | wx.ALL, h_space)
 
@@ -958,20 +938,33 @@ DESCRIPTION
         if event:
             event.Skip()
 
-    def labelled_boxes_sizer(self, items, h_space, v_space):
+    def grouped_boxes_sizer(self, parent, groups):
         """
-        Return a sizer with a row of labels centred above a row of text boxes
-        of the same width.
-        @param: items - list of (label, text box)
+        Return a sizer with groups of text boxes side by side.  Each group has
+        a heading above a thin line, and each box has its label above it.
+        @param: parent - window that holds the boxes
+        @param: groups - list of (heading, list of (label, text box))
         """
-        sizer = wx.FlexGridSizer(2, len(items), v_space, h_space)
-        # columns of equal width, but rows only as high as they need to be
-        sizer.SetFlexibleDirection(wx.VERTICAL)
-        for label, _ in items:
-            sizer.Add(label, 0, wx.ALIGN_BOTTOM | wx.ALIGN_CENTER_HORIZONTAL)
-        for i, (_, box) in enumerate(items):
-            sizer.Add(box, 0, wx.EXPAND)
-            sizer.AddGrowableCol(i, 1)
+        sizer = wx.BoxSizer(wx.HORIZONTAL)
+        for i, (heading, items) in enumerate(groups):
+            if i:
+                sizer.AddSpacer(16)
+            # columns of equal width, but rows only as high as they need to be
+            grid = wx.FlexGridSizer(2, len(items), 2, 4)
+            grid.SetFlexibleDirection(wx.VERTICAL)
+            for label, _ in items:
+                grid.Add(wx.StaticText(parent, label=label), 0,
+                         wx.ALIGN_CENTER_HORIZONTAL)
+            for column, (_, box) in enumerate(items):
+                grid.Add(box, 0, wx.EXPAND)
+                grid.AddGrowableCol(column, 1)
+
+            group = wx.BoxSizer(wx.VERTICAL)
+            group.Add(wx.StaticText(parent, label=heading), 0,
+                      wx.ALIGN_CENTER_HORIZONTAL)
+            group.Add(wx.StaticLine(parent), 0, wx.EXPAND | wx.TOP | wx.BOTTOM, 2)
+            group.Add(grid, 0, wx.EXPAND)
+            sizer.Add(group, len(items), wx.ALIGN_CENTER_VERTICAL)
         return sizer
 
     def set_initial_size(self):
