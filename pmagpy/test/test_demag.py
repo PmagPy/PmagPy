@@ -1293,7 +1293,9 @@ class TestStoredOnlyInterpretations:
     take part in the means as stored."""
 
     def test_a_stored_plane_is_its_pole(self):
-        """The dec/inc a DE-BFP row stores is the pole to the plane, as a re-fitted plane's is."""
+        """The dec/inc a DE-BFP row stores is the pole to the plane, as a re-fitted plane's is.
+        Either end of the pole is the same plane: which one a fit gives is rounding for a
+        horizontal pole (mc205b1, inclination 0.1)."""
         data = DemagData.from_directory(MCMURDO_DIR)
         data.load_components_from_specimens_table()
         stored = data._table("specimens")
@@ -1307,7 +1309,8 @@ class TestStoredOnlyInterpretations:
                 continue
             n += 1
             assert r.direction_type == "p"
-            assert pmag.angle([r.dir_dec, r.dir_inc], [float(row["dir_dec"]), float(row["dir_inc"])])[0] < 0.1
+            apart = pmag.angle([r.dir_dec, r.dir_inc], [float(row["dir_dec"]), float(row["dir_inc"])])[0]
+            assert min(apart, 180 - apart) < 0.1
         assert n == 102
 
     def test_sp102_site_mean_rests_on_all_thirteen_stored_interpretations(self, study):
