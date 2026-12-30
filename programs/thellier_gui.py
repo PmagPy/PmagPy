@@ -226,6 +226,15 @@ import dialogs.thellier_gui_lib as thellier_gui_lib
 import dialogs.thellier_interpreter as thellier_interpreter
 import dialogs.thellier_consistency_test as thellier_consistency_test
 
+# Size of the main window when it opens, at 100% GUI resolution.  It is reduced
+# where needed to fit the part of the display that the task bar or dock leaves.
+INITIAL_FRAME_SIZE = (1560, 880)
+
+# Axes rectangles, as fractions of their figure: left, bottom, width, height
+ARAI_AXES = [0.12, 0.12, 0.8, 0.78]
+SAMPLE_AXES = [0.24, 0.3, 0.7, 0.58]
+SMALL_AXES = [0.24, 0.2, 0.7, 0.68]
+
 CURRENT_VERSION = pmag.get_version()
 PMAGPY_DIRECTORY = find_pmag_dir.get_pmag_dir()
 
@@ -452,6 +461,7 @@ DESCRIPTION
         self.plot_panel.SetAutoLayout(1)
         self.plot_panel.SetupScrolling()  # endable scrolling
         self.create_menu()
+        self.set_initial_size()  # after the menu bar, which takes up height
         self.arrow_keys()
         FIRST_RUN = False
 
@@ -524,71 +534,39 @@ DESCRIPTION
         # create main panel in the right size
         #--------------------------------------------------------------------
 
-        dw, dh = wx.DisplaySize()
-        w, h = self.GetSize()
-        r1 = dw / 1250.
-        r2 = dw / 750.
-
-        GUI_RESOLUTION = min(r1, r2, 1.3)
-        if 'gui_resolution' in list(self.preferences.keys()):
-            if float(self.preferences['gui_resolution']) != 1:
-                self.GUI_RESOLUTION = float(
-                    self.preferences['gui_resolution']) / 100
-            else:
-                self.GUI_RESOLUTION = min(r1, r2, 1.3)
-        else:
-            self.GUI_RESOLUTION = min(r1, r2, 1.3)
+        # 'gui_resolution' is a percentage; a value of 1 also means the default
+        resolution = float(self.preferences.get('gui_resolution', 100))
+        self.GUI_RESOLUTION = 1. if resolution == 1 else resolution / 100
 
         #--------------------------------------------------------------------
         # adjust font size
         #--------------------------------------------------------------------
 
+        # font family of the text in the figures
         self.font_type = "Arial"
         if sys.platform.startswith("linux"):
-            self.font_type = "Liberation Serif"
+            self.font_type = "Liberation Sans"
 
-        if self.GUI_RESOLUTION >= 1.1 and self.GUI_RESOLUTION <= 1.3:
-            font2 = wx.Font(13, wx.SWISS, wx.NORMAL,
-                            wx.NORMAL, False, self.font_type)
-        elif self.GUI_RESOLUTION <= 0.9 and self.GUI_RESOLUTION < 1.0:
-            font2 = wx.Font(11, wx.SWISS, wx.NORMAL,
-                            wx.NORMAL, False, self.font_type)
-        elif self.GUI_RESOLUTION <= 0.9:
-            font2 = wx.Font(10, wx.SWISS, wx.NORMAL,
-                            wx.NORMAL, False, self.font_type)
-        else:
-            font2 = wx.Font(12, wx.SWISS, wx.NORMAL,
-                            wx.NORMAL, False, self.font_type)
-        print("    self.GUI_RESOLUTION", self.GUI_RESOLUTION)
+        # The controls use the system font.  Set on a panel, it is inherited by
+        # every control that is created in the panel.
+        font = wx.SystemSettings.GetFont(wx.SYS_DEFAULT_GUI_FONT)
+        system_pt = font.GetPointSize()
+        font.SetPointSize(max(6, int(round(system_pt * self.GUI_RESOLUTION))))
+        for panel in (self.top_panel, self.side_panel, self.bottom_panel):
+            panel.SetFont(font)
+        self.logger_font = wx.Font(font)
+        self.logger_font.SetPointSize(max(6, font.GetPointSize() - 1))
 
         h_space = 4
         v_space = 4
-        v_space_half = max(0, int(round(v_space / 2.0)))
+        border = 8
 
-        # wx font/size APIs expect integer pixel and point-size values
+        # wx size APIs expect integer pixel values.  The height is left to the
+        # platform (-1), so that a control always fits its text.
         ui_w50 = max(1, int(round(50 * self.GUI_RESOLUTION)))
         ui_w75 = max(1, int(round(75 * self.GUI_RESOLUTION)))
         ui_w100 = max(1, int(round(100 * self.GUI_RESOLUTION)))
-        ui_w250 = max(1, int(round(250 * self.GUI_RESOLUTION)))
-        ui_h25 = 25
-        logger_w45 = max(1, int(round(45 * self.GUI_RESOLUTION)))
-        logger_w65 = max(1, int(round(65 * self.GUI_RESOLUTION)))
-        logger_w75 = max(1, int(round(75 * self.GUI_RESOLUTION)))
-
-        # set font size and style
-        #font1 = wx.Font(10, wx.SWISS, wx.NORMAL, wx.NORMAL, False, u'Comic Sans MS')
-        FONT_RATIO = self.GUI_RESOLUTION + (self.GUI_RESOLUTION - 1) * 5
-        font1_pt = max(1, int(round(9 + FONT_RATIO)))
-        font3_pt = max(1, int(round(11 + FONT_RATIO)))
-        system_font_pt = max(1, int(round(10 + FONT_RATIO)))
-        font1 = wx.Font(font1_pt, wx.SWISS, wx.NORMAL,
-                        wx.NORMAL, False, self.font_type)
-        # GUI headers
-
-        font3 = wx.Font(font3_pt, wx.SWISS, wx.NORMAL,
-                        wx.NORMAL, False, self.font_type)
-        font = wx.SystemSettings.GetFont(wx.SYS_SYSTEM_FONT)
-        font.SetPointSize(system_font_pt)
+        ui_w180 = max(1, int(round(180 * self.GUI_RESOLUTION)))
 
         #--------------------------------------------------------------------
         # Create Figures and FigCanvas objects.
@@ -657,28 +635,34 @@ DESCRIPTION
         self.canvas5.Bind(wx.EVT_MIDDLE_DOWN, self.on_home_fig)
 
         # make axes of the figures
-        self.araiplot = self.fig1.add_axes([0.1, 0.1, 0.8, 0.8])
+        self.araiplot = self.fig1.add_axes(ARAI_AXES)
         self.zijplot = self.fig2.add_subplot(111)
         self.eqplot = self.fig3.add_subplot(111)
         self.sampleplot = self.fig4.add_axes(
-            [0.2, 0.3, 0.7, 0.6], frameon=True, facecolor='None')
+            SAMPLE_AXES, frameon=True, facecolor='None')
         self.mplot = self.fig5.add_axes(
-            [0.2, 0.15, 0.7, 0.7], frameon=True, facecolor='None')
+            SMALL_AXES, frameon=True, facecolor='None')
 
         #--------------------------------------------------------------------
         # text box displaying measurement data
         #--------------------------------------------------------------------
 
-        self.logger = wx.ListCtrl(self.side_panel, id=wx.ID_ANY, size=(
-            ui_w100, ui_w100), style=wx.LC_REPORT)
+        self.logger = wx.ListCtrl(
+            self.side_panel, id=wx.ID_ANY, style=wx.LC_REPORT)
         gui_theme.style_control(self.logger)
-        self.logger.SetFont(font1)
-        self.logger.InsertColumn(0, 'i', width=logger_w45)
-        self.logger.InsertColumn(1, 'Step', width=logger_w45)
-        self.logger.InsertColumn(2, 'Tr', width=logger_w65)
-        self.logger.InsertColumn(3, 'Dec', width=logger_w65)
-        self.logger.InsertColumn(4, 'Inc', width=logger_w65)
-        self.logger.InsertColumn(5, 'M', width=logger_w75)
+        self.logger.SetFont(self.logger_font)
+        # columns as wide as the widest value expected in them
+        logger_width = 0
+        for i, (heading, widest) in enumerate([
+                ('i', '000'), ('Step', 'Step'), ('Tr', '0000'),
+                ('Dec', '000.0'), ('Inc', '-00.0'), ('M', '0.00e-00')]):
+            width = self.logger.GetTextExtent(widest)[0] + 20
+            self.logger.InsertColumn(i, heading, width=width)
+            logger_width += width
+        # leave room for the vertical scroll bar
+        logger_width += max(
+            0, wx.SystemSettings.GetMetric(wx.SYS_VSCROLL_X, self)) + 4
+        self.logger.SetMinSize((logger_width, ui_w100))
         self.Bind(wx.EVT_LIST_ITEM_ACTIVATED,
                   self.on_click_listctrl, self.logger)
         self.Bind(wx.EVT_LIST_ITEM_RIGHT_CLICK,
@@ -689,22 +673,19 @@ DESCRIPTION
         #--------------------------------------------------------------------
 
         # Combo-box with a list of specimen
-        self.specimens_box = wx.ComboBox(self.top_panel, wx.ID_ANY, self.s, (ui_w250, ui_h25),
+        self.specimens_box = wx.ComboBox(self.top_panel, wx.ID_ANY, self.s, (ui_w180, -1),
                                          wx.DefaultSize, self.specimens, wx.CB_DROPDOWN | wx.TE_PROCESS_ENTER, name="specimen")
-        self.specimens_box.SetFont(font2)
         self.Bind(wx.EVT_COMBOBOX, self.onSelect_specimen, self.specimens_box)
         self.Bind(wx.EVT_TEXT_ENTER, self.onSelect_specimen,
                   self.specimens_box)
 
         # buttons to move forward and backwards from specimens
         nextbutton = wx.Button(self.top_panel, id=wx.ID_ANY, label='next', size=(
-            ui_w75, ui_h25))  # ,style=wx.BU_EXACTFIT)#, size=(175, 28))
+            ui_w75, -1))  # ,style=wx.BU_EXACTFIT)#, size=(175, 28))
         self.Bind(wx.EVT_BUTTON, self.on_next_button, nextbutton)
-        nextbutton.SetFont(font2)
 
         prevbutton = wx.Button(self.top_panel, id=wx.ID_ANY, label='previous', size=(
-            ui_w75, ui_h25))  # ,style=wx.BU_EXACTFIT)#, size=(175, 28))
-        prevbutton.SetFont(font2)
+            ui_w75, -1))  # ,style=wx.BU_EXACTFIT)#, size=(175, 28))
         self.Bind(wx.EVT_BUTTON, self.on_prev_button, prevbutton)
 
         #--------------------------------------------------------------------
@@ -723,10 +704,10 @@ DESCRIPTION
             self.T_list = []
 
         self.tmin_box = wx.ComboBox(self.top_panel, wx.ID_ANY, size=(
-            ui_w100, ui_h25), choices=self.T_list, style=wx.CB_DROPDOWN | wx.TE_READONLY)
+            ui_w100, -1), choices=self.T_list, style=wx.CB_DROPDOWN | wx.TE_READONLY)
         self.Bind(wx.EVT_COMBOBOX, self.get_new_T_PI_parameters, self.tmin_box)
 
-        self.tmax_box = wx.ComboBox(self.top_panel, -1, size=(ui_w100, ui_h25),
+        self.tmax_box = wx.ComboBox(self.top_panel, -1, size=(ui_w100, -1),
                                     choices=self.T_list, style=wx.CB_DROPDOWN | wx.TE_READONLY)
         self.Bind(wx.EVT_COMBOBOX, self.get_new_T_PI_parameters, self.tmax_box)
 
@@ -736,18 +717,17 @@ DESCRIPTION
 
         # save/delete interpretation buttons
         self.save_interpretation_button = wx.Button(self.top_panel, id=-1, label='save', size=(
-            ui_w75, ui_h25))  # ,style=wx.BU_EXACTFIT)#, size=(175, 28))
-        self.save_interpretation_button.SetFont(font2)
+            ui_w75, -1))  # ,style=wx.BU_EXACTFIT)#, size=(175, 28))
         self.delete_interpretation_button = wx.Button(self.top_panel, id=-1, label='delete', size=(
-            ui_w75, ui_h25))  # ,style=wx.BU_EXACTFIT)#, size=(175, 28))
-        self.delete_interpretation_button.SetFont(font2)
+            ui_w75, -1))  # ,style=wx.BU_EXACTFIT)#, size=(175, 28))
         self.Bind(wx.EVT_BUTTON, self.on_save_interpretation_button,
                   self.save_interpretation_button)
         self.Bind(wx.EVT_BUTTON, self.on_delete_interpretation_button,
                   self.delete_interpretation_button)
 
         self.auto_save = wx.CheckBox(self.top_panel, wx.ID_ANY, 'auto-save')
-        self.auto_save_info = wx.Button(self.top_panel, wx.ID_ANY, "?")
+        self.auto_save_info = wx.Button(
+            self.top_panel, wx.ID_ANY, "?", style=wx.BU_EXACTFIT)
         self.Bind(wx.EVT_BUTTON, self.on_info_click, self.auto_save_info)
         #self.auto_save_text = wx.StaticText(self.top_panel, wx.ID_ANY, label="(saves with 'next')")
 
@@ -757,128 +737,99 @@ DESCRIPTION
         #--------------------------------------------------------------------
 
         self.Blab_window = wx.TextCtrl(
-            self.top_panel, style=wx.TE_CENTER | wx.TE_READONLY, size=(ui_w50, ui_h25))
+            self.top_panel, style=wx.TE_CENTER | wx.TE_READONLY, size=(ui_w50, -1))
         self.Banc_window = wx.TextCtrl(
-            self.top_panel, style=wx.TE_CENTER | wx.TE_READONLY, size=(ui_w50, ui_h25))
+            self.top_panel, style=wx.TE_CENTER | wx.TE_READONLY, size=(ui_w50, -1))
         self.Aniso_factor_window = wx.TextCtrl(
-            self.top_panel, style=wx.TE_CENTER | wx.TE_READONLY, size=(ui_w50, ui_h25))
+            self.top_panel, style=wx.TE_CENTER | wx.TE_READONLY, size=(ui_w50, -1))
         self.NLT_factor_window = wx.TextCtrl(
-            self.top_panel, style=wx.TE_CENTER | wx.TE_READONLY, size=(ui_w50, ui_h25))
+            self.top_panel, style=wx.TE_CENTER | wx.TE_READONLY, size=(ui_w50, -1))
         self.CR_factor_window = wx.TextCtrl(
-            self.top_panel, style=wx.TE_CENTER | wx.TE_READONLY, size=(ui_w50, ui_h25))
+            self.top_panel, style=wx.TE_CENTER | wx.TE_READONLY, size=(ui_w50, -1))
         self.declination_window = wx.TextCtrl(
-            self.top_panel, style=wx.TE_CENTER | wx.TE_READONLY, size=(ui_w50, ui_h25))
+            self.top_panel, style=wx.TE_CENTER | wx.TE_READONLY, size=(ui_w50, -1))
         self.inclination_window = wx.TextCtrl(
-            self.top_panel, style=wx.TE_CENTER | wx.TE_READONLY, size=(ui_w50, ui_h25))
+            self.top_panel, style=wx.TE_CENTER | wx.TE_READONLY, size=(ui_w50, -1))
 
         for stat in ['Blab', 'Banc', 'Aniso_factor', 'NLT_factor', 'CR_factor', 'declination', 'inclination']:
             gui_theme.style_control(
                 getattr(self, "{}_window".format(stat)))
 
         self.Blab_label = wx.StaticText(
-            self.top_panel, label="\nB_lab", style=wx.ALIGN_CENTRE)
-        self.Blab_label.SetFont(font2)
+            self.top_panel, label="B_lab", style=wx.ALIGN_CENTRE)
         self.Banc_label = wx.StaticText(
-            self.top_panel, label="\nB_anc", style=wx.ALIGN_CENTRE)
-        self.Banc_label.SetFont(font2)
+            self.top_panel, label="B_anc", style=wx.ALIGN_CENTRE)
         self.aniso_corr_label = wx.StaticText(
             self.top_panel, label="Aniso\ncorr", style=wx.ALIGN_CENTRE)
-        self.aniso_corr_label.SetFont(font2)
         self.nlt_corr_label = wx.StaticText(
             self.top_panel, label="NLT\ncorr", style=wx.ALIGN_CENTRE)
-        self.nlt_corr_label.SetFont(font2)
         self.cr_corr_label = wx.StaticText(
             self.top_panel, label="CR\ncorr", style=wx.ALIGN_CENTRE)
-        self.cr_corr_label.SetFont(font2)
         self.dec_label = wx.StaticText(
-            self.top_panel, label="\nDec", style=wx.ALIGN_CENTRE)
-        self.dec_label.SetFont(font2)
+            self.top_panel, label="Dec", style=wx.ALIGN_CENTRE)
         self.inc_label = wx.StaticText(
-            self.top_panel, label="\nInc", style=wx.ALIGN_CENTRE)
-        self.inc_label.SetFont(font2)
+            self.top_panel, label="Inc", style=wx.ALIGN_CENTRE)
 
         # handle Specimen Results Sizer
         sizer_specimen_results = wx.StaticBoxSizer(wx.StaticBox(
             self.top_panel, wx.ID_ANY, "specimen results"), wx.HORIZONTAL)
-        specimen_stat_window = wx.GridSizer(2, 7, h_space, v_space)
-        specimen_stat_window.AddMany([(self.Blab_label, 1, wx.ALIGN_BOTTOM),
-                                      ((self.Banc_label), 1, wx.ALIGN_BOTTOM),
-                                      ((self.aniso_corr_label), 1, wx.ALIGN_BOTTOM),
-                                      ((self.nlt_corr_label), 1, wx.ALIGN_BOTTOM),
-                                      ((self.cr_corr_label), 1, wx.ALIGN_BOTTOM),
-                                      ((self.dec_label), 1,
-                                       wx.TE_CENTER | wx.ALIGN_BOTTOM),
-                                      ((self.inc_label), 1, wx.ALIGN_BOTTOM),
-                                      (self.Blab_window, 1, wx.EXPAND),
-                                      (self.Banc_window, 1, wx.EXPAND),
-                                      (self.Aniso_factor_window, 1, wx.EXPAND),
-                                      (self.NLT_factor_window, 1, wx.EXPAND),
-                                      (self.CR_factor_window, 1, wx.EXPAND),
-                                      (self.declination_window, 1, wx.EXPAND),
-                                      (self.inclination_window, 1, wx.EXPAND)])
+        specimen_stat_window = self.labelled_boxes_sizer(
+            [(self.Blab_label, self.Blab_window),
+             (self.Banc_label, self.Banc_window),
+             (self.aniso_corr_label, self.Aniso_factor_window),
+             (self.nlt_corr_label, self.NLT_factor_window),
+             (self.cr_corr_label, self.CR_factor_window),
+             (self.dec_label, self.declination_window),
+             (self.inc_label, self.inclination_window)], h_space, v_space)
         sizer_specimen_results.Add(
-            specimen_stat_window, 1, wx.EXPAND | wx.ALIGN_LEFT, 0)
+            specimen_stat_window, 1, wx.EXPAND | wx.ALL, h_space)
 
         #--------------------------------------------------------------------
         # Sample interpretation window
         #--------------------------------------------------------------------
 
         for key in ["sample_int_n", "sample_int_uT", "sample_int_sigma", "sample_int_sigma_perc"]:
-            command = "self.%s_window=wx.TextCtrl(self.top_panel,style=wx.TE_CENTER|wx.TE_READONLY,size=(%d,%d))" % (key, ui_w50, ui_h25)
+            command = "self.%s_window=wx.TextCtrl(self.top_panel,style=wx.TE_CENTER|wx.TE_READONLY,size=(%d,%d))" % (key, ui_w50, -1)
             exec(command)
             gui_theme.style_control(
                 getattr(self, "{}_window".format(key)))
 
         sample_mean_label = wx.StaticText(
             self.top_panel, label="\nmean", style=wx.TE_CENTER)
-        sample_mean_label.SetFont(font2)
         sample_N_label = wx.StaticText(
-            self.top_panel, label="\nN ", style=wx.TE_CENTER)
-        sample_N_label.SetFont(font2)
+            self.top_panel, label="\nN", style=wx.TE_CENTER)
         sample_std_label = wx.StaticText(
             self.top_panel, label="\nstd uT", style=wx.TE_CENTER)
-        sample_std_label.SetFont(font2)
         sample_std_per_label = wx.StaticText(
             self.top_panel, label="\nstd %", style=wx.TE_CENTER)
-        sample_std_per_label.SetFont(font2)
 
         # handle samples/sites results sizers
         sizer_sample_results = wx.StaticBoxSizer(wx.StaticBox(
             self.top_panel, wx.ID_ANY, "sample/site results"), wx.HORIZONTAL)
-        sample_stat_window = wx.GridSizer(2, 4, h_space, v_space)
-        sample_stat_window.AddMany([(sample_mean_label, 1, wx.ALIGN_BOTTOM),
-                                    (sample_N_label, 1, wx.ALIGN_BOTTOM),
-                                    (sample_std_label, 1, wx.ALIGN_BOTTOM),
-                                    (sample_std_per_label, 1, wx.ALIGN_BOTTOM),
-                                    (self.sample_int_uT_window, 1, wx.EXPAND),
-                                    (self.sample_int_n_window, 1, wx.EXPAND),
-                                    (self.sample_int_sigma_window, 1, wx.EXPAND),
-                                    (self.sample_int_sigma_perc_window, 1, wx.EXPAND)])
+        sample_stat_window = self.labelled_boxes_sizer(
+            [(sample_mean_label, self.sample_int_uT_window),
+             (sample_N_label, self.sample_int_n_window),
+             (sample_std_label, self.sample_int_sigma_window),
+             (sample_std_per_label, self.sample_int_sigma_perc_window)],
+            h_space, v_space)
         sizer_sample_results.Add(
-            sample_stat_window, 1, wx.EXPAND | wx.ALIGN_LEFT, 0)
+            sample_stat_window, 1, wx.EXPAND | wx.ALL, h_space)
 
         #--------------------------------------------------------------------
 
-        label_0 = wx.StaticText(
-            self.bottom_panel, label="                    ", style=wx.ALIGN_CENTER, size=(180, 25))
-        label_1 = wx.StaticText(
-            self.bottom_panel, label="Acceptance criteria:", style=wx.ALIGN_CENTER, size=(180, 25))
-        label_2 = wx.StaticText(
-            self.bottom_panel, label="Specimen statistics:", style=wx.ALIGN_CENTER, size=(180, 25))
+        label_1 = wx.StaticText(self.bottom_panel, label="Acceptance criteria:")
+        label_2 = wx.StaticText(self.bottom_panel, label="Specimen statistics:")
 
         for statistic in self.preferences['show_statistics_on_gui']:
             self.stat_windows[statistic] = wx.TextCtrl(
-                self.bottom_panel, style=wx.TE_CENTER | wx.TE_READONLY, size=(ui_w50, ui_h25))
+                self.bottom_panel, style=wx.TE_CENTER | wx.TE_READONLY, size=(ui_w50, -1))
             gui_theme.style_control(self.stat_windows[statistic])
-            self.stat_windows[statistic].SetFont(font2)
             self.threshold_windows[statistic] = wx.TextCtrl(
-                self.bottom_panel, style=wx.TE_CENTER | wx.TE_READONLY, size=(ui_w50, ui_h25))
-            self.threshold_windows[statistic].SetFont(font2)
+                self.bottom_panel, style=wx.TE_CENTER | wx.TE_READONLY, size=(ui_w50, -1))
             gui_theme.style_control(self.threshold_windows[statistic])
             label = statistic.replace("specimen_", "").replace("int_", "")
             self.stat_labels[statistic] = wx.StaticText(
                 self.bottom_panel, label=label, style=wx.ALIGN_CENTRE_HORIZONTAL | wx.ALIGN_BOTTOM)
-            self.stat_labels[statistic].SetFont(font2)
 
         #-------------------------------------------------------------------
         # Design the panels
@@ -891,8 +842,17 @@ DESCRIPTION
                                   (self.canvas3, 1, wx.EXPAND),
                                   (self.canvas5, 1, wx.EXPAND)])
 
+        # The figures grow and shrink with the window, down to these sizes
+        side = int(round(195 * self.GUI_RESOLUTION))
+        self.canvas1.SetMinSize((2 * side, 2 * side))
+        for canvas in (self.canvas2, self.canvas3, self.canvas4, self.canvas5):
+            canvas.SetMinSize((side, side))
+
+        # The figures keep their aspect ratios, and the panel has their
+        # background, so that the space left around them does not show
+        self.plot_panel.SetBackgroundColour(wx.WHITE)
         sizer_plots_outer = wx.BoxSizer(wx.HORIZONTAL)
-        plot_sizer_flags = wx.SHAPED | wx.ALIGN_CENTER_VERTICAL
+        plot_sizer_flags = wx.SHAPED | wx.ALIGN_CENTER
         sizer_plots_outer.Add(self.canvas1, 1, plot_sizer_flags)
         sizer_plots_outer.Add(sizer_grid_plots, 1, plot_sizer_flags)
 
@@ -905,19 +865,24 @@ DESCRIPTION
         sizer_select_specimen = wx.StaticBoxSizer(wx.StaticBox(
             self.top_panel, wx.ID_ANY, "specimen"), wx.VERTICAL)
         sizer_select_specimen.Add(
-            self.specimens_box, 1, wx.EXPAND | wx.BOTTOM, v_space)
+            self.specimens_box, 0, wx.EXPAND | wx.ALL, h_space)
         sizer_select_specimen.Add(
-            sizer_prev_next_btns, 1, wx.EXPAND | wx.TOP, v_space)
+            sizer_prev_next_btns, 0, wx.EXPAND | wx.ALL, h_space)
 
         #-------------Bounds Sizer----------------------------------------
-        sizer_grid_bounds_btns = wx.GridSizer(2, 3, 2 * h_space, 2 * v_space)
-        sizer_grid_bounds_btns.AddMany([(self.tmin_box, 1, wx.EXPAND),
-                                        (self.save_interpretation_button,
-                                         1, wx.EXPAND), (self.auto_save, 1, wx.EXPAND),
-                                        (self.tmax_box, 1, wx.EXPAND),
-                                        (self.delete_interpretation_button, 1, wx.EXPAND),
-                                        (self.auto_save_info, 1, wx.EXPAND)])
+        sizer_auto_save = wx.BoxSizer(wx.HORIZONTAL)
+        sizer_auto_save.Add(self.auto_save, 0, wx.ALIGN_CENTER_VERTICAL)
+        sizer_auto_save.Add(self.auto_save_info, 0,
+                            wx.ALIGN_CENTER_VERTICAL | wx.LEFT, h_space)
 
+        sizer_grid_bounds_btns = wx.FlexGridSizer(
+            2, 3, 2 * v_space, 2 * h_space)
+        sizer_grid_bounds_btns.AddMany([
+            (self.tmin_box, 0, wx.EXPAND),
+            (self.save_interpretation_button, 0, wx.EXPAND),
+            (sizer_auto_save, 0, wx.ALIGN_CENTER_VERTICAL),
+            (self.tmax_box, 0, wx.EXPAND),
+            (self.delete_interpretation_button, 0, wx.EXPAND)])
 
         if self.s in list(self.Data.keys()) and self.Data[self.s]['T_or_MW'] == "T":
             sizer_select_temp = wx.StaticBoxSizer(wx.StaticBox(
@@ -925,45 +890,37 @@ DESCRIPTION
         else:
             sizer_select_temp = wx.StaticBoxSizer(wx.StaticBox(
                 self.top_panel, wx.ID_ANY, "MW power"), wx.HORIZONTAL)
-        sizer_select_temp.Add(sizer_grid_bounds_btns, 1, wx.EXPAND)
+        sizer_select_temp.Add(
+            sizer_grid_bounds_btns, 0, wx.EXPAND | wx.ALL, h_space)
 
         #-------------Top Bar Outer Sizer------------------------------------
+        # the groups of boxes share the spare width in proportion to their number
         sizer_top_bar = wx.BoxSizer(wx.HORIZONTAL)
-        sizer_top_bar.AddMany([(sizer_select_specimen, 1, wx.EXPAND | wx.ALIGN_LEFT | wx.RIGHT, 2 * h_space),
-                               (sizer_select_temp, 1, wx.EXPAND |
-                                wx.ALIGN_LEFT | wx.RIGHT, 2 * h_space),
-                               (sizer_specimen_results, 2, wx.EXPAND |
-                                wx.ALIGN_LEFT | wx.RIGHT, 2 * h_space),
-                               (sizer_sample_results, 1, wx.EXPAND | wx.ALIGN_LEFT | wx.RIGHT, 0)])
+        sizer_top_bar.AddMany([
+            (sizer_select_specimen, 3, wx.EXPAND | wx.RIGHT, border),
+            (sizer_select_temp, 0, wx.EXPAND | wx.RIGHT, border),
+            (sizer_specimen_results, 7, wx.EXPAND | wx.RIGHT, border),
+            (sizer_sample_results, 4, wx.EXPAND)])
 
         # Bottom Bar Sizer----------------------------------------------------
-        #----------------Criteria Labels Sizer-------------------------------
-        sizer_criteria_labels = wx.BoxSizer(wx.HORIZONTAL)
-        sizer_criteria_labels.Add(label_0, 3, wx.EXPAND | wx.LEFT, 2 * h_space)
-        sizer_criteria_boxes = wx.BoxSizer(wx.HORIZONTAL)
-        sizer_criteria_boxes.Add(label_1, 3, wx.EXPAND | wx.LEFT, 2 * h_space)
-        sizer_stats_boxes = wx.BoxSizer(wx.HORIZONTAL)
-        sizer_stats_boxes.Add(label_2, 3, wx.EXPAND | wx.LEFT, 2 * h_space)
-        for statistic in self.preferences['show_statistics_on_gui']:
-            sizer_criteria_labels.Add(
-                self.stat_labels[statistic], 1, wx.ALIGN_BOTTOM, 0)
-
-        #----------------Acceptance Criteria Boxes---------------------------
-            sizer_criteria_boxes.Add(
-                self.threshold_windows[statistic], 1, wx.EXPAND | wx.LEFT, h_space)
-
-        #----------------Specimen Statistics Boxes---------------------------
-            sizer_stats_boxes.Add(
-                self.stat_windows[statistic], 1, wx.EXPAND | wx.LEFT, h_space)
-
-        #----------------Bottom Outer Sizer----------------------------------
-        sizer_bottom_bar = wx.BoxSizer(wx.VERTICAL)
-        # TRY THIS: DEBUG
-        #sizer_bottom_bar.AddMany([(sizer_criteria_labels, 1, wx.EXPAND | wx.ALIGN_BOTTOM | wx.BOTTOM, v_space),
-        sizer_bottom_bar.AddMany([(sizer_criteria_labels, 1, wx.EXPAND | wx.BOTTOM, v_space),
-                                  (sizer_criteria_boxes, 1, wx.EXPAND |
-                                   wx.BOTTOM | wx.ALIGN_TOP, v_space),
-                                  (sizer_stats_boxes, 1, wx.EXPAND | wx.ALIGN_TOP)])
+        # a row of names, of acceptance criteria and of specimen statistics,
+        # with one column for each statistic
+        statistics = self.preferences['show_statistics_on_gui']
+        sizer_bottom_bar = wx.FlexGridSizer(
+            3, len(statistics) + 1, v_space, h_space)
+        sizer_bottom_bar.AddSpacer(0)
+        for statistic in statistics:
+            sizer_bottom_bar.Add(self.stat_labels[statistic], 0,
+                                 wx.ALIGN_BOTTOM | wx.ALIGN_CENTER_HORIZONTAL)
+        for label, windows in [(label_1, self.threshold_windows),
+                               (label_2, self.stat_windows)]:
+            sizer_bottom_bar.Add(
+                label, 0, wx.ALIGN_CENTER_VERTICAL | wx.ALIGN_RIGHT | wx.RIGHT,
+                border)
+            for statistic in statistics:
+                sizer_bottom_bar.Add(windows[statistic], 0, wx.EXPAND)
+        for i in range(len(statistics)):
+            sizer_bottom_bar.AddGrowableCol(i + 1, 1)
 
         # Logger Sizer--------------------------------------------------------
         sizer_logger = wx.BoxSizer(wx.HORIZONTAL)
@@ -976,19 +933,73 @@ DESCRIPTION
         self.bottom_panel.SetSizerAndFit(sizer_bottom_bar)
 
         # Outer Sizer for Frame-----------------------------------------------
+        # the logger keeps its width, and the plots take all the spare space
         sizer_logger_plots = wx.BoxSizer(wx.HORIZONTAL)
-        sizer_logger_plots.Add(self.side_panel, 1, wx.EXPAND | wx.ALIGN_LEFT)
-        sizer_logger_plots.Add(self.plot_panel, 3, wx.EXPAND | wx.ALIGN_LEFT)
+        sizer_logger_plots.Add(self.side_panel, 0, wx.EXPAND | wx.RIGHT, border)
+        sizer_logger_plots.Add(self.plot_panel, 1, wx.EXPAND)
 
         sizer_outer = wx.BoxSizer(wx.VERTICAL)
-        sizer_outer.AddMany([(self.top_panel, 1, wx.EXPAND | wx.ALIGN_TOP | wx.BOTTOM, v_space_half),
-                             (sizer_logger_plots, 4, wx.EXPAND |
-                      wx.ALIGN_TOP | wx.BOTTOM, v_space_half),
-                             (self.bottom_panel, 1, wx.EXPAND | wx.ALIGN_TOP)])
+        sizer_outer.Add(self.top_panel, 0, wx.EXPAND | wx.ALL, border)
+        sizer_outer.Add(sizer_logger_plots, 1,
+                        wx.EXPAND | wx.LEFT | wx.RIGHT, border)
+        sizer_outer.Add(self.bottom_panel, 0, wx.EXPAND | wx.ALL, border)
 
+        self.match_panel_background()
+        self.Bind(wx.EVT_SYS_COLOUR_CHANGED, self.match_panel_background)
         self.SetSizer(sizer_outer)
-        sizer_outer.Fit(self)
+
+    def match_panel_background(self, event=None):
+        """
+        Give the frame, which shows between the panels, their background.
+        """
+        self.SetBackgroundColour(
+            wx.SystemSettings.GetColour(wx.SYS_COLOUR_BTNFACE))
+        self.Refresh()
+        if event:
+            event.Skip()
+
+    def labelled_boxes_sizer(self, items, h_space, v_space):
+        """
+        Return a sizer with a row of labels centred above a row of text boxes
+        of the same width.
+        @param: items - list of (label, text box)
+        """
+        sizer = wx.FlexGridSizer(2, len(items), v_space, h_space)
+        # columns of equal width, but rows only as high as they need to be
+        sizer.SetFlexibleDirection(wx.VERTICAL)
+        for label, _ in items:
+            sizer.Add(label, 0, wx.ALIGN_BOTTOM | wx.ALIGN_CENTER_HORIZONTAL)
+        for i, (_, box) in enumerate(items):
+            sizer.Add(box, 0, wx.EXPAND)
+            sizer.AddGrowableCol(i, 1)
+        return sizer
+
+    def set_initial_size(self):
+        """
+        Size and centre the window so that all of it is visible on the display
+        where it opens.
+        """
+        index = wx.Display.GetFromWindow(self.parent or self)
+        display = wx.Display(max(0, index))
+        available = display.GetClientArea().GetSize()
+        # Sizes below are of the client area, i.e. without the title bar.  GTK
+        # does not know the height of the title bar until the window is shown.
+        available.DecBy(self.GetSize() - self.GetClientSize())
+        if wx.Platform == '__WXGTK__':
+            available.DecBy(4, 40)
+
+        smallest = self.GetSizer().CalcMin()
+        smallest.DecTo(available)
+        self.SetMinClientSize(smallest)
+
+        size = self.FromDIP(wx.Size(
+            *[int(round(side * self.GUI_RESOLUTION))
+              for side in INITIAL_FRAME_SIZE]))
+        size.IncTo(smallest)
+        size.DecTo(available)
+        self.SetClientSize(size)
         self.Layout()
+        self.Centre()
 
     def on_save_interpretation_button(self, event):
         """
@@ -1155,17 +1166,6 @@ else:
         Add text to measurement data window.
         """
         self.logger.DeleteAllItems()
-        FONT_RATIO = self.GUI_RESOLUTION + (self.GUI_RESOLUTION - 1) * 5
-        if self.GUI_RESOLUTION > 1.1:
-            font1 = wx.Font(11, wx.SWISS, wx.NORMAL,
-                            wx.NORMAL, False, self.font_type)
-        elif self.GUI_RESOLUTION <= 0.9:
-            font1 = wx.Font(8, wx.SWISS, wx.NORMAL,
-                            wx.NORMAL, False, self.font_type)
-        else:
-            font1 = wx.Font(10, wx.SWISS, wx.NORMAL,
-                            wx.NORMAL, False, self.font_type)
-
         # get temperature indecies to display current interp steps in logger
         t1 = self.tmin_box.GetValue()
         t2 = self.tmax_box.GetValue()
@@ -1212,7 +1212,7 @@ else:
             tmin_index = steps_tr.index(int(t1))
             tmax_index = steps_tr.index(int(t2))
 
-        self.logger.SetFont(font1)
+        self.logger.SetFont(self.logger_font)
         for i, rec in enumerate(self.Data[s]['datablock']):
             if "LT-NO" in rec['magic_method_codes']:
                 step = "N"
@@ -2396,7 +2396,7 @@ else:
         self.fig1.clear()
         self.fig1.text(0.01, 0.98, "Arai plot", {
                        'family': self.font_type, 'fontsize': 10, 'style': 'normal', 'va': 'center', 'ha': 'left'})
-        self.araiplot = self.fig1.add_axes([0.1, 0.1, 0.8, 0.8])
+        self.araiplot = self.fig1.add_axes(ARAI_AXES)
         self.draw_figure(self.s)
         self.update_selection()
 
@@ -2430,7 +2430,7 @@ else:
             thellier_gui_dialogs.SaveMyPlot(self.fig5, self.pars, "M_T")
             self.fig5.clear()
             self.mplot = self.fig5.add_axes(
-                [0.2, 0.15, 0.7, 0.7], frameon=True, facecolor='None')
+                SMALL_AXES, frameon=True, facecolor='None')
             self.fig5.text(0.02, 0.96, "M/T", {'family': self.font_type,
                                                'fontsize': 10, 'style': 'normal', 'va': 'center', 'ha': 'left'})
             self.draw_figure(self.s)
@@ -2446,7 +2446,7 @@ else:
         self.fig4.text(0.02, 0.96, "Sample data", {
                        'family': self.font_type, 'fontsize': 10, 'style': 'normal', 'va': 'center', 'ha': 'left'})
         self.sampleplot = self.fig4.add_axes(
-            [0.2, 0.3, 0.7, 0.6], frameon=True, facecolor='None')
+            SAMPLE_AXES, frameon=True, facecolor='None')
         self.draw_figure(self.s)
         self.update_selection()
 
@@ -2457,7 +2457,7 @@ else:
             thellier_gui_dialogs.SaveMyPlot(self.fig5, self.pars, "NLT")
             self.fig5.clear()
             self.mplot = self.fig5.add_axes(
-                [0.2, 0.15, 0.7, 0.7], frameon=True, facecolor='None')
+                SMALL_AXES, frameon=True, facecolor='None')
             self.fig5.text(0.02, 0.96, "Non-linear TRM check", {
                            'family': self.font_type, 'fontsize': 10, 'style': 'normal', 'va': 'center', 'ha': 'left'})
             self.draw_figure(self.s)
@@ -2472,7 +2472,7 @@ else:
             thellier_gui_dialogs.SaveMyPlot(self.fig3, self.pars, "CR")
             self.fig3.clear()
             self.eqplot = self.fig3.add_axes(
-                [0.2, 0.15, 0.7, 0.7], frameon=True, facecolor='None')
+                SMALL_AXES, frameon=True, facecolor='None')
             self.fig3.text(0.02, 0.96, "Cooling rate correction", {
                            'family': self.font_type, 'fontsize': 10, 'style': 'normal', 'va': 'center', 'ha': 'left'})
             self.draw_figure(self.s)
@@ -5739,7 +5739,7 @@ You can combine multiple measurement files into one measurement file using Pmag 
             self.fig3.text(0.02, 0.96, "Cooling rate experiment", {
                            'family': self.font_type, 'fontsize': FONTSIZE, 'style': 'normal', 'va': 'center', 'ha': 'left'})
             self.eqplot = self.fig3.add_axes(
-                [0.2, 0.15, 0.7, 0.7], frameon=True, facecolor='None')
+                SMALL_AXES, frameon=True, facecolor='None')
             if 'cooling_rate_data' in list(self.Data[self.s].keys()) and\
                 'ancient_cooling_rate' in list(self.Data[self.s]['cooling_rate_data'].keys()) and\
                     'lab_cooling_rate' in list(self.Data[self.s]['cooling_rate_data'].keys()):
@@ -5796,7 +5796,7 @@ You can combine multiple measurement files into one measurement file using Pmag 
             self.fig5.text(0.02, 0.96, "M/T", {'family': self.font_type,
                                                'fontsize': FONTSIZE, 'style': 'normal', 'va': 'center', 'ha': 'left'})
             self.mplot = self.fig5.add_axes(
-                [0.2, 0.15, 0.7, 0.7], frameon=True, facecolor='None')
+                SMALL_AXES, frameon=True, facecolor='None')
 
             self.mplot.clear()
             NRMS = self.Data[self.s]['NRMS']
@@ -5858,7 +5858,7 @@ You can combine multiple measurement files into one measurement file using Pmag 
             self.fig5.text(0.02, 0.96, "Non-linear TRM check", {
                            'family': self.font_type, 'fontsize': 10, 'style': 'normal', 'va': 'center', 'ha': 'left'})
             self.mplot = self.fig5.add_axes(
-                [0.2, 0.15, 0.7, 0.7], frameon=True, facecolor='None')
+                SMALL_AXES, frameon=True, facecolor='None')
             # self.mplot.clear()
             self.mplot.scatter(np.array(self.Data[self.s]['NLT_parameters']['B_NLT']) * 1e6, self.Data[self.s]
                                ['NLT_parameters']['M_NLT_norm'], marker='o', facecolor='b', edgecolor='k', s=15, clip_on=False)
