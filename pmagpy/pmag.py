@@ -1548,23 +1548,35 @@ def polarity_flips(directions, reference=None):
     return np.array([angle([d, i], axis)[0] > 90. for d, i in block], dtype=bool)
 
 
-def vgp_polarity(vgp_lat, vgp_lon=None, reference_pole=PRESENT_NORTH_POLE):
+def vgp_polarity(vgp_lat, vgp_lon=None, reference_pole=PRESENT_NORTH_POLE, transitional=None):
     """
-    The polarity of a VGP or pole relative to a reference north pole, as MagIC's
-    dir_polarity records it: 'n' within 55 degrees of the reference pole, 'r'
-    within 55 degrees of its antipode, otherwise 't' (the thresholds of the
-    Demag GUI, which used the present geographic north pole).
+    The polarity of a VGP or pole relative to a reference north pole, in the
+    codes of MagIC's dir_polarity (an optional column): 'n' within 90 degrees
+    of the reference pole and 'r' beyond. There is no agreed definition of a
+    transitional VGP, so 't' is given only with a cutoff in transitional.
 
     Parameters
     ----------
     vgp_lat, vgp_lon : the VGP or pole in degrees; the longitude may be left out
         only when the reference is the present north pole
     reference_pole : (latitude, longitude) of the reference north pole
+    transitional : angle in degrees, more than 0 and less than 90: a VGP farther
+        than this from both the reference pole and its antipode is 't' (the
+        Demag GUI uses 55). Default None: every VGP is 'n' or 'r'
 
     Returns
     -------
-    'n', 'r' or 't'; '' when the VGP is not given
+    'n' or 'r', or 't' when transitional is given; '' when the VGP is not given
+
+    Examples
+    --------
+    >>> pmag.vgp_polarity(20.), pmag.vgp_polarity(-80.)
+    ('n', 'r')
+    >>> pmag.vgp_polarity(20., transitional=55.)
+    't'
     """
+    if transitional is not None and not 0. < float(transitional) < 90.:
+        raise ValueError('transitional must be an angle between 0 and 90 degrees, not {}'.format(transitional))
     if vgp_lat is None or np.isnan(float(vgp_lat)):
         return ''
     ref_lat, ref_lon = float(reference_pole[0]), float(reference_pole[1])
@@ -1573,7 +1585,9 @@ def vgp_polarity(vgp_lat, vgp_lon=None, reference_pole=PRESENT_NORTH_POLE):
             return ''
         vgp_lon = 0.
     distance = angle([float(vgp_lon), float(vgp_lat)], [ref_lon, ref_lat])[0]
-    return 'n' if distance <= 55. else ('r' if distance >= 125. else 't')
+    if transitional is not None and float(transitional) < distance < 180. - float(transitional):
+        return 't'
+    return 'n' if distance <= 90. else 'r'
 
 
 def antipode(dec, inc):

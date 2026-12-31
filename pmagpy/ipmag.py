@@ -12948,7 +12948,8 @@ def location_means_magic(dir_path=".", input_dir_path="", site_file="sites.txt",
         that the mean direction and the pole rest on the same choice. A site
         without a VGP follows the mean of those with one or, when none has
         one, the principal axis of the directions. The share of VGPs inverted
-        is written to pole_reversed_perc.
+        is written to pole_reversed_perc, and the number of sites inverted to
+        the description. No polarity (dir_polarity) is assigned.
     include_bad : bool
         include site means with result_quality "b", default False
     write : bool
@@ -13017,7 +13018,17 @@ def location_means_magic(dir_path=".", input_dir_path="", site_file="sites.txt",
     lab_codes = {key: _mean_codes([':'.join(c) for c in group['codes']]) for key, group in frame.groupby(by, sort=False)}
     means['method_codes'] = [':'.join(lab_codes[(m['location'], m['dir_comp_name'], m['dir_tilt_correction'])]
                                       + [m['method_codes']]) for _, m in means.iterrows()]
-    means['description'] = ['{} component'.format(c) if c else '' for c in means['dir_comp_name']]
+    # the sites inverted are said in the description: a location of one site has no pole_reversed_perc
+    n_lines = {key: int((~pmag.lone_plane_means(group)).sum()) for key, group in frame.groupby(by, sort=False)}
+    descriptions = []
+    for _, m in means.iterrows():
+        texts = ['{} component'.format(m['dir_comp_name'])] if m['dir_comp_name'] else []
+        n_sites = n_lines[(m['location'], m['dir_comp_name'], m['dir_tilt_correction'])]
+        inverted = int(round(m['dir_reversed_perc'] * n_sites / 100.))
+        if inverted:
+            texts.append('{} of {} site(s) inverted to a common polarity'.format(inverted, n_sites))
+        descriptions.append('; '.join(texts))
+    means['description'] = descriptions
     means['pole_comp_name'] = means['dir_comp_name']
     means = _mean_rows(means, ('dir_dec', 'dir_inc', 'dir_alpha95', 'dir_k', 'pole_lat', 'pole_lon',
                                'pole_alpha95', 'pole_k', 'pole_reversed_perc', 'paleolat'), ('dir_r', 'pole_r'),
