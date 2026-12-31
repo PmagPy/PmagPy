@@ -7396,8 +7396,8 @@ _CURIE_CHI_METHOD_CAVEATS = {
 
 _CURIE_METHOD_NOTES = {
     "inflection": (
-        "inflection point (minimum of dy/dT); for in-field M(T) this is the "
-        "Curie temperature (Fabian et al., 2013)"
+        "inflection point (minimum of dM/dT or dχ/dT); for in-field M(T) "
+        "this is the Curie temperature (Fabian et al., 2013)"
     ),
     "max_curvature": (
         "maximum of d2y/dT2 (Ade-Hall et al., 1965; legacy ipmag.curie); "
@@ -7884,6 +7884,7 @@ def plot_curie_estimates(
 
     data_type = _resolve_thermomag_data_type(data_type, magnetic_column)
     is_susceptibility = data_type == "susceptibility"
+    derivative_label = "dχ/dT" if is_susceptibility else "dM/dT"
     if methods is None:
         if is_susceptibility:
             methods = ("inflection", "max_curvature", "inverse_susceptibility")
@@ -8001,7 +8002,7 @@ def plot_curie_estimates(
                 ax_deriv.plot(d["T"], d["dy_dT"],
                               color=style["line_color"],
                               linestyle=style["linestyle"], linewidth=1.2,
-                              label=f"dy/dT ({branch})")
+                              label=f"{derivative_label} ({branch})")
                 if "inflection" in methods and np.isfinite(r["inflection_temp"]):
                     ax_deriv.axvline(r["inflection_temp"],
                                      color=_CURIE_METHOD_COLORS["inflection"],
@@ -8043,7 +8044,7 @@ def plot_curie_estimates(
     ax_main.set_ylabel(y_label)
     ax_main.legend(fontsize=8, loc=legend_loc)
     if ax_deriv is not None:
-        ax_deriv.set_ylabel("dy/dT")
+        ax_deriv.set_ylabel(derivative_label)
         ax_deriv.legend(fontsize=8, loc="lower left")
     if ax_inv is not None and ax_inv.has_data():
         ax_inv.set_ylabel("1/χ")
@@ -8599,7 +8600,15 @@ def process_backfield_data(experiment, field='treat_dc_field', magnetization='ma
     smooth_mode : str
         The smoothing mode to be used, either 'lowess' or 'spline'
     smooth_frac : float
-        Fraction of the data to be used for LOWESS smoothing, value must be between 0 and 1
+        Strength of the smoothing, between 0 (none) and 1. For 'lowess' it
+        is the fraction of the data in each local fit. For 'spline' it is the
+        rms departure of the smoothed curve from the data, as a fraction of
+        the standard deviation of the curve, whatever the unit of the
+        magnetization: 0.005 is a departure of 0.5%. A spline value near the
+        noise level of the data is a good start; above about 0.05 the
+        smoothed curve loses the shape of the coercivity spectrum. The
+        departure stops growing once the spline is reduced to a single cubic,
+        and larger values then change nothing
     drop_first : bool
         Whether to drop the first data point or not
         in some cases you may want to drop the first data point to avoid negative log values.
@@ -8638,8 +8647,9 @@ def process_backfield_data(experiment, field='treat_dc_field', magnetization='ma
         y_std = np.std(y)
         y_scaled = (y - y_mean) / y_std
 
-        # Map it to actual s value
-        s = smooth_frac * len(x) * y_mean
+        # UnivariateSpline's s bounds the sum of the squared residuals of the
+        # standardized data, so it must not carry the unit of the magnetization
+        s = smooth_frac**2 * len(x)
 
         spl = UnivariateSpline(x, y_scaled, s=s)
         experiment['smoothed_magn_mass_shift'] = spl(x) * y_std + y_mean

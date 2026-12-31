@@ -1,5 +1,5 @@
 {
-	"updated_day": "2026:10:22",
+	"updated_day": "2026:11:20",
 	"published_day": "2017:09:29",
 	"data_model_version": "3.0",
 	"criteria_map": {
@@ -2079,29 +2079,100 @@
 						"http://dx.doi.org/10.1016/0040-1951(90)90116-P"
 					],
 					"description": "Van der Voo Quality Level, Number of criteria passed",
+					"examples": [
+						"5",
+						"7"
+					],
 					"validations": [
-						"min(1)",
+						"min(0)",
 						"max(7)"
+					]
+				},
+				"pole_vv_q_criteria": {
+					"label": "Van der Voo Q Criteria",
+					"group": "Pole",
+					"position": 78,
+					"type": "String",
+					"urls": [
+						"http://dx.doi.org/10.1016/0040-1951(90)90116-P"
+					],
+					"description": "Van der Voo Quality Level, List of criteria passed",
+					"notes": "Van der Voo (1990) reliability criteria for paleomagnetic poles; a poles Q factor is the number of criteria it meets (0-7). 1. Well-determined rock age, with the magnetization presumed to be the same age: the age should be known to within ±4% and to within half a geologic period (for Phanerozoic rocks). 2. Enough samples and good precision: N > 24 samples, Fisher precision parameter k ≥ 10, and α95 ≤ 16°. 3. Adequate demagnetization: stepwise demagnetization must be shown, including vector subtraction or principal component analysis of the components. 4. Field tests that constrain the age of magnetization, such as fold, conglomerate and baked-contact tests. 5. Structural control and tectonic coherence: the sampled unit has to be tied tectonically to the craton or block the pole is meant to represent, and tilt and rotation corrections must be well constrained. 6. Presence of reversals: antipodal normal and reversed polarities show that secular variation has been averaged out and that overprints have been removed. 7. No resemblance to younger poles: the pole should not plot near poles more than a period younger, which would suggest a remagnetization.",
+					"examples": [
+						"1111101",
+						"0101101"
 					]
 				},
 				"pole_bc_q": {
 					"label": "Besse and Courtillot Q",
 					"group": "Pole",
-					"position": 78,
+					"position": 79,
 					"type": "Integer",
 					"urls": [
 						"http://dx.doi.org/10.1029/2000JB000050"
 					],
 					"description": "Besse and Courtillot Quality Level, Number of criteria passed",
+					"examples": [
+						"3",
+						"5"
+					],
 					"validations": [
-						"min(1)",
+						"min(0)",
 						"max(5)"
+					]
+				},
+				"pole_bc_q_criteria": {
+					"label": "Besse and Courtillot Q Criteria",
+					"group": "Pole",
+					"position": 80,
+					"type": "String",
+					"urls": [
+						"http://dx.doi.org/10.1029/2000JB000050"
+					],
+					"description": "Besse and Courtillot Quality Level, List of criteria passed",
+					"notes": "The criteria are the following: (1) at least 6 sites and 36 samples per study; (2) a 95% confidence interval less than 10° in the Cenozoic and 15° in the Mesozoic; (3) evidence for successful alternating field and/or thermal demagnetization (i.e., Demagnetization Code equal to or larger than 2 in the McElhinny and Lock [1995] terminology); (4) dating uncertainties less than 15 Myr; and (5) absence of remagnetization ensured by the fact that differences between magnetization and stratigraphic ages should be less than 5 Myr and by rejecting poles with a negative fold test or negative reversal test.",
+					"examples": [
+						"11111",
+						"11001"
+					]
+				},
+				"pole_meert_r": {
+					"label": "Meert R",
+					"group": "Pole",
+					"position": 81,
+					"type": "Integer",
+					"urls": [
+						"https://doi.org/10.1016/j.tecto.2020.228549"
+					],
+					"description": "Meert Reliablity index, Number of criteria passed",
+					"examples": [
+						"6",
+						"7"
+					],
+					"validations": [
+						"min(0)",
+						"max(7)"
+					]
+				},
+				"pole_meert_r_criteria": {
+					"label": "Meert R Criteria",
+					"group": "Pole",
+					"position": 82,
+					"type": "String",
+					"urls": [
+						"https://doi.org/10.1016/j.tecto.2020.228549"
+					],
+					"description": "Meert Reliablity index, List of criteria passed",
+					"notes": "R-criteria (revision of Van der Voo 1990); a pole's R value is the number of criteria it meets (0-7). R1. Well-determined rock age and a presumption that the magnetization is the same age. R2. Statistical requirements and modern demagnetization: N ≥ 8 sites, n ≥ 25 samples, 10 ≤ K ≤ 70, and A95 within the acceptable range for N (Deenen et al., 2011 envelope), with components separated by modern demagnetization techniques. R3. Identification of the magnetic carriers (rock magnetism and/or microscopy). R4. Field tests that constrain the age of magnetization (fold, conglomerate, baked contact, etc.). R5. Structural control and tectonic coherence with the craton or block involved. R6. Presence of reversals. R7. No resemblance to younger poles by more than a period, unless there is field evidence for an older magnetization (i.e., no suspicion of remagnetization).",
+					"examples": [
+						"1101101",
+						"1111111"
 					]
 				},
 				"pole_flattening": {
 					"label": "Flattening Ratio",
 					"group": "Pole",
-					"position": 79,
+					"position": 83,
 					"type": "Number",
 					"unit": "Dimensionless",
 					"description": "Flattening ratio. No flattening = 1.0",
@@ -2116,7 +2187,7 @@
 				"pole_flat_low": {
 					"label": "Flattening Ratio Low",
 					"group": "Pole",
-					"position": 80,
+					"position": 84,
 					"type": "Number",
 					"unit": "Dimensionless",
 					"description": "Flattening ratio, Lower bound",
@@ -2129,7 +2200,7 @@
 				"pole_flat_high": {
 					"label": "Flattening Ratio High",
 					"group": "Pole",
-					"position": 81,
+					"position": 85,
 					"type": "Number",
 					"unit": "Dimensionless",
 					"description": "Flattening ratio, Upper bound",
@@ -2142,7 +2213,7 @@
 				"paleolat": {
 					"label": "Paleolatitude",
 					"group": "Paleoposition",
-					"position": 82,
+					"position": 86,
 					"type": "Number",
 					"unit": "Degrees",
 					"description": "Paleolatitude",
@@ -2160,7 +2231,7 @@
 				"paleolat_sigma": {
 					"label": "Paleolatitude Sigma",
 					"group": "Paleoposition",
-					"position": 83,
+					"position": 87,
 					"type": "Number",
 					"unit": "Degrees",
 					"description": "Paleolatitude, Uncertainty",
@@ -2179,7 +2250,7 @@
 				"paleolon": {
 					"label": "Paleolongitude",
 					"group": "Paleoposition",
-					"position": 84,
+					"position": 88,
 					"type": "Number",
 					"unit": "Degrees",
 					"description": "Paleolongitude",
@@ -2197,7 +2268,7 @@
 				"paleolon_sigma": {
 					"label": "Paleolongitude Sigma",
 					"group": "Paleoposition",
-					"position": 85,
+					"position": 89,
 					"type": "Number",
 					"unit": "Degrees",
 					"description": "Paleolongitude, Uncertainty",
@@ -2216,7 +2287,7 @@
 				"paleopole_n_sites": {
 					"label": "Paleopole N Sites",
 					"group": "Paleoposition",
-					"position": 86,
+					"position": 90,
 					"type": "Integer",
 					"description": "Number of sites included in paleopole calculations",
 					"validations": [
@@ -2226,7 +2297,7 @@
 				"pdm": {
 					"label": "PDM",
 					"group": "PDM",
-					"position": 87,
+					"position": 91,
 					"type": "Number",
 					"unit": "Am^2",
 					"description": "Paleomagnetic dipole moment, Average of site VDMs",
@@ -2240,7 +2311,7 @@
 				"pdm_sigma": {
 					"label": "PDM Sigma",
 					"group": "PDM",
-					"position": 88,
+					"position": 92,
 					"type": "Number",
 					"unit": "Am^2",
 					"description": "Paleomagnetic dipole moment, Uncertainty",
@@ -2258,7 +2329,7 @@
 				"pdm_n_sites": {
 					"label": "PDM N Sites",
 					"group": "PDM",
-					"position": 89,
+					"position": 93,
 					"type": "Integer",
 					"description": "Number of sites included in PDM calculations",
 					"validations": [
@@ -2274,7 +2345,7 @@
 				"padm": {
 					"label": "PADM",
 					"group": "PADM",
-					"position": 90,
+					"position": 94,
 					"type": "Number",
 					"unit": "Am^2",
 					"description": "Paleomagnetic axial dipole moment, Average of site VADMs",
@@ -2288,7 +2359,7 @@
 				"padm_sigma": {
 					"label": "PADM Sigma",
 					"group": "PADM",
-					"position": 91,
+					"position": 95,
 					"type": "Number",
 					"unit": "Am^2",
 					"description": "Paleomagnetic axial dipole moment, Uncertainty",
@@ -2306,7 +2377,7 @@
 				"padm_n_sites": {
 					"label": "PADM N Sites",
 					"group": "PADM",
-					"position": 92,
+					"position": 96,
 					"type": "Integer",
 					"description": "Number of sites included in PADM calculations",
 					"validations": [
@@ -2322,7 +2393,7 @@
 				"int_abs": {
 					"label": "Absolute Paleointensity",
 					"group": "Paleointensity",
-					"position": 93,
+					"position": 97,
 					"type": "Number",
 					"unit": "T",
 					"description": "Absolute field strength",
@@ -2342,7 +2413,7 @@
 				"int_abs_sigma": {
 					"label": "Absolute Paleointensity Sigma",
 					"group": "Paleointensity",
-					"position": 94,
+					"position": 98,
 					"type": "Number",
 					"unit": "T",
 					"description": "Absolute field strength, Uncertainty",
@@ -2361,7 +2432,7 @@
 				"int_abs_sigma_perc": {
 					"label": "Absolute Paleointensity Sigma %",
 					"group": "Paleointensity",
-					"position": 95,
+					"position": 99,
 					"type": "Number",
 					"unit": "%",
 					"description": "Absolute field strength, Uncertainty in percent",
@@ -2380,7 +2451,7 @@
 				"int_n_sites": {
 					"label": "Paleointensity N Sites",
 					"group": "Paleointensity",
-					"position": 96,
+					"position": 100,
 					"type": "Integer",
 					"description": "Number of sites included in intensity calculations",
 					"validations": [
@@ -2396,7 +2467,7 @@
 				"int_n_samples": {
 					"label": "Paleointensity N Samples",
 					"group": "Paleointensity",
-					"position": 97,
+					"position": 101,
 					"type": "Integer",
 					"description": "Number of samples included in intensity calculations",
 					"validations": [
@@ -2412,7 +2483,7 @@
 				"int_n_specimens": {
 					"label": "Paleointensity N Specimens",
 					"group": "Paleointensity",
-					"position": 98,
+					"position": 102,
 					"type": "Integer",
 					"description": "Number of specimens included in intensity calculations",
 					"validations": [
@@ -2422,7 +2493,7 @@
 				"description": {
 					"label": "Description",
 					"group": "Metadata",
-					"position": 99,
+					"position": 103,
 					"type": "String",
 					"description": "Location and result description and comments",
 					"previous_columns": [
@@ -2439,7 +2510,7 @@
 				"rock_magnetic_test": {
 					"label": "Rock Magnetic Test",
 					"group": "Metadata",
-					"position": 100,
+					"position": 104,
 					"type": "String",
 					"unit": "Flag",
 					"description": "Classification and result of the various rock magnetic tests",
@@ -2456,7 +2527,7 @@
 				"rotation_sequence": {
 					"label": "Sequence of Rotations",
 					"group": "Metadata",
-					"position": 101,
+					"position": 105,
 					"type": "Matrix",
 					"description": "M by N matrix with M sequential rotations and the length of each row defined by the first element: the rotation type",
 					"examples": [
@@ -2491,7 +2562,7 @@
 				"criteria": {
 					"label": "Criteria Names",
 					"group": "Metadata",
-					"position": 102,
+					"position": 106,
 					"type": "List",
 					"description": "Colon-delimited list of criteria names",
 					"examples": [
@@ -2511,7 +2582,7 @@
 				"software_packages": {
 					"label": "Software Packages",
 					"group": "Metadata",
-					"position": 103,
+					"position": 107,
 					"type": "List",
 					"description": "Colon-delimited list of software used for data reduction",
 					"examples": [
@@ -2528,7 +2599,7 @@
 				"external_database_ids": {
 					"label": "External Database IDs",
 					"group": "Metadata",
-					"position": 104,
+					"position": 108,
 					"type": "Dictionary",
 					"description": "Dictionary of external databases and IDs where data are used",
 					"examples": [
@@ -2553,7 +2624,7 @@
 				"pis": {
 					"label": "Principal Investigator Names",
 					"group": "Metadata",
-					"position": 105,
+					"position": 109,
 					"type": "List",
 					"description": "Colon-delimited list of EarthRef handles or ORCIDs or names and emails for principal investigators who organized the expedition",
 					"examples": [
@@ -2572,7 +2643,7 @@
 				"scientists": {
 					"label": "Research Scientist Names",
 					"group": "Metadata",
-					"position": 106,
+					"position": 110,
 					"type": "List",
 					"description": "Colon-delimited list of EarthRef handles or ORCIDs or names and emails for scientists who described the location",
 					"examples": [
@@ -2595,7 +2666,7 @@
 				"analysts": {
 					"label": "Analyst Names",
 					"group": "Metadata",
-					"position": 107,
+					"position": 111,
 					"type": "List",
 					"description": "Colon-delimited list of EarthRef handles or ORCIDs or names and emails for analysts",
 					"examples": [
