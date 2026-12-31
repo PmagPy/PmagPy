@@ -2395,9 +2395,11 @@ def plot_di(dec=None, inc=None, di_block=None, color='k', marker='o', markersize
         dec : declination being plotted
         inc : inclination being plotted
         di_block: a nested list of [dec,inc,1.0] (di_block can be provided instead of dec, inc in which case it will be used)
-        color : the default color is black. Other colors can be chosen (e.g. 'r')
+        color : the default color is black. Other colors can be chosen (e.g. 'r').
+            A list gives the color of each direction.
         marker : the default marker is a circle ('o')
-        markersize : default size is 20
+        markersize : default size is 20. A list or array gives the size of each
+            direction (in points squared, as in plt.scatter).
         legend : the default is no legend ('no'). Putting 'yes' will plot a legend.
         label : the default label is blank ('')
         connect_points : option to connect points in order of plotting, default is False
@@ -2421,6 +2423,8 @@ def plot_di(dec=None, inc=None, di_block=None, color='k', marker='o', markersize
     Y_up = []
     color_down = []
     color_up = []
+    size_down = []
+    size_up = []
 
     if di_block is not None:
         di_lists = unpack_di_block(di_block)
@@ -2431,6 +2435,7 @@ def plot_di(dec=None, inc=None, di_block=None, color='k', marker='o', markersize
     if np.ndim(dec) == 0:
         # scalar dec/inc values
         XY = pmag.dimap(dec, inc)
+        size_down = size_up = markersize
         if inc >= 0:
             X_down.append(XY[0])
             Y_down.append(XY[1])
@@ -2440,11 +2445,15 @@ def plot_di(dec=None, inc=None, di_block=None, color='k', marker='o', markersize
             Y_up.append(XY[1])
             color_up.append(color)
     else:
+        if np.size(markersize) not in (1, len(dec)):
+            raise ValueError(f'markersize has {np.size(markersize)} values for {len(dec)} directions')
+        sizes = np.broadcast_to(markersize, len(dec))
         for n in range(len(dec)):
             XY = pmag.dimap(dec[n], inc[n])
             if inc[n] >= 0:
                 X_down.append(XY[0])
                 Y_down.append(XY[1])
+                size_down.append(sizes[n])
                 if isinstance(color, list):
                     color_down.append(color[n])
                 else:
@@ -2452,6 +2461,7 @@ def plot_di(dec=None, inc=None, di_block=None, color='k', marker='o', markersize
             else:
                 X_up.append(XY[0])
                 Y_up.append(XY[1])
+                size_up.append(sizes[n])
                 if isinstance(color, list):
                     color_up.append(color[n])
                 else:
@@ -2461,12 +2471,12 @@ def plot_di(dec=None, inc=None, di_block=None, color='k', marker='o', markersize
         if connect_points:
             ax.plot(X_up, Y_up, ls = '-', linewidth=lw, color =lc, alpha = la, zorder=1)
         ax.scatter(X_up, Y_up, facecolors='none', edgecolors=color_up,
-                   s=markersize, marker=marker, label=label,alpha=alpha, zorder=zorder)
+                   s=size_up, marker=marker, label=label,alpha=alpha, zorder=zorder)
     if len(X_down) > 0:
         if connect_points:
             ax.plot(X_down, Y_down, ls = '-', linewidth=lw, color =lc, alpha = la, zorder=1)
         ax.scatter(X_down, Y_down, facecolors=color_down, edgecolors=edge,
-                   s=markersize, marker=marker, label=label,alpha=alpha, zorder=zorder)
+                   s=size_down, marker=marker, label=label,alpha=alpha, zorder=zorder)
     if legend == 'yes':
         ax.legend(loc=2)
     if use_current_axis:

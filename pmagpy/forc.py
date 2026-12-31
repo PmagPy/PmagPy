@@ -2879,7 +2879,27 @@ def plot_forc_curves_hysteresis(
     max_curves: Optional[int] = None,
     randomize: bool = False,
     seed: int = 0,
-) -> None:
+    show_plot: bool = True,
+    return_figure: bool = False,
+):
+    """Plot measured FORCs as magnetization against applied field.
+
+    Args:
+        forcs: FORC segments.
+        title: Axes title.
+        figsize, dpi: Figure geometry.
+        lw, alpha: Line width and opacity of the curves.
+        add_origin_axes: Draw the H = 0 and M = 0 axes.
+        plot_fraction: Fraction of the curves to draw.
+        max_curves: Largest number of curves to draw.
+        randomize: Choose the curves at random (with ``seed``) rather than
+            evenly spaced.
+        show_plot: Call ``plt.show()``.
+        return_figure: Return the figure and its axes.
+
+    Returns:
+        ``(fig, ax)`` when ``return_figure`` is set, otherwise None.
+    """
     if not forcs:
         raise ValueError("No FORC segments provided.")
 
@@ -2921,7 +2941,11 @@ def plot_forc_curves_hysteresis(
     ax.set_ylabel("M (A m$^2$)")
     ax.set_title(title)
     fig.subplots_adjust(left=0.14, right=0.97, bottom=0.14, top=0.88)
-    plt.show()
+    if show_plot:
+        plt.show()
+    if return_figure:
+        return fig, ax
+    return None
 
 # ============================================================
 # Phase 2: build grid + LOESS rho
@@ -5847,6 +5871,8 @@ def plot_forc_diagram_ha_hb(
     low_level_color: str = "0.5",
     low_level_alpha: float = 0.8,
     low_level_lw: float = 0.8,
+    show_plot: bool = True,
+    return_figure: bool = False,
 ):
     """Plot the FORC distribution in measurement coordinates (Hb across, Ha up).
 
@@ -5866,6 +5892,12 @@ def plot_forc_diagram_ha_hb(
         color_stretch: ``"linear"`` or ``"sqrt"``; see :func:`forc_color_norm`.
         show_low_level_contours: Add contours at +/- ``low_level_frac`` of
             the colour limit, drawn with the ``low_level_*`` style.
+        show_plot: Call ``plt.show()``.
+        return_figure: Return the figure, axes, colour mesh and colour bar.
+
+    Returns:
+        ``(fig, ax, pm, cbar)`` when ``return_figure`` is set (as in
+        :func:`plot_forc_diagram`), otherwise None.
     """
     cmap = get_forc_cmap(color_scale_version)
     
@@ -5936,7 +5968,11 @@ def plot_forc_diagram_ha_hb(
     cbar.set_label(r"$\rho$")
 
     plt.tight_layout()
-    plt.show()
+    if show_plot:
+        plt.show()
+    if return_figure:
+        return fig, ax, pm, cbar
+    return None
 
 
 def rho_window_vmax(
@@ -7847,10 +7883,13 @@ def plot_bounded_peak_profiles(
         return fig
     return None
 
-def plot_bu_offset_tracking(bundle, title="Tracking Bu offset with coercivity", figsize=(6.8, 4.8), dpi=120):
+def plot_bu_offset_tracking(bundle, title="Tracking Bu offset with coercivity", figsize=(6.8, 4.8), dpi=120,
+                            show_plot=True, return_figure=False):
     """
     Plot local-peak Bu vs Bc in mT.
     Drops the last point, which is often an edge artifact.
+    Calls ``plt.show()`` when ``show_plot`` is set, and returns ``(fig, ax)``
+    when ``return_figure`` is set, otherwise None.
     """
     track = bundle["track"]
 
@@ -7880,7 +7919,11 @@ def plot_bu_offset_tracking(bundle, title="Tracking Bu offset with coercivity", 
     ax.set_ylabel("Bu of local peak rho (mT)")
     ax.set_title(title)
     plt.tight_layout()
-    plt.show()
+    if show_plot:
+        plt.show()
+    if return_figure:
+        return fig, ax
+    return None
 
 # ============================================================
 # Figure Export Utilities (cross-platform)
