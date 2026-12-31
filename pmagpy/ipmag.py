@@ -6765,14 +6765,8 @@ def specimens_results_magic(infile='pmag_specimens.txt', measfile='magic_measure
                 if '100' in PmagSiteRec['site_tilt_correction'] and "DA-DIR-TILT" not in PmagSiteRec['magic_method_codes']:
                     PmagSiteRec['magic_method_codes'] = PmagSiteRec['magic_method_codes'] + ":DA-DIR-TILT"
                 PmagSiteRec['site_polarity'] = ""
-                if avg_by_polarity:  # assign polarity based on angle of pole lat to spin axis - may want to re-think this sometime
-                    angle = pmag.angle([0, 0], [0, (90 - plat)])
-                    if angle <= 55.:
-                        PmagSiteRec["site_polarity"] = 'n'
-                    if angle > 55. and angle < 125.:
-                        PmagSiteRec["site_polarity"] = 't'
-                    if angle >= 125.:
-                        PmagSiteRec["site_polarity"] = 'r'
+                if avg_by_polarity:
+                    PmagSiteRec["site_polarity"] = pmag.vgp_polarity(plat)
                 PmagResults.append(PmagResRec)
     if avg_by_polarity:
         # find the tilt corrected data

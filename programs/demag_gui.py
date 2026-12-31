@@ -6014,7 +6014,6 @@ class Demag_GUI(wx.Frame):
                             PmagSiteRec['method_codes'] = PmagSiteRec['method_codes'] + \
                                 ":DA-DIR-TILT"
                         PmagSiteRec['dir_polarity'] = ""
-# assign polarity based on angle of pole lat to spin axis - may want to re-think this sometime
 
                         if dia.cb_site_mean_VGP.GetValue():
                             dec = float(PmagSiteRec["dir_dec"])
@@ -6057,13 +6056,7 @@ class Demag_GUI(wx.Frame):
                                 PmagSiteRec["vgp_dp"] = '%7.1f ' % (dp) if np.isfinite(dp) else ''
                                 PmagSiteRec["vgp_dm"] = '%7.1f ' % (dm) if np.isfinite(dm) else ''
 
-                                angle = pmag.angle([0, 0], [0, (90-plat)])
-                                if angle <= 55.:
-                                    PmagSiteRec["dir_polarity"] = 'n'
-                                if angle > 55. and angle < 125.:
-                                    PmagSiteRec["dir_polarity"] = 't'
-                                if angle >= 125.:
-                                    PmagSiteRec["dir_polarity"] = 'r'
+                                PmagSiteRec["dir_polarity"] = pmag.vgp_polarity(plat)
 
                         kill = pmag.grade(PmagSiteRec, accept, 'site_dir')
                         if len(kill) > 0:
@@ -6233,13 +6226,7 @@ class Demag_GUI(wx.Frame):
                                     PolRes["pole_alpha95"] = PolRes['dir_alpha95']
                                     PolRes["pole_r"] = PolRes['dir_r']
                                     PolRes["pole_k"] = PolRes['dir_k']
-                                    angle = pmag.angle([0, 0], [0, (90-plat)])
-                                    if angle <= 55.:
-                                        PolRes["dir_polarity"] = 'n'
-                                    if angle > 55. and angle < 125.:
-                                        PolRes["dir_polarity"] = 't'
-                                    if angle >= 125.:
-                                        PolRes["dir_polarity"] = 'r'
+                                    PolRes["dir_polarity"] = pmag.vgp_polarity(plat)
 
                             # fix not duplicating data
                             prev_dat = pmag.get_dictitem(locs_dat.to_dict(
