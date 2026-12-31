@@ -13512,8 +13512,7 @@ def livdb(input_dir_path, output_dir_path=".", meas_out="measurements.txt",
                         ErRec[spec_class_col] = "Not Specified"
 
                         # Sample Dec is the azimuth + 90 and Sample Dip the dip of the core
-                        # (MagIC dip + 90): an assumption, see the docstring; 99/999, and 0/0,
-                        # mean not oriented
+                        # (MagIC dip + 90): an assumption, see the docstring
                         try:
                             sample_dip = float(header_line['Sample Dip'])
                             sample_dec = float(header_line['Sample Dec'])
