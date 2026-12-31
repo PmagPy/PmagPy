@@ -11,6 +11,8 @@ from io import StringIO
 import numpy as np
 from numpy.testing import assert_allclose
 import pytest
+import pandas as pd
+from pathlib import Path
 from scipy.special import roots_legendre
 
 from pmagpy import ipmag, pmag
@@ -244,6 +246,33 @@ class TestCommonMeanBayes:
         s = np.linalg.norm(resultant)
         analytic = 4 * np.pi * np.sinh(s) / s
         assert_allclose(quadrature, analytic, rtol=1e-10)
+
+    def test_differing_precision_published_SH14_example(self):
+        """Matches the differing-precision Heslop and Roberts SH14 example."""
+        repo_root = Path(__file__).resolve().parents[2]
+        data_path = repo_root / 'data_files' / 'common_mean_bayes' / 'SH14.csv'
+        data = pd.read_csv(data_path)
+
+        groups = {
+            group: data.loc[
+                data['Group'] == group,
+                ['Dec [degrees]', 'Inc [degrees]']
+            ].to_numpy()
+            for group in (1, 2, 3)
+        }
+        published = {
+            (1, 2): (21.55, 0.96),
+            (3, 2): (30.11, 0.97),
+            (1, 3): (0.18, 0.15),
+        }
+
+        for (group1, group2), (expected_bf, expected_probability) in published.items():
+            with redirect_stdout(StringIO()):
+                result = ipmag.common_mean_bayes(
+                    groups[group1], groups[group2], precision='differing'
+                )
+            assert_allclose(result[0], expected_bf, rtol=0.10)
+            assert_allclose(result[1], expected_probability, atol=0.03)
 
     def test_precision_selector_rejects_unknown_value(self):
         """The precision selector accepts only common or differing."""
