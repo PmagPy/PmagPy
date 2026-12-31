@@ -18,7 +18,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 from scipy.optimize import fminbound
-from scipy.integrate import quad
+from scipy.integrate import nquad, quad
 import matplotlib.pyplot as plt
 from matplotlib.patches import Polygon
 from matplotlib.pylab import polyfit
@@ -1639,24 +1639,35 @@ def common_mean_watson(Data1, Data2, NumSims=5000, print_result=True, plot=False
     return result, angle[0], critical_angle, classification
 
 
-def common_mean_bayes(Data1, Data2, reversal_test=False):
+def common_mean_bayes(Data1, Data2, reversal_test=False, precision='common'):
     '''    
     Estimate the probability that two Fisher-distributed sets of 
     directions originate from populations with a common mean using
     the Bayesian framework of Heslop and Roberts (2018). This version
-    of the test is the one involving distributions with common precision.
+    supports populations with either common or differing precisions.
     
     Parameters:
         Data1 : a nested list of directional data [dec,inc] (a di_block)
         Data2 : a nested list of directional data [dec,inc] (a di_block)
         reversal_test : whether to flip one populations to its antipode
             (default is False)
+        precision : model to use; 'common' (default) or 'differing'
     
     Returns:
         **BF0** (Bayes factor),  
         **P** (posterior probability of the hypothesis), 
         **support** (category of support based on classification of P)
     '''    
+    precision = str(precision).lower()
+    if precision in ('common', 'common precision', 'equal', 'same'):
+        common_precision = True
+    elif precision in ('differing', 'different', 'differing precision',
+                       'different precision', 'differing precisions',
+                       'different precisions', 'unequal', 'separate'):
+        common_precision = False
+    else:
+        raise ValueError("precision must be 'common' or 'differing'")
+
     X1=pmag.dir2cart(Data1)
     X2=pmag.dir2cart(Data2) 
     
@@ -1694,10 +1705,53 @@ def common_mean_bayes(Data1, Data2, reversal_test=False):
 
         val = np.exp(log_like(k,N1,R1)+log_like(k,N2,R2)+log_prior(k))
 
-        return val        
-    
-    mL1 = quad(integrand1, 0, np.inf, args=(X12))[0] #Bayes factor numerator (Eqn 13)
-    mL2 = quad(integrand2, 0, np.inf, args=(X1,X2))[0] #Bayes factor denominator (Eqn 14)
+        return val
+
+    def safe_exp(log_value):
+        if not np.isfinite(log_value) or log_value < -745:
+            return 0.0
+        if log_value > 700:
+            return np.exp(700)
+        return np.exp(log_value)
+
+    if common_precision:
+        mL1 = quad(integrand1, 0, np.inf, args=(X12))[0] #Bayes factor numerator (Eqn 13)
+        mL2 = quad(integrand2, 0, np.inf, args=(X1,X2))[0] #Bayes factor denominator (Eqn 14)
+    else:
+        resultant1 = np.sum(X1, axis=0)
+        resultant2 = np.sum(X2, axis=0)
+        N1 = np.size(X1, axis=0)
+        N2 = np.size(X2, axis=0)
+
+        def integrand_differing(k1, k2):
+            if k1 <= 0 or k2 <= 0:
+                return 0.0
+
+            common_resultant = k1 * resultant1 + k2 * resultant2
+            s = np.sqrt(np.sum(common_resultant ** 2))
+
+            if s < 1e-6:
+                log_direction_integral = s ** 2 / 6.0
+            else:
+                log_direction_integral = log_sinh(s) - np.log(s)
+
+            log_value = (
+                log_prior(k1)
+                + log_prior(k2)
+                + N1 * (np.log(k1) - np.log(4 * np.pi) - log_sinh(k1))
+                + N2 * (np.log(k2) - np.log(4 * np.pi) - log_sinh(k2))
+                + log_direction_integral
+            )
+            return safe_exp(log_value)
+
+        mL1 = nquad(
+            integrand_differing,
+            [(0, np.inf), (0, np.inf)]
+        )[0]
+        mL2 = (
+            quad(integrand1, 0, np.inf, args=(X1))[0]
+            * quad(integrand1, 0, np.inf, args=(X2))[0]
+        )
     
     BF0=mL1/mL2
     P=BF0/(1.+BF0)

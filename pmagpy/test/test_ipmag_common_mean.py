@@ -10,6 +10,7 @@ from io import StringIO
 
 import numpy as np
 from numpy.testing import assert_allclose
+import pytest
 
 from pmagpy import ipmag, pmag
 
@@ -178,3 +179,30 @@ class TestCommonMeanBayes:
             bayes_fail = ipmag.common_mean_bayes(data3, data4)
         assert bayes_fail[1] < 0.1
         assert 'Different means' in bayes_fail[2]
+
+    def test_differing_precision_options(self):
+        """Differing-precision mode can be selected explicitly."""
+        data1 = ipmag.fishrot(k=40, n=15, dec=45, inc=55, random_seed=17)
+        data2 = ipmag.fishrot(k=42, n=15, dec=46, inc=54, random_seed=18)
+        with redirect_stdout(StringIO()):
+            bayes_pass = ipmag.common_mean_bayes(
+                data1, data2, precision='differing'
+            )
+        assert bayes_pass[1] > 0.25
+
+    def test_differing_precision_rejection(self):
+        """Differing-precision mode rejects clearly different population means."""
+        data1 = ipmag.fishrot(k=20, n=15, dec=120, inc=-30, random_seed=19)
+        data2 = ipmag.fishrot(k=20, n=15, dec=320, inc=30, random_seed=20)
+        with redirect_stdout(StringIO()):
+            result = ipmag.common_mean_bayes(
+                data1, data2, precision='different'
+            )
+        assert result[1] < 0.1
+        assert 'Different means' in result[2]
+
+    def test_precision_selector_rejects_unknown_value(self):
+        """The precision selector accepts only common or differing."""
+        data = ipmag.fishrot(k=20, n=15, dec=120, inc=-30, random_seed=19)
+        with pytest.raises(ValueError, match='precision'):
+            ipmag.common_mean_bayes(data, data, precision='unknown')
