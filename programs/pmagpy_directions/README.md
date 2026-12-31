@@ -329,9 +329,10 @@ reported in one polarity (flip it on the Poles tab).
 `dir_polarity` is written only when asked for (*write dir_polarity*), for
 site VGPs and location poles, against a reference north pole the analyst
 chooses: the present geographic pole, or a pole given by latitude and
-longitude (for an older study, a coeval pole of the plate). Within 55° of
-that pole is 'n', within 55° of its antipode 'r', otherwise 't' (the legacy
-Demag GUI's thresholds, which it applied with the present pole only). A
+longitude (for an older study, a coeval pole of the plate). Within 45° of
+that pole is 'n', within 45° of its antipode 'r', otherwise 't' (the default
+of `pmag.vgp_polarity`; the legacy Demag GUI used 55°, with the present pole
+only). A
 replaced row's `dir_polarity` is not carried to the mean that replaces it.
 The merge policy is stated on the pane: the directional results of the
 specimens, samples, sites and locations the dataset has measurements for

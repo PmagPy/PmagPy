@@ -655,7 +655,7 @@ class TestPolarityControls:
         view = ExportView(Session(copy_study(tmp_path / "s")))
         assert view.polarity_pole() is None and "not written" in view.polarity_note.object
         view.assign_polarity.value = True
-        assert view.polarity_pole() == dc.PRESENT_NORTH_POLE
+        assert view.polarity_pole() == dc.PRESENT_NORTH_POLE and "within 45°" in view.polarity_note.object
         view.polarity_reference.value = "given"
         view.pole_lat.value, view.pole_lon.value = -12.5, 305.0
         assert view.polarity_pole() == (-12.5, 305.0) and "-12.5" in view.polarity_note.object

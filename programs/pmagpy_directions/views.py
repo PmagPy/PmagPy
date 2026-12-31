@@ -15,6 +15,7 @@ import pandas as pd
 import panel as pn
 
 import pmagpy.demag as dc
+from pmagpy import pmag
 from pmagpy_app_magic_tools import magic_project as mp
 from pmagpy.pmagplotlib_interactive import DecayPlot, StepEqualAreaPlot, ZijderveldPlot
 
@@ -2652,8 +2653,9 @@ class ExportView:
         else:
             lat, lon = self.polarity_pole()
             where = "the present geographic north pole" if not given else f"the pole at {lat:g}°, {lon:g}°E"
-            text = (f"site VGPs and location poles within 55° of {where} are written 'n', within 55° of its "
-                    "antipode 'r', otherwise 't'")
+            cutoff = pmag.POLARITY_CUTOFF
+            text = (f"site VGPs and location poles within {cutoff:g}° of {where} are written 'n', within "
+                    f"{cutoff:g}° of its antipode 'r', otherwise 't'")
         self.polarity_note.object = f'<div style="{MUTED_STYLE}">{text}</div>'
 
     # --- MagIC tables ---------------------------------------------------------

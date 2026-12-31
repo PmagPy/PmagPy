@@ -1706,6 +1706,9 @@ def lat_from_pole(ref_loc_lon, ref_loc_lat, pole_plon, pole_plat):
 #: the present geographic north pole, (latitude, longitude): the default reference for polarity
 PRESENT_NORTH_POLE = (90., 0.)
 
+#: the default angle in degrees from the reference pole (or its antipode) beyond which a VGP is transitional
+POLARITY_CUTOFF = 45.
+
 
 def polarity_axis(directions):
     """
@@ -1785,23 +1788,40 @@ def polarity_flips(directions, reference=None):
     return np.array([angle([d, i], axis)[0] > 90. for d, i in block], dtype=bool)
 
 
-def vgp_polarity(vgp_lat, vgp_lon=None, reference_pole=PRESENT_NORTH_POLE):
+def vgp_polarity(vgp_lat, vgp_lon=None, reference_pole=PRESENT_NORTH_POLE, cutoff=POLARITY_CUTOFF):
     """
-    The polarity of a VGP or pole relative to a reference north pole, as MagIC's
-    dir_polarity records it: 'n' within 55 degrees of the reference pole, 'r'
-    within 55 degrees of its antipode, otherwise 't' (the thresholds of the
-    Demag GUI, which used the present geographic north pole).
+    The polarity of a VGP or pole relative to a reference north pole, in the
+    codes of MagIC's dir_polarity (an optional column): 'n' within cutoff
+    degrees of the reference pole, 'r' within cutoff degrees of its antipode,
+    otherwise 't' (transitional).
+
+    What counts as transitional is a convention. The default of 45 degrees is
+    the common one in paleosecular variation studies (e.g. McElhinny and
+    McFadden, 1997). A cutoff of 90 gives 'n' or 'r' only.
 
     Parameters
     ----------
     vgp_lat, vgp_lon : the VGP or pole in degrees; the longitude may be left out
         only when the reference is the present north pole
     reference_pole : (latitude, longitude) of the reference north pole
+    cutoff : angle in degrees from the reference pole or its antipode, more than
+        0 and at most 90, default 45. It is an angle from the pole (a colatitude
+        for the present north pole), not a VGP latitude: the Demag GUI uses 55,
+        which is a VGP latitude of 35. With 90 no VGP is 't'
 
     Returns
     -------
     'n', 'r' or 't'; '' when the VGP is not given
+
+    Examples
+    --------
+    >>> pmag.vgp_polarity(70.), pmag.vgp_polarity(20.), pmag.vgp_polarity(-80.)
+    ('n', 't', 'r')
+    >>> pmag.vgp_polarity(20., cutoff=90.)
+    'n'
     """
+    if not 0. < float(cutoff) <= 90.:
+        raise ValueError('cutoff must be more than 0 and at most 90 degrees, not {}'.format(cutoff))
     if vgp_lat is None or np.isnan(float(vgp_lat)):
         return ''
     ref_lat, ref_lon = float(reference_pole[0]), float(reference_pole[1])
@@ -1810,7 +1830,9 @@ def vgp_polarity(vgp_lat, vgp_lon=None, reference_pole=PRESENT_NORTH_POLE):
             return ''
         vgp_lon = 0.
     distance = angle([float(vgp_lon), float(vgp_lat)], [ref_lon, ref_lat])[0]
-    return 'n' if distance <= 55. else ('r' if distance >= 125. else 't')
+    if distance <= float(cutoff):
+        return 'n'
+    return 'r' if distance >= 180. - float(cutoff) else 't'
 
 
 def antipode(dec, inc):
