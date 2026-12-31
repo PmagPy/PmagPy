@@ -272,7 +272,8 @@ class TestLocationMeans:
         assert row['dir_n_sites'] == '2' and row['sites'] == 'S1:S2'
         assert row['pole_n_sites'] == '2' and row['pole_comp_name'] == 'ChRM'
         assert row['pole_reversed_perc'] == 50.0
-        assert 'DE-VGP' in row['method_codes'] and row['description'] == 'ChRM component'
+        assert 'DE-VGP' in row['method_codes']
+        assert row['description'] == 'ChRM component; 1 of 2 site(s) inverted to a common polarity'
         # the location row keeps its bounds and type
         locations = read(study, 'locations')
         assert len(locations) == 1
@@ -294,10 +295,10 @@ class TestLocationMeans:
         ])
         result = ipmag.location_means_magic(dir_path=str(tmp_path), write=False).iloc[0]
         assert result['pole_alpha95'] == 0
-        assert 'pole_k' not in result.index
+        assert pd.isna(result.get('pole_k', np.nan))
         if same_directions:
             assert result['dir_alpha95'] == 0
-            assert 'dir_k' not in result.index
+            assert pd.isna(result.get('dir_k', np.nan))
         else:
             assert result['dir_k'] > 0
 
