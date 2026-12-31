@@ -74,8 +74,8 @@ def test_the_polarity_classes_and_their_cutoff():
     assert pmag.vgp_polarity(45.1) == "n" and pmag.vgp_polarity(44.9) == "t"          # 45 degrees from the pole
     assert pmag.vgp_polarity(-45.1) == "r" and pmag.vgp_polarity(-44.9) == "t"
     assert pmag.vgp_polarity(35.1, cutoff=55) == "n" and pmag.vgp_polarity(34.9, cutoff=55) == "t"
-    for lat, polarity in ((0.1, "n"), (0., "n"), (-0.1, "r")):                         # 90: no transitional
-        assert pmag.vgp_polarity(lat, cutoff=90) == polarity
+    for lat, polarity in ((0.1, "n"), (0., "n"), (-0.1, "r")):                         # None or 90: no transitional
+        assert pmag.vgp_polarity(lat, cutoff=None) == pmag.vgp_polarity(lat, cutoff=90) == polarity
     for cutoff in (0, 90.1, -5):
         with pytest.raises(ValueError):
             pmag.vgp_polarity(10., cutoff=cutoff)
