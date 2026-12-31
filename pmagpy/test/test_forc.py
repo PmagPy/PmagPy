@@ -2850,3 +2850,26 @@ def test_ridge_following_profile_is_exported(micromag_file, tmp_path):
     assert ridge_file.exists()
     data = np.loadtxt(ridge_file, skiprows=1)
     assert data.shape[1] == 4 and data.shape[0] == np.size(bundle["ridge"]["bc"])
+
+
+# ---------------------------------------------------------------------------
+# plots
+# ---------------------------------------------------------------------------
+
+def test_plots_return_their_figure_on_request(monkeypatch):
+    """The figure is returned with return_figure and shown unless show_plot=False (#758)."""
+    import matplotlib.pyplot as plt
+    shown = []
+    monkeypatch.setattr(plt, 'show', lambda *args, **kwargs: shown.append(True))
+    fields = np.linspace(-0.1, 0.1, 21)
+    rho = np.exp(-(fields[:, None] ** 2 + fields[None, :] ** 2) / 0.05 ** 2)
+    segment = forc.Segment(H=fields, M=np.tanh(fields / 0.03), idx=0)
+    track = {'track': {'bc': np.linspace(0, 0.1, 5), 'bu': np.zeros(5)}}
+    for plot, args in ((forc.plot_forc_curves_hysteresis, ([segment],)),
+                       (forc.plot_forc_diagram_ha_hb, (fields, fields, rho)),
+                       (forc.plot_bu_offset_tracking, (track,))):
+        fig, ax = plot(*args, show_plot=False, return_figure=True)[:2]
+        assert ax in fig.axes and not shown
+        assert plot(*args) is None and shown
+        shown.clear()
+    plt.close('all')
