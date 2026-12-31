@@ -8606,7 +8606,9 @@ def process_backfield_data(experiment, field='treat_dc_field', magnetization='ma
         the standard deviation of the curve, whatever the unit of the
         magnetization: 0.005 is a departure of 0.5%. A spline value near the
         noise level of the data is a good start; above about 0.05 the
-        smoothed curve loses the shape of the coercivity spectrum
+        smoothed curve loses the shape of the coercivity spectrum. The
+        departure stops growing once the spline is reduced to a single cubic,
+        and larger values then change nothing
     drop_first : bool
         Whether to drop the first data point or not
         in some cases you may want to drop the first data point to avoid negative log values.
