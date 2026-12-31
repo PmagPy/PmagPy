@@ -670,9 +670,9 @@ class TestBackfieldView:
     def test_the_smoothing_controls_are_the_functions_arguments(self, ecmb):
         view = BackfieldView(ecmb)
         raw = view.processed["smoothed_magn_mass_shift"].to_numpy()
-        view.set_parameters(smooth_frac=0.2)
+        view.set_parameters(smooth_frac=0.02)
         assert after_preamble(view.code.text)[1:7] == ["experiment, Bcr = rmag.process_backfield_data(", "    experiment,",
-                                                     "    smooth_mode='spline',", "    smooth_frac=0.2,",
+                                                     "    smooth_mode='spline',", "    smooth_frac=0.02,",
                                                      "    drop_first=True,", ")"]
         assert not np.allclose(view.processed["smoothed_magn_mass_shift"].to_numpy(), raw)
         assert view.Bcr == pytest.approx(0.02636, abs=5e-5)                 # Bcr is read off the raw curve

@@ -2356,6 +2356,9 @@ unmixing fits the measured curve, not the smoothed one."""
 LOWESS_LEAST_FRAC = 0.05
 """A LOWESS fraction below this leaves each local fit too few points; switching to LOWESS starts at LOWESS_START."""
 LOWESS_START = 0.2
+SMOOTH_SLIDER = {"spline": dict(end=0.05, step=0.001), "lowess": dict(end=0.5, step=0.005)}
+"""The smoothing slider's range by mode: a spline's fraction is its departure from the curve (0.05 is already heavy),
+LOWESS's the fraction of the data in each local fit."""
 
 
 def plural(n: int, noun: str) -> str:
@@ -2386,8 +2389,8 @@ class BackfieldBase:
         self.smooth_mode = pn.widgets.RadioButtonGroup(name="Smoothing", options=modes,
                                                        value=BACKFIELD_START["smooth_mode"], width=150, **CHOICE,
                                                        margin=(24, 5, 0, 10))
-        self.smooth_frac = pn.widgets.FloatSlider(name="smoothing fraction", start=0.0, end=0.5, step=0.005,
-                                                  value=BACKFIELD_START["smooth_frac"], format="0.000", width=170)
+        self.smooth_frac = pn.widgets.FloatSlider(name="smoothing fraction", start=0.0, value=BACKFIELD_START["smooth_frac"],
+                                                  format="0.000", width=170, **SMOOTH_SLIDER[BACKFIELD_START["smooth_mode"]])
         self.drop_first = pn.widgets.Checkbox(name="drop first point", value=False, width=120, margin=(28, 5, 0, 10))
         self.code = code.CodePane()
         self.figure = None
@@ -2427,13 +2430,18 @@ class BackfieldBase:
         self.refresh()
 
     def _on_mode(self, event) -> None:
-        """LOWESS fits each point with a fraction of the curve: a fraction near zero leaves it nothing to fit."""
-        if event.new == "lowess" and self.smooth_frac.value < LOWESS_LEAST_FRAC:
-            self._quiet = True
-            try:
-                self.smooth_frac.value = LOWESS_START
-            finally:
-                self._quiet = False
+        """The fraction means something else in each mode, so the slider takes the mode's range, and its starting
+        value when the present one doesn't suit it (LOWESS near zero has nothing to fit)."""
+        value = self.smooth_frac.value
+        if event.new == "lowess" and value < LOWESS_LEAST_FRAC:
+            value = LOWESS_START
+        elif event.new == "spline" and value > SMOOTH_SLIDER["spline"]["end"]:
+            value = BACKFIELD_START["smooth_frac"]
+        self._quiet = True
+        try:
+            self.smooth_frac.param.update(value=value, **SMOOTH_SLIDER[event.new])
+        finally:
+            self._quiet = False
         self.refresh()
 
     def _follow_session(self, event) -> None:
