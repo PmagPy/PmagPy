@@ -1569,8 +1569,8 @@ def vgp_polarity(vgp_lat, vgp_lon=None, reference_pole=PRESENT_NORTH_POLE, cutof
     reference_pole : (latitude, longitude) of the reference north pole
     cutoff : angle in degrees from the reference pole or its antipode, more than
         0 and at most 90, default 45. It is an angle from the pole (a colatitude
-        for the present north pole), not a VGP latitude: the Demag GUI uses 55,
-        which is a VGP latitude of 35. With None, as with 90, no VGP is 't'
+        for the present north pole), not a VGP latitude: the 55 of the Demag GUI
+        through PmagPy 4.6 is a VGP latitude of 35. With None, as with 90, no VGP is 't'
 
     Returns
     -------
