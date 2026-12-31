@@ -1064,7 +1064,8 @@ def verwey_estimate(temps, mags,
                     markersize=3.5,
                     multiple_transitions=False,
                     min_prominence=0.08,
-                    noise_prominence=4):
+                    noise_prominence=4,
+                    return_figure=False):
     """
     Estimate the Verwey transition temperature and remanence loss of magnetite from MPMS data.
     Plots the magnetization data, background fit, and resulting magnetite curve, and
@@ -1127,6 +1128,10 @@ def verwey_estimate(temps, mags,
         With multiple_transitions=True, the smallest prominence of an additional peak,
         as a multiple of the noise of the background-subtracted dM/dT outside the
         excluded interval. Default is 4.
+    return_figure : bool, optional
+        If True, also return the figure and its two axes, so that the plot can be
+        customized. The figure of plot_zero_crossing is separate and is not returned.
+        Default is False.
 
     Returns
     -------
@@ -1136,6 +1141,9 @@ def verwey_estimate(temps, mags,
     remanence_loss : float
         Estimated remanence loss, integrated over the whole magnetite dM/dT curve
         (all transitions together).
+    fig, (ax0, ax1) : matplotlib.figure.Figure and its Axes
+        Only with return_figure=True: the figure, with the magnetization in ax0 and
+        dM/dT in ax1.
 
     Examples
     --------
@@ -1187,9 +1195,10 @@ def verwey_estimate(temps, mags,
                           verwey_marker=verwey_marker, verwey_color=verwey_color,
                           verwey_size=verwey_size)
 
-    if multiple_transitions:
-        return transitions, remanence_loss
-    return verwey_estimate, remanence_loss
+    estimate = transitions if multiple_transitions else verwey_estimate
+    if return_figure:
+        return estimate, remanence_loss, fig, (ax0, ax1)
+    return estimate, remanence_loss
 
 
 def verwey_estimate_interactive(measurements, specimen, method, figsize=(11, 5)):

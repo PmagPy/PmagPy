@@ -71,3 +71,13 @@ def test_noise_floor_drops_noise_peaks():
     fit = rmag.calc_verwey_estimate(temps, mags)
     assert len(rmag.calc_verwey_transitions(fit[5], fit[6], noise_prominence=0)) > 1
     assert rmag.calc_verwey_transitions(fit[5], fit[6]) == pytest.approx([120.0], abs=1.5)
+
+
+@pytest.mark.parametrize("multiple_transitions", [False, True])
+def test_return_figure_adds_the_figure_and_axes(multiple_transitions):
+    temps, mags = remanence_curve([120.0], [3e-3])
+    estimate, loss, fig, axes = rmag.verwey_estimate(
+        temps, mags, multiple_transitions=multiple_transitions, return_figure=True)
+    assert (estimate, loss) == rmag.verwey_estimate(
+        temps, mags, multiple_transitions=multiple_transitions)
+    assert list(axes) == fig.axes
