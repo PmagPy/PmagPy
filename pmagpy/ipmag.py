@@ -1659,11 +1659,9 @@ def common_mean_bayes(Data1, Data2, reversal_test=False, precision='common'):
         **support** (category of support based on classification of P)
     '''    
     precision = str(precision).lower()
-    if precision in ('common', 'common precision', 'equal', 'same'):
+    if precision == 'common':
         common_precision = True
-    elif precision in ('differing', 'different', 'differing precision',
-                       'different precision', 'differing precisions',
-                       'different precisions', 'unequal', 'separate'):
+    elif precision == 'differing':
         common_precision = False
     else:
         raise ValueError("precision must be 'common' or 'differing'")
@@ -1731,9 +1729,11 @@ def common_mean_bayes(Data1, Data2, reversal_test=False, precision='common'):
             s = np.sqrt(np.sum(common_resultant ** 2))
 
             if s < 1e-6:
-                log_direction_integral = s ** 2 / 6.0
+                log_direction_integral = np.log(4 * np.pi) + s ** 2 / 6.0
             else:
-                log_direction_integral = log_sinh(s) - np.log(s)
+                log_direction_integral = (
+                    np.log(4 * np.pi) + log_sinh(s) - np.log(s)
+                )
 
             log_value = (
                 log_prior(k1)

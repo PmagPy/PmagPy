@@ -11,6 +11,7 @@ from io import StringIO
 import numpy as np
 from numpy.testing import assert_allclose
 import pytest
+from scipy.special import roots_legendre
 
 from pmagpy import ipmag, pmag
 
@@ -196,10 +197,43 @@ class TestCommonMeanBayes:
         data2 = ipmag.fishrot(k=20, n=15, dec=320, inc=30, random_seed=20)
         with redirect_stdout(StringIO()):
             result = ipmag.common_mean_bayes(
-                data1, data2, precision='different'
+                data1, data2, precision='differing'
             )
         assert result[1] < 0.1
         assert 'Different means' in result[2]
+
+    def test_differing_precision_sphere_integral(self):
+        """The common-direction integral matches direct spherical quadrature."""
+        data1 = ipmag.fishrot(k=40, n=15, dec=45, inc=55, random_seed=17)
+        data2 = ipmag.fishrot(k=42, n=15, dec=46, inc=54, random_seed=18)
+        x1 = pmag.dir2cart(data1)
+        x2 = pmag.dir2cart(data2)
+        r1 = np.sum(x1, axis=0)
+        r2 = np.sum(x2, axis=0)
+        k1, k2 = 8.0, 12.0
+
+        cos_theta, theta_weights = roots_legendre(64)
+        phi = np.linspace(0.0, 2 * np.pi, 128, endpoint=False)
+        phi_weight = 2 * np.pi / len(phi)
+        sin_theta = np.sqrt(1 - cos_theta ** 2)
+        directions = np.empty((len(cos_theta), len(phi), 3))
+        directions[:, :, 0] = sin_theta[:, None] * np.cos(phi)[None, :]
+        directions[:, :, 1] = sin_theta[:, None] * np.sin(phi)[None, :]
+        directions[:, :, 2] = cos_theta[:, None]
+
+        exponent = (
+            k1 * np.dot(directions, r1)
+            + k2 * np.dot(directions, r2)
+        )
+        quadrature = np.sum(
+            theta_weights[:, None] * phi_weight
+            * np.exp(exponent)
+        )
+
+        resultant = k1 * r1 + k2 * r2
+        s = np.linalg.norm(resultant)
+        analytic = 4 * np.pi * np.sinh(s) / s
+        assert_allclose(quadrature, analytic, rtol=1e-10)
 
     def test_precision_selector_rejects_unknown_value(self):
         """The precision selector accepts only common or differing."""
