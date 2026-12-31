@@ -56,9 +56,27 @@ def test_a_reference_pole_in_the_south_reports_the_other_polarity(tmp_path):
     assert south.pole_reversed_perc == pytest.approx(50.)
 
 
-def test_the_polarity_classes_and_their_thresholds():
-    assert pmag.vgp_polarity(35.1) == "n" and pmag.vgp_polarity(34.9) == "t"          # 55 degrees from the pole
-    assert pmag.vgp_polarity(-35.1) == "r" and pmag.vgp_polarity(-34.9) == "t"        # 125 degrees
+def test_a_lone_reversed_site_is_recorded_as_inverted(tmp_path):
+    """A location of one site has no pole_reversed_perc, so only the description says that its
+    direction is the antipode of the site's."""
+    rows = [{"site": "r1", "location": "L", "dir_dec": 180., "dir_inc": -60., "dir_tilt_correction": 0,
+             "dir_comp_name": "A", "vgp_lon": 190., "vgp_lat": -81., "result_quality": "g"}]
+    cb.MagicDataFrame(dtype="sites", df=pd.DataFrame(rows)).write_magic_file(
+        custom_name=str(tmp_path / "sites.txt"), dir_path=str(tmp_path))
+    mean = ipmag.location_means_magic(dir_path=str(tmp_path), coords=(0,), write=False).iloc[0]
+    assert (mean.dir_dec, mean.dir_inc) == (0., 60.)
+    assert mean.description == "A component; 1 of 1 site(s) inverted to a common polarity"
+    kept = ipmag.location_means_magic(dir_path=str(tmp_path), coords=(0,), write=False, common_polarity=False).iloc[0]
+    assert (kept.dir_dec, kept.dir_inc) == (180., -60.) and kept.description == "A component"
+
+
+def test_normal_or_reversed_and_transitional_only_with_a_cutoff():
+    assert pmag.vgp_polarity(0.1) == "n" and pmag.vgp_polarity(-0.1) == "r"           # 90 degrees from the pole
+    assert pmag.vgp_polarity(35.1, transitional=55) == "n" and pmag.vgp_polarity(34.9, transitional=55) == "t"
+    assert pmag.vgp_polarity(-35.1, transitional=55) == "r" and pmag.vgp_polarity(-34.9, transitional=55) == "t"
+    for cutoff in (0, 90, -5):
+        with pytest.raises(ValueError):
+            pmag.vgp_polarity(10., transitional=cutoff)
     assert pmag.vgp_polarity(80., 180., reference_pole=(-80., 0.)) == "r"
     assert pmag.vgp_polarity(np.nan) == "" and pmag.vgp_polarity(None) == ""
     assert pmag.vgp_polarity(60., reference_pole=(80., 0.)) == ""                      # a longitude is needed

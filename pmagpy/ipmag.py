@@ -12952,7 +12952,8 @@ def location_means_magic(dir_path=".", input_dir_path="", site_file="sites.txt",
         that the mean direction and the pole rest on the same choice. A site
         without a VGP follows the mean of those with one or, when none has
         one, the principal axis of the directions. The share of VGPs inverted
-        is written to pole_reversed_perc.
+        is written to pole_reversed_perc, and the number of sites inverted to
+        the description. No polarity (dir_polarity) is assigned.
     include_bad : bool
         include site means with result_quality "b", default False
     write : bool
@@ -13008,7 +13009,7 @@ def location_means_magic(dir_path=".", input_dir_path="", site_file="sites.txt",
         return pd.DataFrame()
 
     def unify(group):
-        """the group's directions and VGPs brought to a common polarity, and how many VGPs were inverted"""
+        """the group's directions and VGPs brought to a common polarity, and how many VGPs and sites were inverted"""
         dirs = [list(d) for d in group['dir']]
         vgps = [list(v) if v[0] is not None and v[1] is not None else None for v in group['vgp']]
         flipped = np.zeros(len(dirs), dtype=bool)
@@ -13029,12 +13030,12 @@ def location_means_magic(dir_path=".", input_dir_path="", site_file="sites.txt",
         dirs = [list(pmag.antipode(*d)) if f else d for d, f in zip(dirs, flipped)]
         vgps = [list(pmag.antipode(*v)) if f else v for v, f in zip(vgps, flipped) if v is not None]
         inverted = int(sum(f for v, f in zip(group['vgp'], flipped) if v[0] is not None and v[1] is not None))
-        return dirs, vgps, inverted
+        return dirs, vgps, inverted, int(flipped.sum())
 
     means = []
     frame = pd.DataFrame(rows).drop_duplicates(subset=['location', 'component', 'tilt', 'site'])
     for (location, component, tilt), group in frame.groupby(['location', 'component', 'tilt'], sort=False):
-        block, vgps, inverted = unify(group)
+        block, vgps, inverted, sites_inverted = unify(group)
         fpars = pmag.fisher_mean(block)
         mean = {'location': location, 'dir_tilt_correction': str(tilt),
                 'dir_dec': round(fpars['dec'], 1), 'dir_inc': round(fpars['inc'], 1),
@@ -13042,6 +13043,9 @@ def location_means_magic(dir_path=".", input_dir_path="", site_file="sites.txt",
                 'sites': ':'.join(group['site']), 'result_type': 'a', 'result_quality': 'g',
                 'citations': 'This study', 'software_packages': pmag.get_version(),
                 'description': '{} component'.format(component) if component else ''}
+        if sites_inverted:
+            note = '{} of {} site(s) inverted to a common polarity'.format(sites_inverted, len(block))
+            mean['description'] = '; '.join(text for text in (mean['description'], note) if text)
         if len(block) > 1:
             mean.update(dir_alpha95=round(fpars['alpha95'], 1), dir_r=round(fpars['r'], 4))
             k = _mean_number(fpars['k'])
