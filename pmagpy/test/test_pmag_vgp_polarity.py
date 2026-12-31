@@ -70,13 +70,15 @@ def test_a_lone_reversed_site_is_recorded_as_inverted(tmp_path):
     assert (kept.dir_dec, kept.dir_inc) == (180., -60.) and kept.description == "A component"
 
 
-def test_normal_or_reversed_and_transitional_only_with_a_cutoff():
-    assert pmag.vgp_polarity(0.1) == "n" and pmag.vgp_polarity(-0.1) == "r"           # 90 degrees from the pole
-    assert pmag.vgp_polarity(35.1, transitional=55) == "n" and pmag.vgp_polarity(34.9, transitional=55) == "t"
-    assert pmag.vgp_polarity(-35.1, transitional=55) == "r" and pmag.vgp_polarity(-34.9, transitional=55) == "t"
-    for cutoff in (0, 90, -5):
+def test_the_polarity_classes_and_their_cutoff():
+    assert pmag.vgp_polarity(45.1) == "n" and pmag.vgp_polarity(44.9) == "t"          # 45 degrees from the pole
+    assert pmag.vgp_polarity(-45.1) == "r" and pmag.vgp_polarity(-44.9) == "t"
+    assert pmag.vgp_polarity(35.1, cutoff=55) == "n" and pmag.vgp_polarity(34.9, cutoff=55) == "t"
+    for lat, polarity in ((0.1, "n"), (0., "n"), (-0.1, "r")):                         # 90: no transitional
+        assert pmag.vgp_polarity(lat, cutoff=90) == polarity
+    for cutoff in (0, 90.1, -5):
         with pytest.raises(ValueError):
-            pmag.vgp_polarity(10., transitional=cutoff)
+            pmag.vgp_polarity(10., cutoff=cutoff)
     assert pmag.vgp_polarity(80., 180., reference_pole=(-80., 0.)) == "r"
     assert pmag.vgp_polarity(np.nan) == "" and pmag.vgp_polarity(None) == ""
     assert pmag.vgp_polarity(60., reference_pole=(80., 0.)) == ""                      # a longitude is needed
