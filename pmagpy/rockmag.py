@@ -10262,13 +10262,13 @@ def process_backfield_data(experiment, field='treat_dc_field', magnetization='ma
         The smoothing mode to be used, either 'lowess' or 'spline'
     smooth_frac : float
         Strength of the smoothing, between 0 (none) and 1. For 'lowess' it
-        is the fraction of the data in each local fit; for 'spline' the
-        smoothing spline is fitted to the standardized magnetization (zero
-        mean, unit variance) with smoothing factor smooth_frac times the
-        number of points, so its rms departure from the data is about
-        sqrt(smooth_frac) standard deviations of the curve, whatever the
-        unit of the magnetization. LOWESS needs statsmodels except at 0,
-        where the curve is returned unsmoothed
+        is the fraction of the data in each local fit. For 'spline' it is the
+        rms departure of the smoothed curve from the data, as a fraction of
+        the standard deviation of the curve, whatever the unit of the
+        magnetization: 0.005 is a departure of 0.5%. A spline value near the
+        noise level of the data is a good start; above about 0.05 the
+        smoothed curve loses the shape of the coercivity spectrum. LOWESS needs
+        statsmodels except at 0, where the curve is returned unsmoothed
     drop_first : bool
         Whether to drop the first data point or not
         in some cases you may want to drop the first data point to avoid negative log values.
@@ -10307,9 +10307,9 @@ def process_backfield_data(experiment, field='treat_dc_field', magnetization='ma
         y_std = np.std(y)
         y_scaled = (y - y_mean) / y_std
 
-        # the smoothing factor bounds the sum of squared residuals of the
-        # standardized data, so it must not carry the unit of the data
-        s = smooth_frac * len(x)
+        # UnivariateSpline's s bounds the sum of the squared residuals of the
+        # standardized data, so it must not carry the unit of the magnetization
+        s = smooth_frac**2 * len(x)
 
         spl = UnivariateSpline(x, y_scaled, s=s)
         experiment['smoothed_magn_mass_shift'] = spl(x) * y_std + y_mean

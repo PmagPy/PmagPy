@@ -61,6 +61,16 @@ class TestProcessedBackfieldPanel(unittest.TestCase):
         finally:
             plt.close(fig)
 
+    def test_spline_smoothing_does_not_depend_on_the_unit(self):
+        curve = synthetic_backfield()
+        curve['magn_mass'] += np.random.default_rng(3).normal(0, 0.01, len(curve))
+        for scale in (1.0, 1e-3, 1e-8):
+            scaled = curve.assign(magn_mass=curve['magn_mass'] * scale)
+            experiment, _ = rockmag.process_backfield_data(scaled, smooth_mode='spline', smooth_frac=0.02)
+            measured = experiment['magn_mass_shift']
+            departure = np.sqrt(np.mean((experiment['smoothed_magn_mass_shift'] - measured) ** 2))
+            self.assertAlmostEqual(departure / np.std(measured), 0.02, places=4)
+
 
 if __name__ == '__main__':
     unittest.main()
