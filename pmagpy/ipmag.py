@@ -1671,8 +1671,10 @@ def common_mean_bayes(Data1, Data2, reversal_test=False, precision='common'):
     
     if reversal_test:
         X12=np.concatenate((X1,-X2), axis=0) #pool site directions
+        X2_for_differing = -X2
     else:
         X12=np.concatenate((X1,X2), axis=0) #pool site directions
+        X2_for_differing = X2
 
     def log_like(k,N,R):
         return N*np.log(k/4/np.pi)-N*log_sinh(k)+np.log(4*np.pi) \
@@ -1717,7 +1719,7 @@ def common_mean_bayes(Data1, Data2, reversal_test=False, precision='common'):
         mL2 = quad(integrand2, 0, np.inf, args=(X1,X2))[0] #Bayes factor denominator (Eqn 14)
     else:
         resultant1 = np.sum(X1, axis=0)
-        resultant2 = np.sum(X2, axis=0)
+        resultant2 = np.sum(X2_for_differing, axis=0)
         N1 = np.size(X1, axis=0)
         N2 = np.size(X2, axis=0)
 

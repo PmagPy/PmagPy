@@ -202,6 +202,16 @@ class TestCommonMeanBayes:
         assert result[1] < 0.1
         assert 'Different means' in result[2]
 
+    def test_differing_precision_reversal(self):
+        """Reversal test flips X2 for the common-mean hypothesis."""
+        data1 = ipmag.fishrot(k=40, n=12, dec=45, inc=55, random_seed=23)
+        data2 = ipmag.fishrot(k=35, n=12, dec=225, inc=-55, random_seed=24)
+        with redirect_stdout(StringIO()):
+            result = ipmag.common_mean_bayes(
+                data1, data2, reversal_test=True, precision='differing'
+            )
+        assert result[1] > 0.25
+
     def test_differing_precision_sphere_integral(self):
         """The common-direction integral matches direct spherical quadrature."""
         data1 = ipmag.fishrot(k=40, n=15, dec=45, inc=55, random_seed=17)
