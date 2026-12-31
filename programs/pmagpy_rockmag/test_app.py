@@ -200,6 +200,28 @@ class TestVerweyView:
         view.set_parameters(background=(60, 62), excluded=(60, 62))      # too few points to fit
         assert view.estimate is None and "fit failed" in view.result.object
 
+    def test_multiple_transitions_are_found_starred_and_in_the_code(self):
+        curve = magnetite_curve(t_v=120.0, loss=0.3, width=3.0)
+        temps = curve["meas_temp"].to_numpy()
+        curve["magn_mass"] += 0.2 * (1 - np.tanh((temps - 100.0) / 3.0)) / 2
+        view = VerweyView(curve)
+        assert view.transitions is None and view.more.collapsed and not view.min_prominence.visible
+        view.multiple.value = True
+        assert view.min_prominence.visible and view.transitions == pytest.approx([100.0, 120.0], abs=0.5)
+        assert "100.0, 120.0 K" in view.result.object and "all transitions" in view.result.object
+        assert view.more.title.endswith(": on")
+        namespace = figure_namespace(measurements=curve)
+        exec("\n".join(after_preamble(view.code.text)), namespace)
+        assert namespace["verwey_temperatures"] == pytest.approx(view.transitions)
+        (m_fig, _, _), _ = view.figure.children
+        assert sum("Verwey estimate" in str(item.label) for item in m_fig.legend[0].items) == 2
+        view.set_parameters(min_prominence=0.9)
+        assert view.transitions == pytest.approx([120.0], abs=0.5)
+        view.set_parameters(background=(200, 250), excluded=(210, 240))  # no transition inside the excluded range
+        assert "no clear loss" in view.result.object and view.save.button.disabled
+        view.reset_btn.clicks += 1
+        assert not view.multiple.value and view.transitions is None
+
     def test_the_example_has_no_magnetite_and_says_so_for_every_curve(self, session):
         session.specimen = ""                                # the shared session: whatever an earlier test left
         view = VerweyView(session)
@@ -990,6 +1012,14 @@ class TestSpecimenSave:
         assert row["critical_temp"] == pytest.approx(view.estimate[0]) and row["critical_temp_type"] == "Verwey"
         assert row["method_codes"] == "LP-FC:SM-1DMAX" and row["sample"] == "NED4-1"
         assert '"verwey_remanence_loss"' in row["description"]
+        # looked for as multiple transitions, the one found stays on its row
+        view.set_parameters(multiple=True)
+        view.save.save()
+        again = read_table(os.path.join(ecmb_copy, "specimens.txt"))
+        assert len(again) == len(table) and '"verwey_transitions_K"' in \
+            again[again["experiments"] == "NED4-1c-LP-FC-DC-13024"].iloc[0]["description"]
+        assert "verwey_temperatures" in view.code.text
+        view.set_parameters(multiple=False)
         # NED18-2c holds IRM's FC Verwey temperatures: a new one beside them is asked about, not written at once
         s.specimen = "NED18-2c"
         assert "The table also holds, and keeps: critical_temp 105.9" in view.save.stored.object

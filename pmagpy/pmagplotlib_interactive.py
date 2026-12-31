@@ -3103,7 +3103,7 @@ def _legends(figs):
         fig.legend.background_fill_alpha = 0.7
 
 
-def verwey_figures(temps, mags, result, excluded: tuple, title: str = ""):
+def verwey_figures(temps, mags, result, excluded: tuple, title: str = "", transitions: Optional[Sequence[float]] = None):
     """The two Verwey panels of ``rockmag.calc_verwey_estimate``'s result: M(T) and dM/dT, each with
     the background fit and the magnetite residual, and the estimate starred.
 
@@ -3112,18 +3112,20 @@ def verwey_figures(temps, mags, result, excluded: tuple, title: str = ""):
         result: what it returned (the 10-tuple).
         excluded: ``(t_min, t_max)``, the excluded range, shaded on the derivative panel.
         title: put on the M(T) panel (the specimen and curve).
+        transitions: temperatures to star (``rockmag.calc_verwey_transitions``) in place of the single estimate.
     Returns:
         ``(m_fig, dmdt_fig)``, side by side as ``gridplot([[m_fig, dmdt_fig]])``.
     """
     (dM_dT_df, verwey_t, remanence_loss, r_squared, temps_background, temps_dM_dT_background,
      mgt_dM_dT, dM_dT_polyfit, background_curve, mgt_curve) = result
-    tv_label = f"Verwey estimate ({verwey_t:.1f} K)"
+    starred = [verwey_t] if transitions is None else list(transitions)
 
     m_fig = _temperature_figure(title or "Remanence", "M (Am²/kg)")
     _series(m_fig, temps, mags, RM_MEASUREMENT_COLOR, "measurement", "circle")
     _series(m_fig, temps_background, background_curve, RM_BACKGROUND_COLOR, "background fit", "square")
     _series(m_fig, temps_background, mgt_curve, RM_MAGNETITE_COLOR, "magnetite (meas. − background)", "diamond")
-    _star(m_fig, verwey_t, float(np.interp(verwey_t, temps_background, mgt_curve)), tv_label)
+    for t in starred:
+        _star(m_fig, t, float(np.interp(t, temps_background, mgt_curve)), f"Verwey estimate ({t:.1f} K)")
     m_fig.legend.location = "top_right"
 
     d_fig = _temperature_figure("Derivative", "dM/dT (Am²/kg/K)")
@@ -3133,7 +3135,8 @@ def verwey_figures(temps, mags, result, excluded: tuple, title: str = ""):
     _series(d_fig, temps_dM_dT_background, dM_dT_polyfit, RM_BACKGROUND_COLOR,
             f"background fit (r² = {r_squared:.3f})", "square")
     _series(d_fig, temps_dM_dT_background, mgt_dM_dT, RM_MAGNETITE_COLOR, "magnetite (background − meas.)", "diamond")
-    _star(d_fig, verwey_t, float(np.interp(verwey_t, temps_dM_dT_background, mgt_dM_dT)), tv_label)
+    for t in starred:
+        _star(d_fig, t, float(np.interp(t, temps_dM_dT_background, mgt_dM_dT)), f"Verwey estimate ({t:.1f} K)")
     d_fig.legend.location = "bottom_right"
     _legends((m_fig, d_fig))
     return m_fig, d_fig

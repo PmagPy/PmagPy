@@ -33,7 +33,7 @@ from pmagpy import pmagplotlib_interactive as pmagplotlib_i
 from pmagpy.pmagplotlib_interactive import style_figure
 from pmagpy_panel.theme import CHOICE, MUTED_STYLE, SECTION_STYLE, kpi
 from pmagpy_panel.widgets import (Hotkeys, LayoutHold, PlotRoom, fit_bokeh_grid, fit_matplotlib, fit_square,
-                                  size_bokeh)
+                                  fold, size_bokeh)
 from .results import SpecimenSave
 from .session import RECENT_FILE, Session, as_session, env
 
@@ -268,7 +268,7 @@ class MpmsDcView(FitsRoom):
 
 
 # ----------------------------------------------------------------------------- Verwey
-VERWEY_DEFAULTS = dict(background=(60, 250), excluded=(75, 150), poly_deg=3)
+VERWEY_DEFAULTS = dict(background=(60, 250), excluded=(75, 150), poly_deg=3, multiple=False, min_prominence=0.08)
 VERWEY_METHODS = {"LP-FC": "FC", "LP-ZFC": "ZFC"}
 DELTA_TEMPERATURES = (80, 150)
 """T_low and T_high (K) of δ = [J(T_low) − J(T_high)] / J(T_low), as Moskowitz et al. (1993)."""
@@ -289,6 +289,8 @@ class VerweyView(FitsRoom):
     excluded range where the transition is; the transition temperature is the
     peak of what remains (the zero crossing of its derivative) and the
     remanence loss its integral. The sliders are the function's arguments.
+    With "Find multiple transitions", every peak inside the excluded range that
+    meets the prominence limits is a transition (``rockmag.calc_verwey_transitions``).
     Only FC and ZFC remanence curves measured on warming are offered
     (``rockmag.measured_on_warming`` in the order of measurement; RTSIRM cycling
     curves never); FC or ZFC curves measured otherwise are named with the reason.
@@ -309,6 +311,14 @@ class VerweyView(FitsRoom):
                                                value=VERWEY_DEFAULTS["excluded"], width=300)
         self.poly_deg = pn.widgets.IntSlider(name="Polynomial degree", start=1, end=5, value=VERWEY_DEFAULTS["poly_deg"],
                                              width=180)
+        self.multiple = pn.widgets.Checkbox(name="Find multiple transitions", value=VERWEY_DEFAULTS["multiple"],
+                                            width=180, margin=(18, 5, 0, 10))
+        # how prominent a second peak of dM/dT must be to count, relative to the tallest
+        self.min_prominence = pn.widgets.FloatSlider(name="Minimum relative prominence", start=0.01, end=1.0, step=0.01,
+                                                     value=VERWEY_DEFAULTS["min_prominence"], width=220,
+                                                     visible=VERWEY_DEFAULTS["multiple"])
+        # nearly every curve has one transition, so looking for more is folded away
+        self.more = fold(pn.FlexBox(self.multiple, self.min_prominence), title="Multiple Verwey transitions")
         self.reset_btn = pn.widgets.Button(name="Reset", width=80, margin=(24, 5, 0, 10))
         self.result = pn.pane.HTML("", sizing_mode="stretch_width")
         self.plot = pn.pane.Bokeh(sizing_mode="stretch_width", min_width=PLOT_MIN_WIDTH)
@@ -317,6 +327,7 @@ class VerweyView(FitsRoom):
         self.figure = None
         self._make_room()
         self.estimate = None                      # (T_v, remanence loss, r²) of what is plotted
+        self.transitions = None                   # the temperatures found, when several are looked for
         self._direction = {}                      # experiment -> (measured on warming, why not)
         self._all_cooling = False                 # the study's FC and ZFC curves were none of them measured on warming
         self.left_out = pn.pane.HTML("", sizing_mode="stretch_width")
@@ -331,8 +342,9 @@ class VerweyView(FitsRoom):
         self.method.param.watch(self._on_curve, "value")
         self.run.param.watch(lambda e: self._quiet or (self.refresh(), self.refresh_delta()), "value")
         self._quiet = False
-        for w in (self.background, self.excluded, self.poly_deg):
+        for w in (self.background, self.excluded, self.poly_deg, self.min_prominence):
             w.param.watch(lambda e: self.refresh(), "value_throttled")     # once the slider is released
+        self.multiple.param.watch(self._on_multiple, "value")
         self.reset_btn.on_click(lambda e: self.set_parameters(**VERWEY_DEFAULTS))
         self.delta_temps.param.watch(lambda e: self.refresh_delta(), "value_throttled")
         self.s.param.watch(lambda e: self.reset(), "directory")
@@ -369,7 +381,13 @@ class VerweyView(FitsRoom):
         if self.specimen.value == before:
             self._on_specimen(None)
 
-    def set_parameters(self, background=None, excluded=None, poly_deg=None) -> None:
+    def _on_multiple(self, event) -> None:
+        self.min_prominence.visible = bool(event.new)
+        self.more.title = "Multiple Verwey transitions" + (": on" if event.new else "")
+        if not self._quiet:
+            self.refresh()
+
+    def set_parameters(self, background=None, excluded=None, poly_deg=None, multiple=None, min_prominence=None) -> None:
         """Set the fit parameters from code (the Reset button, a notebook, a test) and refresh."""
         if background is not None:
             self.background.value = tuple(background)
@@ -377,6 +395,14 @@ class VerweyView(FitsRoom):
             self.excluded.value = tuple(excluded)
         if poly_deg is not None:
             self.poly_deg.value = int(poly_deg)
+        if min_prominence is not None:
+            self.min_prominence.value = float(min_prominence)
+        if multiple is not None:
+            self._quiet = True
+            try:
+                self.multiple.value = bool(multiple)
+            finally:
+                self._quiet = False
         self.refresh()
 
     def _on_specimen(self, event) -> None:
@@ -447,9 +473,15 @@ class VerweyView(FitsRoom):
                     excluded_t_min=int(self.excluded.value[0]), excluded_t_max=int(self.excluded.value[1]),
                     poly_deg=int(self.poly_deg.value))
 
+    def search(self) -> dict:
+        """The keyword arguments of ``rockmag.calc_verwey_transitions``."""
+        return dict(excluded_t_min=int(self.excluded.value[0]), excluded_t_max=int(self.excluded.value[1]),
+                    min_prominence=round(float(self.min_prominence.value), 2))
+
     def refresh(self) -> None:
         curve = self.curve()
         self.save.reset()
+        self.transitions = None
         if curve is None:
             self.figure = self.estimate = None
             self.plot.object = None
@@ -472,12 +504,18 @@ class VerweyView(FitsRoom):
         verwey_t, loss, r2 = float(result[1]), float(result[2]), float(result[3])
         self.estimate = (verwey_t, loss, r2)
         title = f"{self.specimen.value} · {VERWEY_METHODS[self.method.value]}"
-        m_fig, d_fig = pmagplotlib_i.verwey_figures(temps, mags, result, self.excluded.value, title=title)
+        if self.multiple.value:
+            self.transitions = rockmag.calc_verwey_transitions(result[5], result[6], **self.search())
+        m_fig, d_fig = pmagplotlib_i.verwey_figures(temps, mags, result, self.excluded.value, title=title,
+                                                    transitions=self.transitions)
         self.show(gridplot([[m_fig, d_fig]], sizing_mode="stretch_width"))
-        self.result.object = kpi([("T<sub>V</sub>", f"{verwey_t:.1f} K"), ("remanence loss", f"{loss:.3g} {self.unit()}"),
+        found = [verwey_t] if self.transitions is None else self.transitions
+        self.result.object = kpi([("T<sub>V</sub>", ", ".join(f"{t:.1f}" for t in found) + " K" if found else "none"),
+                                  ("remanence loss, all transitions" if len(found) > 1 else "remanence loss",
+                                   f"{loss:.3g} {self.unit()}"),
                                   ("background fit r²", f"{r2:.3f}")])
         lo, hi = self.excluded.value
-        if loss <= WEAK_LOSS * float(mags.max() - mags.min()) or not lo <= verwey_t <= hi:
+        if loss <= WEAK_LOSS * float(mags.max() - mags.min()) or not found or not all(lo <= t <= hi for t in found):
             self.result.object += muted("no clear loss of remanence above the background inside the excluded range — "
                                         "this curve may have no Verwey transition; the estimate is where the residual "
                                         "happens to peak")
@@ -539,12 +577,16 @@ class VerweyView(FitsRoom):
     def offer_save(self, params: dict) -> None:
         """The writer for this estimate: ``add_verwey_to_specimens_table`` puts T<sub>V</sub> on a row of the curve's
         experiment as ``critical_temp`` (K) with ``critical_temp_type`` Verwey and the codes of the curve and SM-1DMAX,
-        the remanence loss, r² and the fit parameters in the description."""
+        the remanence loss, r² and the fit parameters in the description; several transitions take a row each."""
         experiment = self.experiment_name()
         if experiment is None:
             self.save.decline("not saved: the measurements do not name a single experiment for this curve")
             return
         (verwey_t, loss, r2), specimen, curve = self.estimate, self.specimen.value, self.method.value
+        name = "verwey_temperature"
+        if self.transitions is not None:
+            verwey_t, name = list(self.transitions), "verwey_temperatures"
+            params = dict(params, min_prominence=self.search()["min_prominence"])
 
         def update(specimens):
             return rockmag.add_verwey_to_specimens_table(specimens, experiment, specimen, verwey_t,
@@ -552,7 +594,7 @@ class VerweyView(FitsRoom):
                                                          parameters=params)
         self.save.offer(update, [code.assign("specimens", code.call(
             "rmag.add_verwey_to_specimens_table", code.Name("specimens"), experiment, specimen,
-            code.Name("verwey_temperature"), remanence_loss=code.Name("remanence_loss"), curve=curve,
+            code.Name(name), remanence_loss=code.Name("remanence_loss"), curve=curve,
             r_squared=code.Name("r_squared"), parameters=params))], self.code.text.splitlines())
 
     def _code(self, params: dict) -> list:
@@ -563,6 +605,11 @@ class VerweyView(FitsRoom):
         one_run = [f"{df} = {df}[{df}['experiment'] == {self.run.value!r}]"] if n_runs > 1 else []
         order = (dict(order=code.Name(f"rmag.mpms_measurement_order({df})"))
                  if rockmag.mpms_measurement_order(self.data()) is not None else {})
+        search, starred = [], {}
+        if self.multiple.value:
+            search = [code.assign("verwey_temperatures", code.call(
+                "rmag.calc_verwey_transitions", code.Name("result[5]"), code.Name("result[6]"), **self.search()))]
+            starred = dict(transitions=code.Name("verwey_temperatures"))
         return preamble(self.s, figures=True) + [
             code.assign(["fc_data", "zfc_data", "rtsirm_cool_data", "rtsirm_warm_data"],
                         code.call("rmag.extract_mpms_data_dc", code.Name("measurements"), self.specimen.value)),
@@ -572,9 +619,10 @@ class VerweyView(FitsRoom):
             code.assign("result", code.call("rmag.calc_verwey_estimate", code.Name("temps.copy()"),
                                             code.Name("mags.copy()"), **params, **order)),
             "verwey_temperature, remanence_loss, r_squared = float(result[1]), float(result[2]), float(result[3])",
+            *search,
             code.assign(["m_fig", "d_fig"], code.call("pmagplotlib_i.verwey_figures", code.Name("temps"),
                                                       code.Name("mags"), code.Name("result"),
-                                                      tuple(int(v) for v in self.excluded.value), title=title)),
+                                                      tuple(int(v) for v in self.excluded.value), title=title, **starred)),
             "show(gridplot([[m_fig, d_fig]]))",
         ]
 
@@ -583,7 +631,7 @@ class VerweyView(FitsRoom):
         return pn.Column(pn.FlexBox(self.specimen, self.method, self.run), self.left_out,
                          pn.FlexBox(self.background, self.excluded, self.poly_deg, self.reset_btn),
                          self.result, self.room, self.plot, self.save.panel(),
-                         pn.FlexBox(self.delta_temps, self.delta), self.delta_save.panel(), self.code.panel(),
+                         pn.FlexBox(self.delta_temps, self.delta), self.delta_save.panel(), self.more, self.code.panel(),
                          sizing_mode="stretch_width")
 
 
