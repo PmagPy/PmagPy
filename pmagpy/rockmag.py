@@ -9950,6 +9950,16 @@ def add_verwey_to_specimens_table(specimens_df, experiment_name, specimen_name,
     specimens table has no column for them. ``critical_temp_low`` and
     ``critical_temp_high`` are left empty: the estimate has no standard error.
 
+    A list of temperatures, as ``verwey_estimate`` returns with
+    ``multiple_transitions=True``, gives one row per transition. The search
+    interval is divided halfway between neighboring transitions, and each row
+    records its part as ``verwey_window_K`` and all of the temperatures as
+    ``verwey_transitions_K``; the remanence loss on each row is that of all
+    the transitions together. A list saved again for the same curve replaces
+    the rows of the earlier list: they are rewritten in order, and those left
+    over are removed. A single temperature replaces the rows of a list that
+    lie inside its excluded range.
+
     Parameters
     ----------
     specimens_df : pandas.DataFrame
@@ -9958,10 +9968,11 @@ def add_verwey_to_specimens_table(specimens_df, experiment_name, specimen_name,
         Experiment (the FC or ZFC warming curve) the estimate belongs to.
     specimen_name : str
         Specimen of the experiment.
-    verwey_temp : float
-        Verwey transition temperature, in kelvin.
+    verwey_temp : float or list of float
+        Verwey transition temperature, or temperatures, in kelvin.
     remanence_loss : float, optional
-        Remanence lost across the transition, in the unit of the curve.
+        Remanence lost across the transition (all of them together, for a
+        list), in the unit of the curve.
     curve : {'LP-FC', 'LP-ZFC'}, optional
         Method code of the curve (default 'LP-FC').
     r_squared : float, optional
@@ -9979,49 +9990,85 @@ def add_verwey_to_specimens_table(specimens_df, experiment_name, specimen_name,
     Raises
     ------
     ValueError
-        If verwey_temp is not a positive finite temperature, or curve is
-        not LP-FC or LP-ZFC.
+        If verwey_temp is not a positive finite temperature (or is an empty
+        list), or curve is not LP-FC or LP-ZFC.
     """
     if curve not in ("LP-FC", "LP-ZFC"):
         raise ValueError("curve must be 'LP-FC' or 'LP-ZFC'")
-    verwey_temp = float(verwey_temp)
-    if not (np.isfinite(verwey_temp) and verwey_temp > 0):
+    several = np.ndim(verwey_temp) > 0
+    temps = sorted(float(temp) for temp in np.atleast_1d(verwey_temp))
+    if not temps:
+        raise ValueError("no Verwey temperature to save")
+    if not (np.all(np.isfinite(temps)) and temps[0] > 0):
         raise ValueError(f"the Verwey temperature must be a positive finite value in K, not {verwey_temp}")
     method_codes = f"{curve}:SM-1DMAX"
     parameters = dict(parameters or {})
     window = ([float(parameters["excluded_t_min"]), float(parameters["excluded_t_max"])]
               if "excluded_t_min" in parameters and "excluded_t_max" in parameters else None)
+    if several:
+        low, high = window or (0.0, max(300.0, temps[-1]))
+        edges = [low, *(float(np.mean(pair)) for pair in zip(temps, temps[1:])), high]
+        windows = [list(pair) for pair in zip(edges, edges[1:])]
+    else:
+        windows = [window]
 
-    def same_estimate(data):
-        return (data.get("verwey_curve") == curve
-                and _same_transition(data.get("verwey_temp_K"), data.get("verwey_window_K"), verwey_temp,
-                                     window if window is not None else (-np.inf, np.inf)))
+    shared = {}
+    if several:
+        shared["verwey_transitions_K"] = [round(temp, 2) for temp in temps]
+    if remanence_loss is not None and np.isfinite(remanence_loss):
+        shared["verwey_remanence_loss"] = float(remanence_loss)
+    if r_squared is not None and np.isfinite(r_squared):
+        shared["verwey_background_r_squared"] = round(float(r_squared), 4)
+    if parameters:
+        shared["verwey_parameters"] = parameters
 
     specimens_df = specimens_df.copy()
-    specimens_df, position = _critical_temp_row(
-        specimens_df, experiment_name, specimen_name, method_codes, "Verwey", same_estimate)
-    if "critical_temp" in specimens_df.columns:
-        specimens_df["critical_temp"] = pd.to_numeric(specimens_df["critical_temp"], errors="coerce")
-    else:
-        specimens_df["critical_temp"] = np.nan
-    if "critical_temp_type" not in specimens_df.columns:
-        specimens_df["critical_temp_type"] = pd.Series([None] * len(specimens_df), dtype=object)
-    specimens_df["critical_temp_type"] = specimens_df["critical_temp_type"].astype(object)
-    specimens_df.iloc[position, specimens_df.columns.get_loc("critical_temp")] = verwey_temp
-    specimens_df.iloc[position, specimens_df.columns.get_loc("critical_temp_type")] = "Verwey"
-    _set_row_method_codes(specimens_df, position, method_codes)
-
-    record = {"verwey_curve": curve, "verwey_temp_K": round(verwey_temp, 2)}
-    if window is not None:
-        record["verwey_window_K"] = window
-    if remanence_loss is not None and np.isfinite(remanence_loss):
-        record["verwey_remanence_loss"] = float(remanence_loss)
-    if r_squared is not None and np.isfinite(r_squared):
-        record["verwey_background_r_squared"] = round(float(r_squared), 4)
-    if parameters:
-        record["verwey_parameters"] = dict(parameters)
-    _write_description_record(specimens_df, position, record, replaces=('verwey_',))
+    earlier = _verwey_list_rows(specimens_df, experiment_name, curve, None if several else window or (temps[0], temps[0]))
+    for n, (temp, temp_window) in enumerate(zip(temps, windows)):
+        if n < len(earlier):
+            position = earlier[n]
+        else:
+            def same_estimate(data):
+                return (data.get("verwey_curve") == curve
+                        and _same_transition(data.get("verwey_temp_K"), data.get("verwey_window_K"), temp,
+                                             temp_window if temp_window is not None else (-np.inf, np.inf)))
+            specimens_df, position = _critical_temp_row(
+                specimens_df, experiment_name, specimen_name, method_codes, "Verwey", same_estimate)
+        if "critical_temp" in specimens_df.columns:
+            specimens_df["critical_temp"] = pd.to_numeric(specimens_df["critical_temp"], errors="coerce")
+        else:
+            specimens_df["critical_temp"] = np.nan
+        if "critical_temp_type" not in specimens_df.columns:
+            specimens_df["critical_temp_type"] = pd.Series([None] * len(specimens_df), dtype=object)
+        specimens_df["critical_temp_type"] = specimens_df["critical_temp_type"].astype(object)
+        specimens_df.iloc[position, specimens_df.columns.get_loc("critical_temp")] = temp
+        specimens_df.iloc[position, specimens_df.columns.get_loc("critical_temp_type")] = "Verwey"
+        _set_row_method_codes(specimens_df, position, method_codes)
+        record = {"verwey_curve": curve, "verwey_temp_K": round(temp, 2)}
+        if temp_window is not None:
+            record["verwey_window_K"] = temp_window
+        _write_description_record(specimens_df, position, {**record, **shared}, replaces=('verwey_',))
+    left_over = earlier[len(temps):]
+    if left_over:
+        specimens_df = specimens_df.drop(index=specimens_df.index[left_over]).reset_index(drop=True)
     return specimens_df
+
+
+def _verwey_list_rows(specimens_df, experiment_name, curve, window=None):
+    """Positions of the rows an earlier list of Verwey transitions of this experiment's curve was saved to
+    (those with a temperature inside ``window``, when one is given)."""
+    if not {"experiments", "description"} <= set(specimens_df.columns):
+        return []
+    rows = []
+    for position, (experiments, description) in enumerate(
+            zip(specimens_df["experiments"], specimens_df["description"])):
+        if pd.isna(experiments) or str(experiment_name) not in str(experiments).split(":"):
+            continue
+        _, data = parse_specimen_description(description)
+        if (data.get("verwey_curve") == curve and "verwey_transitions_K" in data
+                and (window is None or window[0] <= data["verwey_temp_K"] <= window[1])):
+            rows.append(position)
+    return rows
 
 
 #: where add_delta_fc_zfc_to_specimens_table writes each quantity: a MagIC specimens column, or None for the

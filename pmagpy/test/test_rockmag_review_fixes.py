@@ -221,6 +221,29 @@ class TestSpecimensTableWriters:
         with pytest.raises(ValueError):
             rmag.add_verwey_to_specimens_table(_one_row_table(), 'sp1-LP-FC-1', 'sp1', np.nan)
 
+    def test_verwey_writer_gives_each_transition_of_a_list_a_row(self):
+        table = pd.DataFrame({'specimen': ['sp1'], 'sample': ['s1'], 'experiments': ['fc'], 'description': ['chip']})
+
+        def save(table, temps, window=(75, 150)):
+            return rmag.add_verwey_to_specimens_table(
+                table, 'fc', 'sp1', temps, remanence_loss=0.5,
+                parameters={'excluded_t_min': window[0], 'excluded_t_max': window[1]})
+
+        pair = save(table, [100.0, 120.0])
+        assert list(pair['critical_temp']) == [100.0, 120.0] and list(pair['sample']) == ['s1', 's1']
+        records = [rmag.parse_specimen_description(d)[1] for d in pair['description']]
+        assert [record['verwey_window_K'] for record in records] == [[75, 110], [110, 150]]
+        assert all(record['verwey_transitions_K'] == [100, 120] for record in records)
+        # a list saved again replaces the earlier one, whatever its length
+        assert list(save(pair, [99.0, 110.0, 121.0])['critical_temp']) == [99, 110, 121]
+        assert list(save(pair, [121.0])['critical_temp']) == [121]
+        # a single estimate replaces the transitions inside its excluded range, and no others
+        assert list(save(pair, 120.5)['critical_temp']) == [120.5]
+        assert list(save(pair, 101.0, window=(90, 110))['critical_temp']) == [101, 120]
+        assert pair.iloc[0]['description'].startswith('chip | ')
+        with pytest.raises(ValueError):
+            save(table, [])
+
     def test_codes_written_are_magic_method_codes(self):
         vocabulary = _method_code_vocabulary()
         written = {rmag.HYST_METHOD_CODES, rmag.BCR_METHOD_CODES, 'LP-FC', 'LP-ZFC', 'SM-1DMAX'}
