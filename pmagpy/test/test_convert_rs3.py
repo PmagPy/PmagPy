@@ -796,3 +796,213 @@ class TestRs3Magic(unittest.TestCase):
         self.assertTrue(program_ran)
         self.assertNotIn('specname', output.getvalue())
         self.assertEqual(set(self.raw('measurements')['specimen']), {'PRG2-1C'})
+
+
+class TestRs3StepTypeAndScale(unittest.TestCase):
+    """
+    IVB1402_T.rs3 (Siravo et al., 2025) writes its thermal steps as alternating
+    field steps in tens of degrees C (ID A, Step[mT], 2 to 60); the paper plots
+    them from 20 to 600 degrees C. The files are in a folder of their own, so
+    that the conversions of the whole rs3_magic folder leave them out.
+    """
+
+    def setUp(self):
+        os.chdir(WD)
+        self.ivrea_dir = os.path.join(WD, 'data_files', 'convert_2_magic', 'rs3_magic', 'ivrea_verbano')
+        self.filelist = ['specimens.txt', 'samples.txt', 'sites.txt', 'locations.txt', 'measurements.txt']
+
+    def tearDown(self):
+        pmag.remove_files(self.filelist, WD)
+        os.chdir(WD)
+
+    def raw(self, table):
+        """a table as written, every value as text"""
+        import pandas as pd
+        return pd.read_csv(os.path.join(WD, table + '.txt'), sep='\t', header=1, dtype=str)
+
+    def convert(self, **options):
+        program_ran, outfile = convert.rs3(input_dir_path=self.ivrea_dir, mag_file='IVB1402_T.rs3', **options)
+        self.assertTrue(program_ran, outfile)
+        return self.raw('measurements'), self.raw('specimens')
+
+    def test_rs3_steps_as_written(self):
+        meas, _ = self.convert()
+        self.assertEqual(meas['method_codes'].iloc[1], 'LT-AF-Z:LP-DIR-AF')
+        self.assertAlmostEqual(float(meas['treat_ac_field'].iloc[1]), 0.020)
+
+    def test_rs3_step_type_and_scale(self):
+        meas, spec = self.convert(step_type='T', step_scale=10)
+        codes = list(meas['method_codes'])
+        # the first step, 2 in the file, is the NRM at 20 degrees C
+        self.assertEqual(codes[0], 'LT-NO:LP-DIR-T')
+        self.assertTrue(all(c == 'LT-T-Z:LP-DIR-T' for c in codes[1:]))
+        temperatures = [float(t) - 273 for t in meas['treat_temp']]
+        self.assertEqual(temperatures[:4], [0, 200, 230, 260])
+        self.assertEqual(temperatures[-1], 600)
+        self.assertIn('read as a thermal step of 200 degrees C', meas['description'].iloc[1])
+        # the stored fit, 29mT to 60mT in the file: 290 to 600 degrees C
+        fit = spec[(spec['dir_comp'] == 'CHRM') & (spec['dir_tilt_correction'] == '0')].iloc[0]
+        self.assertAlmostEqual(float(fit["meas_step_min"]), 563.)
+        self.assertAlmostEqual(float(fit['meas_step_max']), 873.)
+        self.assertEqual(fit['meas_step_unit'], 'K')
+        self.assertIn('LP-DIR-T', fit['method_codes'])
+
+    def test_rs3_first_step_above_room_temperature(self):
+        """IVB2007.rs3 starts at 70 degrees C (written 7): a thermal step, not the NRM."""
+        program_ran, outfile = convert.rs3(input_dir_path=self.ivrea_dir, mag_file='IVB2007.rs3', step_type='T',
+                                           step_scale=10)
+        self.assertTrue(program_ran, outfile)
+        meas = self.raw('measurements')
+        self.assertEqual(meas['method_codes'].iloc[0], 'LT-T-Z:LP-DIR-T')
+        self.assertAlmostEqual(float(meas['treat_temp'].iloc[0]) - 273, 70)
+        self.assertTrue(all(c.startswith('LT-T-Z') for c in meas['method_codes']))
+
+    def test_rs3_step_scale_must_be_positive(self):
+        program_ran, message = convert.rs3(input_dir_path=self.ivrea_dir, mag_file='IVB1402_T.rs3', step_scale=0)
+        self.assertFalse(program_ran)
+        program_ran, message = convert.rs3(input_dir_path=self.ivrea_dir, mag_file='IVB1402_T.rs3', step_type='X')
+        self.assertFalse(program_ran)
+
+
+class TestRs3AfOffset(unittest.TestCase):
+    """
+    af_offset: a file of the La Palma archive whose alternating field steps are written as
+    thermal steps of 100 + the field in mT (data_files/convert_2_magic/rs3_magic/lapalma).
+    """
+
+    def setUp(self):
+        os.chdir(WD)
+        self.input_dir = os.path.join(WD, 'data_files', 'convert_2_magic', 'rs3_magic', 'lapalma')
+        self.filelist = ['specimens.txt', 'samples.txt', 'sites.txt', 'locations.txt', 'measurements.txt']
+
+    def tearDown(self):
+        pmag.remove_files(self.filelist, WD)
+        os.chdir(WD)
+
+    def raw(self, table):
+        import pandas as pd
+        return pd.read_csv(os.path.join(WD, table + '.txt'), sep='\t', header=1, dtype=str)
+
+    def test_without_offset_the_steps_are_thermal(self):
+        program_ran, outfile = convert.rs3(input_dir_path=self.input_dir, mag_file='CVC2-7A.rs3')
+        self.assertTrue(program_ran)
+        meas = self.raw('measurements')
+        self.assertTrue(meas['method_codes'].iloc[1].startswith('LT-T-Z'))
+        self.assertAlmostEqual(float(meas['treat_temp'].iloc[1]), 102 + 273)
+
+    def test_offset_reads_alternating_field_steps(self):
+        program_ran, outfile = convert.rs3(input_dir_path=self.input_dir, mag_file='CVC2-7A.rs3', af_offset=100)
+        self.assertTrue(program_ran)
+        meas = self.raw('measurements')
+        self.assertEqual(len(meas), 12)
+        self.assertTrue(meas['method_codes'].iloc[0].startswith('LT-NO'))
+        self.assertTrue(all(code.startswith('LT-AF-Z') for code in meas['method_codes'].iloc[1:]))
+        self.assertEqual([round(float(x) * 1e3, 3) for x in meas['treat_ac_field'].iloc[1:4]], [2, 4, 7])
+        self.assertAlmostEqual(float(meas['treat_ac_field'].iloc[-1]), 0.1)
+        self.assertIn('written in the file as a thermal step of 102; an alternating field of 2 mT',
+                      meas['description'].iloc[1])
+        self.assertTrue(all('LP-DIR-AF' in code for code in meas['method_codes']))
+        # the stored characteristic fit: limits 102 and 200 (degrees C in the file) are 2 and 100 mT, and the
+        # anchored line through those steps reproduces it (353.9/36.3 geographic, MAD 2.8 in the file)
+        spec = self.raw('specimens')
+        ca = spec[(spec['dir_comp'] == 'CA') & (spec['dir_tilt_correction'] == '0')].iloc[0]
+        self.assertAlmostEqual(float(ca['meas_step_min']), 0.002)
+        self.assertAlmostEqual(float(ca['meas_step_max']), 0.1)
+        self.assertEqual(ca['meas_step_unit'], 'T')
+        self.assertAlmostEqual(float(ca['dir_dec']), 353.9, places=1)
+        self.assertAlmostEqual(float(ca['dir_inc']), 36.3, places=1)
+        self.assertIn('DE-BFL-A', ca['method_codes'])
+        self.assertIn('LP-DIR-AF', ca['method_codes'])
+
+    def test_step_below_offset_stops(self):
+        program_ran, message = convert.rs3(input_dir_path=self.input_dir, mag_file='CVC2-7A.rs3', af_offset=150)
+        self.assertFalse(program_ran)
+        self.assertIn('below af_offset', message)
+
+    def test_offset_cannot_be_combined_with_step_scale(self):
+        program_ran, message = convert.rs3(input_dir_path=self.input_dir, mag_file='CVC2-7A.rs3', af_offset=100,
+                                           step_scale=10)
+        self.assertFalse(program_ran)
+
+
+class TestRs3ShiftedHeader(unittest.TestCase):
+    """
+    A header whose orientation values are written a character off their field
+    names (BK24.11.rs3 of Cengiz, 2023), copies of it with other headers made
+    in a temporary folder, and a header of the same site written in its
+    columns (BK24.1A.rs3).
+    """
+
+    def setUp(self):
+        import tempfile
+        os.chdir(WD)
+        self.input_dir = os.path.join(WD, 'data_files', 'convert_2_magic', 'rs3_magic', 'pontides')
+        self.filelist = ['specimens.txt', 'samples.txt', 'sites.txt', 'locations.txt', 'measurements.txt']
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        import shutil
+        pmag.remove_files(self.filelist, WD)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        os.chdir(WD)
+
+    def read(self, table):
+        return cb.MagicDataFrame(os.path.join(WD, table + '.txt')).df
+
+    def with_header(self, values):
+        """a copy of BK24.11.rs3 whose second line, after the name, holds `values` from the column of Fm"""
+        with open(os.path.join(self.input_dir, 'BK24.11.rs3'), encoding='latin-1', newline='') as f:
+            lines = f.read().split('\r\n')
+        fm = lines[0].index('Fm')
+        lines[1] = (lines[1][:fm] + values).ljust(len(lines[0]))
+        path = os.path.join(self.tmp, 'BK24.11.rs3')
+        with open(path, 'w', encoding='latin-1', newline='') as f:
+            f.write('\r\n'.join(lines))
+        return path
+
+    def orientation(self, head):
+        return [head[k] for k in ('SDec', 'SInc', 'BDec', 'BInc', 'FDec', 'FInc', 'P1', 'P2', 'P3', 'P4')]
+
+    def test_shifted_header_eight_numbers(self):
+        head, steps, fits = convert._rs3_read_file(os.path.join(self.input_dir, 'BK24.11.rs3'))
+        self.assertTrue(head['shifted header'])
+        self.assertEqual(self.orientation(head), ['200', '90', '244', '64', '', '', '12', '90', '12', '90'])
+
+    def test_shifted_header_ten_numbers(self):
+        head, _, _ = convert._rs3_read_file(self.with_header('  200   90   244   64   10   5    12 90 12 90'))
+        self.assertEqual(self.orientation(head), ['200', '90', '244', '64', '10', '5', '12', '90', '12', '90'])
+
+    def test_shifted_header_six_numbers(self):
+        head, _, _ = convert._rs3_read_file(self.with_header('  200   90                         12 90 12 90'))
+        self.assertEqual(self.orientation(head), ['200', '90', '', '', '', '', '12', '90', '12', '90'])
+
+    def test_shifted_header_with_formation_and_note(self):
+        head, _, _ = convert._rs3_read_file(self.with_header('Kp 200   90    244   64  12 90 12 90  core broken'))
+        self.assertEqual(self.orientation(head), ['200', '90', '244', '64', '', '', '12', '90', '12', '90'])
+        self.assertEqual((head['Fm'], head['Note']), ('Kp', 'core broken'))
+
+    def test_unreadable_header_stops(self):
+        with self.assertRaises(ValueError):
+            convert._rs3_read_file(self.with_header('  200   90    244   64  12 90 12'))
+
+    def test_header_in_its_columns_unchanged(self):
+        head, steps, fits = convert._rs3_read_file(os.path.join(self.input_dir, 'BK24.1A.rs3'))
+        self.assertNotIn('shifted header', head)
+        self.assertEqual([head[k] for k in ('BDec', 'BInc', 'P1', 'P2', 'P3', 'P4')],
+                         ['244', '64', '12', '90', '12', '90'])
+
+    def test_shifted_header_converts_and_warns(self):
+        import contextlib
+        import io
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            ok, message = convert.rs3(os.path.join(self.input_dir, 'BK24.11.rs3'), dir_path=WD, samp_con='2')
+        self.assertTrue(ok, message)
+        self.assertIn('-W- BK24.11.rs3: the orientation fields of the header are written off their columns',
+                      output.getvalue())
+        samples = self.read('samples')
+        # azimuth = SDec, dip = SInc - 90 (P1-P3 = 12 90 12); bedding as strike 244, dip 64
+        self.assertAlmostEqual(float(samples['azimuth'].iloc[0]), 200)
+        self.assertAlmostEqual(float(samples['dip'].iloc[0]), 0)
+        self.assertAlmostEqual(float(samples['bed_dip_direction'].iloc[0]), 334)
+        self.assertAlmostEqual(float(samples['bed_dip'].iloc[0]), 64)

@@ -388,6 +388,22 @@ class TestDolnpGreatCircles:
         for vector in vectors:
             assert pmag.angle(pmag.cart2dir(vector)[:2], [0., 60.])[0] < 0.01
 
+    def test_two_planes_have_no_dispersion_statistics(self):
+        """Two great circles always intersect exactly (R = N = 2): with M + N/2 - 1 = 0
+        degrees of freedom, k and alpha95 are undefined, not k = inf and alpha95 = 0.
+        A line added to the two planes gives one degree of freedom and finite statistics."""
+        planes = self.circles(20., 30., self.OVERPRINTS[:2])
+        numbers = pmag.dolnp(planes, 'dir_type', numeric=True)
+        assert pmag.angle([numbers['dec'], numbers['inc']], [20., 30.])[0] < 0.1
+        assert_allclose(numbers['R'], 2., atol=1e-9)
+        assert np.isnan(numbers['alpha95']) and np.isnan(numbers['K'])
+        text = pmag.dolnp(planes, 'dir_type')
+        assert np.isnan(float(text['alpha95'])) and np.isnan(float(text['K']))
+        with_line = pmag.dolnp(planes + [{'dir_dec': 25., 'dir_inc': 32., 'dir_type': 'l'}],
+                               'dir_type', numeric=True)
+        assert np.isfinite(with_line['alpha95']) and 0 < with_line['alpha95'] < 180
+        assert np.isfinite(with_line['K'])
+
     def test_alpha95_above_90_degrees(self):
         """One line and one plane 11 degrees apart: R = 2 cos(5.5), k = 1 / (2(2 - R)) and
         cos(alpha95) = 1 - (2 - R) (20**2 - 1) / R (MM88 eqs 21-25 with M = N = 1)."""

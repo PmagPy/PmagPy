@@ -3,7 +3,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from pmagpy import pmag
+from pmagpy import pint_stats, pmag
 
 
 @pytest.mark.parametrize("version", [2, 3])
@@ -47,5 +47,10 @@ def test_pintpars_check_acquisition_range(version, check_index, check_method, ca
     n_key = "int_n_ptrm" if version == 3 else "specimen_int_ptrm_n"
     assert pars[n_key] == count
     np.testing.assert_allclose(pars[prefix + "drats"], expected)
-    if check_index == 2:
+    if check_index == 2 and expected <= 0:
         np.testing.assert_allclose(pars[prefix + "drat"], expected)
+    elif check_index == 2:
+        fit = pint_stats.york_regression(np.array([0., .15, .30, .42, .60, .75][:4 + 1]),
+                                         np.array([1., .92, .81, .60, .41, .22][:4 + 1]))
+        drat = 100 * (.165 - .15) / fit["line_length"]
+        np.testing.assert_allclose(pars[prefix + "drat"], drat)

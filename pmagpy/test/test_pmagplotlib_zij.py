@@ -249,16 +249,16 @@ class TestPlotZijOptions:
         rotated = pmag.dir2cart([[0., 40., moment] for moment in [5., 4., 3., 2., 1.]])
         tail, tip = pmagplotlib._zij_fit_ends(treatments, rotated, fit, 30)
         np.testing.assert_allclose([tail[1], tip[1]], [0., 0.], atol=1e-12)
-        # a plane has no line
-        plane = dict(fit, calculation_type='DE-BFP')
-        assert pmagplotlib._zij_fit_ends(treatments, XYZ, plane, 0) == (None, None)
+        # a plane has no line, and a Fisher mean belongs on an equal-area plot only
+        for kind in ('DE-BFP', 'DE-FM'):
+            assert pmagplotlib._zij_fit_ends(treatments, XYZ, dict(fit, calculation_type=kind), 0) == (None, None)
         # bounds that are not among the treatments
         for key in ('measurement_step_min', 'measurement_step_max'):
             with pytest.raises(ValueError):
                 pmagplotlib._zij_fit_ends(treatments, XYZ, dict(fit, **{key: 35.}), 0)
 
     @pytest.mark.parametrize("calculation_type, through_origin", [
-        ('DE-BFL', False), ('DE-BFL-O', False), ('DE-BFL-A', True), ('DE-FM', True)])
+        ('DE-BFL', False), ('DE-BFL-O', False), ('DE-BFL-A', True), ('DE-VM', True)])
     def test_fit_ends_anchored_and_free(self, calculation_type, through_origin):
         """A free line passes through the center of mass of its steps (with the
         origin, for a line with origin), an anchored line through the origin."""
@@ -280,6 +280,8 @@ class TestPlotZijOptions:
             assert np.linalg.norm(offset - (offset @ direction) * direction) < 1e-9
         # the arrow points along the direction of the fit
         np.testing.assert_allclose((tip - tail) / np.linalg.norm(tip - tail), direction)
+        if calculation_type == 'DE-BFL-A':        # from the origin out to the steps
+            np.testing.assert_allclose(tail, np.zeros(3))
 
 
 
