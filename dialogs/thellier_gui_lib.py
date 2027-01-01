@@ -268,7 +268,7 @@ def get_PI_parameters(Data, acceptance_criteria, preferences, s, tmin, tmax, GUI
         Fa=pars["Anisotropy_correction_factor"]
 
         if ((abs(b)*Fa)/alpha) <1.0:
-            Banc_NLT=math.atanh(((abs(b)*Fa)/alpha))/beta
+            Banc_NLT=np.arctanh(((abs(b)*Fa)/alpha))/beta
             pars["NLTC_specimen_int"]=Banc_NLT
             pars["specimen_int_uT"]=Banc_NLT*1e6
 
