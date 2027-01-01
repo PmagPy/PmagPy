@@ -90,7 +90,7 @@ def test_main_saves_figure(two_column_file, tmp_path, monkeypatch):
 class TestRealData:
     """The CLI must agree with the library's own smoothing path (signal
     smoothed with the window, then derivative smoothing) and reproduce the
-    legacy ipmag.curie value (552 C with a 10-degree window) to within a few
+    legacy (now removed) ipmag.curie value (552 C with a 10-degree window) to within a few
     degrees."""
 
     def _cli_value(self, capsys, *extra):
