@@ -10,6 +10,10 @@ from io import StringIO
 
 import numpy as np
 from numpy.testing import assert_allclose
+import pytest
+import pandas as pd
+from pathlib import Path
+from scipy.special import roots_legendre
 
 from pmagpy import ipmag, pmag
 
@@ -178,3 +182,100 @@ class TestCommonMeanBayes:
             bayes_fail = ipmag.common_mean_bayes(data3, data4)
         assert bayes_fail[1] < 0.1
         assert 'Different means' in bayes_fail[2]
+
+    def test_differing_precision_options(self):
+        """Differing-precision mode can be selected explicitly."""
+        data1 = ipmag.fishrot(k=40, n=15, dec=45, inc=55, random_seed=17)
+        data2 = ipmag.fishrot(k=42, n=15, dec=46, inc=54, random_seed=18)
+        with redirect_stdout(StringIO()):
+            bayes_pass = ipmag.common_mean_bayes(
+                data1, data2, precision='differing'
+            )
+        assert bayes_pass[1] > 0.25
+
+    def test_differing_precision_rejection(self):
+        """Differing-precision mode rejects clearly different population means."""
+        data1 = ipmag.fishrot(k=20, n=15, dec=120, inc=-30, random_seed=19)
+        data2 = ipmag.fishrot(k=20, n=15, dec=320, inc=30, random_seed=20)
+        with redirect_stdout(StringIO()):
+            result = ipmag.common_mean_bayes(
+                data1, data2, precision='differing'
+            )
+        assert result[1] < 0.1
+        assert 'Different means' in result[2]
+
+    def test_differing_precision_reversal(self):
+        """Reversal test flips X2 for the common-mean hypothesis."""
+        data1 = ipmag.fishrot(k=40, n=12, dec=45, inc=55, random_seed=23)
+        data2 = ipmag.fishrot(k=35, n=12, dec=225, inc=-55, random_seed=24)
+        with redirect_stdout(StringIO()):
+            result = ipmag.common_mean_bayes(
+                data1, data2, reversal_test=True, precision='differing'
+            )
+        assert result[1] > 0.25
+
+    def test_differing_precision_sphere_integral(self):
+        """The common-direction integral matches direct spherical quadrature."""
+        data1 = ipmag.fishrot(k=40, n=15, dec=45, inc=55, random_seed=17)
+        data2 = ipmag.fishrot(k=42, n=15, dec=46, inc=54, random_seed=18)
+        x1 = pmag.dir2cart(data1)
+        x2 = pmag.dir2cart(data2)
+        r1 = np.sum(x1, axis=0)
+        r2 = np.sum(x2, axis=0)
+        k1, k2 = 8.0, 12.0
+
+        cos_theta, theta_weights = roots_legendre(64)
+        phi = np.linspace(0.0, 2 * np.pi, 128, endpoint=False)
+        phi_weight = 2 * np.pi / len(phi)
+        sin_theta = np.sqrt(1 - cos_theta ** 2)
+        directions = np.empty((len(cos_theta), len(phi), 3))
+        directions[:, :, 0] = sin_theta[:, None] * np.cos(phi)[None, :]
+        directions[:, :, 1] = sin_theta[:, None] * np.sin(phi)[None, :]
+        directions[:, :, 2] = cos_theta[:, None]
+
+        exponent = (
+            k1 * np.dot(directions, r1)
+            + k2 * np.dot(directions, r2)
+        )
+        quadrature = np.sum(
+            theta_weights[:, None] * phi_weight
+            * np.exp(exponent)
+        )
+
+        resultant = k1 * r1 + k2 * r2
+        s = np.linalg.norm(resultant)
+        analytic = 4 * np.pi * np.sinh(s) / s
+        assert_allclose(quadrature, analytic, rtol=1e-10)
+
+    def test_differing_precision_published_SH14_example(self):
+        """Matches the differing-precision Heslop and Roberts SH14 example."""
+        repo_root = Path(__file__).resolve().parents[2]
+        data_path = repo_root / 'data_files' / 'common_mean_bayes' / 'SH14.csv'
+        data = pd.read_csv(data_path)
+
+        groups = {
+            group: data.loc[
+                data['Group'] == group,
+                ['Dec [degrees]', 'Inc [degrees]']
+            ].to_numpy()
+            for group in (1, 2, 3)
+        }
+        published = {
+            (1, 2): (21.55, 0.96),
+            (3, 2): (30.11, 0.97),
+            (1, 3): (0.18, 0.15),
+        }
+
+        for (group1, group2), (expected_bf, expected_probability) in published.items():
+            with redirect_stdout(StringIO()):
+                result = ipmag.common_mean_bayes(
+                    groups[group1], groups[group2], precision='differing'
+                )
+            assert_allclose(result[0], expected_bf, rtol=0.10)
+            assert_allclose(result[1], expected_probability, atol=0.03)
+
+    def test_precision_selector_rejects_unknown_value(self):
+        """The precision selector accepts only common or differing."""
+        data = ipmag.fishrot(k=20, n=15, dec=120, inc=-30, random_seed=19)
+        with pytest.raises(ValueError, match='precision'):
+            ipmag.common_mean_bayes(data, data, precision='unknown')
