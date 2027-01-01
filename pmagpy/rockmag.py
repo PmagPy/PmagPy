@@ -7,7 +7,7 @@ import warnings
 
 from scipy.optimize import minimize, brent, least_squares, minimize_scalar, brentq, lsq_linear
 from scipy.signal import savgol_filter, savgol_coeffs, find_peaks
-from scipy.special import erf, owens_t
+from scipy.special import erf, gammaln, owens_t
 from scipy.interpolate import UnivariateSpline
 from scipy.stats import f as f_distribution
 from scipy.integrate import trapezoid
@@ -952,7 +952,177 @@ def calc_verwey_estimate(temps, mags,
     return dM_dT_df, verwey_estimate, remanence_loss, r_squared, temps_background, temps_dM_dT_background, mgt_dM_dT, dM_dT_polyfit, background_curve_adjusted, mgt_curve
 
 
-def verwey_estimate(temps, mags, 
+def _verwey_peak_indices(dM_dT_temps, mgt_dM_dT, excluded_t_min, excluded_t_max,
+                         min_prominence, noise_prominence=4):
+    """Positions of the magnetite dM/dT peaks kept as Verwey transitions."""
+    temps = np.asarray(dM_dT_temps, dtype=float)
+    dM_dT = np.asarray(mgt_dM_dT, dtype=float)
+    in_window_mask = (temps > excluded_t_min) & (temps < excluded_t_max)
+    in_window = np.flatnonzero(in_window_mask)
+    window_dM_dT = dM_dT[in_window]
+    residual_steps = np.concatenate([np.diff(dM_dT[temps <= excluded_t_min]),
+                                     np.diff(dM_dT[temps >= excluded_t_max])])
+    if len(residual_steps) > 0:
+        noise = (1.4826 * np.median(np.abs(residual_steps - np.median(residual_steps)))
+                 / np.sqrt(2))
+    else:
+        noise = 0.0
+    peaks, _ = find_peaks(window_dM_dT)
+    if len(peaks) == 0:
+        return []
+    tallest = peaks[np.argmax(window_dM_dT[peaks])]
+    kept = {tallest}
+    if window_dM_dT[tallest] > 0:
+        prominence = max(min_prominence * window_dM_dT[tallest],
+                         noise_prominence * noise)
+        prominent, _ = find_peaks(window_dM_dT, prominence=prominence)
+        kept.update(prominent)
+    return sorted(int(in_window[p]) for p in kept)
+
+
+def calc_verwey_transitions(dM_dT_temps, mgt_dM_dT,
+                            excluded_t_min=75,
+                            excluded_t_max=150,
+                            min_prominence=0.08,
+                            noise_prominence=4):
+    """
+    Estimate the temperatures of one or more Verwey transitions from the
+    background-subtracted (magnetite) dM/dT curve.
+
+    Peaks of the magnetite dM/dT are sought between excluded_t_min and
+    excluded_t_max, the interval excluded from the background fit. The
+    tallest peak in that interval is always kept, and any other peak whose
+    prominence is at least min_prominence times the height of the tallest
+    peak and at least noise_prominence times the noise of the curve. The noise
+    is estimated from the magnetite dM/dT outside the interval (the residuals
+    of the background fit) as the robust standard deviation (1.4826 times the
+    median absolute deviation) of the differences between successive
+    residuals, divided by sqrt(2). Using differences keeps a smooth misfit of
+    the background from raising the noise estimate. Each peak is refined to the zero crossing of the second derivative,
+    as calc_zero_crossing does for the single maximum.
+
+    More than one transition can arise from magnetite populations that differ
+    in stoichiometry or cation substitution. A poorly fit background can also
+    produce peaks, especially near the ends of the interval, so check each
+    transition against the plotted curves.
+
+    Parameters
+    ----------
+    dM_dT_temps : pd.Series
+        Temperatures of the magnetite dM/dT curve (temps_dM_dT_background
+        returned by calc_verwey_estimate).
+    mgt_dM_dT : pd.Series
+        Background-subtracted dM/dT (mgt_dM_dT returned by
+        calc_verwey_estimate).
+    excluded_t_min : int or float, optional
+        Lower bound of the interval searched for transitions. Default is 75.
+    excluded_t_max : int or float, optional
+        Upper bound of the interval searched for transitions. Default is 150.
+    min_prominence : float, optional
+        Smallest prominence of an additional peak, as a fraction of the
+        height of the tallest peak in the interval. Default is 0.08.
+    noise_prominence : float, optional
+        Smallest prominence of an additional peak, as a multiple of the
+        noise of the magnetite dM/dT outside the interval. Default is 4.
+
+    Returns
+    -------
+    list of float
+        Transition temperatures (K), lowest first. Empty if the magnetite
+        dM/dT has no peak inside the interval.
+    """
+    dM_dT_temps = pd.Series(dM_dT_temps).reset_index(drop=True)
+    mgt_dM_dT = pd.Series(mgt_dM_dT).reset_index(drop=True)
+    peak_indices = _verwey_peak_indices(dM_dT_temps, mgt_dM_dT, excluded_t_min,
+                                        excluded_t_max, min_prominence,
+                                        noise_prominence)
+    return sorted(float(calc_zero_crossing(dM_dT_temps, mgt_dM_dT, peak_index=i)[-1])
+                  for i in peak_indices)
+
+
+def _plot_verwey_fit(ax0, ax1, temps, mags, fit, transitions,
+                     excluded_t_min, excluded_t_max, plot_title=None,
+                     measurement_marker='o', measurement_color='FireBrick',
+                     background_fit_marker='s', background_fit_color='Teal',
+                     magnetite_marker='d', magnetite_color='RoyalBlue',
+                     verwey_marker='*', verwey_color='Pink',
+                     verwey_size=10,
+                     markersize=3.5):
+    """
+    Plot magnetization and dM/dT with the background fit, the magnetite curve
+    and the Verwey transition estimates.
+
+    Parameters
+    ----------
+    ax0, ax1 : matplotlib.axes.Axes
+        Axes for the magnetization and dM/dT plots.
+    temps, mags : pd.Series
+        Measured temperatures and magnetizations.
+    fit : tuple
+        The values returned by calc_verwey_estimate.
+    transitions : list of float
+        Transition temperatures (K) to mark.
+    excluded_t_min, excluded_t_max : float
+        Interval excluded from the background fit, shaded on the dM/dT plot.
+    plot_title : str, optional
+        Title for both plots.
+    Remaining parameters are as in verwey_estimate.
+    """
+    (dM_dT_df, _, _, r_squared, temps_background, temps_dM_dT_background,
+     mgt_dM_dT, dM_dT_polyfit, background_curve_adjusted, mgt_curve) = fit
+    transitions = np.atleast_1d(np.asarray(transitions, dtype=float))
+    if len(transitions) == 1:
+        verwey_label = f'Verwey estimate ({transitions[0]:.1f} K)'
+    else:
+        verwey_label = ('Verwey estimates ('
+                        + ', '.join(f'{t:.1f}' for t in transitions) + ' K)')
+
+    ax0.plot(temps, mags, marker=measurement_marker, markersize=markersize, color=measurement_color,
+             label='measurement')
+    ax0.plot(temps_background, background_curve_adjusted, marker=background_fit_marker, markersize=markersize, color=background_fit_color,
+             label='background fit')
+    ax0.plot(temps_background, mgt_curve, marker=magnetite_marker, markersize=markersize, color=magnetite_color,
+             label='magnetite (meas. minus background)')
+    if len(transitions):
+        ax0.plot(transitions, np.interp(transitions, temps_background, mgt_curve),
+                 verwey_marker, color=verwey_color, markersize=verwey_size,
+                 markeredgecolor='black', markeredgewidth=1, label=verwey_label)
+    ax0.set_ylabel('M (Am$^2$/kg)')
+    ax0.set_xlabel('T (K)')
+    ax0.legend(loc='upper right')
+    ax0.grid(True)
+    ax0.ticklabel_format(axis='y', style='scientific', scilimits=(0,0))
+    if plot_title is not None:
+        ax0.set_title(plot_title)
+
+    ax1.plot(dM_dT_df['T'], dM_dT_df['dM_dT'], marker=measurement_marker, markersize=markersize, color=measurement_color,
+             label='measurement')
+    ax1.plot(temps_dM_dT_background, dM_dT_polyfit, marker=background_fit_marker, markersize=markersize, color=background_fit_color,
+             label='background fit'+ ' (r$^2$ = ' + str(round(r_squared,3)) + ')' )
+    ax1.plot(temps_dM_dT_background, mgt_dM_dT, marker=magnetite_marker, markersize=markersize, color=magnetite_color,
+             label='magnetite (background fit minus measurement)')
+    if len(transitions):
+        ax1.plot(transitions, np.interp(transitions, temps_dM_dT_background, mgt_dM_dT),
+                 verwey_marker, color=verwey_color, markersize=verwey_size,
+                 markeredgecolor='black', markeredgewidth=1, label=verwey_label)
+    rectangle = patches.Rectangle((excluded_t_min, ax1.get_ylim()[0]), excluded_t_max - excluded_t_min,
+                                  ax1.get_ylim()[1] - ax1.get_ylim()[0],
+                                  linewidth=0, edgecolor=None, facecolor='gray',
+                                  alpha=0.3)
+    ax1.add_patch(rectangle)
+    rect_legend_patch = patches.Patch(color='gray', alpha=0.3, label='excluded from background fit')
+    handles, labels = ax1.get_legend_handles_labels()
+    handles.append(rect_legend_patch)  # Add the rectangle legend patch
+    ax1.legend(handles=handles, loc='lower right')
+    ax1.set_ylabel('dM/dT (Am$^2$/kg/K)')
+    ax1.set_xlabel('T (K)')
+    ax1.grid(True)
+    ax1.ticklabel_format(axis='y', style='scientific', scilimits=(0,0))
+    if plot_title is not None:
+        ax1.set_title(plot_title)
+
+
+def verwey_estimate(temps, mags,
                     t_range_background_min=50,
                     t_range_background_max=250,
                     excluded_t_min=75,
@@ -965,11 +1135,21 @@ def verwey_estimate(temps, mags,
                     magnetite_marker='d', magnetite_color='RoyalBlue',
                     verwey_marker='*', verwey_color='Pink',
                     verwey_size=10,
-                    markersize=3.5):
+                    markersize=3.5,
+                    multiple_transitions=False,
+                    min_prominence=0.08,
+                    noise_prominence=4,
+                    return_figure=False):
     """
     Estimate the Verwey transition temperature and remanence loss of magnetite from MPMS data.
-    Plots the magnetization data, background fit, and resulting magnetite curve, and 
+    Plots the magnetization data, background fit, and resulting magnetite curve, and
     optionally the zero-crossing.
+
+    By default the estimate is the zero crossing of the second derivative at the maximum
+    of the background-subtracted dM/dT. With multiple_transitions=True, every peak of the
+    background-subtracted dM/dT between excluded_t_min and excluded_t_max that meets
+    min_prominence and noise_prominence is returned (see calc_verwey_transitions), so that a sample with more
+    than one Verwey transition (e.g. a double Verwey) is not reduced to its largest peak.
 
     Parameters
     ----------
@@ -1011,13 +1191,33 @@ def verwey_estimate(temps, mags,
         Size of the marker used for the Verwey transition estimate. Default is 10.
     markersize : float, optional
         Size of the markers. Default is 3.5.
+    multiple_transitions : bool, optional
+        If True, look for more than one transition within the interval excluded from
+        the background fit and return a list of estimates. Default is False.
+    min_prominence : float, optional
+        With multiple_transitions=True, the smallest prominence of an additional peak,
+        as a fraction of the height of the tallest peak in the excluded interval.
+        Default is 0.08.
+    noise_prominence : float, optional
+        With multiple_transitions=True, the smallest prominence of an additional peak,
+        as a multiple of the noise of the background-subtracted dM/dT outside the
+        excluded interval. Default is 4.
+    return_figure : bool, optional
+        If True, also return the figure and its two axes, so that the plot can be
+        customized. The figure of plot_zero_crossing is separate and is not returned.
+        Default is False.
 
     Returns
     -------
-    verwey_estimate : float
-        Estimated Verwey transition temperature.
+    verwey_estimate : float or list of float
+        Estimated Verwey transition temperature. With multiple_transitions=True, a
+        list of transition temperatures (K), lowest first.
     remanence_loss : float
-        Estimated remanence loss.
+        Estimated remanence loss, integrated over the whole magnetite dM/dT curve
+        (all transitions together).
+    fig, (ax0, ax1) : matplotlib.figure.Figure and its Axes
+        Only with return_figure=True: the figure, with the magnetization in ax0 and
+        dM/dT in ax1.
 
     Examples
     --------
@@ -1026,65 +1226,53 @@ def verwey_estimate(temps, mags,
     >>> verwey_estimate(temps, mags)
     (75.0, 0.5)
     """
-    dM_dT_df, verwey_estimate, remanence_loss, r_squared, temps_background, temps_dM_dT_background, mgt_dM_dT, dM_dT_polyfit, background_curve_adjusted, mgt_curve = calc_verwey_estimate(temps, mags,
+    fit = calc_verwey_estimate(temps, mags,
                     t_range_background_min=t_range_background_min,
                     t_range_background_max=t_range_background_max,
                     excluded_t_min=excluded_t_min,
                     excluded_t_max=excluded_t_max,
                     poly_deg=poly_deg)
-        
+    verwey_estimate, remanence_loss = fit[1], fit[2]
+    temps_dM_dT_background, mgt_dM_dT = fit[5], fit[6]
+
+    if multiple_transitions:
+        peak_indices = _verwey_peak_indices(temps_dM_dT_background, mgt_dM_dT,
+                                            excluded_t_min, excluded_t_max,
+                                            min_prominence, noise_prominence)
+        crossings = [calc_zero_crossing(temps_dM_dT_background, mgt_dM_dT, peak_index=i)
+                     for i in peak_indices]
+        crossings.sort(key=lambda crossing: crossing[-1])
+        transitions = [float(crossing[-1]) for crossing in crossings]
+    else:
+        transitions = [verwey_estimate]
+
     fig = plt.figure(figsize=(12,5))
     fig.canvas.header_visible = False
     ax0 = fig.add_subplot(1,2,1)
-    ax0.plot(temps, mags, marker=measurement_marker, markersize=markersize, color=measurement_color, 
-             label='measurement')
-    ax0.plot(temps_background, background_curve_adjusted, marker=background_fit_marker, markersize=markersize, color=background_fit_color, 
-             label='background fit')
-    ax0.plot(temps_background, mgt_curve, marker=magnetite_marker, markersize=markersize, color=magnetite_color, 
-             label='magnetite (meas. minus background)')
-    verwey_y_value = np.interp(verwey_estimate, temps_background, mgt_curve)
-    ax0.plot(verwey_estimate, verwey_y_value, verwey_marker, color=verwey_color, markersize=verwey_size,
-         markeredgecolor='black', markeredgewidth=1,
-         label='Verwey estimate' + ' (' + str(round(verwey_estimate,1)) + ' K)')
-    ax0.set_ylabel('M (Am$^2$/kg)')
-    ax0.set_xlabel('T (K)')
-    ax0.legend(loc='upper right')
-    ax0.grid(True)
-    ax0.ticklabel_format(axis='y', style='scientific', scilimits=(0,0))
-    if plot_title is not None:
-        ax0.set_title(plot_title)
-
     ax1 = fig.add_subplot(1,2,2)
-    ax1.plot(dM_dT_df['T'], dM_dT_df['dM_dT'], marker=measurement_marker, markersize=markersize, color=measurement_color, 
-             label='measurement')
-    ax1.plot(temps_dM_dT_background, dM_dT_polyfit, marker=background_fit_marker, markersize=markersize, color=background_fit_color, 
-             label='background fit'+ ' (r$^2$ = ' + str(round(r_squared,3)) + ')' )
-    ax1.plot(temps_dM_dT_background, mgt_dM_dT, marker=magnetite_marker, markersize=markersize, color=magnetite_color, 
-             label='magnetite (background fit minus measurement)')
-    verwey_y_value = np.interp(verwey_estimate, temps_dM_dT_background, mgt_dM_dT)
-    ax1.plot(verwey_estimate, verwey_y_value, verwey_marker, color=verwey_color, markersize=verwey_size,
-         markeredgecolor='black', markeredgewidth=1,
-         label='Verwey estimate' + ' (' + str(round(verwey_estimate,1)) + ' K)')
-    rectangle = patches.Rectangle((excluded_t_min, ax1.get_ylim()[0]), excluded_t_max - excluded_t_min, 
-                                  ax1.get_ylim()[1] - ax1.get_ylim()[0], 
-                                  linewidth=0, edgecolor=None, facecolor='gray', 
-                                  alpha=0.3)
-    ax1.add_patch(rectangle)
-    rect_legend_patch = patches.Patch(color='gray', alpha=0.3, label='excluded from background fit')
-    handles, labels = ax1.get_legend_handles_labels()
-    handles.append(rect_legend_patch)  # Add the rectangle legend patch
-    ax1.legend(handles=handles, loc='lower right')
-    ax1.set_ylabel('dM/dT (Am$^2$/kg/K)')
-    ax1.set_xlabel('T (K)')
-    ax1.grid(True)
-    ax1.ticklabel_format(axis='y', style='scientific', scilimits=(0,0))
-    if plot_title is not None:
-        ax1.set_title(plot_title)
-    
-    if plot_zero_crossing:
-        ax2 = zero_crossing(temps_dM_dT_background, mgt_dM_dT, make_plot=True)
+    _plot_verwey_fit(ax0, ax1, temps, mags, fit, transitions,
+                     excluded_t_min, excluded_t_max, plot_title=plot_title,
+                     measurement_marker=measurement_marker, measurement_color=measurement_color,
+                     background_fit_marker=background_fit_marker, background_fit_color=background_fit_color,
+                     magnetite_marker=magnetite_marker, magnetite_color=magnetite_color,
+                     verwey_marker=verwey_marker, verwey_color=verwey_color,
+                     verwey_size=verwey_size, markersize=markersize)
 
-    return verwey_estimate, remanence_loss
+    if plot_zero_crossing:
+        if multiple_transitions:
+            d2M_dT2 = thermomag_derivative(temps_dM_dT_background, mgt_dM_dT)
+            _plot_zero_crossings(d2M_dT2, [crossing[1:] for crossing in crossings],
+                                 verwey_marker=verwey_marker, verwey_color=verwey_color,
+                                 verwey_size=verwey_size)
+        else:
+            zero_crossing(temps_dM_dT_background, mgt_dM_dT, make_plot=True,
+                          verwey_marker=verwey_marker, verwey_color=verwey_color,
+                          verwey_size=verwey_size)
+
+    estimate = transitions if multiple_transitions else verwey_estimate
+    if return_figure:
+        return estimate, remanence_loss, fig, (ax0, ax1)
+    return estimate, remanence_loss
 
 
 def verwey_estimate_interactive(measurements, specimen, method, figsize=(11, 5)):
@@ -1117,6 +1305,9 @@ def verwey_estimate_interactive(measurements, specimen, method, figsize=(11, 5))
     - The function uses `ipywidgets` for interactive controls and `matplotlib` for visualization.
     - The background fit and excluded temperature ranges can be adjusted using sliders.
     - The polynomial degree of the background fit is also adjustable.
+    - A checkbox looks for more than one transition within the excluded range, keeping
+      peaks whose prominence meets the minimum relative prominence slider and
+      the noise floor (see `calc_verwey_transitions`).
     - A reset button restores the default slider values.
     - The function relies on supporting functions such as `extract_mpms_data_dc`, `thermomag_derivative`, and `calc_verwey_estimate`.
 
@@ -1174,11 +1365,25 @@ def verwey_estimate_interactive(measurements, specimen, method, figsize=(11, 5))
         layout=slider_layout, style=description_style
     )
 
+    multiple_transitions_checkbox = Checkbox(
+        value=False, description='Find multiple transitions',
+        indent=False
+    )
+
+    min_prominence_slider = FloatSlider(
+        value=0.08, min=0.01, max=1.0, step=0.01,
+        description='Minimum Relative Prominence:',
+        disabled=True,
+        layout=slider_layout, style=description_style
+    )
+
     # Function to reset sliders to initial values
     def reset_sliders(b):
         background_temp_range_slider.value = (60, 250)
         excluded_temp_range_slider.value = (75, 150)
         poly_deg_slider.value = 3
+        multiple_transitions_checkbox.value = False
+        min_prominence_slider.value = 0.08
 
     # Create reset button
     reset_button = widgets.Button(description="Reset to Default Values", layout=widgets.Layout(width='200px'))
@@ -1192,6 +1397,8 @@ def verwey_estimate_interactive(measurements, specimen, method, figsize=(11, 5))
         background_temp_range_slider, 
         excluded_temp_range_slider, 
         poly_deg_slider,
+        multiple_transitions_checkbox,
+        min_prominence_slider,
         reset_button
     ])
 
@@ -1210,60 +1417,33 @@ def verwey_estimate_interactive(measurements, specimen, method, figsize=(11, 5))
         excluded_t_min = excluded_temp_range_slider.value[0]
         excluded_t_max = excluded_temp_range_slider.value[1]
         poly_deg = poly_deg_slider.value
+        multiple_transitions = multiple_transitions_checkbox.value
+        min_prominence_slider.disabled = not multiple_transitions
 
         # recalculate verwey estimate
-        dM_dT_df, verwey_estimate, remanence_loss, r_squared, temps_background, temps_dM_dT_background, mgt_dM_dT, dM_dT_polyfit, background_curve_adjusted, mgt_curve = calc_verwey_estimate(temps, mags,
+        fit = calc_verwey_estimate(temps, mags,
                     t_range_background_min=t_range_background_min,
                     t_range_background_max=t_range_background_max,
                     excluded_t_min=excluded_t_min,
                     excluded_t_max=excluded_t_max,
                     poly_deg=poly_deg)
-    
-        ax0.plot(temps, mags, marker='o', markersize=3.5, color='FireBrick', 
-                label='measurement')
-        ax0.plot(temps_background, background_curve_adjusted, marker='s', markersize=3.5, color='Teal', 
-                label='background fit')
-        ax0.plot(temps_background, mgt_curve, marker='d', markersize=3.5, color='RoyalBlue', 
-                label='magnetite (meas. minus background)')
-        verwey_y_value = np.interp(verwey_estimate, temps_background, mgt_curve)
-        ax0.plot(verwey_estimate, verwey_y_value, '*', color='Pink', markersize=10,
-            markeredgecolor='black', markeredgewidth=1,
-            label='Verwey estimate' + ' (' + str(round(verwey_estimate,1)) + ' K)')
-        ax0.set_ylabel('M (Am$^2$/kg)')
-        ax0.set_xlabel('T (K)')
-        ax0.legend(loc='upper right')
-        ax0.grid(True)
-        ax0.ticklabel_format(axis='y', style='scientific', scilimits=(0,0))
-        
-        ax1.plot(dM_dT_df['T'], dM_dT_df['dM_dT'], marker='o', markersize=3.5, color='FireBrick', 
-                label='measurement')
-        ax1.plot(temps_dM_dT_background, dM_dT_polyfit, marker='s', markersize=3.5, color='Teal', 
-                label='background fit'+ ' (r$^2$ = ' + str(round(r_squared,3)) + ')' )
-        ax1.plot(temps_dM_dT_background, mgt_dM_dT, marker='d', markersize=3.5, color='RoyalBlue', 
-                label='magnetite (background fit minus measurement)')
-        verwey_y_value = np.interp(verwey_estimate, temps_dM_dT_background, mgt_dM_dT)
-        ax1.plot(verwey_estimate, verwey_y_value, '*', color='Pink', markersize=10,
-            markeredgecolor='black', markeredgewidth=1,
-            label='Verwey estimate' + ' (' + str(round(verwey_estimate,1)) + ' K)')
-        rectangle = patches.Rectangle((excluded_t_min, ax1.get_ylim()[0]), excluded_t_max - excluded_t_min, 
-                                    ax1.get_ylim()[1] - ax1.get_ylim()[0], 
-                                    linewidth=0, edgecolor=None, facecolor='gray', 
-                                    alpha=0.3)
-        ax1.add_patch(rectangle)
-        rect_legend_patch = patches.Patch(color='gray', alpha=0.3, label='excluded from background fit')
-        handles, labels = ax1.get_legend_handles_labels()
-        handles.append(rect_legend_patch)  # Add the rectangle legend patch
-        ax1.legend(handles=handles, loc='lower right')
-        ax1.set_ylabel('dM/dT (Am$^2$/kg/K)')
-        ax1.set_xlabel('T (K)')
-        ax1.grid(True)
-        ax1.ticklabel_format(axis='y', style='scientific', scilimits=(0,0))
+        if multiple_transitions:
+            transitions = calc_verwey_transitions(fit[5], fit[6],
+                                                  excluded_t_min=excluded_t_min,
+                                                  excluded_t_max=excluded_t_max,
+                                                  min_prominence=min_prominence_slider.value)
+        else:
+            transitions = [fit[1]]
+        _plot_verwey_fit(ax0, ax1, temps, mags, fit, transitions,
+                         excluded_t_min, excluded_t_max)
 
 
     # Attach observers
     background_temp_range_slider.observe(update_plot, names='value')
     excluded_temp_range_slider.observe(update_plot, names='value')
     poly_deg_slider.observe(update_plot, names='value')
+    multiple_transitions_checkbox.observe(update_plot, names='value')
+    min_prominence_slider.observe(update_plot, names='value')
     reset_button.on_click(update_plot)
 
     update_plot()
@@ -1484,31 +1664,38 @@ def thermomag_derivative(temps, mags, drop_first=False, drop_last=False):
     return dM_dT_df
 
 
-def calc_zero_crossing(dM_dT_temps, dM_dT):
+def calc_zero_crossing(dM_dT_temps, dM_dT, peak_index=None):
     """
-    Calculate the temperature at which the second derivative of magnetization with respect to 
-    temperature crosses zero. This value provides an estimate of the peak of the derivative 
+    Calculate the temperature at which the second derivative of magnetization with respect to
+    temperature crosses zero. This value provides an estimate of the peak of the derivative
     curve that is more precise than the maximum value.
 
-    The function computes the second derivative of magnetization (dM/dT) with respect to 
-    temperature, identifies the nearest points around the maximum value of the derivative, 
-    and then calculates the temperature at which this second derivative crosses zero using 
+    The function computes the second derivative of magnetization (dM/dT) with respect to
+    temperature, identifies the nearest points around the maximum value of the derivative,
+    and then calculates the temperature at which this second derivative crosses zero using
     linear interpolation.
 
     Parameters:
         dM_dT_temps (pd.Series): A pandas Series representing temperatures corresponding to
                                  the first derivation of magnetization with respect to temperature.
-        dM_dT (pd.Series): A pandas Series representing the first derivative of 
+        dM_dT (pd.Series): A pandas Series representing the first derivative of
                            magnetization with respect to temperature.
+        peak_index (int, optional): Position of the dM/dT peak to refine. Defaults to None,
+                                    which refines the maximum of dM/dT.
     Returns:
-        float: The estimated temperature at which the second derivative of magnetization 
-               with respect to temperature crosses zero.
+        tuple: The second derivative (pd.DataFrame with columns 'T' and 'dM_dT'), the
+               temperatures and values of the second derivative on either side of the
+               peak, and the estimated temperature at which the second derivative
+               crosses zero (last element).
 
     Note:
-        The function assumes that the input series `dM_dT_temps` and `dM_dT` are related to 
+        The function assumes that the input series `dM_dT_temps` and `dM_dT` are related to
         each other and are of equal length.
-    """    
-    max_dM_dT_temp = dM_dT_temps[dM_dT.idxmax()]
+    """
+    if peak_index is None:
+        max_dM_dT_temp = dM_dT_temps[dM_dT.idxmax()]
+    else:
+        max_dM_dT_temp = dM_dT_temps.iloc[peak_index]
     
     d2M_dT2 = thermomag_derivative(dM_dT_temps, dM_dT)
     d2M_dT2_T_array = d2M_dT2['T'].to_numpy()
@@ -1559,28 +1746,48 @@ def zero_crossing(dM_dT_temps, dM_dT, make_plot=False, xlim=None,
         each other and are of equal length.
     """    
     
-    d2M_dT2, d2M_dT2_T_before, d2M_dT2_before, d2M_dT2_T_after, d2M_dT2_after, zero_cross_temp = calc_zero_crossing(dM_dT_temps, dM_dT)
-    
+    crossing = calc_zero_crossing(dM_dT_temps, dM_dT)
+
     if make_plot:
-        fig = plt.figure(figsize=(12,4))
-        ax0 = fig.add_subplot(1,1,1)
-        ax0.plot(d2M_dT2['T'], d2M_dT2['dM_dT'], '.-', color='purple', label='magnetite (background fit minus measurement)')
-        ax0.plot(d2M_dT2_T_before, d2M_dT2_before, marker='o', markerfacecolor='none', markeredgecolor='red')
-        ax0.plot(d2M_dT2_T_after, d2M_dT2_after, marker='o', markerfacecolor='none', markeredgecolor='red')
+        _plot_zero_crossings(crossing[0], [crossing[1:]], xlim=xlim,
+                             verwey_marker=verwey_marker, verwey_color=verwey_color,
+                             verwey_size=verwey_size)
+
+    return crossing[-1]
+
+
+def _plot_zero_crossings(d2M_dT2, crossings, xlim=None,
+                         verwey_marker='*', verwey_color='Pink', verwey_size=10):
+    """
+    Plot the second derivative of magnetization with one or more zero crossings.
+
+    Parameters:
+        d2M_dT2 (pd.DataFrame): Second derivative, with columns 'T' and 'dM_dT', as
+                                returned first by calc_zero_crossing.
+        crossings (list of tuple): For each crossing, the remaining elements returned by
+                                   calc_zero_crossing: (T_before, d2M_dT2_before, T_after,
+                                   d2M_dT2_after, zero_cross_temp).
+        xlim (tuple, optional): x-axis limits.
+        verwey_marker, verwey_color, verwey_size: Style of the zero-crossing markers.
+    """
+    fig = plt.figure(figsize=(12,4))
+    ax0 = fig.add_subplot(1,1,1)
+    ax0.plot(d2M_dT2['T'], d2M_dT2['dM_dT'], '.-', color='purple', label='magnetite (background fit minus measurement)')
+    for T_before, d2_before, T_after, d2_after, zero_cross_temp in crossings:
+        ax0.plot(T_before, d2_before, marker='o', markerfacecolor='none', markeredgecolor='red')
+        ax0.plot(T_after, d2_after, marker='o', markerfacecolor='none', markeredgecolor='red')
         ax0.plot(zero_cross_temp, 0, verwey_marker, color=verwey_color, markersize=verwey_size, markeredgecolor='black')
         label = f'{zero_cross_temp:.1f} K'
-        ax0.text(zero_cross_temp+2, 0, label, color='black', 
+        ax0.text(zero_cross_temp+2, 0, label, color='black',
                 verticalalignment='center', horizontalalignment='left',
                 bbox=dict(facecolor='white', alpha=0.7, edgecolor='none'))
-        ax0.set_ylabel('d$^2$M/dT$^2$')
-        ax0.set_xlabel('T (K)')
-        ax0.grid(True)
-        ax0.ticklabel_format(axis='y', style='scientific', scilimits=(0,0))
-        if xlim is not None:
-            ax0.set_xlim(xlim)
-        plt.show()
-        
-    return zero_cross_temp
+    ax0.set_ylabel('d$^2$M/dT$^2$')
+    ax0.set_xlabel('T (K)')
+    ax0.grid(True)
+    ax0.ticklabel_format(axis='y', style='scientific', scilimits=(0,0))
+    if xlim is not None:
+        ax0.set_xlim(xlim)
+    plt.show()
 
 
 def goethite_removal(rtsirm_warm_data, 
@@ -7917,8 +8124,8 @@ _CURIE_CHI_METHOD_CAVEATS = {
 
 _CURIE_METHOD_NOTES = {
     "inflection": (
-        "inflection point (minimum of dy/dT); for in-field M(T) this is the "
-        "Curie temperature (Fabian et al., 2013)"
+        "inflection point (minimum of dM/dT or dχ/dT); for in-field M(T) "
+        "this is the Curie temperature (Fabian et al., 2013)"
     ),
     "max_curvature": (
         "maximum of d2y/dT2 (Ade-Hall et al., 1965; legacy ipmag.curie); "
@@ -8416,6 +8623,7 @@ def plot_curie_estimates(
 
     data_type = _resolve_thermomag_data_type(data_type, magnetic_column)
     is_susceptibility = data_type == "susceptibility"
+    derivative_label = "dχ/dT" if is_susceptibility else "dM/dT"
     if methods is None:
         if is_susceptibility:
             methods = ("inflection", "max_curvature", "inverse_susceptibility")
@@ -8533,7 +8741,7 @@ def plot_curie_estimates(
                 ax_deriv.plot(d["T"], d["dy_dT"],
                               color=style["line_color"],
                               linestyle=style["linestyle"], linewidth=1.2,
-                              label=f"dy/dT ({branch})")
+                              label=f"{derivative_label} ({branch})")
                 if "inflection" in methods and np.isfinite(r["inflection_temp"]):
                     ax_deriv.axvline(r["inflection_temp"],
                                      color=_CURIE_METHOD_COLORS["inflection"],
@@ -8575,7 +8783,7 @@ def plot_curie_estimates(
     ax_main.set_ylabel(y_label)
     ax_main.legend(fontsize=8, loc=legend_loc)
     if ax_deriv is not None:
-        ax_deriv.set_ylabel("dy/dT")
+        ax_deriv.set_ylabel(derivative_label)
         ax_deriv.legend(fontsize=8, loc="lower left")
     if ax_inv is not None and ax_inv.has_data():
         ax_inv.set_ylabel("1/χ")
@@ -9133,8 +9341,16 @@ def process_backfield_data(experiment, field='treat_dc_field', magnetization='ma
     smooth_mode : str
         The smoothing mode to be used, either 'lowess' or 'spline'
     smooth_frac : float
-        Fraction of the data to be used for LOWESS smoothing, value must be between 0 and 1.
-        LOWESS needs statsmodels except at 0, where the curve is returned unsmoothed
+        Strength of the smoothing, between 0 (none) and 1. For 'lowess' it
+        is the fraction of the data in each local fit. For 'spline' it is the
+        rms departure of the smoothed curve from the data, as a fraction of
+        the standard deviation of the curve, whatever the unit of the
+        magnetization: 0.005 is a departure of 0.5%. A spline value near the
+        noise level of the data is a good start; above about 0.05 the
+        smoothed curve loses the shape of the coercivity spectrum. The
+        departure stops growing once the spline is reduced to a single cubic,
+        and larger values then change nothing. LOWESS needs statsmodels
+        except at 0, where the curve is returned unsmoothed
     drop_first : bool
         Whether to drop the first data point or not
         in some cases you may want to drop the first data point to avoid negative log values.
@@ -9173,8 +9389,9 @@ def process_backfield_data(experiment, field='treat_dc_field', magnetization='ma
         y_std = np.std(y)
         y_scaled = (y - y_mean) / y_std
 
-        # Map it to actual s value
-        s = smooth_frac * len(x) * y_mean
+        # UnivariateSpline's s bounds the sum of the squared residuals of the
+        # standardized data, so it must not carry the unit of the magnetization
+        s = smooth_frac**2 * len(x)
 
         spl = UnivariateSpline(x, y_scaled, s=s)
         experiment['smoothed_magn_mass_shift'] = spl(x) * y_std + y_mean
@@ -9523,10 +9740,11 @@ UNMIX_PARAM_COLUMNS = ['contribution', 'location', 'dp', 'skew']
 # Shared defaults for the unmixing entry points, so the sibling functions
 # (fitting, model selection, multistart, batch processing) agree on the model
 # class by default and a select_n_components -> unmix_coercivity workflow
-# fits the same model throughout. unmix_coercivity_bayes deliberately
-# deviates with vary_skew=False (free skew greatly increases the nested-
-# sampling cost and is usually better constrained through mineral priors;
-# see its docstring).
+# fits the same model throughout. A direct call to unmix_coercivity_bayes
+# defaults to vary_skew=False (free skew greatly increases the nested-
+# sampling cost), but unmix_coercivity(method='bayes') passes this module
+# default, so the Bayesian method samples skew unless vary_skew=False is
+# given.
 DEFAULT_UNMIX_METHOD = 'spectrum'
 DEFAULT_UNMIX_VARY_SKEW = True
 
@@ -10646,7 +10864,9 @@ def unmix_coercivity(x, magnetization, method=DEFAULT_UNMIX_METHOD,
     **kwargs
         Passed through to the method implementation (e.g. n_boot,
         proportion, param_noise for 'maxunmix'; fit_offset for 'curve';
-        dp_bounds, skew_bounds for the spectrum-based methods).
+        dp_bounds, skew_bounds for the spectrum-based methods; space,
+        priors, likelihood, ar1, nlive, random_seed and the other
+        arguments of unmix_coercivity_bayes for 'bayes').
 
     Returns
     -------
@@ -11382,46 +11602,201 @@ def _ordered_mean_locations(u, dp, skew, low, high):
     return _ordered_uniform_transform(u, low, high) - shift
 
 
+def _prior_binding_table(entries, edge=0.02, threshold=0.1):
+    """
+    Fraction of posterior draws lying against the bounds of their priors.
+
+    A posterior piled against a prior bound means the data favor values
+    beyond the window, so the result there reflects the window as much as
+    the data. Each draw is located in the coordinate in which its prior is
+    uniform (log10 for log-uniform priors), and the fractions of draws
+    within `edge` (a fraction of the window width) of the lower and upper
+    bounds are tabulated. Under a posterior that is flat across the window
+    each fraction would be about `edge`.
+
+    Parameters
+    ----------
+    entries : list of tuple
+        (parameter, component, draws, low, high, log_uniform) for each
+        bounded parameter; component is an int or None.
+    edge : float
+        Width of the edge zone as a fraction of the window width.
+    threshold : float
+        Fraction of draws in an edge zone above which the bound is flagged
+        as binding.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per parameter and component with the window, the
+        fractions of draws at each edge, and a 'binding' flag.
+    """
+    rows = []
+    for parameter, component, draws, low, high, log_uniform in entries:
+        draws = np.asarray(draws, dtype=float)
+        if log_uniform:
+            draws, lo_t, hi_t = np.log10(draws), np.log10(low), np.log10(high)
+        else:
+            lo_t, hi_t = low, high
+        width = hi_t - lo_t
+        frac_low = float(np.mean(draws < lo_t + edge * width))
+        frac_high = float(np.mean(draws > hi_t - edge * width))
+        rows.append({'parameter': parameter, 'component': component,
+                     'low': low, 'high': high, 'frac_at_low': frac_low,
+                     'frac_at_high': frac_high,
+                     'binding': max(frac_low, frac_high) > threshold})
+    return pd.DataFrame(rows)
+
+
+def _residual_loglike(residual, scale, rho=0.0, nu=None, gap_ratio=None):
+    """
+    Log-likelihood of model residuals under the Bayesian unmixing noise models.
+
+    The residuals, ordered by field, are modeled as a stationary first-order
+    autoregressive sequence. For evenly spaced points this is the AR(1)
+    process r_i = rho * r_(i-1) + e_i; for uneven spacing, the correlation
+    between neighbors decays with their separation, rho_i = rho**g_i, where
+    g_i (`gap_ratio`) is the field gap between points i-1 and i relative to
+    a reference gap (an Ornstein-Uhlenbeck process sampled at the measured
+    fields). The standardized innovations are independent Gaussian
+    (nu=None) or Student-t (nu degrees of freedom). rho = 0 gives
+    independent residuals, and rho = 0 with nu = None is the i.i.d.
+    Gaussian likelihood. The first residual is drawn from the stationary
+    distribution, so the Gaussian likelihood is exact; with Student-t
+    innovations it is the standard autoregressive approximation.
+
+    Parameters
+    ----------
+    residual : numpy.ndarray
+        Model minus data, ordered by field.
+    scale : float
+        Innovation scale at the reference spacing (the innovation standard
+        deviation in the Gaussian case). The marginal standard deviation of
+        Gaussian residuals is scale / sqrt(1 - rho**2).
+    rho : float
+        Lag-1 autoregressive coefficient at the reference spacing,
+        |rho| < 1. For negative rho the neighbor correlation is
+        -|rho|**g_i.
+    nu : float or None
+        Student-t degrees of freedom; None for Gaussian innovations.
+    gap_ratio : numpy.ndarray, optional
+        Length n - 1: the gap between consecutive points divided by the
+        reference gap. None means even spacing (all ones).
+
+    Returns
+    -------
+    float
+        Log-likelihood.
+    """
+    n = len(residual)
+    root = np.sqrt(1.0 - rho * rho)
+    if gap_ratio is None or rho == 0.0:
+        rho_i = np.full(n - 1, rho)
+    else:
+        rho_i = np.sign(rho) * np.abs(rho) ** gap_ratio
+    root_i = np.sqrt(np.maximum(1.0 - rho_i * rho_i, 1e-300))
+    # standardized innovations: the conditional residual given its
+    # predecessor, divided by its conditional scale, scale * root_i / root
+    z = np.empty(n)
+    z[0] = root * residual[0] / scale
+    z[1:] = (residual[1:] - rho_i * residual[:-1]) * root / (scale * root_i)
+    if nu is None:
+        log_density = -0.5 * float(z @ z) - 0.5 * n * np.log(2.0 * np.pi)
+    else:
+        log_density = (n * (gammaln(0.5 * (nu + 1.0)) - gammaln(0.5 * nu)
+                            - 0.5 * np.log(nu * np.pi))
+                       - 0.5 * (nu + 1.0) * float(np.sum(np.log1p(z * z / nu))))
+    # Jacobian of the residual -> standardized-innovation transform
+    return (log_density - n * np.log(scale) + n * np.log(root)
+            - float(np.sum(np.log(root_i))))
+
+
 def unmix_coercivity_bayes(x, magnetization, n_components=2,
                            curve_type='backfield', space='curve',
                            vary_skew=False,
-                           fit_offset=True, priors=None, nlive=250,
+                           fit_offset=True, priors=None,
+                           likelihood='gaussian', ar1=None, nlive=250,
                            dlogz=0.1, sample='rslice', random_seed=None,
                            n_grid=200, n_posterior_curves=300,
                            verbose=False):
     """
     Bayesian coercivity unmixing by nested sampling (requires dynesty).
 
-    The remanence data are modeled as a sum of skew-normal components, with
-    the noise standard deviation treated as a free parameter, and sampled
-    with static nested sampling (Skilling, 2006) as implemented in dynesty
-    (Speagle, 2020), which also returns the Bayesian evidence (logz) -- the
-    principled criterion for choosing the number of components (compare logz
-    between runs with different n_components). The fit can be performed in
-    either of two data spaces (see the `space` argument):
+    The remanence data are modeled as a sum of skew-normal components plus
+    noise, and the posterior distribution of the component parameters is
+    sampled with static nested sampling (Skilling, 2006) as implemented in
+    dynesty (Speagle, 2020). Nested sampling also returns the Bayesian
+    evidence (logz), which can be compared between runs on the same data
+    that differ in the number of components or the noise model. The fit
+    can be performed in either of two data spaces (see `space`):
 
     - space='curve' (default): the measured curve M(B) is fit directly with
-      cumulative skew-normal components plus a constant offset. An
-      independent Gaussian noise model is defensible here, and no numerical
-      differentiation is required. This is the more conservative choice.
+      cumulative skew-normal components plus a constant offset, with no
+      numerical differentiation.
     - space='spectrum': the finite-difference coercivity spectrum
-      dM/dlog10(B) is fit with skew-normal densities (no offset). Fitting the
-      derivative directly reproduces the coercivity-distribution peak that a
-      curve fit can under-represent, and lets skewness be constrained by the
-      peak shape. The trade-off is that differencing correlates adjacent
-      points, so the i.i.d. Gaussian likelihood used here is an approximation
-      (the same one the least-squares and MAX UnMix spectrum fits make);
-      credible intervals in this space should be read with that caveat.
+      dM/dlog10(B) is fit with skew-normal densities (no offset), as in the
+      least-squares spectrum and MAX UnMix fits. Fitting the derivative
+      weights each field step by the local slope of the curve, so the fit
+      responds to the shape of the coercivity peaks. Differencing also turns
+      a single anomalous measurement into a pair of large spectrum
+      residuals.
 
     The component parameterization (contribution=component remanence,
     location, dp, skew) is identical in both spaces, so their results are
-    directly comparable, and comparing them is a useful robustness check.
+    directly comparable. When the two spaces give different components, the
+    component shapes are likely not describing the data well, and the
+    component parameters then depend on the fitting choices.
 
-    Unlike bootstrap resampling of a single fit, the posterior represents
-    the full range of component decompositions consistent with the data
-    and priors: parameter trade-offs between overlapping components appear
-    as wide, correlated, and possibly multimodal posterior distributions
-    rather than being hidden by a single optimizer solution.
+    Choosing a noise model. The noise is described by `likelihood` and
+    `ar1`, and its scale (and rho and nu, when used) are sampled along with
+    the components.
+
+    - ar1 models the residuals, ordered by field, as a first-order
+      autoregressive (AR(1)) sequence: each residual is rho times its
+      predecessor plus an independent innovation, with rho sampled. On
+      high-resolution curves the measurement-space residuals are commonly
+      smooth and strongly correlated between adjacent fields (rho of about
+      0.9 to 0.99), whether from slow instrumental drift, systematic errors
+      in the applied field, or misfit of the component shapes. An
+      independent-noise likelihood counts such residuals as independent
+      information, so its posterior concentrates on a single decomposition
+      with credible intervals that are too narrow. AR(1) prevents that; it
+      does not correct for component shapes that do not describe the data.
+      The correlation between neighbors decays with their separation in
+      log10(B) (rho applies at the median spacing), so unevenly spaced
+      field steps are handled. ar1=None (default) uses AR(1) in measurement
+      space and independent residuals in spectrum space, where
+      differencing already removes most of the correlation: with rho near
+      1, an AR(1) fit to the curve is close to an independent-noise fit to
+      the spectrum.
+    - likelihood='student_t' uses heavy-tailed (Student-t) residuals with
+      sampled degrees of freedom nu (small nu: heavy tails; large nu:
+      approaching Gaussian), so that a few anomalous measurements widen the
+      tails of the noise distribution rather than inflating the noise
+      scale for every point. It is useful when a few points are far from
+      the rest, as differencing produces in spectrum space.
+    - The two combine (Student-t innovations of an AR(1) sequence).
+      Comparing logz between runs that differ only in the noise model
+      indicates which the data support.
+
+    Interpreting the posterior. The posterior describes the component
+    decompositions consistent with the data under the chosen number of
+    components, noise model, and priors, and credible intervals are
+    conditional on all three. Where overlapping components trade off, the
+    posterior is wide, correlated, or multimodal. However, with an
+    independent-noise likelihood on low-noise data, alternative
+    decompositions that differ only by small systematic misfit are
+    strongly distinguished by the likelihood, and the posterior can be as
+    narrow as a bootstrap about a single solution; compare
+    unmixing_multistart. The evidence likewise keeps rewarding additional
+    components when the residuals are dominated by systematic misfit, and
+    it depends on the widths of the prior windows, so a parsimony
+    criterion (select_n_components) and the expected mineralogy remain
+    important when choosing the number of components. Informative priors
+    (e.g. from mineral_priors) select among alternative decompositions;
+    check bayes['prior_binding'] (and the warning issued when a window is
+    binding) to see whether the posterior is piled against a window edge,
+    in which case the result reflects the window as much as the data.
 
     Under the default priors, component mean coercivities are sampled as
     ordered order statistics, which fixes the component labels (component 1
@@ -11451,10 +11826,10 @@ def unmix_coercivity_bayes(x, magnetization, n_components=2,
         the trade-offs; with space='spectrum' the offset is not used.
     vary_skew : bool
         Sample component skew (uniform prior on [-10, 10]); default False
-        (symmetric log-Gaussian components). This deliberately deviates from
-        DEFAULT_UNMIX_VARY_SKEW: free skew multiplies the nested-sampling
-        cost and is usually better constrained through explicit `priors`
-        windows (e.g. from mineral_priors) than left fully free.
+        (symmetric log-Gaussian components), since free skew multiplies the
+        nested-sampling cost. Note that unmix_coercivity(method='bayes')
+        passes its own default, DEFAULT_UNMIX_VARY_SKEW (True), so skew is
+        sampled on that path unless vary_skew=False is given.
     fit_offset : bool
         Include a constant baseline offset (default True; ignored when
         space='spectrum').
@@ -11466,7 +11841,11 @@ def unmix_coercivity_bayes(x, magnetization, n_components=2,
         for 'contribution', so backfield contribution bounds written for
         earlier versions, which were twice the remanence, should be halved);
         'offset' and 'noise' map to a single (low, high) tuple in
-        magnetization units. A 'mean' window constrains each component's
+        magnetization units ('noise' bounds the innovation scale, sampled
+        log-uniformly); 'rho' (default (-0.99, 0.999), uniform) bounds the
+        AR(1) coefficient when AR(1) is used, and 'nu' (default (2, 100),
+        log-uniform; nu < 2 would allow noise of infinite variance) the
+        Student-t degrees of freedom when likelihood='student_t'. A 'mean' window constrains each component's
         MEAN coercivity (log10 mT): the mean is sampled uniformly in the
         window and the skew-normal location is derived from the sampled dp
         and skew, so the window means what it says even for skewed
@@ -11476,6 +11855,19 @@ def unmix_coercivity_bayes(x, magnetization, n_components=2,
         the windows should be non-overlapping or ordered to keep component
         labels meaningful. 'mean' takes precedence over 'location' if both
         are given.
+    likelihood : str
+        Distribution of the residuals (of the innovations when AR(1) is
+        used): 'gaussian' (default) or 'student_t' (heavy tails, with the
+        degrees of freedom nu sampled; less sensitive to a few anomalous
+        points). See "Choosing a noise model" above.
+    ar1 : bool or None
+        Model the residuals, ordered by field, as a first-order
+        autoregressive sequence with a sampled lag-1 coefficient rho (the
+        correlation between neighboring residuals at the median field
+        spacing). None (default) uses AR(1) for space='curve' and
+        independent residuals for space='spectrum'; True or False sets it
+        explicitly. With AR(1), measurements repeated at the same field
+        are averaged before fitting. See "Choosing a noise model" above.
     nlive : int
         Number of live points (default 250).
     dlogz : float
@@ -11502,8 +11894,15 @@ def unmix_coercivity_bayes(x, magnetization, n_components=2,
         (per-component posterior mean/std/percentiles, same format as the
         bootstrap summary), 'samples' (equally weighted posterior draws
         for every parameter and derived quantity), 'logz', 'logzerr',
-        'noise' (posterior median noise standard deviation), and 'curves'
-        (posterior percentile bands of the model).
+        'noise' (posterior median noise scale: the standard deviation of
+        the Gaussian innovations, or the Student-t scale), 'rho' and 'nu'
+        (posterior medians, None when not sampled), 'likelihood', 'ar1'
+        (the noise model used), 'prior_binding' (for each component's
+        coercivity, dp, and skew prior, the fraction of posterior draws
+        within 2% of the window width of each bound; see
+        _prior_binding_table), and 'curves' (posterior percentile bands of
+        the model). A warning is issued when more than 10% of the draws
+        of a component parameter lie against a bound.
     """
     _check_dynesty()
     import dynesty
@@ -11511,6 +11910,12 @@ def unmix_coercivity_bayes(x, magnetization, n_components=2,
         "curve_type must be 'backfield' or 'acquisition'"
     assert space in ('curve', 'spectrum'), \
         "space must be 'curve' or 'spectrum'"
+    assert likelihood in ('gaussian', 'student_t'), \
+        "likelihood must be 'gaussian' or 'student_t'"
+    if ar1 is None:
+        # measurement-space residuals are typically strongly correlated;
+        # differencing removes most of that correlation in spectrum space
+        ar1 = space == 'curve'
     rng = _resolve_rng(random_seed)
     priors = dict(priors or {})
 
@@ -11518,6 +11923,10 @@ def unmix_coercivity_bayes(x, magnetization, n_components=2,
     y = np.asarray(magnetization, dtype=float)
     finite = np.isfinite(x) & np.isfinite(y)
     x, y = x[finite], y[finite]
+    if ar1:
+        # the AR(1) residual model needs the data in field order
+        order = np.argsort(x, kind='stable')
+        x, y = collapse_hyst_field_plateaus(x[order], y[order])
     measured_remanence = _measured_remanence(x, y, 'curve', curve_type)
     if space == 'spectrum':
         # fit the finite-difference spectrum dM/dlog10(B); there is no
@@ -11530,6 +11939,10 @@ def unmix_coercivity_bayes(x, magnetization, n_components=2,
     ys = y / y_scale
     K = n_components
     n_data = len(x)
+    # separation of consecutive points relative to the median separation,
+    # for the AR(1) residual model on unevenly spaced fields
+    gaps = np.diff(x)
+    gap_ratio = gaps / np.median(gaps) if ar1 else None
     factor = _remanence_curve_factor(curve_type)
 
     def _forward(params, offset):
@@ -11569,13 +11982,29 @@ def unmix_coercivity_bayes(x, magnetization, n_components=2,
         priors.get('offset', (-0.2 * y_scale, 0.2 * y_scale))) / y_scale
     noise_low, noise_high = np.array(
         priors.get('noise', (1e-4 * y_scale, 0.3 * y_scale))) / y_scale
-
-    ndim = 3 * K + (K if vary_skew else 0) + (1 if fit_offset else 0) + 1
+    rho_low, rho_high = priors.get('rho', (-0.99, 0.999))
+    if not -1.0 < rho_low < rho_high < 1.0:
+        raise ValueError('rho prior bounds must satisfy -1 < low < high < 1')
+    nu_low, nu_high = priors.get('nu', (2.0, 100.0))
+    if not 0.0 < nu_low < nu_high:
+        raise ValueError('nu prior bounds must satisfy 0 < low < high')
 
     # unit-cube layout: contributions[0:K], locations[K:2K], dps[2K:3K],
-    # skews[3K:4K] (if vary_skew), offset, noise. dps and skews are drawn
+    # skews[3K:4K] (if vary_skew), then offset (if fit_offset), noise, rho
+    # (if ar1), and nu (if likelihood='student_t'). dps and skews are drawn
     # before locations so that a 'mean' window can derive the location from
     # the sampled dp and skew.
+    i_next = 4 * K if vary_skew else 3 * K
+    i_offset = i_next if fit_offset else None
+    i_next += 1 if fit_offset else 0
+    i_noise = i_next
+    i_next += 1
+    i_rho = i_next if ar1 else None
+    i_next += 1 if ar1 else 0
+    i_nu = i_next if likelihood == 'student_t' else None
+    i_next += 1 if likelihood == 'student_t' else 0
+    ndim = i_next
+
     def prior_transform(u):
         theta = np.empty(ndim)
         for k in range(K):  # contributions
@@ -11608,37 +12037,37 @@ def unmix_coercivity_bayes(x, magnetization, n_components=2,
             theta[K:2 * K] = _ordered_mean_locations(
                 u[K:2 * K], theta[2 * K:3 * K], skew_vals,
                 location_range[0], location_range[1])
-        i = 4 * K if vary_skew else 3 * K
         if fit_offset:
-            theta[i] = offset_low + (offset_high - offset_low) * u[i]
-            i += 1
-        theta[i] = np.exp(np.log(noise_low)
-                          + (np.log(noise_high) - np.log(noise_low)) * u[i])
+            theta[i_offset] = (offset_low
+                               + (offset_high - offset_low) * u[i_offset])
+        theta[i_noise] = np.exp(np.log(noise_low)
+                                + (np.log(noise_high) - np.log(noise_low))
+                                * u[i_noise])
+        if ar1:
+            theta[i_rho] = rho_low + (rho_high - rho_low) * u[i_rho]
+        if likelihood == 'student_t':  # degrees of freedom, log-uniform
+            theta[i_nu] = np.exp(np.log(nu_low)
+                                 + (np.log(nu_high) - np.log(nu_low))
+                                 * u[i_nu])
         return theta
 
     def unpack(theta):
         c = theta[:K]
         loc = theta[K:2 * K]
         dp = theta[2 * K:3 * K]
-        i = 3 * K
-        if vary_skew:
-            skew = theta[i:i + K]
-            i += K
-        else:
-            skew = np.zeros(K)
-        offset = theta[i] if fit_offset else 0.0
-        noise = theta[-1]
-        return c, loc, dp, skew, offset, noise
-
-    log_norm = -0.5 * n_data * np.log(2.0 * np.pi)
+        skew = theta[3 * K:4 * K] if vary_skew else np.zeros(K)
+        offset = theta[i_offset] if fit_offset else 0.0
+        noise = theta[i_noise]
+        rho = theta[i_rho] if ar1 else 0.0
+        nu = theta[i_nu] if likelihood == 'student_t' else None
+        return c, loc, dp, skew, offset, noise, rho, nu
 
     def loglike(theta):
-        c, loc, dp, skew, offset, noise = unpack(theta)
+        c, loc, dp, skew, offset, noise, rho, nu = unpack(theta)
         params = np.column_stack([c, loc, dp, skew])
         model = _forward(params, offset)
-        residual = (model - ys) / noise
-        value = log_norm - n_data * np.log(noise) \
-            - 0.5 * float(residual @ residual)
+        value = _residual_loglike(model - ys, noise, rho=rho, nu=nu,
+                                  gap_ratio=gap_ratio)
         return value if np.isfinite(value) else -1e300
 
     sampler = dynesty.NestedSampler(loglike, prior_transform, ndim,
@@ -11652,9 +12081,11 @@ def unmix_coercivity_bayes(x, magnetization, n_components=2,
     locations = samples[:, K:2 * K]
     dps = samples[:, 2 * K:3 * K]
     skews = samples[:, 3 * K:4 * K] if vary_skew else np.zeros_like(locations)
-    offsets = (samples[:, -2] * y_scale if fit_offset
+    offsets = (samples[:, i_offset] * y_scale if fit_offset
                else np.zeros(len(samples)))
-    noises = samples[:, -1] * y_scale
+    noises = samples[:, i_noise] * y_scale
+    rhos = samples[:, i_rho] if ar1 else None
+    nus = samples[:, i_nu] if likelihood == 'student_t' else None
     deltas = skews / np.sqrt(1.0 + skews ** 2)
     means_log = locations + dps * deltas * np.sqrt(2.0 / np.pi)
     sd_logs = dps * np.sqrt(1.0 - 2.0 * deltas ** 2 / np.pi)
@@ -11676,6 +12107,38 @@ def unmix_coercivity_bayes(x, magnetization, n_components=2,
     }
 
     param_summary = _summarize_component_samples(derived, K)
+
+    # posterior mass against the component prior bounds, each in the
+    # coordinate in which its prior is uniform. The noise-model parameters
+    # are not checked: rho near 1 is common and expected in measurement
+    # space, and its posterior is available in the samples.
+    binding_entries = []
+    for k in range(K):
+        if mean_bounds is not None:
+            binding_entries.append(('mean_log10_B', k + 1, means_log[:, k],
+                                    *mean_bounds[k], False))
+        elif location_bounds is not None:
+            binding_entries.append(('location', k + 1, locations[:, k],
+                                    *location_bounds[k], False))
+        else:
+            binding_entries.append(('mean_log10_B', k + 1, means_log[:, k],
+                                    *location_range, False))
+        binding_entries.append(('dp', k + 1, dps[:, k], *dp_bounds[k], True))
+        if vary_skew:
+            binding_entries.append(('skew', k + 1, skews[:, k],
+                                    *skew_bounds[k], False))
+    prior_binding = _prior_binding_table(binding_entries)
+    if prior_binding['binding'].any():
+        flagged = prior_binding[prior_binding['binding']]
+        described = ', '.join(
+            f'{row.parameter} (component {row.component})'
+            + (' at its lower bound' if row.frac_at_low >= row.frac_at_high
+               else ' at its upper bound')
+            for row in flagged.itertuples())
+        warnings.warn(
+            f'Bayesian unmixing: posterior piled against prior bounds: '
+            f'{described}. The result there reflects the prior window as '
+            f'much as the data; see result["bayes"]["prior_binding"].')
 
     # posterior-median parameter table in the standard result format
     median_params = np.column_stack([
@@ -11743,6 +12206,11 @@ def unmix_coercivity_bayes(x, magnetization, n_components=2,
     curves = _percentile_curve_bands(x_grid, total_curves, comp_curves)
 
     initial_df = pd.DataFrame(median_params, columns=UNMIX_PARAM_COLUMNS)
+    noise_samples = {'offset': offsets, 'noise': noises}
+    if ar1:
+        noise_samples['rho'] = rhos
+    if likelihood == 'student_t':
+        noise_samples['nu'] = nus
     return {
         'method': 'bayes',
         'space': space,
@@ -11766,10 +12234,15 @@ def unmix_coercivity_bayes(x, magnetization, n_components=2,
         'bayes': {
             'param_summary': param_summary,
             'samples': {**{name: values for name, values in derived.items()},
-                        'offset': offsets, 'noise': noises},
+                        **noise_samples},
             'logz': stats['logz'],
             'logzerr': stats['logzerr'],
             'noise': float(np.median(noises)),
+            'rho': float(np.median(rhos)) if ar1 else None,
+            'nu': float(np.median(nus)) if likelihood == 'student_t' else None,
+            'likelihood': likelihood,
+            'ar1': ar1,
+            'prior_binding': prior_binding,
             'ncall': int(ns_results.ncall.sum()),
             'niter': int(ns_results.niter),
             'nlive': nlive,

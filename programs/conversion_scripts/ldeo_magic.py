@@ -25,25 +25,25 @@ OPTIONS
     -LP [colon delimited list of protocols, include all that apply], required
         AF:  af demag
         T: thermal including thellier but not trm acquisition
-        S: Shaw method
-        I: IRM (acquisition)
         N: NRM only
         TRM: trm acquisition
-        ANI: anisotropy experiment
-        D: double AF demag
-        G: triple AF demag (GRM protocol)
-    -V [1,2,3] units of IRM field in volts using ASC coil #1,2 or 3
+        ANI: anisotropy experiment, with T (ATRM)
+        AF with T or TRM is refused (convert AF and thermal files separately);
+        S (Shaw), I (IRM), D and G (double and triple AF) and AF with ANI (AARM)
+        are refused: the format does not document the coding of their steps
+    -V [1,2,3] units of IRM field in volts using ASC coil #1,2 or 3 (refused: IRM is not read)
     -spc NUM : specify number of characters to designate a  specimen, default = 0
     -loc LOCNAME : specify location
     -dc B PHI THETA: dc lab field (in micro tesla) and phi,theta, default is none
           NB: use PHI, THETA = -1 -1 to signal that it changes, i.e. in anisotropy experiment
     -ac B : peak AF field (in mT) for ARM acquisition, default is none
 
-    -ARM_dc # default value is 50e-6
-    -ARM_temp # default is 600c
+    -ARM_dc # default value is 50e-6 (Shaw experiments, which are not read: not used)
+    -ARM_temp # default is 600c (Shaw experiments, which are not read: not used)
 
     -ncn NCON:  specify naming convention: default is #1 below
     -A: don't average replicate measurements
+    -J UNITS: unit of the J column: "1e-4 emu" (default), "emu", "Am^2", "A/m" or "emu/cc"
    Sample naming convention:
         [1] XXXXY: where XXXX is an arbitrary length site designation and Y
             is the single character sample designation.  e.g., TG001a is the
@@ -72,7 +72,7 @@ is031c2       .0  SD  0 461.600 163.9  17.5  337.1  74.5  319.1  74.4    .0   .0
     TREAT:  treatment step
     I:  Instrument
     CD:  Circular standard devation
-    J: intensity.  assumed to be total moment in 10^-4 (emu)
+    J: intensity.  assumed to be total moment in 10^-4 (emu); see -J for other units
     CDECL:  Declination in specimen coordinate system
     CINCL:  Declination in specimen coordinate system
     GDECL:  Declination in geographic coordinate system
@@ -138,6 +138,9 @@ def main():
         kwargs['location'] = sys.argv[ind+1]
     if "-A" in sys.argv:
         kwargs['noave'] = True
+    if "-J" in sys.argv:
+        ind = sys.argv.index("-J")
+        kwargs['intensity_units'] = sys.argv[ind+1]
     if "-ncn" in sys.argv:
         ind = sys.argv.index("-ncn")
         kwargs['samp_con'] = sys.argv[ind+1]

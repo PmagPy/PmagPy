@@ -98,6 +98,17 @@ class TestPlotDiInputTypes:
         ipmag.plot_di(dec=np.float64(250.0), inc=np.float64(-30.0))
         assert self._point_count() == 1
 
+    def test_marker_size_of_each_direction(self):
+        """Each direction keeps its size, whether it points up or down (#698)."""
+        ipmag.plot_di(dec=[10, 100, 200, 300], inc=[10, -20, 30, -60],
+                      markersize=np.array([10, 50, 100, 200]))
+        up, down = self.fig.axes[0].collections[self.net_collections:]
+        assert list(up.get_sizes()) == [50, 200]
+        assert list(down.get_sizes()) == [10, 100]
+        with pytest.raises(ValueError, match='3 values for 4 directions'):
+            ipmag.plot_di(dec=[10, 100, 200, 300], inc=[10, -20, 30, -60],
+                          markersize=[10, 50, 100])
+
     def test_di_block(self):
         """plot_di works with di_block (nested list of [dec, inc])."""
         di_block = [[0.0, 30.0], [90.0, 45.0], [180.0, -20.0]]
