@@ -553,5 +553,19 @@ class TestColMagic(unittest.TestCase):
         self.assertIn('-W- 4 sample(s) belong to more than one site', printed)
 
 
+    def test_col_copy_with_another_bedding_and_no_fits(self):
+        # as in the Babkir et al. (2025) collection: a specimen saved a second time with the same
+        # measurements, bedding 0/0 and no fits is left out, not written as a second series
+        def copied(specimens):
+            copy = json.loads(json.dumps(specimens[0]))
+            copy['beddingStrike'], copy['beddingDip'], copy['interpretations'] = 0, 0, []
+            specimens.append(copy)
+        printed = self.convert(mag_file=self.changed('28E.col', copied))
+        self.assertIn('1 copies of a specimen hold the same measurements as another copy', printed)
+        self.assertNotIn('different orientations', printed)
+        self.assertEqual(len(self.read('measurements')), 59)
+        self.assertEqual(len(self.fits('28E1A')), 3)
+
+
 if __name__ == '__main__':
     unittest.main()

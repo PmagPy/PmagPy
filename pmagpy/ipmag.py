@@ -2394,9 +2394,11 @@ def plot_di(dec=None, inc=None, di_block=None, color='k', marker='o', markersize
         dec : declination being plotted
         inc : inclination being plotted
         di_block: a nested list of [dec,inc,1.0] (di_block can be provided instead of dec, inc in which case it will be used)
-        color : the default color is black. Other colors can be chosen (e.g. 'r')
+        color : the default color is black. Other colors can be chosen (e.g. 'r').
+            A list gives the color of each direction.
         marker : the default marker is a circle ('o')
-        markersize : default size is 20
+        markersize : default size is 20. A list or array gives the size of each
+            direction (in points squared, as in plt.scatter).
         legend : the default is no legend ('no'). Putting 'yes' will plot a legend.
         label : the default label is blank ('')
         connect_points : option to connect points in order of plotting, default is False
@@ -2420,6 +2422,8 @@ def plot_di(dec=None, inc=None, di_block=None, color='k', marker='o', markersize
     Y_up = []
     color_down = []
     color_up = []
+    size_down = []
+    size_up = []
 
     if di_block is not None:
         di_lists = unpack_di_block(di_block)
@@ -2430,6 +2434,7 @@ def plot_di(dec=None, inc=None, di_block=None, color='k', marker='o', markersize
     if np.ndim(dec) == 0:
         # scalar dec/inc values
         XY = pmag.dimap(dec, inc)
+        size_down = size_up = markersize
         if inc >= 0:
             X_down.append(XY[0])
             Y_down.append(XY[1])
@@ -2439,11 +2444,15 @@ def plot_di(dec=None, inc=None, di_block=None, color='k', marker='o', markersize
             Y_up.append(XY[1])
             color_up.append(color)
     else:
+        if np.size(markersize) not in (1, len(dec)):
+            raise ValueError(f'markersize has {np.size(markersize)} values for {len(dec)} directions')
+        sizes = np.broadcast_to(markersize, len(dec))
         for n in range(len(dec)):
             XY = pmag.dimap(dec[n], inc[n])
             if inc[n] >= 0:
                 X_down.append(XY[0])
                 Y_down.append(XY[1])
+                size_down.append(sizes[n])
                 if isinstance(color, list):
                     color_down.append(color[n])
                 else:
@@ -2451,6 +2460,7 @@ def plot_di(dec=None, inc=None, di_block=None, color='k', marker='o', markersize
             else:
                 X_up.append(XY[0])
                 Y_up.append(XY[1])
+                size_up.append(sizes[n])
                 if isinstance(color, list):
                     color_up.append(color[n])
                 else:
@@ -2460,12 +2470,12 @@ def plot_di(dec=None, inc=None, di_block=None, color='k', marker='o', markersize
         if connect_points:
             ax.plot(X_up, Y_up, ls = '-', linewidth=lw, color =lc, alpha = la, zorder=1)
         ax.scatter(X_up, Y_up, facecolors='none', edgecolors=color_up,
-                   s=markersize, marker=marker, label=label,alpha=alpha, zorder=zorder)
+                   s=size_up, marker=marker, label=label,alpha=alpha, zorder=zorder)
     if len(X_down) > 0:
         if connect_points:
             ax.plot(X_down, Y_down, ls = '-', linewidth=lw, color =lc, alpha = la, zorder=1)
         ax.scatter(X_down, Y_down, facecolors=color_down, edgecolors=edge,
-                   s=markersize, marker=marker, label=label,alpha=alpha, zorder=zorder)
+                   s=size_down, marker=marker, label=label,alpha=alpha, zorder=zorder)
     if legend == 'yes':
         ax.legend(loc=2)
     if use_current_axis:
@@ -6013,7 +6023,10 @@ def upload_to_private_contribution(contribution_id, upload_file,username="",pass
     processes it asynchronously, with no way to ask when processing has
     finished. After a successful upload this function therefore waits `wait`
     seconds before returning, so that validating or downloading the
-    contribution next sees the new tables.
+    contribution next sees the new tables. The upload is successful only when
+    the response names the contribution updated: for an ID that is not a
+    contribution in the user's workspace, the API answers HTTP 202 with an
+    empty body (or 204), which is reported as an error.
 
     Parameters
     ----------
@@ -6063,15 +6076,20 @@ def upload_to_private_contribution(contribution_id, upload_file,username="",pass
     if upload_response is None:
         return response
     if upload_response.status_code==202:
-        response['status_code']=True
-        response['errors']=None
-        # the API creates a new private contribution when the ID given is a
-        # public one, and returns the new ID
+        # the API answers with the ID of the contribution it updated (a new
+        # private one when the ID given is that of a public contribution);
+        # for an ID it does not know it answers 202 with an empty body
         try:
             body=upload_response.json()
         except ValueError:
             body=None
-        response['id']=body.get('id', contribution_id) if isinstance(body, dict) else contribution_id
+        if not isinstance(body, dict) or body.get('id') in (None, ''):
+            response['errors']=('No private contribution with ID {} in your private workspace '
+                                '(HTTP 202 without a contribution ID)'.format(contribution_id))
+            return response
+        response['status_code']=True
+        response['errors']=None
+        response['id']=body['id']
         if wait:
             time.sleep(wait)
     else:
@@ -6765,14 +6783,8 @@ def specimens_results_magic(infile='pmag_specimens.txt', measfile='magic_measure
                 if '100' in PmagSiteRec['site_tilt_correction'] and "DA-DIR-TILT" not in PmagSiteRec['magic_method_codes']:
                     PmagSiteRec['magic_method_codes'] = PmagSiteRec['magic_method_codes'] + ":DA-DIR-TILT"
                 PmagSiteRec['site_polarity'] = ""
-                if avg_by_polarity:  # assign polarity based on angle of pole lat to spin axis - may want to re-think this sometime
-                    angle = pmag.angle([0, 0], [0, (90 - plat)])
-                    if angle <= 55.:
-                        PmagSiteRec["site_polarity"] = 'n'
-                    if angle > 55. and angle < 125.:
-                        PmagSiteRec["site_polarity"] = 't'
-                    if angle >= 125.:
-                        PmagSiteRec["site_polarity"] = 'r'
+                if avg_by_polarity:
+                    PmagSiteRec["site_polarity"] = pmag.vgp_polarity(plat)
                 PmagResults.append(PmagResRec)
     if avg_by_polarity:
         # find the tilt corrected data
@@ -11370,6 +11382,10 @@ def zeq_magic(meas_file='measurements.txt', spec_file='',crd='s', dir_path = "."
     if image_records == True:
        Tuple : (True or False indicating if conversion was successful, output file name written, list of image recs)
     """
+    def _last_index(values, value):
+        """Position of the last occurrence of ``value`` in the list ``values`` (ValueError when absent)."""
+        return len(values) - 1 - values[::-1].index(value)
+
     def plot_interpretations(ZED, spec_container, this_specimen, this_specimen_measurements, datablock, coord='s'):
         interpretations = False
         if cb.is_null(spec_container) or cb.is_null(this_specimen_measurements) or cb.is_null(datablock):
@@ -11412,7 +11428,7 @@ def zeq_magic(meas_file='measurements.txt', spec_file='',crd='s', dir_path = "."
                     if len(beg_pcas)!=0:
                         try:
                             # getting the starting and ending points
-                            start, end = treatments.index(beg_pcas[ind]), treatments.index(end_pcas[ind])
+                            start, end = treatments.index(beg_pcas[ind]), _last_index(treatments, end_pcas[ind])
                             mpars = pmag.domean(
                                 datablock, start, end, calculation_type)
                         except ValueError as ex:
@@ -11425,7 +11441,7 @@ def zeq_magic(meas_file='measurements.txt', spec_file='',crd='s', dir_path = "."
                                 if end_pcas[ind] == 0:
                                     end = 0
                                 else:
-                                    end = treatments.index(end_pcas[ind])
+                                    end = _last_index(treatments, end_pcas[ind])
                                 mpars = pmag.domean(
                                     datablock, start, end, calculation_type)
                             except ValueError:
@@ -12917,7 +12933,7 @@ def site_means_magic(dir_path=".", input_dir_path="", spec_file="specimens.txt",
 
 def location_means_magic(dir_path=".", input_dir_path="", site_file="sites.txt", loc_file="locations.txt",
                          out_file="", coords=(0, 100), components=None, common_polarity=True,
-                         include_bad=False, write=True):
+                         include_bad=False, write=True, reference_pole=pmag.PRESENT_NORTH_POLE):
     """
     Average the site means of the sites table into the mean directions and poles of the locations table.
 
@@ -12944,13 +12960,23 @@ def location_means_magic(dir_path=".", input_dir_path="", site_file="sites.txt",
     components : sequence of str
         the components (dir_comp_name) averaged, default None: every component
     common_polarity : bool
-        bring the directions (and VGPs) to a common polarity before averaging,
-        about their principal axis (pmag.flip), default True. The share of
-        VGPs inverted is written to pole_reversed_perc.
+        bring the sites to a common polarity before averaging, default True.
+        A site's polarity is decided once, from its VGP: the VGPs' principal
+        axis is pointed at the hemisphere of reference_pole
+        (pmag.vgp_polarity_axis), and a site whose VGP is more than 90 degrees
+        from it is reversed, its direction and its VGP inverted together, so
+        that the mean direction and the pole rest on the same choice. A site
+        without a VGP follows the mean of those with one or, when none has
+        one, the principal axis of the directions. The share of VGPs inverted
+        is written to pole_reversed_perc, and the number of sites inverted to
+        the description. No polarity (dir_polarity) is assigned.
     include_bad : bool
         include site means with result_quality "b", default False
     write : bool
         write the locations table, default True
+    reference_pole : tuple
+        (latitude, longitude) of the north pole polarity is decided against,
+        default the present geographic north pole (pmag.PRESENT_NORTH_POLE)
 
     Returns
     -------
@@ -12998,19 +13024,34 @@ def location_means_magic(dir_path=".", input_dir_path="", site_file="sites.txt",
         print('-W- no site means to average in', site_file)
         return pd.DataFrame()
 
-    def unify(block):
-        """the directions brought to the polarity of the majority, and the number inverted"""
-        if not common_polarity or len(block) < 2:
-            return block, 0
-        normal, reverse = pmag.flip(block)
-        if len(reverse) > len(normal):  # pmag.flip takes the sign of the principal axis
-            return [[(d + 180.) % 360., -i] for d, i in normal + reverse], len(normal)
-        return normal + reverse, len(reverse)
+    def unify(group):
+        """the group's directions and VGPs brought to a common polarity, and how many VGPs and sites were inverted"""
+        dirs = [list(d) for d in group['dir']]
+        vgps = [list(v) if v[0] is not None and v[1] is not None else None for v in group['vgp']]
+        flipped = np.zeros(len(dirs), dtype=bool)
+        if common_polarity:
+            known = [i for i, v in enumerate(vgps) if v is not None]
+            if known:
+                axis = pmag.vgp_polarity_axis([vgps[i] for i in known], reference_pole)
+                flipped[known] = pmag.polarity_flips([vgps[i] for i in known], axis)
+            rest = [i for i, v in enumerate(vgps) if v is None]
+            if rest:
+                reference = None
+                if known:
+                    decided = [list(pmag.antipode(*dirs[i])) if flipped[i] else dirs[i] for i in known]
+                    mean = pmag.fisher_mean(decided) if len(decided) > 1 else {'dec': decided[0][0], 'inc': decided[0][1]}
+                    reference = [mean['dec'], mean['inc']]
+                if reference is not None or len(rest) > 1:
+                    flipped[rest] = pmag.polarity_flips([dirs[i] for i in rest], reference)
+        dirs = [list(pmag.antipode(*d)) if f else d for d, f in zip(dirs, flipped)]
+        vgps = [list(pmag.antipode(*v)) if f else v for v, f in zip(vgps, flipped) if v is not None]
+        inverted = int(sum(f for v, f in zip(group['vgp'], flipped) if v[0] is not None and v[1] is not None))
+        return dirs, vgps, inverted, int(flipped.sum())
 
     means = []
     frame = pd.DataFrame(rows).drop_duplicates(subset=['location', 'component', 'tilt', 'site'])
     for (location, component, tilt), group in frame.groupby(['location', 'component', 'tilt'], sort=False):
-        block, _ = unify([list(d) for d in group['dir']])
+        block, vgps, inverted, sites_inverted = unify(group)
         fpars = pmag.fisher_mean(block)
         mean = {'location': location, 'dir_tilt_correction': str(tilt),
                 'dir_dec': round(fpars['dec'], 1), 'dir_inc': round(fpars['inc'], 1),
@@ -13018,15 +13059,16 @@ def location_means_magic(dir_path=".", input_dir_path="", site_file="sites.txt",
                 'sites': ':'.join(group['site']), 'result_type': 'a', 'result_quality': 'g',
                 'citations': 'This study', 'software_packages': pmag.get_version(),
                 'description': '{} component'.format(component) if component else ''}
+        if sites_inverted:
+            note = '{} of {} site(s) inverted to a common polarity'.format(sites_inverted, len(block))
+            mean['description'] = '; '.join(text for text in (mean['description'], note) if text)
         if len(block) > 1:
             mean.update(dir_alpha95=round(fpars['alpha95'], 1), dir_r=round(fpars['r'], 4))
             k = _mean_number(fpars['k'])
             if k is not None and np.isfinite(k):
                 mean['dir_k'] = round(k, 1)
         codes = _mean_codes([':'.join(c) for c in group['codes']]) + ['DE-FM']
-        vgps = [list(v) for v in group['vgp'] if v[0] is not None and v[1] is not None]
         if len(vgps) > 1:
-            vgps, inverted = unify(vgps)
             ppars = pmag.fisher_mean(vgps)
             mean.update(pole_lat=round(ppars['inc'], 1), pole_lon=round(ppars['dec'] % 360., 1),
                         pole_alpha95=round(ppars['alpha95'], 1), pole_r=round(ppars['r'], 4),
