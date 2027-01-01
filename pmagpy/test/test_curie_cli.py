@@ -6,7 +6,6 @@ import numpy as np
 import pytest
 
 from programs import curie
-from pmagpy import ipmag
 from pmagpy import rockmag as rmag
 
 DATA_DIR = os.path.join(
@@ -90,7 +89,7 @@ def test_main_saves_figure(two_column_file, tmp_path, monkeypatch):
 class TestRealData:
     """The CLI must agree with the library's own smoothing path (signal
     smoothed with the window, then derivative smoothing) and reproduce the
-    legacy ipmag.curie value (552 C with a 10-degree window) to within a few
+    legacy (now removed) ipmag.curie value (552 C with a 10-degree window) to within a few
     degrees."""
 
     def _cli_value(self, capsys, *extra):
@@ -120,10 +119,3 @@ class TestRealData:
         expected = rmag.curie_derivative_estimates(sT, sM, smooth_window=10)[key]
 
         assert self._cli_value(capsys, "--method", method) == pytest.approx(expected, abs=0.01)
-
-
-def test_ipmag_smooth_warns():
-    values = np.linspace(0.0, 1.0, 10)
-
-    with pytest.warns(FutureWarning, match="ipmag.smooth"):
-        ipmag.smooth(values, window_len=3)

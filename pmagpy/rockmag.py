@@ -6773,9 +6773,8 @@ def curie_derivative_estimates(T, y, t_range=None, smooth_window=0):
     * ``max_curvature_temp`` — the maximum of the second derivative
       ("maximum curvature" of the concave part of the heating curve). This is
       the classical practical definition of Ade-Hall et al. (1965) that is
-      implemented in many software packages (including the legacy
-      ``ipmag.curie``). On M(T) curves it lies systematically above the
-      inflection-point Tc (typically 10-15 degrees C) and shifts with the
+      implemented in many software packages. On M(T) curves it lies systematically
+      above the inflection-point Tc (typically 10-15 degrees C) and shifts with the
       strength of the applied field (Fabian et al., 2013). It is searched on
       the concave shoulder above the steepest descent, consistent with this
       definition.
@@ -6791,8 +6790,8 @@ def curie_derivative_estimates(T, y, t_range=None, smooth_window=0):
     ragged first derivative whose global minimum is a noise spike within a
     broad, flat-bottomed transition rather than the true steepest descent.
     Set ``smooth_window`` to smooth the first and second derivatives on the
-    same temperature scale used to smooth the signal (as the legacy
-    ``ipmag.curie`` does), which locates the estimate at the center of the
+    same temperature scale used to smooth the signal as the legacy (now removed)
+    ``ipmag.curie`` used to do, which locates the estimate at the center of the
     transition instead of an arbitrary spike; ``curie_temperature_estimates``
     passes its smoothing window through automatically. For multi-phase curves,
     additionally use ``t_range`` to isolate the transition of interest, and
