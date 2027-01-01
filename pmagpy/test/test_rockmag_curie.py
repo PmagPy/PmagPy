@@ -13,7 +13,8 @@ Synthetic curves with known analytical answers are used throughout:
   recover theta;
 * a real measured curve (data_files/curie/curie_example.dat) for which the
   maximum-curvature estimate is checked against the legacy ipmag.curie
-  result (552 C with a 10-degree smoothing window).
+  result (552 C with a 10-degree smoothing window). This legacy function has
+  now been removed.
 """
 import ast
 import os
