@@ -22,6 +22,8 @@ block_cipher = None
 files = [
     (os.path.join(current_dir, 'pmagpy', 'data_model', '*.json'), './pmagpy/data_model/'),
     (os.path.join(current_dir, 'dialogs', 'help_files', '*.html'), './dialogs/help_files'),
+    # Title-bar icon that Pmag GUI, Demag GUI and Thellier GUI load at run time.
+    (os.path.join(current_dir, 'programs', 'images', 'PmagPy.ico'), './programs/images'),
 ]
 
 hidden_imports = [
