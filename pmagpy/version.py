@@ -3,5 +3,5 @@ Module contains current pmagpy version number.
 Version number is displayed by GUIs
 and used by setuptools to assign number to pmagpy/pmagpy-cli.
 """
-"pmagpy-4.7.0"
-version = 'pmagpy-4.7.0'
+"pmagpy-4.7.1"
+version = 'pmagpy-4.7.1'
