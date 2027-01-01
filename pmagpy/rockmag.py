@@ -6773,7 +6773,7 @@ def curie_derivative_estimates(T, y, t_range=None, smooth_window=0):
     * ``max_curvature_temp`` — the maximum of the second derivative
       ("maximum curvature" of the concave part of the heating curve). This is
       the classical practical definition of Ade-Hall et al. (1965) that is
-      implemented in many software packages. . On M(T) curves it lies systematically 
+      implemented in many software packages. On M(T) curves it lies systematically
       above the inflection-point Tc (typically 10-15 degrees C) and shifts with the
       strength of the applied field (Fabian et al., 2013). It is searched on
       the concave shoulder above the steepest descent, consistent with this
